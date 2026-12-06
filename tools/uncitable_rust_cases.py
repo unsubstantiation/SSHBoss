@@ -60,14 +60,30 @@ def crate_of(relative):
     return parts[0] if parts else "?"
 
 
-def survey(citable_files):
-    citable = []
-    uncitable = collections.defaultdict(list)
+def survey_by_file(citable_files):
+    """Every Rust test case in the tree, grouped by the file that holds it.
+
+    Returns a mapping from each `crates/` file with at least one case to that
+    file's case names in source order. Whether a file is citable is the
+    caller's question: a file is citable exactly when it is in
+    `citable_files`. Splitting the measurement from the verdict is what lets
+    the parity plan report citable and uncitable counts per crate without a
+    second scanner that could disagree with this one.
+    """
+    by_file = collections.OrderedDict()
     for path in sorted((ROOT / "crates").rglob("*.rs")):
         relative = path.relative_to(ROOT).as_posix()
         names = cases_in(path.read_text(encoding="utf-8", errors="replace"))
-        if not names:
-            continue
+        if names:
+            by_file[relative] = names
+    return by_file
+
+
+def survey(citable_files):
+    by_file = survey_by_file(citable_files)
+    citable = []
+    uncitable = collections.defaultdict(list)
+    for relative, names in by_file.items():
         if relative in citable_files:
             citable.extend(names)
         else:
