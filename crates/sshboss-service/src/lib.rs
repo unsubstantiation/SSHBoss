@@ -22707,6 +22707,99 @@ mod tests {
         let _ = std::fs::remove_dir_all(tmp);
     }
 
+    /// A session carried through a real SOCKS5 proxy and a real HTTP CONNECT
+    /// proxy, each checking its credential end to end. The upstream suite's
+    /// `TestProxyServer.py` speaks both (RFC 1928 with RFC 1929 credentials,
+    /// Basic auth on CONNECT), prints `AUTH`, `CONNECT host:port` and
+    /// `REJECT wrong-password`, and closes on a bad credential; it was checked
+    /// against curl before this case was written (200 through the right
+    /// credential, exits 97 and 56 on the wrong one). The dialler's own cases
+    /// prove the handshake, the no-downgrade rule and that a failed proxy
+    /// never falls back to a direct connection; this is the half they cannot
+    /// produce - a server that refuses (audit b09a993, H1).
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn live_proxy_sessions_are_carried_through_socks5_and_http_connect() {
+        if std::env::var_os("SSHBOSS_LIVE_PROXY").is_none() { return; }
+        use std::io::{BufRead, BufReader};
+        use std::process::{ChildStdout, Command, Stdio};
+        struct Server(std::process::Child);
+        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        /// The proxy's lines up to and including the first that holds `needle`.
+        fn reports(out: &mut BufReader<ChildStdout>, needle: &str) -> Vec<String> {
+            let mut seen = Vec::new();
+            for _ in 0..40 {
+                let mut line = String::new();
+                if out.read_line(&mut line).unwrap() == 0 { break; }
+                let line = line.trim().to_string();
+                let hit = line.contains(needle);
+                seen.push(line);
+                if hit { break; }
+            }
+            seen
+        }
+        async fn open_through(svc: &CommanderService, method: &str, proxy_port: u16, ssh_port: u16, password: &str) -> ApiReply {
+            svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/tabs/open".into(), body: json!({
+                "name": format!("proxied-{method}"),
+                "session": {
+                    "protocol": "sftp", "host": "127.0.0.1", "port": ssh_port, "username": "testuser", "password": "testpass",
+                    "proxy_method": method, "proxy_host": "127.0.0.1", "proxy_port": proxy_port,
+                    "proxy_username": "proxyuser", "proxy_password": password, "proxy_localhost": true
+                }
+            })}).await
+        }
+        let tmp = std::env::temp_dir().join(format!("sshboss-live-proxy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let remote = tmp.join("remote");
+        std::fs::create_dir_all(&remote).unwrap();
+        let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests");
+        // One process per listener; each prints `READY <port>` once bound.
+        let spawn = |script: &str, envs: &[(&str, &str)]| -> (Server, BufReader<ChildStdout>, u16) {
+            let mut command = Command::new("/usr/bin/python3");
+            command.arg(tests.join(script)).env("SSHBOSS_TEST_PORT", "0");
+            for (key, value) in envs { command.env(key, value); }
+            let child = command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+            let mut server = Server(child);
+            let mut out = BufReader::new(server.0.stdout.take().unwrap());
+            let mut line = String::new();
+            out.read_line(&mut line).unwrap();
+            let port: u16 = line.trim().strip_prefix("READY ").unwrap_or_else(|| panic!("{script} failed to start: {line}")).parse().unwrap();
+            (server, out, port)
+        };
+        let (_sftp, _, ssh_port) = spawn("TestSftpServer.py", &[("SSHBOSS_TEST_ROOT", remote.to_str().unwrap())]);
+        let (_socks, mut socks, socks_port) = spawn("TestProxyServer.py", &[("SSHBOSS_TEST_PROXY_KIND", "socks5"), ("SSHBOSS_TEST_PROXY_AUTH", "proxyuser:proxypass")]);
+        let (_http, mut http, http_port) = spawn("TestProxyServer.py", &[("SSHBOSS_TEST_PROXY_KIND", "http"), ("SSHBOSS_TEST_PROXY_AUTH", "proxyuser:proxypass")]);
+        let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+        let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
+        for (method, proxy_port, out) in [("socks5", socks_port, &mut socks), ("http", http_port, &mut http)] {
+            // A wrong proxy credential is refused by the proxy itself: no
+            // tunnel is ever opened, so the SSH host key is never seen and
+            // the open fails as a connection failure, not as a challenge.
+            let refused = open_through(&svc, method, proxy_port, ssh_port, "wrongpass").await;
+            assert_eq!(refused.status, 400, "{method}: {}", refused.payload);
+            let lines = reports(out, "REJECT wrong-password");
+            assert!(lines.iter().any(|l| l == "REJECT wrong-password"), "{method}: no rejection reported: {lines:?}");
+            assert!(!lines.iter().any(|l| l.starts_with("CONNECT ")), "{method}: a wrong credential still opened a tunnel: {lines:?}");
+            // The right credential: the proxy authenticates, opens its tunnel
+            // to the SSH port, and the SSH handshake behind it reaches the
+            // host-key challenge and then a connected, listing tab.
+            let open = open_through(&svc, method, proxy_port, ssh_port, "proxypass").await;
+            assert_eq!(open.status, 409, "{method}: {}", open.payload);
+            let id = open.payload["challenge"]["tab"].as_u64().unwrap();
+            let fingerprint = open.payload["challenge"]["fingerprint"].as_str().unwrap().to_string();
+            let lines = reports(out, "CONNECT ");
+            assert!(lines.iter().any(|l| l == "AUTH proxyuser"), "{method}: {lines:?}");
+            let target = format!("CONNECT 127.0.0.1:{ssh_port}");
+            assert_eq!(lines.last().map(String::as_str), Some(target.as_str()), "{method}: {lines:?}");
+            let connected = svc.dispatch_async(request("/api/tabs/verify", json!({"tab": id, "role": "destination", "fingerprint": fingerprint, "remember": false}))).await;
+            assert_eq!(connected.status, 200, "{method}: {}", connected.payload);
+            let list = svc.dispatch_async(ApiEnvelope { method: "GET".into(), path: format!("/api/remote/list?tab={id}&path=%2F"), body: json!({}) }).await;
+            assert_eq!(list.status, 200, "{method}: {}", list.payload);
+            assert!(list.payload["entries"].is_array(), "{method}: {}", list.payload);
+        }
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
     #[test]
     fn key_session_backup_includes_unreferenced_vault_keys_and_restores_without_fake_sites() {
         let source = tempfile::tempdir().unwrap();

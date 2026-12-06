@@ -345,6 +345,10 @@ class WorkflowTriggerTests(unittest.TestCase):
         step = step[:step.index('\n      - name:') if '\n      - name:' in step else len(step)]
         self.assertIn('SSHBOSS_LIVE_SFTP: "1"', step)
         self.assertIn('SSHBOSS_LIVE_SFTP_BACKUP: "1"', step)
+        # The proxy fixture is the upstream suite's stdlib-only server, so the
+        # lane has it: a session through SOCKS5 and HTTP CONNECT with the
+        # credential checked end to end runs here, not only in the Debian job.
+        self.assertIn('SSHBOSS_LIVE_PROXY: "1"', step)
         # The live SFTP cases need the stack the Debian live step gives them:
         # at a test thread's default they overflowed and aborted the binary
         # (run 47626116475), taking every later case with them.
@@ -356,11 +360,12 @@ class WorkflowTriggerTests(unittest.TestCase):
         # The Debian step, which has every fixture, sets both SFTP gates too.
         debian = (WORKFLOWS / 'debian-build.yml').read_text(encoding='utf-8')
         self.assertIn('SSHBOSS_LIVE_SFTP_BACKUP: "1"', debian)
+        self.assertIn('SSHBOSS_LIVE_PROXY: "1"', debian)
         # The gates name cases that exist and gate on exactly these names.
         gates = set()
         for source in (ROOT / 'crates').rglob('*.rs'):
             gates.update(re.findall(r'env::var(?:_os)?\(\s*"(SSHBOSS_LIVE_[A-Z0-9_]+)"', source.read_text(encoding='utf-8')))
-        self.assertTrue({'SSHBOSS_LIVE_SFTP', 'SSHBOSS_LIVE_SFTP_BACKUP'} <= gates)
+        self.assertTrue({'SSHBOSS_LIVE_SFTP', 'SSHBOSS_LIVE_SFTP_BACKUP', 'SSHBOSS_LIVE_PROXY'} <= gates)
 
     def test_only_one_workflow_runs_on_pull_requests(self):
         allowed = sorted(path.name for path in workflow_files()
