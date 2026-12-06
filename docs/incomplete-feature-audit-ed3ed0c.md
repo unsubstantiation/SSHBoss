@@ -200,7 +200,9 @@ and the tab's session is the same object it was - never reconnected. That is
 the contrast the two protocols needed: a control connection or a transport
 has to come back before a retry can run, a per-request HTTP connection does
 not. S3 is per-request like WebDAV and keeps its mock-only case; the row says
-so. First run: the lane on this pull request.
+so. Lane runs: 47674468071 passed the WebDAV case whole and found the FTP
+case's file count; 47677750201 found the fixture's reply; 47680856417 passed
+both.
 
 ### Final state
 
