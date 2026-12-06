@@ -171,6 +171,9 @@ CASE_SOURCES = {
     # entry-name and case-alias refusals, and the baseline state format.
     "engine-sync": "crates/sshboss-engine/src/sync_planner.rs",
     "platform-signals": "crates/sshboss-platform/tests/signal_handling.rs",
+    # The Windows console half of the same install: the file is cfg(windows),
+    # so the Linux hosts carry none of it and only the Windows job runs it.
+    "platform-console": "crates/sshboss-platform/tests/console_handling.rs",
     # The SSH/SFTP/SCP/tunnel protocol behaviour against the mock server.
     # Android runs no Rust tests, so Android rows cite other suites instead.
     "proto-ssh": "crates/sshboss-proto/tests/ssh_sftp_scp_tunnel.rs",
@@ -533,7 +536,7 @@ def check_capabilities(inventory, errors, root=ROOT):
                 elif suite in ("proto-proxy", "proto-tunnel", "engine-url-raw", "terminal", "service-terminal",
                            "service", "service-commands", "gui-cli",
                                "gui-shell-definitions", "gui-shell-actions",
-                               "platform-windows-acl", "platform-linux", "platform-saf", "platform-signals", "proto-ssh", "proto-ftp",
+                               "platform-windows-acl", "platform-linux", "platform-saf", "platform-signals", "platform-console", "proto-ssh", "proto-ftp",
                                "proto-dav-s3", "proto-webdav", "proto-hostkey", "proto-scp",
                                "engine-kerberos", "engine-sftp", "engine-watcher", "engine-xml", "engine-dav-ascii", "engine-ftp-ascii", "engine-conditional-resume", "engine-scp", "engine-script", "engine-editor",
                                "engine-sync", "vault-password", "service-tabs",

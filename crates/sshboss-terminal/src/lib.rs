@@ -1541,4 +1541,43 @@ mod tests {
         let frame = screen.snapshot();
         assert_eq!((frame.cursor.line, frame.cursor.column), (4, 0), "200 columns at 80 is three rows after the first line, then the newline");
     }
+
+    /// An interactive shell's prompt, its echoed input and its output reach
+    /// the rendered screen: `script` runs `sh -i` under a fresh PTY and the
+    /// command arrives on stdin, where the line discipline echoes it back
+    /// before or after the shell's first prompt depending on timing (three
+    /// identical runs here, but not guaranteed), so this case asserts only
+    /// what holds either way - an output line that ends with the text and
+    /// never carries the `echo`, and a shell prompt on the screen. A resize
+    /// repainting is the page's half and stays there (audit b09a993, H6).
+    #[cfg(unix)]
+    #[test]
+    fn an_interactive_shell_prompt_and_echoed_input_reach_the_rendered_screen() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new("script")
+            .args(["-q", "-e", "-f", "-c", "sh -i", "/dev/null"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("util-linux script, which runs the shell under a PTY");
+        // The command, then `exit`; the pipe closing is the shell's EOF.
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"echo hello from the interactive shell\nexit\n")
+            .unwrap();
+        let output = child.wait_with_output().expect("sh -i under the pty");
+        assert!(output.status.success(), "sh -i under the pty: {}", output.status);
+        let mut screen = screen(80, 24);
+        screen.advance(&output.stdout);
+        let text = screen.all_text();
+        assert!(
+            text.lines().any(|line| line.ends_with("hello from the interactive shell") && !line.contains("echo ")),
+            "the command's output, not its echo, is on the screen: {text:?}"
+        );
+        assert!(text.contains("$ ") || text.contains("# "), "the shell's prompt is on the screen: {text:?}");
+    }
 }

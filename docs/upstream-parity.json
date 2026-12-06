@@ -207,7 +207,8 @@
           "engine-vault-material": "crates/sshboss-engine/src/vault_material.rs - decrypted material that cannot be removed is kept for the service to report, recovery removes only abandoned stages, a stage dropped without a coordinator still removes its own material, and recovery leaves a live other process alone.",
           "automation-actions": "tools/tests/test_automation_actions.py - every action the channel document names must match a (method, path) arm the service dispatches, so a renamed route fails instead of leaving the document describing an API that no longer exists.",
           "android-manifest": "tools/tests/test_android_application_id.py - the generated Android project as tools/prepare_android_project.py writes it: the application id and its single definition, the native bridge copied and registered, the outgoing share provider private and the prepare step idempotent, the foreground service's data-sync type, timeout and resume intent, the devtools gate, and one ACTION_VIEW intent filter (DEFAULT plus BROWSABLE) for exactly the schemes url_registration::SCHEMES accepts and never http or https - pinned against the Python list by parity with the Rust constant and against the generated manifest after two preparation runs. These cases prove the text the APK is built from; they do not prove a device resolves the filter, which needs a tap on a running system.",
-          "windows-native-listeners": "tools/check_windows_native_listeners.ps1 - the Windows listener check that tools/windows_container_gui_smoke.ps1 invokes three times against the running window in the Windows job's vault smoke step: the activation record's owner-only DACL, 127.0.0.1 endpoint and 64-hex token, the window owning exactly one listener on that port, every process in the GUI tree (walked through Win32_Process parent links, WebView2 helpers included) listening on loopback only, and the unauthenticated HTTP and wrong-token ACTIVATE probes meeting silence. Its cases are its refusals. Green in master run 47619120481 at 8d1cbc6; it has no live-child case and no single-call sampling window."
+          "windows-native-listeners": "tools/check_windows_native_listeners.ps1 - the Windows listener check that tools/windows_container_gui_smoke.ps1 invokes three times against the running window in the Windows job's vault smoke step: the activation record's owner-only DACL, 127.0.0.1 endpoint and 64-hex token, the window owning exactly one listener on that port, every process in the GUI tree (walked through Win32_Process parent links, WebView2 helpers included) listening on loopback only, and the unauthenticated HTTP and wrong-token ACTIVATE probes meeting silence. Its cases are its refusals. Green in master run 47619120481 at 8d1cbc6; it has no live-child case and no single-call sampling window.",
+          "platform-console": "crates/sshboss-platform/tests/console_handling.rs - the Windows console half of the watch loops' interrupt handling: `install_cli_signal_handlers` is called on the runner itself and must report no handler it could not install; a refusal would be the product's own sentence. Windows-only (the file is cfg(windows)); audit b09a993, H5."
         },
         "not_runnable": {
           "engine-kerberos": "Linux-only: the test file is `#![cfg(target_os = \"linux\")]`, so it compiles to zero tests in the Windows job's `cargo test --workspace`, and no Windows step builds the KDC and privileged sshd fixture the case needs",
@@ -3261,13 +3262,17 @@
         "engine-url-raw": [
           "invalid_proxy_policy_does_not_silently_choose_bypass_or_default_port",
           "proxy_bypass_uses_real_loopback_and_actual_jump_endpoint"
+        ],
+        "service": [
+          "live_proxy_sessions_are_carried_through_socks5_and_http_connect"
         ]
       },
       "verified_on": {
         "linux": [
           "engine-script",
           "engine-url-raw",
-          "proto-proxy"
+          "proto-proxy",
+          "service"
         ],
         "windows": [
           "engine-script",
@@ -3280,7 +3285,7 @@
           "proto-proxy"
         ]
       },
-      "gap": "What no host test can produce is the live half: a session carried through a real SOCKS5 proxy and a real HTTP CONNECT proxy, with a wrong proxy credential refused end to end. The retired live-sftp cases described that and need a `sshboss` binary this repo does not build; the dialer-level behaviour behind it - the handshake, the refusal to run unauthenticated or to accept a downgrade, the rule that a failed proxy never falls back to a direct connection, and the policy built from the stored names - is cited here from cases that run on all three platforms.",
+      "gap": "The live half runs: since audit b09a993 (H1) `live_proxy_sessions_are_carried_through_socks5_and_http_connect` opens an SFTP session to the paramiko fixture through the upstream suite's own `TestProxyServer.py` - once as a SOCKS5 proxy (RFC 1928 with RFC 1929 credentials) and once as an HTTP CONNECT proxy with Basic auth - and the proxy's own report is the evidence: `AUTH proxyuser` then `CONNECT 127.0.0.1:<ssh port>` for a carried session that reaches the host-key challenge and lists through the tunnel, and `REJECT wrong-password` with no tunnel at all for a wrong credential, the open failing as a connection failure rather than as a challenge. It runs in the pull request lane and the Debian job's live step, on Linux. The dialer-level behaviour behind it - the handshake, the refusal to run unauthenticated or to accept a downgrade, the rule that a failed proxy never falls back to a direct connection, and the policy built from the stored names - is cited from cases that run on all three platforms. The retired live-sftp cases needed a `sshboss` binary this repo does not build. SOCKS4, Telnet and local-command proxies have no live server here, and neither Windows nor Android carries a session through a proxy in CI.",
       "acceptance": [
         "Carry a session through a real SOCKS5 proxy and a real HTTP CONNECT proxy against a third-party server, and refuse a wrong proxy credential end to end (chunk 10).",
         "Observe the same on a physical Android device, where the proxy and its credentials are the device network's (chunk 11)."
@@ -3306,12 +3311,16 @@
         "engine-url-raw": [
           "invalid_proxy_policy_does_not_silently_choose_bypass_or_default_port",
           "mosh_raw_settings_and_direct_udp_constraints_validate_cleanly"
+        ],
+        "service": [
+          "live_sftp_session_connects_with_the_client_key_raw_setting_in_force"
         ]
       },
       "verified_on": {
         "linux": [
           "engine-script",
-          "engine-url-raw"
+          "engine-url-raw",
+          "service"
         ],
         "windows": [
           "engine-script",
@@ -3322,7 +3331,7 @@
           "engine-url-raw"
         ]
       },
-      "gap": "The accepted set the notes list is asserted name by name now: each of the twenty-two settings is applied and found under the key the connection reads, so dropping a name from the parser fails a suite instead of quietly narrowing what a stored session can carry. What no case of this row drives is a session that connects with those values in force - the CA directory and the client key are read at connect time, not when they are applied. The retired coverage is not a route: live-curl needs a `sshboss` binary this repo does not build and UnitTest.cpp has no build target, so neither can ever be cited.",
+      "gap": "The accepted set the notes list is asserted name by name now: each of the twenty-two settings is applied and found under the key the connection reads, so dropping a name from the parser fails a suite instead of quietly narrowing what a stored session can carry. What no case of this row drove was a session that connects with those values in force - the CA directory and the client key are read at connect time, not when they are applied. Since audit b09a993 (H3) one does, for the client key: `live_sftp_session_connects_with_the_client_key_raw_setting_in_force` makes an ed25519 key with `ssh-keygen`, authorizes it in the paramiko fixture and opens a tab with `keyfile` set and a wrong password - the key carries the handshake to the host-key challenge and a connected, listing tab, while the same session without `keyfile` is refused; it runs in the pull request lane and the Debian job's live step, on Linux. The CA directory stays unread at connect time in CI: no fixture here signs a host key for it. The retired coverage is not a route: live-curl needs a `sshboss` binary this repo does not build and UnitTest.cpp has no build target, so neither can ever be cited.",
       "acceptance": [
         "Met: every setting the notes list is named in one case that applies it and finds the key it lands under, so the accepted set is the tested set and a dropped name fails a suite.",
         "Keep the refusal explicit at both ends: an unsupported name and an invalid value are refused before any connection, and 'savesession' writes only what it applied."
@@ -5068,6 +5077,9 @@
         ],
         "platform-signals": [
           "posix_watch_signal_handlers_are_isolated_and_restore_defaults"
+        ],
+        "platform-console": [
+          "windows_console_control_handler_is_granted_for_watch_loops"
         ]
       },
       "verified_on": {
@@ -5078,15 +5090,16 @@
           "platform-signals"
         ],
         "windows": [
-          "unit",
-          "proto-ssh"
+          "platform-console",
+          "proto-ssh",
+          "unit"
         ],
         "android": [
           "unit",
           "platform-linux"
         ]
       },
-      "gap": "Linux host tests cover isolated signal handling as well as filesystem/configuration, and Linux/Windows tests cover bounded mock-SSH exec output. Local child stdout/stderr capture, real SSH servers, Windows console control events, and Android runtime behavior remain unverified. The handler install itself runs in CI - `posix_watch_signal_handlers_are_isolated_and_restore_defaults` asserts that every handler is accepted - but the failure report cannot be provoked anywhere: nothing a runner can do makes `sigaction` or `SetConsoleCtrlHandler` refuse, so the sentences the code returns stay unread. The two terminal-mode warnings need a terminal that refuses a mode change, which no runner with a piped stdin can produce, and the Windows console half - whether the handler is granted or refused in a watch loop, and what the user is told either way - has never run on any runner. The local-shell surface this row used to ask for a test of is gone: `run_local_shell_command`, `stderr_is_terminal` and `launch_gui_application` had no caller in the product, no route, no menu entry and no case, and they were removed rather than tested - a GUI-only distribution never runs a local shell command, so there was no capture to verify.",
+      "gap": "Linux host tests cover isolated signal handling as well as filesystem/configuration, and Linux/Windows tests cover bounded mock-SSH exec output. Local child stdout/stderr capture, real SSH servers, Windows console control events, and Android runtime behavior remain unverified. The handler install itself runs in CI - `posix_watch_signal_handlers_are_isolated_and_restore_defaults` asserts that every handler is accepted - but the failure report cannot be provoked anywhere: nothing a runner can do makes `sigaction` or `SetConsoleCtrlHandler` refuse, so the sentences the code returns stay unread. The two terminal-mode warnings need a terminal that refuses a mode change, which no runner with a piped stdin can produce, and the Windows console half - whether the handler is granted or refused in a watch loop, and what the user is told either way - had never run on any runner until audit b09a993 (H5): `windows_console_control_handler_is_granted_for_watch_loops` calls `install_cli_signal_handlers` on the Windows runner itself and fails with the product's own sentence if any handler is refused, so master's Windows job on that merge answers it one way or the other; a runner whose console refuses is still nobody's to test here, since the hosted one is the only Windows host. The local-shell surface this row used to ask for a test of is gone: `run_local_shell_command`, `stderr_is_terminal` and `launch_gui_application` had no caller in the product, no route, no menu entry and no case, and they were removed rather than tested - a GUI-only distribution never runs a local shell command, so there was no capture to verify.",
       "acceptance": [
         "Keep local child-process capture out of the product: nothing in a GUI-only distribution runs a local shell command, and the unreachable helper that would have was removed rather than tested.",
         "Validate Windows console control events and relevant Android runtime behavior on real hosts and devices."
@@ -5113,7 +5126,8 @@
           "scrolling_keeps_history_and_reports_the_offset",
           "a_selection_copies_the_cells_the_window_named",
           "the_window_title_follows_the_stream",
-          "a_real_pty_output_reaches_the_rendered_screen"
+          "a_real_pty_output_reaches_the_rendered_screen",
+          "an_interactive_shell_prompt_and_echoed_input_reach_the_rendered_screen"
         ],
         "service-terminal": [
           "recognizes_split_prompt_only_after_input_and_once_per_submission",
@@ -5165,7 +5179,7 @@
           "ui-terminal-renderer"
         ]
       },
-      "gap": "No case drives a real shell end to end. The terminal crate is the screen model, the bridge cases are the dispatch side, the page cases run in jsdom against a stubbed backend, and the bundle's renderer and input cases paint synthetic frames through the real renderer and encode real keys - so the screen, the key path and the polling are each covered on their own, and and since audit 8d1cbc6 (G6) one case reads a PTY's own output into the rendered screen: util-linux's `script` runs `sh` under a fresh PTY and relays the master's bytes - newlines turned to CR LF by the line discipline, not by the case - through `TerminalScreen::advance`, and the screen shows the line as written and a 200-column line wrapped over three rows with the cursor on the row after; Linux jobs only, the pull request lane included. What remains is an interactive shell end to end - a prompt, echoed input, a resize repainting - which is the bridge's and the page's half. Android's citation is host-side - the terminal crate, the service bridge cases (`service-terminal`) and the bundle's suites all run in the Android job, on its Linux host - so it proves the code the APK carries behaves, not the device's own PTY. Mosh is the exception on the same screen: it needs direct UDP reachability, so it refuses SSH jump tunnels and TCP proxies rather than quietly falling back (`crates/sshboss-engine/src/url_and_raw.rs`), and the page states the limit before one is opened (`source/gui/web/index.html`).",
+      "gap": "No case drives a real shell end to end. The terminal crate is the screen model, the bridge cases are the dispatch side, the page cases run in jsdom against a stubbed backend, and the bundle's renderer and input cases paint synthetic frames through the real renderer and encode real keys - so the screen, the key path and the polling are each covered on their own, and and since audit 8d1cbc6 (G6) one case reads a PTY's own output into the rendered screen: util-linux's `script` runs `sh` under a fresh PTY and relays the master's bytes - newlines turned to CR LF by the line discipline, not by the case - through `TerminalScreen::advance`, and the screen shows the line as written and a 200-column line wrapped over three rows with the cursor on the row after; Linux jobs only, the pull request lane included. Since audit b09a993 (H6) an interactive shell is on the screen too: `sh -i` under the same `script` prints its `$ ` prompt and the line discipline echoes the typed command, and the case asserts the two facts that hold whichever comes first - the command's output as a line that is not the echo, and the prompt - since prompt and echo race each other; the cursor is not asserted. A resize repainting remains the page's half, and a real remote shell end to end remains the bridge's. Android's citation is host-side - the terminal crate, the service bridge cases (`service-terminal`) and the bundle's suites all run in the Android job, on its Linux host - so it proves the code the APK carries behaves, not the device's own PTY. Mosh is the exception on the same screen: it needs direct UDP reachability, so it refuses SSH jump tunnels and TCP proxies rather than quietly falling back (`crates/sshboss-engine/src/url_and_raw.rs`), and the page states the limit before one is opened (`source/gui/web/index.html`).",
       "acceptance": [
         "Open the embedded terminal against a real shell in a desktop session and show that what the shell wrote is what the screen renders, including a prompt the bridge recognizes (chunk 9).",
         "Repeat it on a physical Android device, where the PTY and the foreground service are the device's own (chunk 11).",
@@ -5762,7 +5776,7 @@
           "gui"
         ]
       },
-      "gap": "Link creation itself is proven only on Unix: the creation test is cfg(unix) because Windows needs a symlink privilege (or developer mode) this suite cannot grant itself, and Android runs no Rust tests. Validation and the granted-folder refusal run on every platform. The Windows half is now observed on a runner rather than settled: the probe step in the Windows job ran at `add6ce9` (run 47480044437) and its annotation says that runner created a directory symbolic link in a plain directory and read it back - so link creation on a GitHub Windows runner is a fact, while a runner without the privilege and a user's own machine are not. The product's own path now explains the privilege requirement, and two cases pin that mapping on the hosts that run - they construct the Windows error code rather than provoke it, because the suite cannot grant itself the privilege and Linux has no error 1314 to produce - and those cases run on Windows itself - the Windows job's `cargo test --workspace`, green in run 47552612139 on `287704f` - so both halves have run there; what no run has shown is the explanation on a runner that is actually refused the privilege, since the hosted runner holds it.",
+      "gap": "Link creation runs through the product's own path on Windows as well since audit b09a993 (H4): `local_symlink_creation_links_leaves` is `cfg(any(unix, windows))`, and on Windows skips only when the route answers with the product's own privilege sentence - the hosted runner holds the privilege (the probe's annotation said so in runs 47480044437 and 47633993421), so there the two links are created and read back as on Unix; its first Windows run is master's Windows job on this merge. Android runs no Rust tests. Validation and the granted-folder refusal run on every platform. The Windows half is now observed on a runner rather than settled: the probe step in the Windows job ran at `add6ce9` (run 47480044437) and its annotation says that runner created a directory symbolic link in a plain directory and read it back - so link creation on a GitHub Windows runner is a fact, while a runner without the privilege and a user's own machine are not. The product's own path now explains the privilege requirement, and two cases pin that mapping on the hosts that run - they construct the Windows error code rather than provoke it, because the suite cannot grant itself the privilege and Linux has no error 1314 to produce - and those cases run on Windows itself - the Windows job's `cargo test --workspace`, green in run 47552612139 on `287704f` - so both halves have run there; what no run has shown is the explanation on a runner that is actually refused the privilege, since the hosted runner holds it.",
       "acceptance": [
         "Link creation in a plain directory is proven on the hosted Windows runner (the probe's annotation at `add6ce9`, the probe green again in run 47552612139 on `287704f`); showing the backend's privilege explanation on a runner that cannot create one remains - the explanation is code, its two cases run on every Windows job, and no run has been refused.",
         "A device or emulator run proving link creation in Android app storage."

@@ -337,30 +337,41 @@ class WorkflowTriggerTests(unittest.TestCase):
         (`--skip live_`) and ran only in the Debian job; one of them, gated on
         SSHBOSS_LIVE_SFTP_BACKUP, was set by nothing and had never run
         (audit 8d1cbc6, G3). The fixture is TestSftpServer.py over paramiko,
-        so the lane installs it and sets both gates; the families that need
-        the Debian job's own servers stay skipped by name."""
+        so the lane installs it and sets both gates. Since audit b09a993 (H2)
+        the lane runs every live family with a loopback fixture in this tree -
+        WebDAV, S3 and the proxy server are stdlib, FTP is pyftpdlib - with
+        the Debian job's own gates, and skips nothing."""
         text = (WORKFLOWS / PULL_REQUEST_WORKFLOW).read_text(encoding='utf-8')
         self.assertIn('python3-paramiko', text, 'the SFTP fixture is paramiko')
         step = text[text.index('- name: Exercise the offline workspace unit tests'):]
         step = step[:step.index('\n      - name:') if '\n      - name:' in step else len(step)]
         self.assertIn('SSHBOSS_LIVE_SFTP: "1"', step)
         self.assertIn('SSHBOSS_LIVE_SFTP_BACKUP: "1"', step)
+        # The proxy fixture is the upstream suite's stdlib-only server, so the
+        # lane has it: a session through SOCKS5 and HTTP CONNECT with the
+        # credential checked end to end runs here, not only in the Debian job.
+        self.assertIn('SSHBOSS_LIVE_PROXY: "1"', step)
         # The live SFTP cases need the stack the Debian live step gives them:
         # at a test thread's default they overflowed and aborted the binary
         # (run 47626116475), taking every later case with them.
         self.assertIn('RUST_MIN_STACK: "16777216"', step)
-        self.assertNotIn('--skip live_\n', step, 'the live families are skipped by name, not wholesale')
-        for family in ('live_s3', 'live_ftp', 'live_webdav'):
-            self.assertIn(f'--skip {family}', step, f'{family} has no fixture on this runner')
+        # Every live family with a loopback fixture in this tree runs here:
+        # the WebDAV and S3 servers and the proxy server are stdlib, the FTP
+        # server is pyftpdlib, and the lane installs what the Debian job does.
+        self.assertNotIn('--skip', step, 'no live family is skipped in the lane')
+        for gate in ('SSHBOSS_LIVE_WEBDAV', 'SSHBOSS_LIVE_FTP', 'SSHBOSS_LIVE_FTPES', 'SSHBOSS_LIVE_FTPS_IMPLICIT', 'SSHBOSS_LIVE_S3'):
+            self.assertIn(f'{gate}: "1"', step, f'{gate} is set by nothing in the lane')
+        self.assertIn('python3-pyftpdlib', text, 'the FTP fixture needs pyftpdlib installed')
         self.assertIn('-p sshboss-service', step)
         # The Debian step, which has every fixture, sets both SFTP gates too.
         debian = (WORKFLOWS / 'debian-build.yml').read_text(encoding='utf-8')
         self.assertIn('SSHBOSS_LIVE_SFTP_BACKUP: "1"', debian)
+        self.assertIn('SSHBOSS_LIVE_PROXY: "1"', debian)
         # The gates name cases that exist and gate on exactly these names.
         gates = set()
         for source in (ROOT / 'crates').rglob('*.rs'):
             gates.update(re.findall(r'env::var(?:_os)?\(\s*"(SSHBOSS_LIVE_[A-Z0-9_]+)"', source.read_text(encoding='utf-8')))
-        self.assertTrue({'SSHBOSS_LIVE_SFTP', 'SSHBOSS_LIVE_SFTP_BACKUP'} <= gates)
+        self.assertTrue({'SSHBOSS_LIVE_SFTP', 'SSHBOSS_LIVE_SFTP_BACKUP', 'SSHBOSS_LIVE_PROXY'} <= gates)
 
     def test_only_one_workflow_runs_on_pull_requests(self):
         allowed = sorted(path.name for path in workflow_files()
