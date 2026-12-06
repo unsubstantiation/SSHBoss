@@ -22861,6 +22861,82 @@ mod tests {
         let _ = std::fs::remove_dir_all(tmp);
     }
 
+    /// A real remote shell, end to end, as far as the service: the bridge's
+    /// half. The paramiko fixture accepts a PTY and a shell request, prints
+    /// `TEST-SHELL> `, answers `pwd` with its working directory (the crate's,
+    /// where `cargo test` runs it) and anything else as unknown; it echoes
+    /// nothing, so each prompt and its answer share a row. An SFTP tab is
+    /// opened through the host-key flow, a terminal on it
+    /// (`/api/session/terminal`) receives `hello` and `pwd` through
+    /// `/api/terminal/input`, and both the relayed bytes
+    /// (`/api/terminal/output`) and the rendered screen
+    /// (`/api/terminal/frame`, rebuilt from its cells) show the prompts and
+    /// the two answers, with the cursor on the row after them. The page's
+    /// half - xterm.js, resize repainting - stays with the bundle's suites
+    /// (audit a94e9f8, I2).
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn live_sftp_terminal_relays_a_real_shell_end_to_end() {
+        if std::env::var_os("SSHBOSS_LIVE_SFTP").is_none() { return; }
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        struct Server(std::process::Child);
+        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        let tmp = std::env::temp_dir().join(format!("sshboss-live-terminal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let remote = tmp.join("remote");
+        std::fs::create_dir_all(&remote).unwrap();
+        let server_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestSftpServer.py");
+        let child = Command::new("/usr/bin/python3").arg(server_path).env("SSHBOSS_TEST_PORT", "0").env("SSHBOSS_TEST_ROOT", &remote).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let mut server = Server(child);
+        let mut line = String::new();
+        BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let port: u16 = line.trim().strip_prefix("READY ").expect("SFTP server failed to start").parse().unwrap();
+        let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+        let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
+        let open = svc.dispatch_async(request("/api/tabs/open", json!({"name": "shell", "session": {"protocol": "sftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "initial_dir": "/"}}))).await;
+        assert_eq!(open.status, 409, "{}", open.payload);
+        let tab = open.payload["challenge"]["tab"].as_u64().unwrap();
+        let fingerprint = open.payload["challenge"]["fingerprint"].as_str().unwrap().to_string();
+        let connected = svc.dispatch_async(request("/api/tabs/verify", json!({"tab": tab, "role": "destination", "fingerprint": fingerprint, "remember": false}))).await;
+        assert_eq!(connected.status, 200, "{}", connected.payload);
+        let terminal = svc.dispatch_async(request("/api/session/terminal", json!({"tab": tab, "cols": 80, "rows": 24}))).await;
+        assert_eq!(terminal.status, 200, "{}", terminal.payload);
+        let id = terminal.payload["terminal"].as_str().unwrap().to_string();
+        let write = |data: &str| ApiEnvelope { method: "POST".into(), path: "/api/terminal/input".into(), body: json!({"terminal": id.as_str(), "data": BASE64_STD.encode(data)}) };
+        assert_eq!(svc.dispatch_async(write("hello\r\n")).await.status, 200);
+        assert_eq!(svc.dispatch_async(write("pwd\r\n")).await.status, 200);
+        // The relayed bytes, read incrementally until the shell has answered
+        // twice (three prompts) - or the wait runs out and the text says so.
+        let mut text = String::new();
+        let mut offset = 0u64;
+        for _ in 0..300 {
+            let read = svc.dispatch_async(ApiEnvelope { method: "GET".into(), path: format!("/api/terminal/output?terminal={id}&after={offset}"), body: json!({}) }).await;
+            assert_eq!(read.status, 200, "{}", read.payload);
+            let data = BASE64_STD.decode(read.payload["data"].as_str().unwrap_or("")).unwrap();
+            text.push_str(&String::from_utf8_lossy(&data));
+            offset = read.payload["offset"].as_u64().unwrap_or(offset);
+            if text.contains("unknown command: hello") && text.matches("TEST-SHELL> ").count() >= 3 { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(text.contains("unknown command: hello"), "the shell's answer to an unknown command is relayed: {text:?}");
+        assert!(text.contains("sshboss-service"), "pwd is answered with the fixture's working directory, the crate's: {text:?}");
+        let frame = svc.dispatch_async(ApiEnvelope { method: "GET".into(), path: format!("/api/terminal/frame?terminal={id}"), body: json!({}) }).await;
+        assert_eq!(frame.status, 200, "{}", frame.payload);
+        let frame = &frame.payload["frame"];
+        let columns = frame["columns"].as_u64().unwrap() as usize;
+        let rows: Vec<String> = frame["cells"].as_array().unwrap().chunks(columns).map(|row| {
+            row.iter().map(|cell| {
+                cell["text"].as_array().map(|points| points.iter().filter_map(|p| char::from_u32(p.as_u64()? as u32)).collect::<String>()).unwrap_or_default()
+            }).collect::<String>()
+        }).collect();
+        let screen = rows.join("\n");
+        assert!(screen.contains("TEST-SHELL> unknown command: hello"), "the prompt and the answer share a row on the screen: {screen:?}");
+        assert!(rows.iter().any(|row| row.starts_with("TEST-SHELL> ") && row.contains("sshboss-service")), "pwd's answer sits after a prompt: {screen:?}");
+        assert!(frame["cursor"]["line"].as_u64().unwrap() >= 2, "the cursor is past the two answered rows: {}", frame["cursor"]["line"]);
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
     #[test]
     fn key_session_backup_includes_unreferenced_vault_keys_and_restores_without_fake_sites() {
         let source = tempfile::tempdir().unwrap();
