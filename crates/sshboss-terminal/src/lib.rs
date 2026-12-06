@@ -1510,8 +1510,8 @@ mod tests {
     /// `sh` under a fresh PTY and relays the master's bytes, so the newlines
     /// arrive as CR LF because the PTY turned them, not because this case
     /// wrote them. The screen shows a line as written and a 200-column line
-    /// wrapped across three rows, with the cursor on the row after it
-    /// (audit 8d1cbc6, G6).
+    /// wrapped across three rows below it, with the cursor on the row after
+    /// them (audit 8d1cbc6, G6).
     #[cfg(unix)]
     #[test]
     fn a_real_pty_output_reaches_the_rendered_screen() {
@@ -1534,8 +1534,11 @@ mod tests {
         let wrapped = lines.next().unwrap_or_default();
         assert_eq!(wrapped.len(), 200, "the 200-column line reads back whole across its soft wraps: {wrapped}");
         assert!(wrapped.chars().all(|c| c == 'x'), "{wrapped}");
-        assert_eq!(lines.next(), Some(""), "nothing follows the line but the pty's newline: {text:?}");
+        // `all_text` trims the trailing newline, so nothing follows the line.
+        assert_eq!(lines.next(), None, "nothing follows the line but the pty's newline: {text:?}");
+        // The first line holds row 0; the 200 columns fill rows 1, 2 and 40 of
+        // row 3, and the newline after them moves the cursor to row 4.
         let frame = screen.snapshot();
-        assert_eq!((frame.cursor.line, frame.cursor.column), (3, 0), "200 columns at 80 is three rows, then the newline");
+        assert_eq!((frame.cursor.line, frame.cursor.column), (4, 0), "200 columns at 80 is three rows after the first line, then the newline");
     }
 }
