@@ -6,6 +6,16 @@ import xml.etree.ElementTree as ET
 
 from android_application_id import application_id
 
+# The session-URL schemes the manifest offers to handle for ACTION_VIEW.
+# This mirrors `sshboss-platform`'s `url_registration::SCHEMES`; a tools test
+# pins the two lists equal, so a scheme the desktop handler accepts cannot be
+# missing from the Android deep link (audit C8). http/https are deliberately
+# absent: a file-transfer client must not insert itself into web browsing.
+SESSION_URL_SCHEMES = (
+    'sftp', 'ssh', 'scp', 'ftp', 'ftps', 'ftpes',
+    'dav', 'davs', 'webdav', 'webdavs', 's3',
+)
+
 REQUIRED_ACTIVITY_CONFIG_CHANGES = (
     'orientation',
     'keyboardHidden',
@@ -103,6 +113,19 @@ if 'android.intent.action.SEND_MULTIPLE' not in text:
         '                <category android:name="android.intent.category.DEFAULT" />\n'
         '                <data android:mimeType="*/*" />\n'
         '            </intent-filter>\n'
+    )
+    text = text.replace('</activity>', filters + '        </activity>', 1)
+if 'android.intent.action.VIEW' not in text:
+    if text.count('</activity>') != 1:
+        raise SystemExit('Unexpected Android activity closing tag; review link intent filters')
+    filters = (
+        '            <intent-filter>\n'
+        '                <action android:name="android.intent.action.VIEW" />\n'
+        '                <category android:name="android.intent.category.DEFAULT" />\n'
+        '                <category android:name="android.intent.category.BROWSABLE" />\n'
+        + ''.join(f'                <data android:scheme="{scheme}" />\n'
+                  for scheme in SESSION_URL_SCHEMES)
+        + '            </intent-filter>\n'
     )
     text = text.replace('</activity>', filters + '        </activity>', 1)
 if 'SSHBossTransferService' not in text:

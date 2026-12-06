@@ -463,6 +463,31 @@ pub mod commands {
         }
     }
 
+    /// Android's launch URLs arrive as ACTION_VIEW intents the plugin stages,
+    /// not as process arguments. Only a well-formed session URL reaches the
+    /// page - it is reviewed there and never connected implicitly. The take
+    /// acknowledges what it hands over and every URL that could never be
+    /// reviewed, so a restart does not re-offer either.
+    #[cfg(target_os = "android")]
+    #[tauri::command]
+    pub async fn sshboss_take_launch_url(
+        state: tauri::State<'_, TauriBridge>,
+    ) -> Result<Option<String>, String> {
+        let android = std::sync::Arc::clone(state.android_state());
+        tauri::async_runtime::spawn_blocking(move || {
+            let staged = android.staged_link_uris().map_err(|e| e.to_string())?;
+            let (taken, mut acknowledge) =
+                sshboss_platform::cli_args::split_reviewable_session_url(staged);
+            if let Some(url) = taken.as_ref() {
+                acknowledge.push(url.clone());
+            }
+            android.acknowledge_link_uris(&acknowledge).map_err(|e| e.to_string())?;
+            Ok(taken)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
     #[tauri::command]
     pub async fn sshboss_handle_share_intent(
         state: tauri::State<'_, TauriBridge>,
@@ -729,6 +754,8 @@ fn build_native_app_with_bridge(
             commands::sshboss_biometric_unlock,
             #[cfg(target_os = "android")]
             commands::sshboss_biometric_disable,
+            #[cfg(target_os = "android")]
+            commands::sshboss_take_launch_url,
             #[cfg(not(target_os = "android"))]
             commands::sshboss_take_launch_url,
             #[cfg(not(target_os = "android"))]

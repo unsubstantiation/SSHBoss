@@ -6356,14 +6356,16 @@
     setTimeout(() => { if ($('pasteSessionUrlInput')) $('pasteSessionUrlInput').focus(); }, 30);
   }
 
-  // URLs arriving from a desktop launcher are untrusted. Show the existing
-  // review dialog; parsing and connecting both require a user action. Defer
-  // while another dialog is open so no credentials or choices are overwritten.
+  // URLs arriving from a desktop launcher or an Android ACTION_VIEW intent
+  // are untrusted. Show the existing review dialog; parsing and connecting
+  // both require a user action. Defer while another dialog is open so no
+  // credentials or choices are overwritten. An Android host without the
+  // launch-URL command answers the catch below and nothing happens.
   let takingLaunchUrl = false;
   let deferredLaunchUrl = null;
   async function checkNativeLaunchUrl() {
     const caps = hostCaps();
-    if (!caps || caps.platform === 'android' || !caps.nativeIpc || takingLaunchUrl || document.querySelector('.modal-overlay.open')) return;
+    if (!caps || !caps.nativeIpc || takingLaunchUrl || document.querySelector('.modal-overlay.open')) return;
     const invoke = window.SSHBossCore?.nativeInvoker(window);
     if (!invoke) return;
     takingLaunchUrl = true;
