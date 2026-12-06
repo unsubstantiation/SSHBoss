@@ -1,0 +1,138 @@
+# Incomplete-feature audit — `f4bf01d`
+
+Baseline: `f4bf01d9c907ef85e03bc81493a8e61364cc46b4` (master, the merge of PR #206,
+which executed every chunk of [the 2026-12-06 audit](incomplete-feature-audit-2026-12-06.md)).
+Branch `arena/4ca67595-sshboss`. This is a source-level audit of what is
+incomplete *at this baseline*, a prioritized list of workable chunks, and the
+record of executing them. Nothing here reopens a row the earlier audits closed.
+
+Method: read the tree and the ledger, not the older documents' claims about
+them; run every repository gate that runs without a Rust toolchain; read what
+master's own workflows reported for the merge commit; and use the
+`pull-request-checks` workflow as the only available Rust compiler. No physical
+device, third-party server, real desktop session or independent reviewer exists
+in this workspace, and nothing below claims their evidence.
+
+## 1. What master said about the merge (read first)
+
+The merge commit's three build workflows — Debian, Android and Windows —
+**failed to start**: GitHub lists each run under its file path rather than its
+`name:`, employed no job, and reports "This run likely failed because of a
+workflow file issue". All three were green at the previous master commit, and
+the two workflows the previous audit did not touch (X2Go, backup portability)
+started normally on the same commit. The cause is in the C2 epoch guard: its
+`echo` interpolates `'${{SOURCE_DATE_EPOCH}}'`, which is GitHub Actions
+*expression* syntax with an unknown named-value, so the file fails to load; and
+its bash group is spelled `{{` … `}}`, which bash reads as a command named
+`{{` and then runs the `echo` and `exit 1` unconditionally. The pinning case
+retyped the guard as `{ …; }` and tested its own copy, so it proved the
+spelling it had written rather than the one in the workflow. No product build
+has been produced from master since the merge; the C8 Kotlin has therefore
+still never been compiled. This is E1.
+
+## 2. The chunk list, by priority
+
+Each chunk is sized to be finishable with the evidence this workspace can
+produce, or states exactly which outside validation it defers. "Verified"
+means what ran here (Python/Node gates, `pull-request-checks` runs).
+
+### E1 (P0) — The three build workflows load again, and a gate catches the class
+
+**Why:** §1. The product's packages are not being built; the Android job that
+would have compiled C8 never ran.
+
+**Work:** fix the four guard sites (shell parameter expansion, a real brace
+group); make the pinning case extract each workflow's *actual* step text and run
+it under bash with a `git` shim that yields empty, zero, negative, non-numeric
+and a real epoch, asserting the step's own exit status; add a dependency-free
+workflow gate that refuses any `${{ … }}` whose first identifier is not a
+documented context or function, any bare `{{`/`}}` token inside a `run:` block,
+and any `run:` block `bash -n` rejects — wired into `check_repo_hygiene.py` so
+the real-tree case runs in the PR workflow; record the failure in the
+reproducible-build policy.
+
+**Done when:** the four sites are repaired, the extracted-text case and the gate
+pass locally, and the `pull-request-checks` run on this branch is green.
+
+**Cannot prove here:** that GitHub loads the three files — only a push to
+master exercises them (they carry secrets and artifacts and never run on a pull
+request, by [the trigger pin](../tools/tests/test_workflow_triggers.py)). The
+gate reproduces the loader's rule for the failure class that occurred; the
+master runs after merge are the evidence.
+
+### E2 (P1) — Same-session SFTP directory move by a no-replace server rename
+
+**Why:** `remote_transfer_async` refuses every directory move that is not a
+WebDAV `MOVE`: "Cross-server and non-WebDAV directory moves are unsupported"
+(`lib.rs:2269`), and the local/remote route refuses "Remote directory moves"
+(`lib.rs:6011`). SFTP has an atomic server-side rename, and
+[safe-move-contract.md](safe-move-contract.md) lists this route as a refused
+*extension* with the failure tests an extension must pass — not a scope
+decision. The engine's `rename` prefers OpenSSH's `posix-rename`, which
+*replaces* an existing destination atomically, so it is the wrong primitive for
+a product whose rule is "moves require a new destination".
+
+**Work:** a `rename_no_replace` session method (default: unsupported) whose SFTP
+implementation asks `LSTAT` for the destination, refuses when it is there or
+cannot be looked at, and sends only the v3 `SSH_FXP_RENAME` request — never
+`posix-rename`; the move route queues it for a same-tab SFTP directory (with
+the existing `accept_directory_move_risk` confirmation), refuses a destination
+that exists before enqueueing, and keeps every other protocol's refusal; the
+rename dialog uses the same primitive on SFTP. Proto cases drive the mock
+server (whose RENAME replaces, like a careless server) to pin: success when the
+destination is absent, refusal *before any rename request* when it is present,
+and that no extension request is sent; service cases pin the preflight, the
+job and the retained refusals. The contract's matrix, the ledger row
+`gui.remote-transfer` and [transfer-safety.md](transfer-safety.md) say what the
+route promises: one atomic server request, no copy, no delete, no overwrite.
+
+**Done when:** the refusal is gone for SFTP, the cases above pass in the
+`pull-request-checks` run, and the documents match.
+
+**Cannot prove here:** a real server. OpenSSH's `sftp-server` answers a taken
+directory destination with a failure, and a server that replaces regardless is
+the residual risk the pre-check narrows to the window between `LSTAT` and
+`RENAME`; no run here has talked to one.
+
+### E3 (P2) — The ledger and triage say what C8 shipped
+
+**Why:** `desktop.scheme-handlers` still reads as if Android deep links were
+unimplemented ("Android deep links … remain unverified") and the triage row
+still says "Development + evidence", while the manifest, the plugin and the
+take command are in the tree with pinning tools cases. A reader of the ledger
+cannot tell an implemented-but-undevice-tested feature from a missing one — the
+same confusion C3 fixed for test counts.
+
+**Work:** no code. Rewrite the row's notes and the triage text: implemented,
+pinned by which cases, and what evidence remains (device, resolver, Android
+job). Update [native-android-integration.md](native-android-integration.md)
+where it says the same.
+
+### E4 (P3) — Decisions recorded, no code
+
+- **X11/Waypipe viewers over a jump host** (`lib.rs:12119`): the external
+  viewer is launched through a direct connection; a jump would need an exec
+  through the bastion or a second forward class. Design work with real X
+  servers as evidence; below E2, not started.
+- **Windows automation clients on a session-backed route**: the Windows runner
+  has no protocol server, so the route would need new fixture infrastructure
+  there; deferred.
+- **Packaged Android smoke for site import/export and filter/sort**: the smoke
+  can only run in master's Android job, which this workspace cannot trigger or
+  read; deferred to the next device-backed session rather than shipped blind.
+- **GSSAPI KEX, Android GSSAPI, delegation** and the **guarded-resume and
+  granted-move refusals**: unchanged from the previous audit's C6/C7.
+
+## 3. What no chunk here can schedule
+
+Unchanged: physical Android devices and Keystore variants; third-party
+DocumentsProviders; production/third-party protocol servers; real desktops,
+file managers and compositors; Windows symlink privilege and console control;
+a KDC/Active Directory; an independent delegation reviewer; and, until E1
+lands on master, any product build at all.
+
+## 4. Execution record
+
+Each entry says what ran and what did not. "Ran" means in this workspace
+(Python/Node gates) unless a workflow run is named. Appended as each chunk
+lands.
