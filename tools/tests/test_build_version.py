@@ -20,6 +20,7 @@ It pins the shape, and that all the carriers agree with each other.
 """
 import json
 import re
+import sys
 import unittest
 from pathlib import Path
 
@@ -107,25 +108,79 @@ class BuildVersionTests(unittest.TestCase):
                 if 'export SOURCE_DATE_EPOCH=' not in line:
                     continue
                 sites += 1
-                window = '\n'.join(lines[index:index + 9])
-                self.assertIn(marker, window,
+                # The assertion is the brace group that follows the export; the
+                # window runs to that group's closing line, however long the
+                # comment above it, and never past it.
+                window = []
+                for later in lines[index:index + 40]:
+                    window.append(later)
+                    if later.strip() == '}':
+                        break
+                self.assertIn(marker, '\n'.join(window),
                               f'{path.name}:{index + 1} exports the epoch without asserting it')
         self.assertGreaterEqual(sites, 4,
                                 'the three build workflows export the epoch at four sites; '
                                 'a removed export is a stamp that silently floats again')
 
     def test_a_broken_epoch_export_is_refused_before_the_bundle_build(self):
-        """The guard's own shape: a non-epoch value exits nonzero, an epoch passes."""
-        import subprocess
-        guard = ('[[ "${SOURCE_DATE_EPOCH}" =~ ^[1-9][0-9]*$ ]] || '
-                 '{ echo "::error::git show did not name the commit epoch"; exit 1; }')
-        for value, expected in [('', 1), ('0', 1), ('-5', 1), ('17x', 1), ('1700000000', 0)]:
-            with self.subTest(value=value):
-                completed = subprocess.run(['bash', '-c', guard],
-                                           env={'SOURCE_DATE_EPOCH': value, 'PATH': '/usr/bin:/bin'},
-                                           capture_output=True)
-                self.assertEqual(completed.returncode, expected)
+        """The guard the workflow carries, executed - not a retyped copy of it.
 
+        The case this replaced typed the guard out again as
+        `{ echo ...; exit 1; }`, ran that and passed, while every workflow
+        carried `{{` ... `}}` and a `'${{SOURCE_DATE_EPOCH}}'` expression:
+        bash reads `{{` as a command name and then runs the `exit 1` whatever
+        the value was, and the loader refuses the expression, so master's
+        three builds never started. Each workflow's step text is extracted
+        here and run under bash with a `git` that yields each shape.
+        """
+        import os
+        import shutil
+        import subprocess
+        import tempfile
+        sys.path.insert(0, str(ROOT / 'tools'))
+        import check_repo_hygiene as hygiene
+        bash = shutil.which('bash')
+        self.assertIsNotNone(bash, 'the guard runs under bash, and so does this case')
+        guards = []
+        for path in sorted((ROOT / '.github/workflows').glob('*.yml')):
+            for _, _, body in hygiene.workflow_run_blocks(path.read_text(encoding='utf-8')):
+                lines = body.splitlines()
+                for index, line in enumerate(lines):
+                    if 'export SOURCE_DATE_EPOCH=' not in line:
+                        continue
+                    closing = next((j for j in range(index + 1, len(lines)) if lines[j].strip() == '}'), None)
+                    self.assertIsNotNone(closing, f'{path.name}: the export has no brace group after it')
+                    guards.append((path.name, '\n'.join(lines[index:closing + 1])))
+        self.assertGreaterEqual(len(guards), 4, 'the three build workflows export the epoch at four sites')
+        with tempfile.TemporaryDirectory() as shim_dir:
+            shim = Path(shim_dir) / 'git'
+            base = {'PATH': shim_dir + os.pathsep + '/usr/bin:/bin', 'EPOCH_SHIM_VALUE': ''}
+            for value, expected in [('', 1), ('0', 1), ('-5', 1), ('17x', 1), ('1700000000', 0)]:
+                for name, guard in guards:
+                    with self.subTest(workflow=name, value=value):
+                        shim.write_text('#!/bin/sh\nprintf %s "$EPOCH_SHIM_VALUE"\n', encoding='utf-8')
+                        shim.chmod(0o755)
+                        completed = subprocess.run([bash, '-e', '-c', guard], cwd=ROOT,
+                                                   env=dict(base, EPOCH_SHIM_VALUE=value),
+                                                   capture_output=True, text=True)
+                        self.assertEqual(completed.returncode, expected,
+                                         f'{name}: exit {completed.returncode} for {value!r}: '
+                                         f'{completed.stdout}{completed.stderr}')
+                        code = '\n'.join(l for l in guard.splitlines() if not l.lstrip().startswith('#'))
+                        self.assertNotIn('${{', code, f'{name}: the step carries a workflow expression')
+                        if expected:
+                            self.assertIn('::error::git show did not name the commit epoch', completed.stdout)
+                        else:
+                            self.assertEqual(completed.stdout, '')
+            # With the real git the exported value is this commit's own epoch.
+            if shutil.which('git') and (ROOT / '.git').exists():
+                shim.unlink()
+                for name, guard in guards:
+                    with self.subTest(workflow=name, value='real git'):
+                        completed = subprocess.run([bash, '-e', '-c', guard], cwd=ROOT,
+                                                   env={'PATH': os.environ['PATH']},
+                                                   capture_output=True, text=True)
+                        self.assertEqual(completed.returncode, 0, f'{name}: {completed.stderr}')
 
 if __name__ == '__main__':
     unittest.main()

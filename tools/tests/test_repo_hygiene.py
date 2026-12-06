@@ -1,5 +1,6 @@
 """Regressions for tools/check_repo_hygiene.py."""
 import pathlib
+import shutil
 import sys
 import tempfile
 import unittest
@@ -195,6 +196,152 @@ class RepoHygieneTests(unittest.TestCase):
         self.write('CMakeLists.txt', '  COMMAND ${CARGO} build --locked --release\n')
         self.write('source/linux/Makefile', '\t$(CARGO) test --frozen --workspace\n')
         self.assertEqual(hygiene.check_cargo_lockfile(self.root), [])
+
+    WORKFLOW = """name: Build
+on:
+  push:
+    branches: [master]
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Stamp
+        shell: bash
+        run: |
+          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct)"
+<<STEP>>
+"""
+
+    def workflow_findings(self, step_body, workflow=None):
+        self.write('.github/workflows/build.yml', (workflow or self.WORKFLOW).replace('<<STEP>>', step_body))
+        return hygiene.check_workflow_expressions(self.root)
+
+    def test_a_workflow_expression_naming_an_undefined_value_is_reported(self):
+        """The shape that stopped master's three builds: a shell value inside
+        ${{ }} is a workflow expression naming nothing the syntax defines."""
+        findings = self.workflow_findings(
+            """          echo "got '${{SOURCE_DATE_EPOCH}}'"
+          echo "${SOURCE_DATE_EPOCH}"
+""")
+        self.assertEqual(self.names(findings), ['workflow-expression'])
+        self.assertEqual(findings[0][1], 13)
+        self.assertEqual(findings[0][2], 'workflow-expression')
+        self.assertIn("SOURCE_DATE_EPOCH", findings[0][3])
+        self.assertEqual(findings[0][4], 'echo "got \'${{SOURCE_DATE_EPOCH}}\'"')
+        for head in ('github.sha', 'runner.os', 'hashFiles(\'**/Cargo.lock\')', 'format(\'{0}\', matrix.os)',
+                     '!contains(github.ref, \'x\')', 'steps.check.outputs.ok == \'yes\'', 'env.FOO || \'\''):
+            with self.subTest(head=head):
+                self.write('.github/workflows/build.yml',
+                           'name: Build\non:\n  push:\njobs:\n  build:\n    runs-on: ubuntu-24.04\n'
+                           '    steps:\n      - run: echo "${{ %s }}"\n' % head)
+                self.assertEqual(hygiene.check_workflow_expressions(self.root), [])
+
+    def test_a_bash_run_block_with_a_brace_word_is_reported_and_a_real_group_is_not(self):
+        """bash reads `{{` as a command named `{{`; the lines after it then run
+        unconditionally. The guard on master had exactly this shape."""
+        brace = """          [[ "${SOURCE_DATE_EPOCH}" =~ ^[1-9][0-9]*$ ]] || {{
+            echo "bad"
+            exit 1
+          }}"""
+        findings = self.workflow_findings(brace)
+        self.assertEqual(self.names(findings), ['workflow-brace-word'] * 2)
+        self.assertEqual([line for _, line, _, _, _ in findings], [13, 16])
+        group = """          [[ "${SOURCE_DATE_EPOCH}" =~ ^[1-9][0-9]*$ ]] || {
+            echo "bad"
+            exit 1
+          }"""
+        self.assertEqual(self.workflow_findings(group), [])
+        # A quoted or templated double brace is not a command word.
+        self.assertEqual(self.workflow_findings(
+            '          echo "{{ not_a_group }}"\n          echo \'${{ github.sha }}\'\n'), [])
+
+    def test_a_bash_run_block_bash_rejects_is_reported(self):
+        """`bash -n` stands in for the first thing a runner would say."""
+        if shutil.which('bash') is None:
+            self.skipTest('no bash to read the block with')
+        findings = self.workflow_findings(
+            '          if [ -f x ]; then\n            echo unclosed\n')
+        self.assertEqual(self.names(findings), ['workflow-run-syntax'])
+        self.assertEqual(findings[0][1], 12)
+        self.assertEqual(findings[0][4], 'export SOURCE_DATE_EPOCH="$(git show -s --format=%ct)"')
+        self.assertEqual(self.workflow_findings('          if [ -f x ]; then echo ok; fi\n'), [])
+
+    def test_a_step_under_another_shell_is_not_read_as_bash(self):
+        """PowerShell blocks are neither `bash -n`-ed nor read for brace words,
+        and a step with no `shell:` on a Windows runner is PowerShell."""
+        ps = """          if (-not (Test-Path $x)) {{
+            Write-Output 'a hashtable literal is not a bash group'
+          }}"""
+        windows = """name: Build
+on:
+  push:
+    branches: [master]
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - name: Probe
+        run: |
+<<STEP>>
+      - name: Explicit
+        shell: bash
+        run: |
+          if [ -f x ]; then
+            echo unclosed
+      - name: Defaults
+        shell: pwsh
+        run: |
+          if (-not (Test-Path $x)) {
+"""
+        findings = self.workflow_findings(ps, workflow=windows)
+        self.assertEqual(self.names(findings), ['workflow-run-syntax'] if shutil.which('bash') else [])
+        self.assertEqual(findings[0][1], 17)
+        linux_default = windows.replace('windows-2022', 'ubuntu-24.04').replace('shell: bash', 'shell: sh')
+        findings = self.workflow_findings(ps, workflow=linux_default)
+        # Both rules read it as bash then: the brace words, and `bash -n`
+        # rejecting PowerShell - twice, once per bash block.
+        self.assertEqual(self.names(findings),
+                         ['workflow-brace-word', 'workflow-brace-word', 'workflow-run-syntax', 'workflow-run-syntax']
+                         if shutil.which('bash') else ['workflow-brace-word', 'workflow-brace-word'])
+
+    def test_the_shell_of_a_run_block_is_resolved_from_step_then_defaults_then_runner(self):
+        """The shell decides which rules apply, so its resolution is pinned:
+        the step's own key, else the job's `defaults.run.shell`, else the
+        workflow's, else `pwsh` on a Windows runner and `bash` elsewhere."""
+        text = """name: Build
+on:
+  push:
+defaults:
+  run:
+    shell: bash
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - run: echo one
+      - shell: bash
+        run: |
+          echo two
+      - run: |
+          echo three
+  linux:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: sh
+    steps:
+      - run: echo four
+      - name: Five
+        run: ./tools/smoke.ps1
+        shell: pwsh
+"""
+        blocks = list(hygiene.workflow_run_blocks(text))
+        self.assertEqual([(first, shell) for first, shell, _ in blocks],
+                         [(11, 'bash'), (14, 'bash'), (16, 'bash'), (23, 'sh'), (25, 'pwsh')])
+        self.assertEqual([body for _, _, body in blocks],
+                         ['echo one', 'echo two', 'echo three', 'echo four', './tools/smoke.ps1'])
+        self.assertEqual(hygiene.check_workflow_expressions(self.write(
+            '.github/workflows/build.yml', text).parents[2]), [])
 
     def test_a_refusal_worded_two_ways_is_rejected(self):
         """The shape D7 found: one answer, a period's difference between sites."""

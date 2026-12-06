@@ -136,3 +136,21 @@ lands on master, any product build at all.
 Each entry says what ran and what did not. "Ran" means in this workspace
 (Python/Node gates) unless a workflow run is named. Appended as each chunk
 lands.
+
+### E1 — the three build workflows load again; the failure class is gated (done here)
+
+The four sites now read `'${SOURCE_DATE_EPOCH}'` inside a real `{ …; }`
+group. `test_build_version.py` extracts each workflow's actual step text and
+runs it under `bash -e` with a `git` shim for an empty, zero, negative,
+non-numeric and a real epoch (plus one run with the real `git`), asserting the
+step's exit status and its message; the old case that retyped the guard is
+gone. `check_repo_hygiene.py` gained `check_workflow_expressions` —
+expression heads against the documented contexts and functions, no brace
+words in bash blocks, `bash -n` per block, with the step's shell resolved from
+the step, then the job's or workflow's defaults, then the runner — with five
+cases; the real-tree hygiene case covers the six workflow files.
+`test_repo_hygiene` (27), `test_build_version` (8) and `test_workflow_triggers`
+ran green here. [reproducible-build-policy.md](reproducible-build-policy.md)
+records the failure and the gate. **Not proven here:** that GitHub loads the
+three files — the master runs after merge are that evidence, and the first
+product build since `f4bf01d`.

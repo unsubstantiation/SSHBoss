@@ -13,6 +13,10 @@ isolation of OS-specific code and a single UI transport boundary:
   4. Direct IPC primitives (__TAURI_INTERNALS__) in ui/src/ are allowed ONLY
      inside ui/src/transport/, so every UI component reaches the backend
      through the one native bridge.
+  5. Every workflow under .github/workflows loads: a ${{ }} expression names
+     only contexts and functions the workflow syntax defines, a bash `run:`
+     block has no `{{`/`}}` word (bash reads `{{` as a command name, not a
+     brace group) and passes `bash -n`.
 
 Usage:
     python3 tools/check_repo_hygiene.py
@@ -20,6 +24,8 @@ Usage:
 import argparse
 import pathlib
 import re
+import shutil
+import subprocess
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -387,6 +393,187 @@ def check_cargo_lockfile(root=ROOT):
     return findings
 
 
+# The named values a ${{ }} expression may begin with: the contexts the workflow
+# syntax documents and the functions it names. GitHub's loader resolves the
+# expression while it reads the file, and a name outside this set is
+# "Unrecognized named-value" - the run shows its file path instead of its
+# `name:`, employs no job and says only "workflow file issue" (audit f4bf01d).
+EXPRESSION_HEADS = frozenset({
+    'github', 'env', 'job', 'jobs', 'needs', 'runner', 'secrets', 'strategy',
+    'matrix', 'steps', 'vars', 'inputs',
+    'contains', 'startsWith', 'endsWith', 'format', 'join', 'toJSON', 'fromJson',
+    'hashFiles', 'success', 'failure', 'cancelled', 'always',
+})
+EXPRESSION_HEAD = re.compile(r'\$\{\{\s*([A-Za-z_][A-Za-z0-9_-]*)')
+RUN_KEY = re.compile(r'^\s*(?P<dash>-\s+)?run:\s*(?P<rest>.*)$')
+JOB_KEY = re.compile(r'^ {2}(?P<name>[A-Za-z0-9_-]+):\s*$')
+# `{{` as a word: bash reads it as a command named `{{`, never as a brace group.
+# An expression's `${{` is excluded by the `$` in front of it.
+BRACE_OPEN_WORD = re.compile(r'(?<![\w$\'"])\{\{(?![\w\'"])')
+BASH_SHELLS = frozenset({'bash', 'sh'})
+
+
+def _indent(line):
+    return len(line) - len(line.lstrip(' '))
+
+
+def _quoted(value):
+    return value.strip().strip('"\'').split()[0] if value.strip() else ''
+
+
+def _run_block(lines, index, match, job, job_shells, workflow_shell, job_windows):
+    """One `run:` entry: (first body line, shell, body)."""
+    compact = bool(match.group('dash'))
+    key_indent = _indent(lines[index]) + (2 if compact else 0)
+    rest = match.group('rest').strip()
+    shell = None
+    # A sibling `shell:` sits at the key's indentation, anywhere between the
+    # step's own `- ` line and the next entry; a compact `- run:` entry can
+    # only have it after the body.
+    start = index if compact else index
+    while not compact and start > 0:
+        candidate = lines[start - 1]
+        if candidate.strip() and not candidate.lstrip().startswith('#') and _indent(candidate) < key_indent:
+            break
+        start -= 1
+    end = index + 1
+    while end < len(lines):
+        candidate = lines[end]
+        if candidate.strip() and not candidate.lstrip().startswith('#') and _indent(candidate) < key_indent:
+            break
+        end += 1
+    for candidate in lines[start:end]:
+        if _indent(candidate) == key_indent and candidate.strip().startswith('shell:'):
+            shell = _quoted(candidate.split(':', 1)[1])
+    if shell is None:
+        shell = job_shells.get(job, workflow_shell)
+    if shell is None:
+        shell = 'pwsh' if job_windows.get(job) else 'bash'
+    if rest and not rest[0] in '|>':
+        return index + 1, shell, rest
+    body = []
+    cursor = index + 1
+    while cursor < len(lines):
+        candidate = lines[cursor]
+        if candidate.strip() and _indent(candidate) <= key_indent:
+            break
+        body.append(candidate)
+        cursor += 1
+    leading = 0
+    while body and not body[0].strip():
+        body.pop(0)
+        leading += 1
+    while body and not body[-1].strip():
+        body.pop()
+    if not body:
+        return None
+    base = _indent(body[0])
+    return index + 2 + leading, shell, '\n'.join(line[base:] if line.strip() else '' for line in body)
+
+
+def workflow_run_blocks(text):
+    """Every `run:` block of a workflow with the shell it runs under.
+
+    Yields `(first_line, shell, body)` triples: `first_line` is the 1-based
+    line of the first body line and `body` the dedented script text (a one-line
+    scalar is a one-line body). The shell is the step's own `shell:` key, else
+    the enclosing job's or the workflow's `defaults.run.shell`, else the
+    runner's default: `pwsh` on a Windows runner and `bash` elsewhere. Only the
+    layout GitHub's own files use is understood - two-space indentation, a
+    `steps:` list, `runs-on:` and `defaults:` at the job's indentation - which
+    is the layout every file here has and the synthetic files in the tests
+    have; the point is the shell, not a YAML parser.
+    """
+    lines = text.splitlines()
+    workflow_shell = None
+    job_shells = {}
+    job_windows = {}
+    current_job = None
+    under_jobs = False
+    defaults = None  # (indent, shell, job or None for the workflow's own)
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if not stripped or stripped.startswith('#'):
+            continue
+        indent = _indent(line)
+        if indent == 0:
+            under_jobs = stripped == 'jobs:'
+            current_job = None
+        if defaults is not None:
+            if indent > defaults[0]:
+                if stripped.startswith('shell:'):
+                    defaults = (defaults[0], _quoted(stripped.split(':', 1)[1]), defaults[2])
+                continue
+            if defaults[2] is None:
+                workflow_shell = defaults[1]
+            else:
+                job_shells[defaults[2]] = defaults[1]
+            defaults = None
+        if stripped == 'defaults:':
+            defaults = (indent, None, current_job)
+            continue
+        if under_jobs:
+            job = JOB_KEY.match(line)
+            if job:
+                current_job = job.group('name')
+            elif current_job and indent == 4 and stripped.startswith('runs-on:'):
+                job_windows[current_job] = 'windows' in stripped
+        match = RUN_KEY.match(line)
+        if match:
+            block = _run_block(lines, index, match, current_job, job_shells, workflow_shell, job_windows)
+            if block is not None:
+                yield block
+
+
+def check_workflow_expressions(root=ROOT):
+    """Every workflow loads, and every bash `run:` block is a bash script.
+
+    The build workflows run only on master, so nothing exercises them before a
+    merge, and a file GitHub cannot load is found by the product build failing
+    to start. Three rules stand in for the loader where it can be read: an
+    expression may begin only with a documented context or function; a bash
+    block contains no `{{` word, which bash runs as a command named `{{` and
+    then runs the following lines unconditionally, and no `}}` line; and
+    `bash -n` accepts the block. The last two rules skip steps that run under
+    another shell. `bash -n` is skipped where no bash exists to run it; the
+    Linux job that gates merges always has one.
+    """
+    findings = []
+    bash = shutil.which('bash')
+    directory = root / '.github/workflows'
+    if not directory.is_dir():
+        return findings
+    for path in sorted(directory.glob('*.yml')):
+        text = path.read_text(encoding='utf-8')
+        for number, line in enumerate(text.splitlines(), start=1):
+            for match in EXPRESSION_HEAD.finditer(line):
+                if match.group(1) not in EXPRESSION_HEADS:
+                    findings.append((path, number, 'workflow-expression',
+                                     "'${{ " + match.group(1) + " }}' names no context or function the "
+                                     'workflow syntax defines, so the file does not load and no job starts',
+                                     line.strip()[:100]))
+        for first, shell, body in workflow_run_blocks(text):
+            shell_name = _quoted(shell) or 'bash'
+            if shell_name not in BASH_SHELLS:
+                continue
+            for offset, line in enumerate(body.splitlines()):
+                stripped = line.strip()
+                if stripped == '}}' or BRACE_OPEN_WORD.search(line):
+                    findings.append((path, first + offset, 'workflow-brace-word',
+                                     'a bash `run:` block has a brace word bash reads as a command name, '
+                                     'not as a group; the lines after it run unconditionally',
+                                     stripped[:100]))
+            if bash is None:
+                continue
+            completed = subprocess.run([bash, '-n'], input=body, text=True, capture_output=True)
+            if completed.returncode != 0:
+                reason = (completed.stderr.strip().splitlines() or ['bash -n failed'])[0]
+                findings.append((path, first, 'workflow-run-syntax',
+                                 f'bash -n rejects this `run:` block: {reason[:80]}',
+                                 body.splitlines()[0][:100]))
+    return findings
+
+
 def collect(root=ROOT):
     findings = []
     findings.extend(legacy_check.check_brand_references(root))
@@ -396,6 +583,7 @@ def collect(root=ROOT):
     findings.extend(check_ui_transport_boundary(root))
     findings.extend(check_refusal_wording(root))
     findings.extend(check_cargo_lockfile(root))
+    findings.extend(check_workflow_expressions(root))
     return findings
 
 
@@ -406,8 +594,10 @@ def main():
     if not findings:
         print('Repository hygiene check passed: brand allowlist, crate '
               'platform boundaries, UI transport boundaries, one wording per '
-              'refusal in the service crate, and a committed lockfile every '
-              'direct cargo build/test is locked to are intact.')
+              'refusal in the service crate, a committed lockfile every '
+              'direct cargo build/test is locked to, and workflows whose '
+              'expressions name known contexts and whose bash run blocks are '
+              'bash are intact.')
         return 0
     for path, line, name, description, text in findings:
         where = f'{path.relative_to(ROOT)}:{line}' if line else str(path.relative_to(ROOT))

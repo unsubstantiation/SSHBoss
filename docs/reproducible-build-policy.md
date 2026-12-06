@@ -191,3 +191,46 @@ The adoption gate above is now satisfied for the workspace root:
    first evidence that the pinned versions build on Windows and Android.
    Dependency updates are a reviewed change: regenerate the lockfile with
    cargo, read the diff, commit it.
+
+## Audit f4bf01d, E1: the guard broke the builds it was meant to protect
+
+The four `SOURCE_DATE_EPOCH` guards C2 added (2026-12-06) stopped every product
+build on master the moment they merged. Two faults, neither visible to the
+case that pinned them:
+
+- the guard's `echo` interpolated the value as `'${{SOURCE_DATE_EPOCH}}'`.
+  `${{ … }}` is GitHub Actions *expression* syntax, which the workflow loader
+  evaluates while it reads the file; `SOURCE_DATE_EPOCH` is a shell variable
+  and names no context, so the loader answered "Unrecognized named-value" and
+  the Debian, Android and Windows workflows never started — GitHub lists each
+  run under its file path instead of its `name:` and says only "workflow file
+  issue". A YAML parser cannot see it: to YAML the line is an ordinary string.
+- the bash group was spelled `{{` … `}}`. Bash reads `{{` as a command *named*
+  `{{`, so the `||` branch "fails" with command-not-found and the `echo` and
+  `exit 1` lines after it run unconditionally: even with a valid epoch the
+  step would have failed.
+
+The pinning case retyped the guard as `{ echo …; exit 1; }` and ran *that*,
+so it proved the spelling it had written rather than the one the workflows
+carried. The build workflows run only on `master` (the trigger pin), so no
+pull-request run loads them either. Three things change:
+
+1. The four sites use shell expansion and a real brace group, and the comment
+   above each says why `${{ }}` must never appear in it.
+2. `test_build_version.py` extracts each workflow's *actual* step text (through
+   `check_repo_hygiene.workflow_run_blocks`), asserts it carries no expression
+   outside a comment, and runs it under `bash -e` with a `git` shim that yields
+   an empty, zero, negative, non-numeric and a real epoch — asserting the
+   step's own exit status and message. A reintroduced `{{` fails the valid
+   epoch case; a reintroduced `${{` fails the expression assertion.
+3. `check_repo_hygiene.py` gains `check_workflow_expressions`: every `${{ }}`
+   in every workflow must begin with a documented context or function; every
+   bash `run:` block (the step's `shell:`, else the job's or workflow's
+   `defaults.run.shell`, else `pwsh` on a Windows runner) must contain no `{{`
+   or `}}` word and must pass `bash -n`. Its cases pin each shape and the
+   shell resolution. It runs in the PR workflow through the hygiene suite.
+
+What none of this proves is that GitHub loads the three files: only a push to
+master exercises them. The gate reproduces the loader's rule for the class
+that failed; the master runs after this lands are the evidence, and the
+product builds they produce are the first since the merge.
