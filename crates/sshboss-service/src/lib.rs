@@ -22832,12 +22832,18 @@ mod tests {
         BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
         let port: u16 = line.trim().strip_prefix("READY ").expect("SFTP server failed to start").parse().unwrap();
         let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
-        // The wrong password is the control: without the key it is all the
-        // session has, and the server refuses it.
-        let refused = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/tabs/open".into(), body: json!({
+        // The wrong password is the control. The host-key challenge comes
+        // before any authentication, so the keyless open answers 409 like any
+        // first connect; the password is judged only once the key is verified,
+        // and without the key the server refuses it there.
+        let control = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/tabs/open".into(), body: json!({
             "name": "no-key", "session": {"protocol": "sftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "wrongpass", "initial_dir": "/"}
         })}).await;
-        assert_eq!(refused.status, 400, "{}", refused.payload);
+        assert_eq!(control.status, 409, "{}", control.payload);
+        let control_id = control.payload["challenge"]["tab"].as_u64().unwrap();
+        let control_fingerprint = control.payload["challenge"]["fingerprint"].as_str().unwrap().to_string();
+        let refused = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/tabs/verify".into(), body: json!({"tab": control_id, "role": "destination", "fingerprint": control_fingerprint, "remember": false}) }).await;
+        assert_eq!(refused.status, 400, "without the key the wrong password is refused: {}", refused.payload);
         // With `keyfile` in force the same wrong password does not matter:
         // the key is read at connect time and carries the handshake as far
         // as the host-key challenge, then a connected tab.
