@@ -254,9 +254,13 @@ appears, that a hostile second endpoint withholds the command line, and that
 a non-SPICE kind never reports one; the service case pins one row with both
 endpoints and one close emptying the tunnel. Ledger row `desktop.remote`,
 [ssh-tunnels.md](ssh-tunnels.md) and threat-model row T1.7 now describe the
-two forwards and their limits. **Not proven here:** compilation (no
-toolchain — the PR workflow run after this commit is the first compile) and
-any real SPICE server; the master desktop jobs do not exercise SPICE.
+two forwards and their limits. Compilation and the new cases: the `pull-request-checks` run
+47600852150 on this branch compiled the workspace `--locked` against the
+committed lockfile and ran the proto and service cases green; its annotations
+named the one compile error an earlier run found — a missed tuple destructure
+in the tab-scoped tunnel close — which the follow-up commit fixed. **Not
+proven here:** any real SPICE server; the master desktop jobs do not exercise
+SPICE.
 
 ### C5 — multi-source conflict preflight: recorded, no code (done as a decision)
 
@@ -306,11 +310,11 @@ acknowledged, a second well-formed URL left staged
 (`split_reviewable_session_url`, pinned by a portable case in
 `cli_args.rs`). The page's android platform gate is gone and ClientTest pins
 an Android deep link opening the review without connecting; that case ran
-green here. **Not proven here:** compilation of the Rust/Kotlin halves (the
-PR workflow compiles the Rust on Linux only; the Kotlin compiles in the
-Android job), and any emulator or device behavior — the Android job on
-master is that evidence, and the intent-filter resolver itself needs a
-physical tap.
+green here. The portable halves — the `cli_args` split, the trait default, the desktop
+stub — compiled and ran green in `pull-request-checks` run 47600852150.
+**Not proven here:** the android-gated command and the Kotlin (compiled only
+by the Android job, which runs on master), and any emulator or device
+behavior — the intent-filter resolver itself needs a physical tap.
 
 ### Final state
 
@@ -320,6 +324,10 @@ lockfile rule), `check_ci_test_execution.py`, `check_shared_frontend.py`,
 `compile_translations.py --check`, `check_platform_conversion.py`,
 `check_wayland_compatibility.py`, `python3 -m unittest discover -s
 tools/tests` and `npm --prefix ui test`. The Rust changes (C4, C8) are
-source-reviewed here and compiled by the `pull-request-checks` run on this
-branch — its result is recorded on the PR, not in this file, because this
-file cannot read it back.
+source-reviewed here and compiled by the `pull-request-checks` runs on this
+branch: run 47600852150 is green end to end — both cargo test invocations
+ran `--locked` against the committed lockfile, and the parity ledger and
+tools suites passed in the same run. What that run cannot see is the
+android-gated code and the Kotlin (master's Android job), and no run anywhere
+has exercised a real SPICE server, a real device or an emulator for C8;
+those stay with the master runs after merge.
