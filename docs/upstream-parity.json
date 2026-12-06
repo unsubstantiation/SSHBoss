@@ -116,7 +116,8 @@
           "engine-vault-material": "crates/sshboss-engine/src/vault_material.rs - decrypted material that cannot be removed is kept for the service to report, recovery removes only abandoned stages, a stage dropped without a coordinator still removes its own material, and recovery leaves a live other process alone.",
           "native-listeners": "tools/tests/test_native_listeners.py - the idle GUI's activation record and process tree: one private loopback listener, unauthenticated HTTP and activation refused, and every descendant held to loopback-only listeners; the cases build a synthetic /proc tree, and the check itself runs against the packaged window.",
           "automation-actions": "tools/tests/test_automation_actions.py - every action the channel document names must match a (method, path) arm the service dispatches, so a renamed route fails instead of leaving the document describing an API that no longer exists.",
-          "automation-wrappers": "tools/tests/test_automation_wrappers.py - the Windows step that launches the packaged window and speaks to it through both shipped clients stays wired, the clients keep their guards (API-only path, GET/POST, loopback, 1 MiB cap), the harness retries only the service's own 'busy' answer and reports the reason the service gave. Repo state: it reads the harness, not a Windows run."
+          "automation-wrappers": "tools/tests/test_automation_wrappers.py - the Windows step that launches the packaged window and speaks to it through both shipped clients stays wired, the clients keep their guards (API-only path, GET/POST, loopback, 1 MiB cap), the harness retries only the service's own 'busy' answer and reports the reason the service gave. Repo state: it reads the harness, not a Windows run.",
+          "android-manifest": "tools/tests/test_android_application_id.py - the generated Android project as tools/prepare_android_project.py writes it: the application id and its single definition, the native bridge copied and registered, the outgoing share provider private and the prepare step idempotent, the foreground service's data-sync type, timeout and resume intent, the devtools gate, and one ACTION_VIEW intent filter (DEFAULT plus BROWSABLE) for exactly the schemes url_registration::SCHEMES accepts and never http or https - pinned against the Python list by parity with the Rust constant and against the generated manifest after two preparation runs. These cases prove the text the APK is built from; they do not prove a device resolves the filter, which needs a tap on a running system."
         },
         "not_runnable": {
           "live-curl": "argv-driven: needs a `sshboss` binary, but crates/sshboss-cli does not exist and test_gui_distribution.py forbids it",
@@ -204,7 +205,8 @@
           "ui-transfer-status": "the same bundle suite in the Windows job's `npm test` step",
           "engine-vault-staging": "crates/sshboss-engine/src/vault_staging.rs - a staged private key whose public half cannot be read is recorded with its reason and drained, and TLS material is committed atomically with the session that will use it.",
           "engine-vault-material": "crates/sshboss-engine/src/vault_material.rs - decrypted material that cannot be removed is kept for the service to report, recovery removes only abandoned stages, a stage dropped without a coordinator still removes its own material, and recovery leaves a live other process alone.",
-          "automation-actions": "tools/tests/test_automation_actions.py - every action the channel document names must match a (method, path) arm the service dispatches, so a renamed route fails instead of leaving the document describing an API that no longer exists."
+          "automation-actions": "tools/tests/test_automation_actions.py - every action the channel document names must match a (method, path) arm the service dispatches, so a renamed route fails instead of leaving the document describing an API that no longer exists.",
+          "android-manifest": "tools/tests/test_android_application_id.py - the generated Android project as tools/prepare_android_project.py writes it: the application id and its single definition, the native bridge copied and registered, the outgoing share provider private and the prepare step idempotent, the foreground service's data-sync type, timeout and resume intent, the devtools gate, and one ACTION_VIEW intent filter (DEFAULT plus BROWSABLE) for exactly the schemes url_registration::SCHEMES accepts and never http or https - pinned against the Python list by parity with the Rust constant and against the generated manifest after two preparation runs. These cases prove the text the APK is built from; they do not prove a device resolves the filter, which needs a tap on a running system."
         },
         "not_runnable": {
           "engine-kerberos": "Linux-only: the test file is `#![cfg(target_os = \"linux\")]`, so it compiles to zero tests in the Windows job's `cargo test --workspace`, and no Windows step builds the KDC and privileged sshd fixture the case needs",
@@ -296,7 +298,8 @@
           "engine-ftp-ascii": "Loopback FTP STOU text upload through the engine, including conversion, progress and refusal of conflicting destination guards.",
           "engine-conditional-resume": "crates/sshboss-engine/tests/ordinary_conditional_resume.rs - loopback WebDAV and S3 conditional prefix comparison, stale and weak ETag refusal, concurrent source change and direct partial refusal.",
           "engine-vault-staging": "crates/sshboss-engine/src/vault_staging.rs - a staged private key whose public half cannot be read is recorded with its reason and drained, and TLS material is committed atomically with the session that will use it.",
-          "engine-vault-material": "crates/sshboss-engine/src/vault_material.rs - decrypted material that cannot be removed is kept for the service to report, recovery removes only abandoned stages, a stage dropped without a coordinator still removes its own material, and recovery leaves a live other process alone."
+          "engine-vault-material": "crates/sshboss-engine/src/vault_material.rs - decrypted material that cannot be removed is kept for the service to report, recovery removes only abandoned stages, a stage dropped without a coordinator still removes its own material, and recovery leaves a live other process alone.",
+          "android-manifest": "tools/tests/test_android_application_id.py - the generated Android project as tools/prepare_android_project.py writes it: the application id and its single definition, the native bridge copied and registered, the outgoing share provider private and the prepare step idempotent, the foreground service's data-sync type, timeout and resume intent, the devtools gate, and one ACTION_VIEW intent filter (DEFAULT plus BROWSABLE) for exactly the schemes url_registration::SCHEMES accepts and never http or https - pinned against the Python list by parity with the Rust constant and against the generated manifest after two preparation runs. These cases prove the text the APK is built from; they do not prove a device resolves the filter, which needs a tap on a running system."
         },
         "not_runnable": {
           "engine-kerberos": "the case is #[ignore]d and only tools/live_kerberos_ci.sh runs it, after building a KDC and a privileged sshd; no Android step does, so the Android job's `cargo test -p sshboss-engine` compiles the file and skips the case, and a device has no realm to talk to",
@@ -4611,7 +4614,7 @@
       "id": "desktop.scheme-handlers",
       "area": "Desktop integration",
       "status": "partial",
-      "notes": "The GUI can parse a manually pasted session URL through /api/session/url, including FTPS variants and escaped paths. Invalid URL diagnostics do not echo input, because URLs may contain credentials. The Debian desktop entry advertises selected transfer URI handlers and passes a URL to the native launcher. Cold launches and authenticated running-instance delivery place URLs in a bounded in-memory queue, and the main window offers them for explicit review without connecting automatically. URL text is not stored in the instance endpoint file or printed in argument Debug output. Split URL arguments cannot invoke one-shot actions. Windows users can opt in to per-user URL registration without changing existing defaults; Windows Settings selects the handler. Registry tests use isolated keys, and Windows CI drives install and uninstall through the built binary. Linux and Windows platform tests cover authenticated delivery, bad-token refusal and queue limits; jsdom covers modal deferral and review. A local GIO test selects an isolated XDG default and launches the installed custom-prefix entry with an escaped URI; its executable is a capture stub, not the real GUI. See docs/native-android-integration.md for the remaining boundary. Delivery now has a headless end-to-end shape on Linux: from an installed custom prefix, tools/desktop_uri_smoke.sh builds the prefix's mime cache, registers the entry as the default for x-scheme-handler/sftp, reads that selection back, and delivers the URL twice - once naming the entry (`gio launch`) and once through the selection alone (`gio open`) - requiring each time that the window's /proc/<pid>/exe is the prefix's own executable. What that is not: a session with the user's own defaults, a file manager or a compositor choosing, an xdg-open path, or anything on Windows or Android. The step has not run in a workflow yet. The surface that runs in is named here because chunk 9 asks for it: `xvfb-run -a` with openbox, so X11 with a window manager and no compositor, entered by a script that waits for `xprop -root _NET_SUPPORTED` before it delivers anything. No Wayland compositor and no desktop environment takes part; the headless Weston launch later in the same job is the Wayland side, and it proves a window under a compositor without delivering a URI to it. The choice a real user's desktop would make - their own default handler, a file manager or compositor resolving the scheme, and the confirmation and host-key dialogs a hostile URL provokes - stays device-only.",
+      "notes": "The GUI can parse a manually pasted session URL through /api/session/url, including FTPS variants and escaped paths. Invalid URL diagnostics do not echo input, because URLs may contain credentials. The Debian desktop entry advertises selected transfer URI handlers and passes a URL to the native launcher. Cold launches and authenticated running-instance delivery place URLs in a bounded in-memory queue, and the main window offers them for explicit review without connecting automatically. URL text is not stored in the instance endpoint file or printed in argument Debug output. Split URL arguments cannot invoke one-shot actions. Windows users can opt in to per-user URL registration without changing existing defaults; Windows Settings selects the handler. Registry tests use isolated keys, and Windows CI drives install and uninstall through the built binary. Linux and Windows platform tests cover authenticated delivery, bad-token refusal and queue limits; jsdom covers modal deferral and review. A local GIO test selects an isolated XDG default and launches the installed custom-prefix entry with an escaped URI; its executable is a capture stub, not the real GUI. See docs/native-android-integration.md for the remaining boundary. Delivery now has a headless end-to-end shape on Linux: from an installed custom prefix, tools/desktop_uri_smoke.sh builds the prefix's mime cache, registers the entry as the default for x-scheme-handler/sftp, reads that selection back, and delivers the URL twice - once naming the entry (`gio launch`) and once through the selection alone (`gio open`) - requiring each time that the window's /proc/<pid>/exe is the prefix's own executable. What that is not: a session with the user's own defaults, a file manager or a compositor choosing, an xdg-open path, or anything on Windows or Android. The step has not run in a workflow yet. The surface that runs in is named here because chunk 9 asks for it: `xvfb-run -a` with openbox, so X11 with a window manager and no compositor, entered by a script that waits for `xprop -root _NET_SUPPORTED` before it delivers anything. No Wayland compositor and no desktop environment takes part; the headless Weston launch later in the same job is the Wayland side, and it proves a window under a compositor without delivering a URI to it. The choice a real user's desktop would make - their own default handler, a file manager or compositor resolving the scheme, and the confirmation and host-key dialogs a hostile URL provokes - stays device-only. Android has its registration now (audit 2026-12-06, C8): the generated manifest carries one ACTION_VIEW filter, DEFAULT plus BROWSABLE, for exactly the eleven schemes url_registration::SCHEMES accepts and never http or https, and the tools case pins the Python list equal to the Rust constant and the generated manifest after two preparation runs; the plugin stages a tapped URI on load and onNewIntent beside the share staging, an android-gated sshboss_take_launch_url hands the page the first URL the review accepts and acknowledges that one and every URL that can never be reviewed, so a restart re-offers neither, and the page - whose android platform gate is gone - opens the same review the desktop launcher URL gets and never connects by itself; ClientTest pins that take opening the review without connecting, and the Rust split is pinned in cli_args. What remains unverified is everything only a device can show: that Android's resolver offers SSHBoss for a tapped sftp:// link and delivers it to a cold or a running app, the Android job that compiles the Kotlin (master's first build since the merge was broken by the C2 guard until audit f4bf01d E1), and hostile-URL validation on a device.",
       "source": [
         "debian/sshboss.desktop",
         "crates/sshboss-platform/src/cli_args.rs",
@@ -4633,12 +4636,14 @@
           "hostkeys_session_url_paired_bookmarks_and_create_only_save_work"
         ],
         "gui-cli": [
+          "a_staged_launch_url_take_reviews_one_and_retires_the_unreviewable_rest",
           "startup_session_url_is_reviewed_not_executed",
           "the_shell_actions_are_reachable"
         ],
         "gui": [
-          "native launch URL waits while another dialog is open",
-          "native launch URL opens review without connecting"
+          "android deep link opens review without connecting",
+          "native launch URL opens review without connecting",
+          "native launch URL waits while another dialog is open"
         ],
         "desktop-uri-smoke": [
           "test_an_entry_that_does_not_advertise_the_scheme_is_refused",
@@ -4646,6 +4651,10 @@
           "test_a_refused_default_registration_is_reported",
           "test_a_cache_that_omits_the_scheme_is_reported",
           "test_a_missing_desktop_tool_is_a_refusal_not_a_silent_pass"
+        ],
+        "android-manifest": [
+          "test_android_native_bridge_is_copied_and_registered",
+          "test_outgoing_share_provider_is_private_and_prepare_is_idempotent"
         ]
       },
       "gap": "The Debian entry declares transfer URI handlers and the native launcher offers URLs for review. Selection and delivery through the desktop's own database are asserted headlessly on a custom prefix - the mime cache lists the entry, the database makes it the scheme's default, and both a named launch and an unnamed `gio open` end in a window that /proc attributes to the prefix's executable - and that step has run: run 47466723284, steps 17 and 18, green against both the Make and the CMake prefix installs. What remains is the desktop session's own defaults, because a runner is not a desktop with the user's choices. Android deep links and comprehensive untrusted-URL security validation remain unverified; Windows registration is opt-in rather than a default change.",
@@ -4655,15 +4664,17 @@
       ],
       "verified_on": {
         "linux": [
-          "service",
-          "gui-cli",
+          "android-manifest",
+          "desktop-uri-smoke",
           "gui",
-          "desktop-uri-smoke"
+          "gui-cli",
+          "service"
         ],
         "windows": [
-          "service",
+          "android-manifest",
+          "gui",
           "gui-cli",
-          "gui"
+          "service"
         ]
       }
     },

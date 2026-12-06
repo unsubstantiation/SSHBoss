@@ -62,6 +62,11 @@ CASE_SOURCES = {
     # against stand-in desktop tools, so what they prove is the script's
     # ordering and its refusals, not GIO's behaviour on a runner.
     "desktop-uri-smoke": "tools/tests/test_desktop_uri_smoke.py",
+    # The generated Android project's own pins: the manifest the prepare step
+    # writes (one ACTION_VIEW filter for exactly the session schemes
+    # url_registration accepts, beside the share filters), the plugin copy and
+    # registration, the foreground service and the share provider's privacy.
+    "android-manifest": "tools/tests/test_android_application_id.py",
     "wayland-compatibility": "tools/tests/test_wayland_compatibility.py",
     # The idle GUI's own listener and its process tree: the private activation
     # record, the refusal of unauthenticated HTTP and activation, and the rule
