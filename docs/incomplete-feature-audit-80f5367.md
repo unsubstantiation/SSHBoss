@@ -109,17 +109,29 @@ is named.
 ### F4 (P2) — `sessions.site-manager`: the two behaviours the smoke did not drive
 
 - **Done when:** the packaged smoke drives the list's filter and sort through
-  the page's own `renderSites()`, an OpenSSH-config site import (scan, a commit
-  refused against another scan's fingerprint, the commit, the page's listing)
-  and a key/session export read back after deletion; the row, the triage and
-  the plan say so and name the first run.
+  the page's own `renderSites()` and an OpenSSH-config site import (scan, a
+  commit refused against another scan's fingerprint, the commit, the page's
+  listing) in `verifyAndroidSiteManager`; the key/session export read back
+  after deletion (another password refused, the import refused with 409 while
+  a remote tab is connected) in `verifyAndroidKeySessionRoundTrip`, a phase
+  of the backup path in a restarted process; the row, the triage and the plan
+  say so and name the first runs.
 - **Verified here:** the generated `initial` expression compiles under the
   existing template case; every field the phase asserts was read from the
   service (`last_used` is epoch seconds, `imported` holds names, the stale
-  fingerprint is 409, another password is 400); an inventory case pins what the
-  phase drives. **Not provable here:** the phase itself — an emulator exists
-  only in master's Android job. Its first run is that job on the merge commit;
-  a failure there names the phase in its annotation.
+  fingerprint is 409, another password is 400); an inventory case pins what
+  both phases drive. **The emulator's first verdict** (master run 47619120453
+  at `8d1cbc6`, after the merge): the filter, the sort and the OpenSSH import
+  ran, and the key/session import inside the `initial` phase was refused with
+  409 — "Disconnect remote sessions, close terminals, and wait for connection
+  attempts to finish before restoring" — because the import is a
+  restore-class route (`ensure_full_restore_quiescent`) and `initial` keeps a
+  remote tab connected from earlier scenarios. The round trip therefore moved
+  to the backup path, where the restarted process has the vault locked and no
+  tab; the new phase pins the 409 as a refusal before it completes the round
+  trip (pull request #209). **Not provable here:** the moved phase's own run
+  — it is the next master Android job's, and a failure names the phase in its
+  annotation.
 
 ### F5 (P3) — Decisions recorded, no code
 
@@ -202,13 +214,23 @@ and the SAF phases present at `287704f`; the automation harness's failure
 paths). Regenerated plan and inventory; `check_upstream_parity.py` and
 `test_parity_inventory` (39) green.
 
-### F4 — the site manager phase drives what the row asked for (done here; emulator run deferred to master)
+### F4 — filter, sort and the OpenSSH import ran on the emulator; the key/session round trip was refused there and is now its own backup-path phase (first verdict in; moved phase runs next)
 
-`verifyAndroidSiteManager` gained the three behaviours in §2; the row's gap and
-acceptance, the triage and the regenerated plan name the phase and its first
-run; an inventory case pins what it drives and that no backup bytes reach an
-error message. The template case that compiles the `initial` expression is
-green.
+`23e18cc` put all three behaviours into `verifyAndroidSiteManager`. Merged as
+`8d1cbc6`; master's Android job (run 47619120453) built the signed APK — the
+Kotlin compiled, 6 min — and reached the smoke: the filter, the sort and the
+OpenSSH import passed, and the key/session import was refused with 409 inside
+the `initial` phase. That is the service's restore guard doing its job: the
+import requires no connected remote tab, terminal or pending connection, and
+by then the phase has one. Fixed forward in pull request #209: the round trip
+is now `verifyAndroidKeySessionRoundTrip`, run by `restart_and_run
+backup-roundtrip` on the backup path, where the app is quiescent; it asserts
+the 409 with a tab open, then closes the tab and completes the export →
+delete → import → fields round trip. The site manager phase keeps the filter,
+the sort and the OpenSSH import and deletes the two imported sites at its
+end. Ledger row, triage row, plan and inventory name both phases and the run;
+the inventory case pins the split (no `/api/vault/` route left in the
+`initial` phase).
 
 ### F5 — decisions recorded, no code (done)
 
@@ -224,7 +246,18 @@ lane, `check_ci_test_execution.py`, `check_shared_frontend.py`,
 for want of a device, emulator, dotnet or pwsh). The pull request runs:
 47614201212 (`bf2b786`, cancelled by the next push after the actionlint step
 passed), 47614687986 (`6678c49`: workspace green, Android-target red for the
-missing `ui/dist`), 47615304419 (`3fc9c3a`: both jobs green). The runs on the
-final commit and on master after the merge are recorded by the next audit, or
-by the merge's own step conclusions: they are the only reader of the three build
-files and the only emulator, and the first product build since `f4bf01d`.
+missing `ui/dist`), 47615304419 (`3fc9c3a`: both jobs green), 47616871872
+(`aba2d52`, this document's commit: both jobs green). Pull request #208 was
+merged as `8d1cbc6`.
+
+**Master at `8d1cbc6` — F1 proven, the first product builds since `f4bf01d`:**
+the three build workflows loaded and ran with jobs. Debian 47619120452 green
+(both jobs: the Linux checks and the `.deb`), Windows 47619120481 green (MSVC),
+Android 47619120453 red at its smoke step only — the signed APK was built
+("Build signed release APK", 06:55–07:01Z: the C8 Kotlin compiled), verified,
+uploaded, and the user-image job is green. The smoke stopped on F4: the
+filter, the sort and the OpenSSH import passed and the key/session import
+inside the `initial` phase was refused with 409 by the restore guard, because
+a remote tab was connected (§4, F4). X2Go 47619120431 and cross-OS backup
+47619120405 are green. The moved `backup-roundtrip` phase's first run is the
+next master Android job's; the next audit records it.
