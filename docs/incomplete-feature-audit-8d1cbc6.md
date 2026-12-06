@@ -254,13 +254,15 @@ tests the wrong character.
 ### G6 — a PTY's own output in the rendered screen (done)
 
 `a_real_pty_output_reaches_the_rendered_screen` in the terminal crate:
-`openpty`, an 80×24 window, `sh` under the slave in its own session with the
-slave as controlling terminal, the master read to its end into
+util-linux's `script -q -e -f -c … /dev/null` runs `sh` under a fresh PTY and
+relays the master's bytes, which the case asserts arrive with CR LF - turned
+by the line discipline, not written by the case - and feeds to
 `TerminalScreen::advance`; the screen shows the line as written, a
-200-column line wrapped over three rows, and the cursor on the row after.
-`libc` is a dev-dependency of the terminal crate; `Cargo.lock` gains the one
-edge by hand, since every CI cargo command runs `--locked` and this workspace
-has no cargo. Linux jobs only, the pull request lane included.
+200-column line wrapped over three rows, nothing after it, and the cursor on
+the row after. A first draft opened the PTY with `libc::openpty` as a
+dev-dependency of the terminal crate; the hygiene gate's crate-boundary rule
+refused it (OS bindings belong to `sshboss-platform`), and `script` needs no
+binding at all. Linux jobs only, the pull request lane included.
 
 
 ### Final state
