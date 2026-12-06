@@ -163,6 +163,7 @@ jobs:
       - name: Exercise live protocol integration tests
         env:
           SSHBOSS_LIVE_SFTP: "1"
+          SSHBOSS_LIVE_SFTP_BACKUP: "1"
           SSHBOSS_LIVE_WEBDAV: "1"
           SSHBOSS_LIVE_FTP: "1"
           SSHBOSS_LIVE_FTPES: "1"

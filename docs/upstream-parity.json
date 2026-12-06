@@ -206,7 +206,8 @@
           "engine-vault-staging": "crates/sshboss-engine/src/vault_staging.rs - a staged private key whose public half cannot be read is recorded with its reason and drained, and TLS material is committed atomically with the session that will use it.",
           "engine-vault-material": "crates/sshboss-engine/src/vault_material.rs - decrypted material that cannot be removed is kept for the service to report, recovery removes only abandoned stages, a stage dropped without a coordinator still removes its own material, and recovery leaves a live other process alone.",
           "automation-actions": "tools/tests/test_automation_actions.py - every action the channel document names must match a (method, path) arm the service dispatches, so a renamed route fails instead of leaving the document describing an API that no longer exists.",
-          "android-manifest": "tools/tests/test_android_application_id.py - the generated Android project as tools/prepare_android_project.py writes it: the application id and its single definition, the native bridge copied and registered, the outgoing share provider private and the prepare step idempotent, the foreground service's data-sync type, timeout and resume intent, the devtools gate, and one ACTION_VIEW intent filter (DEFAULT plus BROWSABLE) for exactly the schemes url_registration::SCHEMES accepts and never http or https - pinned against the Python list by parity with the Rust constant and against the generated manifest after two preparation runs. These cases prove the text the APK is built from; they do not prove a device resolves the filter, which needs a tap on a running system."
+          "android-manifest": "tools/tests/test_android_application_id.py - the generated Android project as tools/prepare_android_project.py writes it: the application id and its single definition, the native bridge copied and registered, the outgoing share provider private and the prepare step idempotent, the foreground service's data-sync type, timeout and resume intent, the devtools gate, and one ACTION_VIEW intent filter (DEFAULT plus BROWSABLE) for exactly the schemes url_registration::SCHEMES accepts and never http or https - pinned against the Python list by parity with the Rust constant and against the generated manifest after two preparation runs. These cases prove the text the APK is built from; they do not prove a device resolves the filter, which needs a tap on a running system.",
+          "windows-native-listeners": "tools/check_windows_native_listeners.ps1 - the Windows listener check that tools/windows_container_gui_smoke.ps1 invokes three times against the running window in the Windows job's vault smoke step: the activation record's owner-only DACL, 127.0.0.1 endpoint and 64-hex token, the window owning exactly one listener on that port, every process in the GUI tree (walked through Win32_Process parent links, WebView2 helpers included) listening on loopback only, and the unauthenticated HTTP and wrong-token ACTIVATE probes meeting silence. Its cases are its refusals. Green in master run 47619120481 at 8d1cbc6; it has no live-child case and no single-call sampling window."
         },
         "not_runnable": {
           "engine-kerberos": "Linux-only: the test file is `#![cfg(target_os = \"linux\")]`, so it compiles to zero tests in the Windows job's `cargo test --workspace`, and no Windows step builds the KDC and privileged sshd fixture the case needs",
@@ -299,7 +300,8 @@
           "engine-conditional-resume": "crates/sshboss-engine/tests/ordinary_conditional_resume.rs - loopback WebDAV and S3 conditional prefix comparison, stale and weak ETag refusal, concurrent source change and direct partial refusal.",
           "engine-vault-staging": "crates/sshboss-engine/src/vault_staging.rs - a staged private key whose public half cannot be read is recorded with its reason and drained, and TLS material is committed atomically with the session that will use it.",
           "engine-vault-material": "crates/sshboss-engine/src/vault_material.rs - decrypted material that cannot be removed is kept for the service to report, recovery removes only abandoned stages, a stage dropped without a coordinator still removes its own material, and recovery leaves a live other process alone.",
-          "android-manifest": "tools/tests/test_android_application_id.py - the generated Android project as tools/prepare_android_project.py writes it: the application id and its single definition, the native bridge copied and registered, the outgoing share provider private and the prepare step idempotent, the foreground service's data-sync type, timeout and resume intent, the devtools gate, and one ACTION_VIEW intent filter (DEFAULT plus BROWSABLE) for exactly the schemes url_registration::SCHEMES accepts and never http or https - pinned against the Python list by parity with the Rust constant and against the generated manifest after two preparation runs. These cases prove the text the APK is built from; they do not prove a device resolves the filter, which needs a tap on a running system."
+          "android-manifest": "tools/tests/test_android_application_id.py - the generated Android project as tools/prepare_android_project.py writes it: the application id and its single definition, the native bridge copied and registered, the outgoing share provider private and the prepare step idempotent, the foreground service's data-sync type, timeout and resume intent, the devtools gate, and one ACTION_VIEW intent filter (DEFAULT plus BROWSABLE) for exactly the schemes url_registration::SCHEMES accepts and never http or https - pinned against the Python list by parity with the Rust constant and against the generated manifest after two preparation runs. These cases prove the text the APK is built from; they do not prove a device resolves the filter, which needs a tap on a running system.",
+          "android-listeners": "tools/tests/test_android_listeners.py - the Android listener check's own cases: addresses decoded from little-endian words, an idle app with only outbound sockets passing, the reversed fixture port proving the tables were read, a loopback listener still failing an idle app, a routable listener named as routable, IPv6 attributed the same way, the UID from the package manager, a similar package name not matched, the processes holding the UID named in the evidence line, and a table showing none refused. The tool itself (tools/check_android_listeners.py) runs on master's emulator from android_emulator_smoke.sh and android_release_launch_check.sh."
         },
         "not_runnable": {
           "engine-kerberos": "the case is #[ignore]d and only tools/live_kerberos_ci.sh runs it, after building a KDC and a privileged sshd; no Android step does, so the Android job's `cargo test -p sshboss-engine` compiles the file and skips the case, and a device has no realm to talk to",
@@ -3123,6 +3125,7 @@
         ],
         "android-emulator": [
           "verifyAndroidSiteManager",
+          "verifyAndroidKeySessionRoundTrip",
           "verifyAndroidVaultRestart"
         ]
       },
@@ -3143,9 +3146,9 @@
           "android-emulator"
         ]
       },
-      "gap": "Android emulator coverage includes rename, connection and site/folder deletion through the packaged app, and since audit 80f5367 (F4) also the site list's filter and sort through the page's own `renderSites()`, an OpenSSH-config site import (the scan, a commit refused against another scan's fingerprint, the commit, the page's listing) and a key/session export read back after deletion (another password refused); that extension's first run is master's Android job on the merge commit, recorded in the audit. Physical devices remain. Linux and Windows exercise the service and GUI with host tests.",
+      "gap": "Android emulator coverage includes rename, connection and site/folder deletion through the packaged app, and since audit 80f5367 (F4) also the site list's filter and sort through the page's own `renderSites()` and an OpenSSH-config site import (the scan, a commit refused against another scan's fingerprint, the commit, the page's listing), in `verifyAndroidSiteManager`. The key/session export read back after deletion is `verifyAndroidKeySessionRoundTrip`, a phase of the backup path in a restarted process: the import is a restore-class route that refuses with 409 while a remote tab is connected, and the first run of that round trip inside the initial phase (master run 47619120453 at 8d1cbc6) returned exactly that 409. The moved phase pins the refusal before the round trip; its first run is the next master Android job. Physical devices remain. Linux and Windows exercise the service and GUI with host tests.",
       "acceptance": [
-        "The packaged Android smoke drives site import (an OpenSSH config handed over as content) and export (a key/session backup read back after deletion), and filter and sort in the site list, in `verifyAndroidSiteManager` (audit 80f5367, F4); its first run is master's Android job on the merge commit.",
+        "The packaged Android smoke drives site import (an OpenSSH config handed over as content) and filter and sort in the site list in `verifyAndroidSiteManager`, and the key/session export and import (another password refused, the import refused with 409 while a remote tab is connected, then read back after deletion) in `verifyAndroidKeySessionRoundTrip` on the backup path (audit 80f5367, F4). The first phase ran in master's Android job at 8d1cbc6; the second runs from the next one.",
         "Physical devices remain outstanding - an emulator run is not evidence about a device's own storage or lifecycle (chunk 11)."
       ]
     },
@@ -3590,12 +3593,33 @@
           "test_a_real_child_on_a_routable_address_fails_the_run",
           "test_a_real_child_on_loopback_is_reported_and_the_window_passes",
           "test_a_real_window_with_a_second_listener_fails_the_run"
+        ],
+        "windows-native-listeners": [
+          "Unauthenticated request received a reply",
+          "No activation record at",
+          "Unexpected activation record DACL",
+          "Activation record DACL principal is",
+          "Unexpected activation record contents",
+          "Unexpected GUI listeners",
+          "listens on a routable address"
+        ],
+        "android-listeners": [
+          "test_addresses_are_decoded_from_little_endian_words",
+          "test_an_idle_app_with_only_outbound_sockets_passes",
+          "test_the_reversed_fixture_port_proves_the_tables_were_read",
+          "test_a_loopback_listener_still_fails_an_idle_app",
+          "test_a_routable_listener_is_named_as_routable",
+          "test_the_uid_comes_from_the_package_manager",
+          "test_a_similar_package_name_is_not_the_installed_app",
+          "test_the_processes_holding_the_uid_are_named_in_the_line",
+          "test_a_table_showing_no_process_for_the_uid_is_refused"
         ]
       },
-      "gap": "The idle Linux package smoke now audits the application's process tree as well as its own pid: the window must own exactly one listener and it must be the private loopback activation socket, unauthenticated HTTP and activation must be answered with silence, and every descendant the window spawned may listen on the loopback interface only - a helper reachable from another host fails the run. The step samples that tree for three seconds as well as at the idle moment, so a listener a child opens just after the window appears is caught. The walk is exercised against real sockets as well as a synthetic `/proc`: a real child that binds a routable address fails the run, one on loopback is reported, and a window that owns a second listener of its own is refused. That last pair found a defect the synthetic cases could not: a peer that kept the connection open without answering made the refusal check crash on a timeout instead of counting silence as silence, which is what the live case produced the first time it ran - and a case pins the other direction, that a peer which does answer is still a failure. What this does not establish is IPC isolation: a same-user process can still read the activation record and command the window, an active session's own sockets are only observed for those three seconds, and nothing audits Windows or Android this way (the Android smoke checks the app's own listeners but not a tree). The Android WebView smoke covers file-pane rendering from a real IPC listing and injected tab/queue data; neither establishes IPC isolation. Desktop GUI rendering cases use jsdom with a mock backend. Other rendering surfaces, untrusted web content and physical-device behavior still need security validation.",
+      "gap": "The idle Linux package smoke now audits the application's process tree as well as its own pid: the window must own exactly one listener and it must be the private loopback activation socket, unauthenticated HTTP and activation must be answered with silence, and every descendant the window spawned may listen on the loopback interface only - a helper reachable from another host fails the run. The step samples that tree for three seconds as well as at the idle moment, so a listener a child opens just after the window appears is caught. The walk is exercised against real sockets as well as a synthetic `/proc`: a real child that binds a routable address fails the run, one on loopback is reported, and a window that owns a second listener of its own is refused. That last pair found a defect the synthetic cases could not: a peer that kept the connection open without answering made the refusal check crash on a timeout instead of counting silence as silence, which is what the live case produced the first time it ran - and a case pins the other direction, that a peer which does answer is still a failure. Windows runs the same contract as a PowerShell counterpart, `tools/check_windows_native_listeners.ps1`, invoked at three points of the \"Smoke test native vault placement, permissions and unlock\" step of the Windows job (green in master run 47619120481 at 8d1cbc6): the activation record must carry an owner-only DACL, a 127.0.0.1 endpoint and a 64-hex token, the window must own exactly one listener and it must be that port, every process in the GUI's tree - WebView2 helpers included, walked through `Win32_Process` parent links - may listen on loopback only, and the unauthenticated HTTP and wrong-token ACTIVATE probes must meet silence. It has no live-child case and no single-call sampling window; the three call sites are its sampling. Android has no activation socket and asserts the stricter thing, that the app owns no listener at all: `tools/check_android_listeners.py` attributes every listening socket in `/proc/net/tcp{,6}` by UID, and since every process the app can spawn inherits its UID - the WebView's sandboxed renderers hold isolated UIDs without INTERNET - the UID check is the tree there by construction; the tool names the processes holding the UID (`ps -A`) in its line, so the tree it covered is in the evidence (audit 8d1cbc6, G2). What none of the three establishes is IPC isolation: a same-user process can still read the activation record and command the window, and an active session's own sockets are only observed at the sampled moments. The Android WebView smoke covers file-pane rendering from a real IPC listing and injected tab/queue data; neither establishes IPC isolation. Desktop GUI rendering cases use jsdom with a mock backend. Other rendering surfaces, untrusted web content and physical-device behavior still need security validation.",
       "acceptance": [
         "Exercise packaged desktop and Android IPC boundaries, including attempts from untrusted web content and local processes.",
-        "Audit the remaining untrusted-data rendering surfaces, and extend the tree audit to a session that is actually transferring rather than the first seconds of an idle window."
+        "Audit the remaining untrusted-data rendering surfaces, and extend the tree audit to a session that is actually transferring rather than the first seconds of an idle window.",
+        "Recorded at audit 8d1cbc6 (G2): the Windows tree audit exists and runs (`check_windows_native_listeners.ps1`, three call sites in the vault smoke, run 47619120481), and the Android UID attribution is the tree by construction, with the tool naming the processes it covered; the remaining work is the IPC-isolation proof, a transferring session's sockets, a live-child case on Windows, and the first emulator run of the extended Android line."
       ],
       "verified_on": {
         "linux": [
@@ -3603,10 +3627,12 @@
           "native-listeners"
         ],
         "windows": [
-          "gui"
+          "gui",
+          "windows-native-listeners"
         ],
         "android": [
-          "android-emulator"
+          "android-emulator",
+          "android-listeners"
         ]
       }
     },
@@ -4337,7 +4363,9 @@
         ],
         "engine-editor": [
           "edit_normalizes_the_line_endings_before_the_upload",
-          "edit_applies_the_line_ending_policy_before_the_upload"
+          "edit_applies_the_line_ending_policy_before_the_upload",
+          "edit_monitor_uploads_a_save_made_while_the_editor_is_open",
+          "edit_monitor_refuses_to_overwrite_a_file_that_changed_on_the_server"
         ],
         "gui": [
           "editor save forwards encoding, eol and bom metadata",
@@ -4361,10 +4389,11 @@
           "gui"
         ]
       },
-      "gap": "The pre-upload line-ending policy has a case that needs no editor, no shell and no server, so Windows cites it beside the refusal path and the page's encoding metadata; the three end-to-end cases are still #[cfg(unix)], because their editor double is a shell command, so nothing on Windows drives a download, an edit and an upload as one round trip. Nothing here drives a real edit round trip against a server either; the retired live-sftp and UnitTest.cpp cases that described one need a `sshboss` binary this repo does not build and have no build target respectively.",
+      "gap": "The pre-upload line-ending policy has a case that needs no editor, no shell and no server, so Windows cites it beside the refusal path and the page's encoding metadata; since audit 8d1cbc6 (G5) the three end-to-end cases run on Windows as well: the Windows spawn has no shell and splits the editor on whitespace, so the double there is `python -c` with code that is one whitespace-free token reading the path from `argv[1]` (an append, a delayed rename-save, and a server change then a save); their first Windows run is master's Windows job on that change's merge, and a failure there names the case. Nothing here drives a real edit round trip against a server either; the retired live-sftp and UnitTest.cpp cases that described one need a `sshboss` binary this repo does not build and have no build target respectively.",
       "acceptance": [
         "Met: a normalization case that needs no shell editor double, so the pre-upload line-ending policy is cited on every platform; the end-to-end round trip stays unix-only and says so.",
-        "Exercise a real edit round trip - download, edit, upload with a chosen encoding and line ending - against a third-party server (chunk 10)."
+        "Exercise a real edit round trip - download, edit, upload with a chosen encoding and line ending - against a third-party server (chunk 10).",
+        "Recorded at audit 8d1cbc6 (G5): the download-edit-upload round trip, the monitored save and the concurrent-change refusal run on Windows through a shell-free editor double; the first Windows run is the merge's Windows job."
       ]
     },
     {
@@ -5083,7 +5112,8 @@
           "all_text_joins_soft_wraps_and_preserves_unicode",
           "scrolling_keeps_history_and_reports_the_offset",
           "a_selection_copies_the_cells_the_window_named",
-          "the_window_title_follows_the_stream"
+          "the_window_title_follows_the_stream",
+          "a_real_pty_output_reaches_the_rendered_screen"
         ],
         "service-terminal": [
           "recognizes_split_prompt_only_after_input_and_once_per_submission",
@@ -5135,10 +5165,11 @@
           "ui-terminal-renderer"
         ]
       },
-      "gap": "No case drives a real shell end to end. The terminal crate is the screen model, the bridge cases are the dispatch side, the page cases run in jsdom against a stubbed backend, and the bundle's renderer and input cases paint synthetic frames through the real renderer and encode real keys - so the screen, the key path and the polling are each covered on their own, and what is still missing is a PTY's own output arriving in the rendered screen. Android's citation is host-side - the terminal crate, the service bridge cases (`service-terminal`) and the bundle's suites all run in the Android job, on its Linux host - so it proves the code the APK carries behaves, not the device's own PTY. Mosh is the exception on the same screen: it needs direct UDP reachability, so it refuses SSH jump tunnels and TCP proxies rather than quietly falling back (`crates/sshboss-engine/src/url_and_raw.rs`), and the page states the limit before one is opened (`source/gui/web/index.html`).",
+      "gap": "No case drives a real shell end to end. The terminal crate is the screen model, the bridge cases are the dispatch side, the page cases run in jsdom against a stubbed backend, and the bundle's renderer and input cases paint synthetic frames through the real renderer and encode real keys - so the screen, the key path and the polling are each covered on their own, and and since audit 8d1cbc6 (G6) one case reads a PTY's own output into the rendered screen: util-linux's `script` runs `sh` under a fresh PTY and relays the master's bytes - newlines turned to CR LF by the line discipline, not by the case - through `TerminalScreen::advance`, and the screen shows the line as written and a 200-column line wrapped over three rows with the cursor on the row after; Linux jobs only, the pull request lane included. What remains is an interactive shell end to end - a prompt, echoed input, a resize repainting - which is the bridge's and the page's half. Android's citation is host-side - the terminal crate, the service bridge cases (`service-terminal`) and the bundle's suites all run in the Android job, on its Linux host - so it proves the code the APK carries behaves, not the device's own PTY. Mosh is the exception on the same screen: it needs direct UDP reachability, so it refuses SSH jump tunnels and TCP proxies rather than quietly falling back (`crates/sshboss-engine/src/url_and_raw.rs`), and the page states the limit before one is opened (`source/gui/web/index.html`).",
       "acceptance": [
         "Open the embedded terminal against a real shell in a desktop session and show that what the shell wrote is what the screen renders, including a prompt the bridge recognizes (chunk 9).",
-        "Repeat it on a physical Android device, where the PTY and the foreground service are the device's own (chunk 11)."
+        "Repeat it on a physical Android device, where the PTY and the foreground service are the device's own (chunk 11).",
+        "Recorded at audit 8d1cbc6 (G6): a real PTY's output reaches the rendered screen on every Linux job; an interactive shell end to end, on a desktop and on a device, remains."
       ]
     },
     {
@@ -6160,7 +6191,8 @@
         ],
         "service": [
           "monitor_routes_validate_selection_and_never_expose_site_secrets",
-          "desktop_container_monitor_and_commands_are_encrypted_and_locked"
+          "desktop_container_monitor_and_commands_are_encrypted_and_locked",
+          "live_sftp_monitor_reads_this_machine_through_the_exec_channel"
         ],
         "service-monitor": [
           "cpu_deltas_topology_and_reconnect_reset",
@@ -6178,7 +6210,7 @@
           "backup_is_distribution_compatible_between_linux_windows_and_android"
         ]
       },
-      "gap": "Every polled host in these cases is a fixture. No case has read a real server's /proc/stat, /proc/meminfo, /proc/net/dev, lscpu, df -Pk, nvidia-smi, amd-smi or rocm-smi output through an authenticated SSH exec channel, so the parsers in crates/sshboss-service/src/monitor.rs - CPU deltas and topology, NVIDIA's old and new driver fields, AMD records joined by ID, ROCm bytes, wrapped df lines, nonced custom blocks, the outage threshold - are unit-tested against recorded text rather than a machine's own readings, and the bounded exec deadline and its 2 MiB cap are proven over the loopback SSH fixture in sshboss-proto, not against a server. GPU telemetry on a host that actually has a GPU, the outage notice and beep on a real desktop session, and the custom-metric approval question as a person meets it are unverified. Android's citation is host-side: ui-server-monitor and gui run in the Android job's npm test, and the service routes do not run there at all, so nothing here proves the device's own monitor.",
+      "gap": "The parsers - CPU deltas and topology, NVIDIA's old and new driver fields, AMD records joined by ID, ROCm bytes, wrapped df lines, nonced custom blocks, the outage threshold - are unit-tested against recorded text (`service-monitor`, ten cases); the vendor paths stay there, since no runner has a GPU. Since audit 8d1cbc6 (G4) one case reads a machine: `live_sftp_monitor_reads_this_machine_through_the_exec_channel` opens an SFTP session to the paramiko fixture, whose exec channel runs the probe in a real shell on the runner, requests `/api/monitor/sample`, and compares the snapshot's `MemTotal`, CPU count, hostname, uptime and root-disk size with the runner's own `/proc/meminfo`, `/proc/stat`, `/proc/sys/kernel/hostname`, `/proc/uptime` and `df -Pk /`; it runs in the pull request lane and the Debian job's live step. The bounded exec deadline and its 2 MiB cap are proven over the loopback SSH fixture in sshboss-proto, not against a server, and that case does not reach them either. GPU telemetry on a host that actually has a GPU, the outage notice and beep on a real desktop session, and the custom-metric approval question as a person meets it are unverified. Android's citation is host-side: ui-server-monitor and gui run in the Android job's npm test, and the service routes do not run there at all, so nothing here proves the device's own monitor.",
       "acceptance": [
         "Sample one real SSH server through the monitor's own routes and show that the readings the display renders are the readings that server's /proc and vendor tools report, on a host with a GPU and its vendor CLI present and on one without either.",
         "Stop a real server so a saved-site poll crosses the outage threshold, and show the notice, the beep and the recovery on a running desktop session rather than in jsdom."
@@ -6242,6 +6274,9 @@
         ],
         "engine-vault-staging": [
           "a_public_key_that_cannot_be_read_is_recorded_with_its_reason_and_drained"
+        ],
+        "service": [
+          "live_sftp_restored_interchange_authenticates_across_backends"
         ]
       },
       "verified_on": {
@@ -6249,7 +6284,8 @@
           "backup",
           "engine-script",
           "engine-vault-staging",
-          "ui-key-session"
+          "ui-key-session",
+          "service"
         ],
         "windows": [
           "backup",
@@ -6265,7 +6301,7 @@
           "ui-key-session"
         ]
       },
-      "gap": "Android emulator coverage includes same-install restore, saved-site and SSH-key-fixture recovery into a fresh vault, and fail-closed handling of a damaged recovery journal. SSH authentication with the restored key is exercised against a disposable fixture on the same emulator, not across physical devices or operating systems. Recovery of an interrupted transaction is exercised too: the harness force-stops the application mid-import and restarts it, and the cited case then meets a pending journal with configuration gated, a wrong password refused, and the original site set restored without the transaction's own site. At fe75acd that ran for the selective transaction and not for the full one, whose interruption the watcher missed, so the full transaction's recovery rested on run 46373659761 - the same watcher, fixture and journal byte for byte, in a green job whose only harness difference is a log annotation - rather than on a current master run; with the baseline fix it has run for both: the harness's `interrupt_and_recover` drives the selective and then the full transaction unconditionally, and the emulator step that runs them was green in master run 47552612091 on `287704f`. Cross-device and cross-OS portability and physical-device behavior remain unverified; Rust backup format tests run on CI hosts. The key-metadata report is pinned by `a_public_key_that_cannot_be_read_is_recorded_with_its_reason_and_drained`, which runs in every job and bounds the named examples while counting the rest - the paragraph here used to say it had run nowhere, because no key named that module. What no case can make is a configuration directory refusing a sidecar write, or an engine being handed an encrypted key it is entitled to read. Both decisions this raised are taken rather than left open. No passphrase prompt: the vault is optional storage for a pair the user supplies, completing the pair from an encrypted private half is a convenience rather than the point, and a prompt would ask for a secret in order to fill in metadata. No new field on the interchange reply either - it is counts only today, and a field the page does not render would be invisible - so the log the page already polls is the channel. The interruption watcher this harness depends on had a hole of its own, and the merge's own Android run found it: run 47480044404 failed with `WATCHER_NOTHING` for a directory holding one published key, because the watcher read its \"keys were already here\" baseline from inside the first stopped look - so a commit that landed in the lookup the watcher uses to stop the app was recorded as state the caller had left behind. The baseline is now read once, before the first lookup, and a directory that really did arrive dirty is reported as `WATCHER_STALE` rather than as a window that never opened. The cases that drove the watcher with 0.1 s-0.2 s timers now drive it by lookup count, so which lookup publishes the key and which removes the journal is the test's decision rather than the runner's speed.",
+      "gap": "Android emulator coverage includes same-install restore, saved-site and SSH-key-fixture recovery into a fresh vault, and fail-closed handling of a damaged recovery journal. SSH authentication with the restored key is exercised against a disposable fixture on the same emulator, not across physical devices or operating systems. Recovery of an interrupted transaction is exercised too: the harness force-stops the application mid-import and restarts it, and the cited case then meets a pending journal with configuration gated, a wrong password refused, and the original site set restored without the transaction's own site. At fe75acd that ran for the selective transaction and not for the full one, whose interruption the watcher missed, so the full transaction's recovery rested on run 46373659761 - the same watcher, fixture and journal byte for byte, in a green job whose only harness difference is a log annotation - rather than on a current master run; with the baseline fix it has run for both: the harness's `interrupt_and_recover` drives the selective and then the full transaction unconditionally, and the emulator step that runs them was green in master run 47552612091 on `287704f`. Cross-device and cross-OS portability and physical-device behavior remain unverified; Rust backup format tests run on CI hosts. The key-metadata report is pinned by `a_public_key_that_cannot_be_read_is_recorded_with_its_reason_and_drained`, which runs in every job and bounds the named examples while counting the rest - the paragraph here used to say it had run nowhere, because no key named that module. What no case can make is a configuration directory refusing a sidecar write, or an engine being handed an encrypted key it is entitled to read. Both decisions this raised are taken rather than left open. No passphrase prompt: the vault is optional storage for a pair the user supplies, completing the pair from an encrypted private half is a convenience rather than the point, and a prompt would ask for a secret in order to fill in metadata. No new field on the interchange reply either - it is counts only today, and a field the page does not render would be invisible - so the log the page already polls is the channel. The interruption watcher this harness depends on had a hole of its own, and the merge's own Android run found it: run 47480044404 failed with `WATCHER_NOTHING` for a directory holding one published key, because the watcher read its \"keys were already here\" baseline from inside the first stopped look - so a commit that landed in the lookup the watcher uses to stop the app was recorded as state the caller had left behind. The baseline is now read once, before the first lookup, and a directory that really did arrive dirty is reported as `WATCHER_STALE` rather than as a window that never opened. The cases that drove the watcher with 0.1 s-0.2 s timers now drive it by lookup count, so which lookup publishes the key and which removes the journal is the test's decision rather than the runner's speed. On the Linux host, `live_sftp_restored_interchange_authenticates_across_backends` exports an interchange backup from one service and imports it into another of the other kind (desktop to portable and back), then authenticates to the paramiko SSH fixture with the restored key in both directions. It had been gated on `SSHBOSS_LIVE_SFTP_BACKUP`, which no workflow set, so it had never run in CI; since audit 8d1cbc6 (G3) the pull request lane and the Debian job's live step set the gate, and a `ci_test_execution` rule refuses a live gate no workflow sets.",
       "acceptance": [
         "Test backup portability across real Linux, Windows and Android devices, including authentication with restored SSH keys on each destination.",
         "An interrupted full-restore transaction is recovered in a green run of the Android job (47552612091 on `287704f`, with the selective one before it); interrupted-restore recovery and the rest of this row on a physical device remain."

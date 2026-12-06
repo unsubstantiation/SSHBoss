@@ -1504,4 +1504,41 @@ mod tests {
         assert_eq!(f_src.title, f_dst.title);
         assert_eq!(f_src.modes, f_dst.modes);
     }
+
+    /// A real PTY's own output, read back through the kernel's line
+    /// discipline, lands in the rendered screen: util-linux's `script` runs
+    /// `sh` under a fresh PTY and relays the master's bytes, so the newlines
+    /// arrive as CR LF because the PTY turned them, not because this case
+    /// wrote them. The screen shows a line as written and a 200-column line
+    /// wrapped across three rows below it, with the cursor on the row after
+    /// them (audit 8d1cbc6, G6).
+    #[cfg(unix)]
+    #[test]
+    fn a_real_pty_output_reaches_the_rendered_screen() {
+        use std::process::Command;
+        let output = Command::new("script")
+            .args(["-q", "-e", "-f", "-c", "printf 'hello from the pty\\n'; head -c 200 /dev/zero | tr '\\0' x; printf '\\n'", "/dev/null"])
+            .output()
+            .expect("util-linux script, which runs the command under a PTY");
+        assert!(output.status.success(), "sh under the pty: {}", String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.stdout.starts_with(b"hello from the pty\r\n"),
+            "the pty's own line ending: {:?}",
+            &output.stdout[..24.min(output.stdout.len())]
+        );
+        let mut screen = screen(80, 24);
+        screen.advance(&output.stdout);
+        let text = screen.all_text();
+        let mut lines = text.lines();
+        assert_eq!(lines.next(), Some("hello from the pty"), "{text:?}");
+        let wrapped = lines.next().unwrap_or_default();
+        assert_eq!(wrapped.len(), 200, "the 200-column line reads back whole across its soft wraps: {wrapped}");
+        assert!(wrapped.chars().all(|c| c == 'x'), "{wrapped}");
+        // `all_text` trims the trailing newline, so nothing follows the line.
+        assert_eq!(lines.next(), None, "nothing follows the line but the pty's newline: {text:?}");
+        // The first line holds row 0; the 200 columns fill rows 1, 2 and 40 of
+        // row 3, and the newline after them moves the cursor to row 4.
+        let frame = screen.snapshot();
+        assert_eq!((frame.cursor.line, frame.cursor.column), (4, 0), "200 columns at 80 is three rows after the first line, then the newline");
+    }
 }

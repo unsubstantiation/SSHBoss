@@ -58,17 +58,33 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get install -y -qq --no-install-recommends \
-            cmake pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+            cmake pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+            python3-paramiko
 
       # The two commands the Debian job runs, for the same reason: a branch that
       # fails one of them should fail here, before it is merged, rather than in
       # the master run that follows the merge. `run_cargo_ci.py` is what turns a
       # failure into annotations a reader can act on.
+      # The service crate's live SFTP cases are the one live family whose
+      # fixture this runner has: source/linux/tests/TestSftpServer.py over
+      # paramiko and ssh-keygen. They used to be skipped here with every other
+      # `live_` case and run only in the Debian job, and one of them - gated on
+      # SSHBOSS_LIVE_SFTP_BACKUP - was set by nothing at all and had never run
+      # (audit 8d1cbc6, G3). The families whose fixtures need the Debian job's
+      # servers are still skipped by name.
+      # RUST_MIN_STACK is the Debian live step's own setting: the live SFTP
+      # cases recurse deeper than a test thread's default stack, and this
+      # step's first run of them (47626116475) overflowed and aborted the
+      # whole test binary before any later case ran.
       - name: Exercise the offline workspace unit tests
+        env:
+          SSHBOSS_LIVE_SFTP: "1"
+          SSHBOSS_LIVE_SFTP_BACKUP: "1"
+          RUST_MIN_STACK: "16777216"
         run: |
           set -euo pipefail
           python3 tools/run_cargo_ci.py cargo test -p sshboss-platform -p sshboss-types -p sshboss-i18n -p sshboss-crypto -p sshboss-proto -p sshboss-engine -p sshboss-terminal -p sshboss-tauri -- --nocapture
-          python3 tools/run_cargo_ci.py cargo test -p sshboss-service -- --nocapture --test-threads=1 --skip live_
+          python3 tools/run_cargo_ci.py cargo test -p sshboss-service -- --nocapture --test-threads=1 --skip live_s3 --skip live_ftp --skip live_webdav
 
       - name: Check the parity ledger and its repo-state suites
         run: |

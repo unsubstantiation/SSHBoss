@@ -14,7 +14,7 @@ const application = process.argv[3];
 // compare it with the directory the device reports for the installed package.
 const rootFile = process.argv[4];
 const phase = process.argv[5] || 'initial';
-assert.ok(['initial', 'backup-setup', 'interruption-export', 'interruption-import', 'full-interruption-import', 'interruption-recover', 'reopen-vault', 'tampered-key', 'tampered-sessions', 'backup-restore', 'portable-export', 'portable-setup', 'portable-import', 'portable-reopen', 'damaged-journal', 'saf-pick-start', 'saf-pick-finish', 'saf-reopen', 'share-fail', 'share-intent', 'bio-setup', 'bio-enroll-start', 'bio-enroll-finish', 'bio-unlock-start', 'bio-wrong-check', 'bio-unlock-finish', 'bio-invalidated'].includes(phase), 'unknown smoke phase');
+assert.ok(['initial', 'backup-setup', 'interruption-export', 'interruption-import', 'full-interruption-import', 'interruption-recover', 'reopen-vault', 'tampered-key', 'tampered-sessions', 'backup-restore', 'backup-roundtrip', 'portable-export', 'portable-setup', 'portable-import', 'portable-reopen', 'damaged-journal', 'saf-pick-start', 'saf-pick-finish', 'saf-reopen', 'share-fail', 'share-intent', 'bio-setup', 'bio-enroll-start', 'bio-enroll-finish', 'bio-unlock-start', 'bio-wrong-check', 'bio-unlock-finish', 'bio-invalidated'].includes(phase), 'unknown smoke phase');
 assert.ok(application && application.includes('.'), 'the harness must pass the application ID');
 const portableFile = process.argv[6];
 if (phase.startsWith('portable-') || ['interruption-export', 'interruption-import', 'full-interruption-import'].includes(phase)) assert.ok(portableFile, 'portable backup phase requires a private host file');
@@ -249,6 +249,52 @@ const expression = `
     if (!reopened.tab?.connected) throw new Error('Restored saved credentials cannot connect');
     const root = (await invoke('GET', '/api/status')).local_dir;
     return {root, backupRestore: true, restoreRefusals: true};
+  }
+  // The key/session export and import behind the site manager's dialog. The
+  // import is a restore-class route: it refuses with 409 while a remote tab is
+  // connected, a terminal is open or a connection attempt is pending. The
+  // initial phase keeps remote tabs open from earlier scenarios, so the first
+  // emulator run of this round trip there returned 409; this phase runs in a
+  // restarted process with the vault locked and no tab, and pins the refusal
+  // itself before the round trip.
+  async function verifyAndroidKeySessionRoundTrip() {
+    if ((await invoke('GET', '/api/vault/status')).vault !== 'locked') throw new Error('Expected a locked vault before the key/session round trip');
+    await invoke('POST', '/api/vault/unlock', {password: 'android smoke vault password'});
+    const root = (await invoke('GET', '/api/status')).local_dir;
+    await invoke('POST', '/api/sessions/save', {name: 'roundtrip-alpha', session: {protocol: 'sftp', host: '192.0.2.10', port: 2222, username: 'alice', local_dir: root, initial_dir: '/'}});
+    await invoke('POST', '/api/sessions/save', {name: 'roundtrip-beta', session: {protocol: 'sftp', host: '192.0.2.11', username: 'bob', local_dir: root, initial_dir: '/'}});
+    async function names() { return (await invoke('GET', '/api/sessions')).sessions.map(site => site.name).sort(); }
+    const before = JSON.stringify(await names());
+    if (!before.includes('roundtrip-alpha') || !before.includes('roundtrip-beta')) throw new Error('Round trip sites missing before export');
+    const exported = await invoke('POST', '/api/vault/export', {password: 'android roundtrip export password', plain_text: false, sessions: ['roundtrip-alpha', 'roundtrip-beta'], include_vault_keys: false, save_dir: ''});
+    if (!exported.success || typeof exported.data_base64 !== 'string' || exported.data_base64.length === 0) throw new Error('Key/session export returned no backup: ' + Object.keys(exported).join(','));
+    if (atob(exported.data_base64).includes('roundtrip-alpha')) throw new Error('Key/session export exposed a site name in plaintext');
+    let refused = false;
+    try { await invoke('POST', '/api/vault/import', {password: 'not the export password', data_base64: exported.data_base64, replace: false, sessions: ['roundtrip-alpha']}); }
+    catch (error) { refused = error.status === 400; }
+    if (!refused) throw new Error('Key/session import accepted another password');
+    if (JSON.stringify(await names()) !== before) throw new Error('Refused import altered saved sites');
+    const connected = await invoke('POST', '/api/tabs/open', {site_name: 'android-smoke-vault-site'});
+    if (!connected.tab?.connected) throw new Error('Cannot connect for the active-session import guard');
+    let restoreRefused = false;
+    try { await invoke('POST', '/api/vault/import', {password: 'android roundtrip export password', data_base64: exported.data_base64, replace: false, sessions: ['roundtrip-alpha', 'roundtrip-beta']}); }
+    catch (error) { restoreRefused = error.status === 409; }
+    if (!restoreRefused) throw new Error('Key/session import ran while a remote session was connected');
+    if (JSON.stringify(await names()) !== before) throw new Error('Refused restore altered saved sites');
+    await invoke('POST', '/api/tabs/close', {tab: connected.tab.id});
+    await invoke('POST', '/api/sessions/delete', {name: 'roundtrip-alpha'});
+    await invoke('POST', '/api/sessions/delete', {name: 'roundtrip-beta'});
+    if ((await names()).some(name => name.startsWith('roundtrip-'))) throw new Error('Round trip sites survived their deletion');
+    const restored = await invoke('POST', '/api/vault/import', {password: 'android roundtrip export password', data_base64: exported.data_base64, replace: false, sessions: ['roundtrip-alpha', 'roundtrip-beta']});
+    if (!restored.success || restored.imported !== 2 || restored.skipped_existing !== 0 || restored.ignored_entries !== 0) throw new Error('Key/session import did not restore both sites: ' + JSON.stringify(restored));
+    const restoredAlpha = (await invoke('GET', '/api/sessions')).sessions.find(site => site.name === 'roundtrip-alpha');
+    if (!restoredAlpha || restoredAlpha.host !== '192.0.2.10' || Number(restoredAlpha.port) !== 2222 || restoredAlpha.username !== 'alice') throw new Error('Restored site lost its HostName, Port or User: ' + JSON.stringify(restoredAlpha));
+    const restoredBeta = (await invoke('GET', '/api/sessions')).sessions.find(site => site.name === 'roundtrip-beta');
+    if (!restoredBeta || restoredBeta.host !== '192.0.2.11' || restoredBeta.username !== 'bob' || Number(restoredBeta.port) !== 22) throw new Error('Restored site lost its HostName, Port or User: ' + JSON.stringify(restoredBeta));
+    await invoke('POST', '/api/sessions/delete', {name: 'roundtrip-alpha'});
+    await invoke('POST', '/api/sessions/delete', {name: 'roundtrip-beta'});
+    if ((await names()).some(name => name.startsWith('roundtrip-'))) throw new Error('Round trip sites survived their cleanup');
+    return {root, keySessionRoundTrip: true, importRefusedWhileConnected: true, wrongPasswordRefused: true};
   }
   async function verifyAndroidBackupAcrossVaults() {
     const phase = ${JSON.stringify(phase)};
@@ -795,6 +841,7 @@ const expression = `
   if (['saf-pick-start', 'saf-pick-finish', 'saf-reopen'].includes(${JSON.stringify(phase)})) return await verifyAndroidGrantedSafEditing();
   if (['portable-export', 'portable-setup', 'portable-import', 'portable-reopen'].includes(${JSON.stringify(phase)})) return await verifyAndroidBackupAcrossVaults();
   if (${JSON.stringify(phase)} === 'backup-restore') return await verifyAndroidFullBackupRestore();
+  if (${JSON.stringify(phase)} === 'backup-roundtrip') return await verifyAndroidKeySessionRoundTrip();
   if (${JSON.stringify(phase)} === 'interruption-recover') return await verifyAndroidInterruptedImportRecovered();
   if (${JSON.stringify(phase)} === 'share-fail') return await verifyAndroidFailedShareRetained();
   if (${JSON.stringify(phase)} === 'share-intent') return await verifyAndroidIncomingShareIntent();
@@ -1205,25 +1252,9 @@ const expression = `
     if (importedShown.length !== 2 || !importedShown.includes('imported-alpha') || !importedShown.includes('imported-beta')) throw new Error('The page does not list the imported sites: ' + importedShown.join(', '));
     document.getElementById('siteSearchInput').value = '';
     renderSites();
-    // Export of the same two sites as an encrypted key/session backup, then
-    // their import back once they are deleted: the dialog's own two routes.
-    // The backup bytes are never put in an error message.
-    const exported = await invoke('POST', '/api/vault/export', {password: 'android site export smoke password', plain_text: false, sessions: ['imported-alpha', 'imported-beta'], include_vault_keys: false, save_dir: ''});
-    if (!exported.success || typeof exported.data_base64 !== 'string' || exported.data_base64.length === 0) throw new Error('Key/session export returned no backup: ' + Object.keys(exported).join(','));
-    let wrongPasswordRefused = false;
-    try { await invoke('POST', '/api/vault/import', {password: 'not the export password', data_base64: exported.data_base64, replace: false, sessions: ['imported-alpha']}); }
-    catch (error) { wrongPasswordRefused = error.status === 400; }
-    if (!wrongPasswordRefused) throw new Error('Key/session import accepted another password');
     await invoke('POST', '/api/sessions/delete', {name: 'imported-alpha'});
     await invoke('POST', '/api/sessions/delete', {name: 'imported-beta'});
-    if ((await names()).some(name => name.startsWith('imported-'))) throw new Error('Imported sites survived their deletion before the export was read back');
-    const restored = await invoke('POST', '/api/vault/import', {password: 'android site export smoke password', data_base64: exported.data_base64, replace: false, sessions: ['imported-alpha', 'imported-beta']});
-    if (!restored.success || restored.imported !== 2 || restored.skipped_existing !== 0 || restored.ignored_entries !== 0) throw new Error('Key/session import did not restore both sites: ' + JSON.stringify(restored));
-    const restoredAlpha = (await invoke('GET', '/api/sessions')).sessions.find(site => site.name === 'imported-alpha');
-    if (!restoredAlpha || restoredAlpha.host !== '192.0.2.10' || Number(restoredAlpha.port) !== 2222 || restoredAlpha.username !== 'alice') throw new Error('Restored site lost its HostName, Port or User: ' + JSON.stringify(restoredAlpha));
-    await invoke('POST', '/api/sessions/delete', {name: 'imported-alpha'});
-    await invoke('POST', '/api/sessions/delete', {name: 'imported-beta'});
-    if ((await names()).some(name => name.startsWith('imported-'))) throw new Error('Imported sites survived their deletion');
+    if ((await names()).some(name => name.startsWith('imported-'))) throw new Error('Imported sites survived their cleanup');
   }
   await verifyAndroidSiteManager();
   const locked = await invoke('POST', '/api/vault/lock');
@@ -1290,7 +1321,7 @@ for (let i = 0; i < 60 && stable < 2; i++) {
   if (stable < 2) await new Promise(resolve => setTimeout(resolve, 1000));
 }
 assert.equal(stable, 2, 'WebView did not become ready');
-const reply = await evaluate(expression, ['backup-restore', 'portable-export', 'portable-setup', 'portable-import', 'portable-reopen', 'interruption-export', 'interruption-import', 'full-interruption-import', 'interruption-recover'].includes(phase) ? 300000 : 120000);
+const reply = await evaluate(expression, ['backup-restore', 'backup-roundtrip', 'portable-export', 'portable-setup', 'portable-import', 'portable-reopen', 'interruption-export', 'interruption-import', 'full-interruption-import', 'interruption-recover'].includes(phase) ? 300000 : 120000);
 if (reply.error || reply.result?.exceptionDetails) throw new Error(JSON.stringify(reply));
 if (phase === 'initial') await verifyNavigationGuard(reply.result.result.value);
 socket.close();

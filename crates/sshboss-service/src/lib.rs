@@ -21997,6 +21997,79 @@ mod tests {
         }
     }
 
+    /// A real machine's readings through an authenticated exec channel. The
+    /// parsers had only recorded text; here the fixture's exec channel runs
+    /// the probe in a real shell on this host, and the snapshot is compared
+    /// with the same files and commands read directly (audit 8d1cbc6, G4).
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn live_sftp_monitor_reads_this_machine_through_the_exec_channel() {
+        if std::env::var_os("SSHBOSS_LIVE_SFTP").is_none() { return; }
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        struct Server(std::process::Child);
+        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        let tmp = std::env::temp_dir().join(format!("sshboss-live-monitor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let remote = tmp.join("remote"); let local = tmp.join("local");
+        for p in [&remote, &local] { std::fs::create_dir_all(p).unwrap(); }
+        let server_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestSftpServer.py");
+        let child = Command::new("/usr/bin/python3").arg(server_path).env("SSHBOSS_TEST_PORT", "0").env("SSHBOSS_TEST_ROOT", &remote).env("SSHBOSS_TEST_WRITE_DELAY", "0.01").env("SSHBOSS_TEST_READ_DELAY", "0.005")
+            .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let mut server = Server(child);
+        let mut line = String::new();
+        BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let port: u16 = line.trim().strip_prefix("READY ").expect("SFTP server failed to start").parse().unwrap();
+        let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+        let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
+        let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "sftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": local, "initial_dir": "/"}}))).await;
+        assert_eq!(open.status, 409, "{}", open.payload);
+        let challenge = &open.payload["challenge"];
+        let id = challenge["tab"].as_u64().unwrap();
+        let fingerprint = challenge["fingerprint"].as_str().unwrap().to_string();
+        let connected = svc.dispatch_async(request("/api/tabs/verify", json!({"tab": id, "role": "destination", "fingerprint": fingerprint, "remember": false}))).await;
+        assert_eq!(connected.status, 200, "{}", connected.payload);
+        let sample = svc.dispatch_async(request("/api/monitor/sample", json!({"tabs": [id]}))).await;
+        assert_eq!(sample.status, 200, "{}", sample.payload);
+        let reading = &sample.payload["samples"][0];
+        assert_eq!(reading["status"], "ok", "{}", sample.payload);
+        assert!(reading["error"].as_str().unwrap_or("").is_empty(), "{}", sample.payload);
+        let snapshot = &reading["snapshot"];
+        // The same files the fixture's shell read for the probe, read directly.
+        let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap();
+        let mem_total_kib: u64 = meminfo.lines().find_map(|l| l.strip_prefix("MemTotal:"))
+            .map(|rest| rest.trim().trim_end_matches(" kB").trim().parse().unwrap()).unwrap();
+        assert_eq!(snapshot["memory"]["total_bytes"].as_u64(), Some(mem_total_kib * 1024), "MemTotal through the channel");
+        let stat = std::fs::read_to_string("/proc/stat").unwrap();
+        let cpus = stat.lines().filter(|l| l.starts_with("cpu") && l.as_bytes().get(3).is_some_and(u8::is_ascii_digit)).count() as u64;
+        assert_eq!(snapshot["cpu"]["logical_count"].as_u64(), Some(cpus), "/proc/stat through the channel");
+        let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+        assert_eq!(snapshot["hostname"].as_str(), Some(hostname.trim()));
+        let uptime: f64 = std::fs::read_to_string("/proc/uptime").unwrap().split_whitespace().next().unwrap().parse().unwrap();
+        let reported = snapshot["uptime_seconds"].as_f64().unwrap();
+        assert!(reported > 0.0 && reported <= uptime + 1.0, "uptime {reported} against /proc/uptime {uptime}");
+        if Command::new("lscpu").arg("-p=CPU").output().is_ok_and(|o| o.status.success()) {
+            assert!(!snapshot["cpu"]["model"].as_str().unwrap_or("").is_empty(), "lscpu's model name reached the snapshot: {}", snapshot["cpu"]);
+        }
+        // The root file system as `df -Pk /` names it. The snapshot drops pseudo
+        // filesystems by the parser's own list, which this case does not copy:
+        // the size is compared where the root is a /dev device and skipped,
+        // saying so, anywhere else.
+        let df = Command::new("df").args(["-Pk", "/"]).output().unwrap();
+        let df_line = String::from_utf8_lossy(&df.stdout).lines().nth(1).expect("df -Pk / printed one line").to_string();
+        let df_fields: Vec<&str> = df_line.split_whitespace().collect();
+        if df_fields[0].starts_with("/dev/") {
+            let total_bytes: u64 = df_fields[1].parse::<u64>().unwrap() * 1024;
+            let root = snapshot["disks"].as_array().unwrap().iter().find(|d| d["mount"] == "/")
+                .unwrap_or_else(|| panic!("the snapshot lists no root mount: {}", snapshot["disks"]));
+            assert_eq!(root["total_bytes"].as_u64(), Some(total_bytes), "df -Pk / through the channel");
+        } else {
+            eprintln!("the root file system is {}, not a /dev device; its size is not compared", df_fields[0]);
+        }
+        assert!(reading["latency_ms"].as_u64().unwrap() < 60_000, "{}", reading);
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn live_sftp_connection_hostkey_upload_download() {
