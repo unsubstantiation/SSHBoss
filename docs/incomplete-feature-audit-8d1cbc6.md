@@ -273,4 +273,45 @@ binding at all. Linux jobs only, the pull request lane included.
 
 ### Final state
 
-(to be written)
+**Pulled from the runs, not predicted:** the host-key live case needs the
+Debian live step's stack (`RUST_MIN_STACK=16777216`, now in the lane and pinned
+by a test); the PTY case's first run failed on two counting assertions of mine
+(all_text trims the trailing newline, so nothing follows the line; the first
+line holds row 0, so the 200 columns fill rows 1 to 3 and the newline lands
+the cursor on row 4) - corrected in `eb3537f`, green in the lane on that
+commit.
+
+**G1:** the first run of `verifyAndroidKeySessionRoundTrip` is master's
+Android job on this merge (the `backup-roundtrip` phase, no tab open).
+
+**G2:** the two new checker suites and the pin test are green in the lane
+(47626116475, 47628229647). The Windows script itself runs only in master's
+Windows job (three invocations in the vault smoke, green at the baseline in
+47619120481); on Android the UID attribution is the tree by construction.
+
+**G state:** the host-key case is green in the lane on `eb3537f` (47629563910,
+job 146018713784) and passed in master's Debian live step at the baseline; the
+interchange case and G4's monitor case got their first CI run there, in the
+same green job. The lane skips live_s3/live_ftp/live_webdav by name, and those
+three plus the SFTP cases are the service crate's live cases, so the lane's
+live run is exactly the SFTP suite.
+
+**G4:** first run green in the lane on `eb3537f`; it also runs in master's
+Debian live step.
+
+**G5:** the Unix side is green in the lane on `eb3537f`; the Windows doubles'
+semantics were checked here by running the same Python one-liners on this
+machine (append after CRLF, a delayed rename-save, a server change then a
+save) - the cases themselves first run in master's Windows job on this merge.
+
+**G6:** green in the lane on `eb3537f` after the counting fix; Linux only
+(`#[cfg(unix)]`, util-linux `script`).
+
+**G7:** decisions recorded above; nothing to run.
+
+**Deferred class** (unchanged): Kerberos cross-realm/expired credentials, the
+SAF rows, the GSSAPI review, `desktop.remote` RDP/VNC/SPICE,
+`scp.curl-file-transfer` recursive streams, physical devices, a Kotlin compile
+in the pull request lane, X11/Waypipe over a jump host, the Windows
+session-backed automation route, the SFTP v3 empty-directory-replace window.
+The ledger stands at 73 verified / 43 partial / 3 missing.
