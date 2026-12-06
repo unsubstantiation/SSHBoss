@@ -20,7 +20,9 @@ The merge commit's three build workflows — Debian, Android and Windows —
 `name:`, employed no job, and reports "This run likely failed because of a
 workflow file issue". All three were green at the previous master commit, and
 the two workflows the previous audit did not touch (X2Go, backup portability)
-started normally on the same commit. The cause is in the C2 epoch guard: its
+ran green on the same commit — so the committed lockfile and the `--locked`
+pin build on master, and the C4/C8 Rust compiles there; only the three
+guard-touched files are down. The cause is in the C2 epoch guard: its
 `echo` interpolates `'${{SOURCE_DATE_EPOCH}}'`, which is GitHub Actions
 *expression* syntax with an unknown named-value, so the file fails to load; and
 its bash group is spelled `{{` … `}}`, which bash reads as a command named
