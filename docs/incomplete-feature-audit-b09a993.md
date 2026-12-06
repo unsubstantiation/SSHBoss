@@ -135,4 +135,91 @@ or *with* a refusing console; an independent security reviewer.
 
 ## 4. Execution record
 
-(records are appended as each chunk lands)
+### H1 — the proxy live half (`984759b`)
+
+`live_proxy_sessions_are_carried_through_socks5_and_http_connect` in
+`crates/sshboss-service/src/lib.rs`, `cfg(target_os = "linux")`, gated on
+`SSHBOSS_LIVE_PROXY`. Three fixtures are spawned - the paramiko SFTP server,
+a SOCKS5 proxy and an HTTP CONNECT proxy, each `TestProxyServer.py` process
+with `proxyuser:proxypass` - and a tab is opened through each proxy in turn.
+The fixture was run here against curl first, since it needs nothing but the
+stdlib: SOCKS5 gave 200 through the right credential and exit 97 on the wrong
+one, HTTP CONNECT gave 200 and exit 56, and the report lines were `AUTH
+proxyuser`, `CONNECT 127.0.0.1:<port>` and, alone, `REJECT wrong-password`.
+Loopback is bypassed by default (`host_bypassed_by_proxy`), so the case sets
+`proxy_localhost`; the dialer's HTTP path sends its Basic credential on the
+first CONNECT, which is what the fixture judges. The gate is set by the lane
+and the Debian live step and the triggers test pins it there and in the
+registry; the `sessions.proxy-settings` row cites the case on Linux and its
+gap says what runs and what remains. First run: the lane on this pull request.
+
+### H2 — every live family in the lane (`76b9fff`)
+
+`python3-pyftpdlib` joins the lane's install line; `SSHBOSS_LIVE_WEBDAV`,
+`SSHBOSS_LIVE_FTP`, `SSHBOSS_LIVE_FTPES`, `SSHBOSS_LIVE_FTPS_IMPLICIT` and
+`SSHBOSS_LIVE_S3` join its env; the service line loses its three `--skip`s.
+The fixtures were read before the change: `TestDavServer.py` and
+`TestS3Server.py` import nothing outside the stdlib, `TestFtpServer.py` needs
+`pyftpdlib` and reads its certificate from `source/linux/tests/fixtures`; the
+Debian job, green at the baseline, installs the same package for the same
+step. The triggers test now pins that nothing is skipped. First run: the lane
+on this pull request.
+
+### H3 — the client key in force (`4006f12`)
+
+`live_sftp_session_connects_with_the_client_key_raw_setting_in_force` beside
+H1's case, gated on `SSHBOSS_LIVE_SFTP`. `ssh-keygen -t ed25519 -N ""` makes
+the key; the public half goes to `ROOT/.ssh/authorized_keys`, which the
+fixture's `check_auth_publickey` reads; the private path is the session's
+`keyfile`, which `parse_gui_session_spec` carries and `sshboss-proto` reads at
+connect time (`private_key_path`), trying the key before the agent and the
+password. The control opens the same session without `keyfile` and with
+`wrongpass` - the fixture's `check_auth_password` accepts nothing else - and
+expects a 400; the keyed open expects the 409 challenge, then a connected,
+listing tab. The `sessions.rawsettings` row cites it on Linux. First run: the
+lane on this pull request.
+
+### H4 — symlink creation on Windows (`4006f12`)
+
+`local_symlink_creation_links_leaves` becomes `cfg(any(unix, windows))`. On
+Windows a `cfg(windows)` block after the first `/api/local/link` call skips
+the case only when the reply carries the product's own sentence ("may not
+create symbolic links", from `explained_symlink_refusal`; the route returns it
+as a 400 with the text under `error`); every other failure still fails the
+case, and a granted runner reads both links back as on Unix. The baseline's
+Windows notice is the reason: that runner created a directory link in a plain
+directory. First Windows run: master's Windows job on this merge.
+
+### H5 — the Windows console half (this commit)
+
+`crates/sshboss-platform/tests/console_handling.rs`, `#![cfg(windows)]`, with
+`windows_console_control_handler_is_granted_for_watch_loops`: it calls
+`install_cli_signal_handlers()` and asserts the sentence vector is empty. It
+is a new ledger suite, `platform-console`, with a `CASE_SOURCES` entry, a
+place in the suite regex list and a description under the Windows platform;
+the `platform.posix-runtime-services` row cites it on Windows and its gap
+says what the first run answers either way. First run: master's Windows job
+on this merge - green means granted, red prints the refusal's sentence.
+
+### H6 — the interactive shell's prompt (this commit)
+
+`an_interactive_shell_prompt_and_echoed_input_reach_the_rendered_screen` at
+the end of `crates/sshboss-terminal/src/lib.rs`, `cfg(unix)`: `script -q -e
+-f -c "sh -i" /dev/null` with `echo …` and `exit` on stdin. Run here three
+times: the output was identical each time (`echo …`, `exit`, `$ hello from the
+interactive shell`, `$ `), but the prompt/echo order is a race between the
+line discipline and the shell, so the case asserts only an output line that
+ends with the text and never contains `echo `, and a `$ ` or `# ` prompt; the
+cursor is deliberately not asserted. The `platform.terminal-and-console` row
+cites it beside G6's case. First run: the lane's Linux job on this pull
+request.
+
+### H7 — decisions
+
+Recorded in §2; no code. The Windows symlink privilege is now exercised
+rather than assumed, and a runner that refuses it - or refuses a console -
+remains nobody's to test here.
+
+### Final state
+
+(written after the runs)

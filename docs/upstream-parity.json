@@ -207,7 +207,8 @@
           "engine-vault-material": "crates/sshboss-engine/src/vault_material.rs - decrypted material that cannot be removed is kept for the service to report, recovery removes only abandoned stages, a stage dropped without a coordinator still removes its own material, and recovery leaves a live other process alone.",
           "automation-actions": "tools/tests/test_automation_actions.py - every action the channel document names must match a (method, path) arm the service dispatches, so a renamed route fails instead of leaving the document describing an API that no longer exists.",
           "android-manifest": "tools/tests/test_android_application_id.py - the generated Android project as tools/prepare_android_project.py writes it: the application id and its single definition, the native bridge copied and registered, the outgoing share provider private and the prepare step idempotent, the foreground service's data-sync type, timeout and resume intent, the devtools gate, and one ACTION_VIEW intent filter (DEFAULT plus BROWSABLE) for exactly the schemes url_registration::SCHEMES accepts and never http or https - pinned against the Python list by parity with the Rust constant and against the generated manifest after two preparation runs. These cases prove the text the APK is built from; they do not prove a device resolves the filter, which needs a tap on a running system.",
-          "windows-native-listeners": "tools/check_windows_native_listeners.ps1 - the Windows listener check that tools/windows_container_gui_smoke.ps1 invokes three times against the running window in the Windows job's vault smoke step: the activation record's owner-only DACL, 127.0.0.1 endpoint and 64-hex token, the window owning exactly one listener on that port, every process in the GUI tree (walked through Win32_Process parent links, WebView2 helpers included) listening on loopback only, and the unauthenticated HTTP and wrong-token ACTIVATE probes meeting silence. Its cases are its refusals. Green in master run 47619120481 at 8d1cbc6; it has no live-child case and no single-call sampling window."
+          "windows-native-listeners": "tools/check_windows_native_listeners.ps1 - the Windows listener check that tools/windows_container_gui_smoke.ps1 invokes three times against the running window in the Windows job's vault smoke step: the activation record's owner-only DACL, 127.0.0.1 endpoint and 64-hex token, the window owning exactly one listener on that port, every process in the GUI tree (walked through Win32_Process parent links, WebView2 helpers included) listening on loopback only, and the unauthenticated HTTP and wrong-token ACTIVATE probes meeting silence. Its cases are its refusals. Green in master run 47619120481 at 8d1cbc6; it has no live-child case and no single-call sampling window.",
+          "platform-console": "crates/sshboss-platform/tests/console_handling.rs - the Windows console half of the watch loops' interrupt handling: `install_cli_signal_handlers` is called on the runner itself and must report no handler it could not install; a refusal would be the product's own sentence. Windows-only (the file is cfg(windows)); audit b09a993, H5."
         },
         "not_runnable": {
           "engine-kerberos": "Linux-only: the test file is `#![cfg(target_os = \"linux\")]`, so it compiles to zero tests in the Windows job's `cargo test --workspace`, and no Windows step builds the KDC and privileged sshd fixture the case needs",
@@ -5076,6 +5077,9 @@
         ],
         "platform-signals": [
           "posix_watch_signal_handlers_are_isolated_and_restore_defaults"
+        ],
+        "platform-console": [
+          "windows_console_control_handler_is_granted_for_watch_loops"
         ]
       },
       "verified_on": {
@@ -5086,15 +5090,16 @@
           "platform-signals"
         ],
         "windows": [
-          "unit",
-          "proto-ssh"
+          "platform-console",
+          "proto-ssh",
+          "unit"
         ],
         "android": [
           "unit",
           "platform-linux"
         ]
       },
-      "gap": "Linux host tests cover isolated signal handling as well as filesystem/configuration, and Linux/Windows tests cover bounded mock-SSH exec output. Local child stdout/stderr capture, real SSH servers, Windows console control events, and Android runtime behavior remain unverified. The handler install itself runs in CI - `posix_watch_signal_handlers_are_isolated_and_restore_defaults` asserts that every handler is accepted - but the failure report cannot be provoked anywhere: nothing a runner can do makes `sigaction` or `SetConsoleCtrlHandler` refuse, so the sentences the code returns stay unread. The two terminal-mode warnings need a terminal that refuses a mode change, which no runner with a piped stdin can produce, and the Windows console half - whether the handler is granted or refused in a watch loop, and what the user is told either way - has never run on any runner. The local-shell surface this row used to ask for a test of is gone: `run_local_shell_command`, `stderr_is_terminal` and `launch_gui_application` had no caller in the product, no route, no menu entry and no case, and they were removed rather than tested - a GUI-only distribution never runs a local shell command, so there was no capture to verify.",
+      "gap": "Linux host tests cover isolated signal handling as well as filesystem/configuration, and Linux/Windows tests cover bounded mock-SSH exec output. Local child stdout/stderr capture, real SSH servers, Windows console control events, and Android runtime behavior remain unverified. The handler install itself runs in CI - `posix_watch_signal_handlers_are_isolated_and_restore_defaults` asserts that every handler is accepted - but the failure report cannot be provoked anywhere: nothing a runner can do makes `sigaction` or `SetConsoleCtrlHandler` refuse, so the sentences the code returns stay unread. The two terminal-mode warnings need a terminal that refuses a mode change, which no runner with a piped stdin can produce, and the Windows console half - whether the handler is granted or refused in a watch loop, and what the user is told either way - had never run on any runner until audit b09a993 (H5): `windows_console_control_handler_is_granted_for_watch_loops` calls `install_cli_signal_handlers` on the Windows runner itself and fails with the product's own sentence if any handler is refused, so master's Windows job on that merge answers it one way or the other; a runner whose console refuses is still nobody's to test here, since the hosted one is the only Windows host. The local-shell surface this row used to ask for a test of is gone: `run_local_shell_command`, `stderr_is_terminal` and `launch_gui_application` had no caller in the product, no route, no menu entry and no case, and they were removed rather than tested - a GUI-only distribution never runs a local shell command, so there was no capture to verify.",
       "acceptance": [
         "Keep local child-process capture out of the product: nothing in a GUI-only distribution runs a local shell command, and the unreachable helper that would have was removed rather than tested.",
         "Validate Windows console control events and relevant Android runtime behavior on real hosts and devices."
@@ -5121,7 +5126,8 @@
           "scrolling_keeps_history_and_reports_the_offset",
           "a_selection_copies_the_cells_the_window_named",
           "the_window_title_follows_the_stream",
-          "a_real_pty_output_reaches_the_rendered_screen"
+          "a_real_pty_output_reaches_the_rendered_screen",
+          "an_interactive_shell_prompt_and_echoed_input_reach_the_rendered_screen"
         ],
         "service-terminal": [
           "recognizes_split_prompt_only_after_input_and_once_per_submission",
@@ -5173,7 +5179,7 @@
           "ui-terminal-renderer"
         ]
       },
-      "gap": "No case drives a real shell end to end. The terminal crate is the screen model, the bridge cases are the dispatch side, the page cases run in jsdom against a stubbed backend, and the bundle's renderer and input cases paint synthetic frames through the real renderer and encode real keys - so the screen, the key path and the polling are each covered on their own, and and since audit 8d1cbc6 (G6) one case reads a PTY's own output into the rendered screen: util-linux's `script` runs `sh` under a fresh PTY and relays the master's bytes - newlines turned to CR LF by the line discipline, not by the case - through `TerminalScreen::advance`, and the screen shows the line as written and a 200-column line wrapped over three rows with the cursor on the row after; Linux jobs only, the pull request lane included. What remains is an interactive shell end to end - a prompt, echoed input, a resize repainting - which is the bridge's and the page's half. Android's citation is host-side - the terminal crate, the service bridge cases (`service-terminal`) and the bundle's suites all run in the Android job, on its Linux host - so it proves the code the APK carries behaves, not the device's own PTY. Mosh is the exception on the same screen: it needs direct UDP reachability, so it refuses SSH jump tunnels and TCP proxies rather than quietly falling back (`crates/sshboss-engine/src/url_and_raw.rs`), and the page states the limit before one is opened (`source/gui/web/index.html`).",
+      "gap": "No case drives a real shell end to end. The terminal crate is the screen model, the bridge cases are the dispatch side, the page cases run in jsdom against a stubbed backend, and the bundle's renderer and input cases paint synthetic frames through the real renderer and encode real keys - so the screen, the key path and the polling are each covered on their own, and and since audit 8d1cbc6 (G6) one case reads a PTY's own output into the rendered screen: util-linux's `script` runs `sh` under a fresh PTY and relays the master's bytes - newlines turned to CR LF by the line discipline, not by the case - through `TerminalScreen::advance`, and the screen shows the line as written and a 200-column line wrapped over three rows with the cursor on the row after; Linux jobs only, the pull request lane included. Since audit b09a993 (H6) an interactive shell is on the screen too: `sh -i` under the same `script` prints its `$ ` prompt and the line discipline echoes the typed command, and the case asserts the two facts that hold whichever comes first - the command's output as a line that is not the echo, and the prompt - since prompt and echo race each other; the cursor is not asserted. A resize repainting remains the page's half, and a real remote shell end to end remains the bridge's. Android's citation is host-side - the terminal crate, the service bridge cases (`service-terminal`) and the bundle's suites all run in the Android job, on its Linux host - so it proves the code the APK carries behaves, not the device's own PTY. Mosh is the exception on the same screen: it needs direct UDP reachability, so it refuses SSH jump tunnels and TCP proxies rather than quietly falling back (`crates/sshboss-engine/src/url_and_raw.rs`), and the page states the limit before one is opened (`source/gui/web/index.html`).",
       "acceptance": [
         "Open the embedded terminal against a real shell in a desktop session and show that what the shell wrote is what the screen renders, including a prompt the bridge recognizes (chunk 9).",
         "Repeat it on a physical Android device, where the PTY and the foreground service are the device's own (chunk 11).",
