@@ -307,6 +307,26 @@ class WorkflowTriggerTests(unittest.TestCase):
             self.assertIn('[expression]', completed.stdout)
             self.assertIn('expecting "IDENT"', completed.stdout)
 
+    def test_the_pull_request_lane_checks_the_gui_crate_for_the_android_target(self):
+        """Every android-gated module is compiled before a merge, not only by
+        master's Android job. Nothing from PR #206 had reached a compiler when
+        it merged (audit 80f5367, F2): the Linux job never compiles the
+        `target_os = "android"` branches, and the Android job had not loaded.
+        The GUI crate pulls in the four crates that carry such branches, and
+        `native-shell` is the feature the plugin bridge sits under."""
+        text = (WORKFLOWS / PULL_REQUEST_WORKFLOW).read_text(encoding='utf-8')
+        job = text[text.index('  android-target:'):]
+        self.assertIn('targets: aarch64-linux-android', job)
+        self.assertIn('cargo check --locked --target aarch64-linux-android -p sshboss-tauri --features native-shell', job)
+        self.assertIn('CC_aarch64_linux_android=', job, 'ring is built from C for the target; without a cross compiler the check cannot start')
+        self.assertIn('python3 tools/run_cargo_ci.py cargo check', job, 'a compile error must reach the reader as an annotation')
+        self.assertNotIn('cargo build', job, 'the check compiles and stops: nothing links and no APK is produced here')
+        # The feature the check turns on is the one the Android build turns on.
+        android = (WORKFLOWS / 'android-build.yml').read_text(encoding='utf-8')
+        self.assertIn('--features native-shell', android)
+        tauri = (ROOT / 'crates/sshboss-tauri/src/android.rs').read_text(encoding='utf-8')
+        self.assertIn('#[cfg(all(target_os = "android", feature = "native-shell"))]', tauri)
+
     def test_only_one_workflow_runs_on_pull_requests(self):
         allowed = sorted(path.name for path in workflow_files()
                          if 'pull_request' in trigger_names(path.read_text(encoding='utf-8')))
