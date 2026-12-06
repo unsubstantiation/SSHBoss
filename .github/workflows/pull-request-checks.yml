@@ -72,10 +72,15 @@ jobs:
       # SSHBOSS_LIVE_SFTP_BACKUP - was set by nothing at all and had never run
       # (audit 8d1cbc6, G3). The families whose fixtures need the Debian job's
       # servers are still skipped by name.
+      # RUST_MIN_STACK is the Debian live step's own setting: the live SFTP
+      # cases recurse deeper than a test thread's default stack, and this
+      # step's first run of them (47626116475) overflowed and aborted the
+      # whole test binary before any later case ran.
       - name: Exercise the offline workspace unit tests
         env:
           SSHBOSS_LIVE_SFTP: "1"
           SSHBOSS_LIVE_SFTP_BACKUP: "1"
+          RUST_MIN_STACK: "16777216"
         run: |
           set -euo pipefail
           python3 tools/run_cargo_ci.py cargo test -p sshboss-platform -p sshboss-types -p sshboss-i18n -p sshboss-crypto -p sshboss-proto -p sshboss-engine -p sshboss-terminal -p sshboss-tauri -- --nocapture

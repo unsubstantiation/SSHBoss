@@ -222,9 +222,15 @@ single-quoted: the rule reads either quote style, and a case pins that). The
 pull request lane installs `python3-paramiko`, sets both SFTP gates on its
 test step and skips `live_s3`, `live_ftp` and `live_webdav` by name instead
 of every `live_` case; the Debian step sets the backup gate too. The triggers
-test pins the lane; the backup row cites the interchange case. The lane's run
-on this pull request is the first CI run of that case and of the SFTP live
-cases in this lane; its verdict is below.
+test pins the lane; the backup row cites the interchange case.
+
+**The lane's first run of them (47626116475) aborted:** the step had the
+Debian live step's gates but not its stack - `RUST_MIN_STACK=16777216` is set
+only there - and `live_sftp_connection_hostkey_upload_download` overflowed its
+thread's default stack, so the whole test binary died with SIGABRT before any
+later case ran; the annotation's last line names the thread and the signal.
+The lane now sets the same stack size and the triggers test pins it. The
+interchange case's verdict is the next run's.
 
 ### G4 — a real machine's readings through the exec channel (done; first run is the lane's)
 

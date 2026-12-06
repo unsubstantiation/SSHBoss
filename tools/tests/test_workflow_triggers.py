@@ -345,6 +345,10 @@ class WorkflowTriggerTests(unittest.TestCase):
         step = step[:step.index('\n      - name:') if '\n      - name:' in step else len(step)]
         self.assertIn('SSHBOSS_LIVE_SFTP: "1"', step)
         self.assertIn('SSHBOSS_LIVE_SFTP_BACKUP: "1"', step)
+        # The live SFTP cases need the stack the Debian live step gives them:
+        # at a test thread's default they overflowed and aborted the binary
+        # (run 47626116475), taking every later case with them.
+        self.assertIn('RUST_MIN_STACK: "16777216"', step)
         self.assertNotIn('--skip live_\n', step, 'the live families are skipped by name, not wholesale')
         for family in ('live_s3', 'live_ftp', 'live_webdav'):
             self.assertIn(f'--skip {family}', step, f'{family} has no fixture on this runner')
