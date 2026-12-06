@@ -765,34 +765,54 @@ class InventoryTests(unittest.TestCase):
         self.assertIn("mid-restore", description,
                       "the suite description has to say the smoke interrupts restores")
 
-    def test_the_site_manager_phase_drives_filter_sort_import_and_export(self):
-        """The row's remaining emulator behaviours are in the named phase.
+    def test_the_site_manager_phase_drives_filter_sort_and_openssh_import(self):
+        """The row's remaining emulator behaviours are in the named phases.
 
         `sessions.site-manager` asked for the packaged smoke to drive site
-        import and export and the list's filter and sort; the phase that
-        already drove rename, connection and deletion now drives them too
-        (audit 80f5367, F4). Pinned here because the phase runs only in
-        master's Android job: the filter and sort go through the page's own
-        `renderSites()`, not the service listing; the import is scanned
-        first and its commit carries that scan's fingerprint; the export is
-        read back after deletion through the dialog's two routes.
+        import and export and the list's filter and sort (audit 80f5367, F4).
+        The phase that already drove rename, connection and deletion now
+        drives the filter and sort through the page's own `renderSites()` and
+        an OpenSSH-config import scanned first and committed under that
+        scan's fingerprint. The key/session export and import live in their
+        own phase, `backup-roundtrip`: the import is a restore-class route
+        that refuses with 409 while a remote tab is connected, and the
+        initial phase keeps remote tabs open - its first emulator run
+        (master run 47619120453) returned exactly that 409. Pinned here
+        because the phases run only in master's Android job.
         """
         smoke = (ROOT / "tools/android_emulator_smoke.mjs").read_text(encoding='utf-8')
         phase = smoke[smoke.index('async function verifyAndroidSiteManager()'):smoke.index('await verifyAndroidSiteManager();')]
         for needle in ["await loadSessions();", "renderSites();", "getElementById('siteSearchInput')",
                        "getElementById('siteSortSelect')", "sortBox.value = 'recent'", "filterBox.value = 'teamwork'",
                        "'No matching sessions.'", "scan_only: true", "fingerprint: record.fingerprint",
-                       "names: ['imported-alpha', 'imported-beta']", "'/api/vault/export'", "'/api/vault/import'",
-                       "error.status === 409", "restored.imported !== 2"]:
+                       "names: ['imported-alpha', 'imported-beta']", "error.status === 409"]:
             self.assertIn(needle, phase, needle)
+        # The restore-class routes stay out of the initial phase, where a
+        # remote tab is connected by the time the site manager runs.
+        self.assertNotIn("'/api/vault/import'", phase, 'the key/session import is a restore-class route')
+        self.assertNotIn("'/api/vault/export'", phase, 'the export travels with its import')
         self.assertIn("siteFilterSort: true, siteImport: true", smoke, 'the summary names both behaviours')
+        roundtrip = smoke[smoke.index('async function verifyAndroidKeySessionRoundTrip()'):]
+        roundtrip = roundtrip[:roundtrip.index('\n  }\n')]
+        for needle in ["vault !== 'locked'", "'/api/vault/export'", "'/api/vault/import'", "plain_text: false",
+                       "error.status === 400", "'/api/tabs/open'", "error.status === 409", "'/api/tabs/close'",
+                       "restored.imported !== 2", "restoredAlpha.port) !== 2222", "restoredBeta.port) !== 22",
+                       "importRefusedWhileConnected: true"]:
+            self.assertIn(needle, roundtrip, needle)
         # No backup bytes in a failure message: the export reply is reduced to
         # its keys before it is ever printed.
-        self.assertNotIn('JSON.stringify(exported)', phase)
+        self.assertNotIn('JSON.stringify(exported)', roundtrip)
+        self.assertIn("=== 'backup-roundtrip') return await verifyAndroidKeySessionRoundTrip();", smoke, 'the phase is dispatched')
+        self.assertIn("['backup-restore', 'backup-roundtrip', 'portable-export'", smoke, 'the phase gets the long evaluation timeout')
+        self.assertIn("'backup-roundtrip'", smoke.splitlines()[16], 'the phase is in the accepted list')
+        harness = (ROOT / "tools/android_emulator_smoke.sh").read_text(encoding='utf-8')
+        self.assertIn("restart_and_run backup-roundtrip", harness, 'the backup path runs it in a restarted process')
         inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding='utf-8'))
         row = next(r for r in inventory["capabilities"] if r["id"] == "sessions.site-manager")
         self.assertIn("verifyAndroidSiteManager", row["checks"]["android-emulator"])
+        self.assertIn("verifyAndroidKeySessionRoundTrip", row["checks"]["android-emulator"])
         self.assertIn("filter and sort", row["gap"])
+        self.assertIn("47619120453", row["gap"], 'the row names the run that refused the first placement')
         self.assertIn("F4", row["acceptance"][0])
 
     def test_an_emulator_phase_no_row_can_cite_is_declared_a_fixture(self):

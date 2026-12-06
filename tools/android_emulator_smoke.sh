@@ -133,6 +133,10 @@ exercise_biometrics() {
 if [[ ${SSHBOSS_BACKUP_ONLY:-0} == 1 ]]; then
   node tools/android_emulator_smoke.mjs "$port" "$application" "$app_root_file" backup-setup
   restart_and_run backup-restore
+  # The key/session export and import behind the site manager's dialog. A
+  # fresh process: the vault is locked and no tab is open, which the import
+  # requires (it refuses with 409 while a remote session is connected).
+  restart_and_run backup-roundtrip
   portable_file=$(mktemp)
   restart_and_run portable-export
   adb shell am force-stop "$application"
