@@ -1,5 +1,10 @@
 # Incomplete-feature audit — `f4bf01d`
 
+> Added by [the `80f5367` audit](incomplete-feature-audit-80f5367.md), 2026-12-06: E1 below
+> did not make the three build workflows load. Its guard comment spelled the expression
+> delimiter out, which the loader reads anywhere in the file; master runs 47612910819,
+> 47612910007 and 47612909178 had no job. The repair and two gates are that audit's F1.
+
 Baseline: `f4bf01d9c907ef85e03bc81493a8e61364cc46b4` (master, the merge of PR #206,
 which executed every chunk of [the 2026-12-06 audit](incomplete-feature-audit-2026-12-06.md)).
 Branch `arena/4ca67595-sshboss`. This is a source-level audit of what is
