@@ -947,22 +947,28 @@ async fn sftp_directory_move_renames_without_asking_the_server_to_replace() {
 
     // A taken destination is refused here, before any request moves anything,
     // and both entries are exactly as they were.
+    let before_taken = fs.lock().await.rename_requests;
     let refused = sftp
         .rename_no_replace("/home/tester/tree", "/home/tester/archive")
         .await
         .expect_err("a taken destination is refused");
     assert!(refused.to_string().contains("already exists"), "{refused}");
+    assert_eq!(fs.lock().await.rename_requests, before_taken, "a taken destination sent no rename request");
     assert!(sftp.stat("/home/tester/tree").await.unwrap().expect("the source stays").is_dir);
     assert!(sftp.stat("/home/tester/archive").await.unwrap().expect("the destination stays").is_dir);
-    // The same path is not a move, and a missing source is the server's error.
+    // The same path is not a move, and a missing source is the server's error
+    // to one v3 request - the only request the server refuses here.
     assert!(sftp.rename_no_replace("/home/tester/tree", "/home/tester/tree").await.is_err());
+    let before_missing = fs.lock().await.rename_requests;
     let missing = sftp
         .rename_no_replace("/home/tester/absent", "/home/tester/elsewhere")
         .await
         .expect_err("a missing source is reported");
     assert!(missing.to_string().contains("Missing"), "{missing}");
+    assert_eq!(fs.lock().await.rename_requests, before_missing + 1, "the missing source was one v3 request the server refused");
 
-    // An absent destination: one v3 request and no extension.
+    // An absent destination: exactly one more v3 request and no extension.
+    let before_move = fs.lock().await.rename_requests;
     sftp.rename_no_replace("/home/tester/tree", "/home/tester/archive/tree")
         .await
         .expect("the server renames onto an absent destination");
@@ -976,7 +982,7 @@ async fn sftp_directory_move_renames_without_asking_the_server_to_replace() {
     {
         let server = fs.lock().await;
         assert_eq!(server.posix_rename_requests, 0, "the extension replaces; a move never sends it");
-        assert_eq!(server.rename_requests, 1, "one v3 request, and the refused attempts sent none");
+        assert_eq!(server.rename_requests, before_move + 1, "the move was one v3 request");
     }
     // For contrast: the plain rename the dialog uses prefers the extension on
     // this server, which is exactly why a move cannot borrow it.
