@@ -358,6 +358,27 @@ pub struct MemFs {
 }
 
 impl MemFs {
+    /// Rename `from` to `to` the way a real server does: the entry goes with
+    /// everything below it, and a taken destination is replaced (the careless
+    /// reading, whichever request asked - v3 RENAME or posix-rename). Answers
+    /// whether there was an entry to move.
+    pub fn move_subtree(&mut self, from: &str, to: &str) -> bool {
+        let prefix = format!("{from}/");
+        let keys: Vec<String> = self.nodes.keys()
+            .filter(|key| key.as_str() == from || key.starts_with(&prefix))
+            .cloned()
+            .collect();
+        if keys.is_empty() {
+            return false;
+        }
+        for key in keys {
+            if let Some(node) = self.nodes.remove(&key) {
+                self.nodes.insert(format!("{to}{}", &key[from.len()..]), node);
+            }
+        }
+        true
+    }
+
     pub fn new() -> Self {
         let mut nodes = HashMap::new();
         nodes.insert(
@@ -1597,8 +1618,7 @@ async fn serve_mock_sftp(
                 let to = MemFs::normalize(&r.read_string_lossy().unwrap_or_default());
                 let mut guard = fs.lock().await;
                 guard.rename_requests += 1;
-                if let Some(node) = guard.nodes.remove(&from) {
-                    guard.nodes.insert(to, node);
+                if MemFs::move_subtree(&mut guard, &from, &to) {
                     sftp_status_packet(req_id, SSH_FX_OK, "OK")
                 } else {
                     sftp_status_packet(req_id, SSH_FX_NO_SUCH_FILE, "Missing")
@@ -1656,8 +1676,7 @@ async fn serve_mock_sftp(
                         let to = MemFs::normalize(&r.read_string_lossy().unwrap_or_default());
                         let mut guard = fs.lock().await;
                         guard.posix_rename_requests += 1;
-                        if let Some(node) = guard.nodes.remove(&from) {
-                            guard.nodes.insert(to, node);
+                        if MemFs::move_subtree(&mut guard, &from, &to) {
                             sftp_status_packet(req_id, SSH_FX_OK, "OK")
                         } else {
                             sftp_status_packet(req_id, SSH_FX_NO_SUCH_FILE, "Missing")
