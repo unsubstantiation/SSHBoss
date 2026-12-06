@@ -740,6 +740,11 @@ class InventoryTests(unittest.TestCase):
         step interrupts both restores twice - so the full transaction's recovery has
         been observed, just not in a run of the current workflow, and the gap now
         says which of the two that is instead of claiming neither happened.
+
+        Master run 47552612091 on `287704f` - the last commit whose Android job
+        loaded before audit 80f5367 - then ran the step green with both
+        `interrupt_and_recover` calls in the harness, so the current-workflow run
+        the gap asked for exists and is named beside the earlier one.
         """
         smoke = (ROOT / "tools/android_emulator_smoke.mjs").read_text(encoding='utf-8')
         self.assertRegex(smoke, r"async function verifyAndroidInterruptedImportRecovered\(")
@@ -751,8 +756,11 @@ class InventoryTests(unittest.TestCase):
         self.assertIn("android-emulator", backup["verified_on"]["android"])
         self.assertNotIn("recovery from a valid interrupted transaction", backup["gap"])
         self.assertIn("46373659761", backup["gap"],
-                      "the run the full transaction's recovery rests on is named")
+                      "the run the full transaction's recovery was first observed in is named")
+        self.assertIn("47552612091", backup["gap"],
+                      "the current-workflow run that drove both interrupted restores is named")
         self.assertIn("green run of the Android job", backup["acceptance"][1])
+        self.assertIn("47552612091", backup["acceptance"][1])
         description = inventory["verification"]["platforms"]["android"]["suites"]["android-emulator"]
         self.assertIn("mid-restore", description,
                       "the suite description has to say the smoke interrupts restores")
