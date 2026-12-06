@@ -198,7 +198,70 @@ refusing run; the inventory case pins the split. Tools suite 433 green, gates
 green. The moved phase's first run is master's Android job on this pull
 request's merge; a failure names the phase in its annotation.
 
-(to be continued as each chunk lands)
+### G2 — the row names both audits; the Android tool names its tree (done)
+
+The row's gap now says what runs where: the Windows walk
+(`check_windows_native_listeners.ps1`, three call sites in the vault smoke,
+run 47619120481), the Android UID attribution as the tree by construction, and
+the residual (IPC isolation, a transferring session's sockets, no live-child
+case or single-call sampling window on Windows). The Android tool reads
+`ps -A -o PID,UID,NAME`, names every process holding the UID in its line and
+refuses a table that shows none; two host cases cover it. Two suites joined the
+checker's registry so the citations are verified against source:
+`windows-native-listeners` (its cases are the script's seven refusals, each a
+`throw`) and `android-listeners` (the tool's nine host cases). The inventory
+case pins the walk, the call sites, the naming and the row. Triage row, plan
+and inventory regenerated.
+
+### G3 — the live SFTP cases run on pull requests; the silent gate is a rule (done)
+
+`check_ci_test_execution.py` refuses a `SSHBOSS_LIVE_*` gate no workflow sets.
+Red on the real tree for exactly `SSHBOSS_LIVE_SFTP_BACKUP` before the fix (a
+first draft also flagged `SSHBOSS_LIVE_X2GO`, which the X2Go job sets
+single-quoted: the rule reads either quote style, and a case pins that). The
+pull request lane installs `python3-paramiko`, sets both SFTP gates on its
+test step and skips `live_s3`, `live_ftp` and `live_webdav` by name instead
+of every `live_` case; the Debian step sets the backup gate too. The triggers
+test pins the lane; the backup row cites the interchange case. The lane's run
+on this pull request is the first CI run of that case and of the SFTP live
+cases in this lane; its verdict is below.
+
+### G4 — a real machine's readings through the exec channel (done; first run is the lane's)
+
+`live_sftp_monitor_reads_this_machine_through_the_exec_channel`: the paramiko
+fixture's exec channel runs the probe in a real shell on the runner; the case
+opens a tab through the host-key flow, requests `/api/monitor/sample`, requires
+`status: ok` with an empty error, and compares the snapshot's `MemTotal`, CPU
+count, hostname and uptime with `/proc/meminfo`, `/proc/stat`,
+`/proc/sys/kernel/hostname` and `/proc/uptime`, the CPU model with `lscpu`
+where it exists, and the root disk's size with `df -Pk /` where the root is a
+`/dev` device (it says so and skips otherwise rather than copying the parser's
+pseudo-filesystem list). The row and the triage row say what now runs and what
+stays recorded-text (the vendor paths, the deadline and the cap).
+
+### G5 — the three editor cases run on Windows (done; first run is master's Windows job)
+
+`cfg(any(unix, windows))` with a platform double: Unix keeps its shell command;
+Windows, whose spawn splits on whitespace with no shell, gets `python -c` with
+code that is one whitespace-free token reading the path from `argv[1]` - an
+append, a delayed rename-save, a server change then a save (the server path
+spelled with forward slashes, since a backslash in a Python literal is an
+escape, and refused by name if it holds whitespace). Three slips in writing
+that block blind were caught by reading the bytes back: a Python-escaped
+backslash produced a char literal holding an escaped quote, which compiles and
+tests the wrong character.
+
+### G6 — a PTY's own output in the rendered screen (done)
+
+`a_real_pty_output_reaches_the_rendered_screen` in the terminal crate:
+`openpty`, an 80×24 window, `sh` under the slave in its own session with the
+slave as controlling terminal, the master read to its end into
+`TerminalScreen::advance`; the screen shows the line as written, a
+200-column line wrapped over three rows, and the cursor on the row after.
+`libc` is a dev-dependency of the terminal crate; `Cargo.lock` gains the one
+edge by hand, since every CI cargo command runs `--locked` and this workspace
+has no cargo. Linux jobs only, the pull request lane included.
+
 
 ### Final state
 
