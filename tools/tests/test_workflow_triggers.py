@@ -12,7 +12,11 @@ no release step - and the exemption is itself pinned below, so the file cannot
 grow any of those quietly. Every tools test must also be wired into a workflow.
 The parser uses only the standard library, as in CI.
 """
+import json
 import pathlib
+import shutil
+import subprocess
+import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -260,6 +264,48 @@ class WorkflowTriggerTests(unittest.TestCase):
                          'a pull request must not reach a signing step')
         self.assertIn('pull_request:\n    branches: [master]', text,
                       'a pull request to another branch need not be checked')
+
+    def test_the_pull_request_lane_parses_every_workflow_with_actionlint(self):
+        """The loader's own grammar reads every workflow before the toolchain.
+
+        A file GitHub cannot load employs no job, so master's build only says
+        "workflow file issue" - which is how audit f4bf01d E1 first surfaced,
+        and how its repair surfaced again at 80f5367: the comment explaining
+        the guard held an empty expression, and the hygiene gate's reading of
+        the file let a comment through. actionlint names the spot. The lane is
+        executed here wherever the tool is installed, which the pull request
+        job itself does before its compile step.
+        """
+        text = (WORKFLOWS / PULL_REQUEST_WORKFLOW).read_text(encoding='utf-8')
+        self.assertIn('          npm ci --prefix tools/workflow-lint --no-audit --no-fund\n'
+                      '          node tools/check_workflow_load.js\n', text)
+        # Before the compile: a file that does not load is the cheapest failure
+        # to report, and the compile is the dearest.
+        self.assertLess(text.index('node tools/check_workflow_load.js'),
+                        text.index('dtolnay/rust-toolchain'))
+        lock = json.loads((ROOT / 'tools/workflow-lint/package-lock.json').read_text(encoding='utf-8'))
+        self.assertEqual(set(lock['packages']) - {''}, {'node_modules/actionlint'},
+                         'the lane installs exactly the tool, and its lockfile is committed')
+        package = json.loads((ROOT / 'tools/workflow-lint/package.json').read_text(encoding='utf-8'))
+        self.assertEqual(package['dependencies'], {'actionlint': lock['packages']['node_modules/actionlint']['version']})
+        script = ROOT / 'tools/check_workflow_load.js'
+        node = shutil.which('node')
+        if node is None or not (ROOT / 'tools/workflow-lint/node_modules/actionlint').is_dir():
+            self.skipTest('actionlint is not installed here; the pull request lane runs this script after its npm ci')
+        completed = subprocess.run([node, str(script)], capture_output=True, text=True, cwd=ROOT)
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        self.assertIn('none has a finding that keeps it from loading', completed.stdout)
+        # Red on the shape that broke master, read in a root of its own.
+        with tempfile.TemporaryDirectory() as directory:
+            (pathlib.Path(directory) / '.github/workflows').mkdir(parents=True)
+            (pathlib.Path(directory) / '.github/workflows/broken.yml').write_text(
+                'name: Broken\non:\n  push:\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n'
+                '      - run: |\n          # a ${{ }} in a comment\n          echo hi\n', encoding='utf-8')
+            completed = subprocess.run([node, str(script), directory], capture_output=True, text=True, cwd=ROOT)
+            self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
+            self.assertIn('FAIL broken.yml:8:', completed.stdout)
+            self.assertIn('[expression]', completed.stdout)
+            self.assertIn('expecting "IDENT"', completed.stdout)
 
     def test_only_one_workflow_runs_on_pull_requests(self):
         allowed = sorted(path.name for path in workflow_files()
