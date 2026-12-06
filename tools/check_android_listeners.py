@@ -26,8 +26,15 @@ An attribution filter that matched nothing would pass for the wrong reason, so
 appear listening on it, and it has to appear as somebody else. Without that row
 the tables this check read prove nothing, and it says so.
 
-What another process holding the same UID could reach is out of scope here, as
-it is for the desktop listener checks.
+Every process the application can spawn inherits its UID, and nothing else on
+a device can hold it, so attributing by UID covers the whole process tree the
+desktop walk covers by parent links - a helper the app spawned that bound a
+socket would appear here under the same UID. The check names the processes that
+hold the UID, from the shell's `ps` view of /proc, so the tree it covered is in
+the evidence rather than in this comment; a table that shows none is refused,
+because the application is running when this runs. What another process holding
+the same UID could reach is out of scope here, as it is for the desktop listener
+checks.
 """
 import argparse
 import socket
@@ -69,9 +76,36 @@ def application_uid(package, run):
     raise AssertionError(f'the device reports no UID for {package}: {listing.strip()[:200]}')
 
 
+def processes_with_uid(uid, run):
+    """Every process holding the UID, as (pid, name): the tree, by construction.
+
+    `ps -A` is the shell user's view of /proc (it belongs to the readproc
+    group); the columns are asked for by name so a locale or width change does
+    not move them. A child the application spawned appears under the same UID.
+    """
+    listing = run(['shell', 'ps', '-A', '-o', 'PID,UID,NAME'])
+    processes = []
+    for line in listing.splitlines():
+        fields = line.split()
+        if len(fields) < 3 or fields[0] == 'PID':
+            continue                      # the header, or a line this cannot read
+        try:
+            pid, owner = int(fields[0]), int(fields[1])
+        except ValueError:
+            continue
+        if owner == uid:
+            processes.append((pid, fields[2]))
+    if not processes:
+        raise AssertionError(
+            f'no process on the device holds uid {uid}; the application is running, '
+            f'so the table this read proves nothing: {listing.strip()[:200]}')
+    return processes
+
+
 def check(package, run, foreign_listener=None):
     """Assert the installed application listens on nothing, loopback included."""
     uid = application_uid(package, run)
+    tree = processes_with_uid(uid, run)
     rows = []
     for filename, family in [('tcp', socket.AF_INET), ('tcp6', socket.AF_INET6)]:
         table = run(['shell', 'cat', f'/proc/net/{filename}'])
@@ -97,7 +131,9 @@ def check(package, run, foreign_listener=None):
                 f'{len(rows)} listening sockets read from the device, so an empty result here '
                 f'would prove nothing')
         control = f'; the reversed fixture port {foreign_listener} belongs to uid {foreign[0][3]}'
-    print(f'Packaged Android app (uid {uid}) owns no TCP listener, loopback or routable{control}')
+    named = ', '.join(f'{name}[{pid}]' for pid, name in sorted(tree))
+    print(f'Packaged Android app (uid {uid}, held by {len(tree)} process(es): {named}) '
+          f'owns no TCP listener, loopback or routable{control}')
 
 
 def adb_runner(prefix):

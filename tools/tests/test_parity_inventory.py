@@ -815,6 +815,52 @@ class InventoryTests(unittest.TestCase):
         self.assertIn("47619120453", row["gap"], 'the row names the run that refused the first placement')
         self.assertIn("F4", row["acceptance"][0])
 
+    def test_the_windows_and_android_tree_audits_the_gui_api_token_row_names_exist(self):
+        """The row says what runs on each platform; the scripts say the same.
+
+        The `security.gui-api-token` row claimed nothing audited the Windows
+        or Android process tree, while `check_windows_native_listeners.ps1`
+        walked the GUI tree on every master push and the Android UID
+        attribution covers every child by construction (audit 8d1cbc6, G2).
+        Pinned: the Windows walk and its loopback refusal, the three call
+        sites, the Android tool naming the processes that hold the UID, and
+        the row naming both with the run.
+        """
+        windows = (ROOT / "tools/check_windows_native_listeners.ps1").read_text(encoding='utf-8')
+        for needle in ["Win32_Process -Filter", "Get-NetTCPConnection -State Listen -OwningProcess",
+                       "Listen -OwningProcess $treePid", "-notin @('127.0.0.1', '::1')", "listens on a routable address",
+                       "Send-UnauthenticatedProbe", "ACTIVATE $wrong"]:
+            self.assertIn(needle, windows, needle)
+        smoke = (ROOT / "tools/windows_container_gui_smoke.ps1").read_text(encoding='utf-8')
+        self.assertGreaterEqual(smoke.count("check_windows_native_listeners.ps1"), 3, 'the vault smoke audits the tree at three points')
+        android = (ROOT / "tools/check_android_listeners.py").read_text(encoding='utf-8')
+        for needle in ["def processes_with_uid", "'ps', '-A', '-o', 'PID,UID,NAME'", "held by {len(tree)} process(es)",
+                       "no process on the device holds uid"]:
+            self.assertIn(needle, android, needle)
+        workflow = (ROOT / ".github/workflows/windows-build.yml").read_text(encoding='utf-8')
+        self.assertIn("windows_container_gui_smoke.ps1", workflow, 'the Windows job runs the vault smoke')
+        inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding='utf-8'))
+        row = next(r for r in inventory["capabilities"] if r["id"] == "security.gui-api-token")
+        self.assertIn("check_windows_native_listeners.ps1", row["gap"])
+        self.assertIn("47619120481", row["gap"])
+        self.assertIn("by construction", row["gap"])
+        self.assertIn("windows-native-listeners", row["checks"])
+        self.assertIn("windows-native-listeners", row["verified_on"]["windows"])
+        self.assertIn("android-listeners", row["checks"])
+        self.assertIn("android-listeners", row["verified_on"]["android"])
+        # Every refusal the Windows script can reach is one of its cases, and
+        # every case is the start of a refusal (after any interpolated value).
+        throws = re.findall(r'throw "([^"]+)', windows)
+        cases = row["checks"]["windows-native-listeners"]
+        self.assertEqual(len(cases), len(throws), 'the row names exactly the script\'s refusals')
+        for case in cases:
+            self.assertTrue(any(case in message for message in throws), f'no refusal carries "{case}"')
+        self.assertEqual(set(row["checks"]["android-listeners"]),
+                         set(re.findall(r'def (test_[a-z_]+)\(', (ROOT / "tools/tests/test_android_listeners.py").read_text(encoding='utf-8'))),
+                         'the row names every case of the Android tool')
+        self.assertNotIn("still unaudited", row["gap"])
+        self.assertNotIn("nothing audits Windows", row["gap"])
+
     def test_an_emulator_phase_no_row_can_cite_is_declared_a_fixture(self):
         """The inline-phase blind spot is pinned shut rather than fixed one at a time.
 

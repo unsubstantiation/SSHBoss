@@ -74,6 +74,10 @@ CASE_SOURCES = {
     # The cases build a synthetic /proc tree, so they need no window - and they
     # skip off Linux, which is why only the Linux job cites them.
     "native-listeners": "tools/tests/test_native_listeners.py",
+    "android-listeners": "tools/tests/test_android_listeners.py",
+    # A PowerShell smoke check, not a test file: its cases are its refusals,
+    # each a `throw "..."` the Windows job reaches when the contract breaks.
+    "windows-native-listeners": "tools/check_windows_native_listeners.ps1",
     # The named actions `docs/automation-channel.md` documents: each row has to
     # match a `(method, path)` arm the service still dispatches, so a renamed or
     # withdrawn route fails instead of leaving the document describing an API that
@@ -521,6 +525,11 @@ def check_capabilities(inventory, errors, root=ROOT):
                     expression = r"\btest\(\s*['\"]" + re.escape(case) + r"['\"]"
                 elif suite == "android-emulator":
                     expression = r"\basync\s+function\s+" + re.escape(case) + r"\s*\("
+                elif suite == "windows-native-listeners":
+                    # The Windows listener check is a PowerShell script whose
+                    # cases are its refusals: a case is the start of a throw.
+                    # interpolated values may precede the case in the string.
+                    expression = r'throw\s+["\x27][^"\x27\n]*' + re.escape(case)
                 elif suite in ("proto-proxy", "proto-tunnel", "engine-url-raw", "terminal", "service-terminal",
                            "service", "service-commands", "gui-cli",
                                "gui-shell-definitions", "gui-shell-actions",
