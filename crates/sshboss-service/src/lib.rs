@@ -23202,7 +23202,7 @@ mod tests {
         let session = svc.state.lock().unwrap().tabs.get(&id).unwrap().remote.as_ref().unwrap().clone();
         session.mkdir("/partial").await.unwrap();
         session.mkdir("/partial/sub").await.unwrap();
-        for (path, data) in [("/partial/a.txt", "a".as_slice()), ("/partial/b.txt", "b".as_slice()), ("/partial/sub/d.txt", "d".as_slice())] {
+        for (path, data) in [("/partial/a.txt", b"a".as_slice()), ("/partial/b.txt", b"b".as_slice()), ("/partial/sub/d.txt", b"d".as_slice())] {
             sshboss_proto::upload_bytes(session.as_ref(), path, data, Default::default()).await.unwrap();
         }
         let reply = svc.dispatch_async(request("/api/remote/delete", json!({"tab": id, "names": ["partial"], "recursive": true}))).await;
