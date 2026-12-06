@@ -145,7 +145,12 @@ working directory, the cursor is past both. Two facts the fixture's source
 settled before the first run: it echoes nothing (so prompt and answer share a
 row), and `main()` runs `os.chdir(ROOT)`, so `pwd` answers with the fixture's
 root - an earlier draft of the case named the crate directory and would have
-failed. First run: the lane on this pull request.
+failed. Its first run (47653163552) showed the bridge doing something the
+case had not counted: before anything the case typed, the bridge itself
+sends `cd -- '<tab directory>' 2>/dev/null`, padded to a fixed width, and
+the fixture answers it as unknown - so the screen's first row is that,
+and the case now finds its rows by content and expects the cursor past
+three answered rows.
 
 ### I3 — a real server drops mid-delete, and the retry runs on a live
 connection (this commit)
@@ -172,7 +177,13 @@ the tab's queued deletes, only after the state lock is released, and not from
 the automatic reconnect path; a transfer between two sessions would have to
 know which side the tab is before it could be re-bound, and stays as it is.
 The `gui.remote-delete` row cites the case on Linux and says all of this.
-First run: the lane on this pull request.
+Its first run (47653163552) ran the whole path on the real drop - the task
+failed with "SFTP packet header read failed: early eof" and one entry
+removed, the partial tree stayed, the reconnect re-bound the job and the
+retry completed with four - and failed only on my sum: the removal the
+drop landed on is executed by the server but never acknowledged to the
+client, so the two attempts count five removals, not six; the case now
+accepts five or six.
 
 ### I4 — not attempted in this pull request
 
