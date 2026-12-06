@@ -158,3 +158,36 @@ report requires the source/license/security/platform review and clean locked
 builds specified above. Re-resolve/reconcile against the final changed branch's
 Cargo manifests before committing its root lock; never hand-merge lock packages
 or copy an unreviewed baseline graph as if tested on this branch.
+
+
+## Adoption landed — audit C1, 2026-12-06 (baseline `287704f`)
+
+The adoption gate above is now satisfied for the workspace root:
+
+1. **A cargo-generated `Cargo.lock` is committed.** It was produced by a real
+   stable toolchain (`cargo generate-lockfile`) in the
+   `pull-request-checks.yml` run on the branch that adopted it, printed
+   between markers in that step's log and read back from the log — this
+   editing workspace has no Rust toolchain and its network allowlist has no
+   Rust distribution, and the dispatch-only workflow the audit first tried
+   cannot register from a non-default branch. No checksum was written by
+   hand; the bytes are cargo's. That also retires the old "no tracked lock"
+   commentary in the Android workflow's dependency probe.
+2. **Every CI cargo command runs `--locked`.** `tools/run_cargo_ci.py` injects
+   the flag after the subcommand for every wrapped cargo build/test (pinned by
+   its own cases, including the exemptions: `generate-lockfile`, `clean`,
+   non-cargo commands, and callers that already chose `--locked`, `--frozen`
+   or `--offline`), and the three direct invocation sites carry it inline:
+   `debian/rules`, `CMakeLists.txt` and `source/linux/Makefile`. A removed
+   lockfile or an unlocked direct command fails `check_repo_hygiene.py`'s
+   lockfile rule and its cases, so drift is a red suite and not a silent
+   re-resolution. A lockfile whose bytes no longer satisfy the manifests
+   fails the build instead of regenerating a graph nobody reviewed.
+3. **Still pending, and deliberately so:** the independent review of the
+   resolved graph (dependency sources, licenses, security updates), the
+   cross-platform resolution comparison of the three recorded artifacts, and
+   the two-clean-build byte comparison. Committing the lock pins today's
+   graph; it does not certify it, and the master runs after merge are the
+   first evidence that the pinned versions build on Windows and Android.
+   Dependency updates are a reviewed change: regenerate the lockfile with
+   cargo, read the diff, commit it.

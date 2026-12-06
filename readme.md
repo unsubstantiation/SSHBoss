@@ -60,6 +60,11 @@ npm --prefix ui run build
 cargo build --release -p sshboss-tauri --features native-shell
 ```
 
+The workspace `Cargo.lock` is committed and CI runs every cargo command with
+`--locked`, so a build resolves the reviewed graph or fails; update
+dependencies by regenerating the lockfile with cargo and committing the
+result ([resolution policy](docs/reproducible-build-policy.md)).
+
 Run `target/release/sshboss-gui` (Linux) or `sshboss-gui.exe` (Windows) from a
 **writable, trusted directory** — no installation; `chmod +x` on Linux if
 needed. The frontend is embedded; WebKitGTK or WebView2 is still required. A
@@ -91,7 +96,7 @@ right-click only stages the selection — nothing is transferred — and the run
 window or the next launch offers it for confirmation. See [Windows URL
 handlers](docs/windows-url-handlers.md).
 
-Run `cargo test --workspace --all-targets` and `npm --prefix ui test`. CMake
+Run `cargo test --locked --workspace --all-targets` and `npm --prefix ui test`. CMake
 and `source/linux/Makefile` wrap the same build and install the one
 application, defaulting to `~/.local`; that `bin` directory must be writable and
 trusted because it is the executable's application directory. Explicit prefixes

@@ -25,7 +25,8 @@ class CargoCiTests(unittest.TestCase):
     def test_one_passed_test_is_required_and_option_is_not_forwarded(self):
         result, _, run = self.invoke('test result: ok. 1 passed; 0 failed; 0 ignored; 4 filtered out;\n')
         self.assertEqual(result, 0)
-        self.assertEqual(run.call_args.args[0], ['cargo', 'test', '--lib', 'fixture', '--', '--exact'])
+        self.assertEqual(run.call_args.args[0],
+                         ['cargo', 'test', '--locked', '--lib', 'fixture', '--', '--exact'])
 
     def test_empty_ignored_multiple_and_unrecognized_summaries_fail_closed(self):
         for output in ['', 'test result: ok. 0 passed; 0 failed; 0 ignored;',
@@ -41,7 +42,8 @@ class CargoCiTests(unittest.TestCase):
         args = ['--require-one-test', 'cargo', 'test', '--test', 'integration', 'fixture', '--', '--exact']
         result, _, run = self.invoke('test result: ok. 1 passed; 0 failed; 0 ignored;\n', args=args)
         self.assertEqual(result, 0)
-        self.assertEqual(run.call_args.args[0], args[1:])
+        self.assertEqual(run.call_args.args[0],
+                         ['cargo', 'test', '--locked', '--test', 'integration', 'fixture', '--', '--exact'])
         self.assertEqual(self.invoke('test result: ok. 0 passed; 0 failed; 0 ignored;\n', args=args)[0], 1)
         for target_args in [['--test'], ['--test', '--lib'], ['--test', 'a', '--test', 'b'],
                             ['--lib', '--test', 'a']]:
@@ -57,6 +59,42 @@ class CargoCiTests(unittest.TestCase):
     def test_normal_commands_do_not_require_rust_summaries(self):
         result, _, _ = self.invoke('all done', args=['python3', '-V'])
         self.assertEqual(result, 0)
+
+    def test_cargo_commands_are_pinned_to_the_committed_lockfile(self):
+        """Every wrapped cargo build/test carries --locked; nothing else changes.
+
+        The repository commits Cargo.lock (audit C1). A CI command that
+        resolves dependencies on its own can exercise a different graph than
+        the reviewed one, and nothing in the log says so; --locked turns that
+        drift into a failure. Subcommands that cannot take the flag, non-cargo
+        commands, and callers that already chose a flag are left alone.
+        """
+        pinned = [
+            (['cargo', 'test', '-p', 'sshboss-service', '--', '--nocapture'],
+             ['cargo', 'test', '--locked', '-p', 'sshboss-service', '--', '--nocapture']),
+            (['cargo', 'test', '--workspace', '--all-targets'],
+             ['cargo', 'test', '--locked', '--workspace', '--all-targets']),
+        ]
+        untouched = [
+            ['cargo', 'generate-lockfile'],
+            ['cargo', 'clean'],
+            ['cargo', 'test', '--locked', '--workspace'],
+            ['cargo', 'build', '--frozen', '--release'],
+            ['cargo', 'metadata', '--offline'],
+            ['python3', 'tools/check_upstream_parity.py'],
+            ['npm', 'test'],
+            ['cargo'],
+        ]
+        for args, expected in pinned:
+            with self.subTest(args=args):
+                self.assertEqual(runner.pin_lockfile(args), expected)
+                _, _, run = self.invoke('test result: ok. 1 passed; 0 failed; 0 ignored;\n',
+                                        args=['--require-one-test', *args[:2], '--lib', 'fixture', '--', '--exact'])
+                # the strict-mode shape check reads the command before pinning
+                self.assertEqual(run.call_args.args[0][2], '--locked')
+        for args in untouched:
+            with self.subTest(args=args):
+                self.assertEqual(runner.pin_lockfile(args), args)
 
     def test_strict_mode_rejects_non_exact_or_non_lib_commands(self):
         for args in [['cargo', 'test'], ['cargo', 'test', '--lib'],
