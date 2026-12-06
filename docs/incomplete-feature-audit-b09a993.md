@@ -15,7 +15,10 @@ repository gate that runs without a Rust toolchain; and use the
 device, emulator, third-party server, real desktop session or independent
 reviewer exists in this workspace, and nothing below claims their evidence.
 Where a fixture is stdlib-only, it was run here against a real client before a
-case was written against it.
+case was written against it. `docs/linux-feature-inventory.md` embeds the
+line number of every cited case, so it is regenerated as the last step before
+any commit that touches a cited source - one commit here learned that
+(`e03b8fd`, after the lane's parity step went red on a stale inventory).
 
 ## 1. What master said about the baseline (read first)
 
@@ -176,8 +179,14 @@ connect time (`private_key_path`), trying the key before the agent and the
 password. The control opens the same session without `keyfile` and with
 `wrongpass` - the fixture's `check_auth_password` accepts nothing else - and
 expects a 400; the keyed open expects the 409 challenge, then a connected,
-listing tab. The `sessions.rawsettings` row cites it on Linux. First run: the
-lane on this pull request.
+listing tab. The `sessions.rawsettings` row cites it on Linux.
+
+The lane's first run of it (47640927657) failed on the control, and the
+message was the lesson: the keyless open answered 409, not 400, because the
+host-key challenge precedes authentication - the password is judged only once
+the key is verified, on the verify route (`beecc6e`). In that same run H1's
+proxy case and every WebDAV, FTP, FTPES, FTPS and S3 case the lane newly runs
+passed: 302 passed, 1 failed.
 
 ### H4 — symlink creation on Windows (`4006f12`)
 
