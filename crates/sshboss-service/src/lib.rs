@@ -23101,12 +23101,13 @@ mod tests {
 
     /// The same drop over FTP's control connection, which the fixture ends
     /// after its second removal (`SSHBOSS_TEST_FTP_DROP_AFTER_DELE`) without
-    /// answering it: the queued delete fails having counted one removal, the
-    /// partial tree stays, and a retry before the reconnect fails again on the
-    /// dead control connection. The reconnect re-binds the job (audit
-    /// ed3ed0c, J2), and the retry removes the rest and the tree - four more
-    /// removals, five of the six ever acknowledged, since the one the drop
-    /// landed on was executed by the server but never answered.
+    /// answering it: the queued delete fails having counted one removal while
+    /// two files are gone, the partial tree stays, and a retry before the
+    /// reconnect fails again on the dead control connection. The reconnect
+    /// re-binds the job (audit ed3ed0c, J2), and the retry removes the rest
+    /// and the tree - four more removals, five of the six ever acknowledged,
+    /// since the one the drop landed on was executed by the server but never
+    /// answered.
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn live_ftp_queued_delete_survives_a_server_dropping_mid_delete() {
@@ -23140,21 +23141,22 @@ mod tests {
         assert_eq!(reply.status, 200, "{}", reply.payload);
         assert_eq!(reply.payload["queued"], json!(["tree"]), "{}", reply.payload);
         let task_id = reply.payload["task_ids"][0].as_u64().expect("the queued delete names its row");
-        // The server removes the second file and ends the control connection
-        // without answering, so the client counted exactly the first one -
-        // whichever of the three the listing named first.
+        // The server removes the second file and then ends the control
+        // connection without answering it, so the client counted exactly the
+        // first one - whichever two of the three the listing named first are
+        // gone, and the third is still there.
         let failed = wait_for_task(&svc, "Failed").await;
         assert_eq!(failed["direction"], "delete", "{failed}");
         assert_eq!(failed["delete_removed"].as_u64().unwrap_or(0), 1, "one acknowledged removal before the drop: {failed}");
         assert!(failed["retry_blocked_reason"].is_null(), "a stopped delete is retryable: {failed}");
         let files_left = ["a.txt", "b.txt", "c.txt"].iter().filter(|name| tree.join(name).exists()).count();
-        assert_eq!(files_left, 2, "one file is gone and the drop took the second's answer: {failed}");
+        assert_eq!(files_left, 1, "two files are gone - the first acknowledged, the second executed but never answered - and one stays: {failed}");
         assert!(tree.join("sub").join("d.txt").exists() && tree.is_dir(), "the rest of the tree stays on the server");
         // The control: a retry before the reconnect runs on the dead control
         // connection.
         assert!(svc.queue.retry(task_id));
         wait_for_task(&svc, "Failed").await;
-        assert_eq!(["a.txt", "b.txt", "c.txt"].iter().filter(|name| tree.join(name).exists()).count(), 2);
+        assert_eq!(["a.txt", "b.txt", "c.txt"].iter().filter(|name| tree.join(name).exists()).count(), 1, "the retry on the dead connection removed nothing");
         let reconnected = svc.dispatch_async(request("/api/tabs/reconnect", json!({"tab": id}))).await;
         assert_eq!(reconnected.status, 200, "{}", reconnected.payload);
         assert!(svc.queue.retry(task_id));

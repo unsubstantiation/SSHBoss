@@ -172,8 +172,11 @@ whose `ftp_DELE`/`ftp_RMD` remove through the server's own
 call `close()` the control connection without a reply (pyftpdlib 2.0.1's
 `FTPHandler.close` disconnects without answering; the lane runs ubuntu-24.04).
 `live_ftp_queued_delete_survives_a_server_dropping_mid_delete` is the SFTP
-case's shape over FTP: one acknowledged removal before the drop (the listing's
-order decides which file, so the case counts the files left), the tree stays,
+case's shape over FTP: one acknowledged removal before the drop while two
+files are gone - the fixture removes the second and then closes, so the
+listing's order decides which two, and the case counts the files left (its
+first run, 47674468071, found my count off by that one: the server executed
+the removal whose answer it then dropped) - the tree stays,
 the control retry on the dead connection fails again, the reconnect re-binds,
 the retry removes the four remaining entries - five of six ever acknowledged.
 
