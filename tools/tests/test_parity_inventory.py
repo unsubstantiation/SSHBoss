@@ -831,6 +831,17 @@ class InventoryTests(unittest.TestCase):
                        "Listen -OwningProcess $treePid", "-notin @('127.0.0.1', '::1')", "listens on a routable address",
                        "Send-UnauthenticatedProbe", "ACTIVATE $wrong"]:
             self.assertIn(needle, windows, needle)
+        # The checks live in one function that the audit and its self-test
+        # both call (audit ed3ed0c, J1): the listener query appears exactly
+        # twice - the GUI's own listener and the tree walk - and never in a
+        # second copy of the checks. The self-test spawns stand-ins, binds
+        # 0.0.0.0 for the tree-walk refusal, and the Windows job runs it as
+        # its own step before the smoke's three call sites.
+        self.assertEqual(windows.count("Get-NetTCPConnection -State Listen -OwningProcess"), 2, 'one copy of the checks')
+        for needle in ["[switch]$SelfTest", "function Assert-GuiListeners", "function Invoke-SelfTest",
+                       "[System.Net.IPAddress]::Any", "S-1-3-4", "Activation record inherits its DACL",
+                       "Unauthenticated request received a reply: HTTP/1.1 200 OK*"]:
+            self.assertIn(needle, windows, needle)
         smoke = (ROOT / "tools/windows_container_gui_smoke.ps1").read_text(encoding='utf-8')
         self.assertGreaterEqual(smoke.count("check_windows_native_listeners.ps1"), 3, 'the vault smoke audits the tree at three points')
         android = (ROOT / "tools/check_android_listeners.py").read_text(encoding='utf-8')
@@ -839,6 +850,9 @@ class InventoryTests(unittest.TestCase):
             self.assertIn(needle, android, needle)
         workflow = (ROOT / ".github/workflows/windows-build.yml").read_text(encoding='utf-8')
         self.assertIn("windows_container_gui_smoke.ps1", workflow, 'the Windows job runs the vault smoke')
+        self.assertIn("check_windows_native_listeners.ps1 -SelfTest", workflow, 'the Windows job self-tests the audit')
+        self.assertLess(workflow.index("check_windows_native_listeners.ps1 -SelfTest"), workflow.index("run: ./tools/windows_container_gui_smoke.ps1"),
+                        'the self-test runs before the smoke calls the audit')
         inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding='utf-8'))
         row = next(r for r in inventory["capabilities"] if r["id"] == "security.gui-api-token")
         self.assertIn("check_windows_native_listeners.ps1", row["gap"])
@@ -848,13 +862,19 @@ class InventoryTests(unittest.TestCase):
         self.assertIn("windows-native-listeners", row["verified_on"]["windows"])
         self.assertIn("android-listeners", row["checks"])
         self.assertIn("android-listeners", row["verified_on"]["android"])
-        # Every refusal the Windows script can reach is one of its cases, and
-        # every case is the start of a refusal (after any interpolated value).
-        throws = re.findall(r'throw "([^"]+)', windows)
-        cases = row["checks"]["windows-native-listeners"]
-        self.assertEqual(len(cases), len(throws), 'the row names exactly the script\'s refusals')
+        # Every refusal the audit can reach is one of its cases, and every case
+        # is the start of a refusal (after any interpolated value). The audit is
+        # the one function the self-test also calls; the self-test's own
+        # refusals - a stand-in that did not start, an outcome that did not
+        # match - are not the product's and only the last of them is cited.
+        audit = windows[windows.index("function Send-UnauthenticatedProbe"):windows.index("$StandInScript = @'")]
+        throws = re.findall(r'throw ["\']([^"\']+)', audit)
+        cases = [case for case in row["checks"]["windows-native-listeners"] if case != "Self-test: expected"]
+        self.assertEqual(len(cases), len(throws), 'the row names exactly the audit\'s refusals')
         for case in cases:
             self.assertTrue(any(case in message for message in throws), f'no refusal carries "{case}"')
+        self.assertIn("Self-test: expected", row["checks"]["windows-native-listeners"], "the self-test's own refusal is cited")
+        self.assertIn('throw "Self-test: expected', windows)
         self.assertEqual(set(row["checks"]["android-listeners"]),
                          set(re.findall(r'def (test_[a-z_]+)\(', (ROOT / "tools/tests/test_android_listeners.py").read_text(encoding='utf-8'))),
                          'the row names every case of the Android tool')

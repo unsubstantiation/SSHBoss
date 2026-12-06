@@ -1,0 +1,138 @@
+# Incomplete-feature audit — `ed3ed0c`
+
+Baseline: `ed3ed0c` (master, the merge of PR #211, which executed every chunk
+of [the a94e9f8 audit](incomplete-feature-audit-a94e9f8.md) but I4, carried).
+Branch `arena/0e005a1b-sshboss`, pull request #212. This is a source-level
+audit of what is incomplete *at this baseline*, a prioritized list of workable
+chunks, and the record of executing them. Rows the earlier audits closed stay
+closed unless the evidence shows they are not.
+
+Method: read the tree and the ledger, not the older documents' claims about
+them; read what master's own workflows reported for the baseline commit, step
+by step through the jobs API and the annotations its steps wrote; run every
+repository gate that runs without a Rust toolchain; and use the
+`pull-request-checks` workflow as the only available Rust compiler. No physical
+device, emulator, third-party server, real desktop session, PowerShell or
+Windows machine exists in this workspace, and nothing below claims their
+evidence. Where a fixture is stdlib-only, it was run here against a real client
+before a case was written against it. `docs/linux-feature-inventory.md` embeds
+the line number of every cited case, so it is regenerated as the last step
+before any commit that touches a cited source.
+
+## 1. What master said about the baseline (read first)
+
+**Every workflow green, nothing to explain.** Debian 47662884486: both jobs
+green, and the live step (15:20-15:22Z) ran I2's remote shell and I3's
+dropped-mid-delete case on master with every other live family. Windows
+47662884504: the Rust step (14:54-15:03Z) green, the symlink probe reported a
+directory link created and read back, and the vault smoke - the step that was
+red at `a94e9f8` with "Timed out waiting for password change" - took one minute
+forty-five seconds (15:08-15:09Z) with I1's diagnostic in place and not
+firing: the baseline's timeout was a UI-automation wait on a loaded runner,
+and the script now says what the window showed if it ever does it again.
+Android 47662884369: the signed APK, the user image and the smoke green. X2Go
+47662884543 and cross-OS 47662884400: green.
+
+So this audit has no red step to chase. Its chunks are the carried list, in
+the order the previous audit left them: I4 first, because its design is
+written and its acceptance is one Windows step; then the defect class I3
+opened and closed only for deletes - a job runs on the session it was queued
+with - for every other job the queue holds; then the two protocols whose
+drop behaviour no real server has shown in a queued case.
+
+## 2. The chunk list, by priority
+
+### J1 (P1) — `security.gui-api-token`: the Windows listener audit walks stand-in processes
+
+The Linux walk "is exercised against real sockets as well as a synthetic
+`/proc`" (`tools/tests/test_native_listeners.py`); the PowerShell counterpart
+had no live-child case: its three call sites in the vault smoke are its only
+runs, and a refusal there is read as the product's. The script's checks move
+into one function, and a `-SelfTest` mode drives that function against child
+processes it spawns itself: a clean one (loopback listener, silent - the audit
+must pass and name the port), one whose *child* listens on `0.0.0.0` (refused,
+naming the routable address - the tree walk, not the GUI's own listener), one
+that answers unauthenticated requests (refused, quoting the reply), and three
+records - an inherited DACL, a port that is not the listener's, no record at all
+- each refused for its own reason. The Windows job runs it as its own step
+before the smoke. *Acceptance:* the Windows job on this merge, green with the
+step; a red step names the stand-in and the outcome it got.
+
+### J2 (P1) — `transfer.desktop-queue`: a retry after a dropped connection, for every job the queue holds
+
+I3 found that a queued job holds the session it was enqueued with, so a retry
+after the server dropped the connection ran on a dead one, and fixed it for
+`RemoteTreeDelete` alone. Eight more variants carry one session and one carries
+two: a download, an upload, a captured upload, a WebDAV move, a session move, a
+synchronization, a keep-up-to-date watcher, and the staged transfer between
+two tabs. `rebind_deletes` becomes `rebind_jobs`, re-pointing every side of
+the tab's jobs at the tab's new session on reconnect; the two-session job
+records which tab its target side belongs to (`target_tab`), since its row is
+tagged with the source tab and a target-side drop would otherwise be missed.
+A real SFTP server drops its connection on the second read of a download
+(`SSHBOSS_TEST_DROP_AFTER_READ`): the task fails and leaves nothing at the
+destination; a retry *before* the reconnect fails again on the dead session -
+the control that shows what the re-bind changes; the reconnect re-binds, and
+the retry completes with the file's exact bytes. The automatic reconnect path
+needs no hook of its own: it reconnects through the same route.
+*Acceptance:* the lane green with the case; the retry's three outcomes as
+described.
+
+### J3 (P2) — `gui.remote-delete`: a dropped connection on FTP and WebDAV, in a queued case
+
+FTP holds a control connection the way SFTP holds a transport, so a server
+dropping it mid-delete is the same class as I3's case and the FTP fixture has
+no hook for it: it gets `SSHBOSS_TEST_FTP_DROP_AFTER_DELE`, and a live case
+runs the SFTP case's shape over FTP - fail, partial tree stays, reconnect,
+retry, rest gone. WebDAV opens a connection per request, so the same drop
+needs no reconnect: the fixture's `SSHBOSS_TEST_DROP_DELETE` is aimed at a
+member of a queued tree, the task fails with the count it removed, and the
+retry alone finishes it. Together they say which protocols a retry after a
+drop needs the tab back for, and which it does not. *Acceptance:* the lane and
+the Debian live step green with both cases.
+
+### J4 (P3) — decisions, and what stays carried
+
+Loopback WebDAV on the Windows runner stays a candidate, not a chunk, for the
+reason the previous audit gave: the live cases name `/usr/bin/python3`, the
+Windows job calls `python`, and a Windows run nobody can read but through a
+step conclusion is a poor first proof. The single-call sampling window of the
+Windows listener walk (`--watch` on Linux) stays a gap after J1; the self-test
+proves the checks, not the window. Kerberos cross-realm, RDP/VNC/SPICE,
+recursive SCP streams, the Windows session-backed automation route, the CA
+directory at connect time, SOCKS4/Telnet/local-command proxies, third-party
+servers, physical devices, a Kotlin compile in the pull request lane: carried
+as before.
+
+## 3. What no chunk here can schedule
+
+PowerShell or a Windows machine in this workspace (J1 is written blind and
+read through a step conclusion); a re-run of a master workflow from this
+workspace (the token is refused); an emulator; a physical device; a
+third-party server; a KDC outside the Debian job; an independent reviewer.
+
+## 4. Execution record
+
+### J1 — the audit's checks, one function; stand-ins to refuse (`<sha>`)
+
+`tools/check_windows_native_listeners.ps1`: the checks moved into
+`Assert-GuiListeners`, which throws on the first refusal and returns the
+verdict line; the audit path prints it as before, so the smoke's three call
+sites see the same output. `-SelfTest` starts stand-in PowerShell processes
+from a script it writes: each is one loopback listener (or `0.0.0.0` with
+`-EveryAddress`) that reports its port to a file and lives as long as the file
+does; `-ChildOnEveryAddress` starts a child of its own first, so the tree walk
+has a grandchild to find; `-Replies` answers every request. The record is
+written as the GUI writes it (`127.0.0.1:<port> <64 hex>`, protected DACL,
+one OWNER RIGHTS ACE). Six outcomes: the clean stand-in passes and is named
+by its port; an inherited DACL, a wrong port and a missing record are refused
+against it; a child on `0.0.0.0` is refused by the tree walk naming the
+address; a stand-in that answers is refused by the first probe quoting the
+reply. Each is polled until its outcome matches, so a listener still settling
+is not read as the wrong refusal. The Windows job runs it as its own step
+before the vault smoke. `test_parity_inventory` pins the single copy of the
+checks, the mode, the step and its place before the smoke, and the row names
+exactly the audit's refusals beside the self-test's own. The row
+`security.gui-api-token` says what now runs and keeps the sampling window as
+its gap. First run: the Windows job on this merge.
+
