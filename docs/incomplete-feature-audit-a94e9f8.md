@@ -119,7 +119,72 @@ reviewer.
 
 ## 4. Execution record
 
-(records are appended as each chunk lands)
+### I1 — the smoke's timeout explains itself (`bfa8ed0`)
+
+`Wait-Condition` in `tools/windows_container_gui_smoke.ps1` now throws with
+`. Visible controls: …` appended: every visible control's type and name under
+the main window (bounded at thirty; a field's value is never read), each
+element read inside its own `try` because the WebView accessibility tree can
+be rebuilt under the walk, the whole walk best-effort so it can never replace
+the timeout it explains. No PowerShell exists in this workspace, so the
+change was read, not run; the Windows job on this merge is its first run,
+beside being the re-run of the failed step.
+
+### I2 — the remote shell, end to end (`b7e7c3a`, corrected in the same
+commit as I3)
+
+`live_sftp_terminal_relays_a_real_shell_end_to_end` beside the other live
+cases, `cfg(target_os = "linux")`, gated on `SSHBOSS_LIVE_SFTP`. It opens an
+SFTP tab through the host-key flow, a terminal on it with 80 columns and 24
+rows, writes `hello` and `pwd` (CR LF) through `/api/terminal/input` as
+base64, reads `/api/terminal/output` incrementally by `after`/`offset` until
+the shell has answered twice, and rebuilds the screen from `/api/terminal/
+frame`'s cells (each a vector of code points) in rows of `columns`: row 0 is
+`TEST-SHELL> unknown command: hello`, row 1 is the prompt and the fixture's
+working directory, the cursor is past both. Two facts the fixture's source
+settled before the first run: it echoes nothing (so prompt and answer share a
+row), and `main()` runs `os.chdir(ROOT)`, so `pwd` answers with the fixture's
+root - an earlier draft of the case named the crate directory and would have
+failed. First run: the lane on this pull request.
+
+### I3 — a real server drops mid-delete, and the retry runs on a live
+connection (this commit)
+
+The fixture (`source/linux/tests/TestSftpServer.py`) gets
+`SSHBOSS_TEST_DROP_AFTER_REMOVE=n`: the interface now receives the session's
+transport, counts successful removals under a lock and, on exactly the nth,
+closes the transport - a server vanishing with the client's replies still in
+flight; later removals do not trip it, so the retry can proceed. The case
+`live_sftp_queued_delete_survives_a_server_dropping_mid_delete` queues the
+recursive delete of `tree/{a,b,c}.txt` and `tree/sub/d.txt` with the drop on
+the second removal: the task fails with `delete_removed` one or two (whether
+the client saw the second reply is a race), the "entries already deleted …
+retrying continues" sentence and a retryable row; the server keeps the
+partial tree; the tab is reconnected; `queue.retry` then completes with the
+rest, six removals in all, and the tree is gone.
+
+Writing it found a defect the mock case could not: `QueueJob::RemoteTreeDelete`
+carries the session it was queued with, and the worker runs the job on that
+one, so after a real drop the retry ran on a dead connection and would have
+failed again however often it was retried. The reconnect route now calls
+`queue.rebind_deletes(tab, session)` once the tab has its new session - only
+the tab's queued deletes, only after the state lock is released, and not from
+the automatic reconnect path; a transfer between two sessions would have to
+know which side the tab is before it could be re-bound, and stays as it is.
+The `gui.remote-delete` row cites the case on Linux and says all of this.
+First run: the lane on this pull request.
+
+### I4 — not attempted in this pull request
+
+The PowerShell self-test is blind twice over here (no PowerShell, no
+Windows), and the smoke's diagnostic (I1) already changes a script the same
+job runs; two blind PowerShell changes in one merge would make a red Windows
+step ambiguous between them. Carried to the next audit with its design as
+written in §2.
+
+### Final state
+
+(written after the runs)
 
 ### Final state
 

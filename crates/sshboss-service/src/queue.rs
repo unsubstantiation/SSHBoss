@@ -1042,6 +1042,30 @@ impl QueueManager {
         ok
     }
 
+    /// A reconnect gives a tab a new session, and a queued delete that stopped
+    /// on the connection that died must retry on the new one: the job holds the
+    /// session it was queued with, so without this the retry runs on a dead
+    /// connection and fails again. Only the tab's own deletes are re-bound - a
+    /// transfer between two sessions would have to know which side the tab is
+    /// before it could be, and that is a separate decision. Returns how many
+    /// queued deletes were re-bound.
+    pub fn rebind_deletes(&self, tab_id: u64, session: Arc<dyn RemoteSession>) -> usize {
+        let mut rebound = 0;
+        {
+            let mut g = self.inner.lock().expect("queue mutex");
+            for task in g.tasks.iter_mut() {
+                if task.tab_id != Some(tab_id) {
+                    continue;
+                }
+                if let QueueJob::RemoteTreeDelete { session: current, .. } = &mut task.job {
+                    *current = Arc::clone(&session);
+                    rebound += 1;
+                }
+            }
+        }
+        rebound
+    }
+
     pub fn retry_all_failed(&self) -> usize {
         let mut count = 0usize;
         {

@@ -1688,7 +1688,18 @@ impl CommanderService {
         }
         tab.connected = false;
         tab.remote = None;
-        self.connect_tab(&mut tab).await
+        let reply = self.connect_tab(&mut tab).await;
+        if reply.status == 200 {
+            // The tab has a new session. A queued delete that stopped on the
+            // connection that died retries on this one; its job still holds
+            // the old session (audit a94e9f8, I3). The state lock is released
+            // before the queue's own is taken.
+            let session = self.state.lock().expect("state mutex").tabs.get(&id).and_then(|tab| tab.remote.clone());
+            if let Some(session) = session {
+                self.queue.rebind_deletes(id, session);
+            }
+        }
+        reply
     }
 
     /// Called once a second by the unlocked main window. All selection and
@@ -22863,8 +22874,8 @@ mod tests {
 
     /// A real remote shell, end to end, as far as the service: the bridge's
     /// half. The paramiko fixture accepts a PTY and a shell request, prints
-    /// `TEST-SHELL> `, answers `pwd` with its working directory (the crate's,
-    /// where `cargo test` runs it) and anything else as unknown; it echoes
+    /// `TEST-SHELL> `, answers `pwd` with its working directory - the root it
+    /// was started with, `os.chdir` - and anything else as unknown; it echoes
     /// nothing, so each prompt and its answer share a row. An SFTP tab is
     /// opened through the host-key flow, a terminal on it
     /// (`/api/session/terminal`) receives `hello` and `pwd` through
@@ -22920,7 +22931,8 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
         assert!(text.contains("unknown command: hello"), "the shell's answer to an unknown command is relayed: {text:?}");
-        assert!(text.contains("sshboss-service"), "pwd is answered with the fixture's working directory, the crate's: {text:?}");
+        let cwd = remote.to_string_lossy().to_string();
+        assert!(text.contains(&cwd), "pwd is answered with the fixture's working directory, its root: {text:?}");
         let frame = svc.dispatch_async(ApiEnvelope { method: "GET".into(), path: format!("/api/terminal/frame?terminal={id}"), body: json!({}) }).await;
         assert_eq!(frame.status, 200, "{}", frame.payload);
         let frame = &frame.payload["frame"];
@@ -22931,9 +22943,79 @@ mod tests {
             }).collect::<String>()
         }).collect();
         let screen = rows.join("\n");
-        assert!(screen.contains("TEST-SHELL> unknown command: hello"), "the prompt and the answer share a row on the screen: {screen:?}");
-        assert!(rows.iter().any(|row| row.starts_with("TEST-SHELL> ") && row.contains("sshboss-service")), "pwd's answer sits after a prompt: {screen:?}");
+        assert_eq!(rows[0].trim_end(), "TEST-SHELL> unknown command: hello", "the prompt and the answer share a row on the screen: {screen:?}");
+        assert_eq!(rows[1].trim_end(), format!("TEST-SHELL> {cwd}"), "pwd's answer sits after a prompt: {screen:?}");
         assert!(frame["cursor"]["line"].as_u64().unwrap() >= 2, "the cursor is past the two answered rows: {}", frame["cursor"]["line"]);
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    /// A real server drops the connection in the middle of a recursive
+    /// delete, and the queued path's retry finishes the job. The fixture
+    /// closes its transport on its second removal
+    /// (`SSHBOSS_TEST_DROP_AFTER_REMOVE`): the queued delete of a four-file
+    /// tree fails with the count of what it did remove and the sentence that
+    /// says retrying continues, the server holds the partial tree, and once
+    /// the tab is reconnected the retry removes the rest and the tree itself.
+    /// Nothing rolls the first removals back - the non-transactional warning
+    /// stays true on a real server. The retry used to run on the session the
+    /// job was queued with, long dead after a drop; the reconnect route now
+    /// re-binds the tab's queued deletes first (audit a94e9f8, I3).
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn live_sftp_queued_delete_survives_a_server_dropping_mid_delete() {
+        if std::env::var_os("SSHBOSS_LIVE_SFTP").is_none() { return; }
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        struct Server(std::process::Child);
+        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        let tmp = std::env::temp_dir().join(format!("sshboss-live-drop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let remote = tmp.join("remote");
+        let tree = remote.join("tree");
+        std::fs::create_dir_all(tree.join("sub")).unwrap();
+        for (name, body) in [("a.txt", "a"), ("b.txt", "b"), ("c.txt", "c"), ("sub/d.txt", "d")] {
+            std::fs::write(tree.join(name), body).unwrap();
+        }
+        let server_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestSftpServer.py");
+        let child = Command::new("/usr/bin/python3").arg(server_path).env("SSHBOSS_TEST_PORT", "0").env("SSHBOSS_TEST_ROOT", &remote).env("SSHBOSS_TEST_DROP_AFTER_REMOVE", "2").stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let mut server = Server(child);
+        let mut line = String::new();
+        BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let port: u16 = line.trim().strip_prefix("READY ").expect("SFTP server failed to start").parse().unwrap();
+        let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+        let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
+        let open = svc.dispatch_async(request("/api/tabs/open", json!({"name": "drop", "session": {"protocol": "sftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "initial_dir": "/"}}))).await;
+        assert_eq!(open.status, 409, "{}", open.payload);
+        let id = open.payload["challenge"]["tab"].as_u64().unwrap();
+        let fingerprint = open.payload["challenge"]["fingerprint"].as_str().unwrap().to_string();
+        let connected = svc.dispatch_async(request("/api/tabs/verify", json!({"tab": id, "role": "destination", "fingerprint": fingerprint, "remember": false}))).await;
+        assert_eq!(connected.status, 200, "{}", connected.payload);
+        let reply = svc.dispatch_async(request("/api/remote/delete", json!({"tab": id, "names": ["tree"], "recursive": true}))).await;
+        assert_eq!(reply.status, 200, "{}", reply.payload);
+        assert_eq!(reply.payload["queued"], json!(["tree"]), "{}", reply.payload);
+        let task_id = reply.payload["task_ids"][0].as_u64().expect("the queued delete names its row");
+        // The server goes away on the second removal; whether the client saw
+        // that removal's reply is a race, so the count is one or two.
+        let failed = wait_for_task(&svc, "Failed").await;
+        assert_eq!(failed["direction"], "delete", "{failed}");
+        let removed = failed["delete_removed"].as_u64().unwrap_or(0);
+        assert!((1..=2).contains(&removed), "a.txt at least, b.txt at most: {failed}");
+        let error = failed["error"].as_str().unwrap_or("");
+        assert!(error.contains("entries already deleted") && error.contains("retrying continues"), "{error}");
+        assert!(failed["retry_blocked_reason"].is_null(), "a stopped delete is retryable: {failed}");
+        assert!(!tree.join("a.txt").exists(), "the first removal is not rolled back");
+        assert!(tree.join("c.txt").exists() && tree.join("sub").join("d.txt").exists(), "the rest of the tree stays on the server");
+        assert!(tree.is_dir(), "the tree itself stays");
+        // The tab's connection died with the server's. The reconnect re-binds
+        // the tab's queued deletes to the new session, so the retry runs on a
+        // live connection and finishes the job.
+        let reconnected = svc.dispatch_async(request("/api/tabs/reconnect", json!({"tab": id}))).await;
+        assert_eq!(reconnected.status, 200, "{}", reconnected.payload);
+        assert!(svc.queue.retry(task_id));
+        let done = wait_for_task(&svc, "Completed").await;
+        let rest = done["delete_removed"].as_u64().unwrap_or(0);
+        assert_eq!(removed + rest, 6, "a, b, c, d, sub and tree between the two attempts: {failed} {done}");
+        assert!(!tree.exists(), "the retry removed the tree");
         let _ = std::fs::remove_dir_all(tmp);
     }
 
