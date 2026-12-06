@@ -1,5 +1,7 @@
 # Incomplete-feature audit — `8d1cbc6`
 
+> **Superseded on 2026-12-06 by [the audit at b09a993](incomplete-feature-audit-b09a993.md).** This document stays for its records; the current chunk list and its execution record live there.
+
 Baseline: `8d1cbc658e3050e8e42a741eacc31286ca8d08f0` (master, the merge of PR #208,
 which executed every chunk of [the 80f5367 audit](incomplete-feature-audit-80f5367.md)).
 Branch `arena/5f10a7e1-sshboss`, pull request #209. This is a source-level audit
@@ -314,4 +316,4 @@ SAF rows, the GSSAPI review, `desktop.remote` RDP/VNC/SPICE,
 `scp.curl-file-transfer` recursive streams, physical devices, a Kotlin compile
 in the pull request lane, X11/Waypipe over a jump host, the Windows
 session-backed automation route, the SFTP v3 empty-directory-replace window.
-The ledger stands at 73 verified / 43 partial / 3 missing.
+The ledger's capabilities section stands at 73 verified / 43 partial / 3 missing (119 rows); across all 187 entries the checker counts 79 verified.
