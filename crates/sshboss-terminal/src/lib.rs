@@ -1504,4 +1504,61 @@ mod tests {
         assert_eq!(f_src.title, f_dst.title);
         assert_eq!(f_src.modes, f_dst.modes);
     }
+
+    /// A real PTY's own output, read back through the kernel's line
+    /// discipline, lands in the rendered screen: `sh` under a fresh PTY with
+    /// an 80x24 window prints a line and a 200-column one, and the screen
+    /// shows the first as written and the second wrapped across three rows,
+    /// with the cursor on the row after it. The PTY turned each newline into
+    /// CR LF on the way; nothing here writes an escape sequence by hand
+    /// (audit 8d1cbc6, G6).
+    #[cfg(unix)]
+    #[test]
+    fn a_real_pty_output_reaches_the_rendered_screen() {
+        use std::io::Read;
+        use std::os::fd::FromRawFd;
+        use std::os::unix::process::CommandExt;
+        use std::process::Command;
+        let mut master: libc::c_int = -1;
+        let mut slave: libc::c_int = -1;
+        let mut child = unsafe {
+            assert_eq!(
+                libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()),
+                0,
+                "openpty"
+            );
+            let size = libc::winsize { ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0 };
+            assert_eq!(libc::ioctl(slave, libc::TIOCSWINSZ, &size as *const libc::winsize as *mut libc::winsize), 0, "TIOCSWINSZ");
+            let slave_file = || std::fs::File::from_raw_fd(libc::dup(slave));
+            let child = Command::new("/bin/sh")
+                .args(["-c", "printf 'hello from the pty\\n'; head -c 200 /dev/zero | tr '\\0' x; printf '\\n'"])
+                .stdin(slave_file())
+                .stdout(slave_file())
+                .stderr(slave_file())
+                .pre_exec(|| {
+                    libc::setsid();
+                    libc::ioctl(0, libc::TIOCSCTTY, 0);
+                    Ok(())
+                })
+                .spawn()
+                .expect("spawn sh under the pty");
+            libc::close(slave);
+            child
+        };
+        let mut output = Vec::new();
+        let mut master_file = unsafe { std::fs::File::from_raw_fd(master) };
+        master_file.read_to_end(&mut output).expect("read the pty master to its end");
+        assert!(child.wait().expect("wait for sh").success(), "sh under the pty");
+        assert!(output.starts_with(b"hello from the pty\r\n"), "the pty's own line ending: {output:?}");
+        let mut screen = screen(80, 24);
+        screen.advance(&output);
+        let text = screen.all_text();
+        let mut lines = text.lines();
+        assert_eq!(lines.next(), Some("hello from the pty"), "{text:?}");
+        let wrapped = lines.next().unwrap_or_default();
+        assert_eq!(wrapped.len(), 200, "the 200-column line reads back whole across its soft wraps: {wrapped}");
+        assert!(wrapped.chars().all(|c| c == 'x'), "{wrapped}");
+        let frame = screen.snapshot();
+        assert_eq!((frame.cursor.line, frame.cursor.column), (3, 0), "200 columns at 80 is three rows, then the newline");
+    }
 }

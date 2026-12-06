@@ -5237,6 +5237,7 @@ name = "sshboss-terminal"
 version = "2026.11.15"
 dependencies = [
  "alacritty_terminal",
+ "libc",
  "serde",
  "serde_json",
 ]
