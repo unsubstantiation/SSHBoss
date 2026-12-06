@@ -60,8 +60,14 @@ a failed or ambiguous delete may leave a duplicate. WebDAV same-session moves
 use a strong ETag and no-replace MOVE; directory ETags need not cover every
 child, and a lost response may mean the move happened. Cross-server WebDAV file
 moves require confirmation, use an ETag-pinned download and exclusive upload,
-and are not transactional. Cross-server directory moves and S3-source moves
-are unsupported. Local moves require a new destination on the same filesystem.
+and are not transactional. Same-session SFTP directory moves are one v3
+`SSH_FXP_RENAME` onto a name the client has just seen absent - never the
+OpenSSH `posix-rename` extension, which replaces - so nothing is copied or
+deleted and a refusal leaves the tree where it was; the server refuses a
+destination taken meanwhile (OpenSSH does), and a server that replaces an
+empty directory regardless is the residual risk of the window between the
+check and the request. Cross-server directory moves and S3-source moves are
+unsupported. Local moves require a new destination on the same filesystem.
 
 ## Android granted-folder publication
 

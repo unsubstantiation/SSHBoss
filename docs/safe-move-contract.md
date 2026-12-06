@@ -19,9 +19,10 @@ move refusals.
 | Native local file to remote | Upload then best-effort local source identity check before deletion; metadata and pathname races remain; FTP destination rename risks require approval |
 | Remote file to native local | Guarded protocol-specific download/delete; WebDAV uses conditional GET/DELETE; cancellation checked before delete, not reversible during it |
 | Same-session WebDAV move | Strong ETag, no-replace MOVE; directory needs risk approval because collection validators need not cover descendants |
+| Same-session SFTP directory move (added, audit f4bf01d E2) | One v3 `SSH_FXP_RENAME` after an `LSTAT` of the destination answered absent; never `posix-rename`, no copy, no delete, no risk approval (nothing is half-done and nothing is deleted); a taken or unlookable destination is refused at the route before enqueueing and again in the request; residual risk is an empty directory created at the destination between `LSTAT` and `RENAME` on a server that replaces regardless (OpenSSH refuses) |
 | Same-session other remote file move | Protocol-specific staged route; do not infer native atomic rename from same-session UI selection |
 | Cross-session remote file move | Explicit cross-move approval and protocol-specific source deletion guarantees; not an atomic distributed move |
-| Cross-server or non-WebDAV directory move | Refused by remote-transfer route |
+| Cross-server directory move, or a same-session directory move on SCP, FTP or S3 | Refused by remote-transfer route (SCP's shell `mv -f` and FTP's RNTO replace or may; S3 has no rename) |
 | Remote directory via local/remote transfer route | Refused |
 | S3-source staged move | Unsupported; copy support does not authorize deletion |
 | Granted-folder source to remote | Refused: bridge has no conditional source deletion |
@@ -116,3 +117,22 @@ enabled, and no stat/hash-then-delete substitute is accepted.
 New Rust retention regressions are authored but not executed locally (no Rust
 toolchain); changed emulator scenarios also require a new device run. Historical
 successful copy-then-delete scenarios are not evidence for the restricted routes.
+
+## Audit f4bf01d, E2: the first extension this contract gained
+
+The SFTP directory move above is the first route added under "Required state
+and outcome model for extensions". Its state model is the shortest one there
+is - `planned -> renamed` - because the server does the whole thing in one
+request: there is no copying state to fail in, no destination to verify
+against a copy, and no source deletion to authorize, since a rename does not
+delete. The failure tests the contract asks for reduce accordingly: an absent
+capability (every protocol but SFTP and WebDAV) is refused before any write and
+the route-level cases assert no request was sent; a destination conflict is
+refused at the route and again by the request, and the mock server - which
+replaces a taken destination for either request - proves the refusal came
+before the request; cancellation before the request leaves the tree untouched
+and is pinned. What cannot be tested here is the lost-response case ("Move not
+confirmed") against a real server, and the one residual race named in the
+matrix. The SFTP rename dialog sends the same request, so the destination
+check it always had is no longer the only thing between a rename and a
+replaced entry.

@@ -378,6 +378,21 @@ pub trait RemoteSession: Send + Sync {
     async fn dav_move_if_match(&self, _from: &str, _to: &str, _etag: &str, _is_dir: bool) -> Result<(), ProtoError> {
         Err(ProtoError::UnsupportedCapability("conditional no-replace move", self.scheme()))
     }
+    /// Rename within one session, refusing to replace anything at `to`.
+    ///
+    /// A move's rule is a new destination, and `rename` above does not promise
+    /// one: OpenSSH's `posix-rename` replaces atomically and most servers'
+    /// plain rename replaces too. An implementation asks for the destination
+    /// first and refuses when it is there or cannot be looked at (`Ok(None)`
+    /// is the only "absent"), then sends the one request the server refuses
+    /// on a taken destination - for SFTP the v3 `SSH_FXP_RENAME`, never the
+    /// extension. One request, no copy, no delete: a refusal leaves the source
+    /// where it was, and a lost answer means "not confirmed", never "rolled
+    /// back". The window between the check and the request is the caller's
+    /// documented residual risk.
+    async fn rename_no_replace(&self, _from: &str, _to: &str) -> Result<(), ProtoError> {
+        Err(ProtoError::UnsupportedCapability("no-replace rename", self.scheme()))
+    }
     /// Remove only the representation matching the supplied strong ETag.
     async fn remove_if_match(&self, _remote_path: &str, _etag: &str) -> Result<(), ProtoError> {
         Err(ProtoError::UnsupportedCapability("conditional delete", self.scheme()))

@@ -348,9 +348,37 @@ pub struct MemFs {
     /// How many `ls` calls carried `--full-time`, so a case can show the
     /// client tried the richer form first.
     pub ls_full_time_attempts: u32,
+    /// How many v3 `SSH_FXP_RENAME` requests and how many
+    /// `posix-rename@openssh.com` extensions the SFTP subsystem received, so a
+    /// case can show which of the two a client used: this server's rename
+    /// replaces a taken destination, like a careless one, whichever was asked
+    /// for, so the counters are the only thing that tells them apart.
+    pub rename_requests: u32,
+    pub posix_rename_requests: u32,
 }
 
 impl MemFs {
+    /// Rename `from` to `to` the way a real server does: the entry goes with
+    /// everything below it, and a taken destination is replaced (the careless
+    /// reading, whichever request asked - v3 RENAME or posix-rename). Answers
+    /// whether there was an entry to move.
+    pub fn move_subtree(&mut self, from: &str, to: &str) -> bool {
+        let prefix = format!("{from}/");
+        let keys: Vec<String> = self.nodes.keys()
+            .filter(|key| key.as_str() == from || key.starts_with(&prefix))
+            .cloned()
+            .collect();
+        if keys.is_empty() {
+            return false;
+        }
+        for key in keys {
+            if let Some(node) = self.nodes.remove(&key) {
+                self.nodes.insert(format!("{to}{}", &key[from.len()..]), node);
+            }
+        }
+        true
+    }
+
     pub fn new() -> Self {
         let mut nodes = HashMap::new();
         nodes.insert(
@@ -380,6 +408,8 @@ impl MemFs {
             disable_ls_full_time: false,
             disable_env: false,
             ls_full_time_attempts: 0,
+            rename_requests: 0,
+            posix_rename_requests: 0,
         }
     }
 
@@ -1587,8 +1617,8 @@ async fn serve_mock_sftp(
                 let from = MemFs::normalize(&r.read_string_lossy().unwrap_or_default());
                 let to = MemFs::normalize(&r.read_string_lossy().unwrap_or_default());
                 let mut guard = fs.lock().await;
-                if let Some(node) = guard.nodes.remove(&from) {
-                    guard.nodes.insert(to, node);
+                guard.rename_requests += 1;
+                if MemFs::move_subtree(&mut guard, &from, &to) {
                     sftp_status_packet(req_id, SSH_FX_OK, "OK")
                 } else {
                     sftp_status_packet(req_id, SSH_FX_NO_SUCH_FILE, "Missing")
@@ -1645,8 +1675,8 @@ async fn serve_mock_sftp(
                         let from = MemFs::normalize(&r.read_string_lossy().unwrap_or_default());
                         let to = MemFs::normalize(&r.read_string_lossy().unwrap_or_default());
                         let mut guard = fs.lock().await;
-                        if let Some(node) = guard.nodes.remove(&from) {
-                            guard.nodes.insert(to, node);
+                        guard.posix_rename_requests += 1;
+                        if MemFs::move_subtree(&mut guard, &from, &to) {
                             sftp_status_packet(req_id, SSH_FX_OK, "OK")
                         } else {
                             sftp_status_packet(req_id, SSH_FX_NO_SUCH_FILE, "Missing")

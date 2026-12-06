@@ -22,6 +22,24 @@ isolated XDG default and launch a custom-prefix desktop entry, and existing
 Linux/Windows launcher tests cover URL delivery and review, but these do not
 establish real user desktop defaults or hostile URL handling on all platforms.
 
+## Android deep links
+
+The generated manifest registers one `ACTION_VIEW` intent filter (DEFAULT plus
+BROWSABLE) for exactly the session schemes `url_registration::SCHEMES`
+accepts - `sftp`, `ssh`, `scp`, `ftp`, `ftps`, `ftpes`, `dav`, `davs`,
+`webdav`, `webdavs`, `s3` - and never `http` or `https`, so a link tapped in
+another app can reach the review the desktop performs for a launcher URL. The
+plugin stages the URI on `load` and `onNewIntent` into app-private preferences
+beside the share staging (bounded length, no control characters, duplicates
+collapsed); the android-gated `sshboss_take_launch_url` command hands the page
+the first URL the review accepts, acknowledges that one and every URL that can
+never be reviewed, and leaves a second well-formed URL staged for the next
+take. The page opens the same review-before-connect dialog it opens on the
+desktop and never connects by itself. What is pinned here: the manifest text
+(`android-manifest`), the Rust split (`gui-cli`) and the page's take (`gui`).
+What is not: a device's resolver offering SSHBoss for a tapped link, delivery
+to a cold and to a running app, and the Android job that compiles the Kotlin.
+
 ## Android shares
 
 Incoming content URIs are staged in app-private cache, with a 100-item and a
