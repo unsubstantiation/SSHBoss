@@ -12401,7 +12401,7 @@ impl CommanderService {
             let matching_ids: Vec<u64> = state
                 .desktop_tunnels
                 .iter()
-                .filter_map(|(id, (tab, _))| (*tab == Some(tab_id)).then_some(*id))
+                .filter_map(|(id, tunnel)| (tunnel.owner == Some(tab_id)).then_some(*id))
                 .collect();
             for id in matching_ids {
                 if let Some(tunnel) = state.desktop_tunnels.remove(&id) {
