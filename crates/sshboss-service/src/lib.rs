@@ -22949,7 +22949,7 @@ mod tests {
         let trimmed: Vec<String> = rows.iter().map(|row| row.trim_end().to_string()).collect();
         assert!(trimmed.iter().any(|row| row.starts_with("TEST-SHELL> unknown command: cd -- ")), "the bridge's own cd is the first thing the shell is asked: {screen:?}");
         assert!(trimmed.iter().any(|row| row == "TEST-SHELL> unknown command: hello"), "the prompt and the answer share a row on the screen: {screen:?}");
-        assert!(trimmed.iter().any(|row| row == format!("TEST-SHELL> {cwd}")), "pwd's answer sits after a prompt: {screen:?}");
+        assert!(trimmed.iter().any(|row| row.as_str() == format!("TEST-SHELL> {cwd}")), "pwd's answer sits after a prompt: {screen:?}");
         assert!(frame["cursor"]["line"].as_u64().unwrap() >= 3, "the cursor is past the cd, hello and pwd rows: {}", frame["cursor"]["line"]);
         let _ = std::fs::remove_dir_all(tmp);
     }
