@@ -1212,7 +1212,7 @@ impl ScriptInterpreter {
             }
         }
 
-        let proto_ticket = ticket_from_config(&cfg, kind, &target, tunneled, None);
+        let proto_ticket = ticket_from_config(&cfg, kind, &target, tunneled, None, None);
 
         let ticket = DesktopTicket {
             kind: proto_ticket.kind.clone(),
@@ -1223,6 +1223,9 @@ impl ScriptInterpreter {
             file_extension: proto_ticket.file_extension.clone(),
             tunneled: proto_ticket.tunneled,
             local_endpoint: proto_ticket.local_endpoint.clone(),
+            // The script engine opens no tunnel relay, so it never has a
+            // second forwarded port to name.
+            local_tls_endpoint: proto_ticket.local_tls_endpoint.clone(),
         };
 
         // A server-mode run has no client to show a viewer, so it asks for a file

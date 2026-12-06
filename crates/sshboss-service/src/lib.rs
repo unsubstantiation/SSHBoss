@@ -94,6 +94,17 @@ struct ExternalEditSession {
     closed: Arc<std::sync::atomic::AtomicBool>,
 }
 
+/// The relays one desktop tunnel owns and the tab that owns them. A SPICE
+/// session with a separate TLS port owns two - one per forwarded port - and
+/// they are opened, listed, closed and cleaned up together: a tunnel that
+/// forwards the main port but not the TLS port would send the viewer around
+/// the tunnel for its TLS bytes, and one left behind after close would keep an
+/// unauthenticated loopback path to the desktop open.
+struct DesktopTunnelState {
+    owner: Option<u64>,
+    relays: Vec<sshboss_proto::tunnel::LocalForwardRelay>,
+}
+
 struct InnerState {
     config_root: PathBuf,
     current_local_dir: Option<String>,
@@ -120,7 +131,7 @@ struct InnerState {
     x2go_next_generation: u64,
     x2go_pending: std::collections::HashSet<u64>,
     x2go_stopping: std::collections::HashSet<u64>,
-    desktop_tunnels: HashMap<u64, (Option<u64>, sshboss_proto::tunnel::LocalForwardRelay)>,
+    desktop_tunnels: HashMap<u64, DesktopTunnelState>,
     next_desktop_tunnel_id: u64,
     monitors: monitor::Monitors,
     external_edits: HashMap<String, ExternalEditSession>,
@@ -1646,7 +1657,7 @@ impl CommanderService {
             if let Some(name) = tab.site_name.as_ref() { state.pending_sites.insert(id, name.clone()); }
             if body.get("automatic").and_then(Value::as_bool) == Some(true) { state.auto_pending.insert(id); }
             if let Some(current) = state.tabs.get_mut(&id) { current.connected = false; current.remote = None; current.error.clear(); }
-            state.desktop_tunnels.retain(|_, (owner, _)| *owner != Some(id));
+            state.desktop_tunnels.retain(|_, tunnel| tunnel.owner != Some(id));
             let ended_viewer = state.x2go.remove(&id);
             (tab, ended_viewer)
         };
@@ -6505,7 +6516,7 @@ impl CommanderService {
             // request waits on this mutex.
             let ended = tab.remote.take();
             state.auto_retry_at.insert(format!("tab:{tab_id}"), std::time::Instant::now());
-            state.desktop_tunnels.retain(|_, (owner, _)| *owner != Some(tab_id));
+            state.desktop_tunnels.retain(|_, tunnel| tunnel.owner != Some(tab_id));
             let ended_viewer = state.x2go.remove(&tab_id);
             (format!("[Session] {name}: {}", REASON.to_lowercase()), ended, ended_viewer)
         };
@@ -8054,7 +8065,7 @@ impl CommanderService {
         // A terminal lives in a tab's connection; closing the tab must not
         // leave the shell running with no window to show it.
         g.terminals.close_for_tab(tab_id);
-        g.desktop_tunnels.retain(|_, (owner, _)| *owner != Some(tab_id));
+        g.desktop_tunnels.retain(|_, tunnel| tunnel.owner != Some(tab_id));
         let ended_viewer = g.x2go.remove(&tab_id);
         g.x2go_pending.remove(&tab_id);
         g.monitors.forget(tab_id);
@@ -11434,7 +11445,7 @@ impl CommanderService {
             timeout: std::time::Duration::from_secs(15),
         };
         let target = cfg.target();
-        let ticket = sshboss_proto::remote_desktop::ticket_from_config(&cfg, kind, &target, tunneled, None);
+        let ticket = sshboss_proto::remote_desktop::ticket_from_config(&cfg, kind, &target, tunneled, None, None);
         ApiReply{ status:200, payload: json!({
             "success": true,
             "tab": tab_id,
@@ -11497,7 +11508,7 @@ impl CommanderService {
             proxy: None,
             timeout: std::time::Duration::from_secs(15),
         };
-        let proto_ticket = sshboss_proto::remote_desktop::ticket_from_config(&cfg, kind, &target, tunneled, None);
+        let proto_ticket = sshboss_proto::remote_desktop::ticket_from_config(&cfg, kind, &target, tunneled, None, None);
         let ticket = sshboss_platform::desktop::DesktopTicket {
             kind: proto_ticket.kind.clone(),
             target: proto_ticket.target.clone(),
@@ -11507,6 +11518,7 @@ impl CommanderService {
             file_extension: proto_ticket.file_extension.clone(),
             tunneled: proto_ticket.tunneled,
             local_endpoint: proto_ticket.local_endpoint.clone(),
+            local_tls_endpoint: proto_ticket.local_tls_endpoint.clone(),
         };
         // A file ticket is the honest answer here: this host cannot show the viewer
         // (or the caller said it cannot), so the client gets the `.rdp`/`.vv` body.
@@ -12233,11 +12245,11 @@ impl CommanderService {
             let t = format!("{}:{}", spec_host, spec_port);
             (c, t, want_ssh_tunnel)
         };
-        if tunneled && kind == RemoteDesktopKind::Spice && cfg.desktop_opts.spice_tls_port.is_some() {
-            return api_error(400, "SPICE with a separate TLS port cannot use this single-port SSH forward.");
-        }
         let target = cfg.target();
         let mut tunnel_port_opt = None;
+        // A SPICE session with a separate TLS port gets a second forward; the
+        // refusal this replaced existed because only one port was forwarded.
+        let mut tunnel_tls_port_opt: Option<u16> = None;
         let mut tunnel_id_opt: Option<u64> = None;
         if (tunneled || want_ssh_tunnel) && matches!(kind, RemoteDesktopKind::Rdp | RemoteDesktopKind::Vnc | RemoteDesktopKind::Spice) {
             let ssh_opt = if let Some(ssh) = via_session.as_ref().and_then(|s| s.ssh_connection()).cloned() {
@@ -12293,7 +12305,7 @@ impl CommanderService {
             };
             if let Some(ssh) = ssh_opt {
                 match sshboss_proto::tunnel::start_local_forward_relay(
-                    ssh,
+                    std::sync::Arc::clone(&ssh),
                     cfg.host.clone(),
                     cfg.port,
                     std::time::Duration::from_secs(900),
@@ -12302,10 +12314,42 @@ impl CommanderService {
                 {
                     Ok(relay) => {
                         let bound = relay.local_port();
+                        let mut relays = vec![relay];
+                        // The TLS port is forwarded like the main port, never
+                        // terminated here: the viewer still speaks TLS to the
+                        // server through this second relay. Relaying only the
+                        // main port would send the viewer around the tunnel for
+                        // its TLS bytes, which is what the old refusal existed
+                        // to prevent; refusing the whole session is no longer
+                        // the safer answer now that both ports can be forwarded
+                        // and closed together.
+                        if kind == RemoteDesktopKind::Spice {
+                            if let Some(tls_port) = cfg.desktop_opts.spice_tls_port {
+                                match sshboss_proto::tunnel::start_local_forward_relay(
+                                    std::sync::Arc::clone(&ssh),
+                                    cfg.host.clone(),
+                                    tls_port,
+                                    std::time::Duration::from_secs(900),
+                                )
+                                .await
+                                {
+                                    Ok(tls_relay) => {
+                                        tunnel_tls_port_opt = Some(tls_relay.local_port());
+                                        relays.push(tls_relay);
+                                    }
+                                    Err(e) => {
+                                        for relay in relays {
+                                            relay.shutdown().await;
+                                        }
+                                        return api_error(500, format!("Could not open the local SSH forwarder for the SPICE TLS port: {e}"));
+                                    }
+                                }
+                            }
+                        }
                         let mut state = self.state.lock().expect("m");
                         state.next_desktop_tunnel_id = state.next_desktop_tunnel_id.saturating_add(1);
                         let tid = state.next_desktop_tunnel_id;
-                        state.desktop_tunnels.insert(tid, (via_tab_id.or(tab_id), relay));
+                        state.desktop_tunnels.insert(tid, DesktopTunnelState { owner: via_tab_id.or(tab_id), relays });
                         tunnel_port_opt = Some(bound);
                         tunnel_id_opt = Some(tid);
                         tunneled = true;
@@ -12322,21 +12366,24 @@ impl CommanderService {
             &target,
             tunneled,
             tunnel_port_opt.map(|p| format!("127.0.0.1:{p}")),
+            tunnel_tls_port_opt.map(|p| format!("127.0.0.1:{p}")).as_deref(),
         );
-        let ticket = sshboss_platform::desktop::DesktopTicket{ kind: proto_ticket.kind.clone(), target: proto_ticket.target.clone(), viewer: proto_ticket.viewer.clone(), argv: proto_ticket.argv.clone(), file_content: proto_ticket.file_content.clone(), file_extension: proto_ticket.file_extension.clone(), tunneled: proto_ticket.tunneled, local_endpoint: proto_ticket.local_endpoint.clone() };
+        let ticket = sshboss_platform::desktop::DesktopTicket{ kind: proto_ticket.kind.clone(), target: proto_ticket.target.clone(), viewer: proto_ticket.viewer.clone(), argv: proto_ticket.argv.clone(), file_content: proto_ticket.file_content.clone(), file_extension: proto_ticket.file_extension.clone(), tunneled: proto_ticket.tunneled, local_endpoint: proto_ticket.local_endpoint.clone(), local_tls_endpoint: proto_ticket.local_tls_endpoint.clone() };
         let config_root = self.state.lock().expect("m").config_root.clone();
         let force_file_ticket = !self.desktop_spawn_allowed;
         match sshboss_platform::desktop::launch_remote_desktop(&ticket, &config_root, force_file_ticket) {
-            Ok(sshboss_platform::desktop::DesktopLaunchResult::Spawned{ pid, viewer, argv }) => ApiReply{ status:200, payload: json!({"success": true, "launched": true, "available": true, "pid": pid, "viewer": viewer.display().to_string(), "argv": argv, "kind": kind.as_str(), "host": target_host, "target": ticket.target, "local_endpoint": ticket.local_endpoint, "tunneled": ticket.tunneled, "tunnel_id": tunnel_id_opt})},
+            Ok(sshboss_platform::desktop::DesktopLaunchResult::Spawned{ pid, viewer, argv }) => ApiReply{ status:200, payload: json!({"success": true, "launched": true, "available": true, "pid": pid, "viewer": viewer.display().to_string(), "argv": argv, "kind": kind.as_str(), "host": target_host, "target": ticket.target, "local_endpoint": ticket.local_endpoint, "local_tls_endpoint": ticket.local_tls_endpoint, "tunneled": ticket.tunneled, "tunnel_id": tunnel_id_opt})},
             Ok(sshboss_platform::desktop::DesktopLaunchResult::FileTicket{ path, viewer_hint }) => {
                 let file_content = proto_ticket.file_content.clone().or_else(|| std::fs::read_to_string(&path).ok());
-                ApiReply{ status:200, payload: json!({"success": true, "launched": false, "available": true, "file": path.display().to_string(), "file_content": file_content, "file_extension": proto_ticket.file_extension, "viewer_hint": viewer_hint, "kind": ticket.kind, "target": ticket.target, "local_endpoint": ticket.local_endpoint, "tunneled": ticket.tunneled, "tunnel_id": tunnel_id_opt})}
+                ApiReply{ status:200, payload: json!({"success": true, "launched": false, "available": true, "file": path.display().to_string(), "file_content": file_content, "file_extension": proto_ticket.file_extension, "viewer_hint": viewer_hint, "kind": ticket.kind, "target": ticket.target, "local_endpoint": ticket.local_endpoint, "local_tls_endpoint": ticket.local_tls_endpoint, "tunneled": ticket.tunneled, "tunnel_id": tunnel_id_opt})}
             },
-            Ok(sshboss_platform::desktop::DesktopLaunchResult::BrowserGateway{ url_hint }) => ApiReply{ status:200, payload: json!({"success": true, "launched": false, "available": true, "gateway": url_hint, "kind": ticket.kind, "viewer": ticket.viewer, "argv": ticket.argv, "target": ticket.target, "local_endpoint": ticket.local_endpoint, "tunneled": ticket.tunneled, "tunnel_id": tunnel_id_opt})},
+            Ok(sshboss_platform::desktop::DesktopLaunchResult::BrowserGateway{ url_hint }) => ApiReply{ status:200, payload: json!({"success": true, "launched": false, "available": true, "gateway": url_hint, "kind": ticket.kind, "viewer": ticket.viewer, "argv": ticket.argv, "target": ticket.target, "local_endpoint": ticket.local_endpoint, "local_tls_endpoint": ticket.local_tls_endpoint, "tunneled": ticket.tunneled, "tunnel_id": tunnel_id_opt})},
             Err(e) => {
                 if let Some(tid) = tunnel_id_opt {
                     let removed = self.state.lock().expect("m").desktop_tunnels.remove(&tid);
-                    if let Some((_, relay)) = removed { relay.shutdown().await; }
+                    if let Some(tunnel) = removed {
+                        for relay in tunnel.relays { relay.shutdown().await; }
+                    }
                 }
                 ApiReply{ status:500, payload: json!({"success": false, "error": e})}
             },
@@ -12346,8 +12393,8 @@ impl CommanderService {
     async fn handle_desktop_tunnel_close_async(&self, body: Value) -> ApiReply {
         let mut relays = Vec::new();
         if let Some(id) = body.get("tunnel_id").and_then(Value::as_u64) {
-            if let Some((_, relay)) = self.state.lock().expect("m").desktop_tunnels.remove(&id) {
-                relays.push(relay);
+            if let Some(tunnel) = self.state.lock().expect("m").desktop_tunnels.remove(&id) {
+                relays.extend(tunnel.relays);
             }
         } else if let Some(tab_id) = tabs::parse_tab_id_value(body.get("tab")) {
             let mut state = self.state.lock().expect("m");
@@ -12357,8 +12404,8 @@ impl CommanderService {
                 .filter_map(|(id, (tab, _))| (*tab == Some(tab_id)).then_some(*id))
                 .collect();
             for id in matching_ids {
-                if let Some((_, relay)) = state.desktop_tunnels.remove(&id) {
-                    relays.push(relay);
+                if let Some(tunnel) = state.desktop_tunnels.remove(&id) {
+                    relays.extend(tunnel.relays);
                 }
             }
         } else {
@@ -12376,12 +12423,20 @@ impl CommanderService {
         let tunnels: Vec<Value> = state
             .desktop_tunnels
             .iter()
-            .map(|(id, (tab, relay))| {
-                json!({
+            .map(|(id, tunnel)| {
+                // The main forward is the first relay; a SPICE session's TLS
+                // forward is the second. One row per tunnel, both endpoints
+                // named, because they open and close together.
+                let mut row = json!({
                     "tunnel_id": id,
-                    "tab": tab,
-                    "local_endpoint": format!("127.0.0.1:{}", relay.local_port()),
-                })
+                    "tab": tunnel.owner,
+                    "local_endpoint": tunnel.relays.first()
+                        .map(|relay| format!("127.0.0.1:{}", relay.local_port())),
+                });
+                if let Some(tls_relay) = tunnel.relays.get(1) {
+                    row["local_tls_endpoint"] = json!(format!("127.0.0.1:{}", tls_relay.local_port()));
+                }
+                row
             })
             .collect();
         ApiReply {
@@ -17781,7 +17836,7 @@ mod tests {
             proxy: None,
             timeout: std::time::Duration::from_secs(15),
         };
-        let ticket = ticket_from_config(&cfg, RemoteDesktopKind::Rdp, "example.test:3389", false, None);
+        let ticket = ticket_from_config(&cfg, RemoteDesktopKind::Rdp, "example.test:3389", false, None, None);
         let content = ticket.file_content.as_deref().expect("mstsc is given a .rdp document");
         assert!(
             !content.contains(secret),
@@ -20092,7 +20147,7 @@ mod tests {
         assert!(!state.pending_connections.contains(&id), "the close left a pending connection behind");
         assert!(!state.pending_sites.contains_key(&id), "the close left a pending site behind");
         assert!(!state.challenges.contains_key(&id), "the close left a host-key challenge behind");
-        assert!(!state.desktop_tunnels.values().any(|(owner, _)| *owner == Some(id)), "the close left a tunnel behind");
+        assert!(!state.desktop_tunnels.values().any(|tunnel| tunnel.owner == Some(id)), "the close left a tunnel behind");
         assert!(!state.x2go.contains_key(&id), "the close left a remote-desktop viewer behind");
         assert!(!state.auto_pending.contains(&id), "the close left an automatic reconnect pending");
         assert!(!state.x2go_pending.contains(&id), "the close left a remote-desktop start pending");
@@ -26343,11 +26398,29 @@ mod tests {
         .await
         .unwrap();
         let bound_port = relay.local_port();
+        // A SPICE session with a separate TLS port owns a second relay under
+        // the same tunnel id: one row lists both endpoints, and one close
+        // shuts both down, so neither port outlives the tunnel.
+        let tls_upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tls_upstream_addr = tls_upstream.local_addr().unwrap();
+        let tls_relay = sshboss_proto::tunnel::start_local_forward_relay_with_connector(
+            std::time::Duration::from_secs(60),
+            move || async move {
+                let stream = tokio::net::TcpStream::connect(tls_upstream_addr)
+                    .await
+                    .map_err(|e| sshboss_proto::ProtoError::Transport(e.to_string()))?;
+                let boxed: Box<dyn sshboss_platform::AsyncStream> = Box::new(stream);
+                Ok(boxed)
+            },
+        )
+        .await
+        .unwrap();
+        let tls_bound_port = tls_relay.local_port();
         svc.state
             .lock()
             .unwrap()
             .desktop_tunnels
-            .insert(1, (Some(1), relay));
+            .insert(1, DesktopTunnelState { owner: Some(1), relays: vec![relay, tls_relay] });
 
         let listed = svc
             .dispatch_async(ApiEnvelope {
@@ -26362,6 +26435,10 @@ mod tests {
             listed.payload["tunnels"][0]["local_endpoint"],
             format!("127.0.0.1:{bound_port}")
         );
+        assert_eq!(
+            listed.payload["tunnels"][0]["local_tls_endpoint"],
+            format!("127.0.0.1:{tls_bound_port}")
+        );
 
         let closed = svc
             .dispatch_async(ApiEnvelope {
@@ -26372,6 +26449,8 @@ mod tests {
             .await;
         assert_eq!(closed.status, 200);
         assert_eq!(closed.payload["closed"], true);
+        assert!(svc.state.lock().unwrap().desktop_tunnels.is_empty(),
+                "closing the tunnel left a relay behind: both forwards end together");
 
         // S3 versioning, WebDAV lock/property, and X2Go session/suspend/clipboard routes
         // fail closed when disconnected or on a local tab.
