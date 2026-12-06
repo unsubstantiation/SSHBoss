@@ -55,6 +55,9 @@ if DROP_AFTER_DELE:
     _removed = [0]
     base_handler = handler
     class DroppingHandler(base_handler):
+        # pyftpdlib 2 hands ftp_DELE/ftp_RMD the path already translated to
+        # the filesystem, and the real handlers pass it straight to the fs;
+        # the replies are theirs, too - the client insists on 250 for both.
         def _remove_then_maybe_drop(self, remove, path, answer):
             try:
                 self.run_as_current_user(remove, path)
@@ -74,7 +77,7 @@ if DROP_AFTER_DELE:
             self._remove_then_maybe_drop(self.fs.remove, path, "250 File removed.")
 
         def ftp_RMD(self, path):
-            self._remove_then_maybe_drop(self.fs.rmdir, path, '257 "%s" directory removed.' % path)
+            self._remove_then_maybe_drop(self.fs.rmdir, path, "250 Directory removed.")
     handler = DroppingHandler
 if os.environ.get("SSHBOSS_TEST_FTP_THROTTLE") == "1":
     class SlowDTPHandler(ThrottledDTPHandler):
