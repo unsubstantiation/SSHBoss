@@ -765,6 +765,36 @@ class InventoryTests(unittest.TestCase):
         self.assertIn("mid-restore", description,
                       "the suite description has to say the smoke interrupts restores")
 
+    def test_the_site_manager_phase_drives_filter_sort_import_and_export(self):
+        """The row's remaining emulator behaviours are in the named phase.
+
+        `sessions.site-manager` asked for the packaged smoke to drive site
+        import and export and the list's filter and sort; the phase that
+        already drove rename, connection and deletion now drives them too
+        (audit 80f5367, F4). Pinned here because the phase runs only in
+        master's Android job: the filter and sort go through the page's own
+        `renderSites()`, not the service listing; the import is scanned
+        first and its commit carries that scan's fingerprint; the export is
+        read back after deletion through the dialog's two routes.
+        """
+        smoke = (ROOT / "tools/android_emulator_smoke.mjs").read_text(encoding='utf-8')
+        phase = smoke[smoke.index('async function verifyAndroidSiteManager()'):smoke.index('await verifyAndroidSiteManager();')]
+        for needle in ["await loadSessions();", "renderSites();", "getElementById('siteSearchInput')",
+                       "getElementById('siteSortSelect')", "sortBox.value = 'recent'", "filterBox.value = 'teamwork'",
+                       "'No matching sessions.'", "scan_only: true", "fingerprint: record.fingerprint",
+                       "names: ['imported-alpha', 'imported-beta']", "'/api/vault/export'", "'/api/vault/import'",
+                       "error.status === 409", "restored.imported !== 2"]:
+            self.assertIn(needle, phase, needle)
+        self.assertIn("siteFilterSort: true, siteImport: true", smoke, 'the summary names both behaviours')
+        # No backup bytes in a failure message: the export reply is reduced to
+        # its keys before it is ever printed.
+        self.assertNotIn('JSON.stringify(exported)', phase)
+        inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding='utf-8'))
+        row = next(r for r in inventory["capabilities"] if r["id"] == "sessions.site-manager")
+        self.assertIn("verifyAndroidSiteManager", row["checks"]["android-emulator"])
+        self.assertIn("filter and sort", row["gap"])
+        self.assertIn("F4", row["acceptance"][0])
+
     def test_an_emulator_phase_no_row_can_cite_is_declared_a_fixture(self):
         """The inline-phase blind spot is pinned shut rather than fixed one at a time.
 

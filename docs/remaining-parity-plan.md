@@ -102,11 +102,11 @@ Keep-up-to-date uses filesystem notifications with polling fallback for native r
 
 Stored sites can be saved, renamed (including nested folders), filtered, sorted by name or last-connected timestamp (last_used), opened, removed, exported and imported. A packaged Android emulator exercises nested folder and site rename, conflict refusal, reconnection with retained credentials, scoped site/folder deletion and persistence of deletions after restart against a WebDAV fixture.
 
-**Next:** Android emulator coverage now includes rename, connection and site/folder deletion through the packaged app, but not site import/export, filter/sort interaction or physical devices. Linux and Windows exercise the service and GUI with host tests.
+**Next:** Android emulator coverage includes rename, connection and site/folder deletion through the packaged app, and since audit 80f5367 (F4) also the site list's filter and sort through the page's own `renderSites()`, an OpenSSH-config site import (the scan, a commit refused against another scan's fingerprint, the commit, the page's listing) and a key/session export read back after deletion (another password refused); that extension's first run is master's Android job on the merge commit, recorded in the audit. Physical devices remain. Linux and Windows exercise the service and GUI with host tests.
 
 **Acceptance criteria:**
 
-- [ ] Extend the packaged Android smoke to the two behaviours it does not drive yet: site import and export, and filter and sort interaction in the site list.
+- [ ] The packaged Android smoke drives site import (an OpenSSH config handed over as content) and export (a key/session backup read back after deletion), and filter and sort in the site list, in `verifyAndroidSiteManager` (audit 80f5367, F4); its first run is master's Android job on the merge commit.
 - [ ] Physical devices remain outstanding - an emulator run is not evidence about a device's own storage or lifecycle (chunk 11).
 
 ## sessions.password-at-rest
