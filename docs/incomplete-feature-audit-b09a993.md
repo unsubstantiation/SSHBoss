@@ -231,4 +231,32 @@ remains nobody's to test here.
 
 ### Final state
 
-(written after the runs)
+**What the runs taught, not predicted:** the host-key challenge precedes
+authentication, so a control built on a wrong password has to pass through
+`/api/tabs/verify` before it can see the refusal (H3, `beecc6e`); and the
+inventory embeds the line numbers of the cases it cites, so a Rust edit
+anywhere above a cited case stales it unless `--write-report` runs last
+(`e03b8fd`). Both were caught by the lane before merge.
+
+**The lane on `e03b8fd` (47643924330) is green with everything this cycle
+added in it:** H1's proxy case, H3's client-key case, the whole service
+suite with no live family skipped (302 service cases in the run before it,
+one failure, the H3 control), G6's and H6's PTY cases in the terminal crate,
+and the empty-on-Linux `console_handling` target compiled. The test step
+takes about the same time as before H2 (13 minutes against 15), since
+compilation dominates it.
+
+**Waiting for master's Windows job on this merge:** H4, the symlink creation
+case on a runner that holds the privilege, and H5, the console handler
+install, which answers a question no runner has been asked. Their verdicts
+are the next audit's §1.
+
+**Deferred, unchanged:** Kerberos cross-realm and expired credentials (the
+Debian job's KDC), the SAF rows and the Android share row (the emulator),
+RDP/VNC/SPICE and recursive SCP streams (design), the Windows session-backed
+automation route, the CA directory at connect time (no fixture signs a host
+key for it), SOCKS4/Telnet/local-command proxies, a third-party proxy, SFTP
+or S3 server, a Kotlin compile in the pull request lane, and any runner that
+refuses the symlink privilege or the console. The ledger's capabilities
+section stands at 73 verified / 43 partial / 3 missing (119 rows); across all
+187 entries the checker counts 79 verified.
