@@ -104,6 +104,15 @@ pub enum QueueJob {
         etag: String,
         is_dir: bool,
     },
+    // A server-side rename within one session that replaces nothing: SFTP's
+    // directory move (audit f4bf01d, E2). One request, no copy, no delete -
+    // a refusal leaves the source where it was, and a lost answer is "not
+    // confirmed", never "rolled back".
+    SessionMove {
+        session: Arc<dyn RemoteSession>,
+        source: String,
+        target: String,
+    },
     StagedRemoteTransfer {
         source_session: Arc<dyn RemoteSession>,
         target_session: Arc<dyn RemoteSession>,
@@ -1754,6 +1763,12 @@ impl QueueManager {
                 if task.cancel_flag.load(Ordering::SeqCst) { return Err("Cancelled by user.".to_string()); }
                 session.dav_move_if_match(source, target, etag, *is_dir).await
                     .map_err(|e| format!("Move incomplete: {e}"))?;
+                Ok(())
+            }
+            QueueJob::SessionMove { session, source, target } => {
+                if task.cancel_flag.load(Ordering::SeqCst) { return Err("Cancelled by user.".to_string()); }
+                session.rename_no_replace(source, target).await
+                    .map_err(|e| format!("Move not confirmed: {e}"))?;
                 Ok(())
             }
             QueueJob::RemoteToRemote {

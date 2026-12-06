@@ -2204,9 +2204,6 @@ impl CommanderService {
         if same_tab && move_item && !source_is_dav && !source_is_s3 && !source_is_sftp && !source_is_scp && !source_is_ftp {
             return api_error(501, "Same-session move is not supported for this protocol.");
         }
-        if source_is_sftp && !body.get("accept_sftp_copy_risk").and_then(Value::as_bool).unwrap_or(false) {
-            return ApiReply { status: 409, payload: json!({"success": false, "error": "SFTP copy requires confirmation", "sftp_copy_risk": true}) };
-        }
         // A mask narrows a copy; ignoring it on a move would move files the
         // user excluded, so the move keeps refusing it.
         let mask = body.get("filemask").and_then(Value::as_str).unwrap_or("").trim().to_string();
@@ -2265,20 +2262,46 @@ impl CommanderService {
             if (!same_tab || !move_item) && target_session.scheme() == sshboss_types::ProtocolScheme::S3 && source_entry.size > MAX_S3_OBJECT_BYTES {
                 return api_error(400, "Remote transfers to S3 cannot exceed 5 TiB per object.");
             }
-            if is_dir && move_item && (!same_tab || !source_is_dav) {
-                return api_error(501, "Cross-server and non-WebDAV directory moves are unsupported.");
+            // A directory moves only when the server does it in one request
+            // that replaces nothing: WebDAV's conditional MOVE, or SFTP's v3
+            // rename onto a name that is not there (audit f4bf01d, E2). Every
+            // other shape would be a copy followed by a recursive delete, which
+            // is the one implementation the move contract forbids.
+            let sftp_dir_move = is_dir && move_item && same_tab && source_is_sftp;
+            if is_dir && move_item && !source_is_dav && !sftp_dir_move {
+                return api_error(501, "Directory moves are server-side within one session, for WebDAV and SFTP only; cross-server and other-protocol directory moves are unsupported.");
+            }
+            if sftp_dir_move {
+                // The destination is asked for before anything is queued, so a
+                // taken name is a refusal and not a failed row - and a check
+                // that could not be made is refused the same way, because
+                // every protocol here answers a missing path with Ok(None).
+                match session.stat(&target).await {
+                    Ok(Some(_)) => return api_error(409, format!("{target} already exists.")),
+                    Ok(None) => {}
+                    Err(error) => {
+                        return api_error(400, format!("Cannot check whether '{target}' already exists: {error}"))
+                    }
+                }
             }
             if is_dir && !move_item && source_is_dav && !body.get("accept_directory_copy_risk").and_then(Value::as_bool).unwrap_or(false) {
                 return ApiReply { status: 409, payload: json!({"success": false, "error": "Directory copy requires confirmation", "directory_copy_risk": true}) };
             }
             if is_dir && same_tab && target.starts_with(&format!("{source}/")) { return api_error(400, "Cannot move or copy a directory into itself."); }
-            if is_dir && move_item && !body.get("accept_directory_move_risk").and_then(Value::as_bool).unwrap_or(false) {
+            if is_dir && move_item && source_is_dav && !body.get("accept_directory_move_risk").and_then(Value::as_bool).unwrap_or(false) {
                 return ApiReply { status: 409, payload: json!({"success": false, "error": "Directory move requires confirmation", "directory_move_risk": true}) };
             }
-            let entry = if same_tab && move_item && source_is_dav { None } else { Some(source_entry) };
-            jobs.push((name.to_string(), source, target, tag, is_dir, entry));
+            // Everything else SFTP does here is a copy through this process,
+            // which cannot pin the source: that needs the confirmation the page
+            // shows. The server-side rename above does not travel and does not
+            // copy, so it is not asked to agree to a risk it does not have.
+            if source_is_sftp && !sftp_dir_move && !body.get("accept_sftp_copy_risk").and_then(Value::as_bool).unwrap_or(false) {
+                return ApiReply { status: 409, payload: json!({"success": false, "error": "SFTP copy requires confirmation", "sftp_copy_risk": true}) };
+            }
+            let entry = if (same_tab && move_item && source_is_dav) || sftp_dir_move { None } else { Some(source_entry) };
+            jobs.push((name.to_string(), source, target, tag, is_dir, entry, sftp_dir_move));
         }
-        for (name, source, target, etag, is_dir, entry) in jobs {
+        for (name, source, target, etag, is_dir, entry, sftp_dir_move) in jobs {
             let size = entry.as_ref().map(|entry| entry.size).unwrap_or(0);
             let job = if let Some(source_entry) = entry {
                 queue::QueueJob::StagedRemoteTransfer {
@@ -2291,6 +2314,8 @@ impl CommanderService {
                     move_item,
                     target_ftp_risky_publish: target_is_ftp && ftp_risk_accepted,
                 }
+            } else if sftp_dir_move {
+                queue::QueueJob::SessionMove { session: session.clone(), source: source.clone(), target: target.clone() }
             } else {
                 queue::QueueJob::DavMove { session: session.clone(), source: source.clone(), target: target.clone(), etag: etag.expect("WebDAV move preflight requires an ETag"), is_dir }
             };
@@ -3678,7 +3703,16 @@ impl CommanderService {
                 )
             }
         }
-        match session.rename(&from, &to).await {
+        // SFTP has a request the server refuses on a taken name, so the check
+        // above is not the only thing between the rename and a replaced entry
+        // there; the other protocols' rename replaces, which is why the check
+        // stays for all of them (audit f4bf01d, E2).
+        let renamed = if session.scheme() == sshboss_types::ProtocolScheme::Sftp {
+            session.rename_no_replace(&from, &to).await
+        } else {
+            session.rename(&from, &to).await
+        };
+        match renamed {
             Ok(()) => {
                 self.record_gui_xml_action(&tab.name, |logger| {
                     logger.record_mv_or_cp(false, &from, &to, Ok(()));
@@ -24422,6 +24456,10 @@ mod tests {
         perms: Mutex<HashMap<String, String>>,
         modes: Mutex<HashMap<String, u32>>,
         symlinks: Mutex<Vec<(String, String)>>,
+        /// Every no-replace rename the session was asked for, in order: the
+        /// request a same-session SFTP directory move and the SFTP rename
+        /// dialog send (audit f4bf01d, E2).
+        no_replace_renames: Mutex<Vec<(String, String)>>,
         locks: Mutex<HashMap<String, String>>,
         props: Mutex<HashMap<(String, String), String>>,
         s3_versions: Mutex<HashMap<(String, String), Vec<u8>>>,
@@ -24452,6 +24490,7 @@ mod tests {
                 perms: Mutex::new(HashMap::new()),
                 modes: Mutex::new(HashMap::new()),
                 symlinks: Mutex::new(Vec::new()),
+                no_replace_renames: Mutex::new(Vec::new()),
                 locks: Mutex::new(HashMap::new()),
                 props: Mutex::new(HashMap::new()),
                 s3_versions: Mutex::new(HashMap::new()),
@@ -24650,6 +24689,25 @@ mod tests {
             let mut docs = self.docs.lock().expect("m");
             let doc = docs.remove(from).ok_or_else(|| Self::missing(from))?;
             docs.insert(to.to_string(), doc);
+            Ok(())
+        }
+
+        /// A server rename carries a directory's children with it, which the
+        /// plain `rename` above never had to: it is asked for one file at a
+        /// time. The destination is refused before anything moves.
+        async fn rename_no_replace(&self, from: &str, to: &str) -> Result<(), ProtoError> {
+            self.no_replace_renames.lock().expect("m").push((from.to_string(), to.to_string()));
+            let mut docs = self.docs.lock().expect("m");
+            if docs.contains_key(to) {
+                return Err(ProtoError::Transport(format!("'{to}' already exists; the move would replace it.")));
+            }
+            let prefix = format!("{from}/");
+            let moved: Vec<String> = docs.keys().filter(|key| key.as_str() == from || key.starts_with(&prefix)).cloned().collect();
+            if moved.is_empty() { return Err(Self::missing(from)); }
+            for key in moved {
+                let doc = docs.remove(&key).expect("the key came from this map");
+                docs.insert(format!("{to}{}", &key[from.len()..]), doc);
+            }
             Ok(())
         }
 
@@ -24904,6 +24962,116 @@ mod tests {
             Some(b"the file being renamed".as_slice()),
             "a refused rename consumed its source"
         );
+    }
+
+    /// A directory moves within one SFTP session by a server-side rename that
+    /// replaces nothing: no risk confirmation is asked, because one atomic
+    /// request has no copy to leave half done and no delete to get wrong; a
+    /// taken or unlookable destination is refused before anything is queued;
+    /// a cancel before the request leaves the tree untouched; the job is one
+    /// no-replace rename that carries the children; and every other shape
+    /// keeps its refusal - cross-server, and every protocol but WebDAV and
+    /// SFTP. The SFTP rename dialog sends the same request (audit f4bf01d, E2).
+    #[tokio::test]
+    async fn an_sftp_directory_moves_within_its_session_by_a_no_replace_server_rename() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+        let session = Arc::new(MockSession::new());
+        session.set_scheme(ProtocolScheme::Sftp);
+        session.add_dir("/tree");
+        session.add_file("/tree/nested/data.txt", b"nested");
+        session.add_dir("/other");
+        let id = insert_remote_tab(&svc, session.clone(), &tmp.path().to_string_lossy());
+        let other = Arc::new(MockSession::new());
+        other.set_scheme(ProtocolScheme::Sftp);
+        let mut second = svc.state.lock().expect("state mutex").tabs.get(&id).cloned().unwrap();
+        second.id = 8;
+        second.remote = Some(other.clone());
+        svc.state.lock().expect("state mutex").tabs.insert(8, second);
+        let move_body = |target: u64, name: &str, extra: Value| {
+            let mut body = json!({"tab": id, "target": format!("tab:{target}"), "directory": "/archive", "names": [name], "operation": "move"});
+            for (key, value) in extra.as_object().cloned().unwrap_or_default() { body[key] = value; }
+            ApiEnvelope { method: "POST".into(), path: "/api/remote/transfer".into(), body }
+        };
+        let renames = || session.no_replace_renames.lock().expect("m").clone();
+        async fn wait_status(svc: &CommanderService, index: usize) -> String {
+            for _ in 0..500 {
+                let (tasks, _) = svc.queue.snapshot();
+                if let Some(status) = tasks.get(index).and_then(|t| t["status"].as_str()) {
+                    if status != "Queued" && status != "Running" { return status.to_string(); }
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            panic!("the queue never answered");
+        }
+
+        // Cross-server, and the two protocols that have no no-replace request
+        // of their own, keep the refusal - before anything is queued.
+        let queued_before = svc.queue.snapshot().0.len();
+        let cross = svc.dispatch_async(move_body(8, "tree", json!({"accept_cross_move_risk": true}))).await;
+        assert_eq!(cross.status, 501, "{}", cross.payload);
+        assert!(cross.payload["error"].as_str().unwrap().contains("cross-server"), "{}", cross.payload);
+        session.set_scheme(ProtocolScheme::Ftp);
+        assert_eq!(svc.dispatch_async(move_body(id, "tree", json!({"accept_directory_move_risk": true}))).await.status, 501);
+        session.set_scheme(ProtocolScheme::Scp);
+        assert_eq!(svc.dispatch_async(move_body(id, "tree", json!({}))).await.status, 501);
+        session.set_scheme(ProtocolScheme::Sftp);
+        assert_eq!(svc.queue.snapshot().0.len(), queued_before, "a refused move queued nothing");
+        assert!(renames().is_empty());
+
+        // A taken destination is a refusal at the route, not a failed row.
+        session.add_dir("/archive/other");
+        let taken = svc.dispatch_async(move_body(id, "other", json!({}))).await;
+        assert_eq!(taken.status, 409, "{}", taken.payload);
+        assert_eq!(taken.payload["error"], "/archive/other already exists.");
+        // So is one that cannot be looked at.
+        *session.fail_stat.lock().expect("m") = Some("/archive/other".to_string());
+        let unlookable = svc.dispatch_async(move_body(id, "other", json!({}))).await;
+        assert_eq!(unlookable.status, 400, "{}", unlookable.payload);
+        assert!(unlookable.payload["error"].as_str().unwrap().contains("Cannot check whether '/archive/other' already exists"), "{}", unlookable.payload);
+        *session.fail_stat.lock().expect("m") = None;
+        assert_eq!(svc.queue.snapshot().0.len(), queued_before);
+        assert!(renames().is_empty());
+
+        // Cancelled before its request: the tree is exactly as it was.
+        svc.queue.pause();
+        let index = svc.queue.snapshot().0.len();
+        let queued = svc.dispatch_async(move_body(id, "tree", json!({}))).await;
+        assert_eq!(queued.status, 200, "{}", queued.payload);
+        assert_eq!(svc.queue.snapshot().0[index]["direction"], "move");
+        assert_eq!(svc.queue.snapshot().0[index]["status"], "Queued");
+        let task = svc.queue.snapshot().0[index]["id"].as_u64().unwrap();
+        assert_eq!(svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/queue/cancel".into(), body: json!({"task_id": task}) }).await.status, 200);
+        svc.queue.resume();
+        assert_ne!(wait_status(&svc, index).await, "Completed");
+        assert!(session.stat("/tree").await.unwrap().expect("the cancelled move left the tree").is_dir);
+        assert!(session.stat("/archive/tree").await.unwrap().is_none());
+        assert!(renames().is_empty(), "a cancelled move sent no request: {:?}", renames());
+
+        // The move: one request, the source gone, the children under the
+        // destination, and no download or upload in between.
+        let index = svc.queue.snapshot().0.len();
+        let queued = svc.dispatch_async(move_body(id, "tree", json!({}))).await;
+        assert_eq!(queued.status, 200, "{}", queued.payload);
+        assert_eq!(wait_status(&svc, index).await, "Completed");
+        assert!(session.stat("/tree").await.unwrap().is_none(), "the source is gone");
+        assert!(session.stat("/archive/tree").await.unwrap().expect("the directory is at its destination").is_dir);
+        assert!(session.stat("/archive/tree/nested/data.txt").await.unwrap().is_some(), "the children came along");
+        assert_eq!(renames(), vec![("/tree".to_string(), "/archive/tree".to_string())]);
+        assert!(other.no_replace_renames.lock().expect("m").is_empty(), "the other session was never asked");
+
+        // The rename dialog on SFTP sends the same request, after its own
+        // destination check: a taken name is refused there, a free one renamed.
+        session.add_file("/free.txt", b"free");
+        session.add_file("/taken.txt", b"taken");
+        let rename = |old: &str, new: &str| ApiEnvelope { method: "POST".into(), path: "/api/remote/rename".into(), body: json!({"tab": id, "old_name": old, "new_name": new}) };
+        let before = renames().len();
+        assert_eq!(svc.dispatch_async(rename("free.txt", "taken.txt")).await.status, 400);
+        assert_eq!(renames().len(), before, "the route's own check refused it first");
+        assert_eq!(svc.dispatch_async(rename("free.txt", "renamed.txt")).await.status, 200);
+        assert_eq!(renames().last().unwrap(), &("/free.txt".to_string(), "/renamed.txt".to_string()));
+        assert_eq!(session.bytes_of("/renamed.txt").as_deref(), Some(b"free".as_slice()));
+        assert_eq!(session.bytes_of("/taken.txt").as_deref(), Some(b"taken".as_slice()));
     }
 
     #[tokio::test]

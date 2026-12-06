@@ -987,6 +987,39 @@ impl RemoteSession for SftpClientSession {
         SftpTransport::expect_ok_status(rtype, &rbody, &format!("Renaming '{from}' to '{to}'"))
     }
 
+    async fn rename_no_replace(&self, from: &str, to: &str) -> Result<(), ProtoError> {
+        if from == to {
+            return Err(ProtoError::Transport(
+                "Source and destination paths are identical.".to_string(),
+            ));
+        }
+        let mut t = self.sftp.lock().await;
+        // LSTAT, not STAT: a dangling link at the destination is an entry a
+        // rename would replace, so it counts as there. Every protocol here
+        // answers a missing path with Ok(None); an Err is "could not look" and
+        // is refused, never read as absent.
+        if t.stat_internal(SSH_FXP_LSTAT, to).await?.is_some() {
+            return Err(ProtoError::Transport(format!(
+                "'{to}' already exists; the move would replace it."
+            )));
+        }
+        // Never posix-rename@openssh.com here: it replaces an existing
+        // destination atomically, which is the one thing a move refuses. The
+        // v3 request fails on a taken new path - OpenSSH's server answers a
+        // failure for it - and a server that replaces regardless is the
+        // residual risk the check above narrows to the window between the two
+        // requests.
+        let mut w = SftpPacketWriter::new();
+        w.push_str(from);
+        w.push_str(to);
+        let (rtype, rbody) = t.request(SSH_FXP_RENAME, w).await?;
+        SftpTransport::expect_ok_status(
+            rtype,
+            &rbody,
+            &format!("Moving '{from}' to '{to}' without replacing anything"),
+        )
+    }
+
     async fn copy_file(&self, from: &str, to: &str) -> Result<(), ProtoError> {
         if from == to {
             return Err(ProtoError::Transport(

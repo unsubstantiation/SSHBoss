@@ -912,6 +912,82 @@ async fn test_cp_without_copy_data_or_onto_self_does_not_clobber_or_leave_empty_
 
 /// PuTTYgen-generated keys exercise the real SSH authentication path, not just
 /// the converter. The committed keys are public, disposable test fixtures.
+/// A directory moves within one session by one server-side rename that
+/// replaces nothing: the destination is asked for first, a taken name is
+/// refused before any rename request is sent, the request sent is the v3
+/// `SSH_FXP_RENAME` and never `posix-rename`, which would replace a
+/// destination that appeared in between. This mock replaces a taken
+/// destination for either request, like a careless server, so the counters
+/// are what tell the two apart (audit f4bf01d, E2).
+#[tokio::test]
+async fn sftp_directory_move_renames_without_asking_the_server_to_replace() {
+    let user_key = common::generate_ed25519_ssh_key(0x3d, "tester@sshboss");
+    let (port, host_sha256, _host_md5, fs) =
+        start_mock_ssh_server(0x3e, user_key.private_key.public_key().clone(), false).await;
+
+    let cfg = SshConnectConfig {
+        tab_id: 57,
+        role: "destination".to_string(),
+        host: "127.0.0.1".to_string(),
+        port,
+        username: "tester".to_string(),
+        password: Some(Zeroizing::new("correct-horse-battery".to_string())),
+        pinned_host_key: Some(host_sha256),
+        ..Default::default()
+    };
+    let sftp = SftpClientSession::connect(ProtocolScheme::Sftp, &cfg, None, 0)
+        .await
+        .expect("connect to the mock");
+
+    sftp.mkdir("/home/tester/tree").await.unwrap();
+    upload_bytes(&sftp, "/home/tester/tree/nested.txt", b"nested", TransferRequest::default())
+        .await
+        .unwrap();
+    sftp.mkdir("/home/tester/archive").await.unwrap();
+
+    // A taken destination is refused here, before any request moves anything,
+    // and both entries are exactly as they were.
+    let refused = sftp
+        .rename_no_replace("/home/tester/tree", "/home/tester/archive")
+        .await
+        .expect_err("a taken destination is refused");
+    assert!(refused.to_string().contains("already exists"), "{refused}");
+    assert!(sftp.stat("/home/tester/tree").await.unwrap().expect("the source stays").is_dir);
+    assert!(sftp.stat("/home/tester/archive").await.unwrap().expect("the destination stays").is_dir);
+    // The same path is not a move, and a missing source is the server's error.
+    assert!(sftp.rename_no_replace("/home/tester/tree", "/home/tester/tree").await.is_err());
+    let missing = sftp
+        .rename_no_replace("/home/tester/absent", "/home/tester/elsewhere")
+        .await
+        .expect_err("a missing source is reported");
+    assert!(missing.to_string().contains("Missing"), "{missing}");
+
+    // An absent destination: one v3 request and no extension.
+    sftp.rename_no_replace("/home/tester/tree", "/home/tester/archive/tree")
+        .await
+        .expect("the server renames onto an absent destination");
+    assert!(sftp.stat("/home/tester/tree").await.unwrap().is_none(), "the source is gone");
+    assert_eq!(
+        download_bytes(&sftp, "/home/tester/archive/tree/nested.txt", TransferRequest::default())
+            .await
+            .unwrap(),
+        b"nested"
+    );
+    {
+        let server = fs.lock().await;
+        assert_eq!(server.posix_rename_requests, 0, "the extension replaces; a move never sends it");
+        assert_eq!(server.rename_requests, 1, "one v3 request, and the refused attempts sent none");
+    }
+    // For contrast: the plain rename the dialog uses prefers the extension on
+    // this server, which is exactly why a move cannot borrow it.
+    sftp.rename("/home/tester/archive/tree", "/home/tester/archive/renamed")
+        .await
+        .unwrap();
+    assert_eq!(fs.lock().await.posix_rename_requests, 1);
+
+    sftp.close().await.unwrap();
+}
+
 #[tokio::test]
 async fn test_ssh_authentication_with_puttygen_ppk_v2_and_v3() {
     const V2_NONE: &str = include_str!("../../sshboss-crypto/tests/fixtures/ppk/v2-none.ppk");

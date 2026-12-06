@@ -348,6 +348,13 @@ pub struct MemFs {
     /// How many `ls` calls carried `--full-time`, so a case can show the
     /// client tried the richer form first.
     pub ls_full_time_attempts: u32,
+    /// How many v3 `SSH_FXP_RENAME` requests and how many
+    /// `posix-rename@openssh.com` extensions the SFTP subsystem received, so a
+    /// case can show which of the two a client used: this server's rename
+    /// replaces a taken destination, like a careless one, whichever was asked
+    /// for, so the counters are the only thing that tells them apart.
+    pub rename_requests: u32,
+    pub posix_rename_requests: u32,
 }
 
 impl MemFs {
@@ -380,6 +387,8 @@ impl MemFs {
             disable_ls_full_time: false,
             disable_env: false,
             ls_full_time_attempts: 0,
+            rename_requests: 0,
+            posix_rename_requests: 0,
         }
     }
 
@@ -1587,6 +1596,7 @@ async fn serve_mock_sftp(
                 let from = MemFs::normalize(&r.read_string_lossy().unwrap_or_default());
                 let to = MemFs::normalize(&r.read_string_lossy().unwrap_or_default());
                 let mut guard = fs.lock().await;
+                guard.rename_requests += 1;
                 if let Some(node) = guard.nodes.remove(&from) {
                     guard.nodes.insert(to, node);
                     sftp_status_packet(req_id, SSH_FX_OK, "OK")
@@ -1645,6 +1655,7 @@ async fn serve_mock_sftp(
                         let from = MemFs::normalize(&r.read_string_lossy().unwrap_or_default());
                         let to = MemFs::normalize(&r.read_string_lossy().unwrap_or_default());
                         let mut guard = fs.lock().await;
+                        guard.posix_rename_requests += 1;
                         if let Some(node) = guard.nodes.remove(&from) {
                             guard.nodes.insert(to, node);
                             sftp_status_packet(req_id, SSH_FX_OK, "OK")
