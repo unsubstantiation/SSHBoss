@@ -77,7 +77,8 @@ fn sanitize_for_temp_name(remote_path: &str) -> String {
 /// `-encoding=` re-encodes from UTF-8 into the named legacy encoding. This is the
 /// whole pre-upload policy, and it needs no editor, no shell and no server, so it
 /// is the part of `edit` every platform can cite: the end-to-end case beside it
-/// spawns a real editor and is `#[cfg(unix)]`.
+/// spawns a real editor, through the platform's editor double, and is
+/// `#[cfg(any(unix, windows))]`.
 fn encode_edited_bytes(
     raw_local: &[u8],
     eol: &str,
@@ -447,14 +448,67 @@ mod tests {
         )
     }
 
+    /// The editor double of the platform. Unix has a shell; Windows has none
+    /// here - `spawn_editor_process` splits the command on whitespace, runs
+    /// the program directly with the path appended and no shell - so the
+    /// Windows double is `python -c` whose code is one whitespace-free token
+    /// and reads the path from `argv[1]`. Both append one byte and exit.
+    #[cfg(unix)]
+    fn appending_editor() -> String {
+        "sh -c 'printf x >> \"$1\"' editor".to_string()
+    }
+    #[cfg(windows)]
+    fn appending_editor() -> String {
+        "python -c f=open(__import__('sys').argv[1],'a');f.write('x');f.close()".to_string()
+    }
+
+    /// Writes the copy a moment after starting, through a rename, then stays
+    /// open: the save can only be seen by `-monitor`.
+    #[cfg(unix)]
+    fn late_save_editor() -> String {
+        "sh -c 'sleep 0.3; printf edited > \"$1.part\"; mv \"$1.part\" \"$1\"; sleep 5' editor".to_string()
+    }
+    #[cfg(windows)]
+    fn late_save_editor() -> String {
+        "python -c p=__import__('sys').argv[1];__import__('time').sleep(0.3);f=open(p+'.part','w');f.write('edited');f.close();__import__('os').replace(p+'.part',p);__import__('time').sleep(5)".to_string()
+    }
+
+    /// Changes the server's file first, then saves the copy, so the monitor
+    /// cannot see the save before the change. The server's path is the
+    /// fixture root's own file; on Windows it is spelled with forward slashes,
+    /// because a backslash inside a Python literal is an escape.
+    #[cfg(unix)]
+    fn late_save_after_server_change_editor(remote: &Path) -> String {
+        format!(
+            "sh -c 'printf concurrent > \"{}.part\"; mv \"{}.part\" \"{}\"; sleep 0.3; \
+             printf edited > \"$1.part\"; mv \"$1.part\" \"$1\"; sleep 5' editor",
+            remote.to_string_lossy(),
+            remote.to_string_lossy(),
+            remote.to_string_lossy()
+        )
+    }
+    #[cfg(windows)]
+    fn late_save_after_server_change_editor(remote: &Path) -> String {
+        let remote = remote.to_string_lossy().replace('\\', "/");
+        assert!(!remote.contains('\\'), "the server path cannot be spelled in the double: {remote}");
+        // The spawn splits the command on whitespace, so a path with a space
+        // in it would arrive as two arguments: refused here, by name.
+        assert!(!remote.chars().any(char::is_whitespace), "the server path cannot be spelled in the double: {remote}");
+        format!(
+            "python -c r='{remote}';f=open(r+'.part','w');f.write('concurrent');f.close();__import__('os').replace(r+'.part',r);\
+             p=__import__('sys').argv[1];__import__('time').sleep(0.3);f=open(p+'.part','w');f.write('edited');f.close();\
+             __import__('os').replace(p+'.part',p);__import__('time').sleep(5)"
+        )
+    }
+
     fn logger() -> SessionLogger {
         SessionLogger::open(None, 0, false, None, None, false, "").expect("session logger")
     }
 
     /// The pre-upload line-ending policy on its own: no editor is spawned, no
     /// shell is needed and no server is involved, so this runs on Windows and in
-    /// the Android job's Linux host step as well as on Linux, and the end-to-end
-    /// case above stays the one that drives a real editor round trip.
+    /// the Android job's Linux host step as well as on Linux, beside the
+    /// end-to-end cases that drive a real editor round trip on Unix and Windows.
     #[test]
     fn edit_applies_the_line_ending_policy_before_the_upload() {
         let crlf = b"a\r\nb\r\n";
@@ -515,8 +569,9 @@ mod tests {
     /// The line endings are normalized before the upload: a file that came
     /// with CRLF line endings goes back with the ones `-eol=` names, and a
     /// file that came with LF keeps them. A file in a legacy encoding goes
-    /// back in that encoding, byte for byte.
-    #[cfg(unix)]
+    /// back in that encoding, byte for byte. Runs on Windows too, with the
+    /// platform's editor double (audit 8d1cbc6, G5).
+    #[cfg(any(unix, windows))]
     #[tokio::test]
     async fn edit_normalizes_the_line_endings_before_the_upload() {
         let root = scratch("eol-normalize");
@@ -526,7 +581,7 @@ mod tests {
 
         // The editor appends a byte, so the upload is a real change and the
         // bytes that come back are the ones the engine built.
-        let editor = "sh -c 'printf x >> \"$1\"' editor";
+        let editor = appending_editor();
 
         let mut messages: Vec<String> = Vec::new();
         let opts = EditOptions {
@@ -596,8 +651,8 @@ mod tests {
 
     /// `-monitor` watches the temporary copy while the editor is open and
     /// uploads every save. A save made after the editor started is uploaded,
-    /// and the upload is reported.
-    #[cfg(unix)]
+    /// and the upload is reported. Runs on Windows too (audit 8d1cbc6, G5).
+    #[cfg(any(unix, windows))]
     #[tokio::test]
     async fn edit_monitor_uploads_a_save_made_while_the_editor_is_open() {
         let root = scratch("monitor-upload");
@@ -607,8 +662,7 @@ mod tests {
             // stays open, so the save can only be seen by the monitor. The
             // write goes through a rename, so the monitor never reads a
             // half-written copy.
-            editor: "sh -c 'sleep 0.3; printf edited > \"$1.part\"; mv \"$1.part\" \"$1\"; sleep 5' editor"
-                .to_string(),
+            editor: late_save_editor(),
             monitor: true,
             monitor_passes: 1,
             monitor_interval_ms: 25,
@@ -638,7 +692,8 @@ mod tests {
 
     /// A file that changed on the server while it was being edited is never
     /// overwritten: the local copy is kept and the refusal names the file.
-    #[cfg(unix)]
+    /// Runs on Windows too (audit 8d1cbc6, G5).
+    #[cfg(any(unix, windows))]
     #[tokio::test]
     async fn edit_monitor_refuses_to_overwrite_a_file_that_changed_on_the_server() {
         let root = scratch("monitor-conflict");
@@ -647,13 +702,7 @@ mod tests {
         // so the monitor cannot see the save before the change: the order
         // is what makes the refusal a fact rather than a race. Both writes
         // go through a rename, so neither is ever read half-written.
-        let editor = format!(
-            "sh -c 'printf concurrent > \"{}.part\"; mv \"{}.part\" \"{}\"; sleep 0.3; \
-             printf edited > \"$1.part\"; mv \"$1.part\" \"$1\"; sleep 5' editor",
-            remote.to_string_lossy(),
-            remote.to_string_lossy(),
-            remote.to_string_lossy()
-        );
+        let editor = late_save_after_server_change_editor(&remote);
         let opts = EditOptions {
             editor,
             monitor: true,
