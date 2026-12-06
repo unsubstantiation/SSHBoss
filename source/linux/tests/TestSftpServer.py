@@ -67,6 +67,11 @@ COPY_DATA = os.environ.get("SSHBOSS_TEST_COPY_DATA") == "1"
 # client can be seen attempting Kerberos and falling back in order.
 GSSAPI_OFFER = os.environ.get("SSHBOSS_TEST_GSSAPI_OFFER") == "1"
 CHECK_FILE_NAME = os.environ.get("SSHBOSS_TEST_CHECK_FILE_NAME") == "1"
+# Close the session after this many removals: a server going away in the
+# middle of a recursive delete, for the queued delete's retry case.
+DROP_AFTER_REMOVE = int(os.environ.get("SSHBOSS_TEST_DROP_AFTER_REMOVE", "0"))
+_remove_lock = threading.Lock()
+_removed = [0]
 
 HOST_KEY = paramiko.RSAKey.generate(2048)
 
@@ -92,6 +97,10 @@ class DelayedSFTPHandle(SFTPHandle):
 
 class SftpSI(paramiko.SFTPServerInterface):
     """Filesystem-backed SFTP backend with ROOT as the visible '/'."""
+
+    def __init__(self, server, transport=None):
+        super().__init__(server)
+        self.transport = transport
 
     def _map(self, path):
         if path.startswith("/"):
@@ -156,9 +165,20 @@ class SftpSI(paramiko.SFTPServerInterface):
     def remove(self, path):
         try:
             os.remove(self._map(path))
-            return paramiko.SFTP_OK
         except OSError:
             return _err()
+        if DROP_AFTER_REMOVE and self.transport is not None:
+            with _remove_lock:
+                _removed[0] += 1
+                # Exactly the Nth removal: the retry's own removals must not
+                # trip it again.
+                drop = _removed[0] == DROP_AFTER_REMOVE
+            if drop:
+                # The transport closes while the client still has this reply
+                # and its next requests in flight: a server vanishing
+                # mid-delete, as a client sees it.
+                self.transport.close()
+        return paramiko.SFTP_OK
 
     def rename(self, oldpath, newpath):
         try:
@@ -456,7 +476,7 @@ def handle(client):
     transport.add_server_key(HOST_KEY)
     handler = (CopyDataSFTPServer if COPY_DATA or CHECK_FILE_NAME
                else paramiko.SFTPServer)
-    transport.set_subsystem_handler("sftp", handler, SftpSI)
+    transport.set_subsystem_handler("sftp", handler, SftpSI, transport)
     server = Server()
     try:
         transport.start_server(server=server)

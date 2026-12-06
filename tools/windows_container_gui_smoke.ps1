@@ -38,7 +38,33 @@ function Wait-Condition([string]$message, [scriptblock]$condition, [int]$seconds
         if (& $condition) { return }
         Start-Sleep -Milliseconds 300
     }
-    throw "Timed out waiting for $message"
+    # A red run's annotation is the only thing a reader gets, so the timeout
+    # says what the window showed: every visible control's type and name
+    # under the main window, bounded - the dialog that stayed open, the
+    # message it printed - never a field's value. The walk is best effort: a
+    # failure here must not replace the timeout it explains.
+    $detail = ''
+    try { $detail = '. Visible controls: ' + (Get-VisibleControls) } catch { $detail = '' }
+    throw "Timed out waiting for $message$detail"
+}
+function Get-VisibleControls {
+    $rootElement = [System.Windows.Automation.AutomationElement]::FromHandle($script:app.MainWindowHandle)
+    if ($null -eq $rootElement) { return 'no main window' }
+    $elements = $rootElement.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+    $lines = New-Object System.Collections.Generic.List[string]
+    foreach ($item in $elements) {
+        # The WebView accessibility tree can be rebuilt under the walk; an
+        # element that went away is skipped, not allowed to end the walk.
+        try {
+            if ($item.Current.IsOffscreen) { continue }
+            $type = $item.Current.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+            $name = $item.Current.Name
+        } catch { continue }
+        if ([string]::IsNullOrWhiteSpace($name) -and $type -ne 'Edit') { continue }
+        $lines.Add("$type '$name'")
+        if ($lines.Count -ge 30) { break }
+    }
+    return ($lines -join '; ')
 }
 function Start-App {
     $script:app = Start-Process -FilePath $exe -WorkingDirectory $workingDir -PassThru
