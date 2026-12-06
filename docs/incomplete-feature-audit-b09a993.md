@@ -1,5 +1,7 @@
 # Incomplete-feature audit — `b09a993`
 
+> **Superseded on 2026-12-06 by [the audit at a94e9f8](incomplete-feature-audit-a94e9f8.md).** This document stays for its records; the current chunk list and its execution record live there.
+
 Baseline: `b09a9937b20d8335532d9ff7ed32e918b3193094` (master, the merge of PR #209,
 which executed every chunk of [the 8d1cbc6 audit](incomplete-feature-audit-8d1cbc6.md)).
 Branch `arena/c4246153-sshboss`, pull request #210. This is a source-level audit
