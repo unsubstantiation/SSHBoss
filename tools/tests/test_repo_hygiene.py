@@ -163,6 +163,39 @@ class RepoHygieneTests(unittest.TestCase):
         findings = hygiene.collect(self.root)
         self.assertIn('brand-reference', self.names(findings))
 
+    def test_a_missing_or_hand_written_lockfile_is_reported(self):
+        """The lockfile rule guards the graph pin itself, not only its use."""
+        self.write('debian/rules', '\tcargo test --locked --workspace --all-targets\n')
+        findings = hygiene.check_cargo_lockfile(self.root)
+        self.assertEqual(self.names(findings), ['cargo-lockfile'])
+        self.write('Cargo.lock', 'version = 4\n\n[[package]]\nname = "x"\n')
+        self.assertEqual(hygiene.check_cargo_lockfile(self.root), [])
+        self.write('Cargo.lock', '# a hand-written stub\nname = "x"\n')
+        self.assertEqual(self.names(hygiene.check_cargo_lockfile(self.root)), ['cargo-lockfile'])
+
+    def test_an_unlocked_direct_cargo_command_is_reported_in_every_spelling(self):
+        """Make, CMake and debian/rules spell the tool three ways; one rule reads all."""
+        self.write('Cargo.lock', 'version = 4\n\n[[package]]\nname = "x"\n')
+        self.write('debian/rules', '\tcargo test --workspace --all-targets\n\tcargo clean\n')
+        self.write('CMakeLists.txt',
+                   '  COMMAND ${CARGO} build --release -p sshboss-tauri\n'
+                   'add_test(NAME rust-tests COMMAND ${CARGO} test --locked --workspace)\n'
+                   '# cargo build in a comment is not a site\n')
+        self.write('source/linux/Makefile',
+                   '\tcd $(TOP) && $(CARGO) build --release -p sshboss-tauri\n')
+        findings = hygiene.check_cargo_lockfile(self.root)
+        self.assertEqual(self.names(findings), ['unlocked-cargo-command'] * 3)
+        self.assertEqual([line for _, line, _, _, _ in findings], [1, 1, 1])
+        for path, _, _, _, _ in findings:
+            self.assertEqual(path.name in ('rules', 'CMakeLists.txt', 'Makefile'), True)
+
+    def test_a_locked_tree_passes_the_lockfile_rule(self):
+        self.write('Cargo.lock', 'version = 4\n\n[[package]]\nname = "x"\n')
+        self.write('debian/rules', '\tcargo test --locked --workspace --all-targets\n')
+        self.write('CMakeLists.txt', '  COMMAND ${CARGO} build --locked --release\n')
+        self.write('source/linux/Makefile', '\t$(CARGO) test --frozen --workspace\n')
+        self.assertEqual(hygiene.check_cargo_lockfile(self.root), [])
+
     def test_a_refusal_worded_two_ways_is_rejected(self):
         """The shape D7 found: one answer, a period's difference between sites."""
         self.write(

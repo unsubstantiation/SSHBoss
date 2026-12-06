@@ -72,6 +72,13 @@ jobs:
           # The UI test script builds the bundle the APK embeds, so pin its
           # stamp to the commit's instant (index D2).
           export SOURCE_DATE_EPOCH="$(git show -s --format=%ct)"
+          # The stamp is only pinned if that substitution produced the commit's
+          # epoch; an empty value fails here, naming this step, rather than
+          # downstream in the bundle's own stamp check (audit C2).
+          [[ "${SOURCE_DATE_EPOCH}" =~ ^[1-9][0-9]*$ ]] || {{
+            echo "::error::git show did not name the commit epoch (got '${{SOURCE_DATE_EPOCH}}')"
+            exit 1
+          }}
           npm ci --prefix ui --no-audit --no-fund
           python3 tools/run_cargo_ci.py npm --prefix ui test
 
@@ -213,6 +220,13 @@ jobs:
           # The UI test script builds the bundle the APK embeds, so pin its
           # stamp to the commit's instant (index D2).
           export SOURCE_DATE_EPOCH="$(git show -s --format=%ct)"
+          # The stamp is only pinned if that substitution produced the commit's
+          # epoch; an empty value fails here, naming this step, rather than
+          # downstream in the bundle's own stamp check (audit C2).
+          [[ "${SOURCE_DATE_EPOCH}" =~ ^[1-9][0-9]*$ ]] || {{
+            echo "::error::git show did not name the commit epoch (got '${{SOURCE_DATE_EPOCH}}')"
+            exit 1
+          }}
           npm ci --prefix ui --no-audit --no-fund
           python3 tools/run_cargo_ci.py npm --prefix ui test
 
@@ -301,9 +315,11 @@ jobs:
           # step publishes at most ten annotations of a level, the version of
           # this probe that reported them emitted eleven, and GitHub dropped the
           # resolved wry version - the one fact the dependency reading turns on.
-          # Nothing here is pinned by the repository either: no Cargo.lock is
-          # tracked, so `tauri = "2.1"` resolves to whatever is newest when the
-          # job runs, which is why the resolution is reported as well.
+          # The graph is pinned now: the repository tracks Cargo.lock and
+          # every CI cargo command runs `--locked` (audit C1), so the resolved
+          # versions below are the committed ones rather than whatever was
+          # newest when the job ran. The resolution is still reported, because
+          # a reader of one run should not have to open the lock to know it.
           # The probe is not `|| true` any more, because it no longer only
           # reports: an unreadable tree is still a notice and still exits 0, but
           # a release library that can make the call exits 1.

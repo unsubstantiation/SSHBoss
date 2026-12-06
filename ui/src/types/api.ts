@@ -103,6 +103,9 @@ export interface DesktopTicket {
   file_content?: string;
   tunneled: boolean;
   local_endpoint: string;
+  /** A second loopback forward, when the session has one: a SPICE session's
+   *  separate TLS port through the SSH tunnel. Forwarded, never terminated. */
+  local_tls_endpoint?: string | null;
   has_file: boolean;
 }
 

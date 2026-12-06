@@ -18,8 +18,15 @@ attacker may still cause denial of service.
 External RDP/VNC/SPICE viewers use a separate unauthenticated loopback forward
 and require a trusted local environment. If a requested forward cannot be
 established, the desktop launch fails rather than falling back to direct.
-Tunneled SPICE with a separate TLS port is refused. X11/Waypipe jump forwarding
-is not supported. See [authentication and IPC boundaries](authentication-ipc-security.md).
+A SPICE session with a separate TLS port is tunneled with two loopback forwards
+- one per port, opened together, listed together and closed together - and the
+viewer's URI names the TLS port only as its own loopback endpoint, never as the
+server's, so no part of the session bypasses the tunnel. The forward relays
+bytes; it does not terminate TLS, and the viewer still verifies (or is told not
+to verify, by the session's own `insecure` option) the server's certificate. If
+either forward cannot be established the launch fails and the other forward is
+shut down. X11/Waypipe jump forwarding is not supported. See
+[authentication and IPC boundaries](authentication-ipc-security.md).
 
 ## Kerberos
 

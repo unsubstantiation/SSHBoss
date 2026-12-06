@@ -7,6 +7,28 @@ import sys
 
 ANSI_RE = re.compile(r'\x1b\[[0-9;]*m')
 
+# Cargo subcommands that cannot take `--locked`, and the flags that mean the
+# caller already chose how the lockfile is treated.
+LOCKED_EXEMPT_SUBCOMMANDS = {'generate-lockfile', 'clean', 'init', 'new', 'version', 'help'}
+LOCKED_FLAGS = {'--locked', '--frozen', '--offline'}
+
+
+def pin_lockfile(cmd):
+    """Insert `--locked` into a cargo command that would otherwise re-resolve.
+
+    The repository commits its workspace `Cargo.lock` (audit C1). A CI command
+    that resolves dependencies on its own can exercise a different graph than
+    the one that was reviewed, and nothing in the log says so. `--locked`
+    turns drift into a failure instead. Commands that cannot take the flag,
+    non-cargo commands, and callers that already passed `--locked`, `--frozen`
+    or `--offline` are left exactly as they were.
+    """
+    if len(cmd) < 2 or cmd[0] not in ('cargo', 'cargo.exe') or cmd[1].startswith('-'):
+        return cmd
+    if cmd[1] in LOCKED_EXEMPT_SUBCOMMANDS or any(flag in cmd for flag in LOCKED_FLAGS):
+        return cmd
+    return [cmd[0], cmd[1], '--locked', *cmd[2:]]
+
 
 def main():
     cmd = sys.argv[1:]
@@ -28,6 +50,7 @@ def main():
                 and (lib_target or integration_target)):
             print('--require-one-test needs cargo test --lib or --test TARGET with an exact test filter', file=sys.stderr)
             return 2
+    cmd = pin_lockfile(cmd)
     env = dict(os.environ)
     env['CARGO_TERM_COLOR'] = 'never'
     # On Windows, console commands like `npm` are .cmd shims that

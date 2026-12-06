@@ -75,6 +75,9 @@ pub struct DesktopTicket {
     pub file_extension: Option<String>,
     pub tunneled: bool,
     pub local_endpoint: String,
+    /// A second loopback forward, when the session has one (a SPICE separate
+    /// TLS port through the tunnel). Forwarded, never terminated here.
+    pub local_tls_endpoint: Option<String>,
 }
 
 impl DesktopTicket {
@@ -509,6 +512,7 @@ mod tests {
             file_extension: Some(".vv".to_string()),
             tunneled: false,
             local_endpoint: "host name:5900".to_string(),
+            local_tls_endpoint: None,
         };
         assert!(spawn_command_for(&spice, Path::new("/usr/bin/remote-viewer")).is_err());
 
@@ -529,6 +533,7 @@ mod tests {
             file_extension: Some(".rdp".to_string()),
             tunneled: false,
             local_endpoint: "win.example.com:3389".to_string(),
+            local_tls_endpoint: None,
         }
     }
 

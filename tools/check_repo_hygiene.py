@@ -338,6 +338,55 @@ def check_refusal_wording(root=ROOT):
     return findings
 
 
+LOCKED_SITES = ('debian/rules', 'CMakeLists.txt', 'source/linux/Makefile')
+CARGO_DIRECT = re.compile(r'(?<![\w-])cargo\s+(build|test)\b([^\n]*)')
+LOCKED_FLAGS = ('--locked', '--frozen', '--offline')
+
+
+def check_cargo_lockfile(root=ROOT):
+    """The committed lockfile is there and every direct build/test is locked.
+
+    The workspace pins its dependency graph by committing Cargo.lock, and CI
+    commands through `tools/run_cargo_ci.py` get `--locked` injected (pinned by
+    that tool's own cases). The direct invocation sites have no such wrapper,
+    so each line that runs `cargo build` or `cargo test` has to carry the flag
+    itself: without it the line re-resolves the graph silently, which is the
+    drift the lockfile exists to prevent (audit C1). `cargo clean` and friends
+    are not build/test commands and are left alone.
+    """
+    findings = []
+    lock = root / 'Cargo.lock'
+    if not lock.is_file():
+        findings.append((lock, 0, 'cargo-lockfile',
+                         'Cargo.lock is not in the tree, so the workspace graph is unpinned',
+                         'missing'))
+    else:
+        text = lock.read_text(encoding='utf-8', errors='replace')
+        if not re.search(r'(?m)^version = \d+$', text) or '[[package]]' not in text:
+            findings.append((lock, 1, 'cargo-lockfile',
+                             'Cargo.lock does not look cargo-generated '
+                             '(no version line or no [[package]] records)',
+                             ' '.join(text.split())[:100]))
+    for relative in LOCKED_SITES:
+        path = root / relative
+        if not path.is_file():
+            continue
+        for number, line in enumerate(path.read_text(encoding='utf-8').splitlines(), start=1):
+            stripped = line.strip()
+            if stripped.startswith('#'):
+                continue
+            # CMake and Make spell the tool through a variable; normalise the
+            # spelling so the same rule reads the same in all three files.
+            normalized = stripped.replace('${CARGO}', 'cargo').replace('$(CARGO)', 'cargo')
+            for match in CARGO_DIRECT.finditer(normalized):
+                if not any(flag in match.group(2) for flag in LOCKED_FLAGS):
+                    findings.append((path, number, 'unlocked-cargo-command',
+                                     f'`cargo {match.group(1)}` without --locked re-resolves '
+                                     'the committed graph',
+                                     stripped[:100]))
+    return findings
+
+
 def collect(root=ROOT):
     findings = []
     findings.extend(legacy_check.check_brand_references(root))
@@ -346,6 +395,7 @@ def collect(root=ROOT):
     findings.extend(check_crate_boundaries(root))
     findings.extend(check_ui_transport_boundary(root))
     findings.extend(check_refusal_wording(root))
+    findings.extend(check_cargo_lockfile(root))
     return findings
 
 
@@ -355,8 +405,9 @@ def main():
     findings = collect()
     if not findings:
         print('Repository hygiene check passed: brand allowlist, crate '
-              'platform boundaries, UI transport boundaries, and one wording per '
-              'refusal in the service crate are intact.')
+              'platform boundaries, UI transport boundaries, one wording per '
+              'refusal in the service crate, and a committed lockfile every '
+              'direct cargo build/test is locked to are intact.')
         return 0
     for path, line, name, description, text in findings:
         where = f'{path.relative_to(ROOT)}:{line}' if line else str(path.relative_to(ROOT))

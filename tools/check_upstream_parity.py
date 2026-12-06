@@ -695,6 +695,53 @@ def matrix_report(inventory):
     return '\n'.join(lines) + '\n'
 
 
+def crate_citation_lines():
+    """The per-crate citable/uncitable Rust case table for the generated plan.
+
+    A row cites a case through a suite key that names its file. A case in a
+    file no key names is uncitable: it may run in every job and still never
+    appear in a row, which makes an uncited row and an uncitable one look the
+    same. The table says how many cases each crate holds and how many of those
+    no key can name; `tools/uncitable_rust_cases.py` lists the files. Counting
+    a case is not running it and citing one is not passing it.
+    """
+    # Local import: the tool imports this module at load time.
+    import uncitable_rust_cases
+
+    citable_files = {path.replace("\\", "/") for path in CASE_SOURCES.values()
+                     if path.startswith("crates/")}
+    per_crate = {}
+    for relative, names in uncitable_rust_cases.survey_by_file(citable_files).items():
+        entry = per_crate.setdefault(uncitable_rust_cases.crate_of(relative),
+                                     {"citable": 0, "uncitable": 0, "files": 0})
+        if relative in citable_files:
+            entry["citable"] += len(names)
+        else:
+            entry["uncitable"] += len(names)
+            entry["files"] += 1
+    lines = [
+        '## Rust case citation by crate', '',
+        'A row cites a case through a suite key that names its file. A case in a file no key '
+        'names is uncitable: it may run in every job and still never appear in a row, which '
+        'makes an uncited row and an uncitable one look the same. This table says how many '
+        'cases each crate holds and how many of those no key can name; '
+        '`python3 tools/uncitable_rust_cases.py` lists the files and the cases. Counting a '
+        'case is not running it, and citing one is not passing it.', '',
+        '| Crate | Cases | Citable | Uncitable (files) |',
+        '| --- | --- | --- | --- |',
+    ]
+    total = {"citable": 0, "uncitable": 0, "files": 0}
+    for crate in sorted(per_crate):
+        entry = per_crate[crate]
+        lines.append(f"| `{crate}` | {entry['citable'] + entry['uncitable']} | "
+                     f"{entry['citable']} | {entry['uncitable']} ({entry['files']}) |")
+        for key in total:
+            total[key] += entry[key]
+    lines.append(f"| **Total** | {total['citable'] + total['uncitable']} | "
+                 f"{total['citable']} | {total['uncitable']} ({total['files']}) |")
+    return lines + ['']
+
+
 def plan_report(inventory):
     rows = [r for r in inventory['capabilities'] if r['status'] != 'verified']
     lines = ['# Remaining parity implementation plan', '',
@@ -709,6 +756,7 @@ def plan_report(inventory):
                   row['notes'], '', '**Next:** ' + row['gap'], '', '**Acceptance criteria:**', '']
         lines.extend('- [ ] ' + criterion for criterion in row['acceptance'])
         lines.append('')
+    lines += crate_citation_lines()
     lines += ['## Cross-cutting release gate', '',
               'Preserve Linux Makefile/CMake and packaging workflows, add positive and negative tests, '
               'report dependency skips, and update the ledger and generated reports. '

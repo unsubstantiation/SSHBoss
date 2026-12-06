@@ -37,6 +37,13 @@ jobs:
         shell: bash
         run: |
           export SOURCE_DATE_EPOCH="$(git show -s --format=%ct)"
+          # The stamp is only pinned if that substitution produced the commit's
+          # epoch; an empty value fails here, naming this step, rather than
+          # downstream in the bundle's own stamp check (audit C2).
+          [[ "${SOURCE_DATE_EPOCH}" =~ ^[1-9][0-9]*$ ]] || {{
+            echo "::error::git show did not name the commit epoch (got '${{SOURCE_DATE_EPOCH}}')"
+            exit 1
+          }}
           npm run build
 
       - name: Test the TypeScript UI

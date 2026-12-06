@@ -26,6 +26,12 @@ from android_application_id import application_id  # noqa: E402
 
 EXPECTED = 'com.fairuniversal.sshboss'
 
+# The session-URL schemes the generated Android manifest must register for
+# ACTION_VIEW; pinned equal to url_registration::SCHEMES by the case that reads
+# both lists (audit C8).
+EXPECTED_SESSION_SCHEMES = ['sftp', 'ssh', 'scp', 'ftp', 'ftps', 'ftpes',
+                            'dav', 'davs', 'webdav', 'webdavs', 's3']
+
 
 class AndroidApplicationIdTests(unittest.TestCase):
     def test_the_identifier_is_the_expected_package(self):
@@ -155,6 +161,25 @@ class AndroidApplicationIdTests(unittest.TestCase):
         self.assertIn('plugin_source', prepare)
         self.assertIn('android.intent.action.SEND_MULTIPLE', prepare)
         self.assertIn('SSHBossTransferService', prepare)
+        # A session-URL scheme tapped in another Android app reaches the same
+        # review the desktop launcher URL gets: the manifest registers an
+        # ACTION_VIEW filter for exactly the schemes url_registration accepts
+        # (audit C8), and never for http/https.
+        self.assertIn('android.intent.action.VIEW', prepare)
+        rust_schemes = re.search(
+            r'pub const SCHEMES: &\[&str\] = &\[([^\]]*)\];',
+            (ROOT / 'crates/sshboss-platform/src/url_registration.rs').read_text(encoding='utf-8'),
+        )
+        self.assertIsNotNone(rust_schemes, 'url_registration::SCHEMES not found')
+        expected = [item.strip().strip('"') for item in rust_schemes.group(1).split(',') if item.strip()]
+        prepare_schemes = re.search(
+            r'SESSION_URL_SCHEMES = \(([^)]*)\)', prepare, re.S)
+        self.assertIsNotNone(prepare_schemes, 'SESSION_URL_SCHEMES not found')
+        actual = [item.strip().strip("',") for item in prepare_schemes.group(1).split(',') if item.strip()]
+        self.assertEqual(sorted(actual), sorted(expected))
+        for scheme in expected:
+            self.assertNotIn(scheme, ('http', 'https'))
+        self.assertNotIn('<data android:scheme="http"', prepare)
         host = (ROOT / 'crates/sshboss-tauri/src/lib.rs').read_text(encoding='utf-8')
         self.assertIn('android::mobile_plugin()', host)
 
@@ -199,6 +224,19 @@ class AndroidApplicationIdTests(unittest.TestCase):
                                   'uiMode', 'navigation', 'density', 'fontScale', 'layoutDirection'):
                 self.assertIn(required_flag, config_changes)
             self.assertEqual(main_activity.get(android + 'launchMode'), 'singleTask')
+            # The generated manifest carries one ACTION_VIEW filter naming
+            # every session scheme, once, after two preparation runs.
+            filters = main_activity.findall('intent-filter')
+            view_filters = [block for block in filters
+                            if any(item.get(android + 'name') == 'android.intent.action.VIEW'
+                                   for item in block.findall('action'))]
+            self.assertEqual(len(view_filters), 1)
+            categories = {item.get(android + 'name') for item in view_filters[0].findall('category')}
+            self.assertIn('android.intent.category.DEFAULT', categories)
+            self.assertIn('android.intent.category.BROWSABLE', categories)
+            data_schemes = [item.get(android + 'scheme') for item in view_filters[0].findall('data')]
+            self.assertEqual(sorted(data_schemes), sorted(EXPECTED_SESSION_SCHEMES))
+            self.assertNotIn('http', data_schemes)
             providers = manifest_root.find('application').findall('provider')
             self.assertEqual(len(providers), 1)
             provider = providers[0]

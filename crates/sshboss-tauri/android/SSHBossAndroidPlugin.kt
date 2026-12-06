@@ -66,6 +66,7 @@ internal class TreeArgs { lateinit var uri: String }
 internal class UriArgs { lateinit var uris: ArrayList<String> }
 @InvokeArg
 internal class SharePathsArgs { lateinit var paths: ArrayList<String> }
+internal class LinkUrisArgs { lateinit var uris: ArrayList<String> }
 @InvokeArg
 internal class SingleUriArgs { lateinit var uri: String }
 @InvokeArg
@@ -125,6 +126,16 @@ class SSHBossAndroidPlugin(private val activity: Activity) : Plugin(activity) {
   private fun savePendingShares(paths: Set<String>) {
     if (!sharePrefs.edit().putStringSet("paths", paths).commit()) throw IllegalStateException("cannot save pending shares")
   }
+  // Session URLs tapped in another app arrive as ACTION_VIEW intents. They are
+  // kept in app-private preferences across process death until Rust takes one
+  // for the page's review and acknowledges it; the page reviews and never
+  // connects implicitly, exactly as a desktop launcher URL is reviewed.
+  private val linkLock = Any()
+  private val linkPrefs get() = activity.getSharedPreferences("incoming-links", Context.MODE_PRIVATE)
+  private fun pendingLinkSet(): MutableSet<String> = linkPrefs.getStringSet("uris", emptySet())!!.toMutableSet()
+  private fun savePendingLinks(uris: Set<String>) {
+    if (!linkPrefs.edit().putStringSet("uris", uris).commit()) throw IllegalStateException("cannot save pending links")
+  }
   private val shareDir: File get() = File(activity.cacheDir, "incoming-shares")
   private val maxSharedBytes = 512L * 1024L * 1024L
   private val stageLock = Any()
@@ -154,7 +165,7 @@ class SSHBossAndroidPlugin(private val activity: Activity) : Plugin(activity) {
       installNavigationBarInsetsGuard(webView)
     }
     Thread({ cleanupOldExports() }, "sshboss-export-cleanup").start()
-    activity.intent?.let { stageShareIntent(it) }
+    activity.intent?.let { stageShareIntent(it); stageViewIntent(it) }
   }
 
   private fun installNavigationBarInsetsGuard(webView: WebView) {
@@ -176,6 +187,16 @@ class SSHBossAndroidPlugin(private val activity: Activity) : Plugin(activity) {
 
   override fun onNewIntent(intent: Intent) {
     stageShareIntent(intent)
+    stageViewIntent(intent)
+  }
+
+  private fun stageViewIntent(intent: Intent) {
+    if (intent.action != Intent.ACTION_VIEW) return
+    val uri = intent.dataString ?: return
+    // Rust decides what a reviewable session URL is; this only bounds what is
+    // stored. A same-URI tap twice is one staged link, not two.
+    if (uri.length !in 1..8192 || uri.any { it.isISOControl() }) return
+    synchronized(linkLock) { savePendingLinks(pendingLinkSet().apply { add(uri) }) }
   }
 
   @Command
@@ -434,6 +455,21 @@ class SSHBossAndroidPlugin(private val activity: Activity) : Plugin(activity) {
   fun pendingShares(invoke: Invoke) {
     val paths = synchronized(shareLock) { pendingShareSet().sorted() }
     invoke.resolveObject(mapOf("paths" to paths))
+  }
+
+  @Command
+  fun pendingLinks(invoke: Invoke) {
+    val uris = synchronized(linkLock) { pendingLinkSet().sorted() }
+    invoke.resolveObject(mapOf("uris" to uris))
+  }
+
+  @Command
+  fun acknowledgeLinks(invoke: Invoke) {
+    val uris = invoke.parseArgs(LinkUrisArgs::class.java).uris
+    runIo(invoke, "Cannot acknowledge staged links") {
+      synchronized(linkLock) { savePendingLinks(pendingLinkSet().apply { removeAll(uris.toSet()) }) }
+      mapOf("success" to true)
+    }
   }
 
   @Command

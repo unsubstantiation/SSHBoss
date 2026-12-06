@@ -12,11 +12,11 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_custom_target(sshboss ALL
   COMMAND ${NPM} --prefix ui ci --no-audit --no-fund
   COMMAND ${NPM} --prefix ui run build
-  COMMAND ${CARGO} build --release -p sshboss-tauri --features native-shell
+  COMMAND ${CARGO} build --locked --release -p sshboss-tauri --features native-shell
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
   VERBATIM)
 enable_testing()
-add_test(NAME rust-tests COMMAND ${CARGO} test --workspace --all-targets)
+add_test(NAME rust-tests COMMAND ${CARGO} test --locked --workspace --all-targets)
 set_tests_properties(rust-tests PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 add_test(NAME ui-tests COMMAND ${NPM} --prefix ui test)
 set_tests_properties(ui-tests PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})

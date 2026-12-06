@@ -8,9 +8,9 @@ PREFIX ?= $(HOME)/.local
 all:
 	cd $(TOP) && $(NPM) --prefix ui ci --no-audit --no-fund
 	cd $(TOP) && $(NPM) --prefix ui run build
-	cd $(TOP) && $(CARGO) build --release -p sshboss-tauri --features native-shell
+	cd $(TOP) && $(CARGO) build --locked --release -p sshboss-tauri --features native-shell
 check:
-	cd $(TOP) && $(CARGO) test --workspace --all-targets
+	cd $(TOP) && $(CARGO) test --locked --workspace --all-targets
 	cd $(TOP) && $(NPM) --prefix ui test
 install: all
 	install -d "$(DESTDIR)$(PREFIX)/bin" "$(DESTDIR)$(PREFIX)/share/applications" "$(DESTDIR)$(PREFIX)/share/pixmaps" "$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps"

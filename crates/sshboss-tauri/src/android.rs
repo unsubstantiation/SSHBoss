@@ -126,6 +126,23 @@ mod imp {
             }
             Err(PlatformError::UnsupportedUri("Android share integration is not available".to_string()))
         }
+        /// Session URLs received as ACTION_VIEW intents, staged by the Android
+        /// plugin; the page takes one for review and that take acknowledges it.
+        pub fn staged_link_uris(&self) -> Result<Vec<String>, PlatformError> {
+            match self.share.lock().unwrap().as_deref() {
+                Some(bridge) => bridge.staged_link_uris(),
+                None => Ok(Vec::new()),
+            }
+        }
+        pub fn acknowledge_link_uris(&self, uris: &[String]) -> Result<(), PlatformError> {
+            match self.share.lock().unwrap().as_deref() {
+                Some(bridge) => bridge.acknowledge_link_uris(uris),
+                None if uris.is_empty() => Ok(()),
+                None => Err(PlatformError::UnsupportedUri(
+                    "Android share integration is not available".to_string(),
+                )),
+            }
+        }
         /// Share files received by ACTION_SEND/ACTION_SEND_MULTIPLE, staged by
         /// the Android plugin when its activity is created or receives an intent.
         pub fn staged_share_paths(&self) -> Result<Vec<PathBuf>, PlatformError> {
@@ -333,6 +350,10 @@ mod imp {
         }
         pub fn staged_share_paths(&self) -> Result<Vec<PathBuf>, PlatformError> { Ok(Vec::new()) }
         pub fn acknowledge_share_paths(&self, _paths: &[PathBuf]) -> Result<(), PlatformError> { Ok(()) }
+        /// No intent staging on a desktop; the launch-URL queue in the bridge
+        /// is what serves `sshboss_take_launch_url` there.
+        pub fn staged_link_uris(&self) -> Result<Vec<String>, PlatformError> { Ok(Vec::new()) }
+        pub fn acknowledge_link_uris(&self, _uris: &[String]) -> Result<(), PlatformError> { Ok(()) }
         pub fn stage_share_uris(&self, uris: &[String]) -> Result<Vec<PathBuf>, PlatformError> {
             if uris.is_empty() {
                 return Err(PlatformError::SecretVault("No files shared".to_string()));
@@ -397,6 +418,7 @@ mod mobile_plugin {
     #[derive(Serialize)] struct UriArg<'a> { uri: &'a str }
     #[derive(Deserialize)] struct UriResult { uri: String }
     #[derive(Deserialize)] struct PathList { paths: Vec<PathBuf> }
+    #[derive(Deserialize)] struct UriList { uris: Vec<String> }
     #[derive(Deserialize)] struct Base64Result { base64: String }
 
     impl MobileBridge {
@@ -479,6 +501,14 @@ mod mobile_plugin {
     }
     impl ShareBridge for MobileBridge {
         fn staged_share_paths(&self) -> Result<Vec<PathBuf>, PlatformError> { Ok(self.call::<PathList, _>("pendingShares", ())?.paths) }
+        fn staged_link_uris(&self) -> Result<Vec<String>, PlatformError> {
+            Ok(self.call::<UriList, _>("pendingLinks", ())?.uris)
+        }
+        fn acknowledge_link_uris(&self, uris: &[String]) -> Result<(), PlatformError> {
+            #[derive(Serialize)] struct Args<'a> { uris: &'a [String] }
+            let _: serde_json::Value = self.call("acknowledgeLinks", Args { uris })?;
+            Ok(())
+        }
         fn acknowledge_share_paths(&self, paths: &[PathBuf]) -> Result<(), PlatformError> {
             #[derive(Serialize)] struct Args<'a> { paths: &'a [PathBuf] }
             let _: serde_json::Value = self.call("acknowledgeShares", Args { paths })?;

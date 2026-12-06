@@ -90,5 +90,42 @@ class BuildVersionTests(unittest.TestCase):
         self.assertNotIn('VERSION 1.0 ', cmake)
 
 
+    def test_every_source_date_epoch_export_asserts_the_commit_epoch(self):
+        """A broken `git show` substitution fails the exporting step, by name.
+
+        `buildStamp()` fails closed on an empty SOURCE_DATE_EPOCH, but its
+        error names neither the step nor the cause. The pin's own rule is that
+        whatever exports the epoch exports the commit's, so every workflow
+        site asserts the shape at the export and an empty value is refused
+        there, where the reader is looking (audit C2).
+        """
+        marker = 'did not name the commit epoch'
+        sites = 0
+        for path in sorted((ROOT / '.github/workflows').glob('*.yml')):
+            lines = path.read_text(encoding='utf-8').splitlines()
+            for index, line in enumerate(lines):
+                if 'export SOURCE_DATE_EPOCH=' not in line:
+                    continue
+                sites += 1
+                window = '\n'.join(lines[index:index + 9])
+                self.assertIn(marker, window,
+                              f'{path.name}:{index + 1} exports the epoch without asserting it')
+        self.assertGreaterEqual(sites, 4,
+                                'the three build workflows export the epoch at four sites; '
+                                'a removed export is a stamp that silently floats again')
+
+    def test_a_broken_epoch_export_is_refused_before_the_bundle_build(self):
+        """The guard's own shape: a non-epoch value exits nonzero, an epoch passes."""
+        import subprocess
+        guard = ('[[ "${SOURCE_DATE_EPOCH}" =~ ^[1-9][0-9]*$ ]] || '
+                 '{ echo "::error::git show did not name the commit epoch"; exit 1; }')
+        for value, expected in [('', 1), ('0', 1), ('-5', 1), ('17x', 1), ('1700000000', 0)]:
+            with self.subTest(value=value):
+                completed = subprocess.run(['bash', '-c', guard],
+                                           env={'SOURCE_DATE_EPOCH': value, 'PATH': '/usr/bin:/bin'},
+                                           capture_output=True)
+                self.assertEqual(completed.returncode, expected)
+
+
 if __name__ == '__main__':
     unittest.main()

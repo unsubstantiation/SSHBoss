@@ -6799,6 +6799,28 @@ function options(id) {
     window.closeModal('sessionUrlModal');
     window.__TAURI_INTERNALS__.invoke = beforeLaunchInvoke;
 
+    // An Android ACTION_VIEW deep link reaches the same review, never a
+    // connection: the page used to skip the take on the android platform,
+    // before the host had a launch-URL command to answer it (audit C8).
+    const origHostCapabilities = window.SSHBossCore.hostCapabilities;
+    window.SSHBossCore.hostCapabilities = (opts = {}) => ({ ...origHostCapabilities(opts), platform: 'android' });
+    let androidPendingUrl = 'sftp://carol@example.test/dir';
+    let androidLaunchCalls = 0;
+    const beforeAndroidLaunchInvoke = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+      if (cmd === 'sshboss_take_launch_url') { androidLaunchCalls++; const url = androidPendingUrl; androidPendingUrl = null; return url; }
+      return beforeAndroidLaunchInvoke(cmd, args);
+    };
+    doc.querySelectorAll('.modal-overlay.open').forEach(el => el.classList.remove('open'));
+    await window.checkNativeLaunchUrl();
+    check('android deep link opens review without connecting',
+      androidLaunchCalls === 1 && doc.getElementById('sessionUrlModal').classList.contains('open') &&
+      doc.getElementById('pasteSessionUrlInput').value === 'sftp://carol@example.test/dir' &&
+      !doc.getElementById('siteModal').classList.contains('open'));
+    window.closeModal('sessionUrlModal');
+    window.__TAURI_INTERNALS__.invoke = beforeAndroidLaunchInvoke;
+    window.SSHBossCore.hostCapabilities = origHostCapabilities;
+
     // 14. New file (`newFilePrompt`) with `create_only: true` + Local `Save as` (`saveEditorFileAs`).
     const origInvokeEdit = window.__TAURI_INTERNALS__.invoke;
     let localSaveCalls = [];

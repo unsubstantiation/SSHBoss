@@ -141,6 +141,25 @@ pub fn is_session_url(url: &str) -> bool {
     has_session_url_scheme(url) && url.split_once("://").is_some_and(|(_, rest)| !rest.is_empty())
 }
 
+/// Splits staged launch URLs into the one the page may review and the ones to
+/// acknowledge so they are never re-offered. A URL that is not a session URL
+/// can never be reviewed, so acknowledging it is the only way it leaves; a
+/// second well-formed URL stays staged for the next take. Both halves come
+/// from `is_session_url`, so an Android intent and a desktop argument cannot
+/// be judged by two different rules (audit C8).
+pub fn split_reviewable_session_url(urls: Vec<String>) -> (Option<String>, Vec<String>) {
+    let mut taken = None;
+    let mut acknowledge = Vec::new();
+    for url in urls {
+        if taken.is_none() && is_session_url(&url) {
+            taken = Some(url);
+        } else if !is_session_url(&url) {
+            acknowledge.push(url);
+        }
+    }
+    (taken, acknowledge)
+}
+
 fn has_session_url_scheme(url: &str) -> bool {
     // A Windows scheme handler can receive malformed URLs without //; they
     // still must never cause later arguments to be interpreted as actions.
@@ -203,6 +222,34 @@ mod tests {
         }
         assert!(!is_session_url(&format!("sftp://{}", "x".repeat(8192))));
         assert!(!format!("{:?}", parse(&["sftp://user:secret@example.com"])).contains("secret"));
+    }
+
+    #[test]
+    fn a_staged_launch_url_take_reviews_one_and_retires_the_unreviewable_rest() {
+        // Android stages ACTION_VIEW intents; the take hands the page the first
+        // URL it can review, acknowledges that one and every URL that can never
+        // be reviewed, and leaves a second well-formed URL staged for the next
+        // take (audit C8).
+        let (taken, acknowledge) = split_reviewable_session_url(vec![
+            "https://example.com".to_string(),
+            "sftp://alice@example.test/path%20name".to_string(),
+            "javascript://example.com".to_string(),
+            "scp://bob@example.net/file".to_string(),
+        ]);
+        assert_eq!(taken.as_deref(), Some("sftp://alice@example.test/path%20name"));
+        assert_eq!(acknowledge, vec![
+            "https://example.com".to_string(),
+            "javascript://example.com".to_string(),
+        ]);
+        // Only unreviewable URLs: nothing reaches the page and all of them leave.
+        let (taken, acknowledge) = split_reviewable_session_url(vec![
+            "sftp://".to_string(),
+            "sftp://host/\nsecret".to_string(),
+        ]);
+        assert_eq!(taken, None);
+        assert_eq!(acknowledge.len(), 2);
+        // Nothing staged is not an error and acknowledges nothing.
+        assert_eq!(split_reviewable_session_url(Vec::new()), (None, Vec::new()));
     }
 
     #[test]

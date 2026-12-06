@@ -49,6 +49,10 @@ pub struct DesktopLaunchTicket {
     pub tunneled: bool,
     /// Local address of the forwarded port when tunneled (`127.0.0.1:xxxxx`) or `host:port` when direct.
     pub local_endpoint: String,
+    /// Local address of a second forwarded port, when the session has one: a
+    /// SPICE session's separate TLS port through the SSH tunnel. Forwarded,
+    /// never terminated here; `None` for every other shape.
+    pub local_tls_endpoint: Option<String>,
 }
 
 impl DesktopLaunchTicket {
@@ -375,7 +379,7 @@ impl RemoteDesktopSession {
 
     /// Builds a `DesktopLaunchTicket` the platform layer can turn into a `Command` or a file.
     pub fn launch_ticket(&self) -> DesktopLaunchTicket {
-        ticket_from_config(&self.config, self.kind, &self.target, self.jump.is_some(), self.socks_addr.map(|a| a.to_string()))
+        ticket_from_config(&self.config, self.kind, &self.target, self.jump.is_some(), self.socks_addr.map(|a| a.to_string()), None)
     }
 }
 
@@ -420,6 +424,7 @@ pub fn ticket_from_config(
     target: &str,
     tunneled: bool,
     socks_endpoint: Option<String>,
+    tunneled_tls_endpoint: Option<&str>,
 ) -> DesktopLaunchTicket {
     let local_endpoint = if let Some(addr) = socks_endpoint {
         addr
@@ -430,8 +435,9 @@ pub fn ticket_from_config(
     };
     // RDP, VNC and SPICE all embed the endpoint in argv or in a viewer URI.
     // X11 passes its host after `--`, so it is governed by its own filtering.
-    let endpoint_is_launchable =
-        safe_launch_endpoint(&local_endpoint) && safe_launch_endpoint(cfg.host.trim());
+    let endpoint_is_launchable = safe_launch_endpoint(&local_endpoint)
+        && safe_launch_endpoint(cfg.host.trim())
+        && tunneled_tls_endpoint.map(safe_launch_endpoint).unwrap_or(true);
     let viewer = match kind {
         RemoteDesktopKind::Rdp => match desktop_viewer_plan() {
             DesktopViewerPlan::WindowsMstsc => "mstsc",
@@ -488,9 +494,11 @@ pub fn ticket_from_config(
         ),
         RemoteDesktopKind::Spice => (
             endpoint_is_launchable
-                .then(|| build_spice_argv(&viewer, &tmp, tunneled, &local_endpoint))
+                .then(|| {
+                    build_spice_argv(&viewer, &tmp, tunneled, &local_endpoint, tunneled_tls_endpoint)
+                })
                 .unwrap_or_default(),
-            Some(spice_vv_file_body(&tmp, tunneled, &local_endpoint)),
+            Some(spice_vv_file_body(&tmp, tunneled, &local_endpoint, tunneled_tls_endpoint)),
             Some(".vv".to_string()),
         ),
         // No external viewer or command is offered for X2Go. The built-in
@@ -508,6 +516,9 @@ pub fn ticket_from_config(
         file_extension,
         tunneled,
         local_endpoint,
+        local_tls_endpoint: tunneled_tls_endpoint
+            .filter(|_| tunneled && matches!(kind, RemoteDesktopKind::Spice))
+            .map(str::to_string),
     }
 }
 
@@ -615,17 +626,28 @@ fn build_vnc_argv(viewer: &str, sess: &RemoteDesktopSession, tunneled: bool, end
     argv
 }
 
-fn build_spice_argv(_viewer: &str, sess: &RemoteDesktopSession, tunneled: bool, endpoint: &str) -> Vec<String> {
+fn build_spice_argv(
+    _viewer: &str,
+    sess: &RemoteDesktopSession,
+    tunneled: bool,
+    endpoint: &str,
+    tunneled_tls_endpoint: Option<&str>,
+) -> Vec<String> {
     let opts = &sess.config.desktop_opts;
     let host_port = format_host_port(&sess.config.host, sess.config.port);
-    let tls_port = opts.spice_tls_port.map(|p| p.to_string()).unwrap_or_default();
     let insecure = if opts.spice_insecure { "1" } else { "0" };
     // remote-viewer expects spice://host:port?tls-port=... ; we also support .vv file.
     let uri = if tunneled {
-        // Only the primary endpoint is forwarded. The service refuses an
-        // additional TLS port, which would otherwise bypass the forward.
-        format!("spice://{endpoint}")
-    } else if !tls_port.is_empty() {
+        match tunneled_tls_endpoint.map(|tls| split_endpoint_host_port(tls, 0).1).filter(|p| *p > 0) {
+            // Both ports are local forwards: the TLS port has its own relay,
+            // so the viewer reaches the server only through the tunnel. The
+            // forward relays bytes; nothing here terminates TLS.
+            Some(tls_port) => format!("spice://{endpoint}?tls-port={tls_port}&insecure={insecure}"),
+            // Only the primary endpoint is forwarded: a session with no
+            // separate TLS port, or one the service could not forward.
+            None => format!("spice://{endpoint}"),
+        }
+    } else if let Some(tls_port) = opts.spice_tls_port {
         format!("spice://{host_port}?tls-port={tls_port}&insecure={insecure}")
     } else {
         format!("spice://{host_port}")
@@ -654,7 +676,12 @@ fn split_endpoint_host_port(endpoint: &str, fallback_port: u16) -> (&str, u16) {
 }
 
 /// Builds a standard `virt-viewer` `.vv` ticket file without embedding credentials.
-fn spice_vv_file_body(sess: &RemoteDesktopSession, tunneled: bool, endpoint: &str) -> String {
+fn spice_vv_file_body(
+    sess: &RemoteDesktopSession,
+    tunneled: bool,
+    endpoint: &str,
+    tunneled_tls_endpoint: Option<&str>,
+) -> String {
     let opts = &sess.config.desktop_opts;
     let (raw_host, raw_port) = if tunneled {
         split_endpoint_host_port(endpoint, sess.config.port)
@@ -666,10 +693,17 @@ fn spice_vv_file_body(sess: &RemoteDesktopSession, tunneled: bool, endpoint: &st
     };
     let safe_host = sanitize_rdp_field(raw_host);
     let mut out = format!("[virt-viewer]\ntype=spice\nhost={safe_host}\nport={raw_port}\n");
-    if !tunneled {
-        if let Some(tls_port) = opts.spice_tls_port {
+    if tunneled {
+        // The TLS port appears only as its own loopback forward, never as the
+        // server's port, which would send the viewer around the tunnel.
+        if let Some(tls_port) = tunneled_tls_endpoint
+            .map(|tls| split_endpoint_host_port(tls, 0).1)
+            .filter(|p| *p > 0)
+        {
             out.push_str(&format!("tls-port={tls_port}\n"));
         }
+    } else if let Some(tls_port) = opts.spice_tls_port {
+        out.push_str(&format!("tls-port={tls_port}\n"));
     }
     if opts.fullscreen {
         out.push_str("fullscreen=1\n");
@@ -1040,7 +1074,7 @@ mod tests {
             proxy: None,
             timeout: std::time::Duration::from_secs(15),
         };
-        let ticket = ticket_from_config(&cfg, RemoteDesktopKind::X2Go, "example.test:22", false, None);
+        let ticket = ticket_from_config(&cfg, RemoteDesktopKind::X2Go, "example.test:22", false, None, None);
         assert!(ticket.viewer.is_empty());
         assert!(ticket.argv.is_empty());
         assert!(ticket.file_content.is_none());
@@ -1100,7 +1134,7 @@ mod tests {
             proxy: None,
             timeout: std::time::Duration::from_secs(15),
         };
-        let ticket = ticket_from_config(&cfg, RemoteDesktopKind::Rdp, "win.example.com:3389", false, None);
+        let ticket = ticket_from_config(&cfg, RemoteDesktopKind::Rdp, "win.example.com:3389", false, None, None);
         let freerdp_only = ["/u:alice", "/clipboard", "/bpp:", "/sec:", "/drive:", "/audio-mode:"];
         let carries_freerdp = |argv: &[String]| {
             argv.iter().any(|arg| freerdp_only.iter().any(|flag| arg.starts_with(flag)))
@@ -1164,7 +1198,7 @@ mod tests {
             } else {
                 hostile.host = "private.example".into();
             }
-            let ticket = ticket_from_config(&hostile, kind, target, tunneled, socks.clone());
+            let ticket = ticket_from_config(&hostile, kind, target, tunneled, socks.clone(), None);
             assert!(ticket.argv.is_empty(), "{kind:?} {target} {socks:?}: {:?}", ticket.argv);
             assert!(ticket.viewer.is_empty(), "{kind:?} still names a viewer for {target}");
         }
@@ -1174,7 +1208,7 @@ mod tests {
         let mut spice = cfg.clone();
         spice.kind = RemoteDesktopKind::Spice;
         spice.host = "host name".into();
-        let ticket = ticket_from_config(&spice, RemoteDesktopKind::Spice, "host name:5900", false, None);
+        let ticket = ticket_from_config(&spice, RemoteDesktopKind::Spice, "host name:5900", false, None, None);
         assert!(ticket.argv.is_empty());
         let body = ticket.file_content.expect(".vv document");
         assert!(body.starts_with("[virt-viewer]\ntype=spice\nhost=host name\nport=5900\n"), "{body}");
@@ -1183,7 +1217,7 @@ mod tests {
         // Ordinary endpoints keep their viewers and arguments.
         let mut benign = cfg.clone();
         benign.host = "vnc.example.test".into();
-        let ticket = ticket_from_config(&benign, RemoteDesktopKind::Vnc, "vnc.example.test:5900", false, None);
+        let ticket = ticket_from_config(&benign, RemoteDesktopKind::Vnc, "vnc.example.test:5900", false, None, None);
         assert_eq!(ticket.viewer, "vncviewer");
         assert_eq!(ticket.argv[1], "vnc.example.test:5900");
     }
@@ -1199,12 +1233,29 @@ mod tests {
             proxy: None, timeout: std::time::Duration::from_secs(5),
         };
         let local = "127.0.0.1:43123";
-        let spice = ticket_from_config(&cfg, RemoteDesktopKind::Spice, "private.example:5900", true, Some(local.into()));
+        let spice = ticket_from_config(&cfg, RemoteDesktopKind::Spice, "private.example:5900", true, Some(local.into()), None);
         assert_eq!(spice.argv[1], format!("spice://{local}"));
         let vv = spice.file_content.unwrap();
         assert!(vv.contains("host=127.0.0.1\nport=43123\n"));
         assert!(!vv.contains("tls-port="));
-        let vnc = ticket_from_config(&cfg, RemoteDesktopKind::Vnc, "private.example:5900", true, Some(local.into()));
+        assert_eq!(spice.local_tls_endpoint, None);
+        // With a second forward the TLS port travels as its own loopback
+        // endpoint - never the server's port, which would bypass the tunnel -
+        // in both the URI and the .vv document, and the ticket names it.
+        let tls_local = "127.0.0.1:43124";
+        let spice = ticket_from_config(&cfg, RemoteDesktopKind::Spice, "private.example:5900", true, Some(local.into()), Some(tls_local));
+        assert_eq!(spice.argv[1], format!("spice://{local}?tls-port=43124&insecure=0"));
+        let vv = spice.file_content.unwrap();
+        assert!(vv.contains("host=127.0.0.1\nport=43123\ntls-port=43124\n"), "{vv}");
+        assert!(!vv.contains("5999"), "the server's TLS port must not appear: {vv}");
+        assert_eq!(spice.local_tls_endpoint.as_deref(), Some(tls_local));
+        // A hostile second endpoint withholds the command line like the first.
+        let hostile = ticket_from_config(&cfg, RemoteDesktopKind::Spice, "private.example:5900", true, Some(local.into()), Some("evil?tls-port=1"));
+        assert!(hostile.argv.is_empty(), "{:?}", hostile.argv);
+        // A non-SPICE kind never reports a second endpoint, even if handed one.
+        let vnc_two = ticket_from_config(&cfg, RemoteDesktopKind::Vnc, "private.example:5900", true, Some(local.into()), Some(tls_local));
+        assert_eq!(vnc_two.local_tls_endpoint, None);
+        let vnc = ticket_from_config(&cfg, RemoteDesktopKind::Vnc, "private.example:5900", true, Some(local.into()), None);
         assert_eq!(vnc.argv[1], local);
         assert!(!vnc.argv.iter().any(|arg| arg == "-via" || arg == "private.example"));
     }
@@ -1229,21 +1280,21 @@ mod tests {
             timeout: std::time::Duration::from_secs(15),
         };
         assert_eq!(rdp_cfg.target(), "[2001:db8::10]:3389");
-        let rdp_ticket = ticket_from_config(&rdp_cfg, RemoteDesktopKind::Rdp, &rdp_cfg.target(), false, None);
+        let rdp_ticket = ticket_from_config(&rdp_cfg, RemoteDesktopKind::Rdp, &rdp_cfg.target(), false, None, None);
         assert!(!rdp_ticket.argv.iter().any(|arg| arg.contains("secret") || arg.starts_with("/p:")), "password leaked in argv: {:?}", rdp_ticket.argv);
         let body = rdp_ticket.file_content.expect(".rdp content");
         assert!(body.contains("full address:s:[2001:db8::10]:3389\r\n"), "{body}");
         assert!(!body.contains("\r\nalternate shell:"), "CRLF injection must be stripped: {body}");
         assert!(!body.contains("\r\ninjected:"), "CRLF injection must be stripped: {body}");
 
-        let vnc_ticket = ticket_from_config(&rdp_cfg, RemoteDesktopKind::Vnc, &rdp_cfg.target(), false, None);
+        let vnc_ticket = ticket_from_config(&rdp_cfg, RemoteDesktopKind::Vnc, &rdp_cfg.target(), false, None, None);
         assert!(
             !vnc_ticket.argv.iter().any(|a| a.contains("/tmp/sshboss-vnc-passwd")),
             "VNC argv must not reference nonexistent /tmp password file: {:?}",
             vnc_ticket.argv
         );
 
-        let spice_ticket = ticket_from_config(&rdp_cfg, RemoteDesktopKind::Spice, &rdp_cfg.target(), false, None);
+        let spice_ticket = ticket_from_config(&rdp_cfg, RemoteDesktopKind::Spice, &rdp_cfg.target(), false, None, None);
         assert_eq!(spice_ticket.argv, vec!["remote-viewer", "spice://[2001:db8::10]:3389"]);
         let vv_body = spice_ticket.file_content.expect(".vv content");
         assert!(vv_body.contains("[virt-viewer]\ntype=spice\nhost=2001:db8::10\nport=3389\n"), "{vv_body}");
@@ -1255,7 +1306,7 @@ mod tests {
         x11_cfg.host = "x11.example.test".to_string();
         x11_cfg.port = 2222;
         x11_cfg.username = Some("alice".to_string());
-        let x11_waypipe = ticket_from_config(&x11_cfg, RemoteDesktopKind::X11, "x11.example.test:2222", false, None);
+        let x11_waypipe = ticket_from_config(&x11_cfg, RemoteDesktopKind::X11, "x11.example.test:2222", false, None, None);
         assert_eq!(
             x11_waypipe.argv,
             vec!["waypipe", "ssh", "-p", "2222", "-l", "alice", "--", "x11.example.test"]
@@ -1263,7 +1314,7 @@ mod tests {
 
         x11_cfg.username = None;
         x11_cfg.desktop_opts.waypipe = false;
-        let x11_anon = ticket_from_config(&x11_cfg, RemoteDesktopKind::X11, "x11.example.test:2222", false, None);
+        let x11_anon = ticket_from_config(&x11_cfg, RemoteDesktopKind::X11, "x11.example.test:2222", false, None, None);
         assert!(!x11_anon.argv.iter().any(|a| a.starts_with('@')), "{:?}", x11_anon.argv);
         assert_eq!(x11_anon.argv.last().map(String::as_str), Some("x11.example.test"));
     }

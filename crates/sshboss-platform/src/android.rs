@@ -170,6 +170,11 @@ pub trait SafBridge: Send + Sync {
 pub trait ShareBridge: Send + Sync {
     /// Peek without consuming; paths are acknowledged only after manifest publication.
     fn staged_share_paths(&self) -> Result<Vec<PathBuf>, PlatformError>;
+    /// Session URLs staged from ACTION_VIEW intents: peeked, and acknowledged
+    /// once the page has taken one for review. Defaults to nothing staged, so
+    /// a desktop or a test double needs no link staging of its own.
+    fn staged_link_uris(&self) -> Result<Vec<String>, PlatformError> { Ok(Vec::new()) }
+    fn acknowledge_link_uris(&self, _uris: &[String]) -> Result<(), PlatformError> { Ok(()) }
     fn acknowledge_share_paths(&self, paths: &[PathBuf]) -> Result<(), PlatformError>;
     fn stage_uris(&self, uris: &[String]) -> Result<Vec<PathBuf>, PlatformError>;
     /// Allocate, populate and hand out one private outgoing-share batch.

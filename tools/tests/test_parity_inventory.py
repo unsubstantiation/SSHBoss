@@ -892,5 +892,49 @@ class SuiteRegistryTest(unittest.TestCase):
                             suite + " points at " + relative + ", which is not in the tree")
 
 
+    def test_the_generated_plan_counts_uncitable_cases_per_crate(self):
+        """The plan's per-crate table is the measuring tool's, not a second count.
+
+        A case in a file no suite key names cannot be cited by any row, so an
+        uncited row and an uncitable one look the same until something says how
+        many of each a crate holds (audit C3). The table is generated from the
+        same scanner `tools/uncitable_rust_cases.py` runs, and this case pins
+        that agreement crate by crate, total by total.
+        """
+        import uncitable_rust_cases
+        citable_files = {path.replace('\\', '/') for path in checker.CASE_SOURCES.values()
+                         if path.startswith('crates/')}
+        expected = {}
+        for relative, names in uncitable_rust_cases.survey_by_file(citable_files).items():
+            entry = expected.setdefault(uncitable_rust_cases.crate_of(relative), [0, 0])
+            entry[0 if relative in citable_files else 1] += len(names)
+        inventory = json.loads((ROOT / 'docs/upstream-parity.json').read_text(encoding='utf-8'))
+        plan = checker.plan_report(inventory)
+        self.assertIn('## Rust case citation by crate', plan)
+        for crate, (citable, uncitable) in expected.items():
+            self.assertIn(f'| `{crate}` | {citable + uncitable} | {citable} | {uncitable} (', plan,
+                          f'{crate} is missing from the per-crate table or counted differently')
+        total_citable = sum(v[0] for v in expected.values())
+        total_uncitable = sum(v[1] for v in expected.values())
+        self.assertIn(f'| **Total** | {total_citable + total_uncitable} | {total_citable} | '
+                      f'{total_uncitable} (', plan)
+        committed = (ROOT / 'docs/remaining-parity-plan.md').read_text(encoding='utf-8')
+        self.assertIn('## Rust case citation by crate', committed,
+                      'the committed plan was not regenerated after the table was added')
+
+    def test_survey_by_file_and_survey_agree_on_every_case(self):
+        import uncitable_rust_cases
+        citable_files = {path.replace('\\', '/') for path in checker.CASE_SOURCES.values()
+                         if path.startswith('crates/')}
+        by_file = uncitable_rust_cases.survey_by_file(citable_files)
+        citable, uncitable = uncitable_rust_cases.survey(citable_files)
+        self.assertEqual(sorted(citable),
+                         sorted(name for relative, names in by_file.items()
+                                if relative in citable_files for name in names))
+        self.assertEqual(dict(uncitable),
+                         {relative: names for relative, names in by_file.items()
+                          if relative not in citable_files})
+
+
 if __name__ == "__main__":
     unittest.main()
