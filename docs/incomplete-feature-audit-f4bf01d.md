@@ -202,3 +202,24 @@ green here with the regenerated inventory and plan.
 
 The four deferrals in §2 stand as written. Nothing in the tree changed for
 them, and none of them is a refusal this audit lifted or added.
+
+### Final state
+
+All local gates green at the final code commit: `check_upstream_parity.py`
+(with the regenerated inventory and plan), `check_repo_hygiene.py` (including
+the new workflow rule), `check_ci_test_execution.py`, `check_shared_frontend.py`,
+`compile_translations.py --check`, `check_platform_conversion.py`,
+`check_wayland_compatibility.py`, `python3 -m unittest discover -s
+tools/tests` (427 cases) and `npm --prefix ui test` (164). The
+`pull-request-checks` run 47609840797 on this branch is green end to end:
+both cargo test invocations compiled and ran `--locked` against the committed
+lockfile, the proto and service cases of E2 among them, and the parity ledger
+and tools suites passed in the same run. Three earlier runs on this branch
+failed and each failure is recorded under its chunk: 47606917129 (the mock
+server's rename left children behind), 47607459957 (the proto case's own
+request arithmetic), 47608133913 (the Rust step green, the inventory's line
+anchors stale). What no run on this branch can show: that GitHub loads the
+three repaired build workflows (they run only on master), the Kotlin and
+android-gated Rust (the Android job), a real SFTP server, or a device — the
+master runs after merge are that evidence, and the product builds they produce
+are the first since `f4bf01d`.
