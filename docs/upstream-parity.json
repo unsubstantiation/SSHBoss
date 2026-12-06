@@ -3310,12 +3310,16 @@
         "engine-url-raw": [
           "invalid_proxy_policy_does_not_silently_choose_bypass_or_default_port",
           "mosh_raw_settings_and_direct_udp_constraints_validate_cleanly"
+        ],
+        "service": [
+          "live_sftp_session_connects_with_the_client_key_raw_setting_in_force"
         ]
       },
       "verified_on": {
         "linux": [
           "engine-script",
-          "engine-url-raw"
+          "engine-url-raw",
+          "service"
         ],
         "windows": [
           "engine-script",
@@ -3326,7 +3330,7 @@
           "engine-url-raw"
         ]
       },
-      "gap": "The accepted set the notes list is asserted name by name now: each of the twenty-two settings is applied and found under the key the connection reads, so dropping a name from the parser fails a suite instead of quietly narrowing what a stored session can carry. What no case of this row drives is a session that connects with those values in force - the CA directory and the client key are read at connect time, not when they are applied. The retired coverage is not a route: live-curl needs a `sshboss` binary this repo does not build and UnitTest.cpp has no build target, so neither can ever be cited.",
+      "gap": "The accepted set the notes list is asserted name by name now: each of the twenty-two settings is applied and found under the key the connection reads, so dropping a name from the parser fails a suite instead of quietly narrowing what a stored session can carry. What no case of this row drove was a session that connects with those values in force - the CA directory and the client key are read at connect time, not when they are applied. Since audit b09a993 (H3) one does, for the client key: `live_sftp_session_connects_with_the_client_key_raw_setting_in_force` makes an ed25519 key with `ssh-keygen`, authorizes it in the paramiko fixture and opens a tab with `keyfile` set and a wrong password - the key carries the handshake to the host-key challenge and a connected, listing tab, while the same session without `keyfile` is refused; it runs in the pull request lane and the Debian job's live step, on Linux. The CA directory stays unread at connect time in CI: no fixture here signs a host key for it. The retired coverage is not a route: live-curl needs a `sshboss` binary this repo does not build and UnitTest.cpp has no build target, so neither can ever be cited.",
       "acceptance": [
         "Met: every setting the notes list is named in one case that applies it and finds the key it lands under, so the accepted set is the tested set and a dropped name fails a suite.",
         "Keep the refusal explicit at both ends: an unsupported name and an invalid value are refused before any connection, and 'savesession' writes only what it applied."
@@ -5766,7 +5770,7 @@
           "gui"
         ]
       },
-      "gap": "Link creation itself is proven only on Unix: the creation test is cfg(unix) because Windows needs a symlink privilege (or developer mode) this suite cannot grant itself, and Android runs no Rust tests. Validation and the granted-folder refusal run on every platform. The Windows half is now observed on a runner rather than settled: the probe step in the Windows job ran at `add6ce9` (run 47480044437) and its annotation says that runner created a directory symbolic link in a plain directory and read it back - so link creation on a GitHub Windows runner is a fact, while a runner without the privilege and a user's own machine are not. The product's own path now explains the privilege requirement, and two cases pin that mapping on the hosts that run - they construct the Windows error code rather than provoke it, because the suite cannot grant itself the privilege and Linux has no error 1314 to produce - and those cases run on Windows itself - the Windows job's `cargo test --workspace`, green in run 47552612139 on `287704f` - so both halves have run there; what no run has shown is the explanation on a runner that is actually refused the privilege, since the hosted runner holds it.",
+      "gap": "Link creation runs through the product's own path on Windows as well since audit b09a993 (H4): `local_symlink_creation_links_leaves` is `cfg(any(unix, windows))`, and on Windows skips only when the route answers with the product's own privilege sentence - the hosted runner holds the privilege (the probe's annotation said so in runs 47480044437 and 47633993421), so there the two links are created and read back as on Unix; its first Windows run is master's Windows job on this merge. Android runs no Rust tests. Validation and the granted-folder refusal run on every platform. The Windows half is now observed on a runner rather than settled: the probe step in the Windows job ran at `add6ce9` (run 47480044437) and its annotation says that runner created a directory symbolic link in a plain directory and read it back - so link creation on a GitHub Windows runner is a fact, while a runner without the privilege and a user's own machine are not. The product's own path now explains the privilege requirement, and two cases pin that mapping on the hosts that run - they construct the Windows error code rather than provoke it, because the suite cannot grant itself the privilege and Linux has no error 1314 to produce - and those cases run on Windows itself - the Windows job's `cargo test --workspace`, green in run 47552612139 on `287704f` - so both halves have run there; what no run has shown is the explanation on a runner that is actually refused the privilege, since the hosted runner holds it.",
       "acceptance": [
         "Link creation in a plain directory is proven on the hosted Windows runner (the probe's annotation at `add6ce9`, the probe green again in run 47552612139 on `287704f`); showing the backend's privilege explanation on a runner that cannot create one remains - the explanation is code, its two cases run on every Windows job, and no run has been refused.",
         "A device or emulator run proving link creation in Android app storage."

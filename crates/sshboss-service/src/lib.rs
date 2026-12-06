@@ -22800,6 +22800,61 @@ mod tests {
         let _ = std::fs::remove_dir_all(tmp);
     }
 
+    /// A session that connects because of a raw setting read at connect time:
+    /// the client key. The rawsettings row's settings are each applied and
+    /// found under the key the connection reads; this drives one of them into
+    /// a real handshake. `ssh-keygen` makes an ed25519 key, the fixture
+    /// authorizes it from `ROOT/.ssh/authorized_keys` and refuses every
+    /// password but its own, so a tab opened with `keyfile` set and a wrong
+    /// password connects only through the key, and the same tab without
+    /// `keyfile` is refused (audit b09a993, H3).
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn live_sftp_session_connects_with_the_client_key_raw_setting_in_force() {
+        if std::env::var_os("SSHBOSS_LIVE_SFTP").is_none() { return; }
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        struct Server(std::process::Child);
+        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        let tmp = std::env::temp_dir().join(format!("sshboss-live-keyfile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let remote = tmp.join("remote");
+        std::fs::create_dir_all(remote.join(".ssh")).unwrap();
+        let key = tmp.join("client_ed25519");
+        let generated = Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-C", "sshboss-live", "-f"]).arg(&key).stderr(Stdio::null()).status().unwrap();
+        assert!(generated.success(), "ssh-keygen could not make the client key");
+        let public = std::fs::read_to_string(key.with_extension("pub")).unwrap();
+        std::fs::write(remote.join(".ssh").join("authorized_keys"), format!("{}\n", public.trim())).unwrap();
+        let server_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestSftpServer.py");
+        let child = Command::new("/usr/bin/python3").arg(server_path).env("SSHBOSS_TEST_PORT", "0").env("SSHBOSS_TEST_ROOT", &remote).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let mut server = Server(child);
+        let mut line = String::new();
+        BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let port: u16 = line.trim().strip_prefix("READY ").expect("SFTP server failed to start").parse().unwrap();
+        let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+        // The wrong password is the control: without the key it is all the
+        // session has, and the server refuses it.
+        let refused = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/tabs/open".into(), body: json!({
+            "name": "no-key", "session": {"protocol": "sftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "wrongpass", "initial_dir": "/"}
+        })}).await;
+        assert_eq!(refused.status, 400, "{}", refused.payload);
+        // With `keyfile` in force the same wrong password does not matter:
+        // the key is read at connect time and carries the handshake as far
+        // as the host-key challenge, then a connected tab.
+        let challenge = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/tabs/open".into(), body: json!({
+            "name": "with-key", "session": {"protocol": "sftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "wrongpass",
+                "keyfile": key.to_str().unwrap(), "initial_dir": "/"}
+        })}).await;
+        assert_eq!(challenge.status, 409, "{}", challenge.payload);
+        let id = challenge.payload["challenge"]["tab"].as_u64().unwrap();
+        let fingerprint = challenge.payload["challenge"]["fingerprint"].as_str().unwrap().to_string();
+        let connected = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/tabs/verify".into(), body: json!({"tab": id, "role": "destination", "fingerprint": fingerprint, "remember": false}) }).await;
+        assert_eq!(connected.status, 200, "{}", connected.payload);
+        let list = svc.dispatch_async(ApiEnvelope { method: "GET".into(), path: format!("/api/remote/list?tab={id}&path=%2F"), body: json!({}) }).await;
+        assert_eq!(list.status, 200, "{}", list.payload);
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
     #[test]
     fn key_session_backup_includes_unreferenced_vault_keys_and_restores_without_fake_sites() {
         let source = tempfile::tempdir().unwrap();
@@ -26343,7 +26398,10 @@ mod tests {
     /// the other pane of a local tab through `/api/remote/link`. Windows
     /// creation needs a privilege this suite cannot grant itself, so it
     /// stays review-level there while validation runs everywhere.
-    #[cfg(unix)]
+    /// Runs on Windows as well (audit b09a993, H4): GitHub's Windows runner
+    /// holds the symlink privilege. An account without it is answered with
+    /// the product's own sentence, and that alone skips the case.
+    #[cfg(any(unix, windows))]
     #[tokio::test]
     async fn local_symlink_creation_links_leaves() {
         let tmp = std::env::temp_dir().join(format!("sshboss-link-create-{}", std::process::id()));
@@ -26357,6 +26415,15 @@ mod tests {
         assert_eq!(open.status, 200, "{}", open.payload);
         let id = open.payload["tab"]["id"].as_u64().unwrap();
         let made = svc.dispatch(ApiEnvelope { method: "POST".into(), path: "/api/local/link".into(), body: json!({"tab": id, "target": "real.txt", "name": "alias.txt"}) });
+        #[cfg(windows)]
+        {
+            let error = made.payload["error"].as_str().unwrap_or("");
+            if made.status != 200 && error.contains("may not create symbolic links") {
+                eprintln!("this account holds no symlink privilege; the case has nothing to prove here: {error}");
+                let _ = std::fs::remove_dir_all(&tmp);
+                return;
+            }
+        }
         assert_eq!(made.status, 200, "{}", made.payload);
         assert_eq!(std::fs::read_link(left.join("alias.txt")).unwrap().to_string_lossy(), "real.txt");
         let other = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/remote/link".into(), body: json!({"tab": id, "target": "other.txt", "name": "other-alias.txt"}) }).await;
