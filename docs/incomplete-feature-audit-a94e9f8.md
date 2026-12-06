@@ -195,8 +195,30 @@ written in §2.
 
 ### Final state
 
-(written after the runs)
+**What the runs taught, not predicted:** the bridge sends its own `cd` into
+the tab's directory before anything typed, so the remote shell's first row is
+not the case's (I2); a removal the drop lands on is executed but never
+acknowledged, so the two attempts count five removals, not six (I3); a job
+runs on the session it was queued with, so a retry after a real drop needed
+the reconnect to re-bind it - a defect the mock could not show, fixed in the
+reconnect route (I3); and a `&String` has no equality with a `String` (one
+lane run, `b622baa`'s predecessor). Each was caught by the lane before merge.
 
-### Final state
+**The lane on `b622baa` (47657469631) is green** with I2's and I3's cases in
+it beside every case of the previous cycle: every live family, nothing
+skipped. The fixture's drop hook is one environment variable and does nothing
+unless it is set, so no other case sees it.
 
-(written after the runs)
+**Waiting for master's Windows job on this merge:** I1, both as the re-run of
+the vault smoke that timed out at the baseline and as the first run of the
+timeout's diagnostic - green, or red with the window's state in its
+annotation. I4 (the listener audit's self-test) is carried, as recorded above.
+
+**Deferred, unchanged:** the Windows listener self-test (I4), loopback WebDAV
+on the Windows runner, transfers' retry after a drop and the automatic
+reconnect path's re-binding, Kerberos cross-realm, RDP/VNC/SPICE, recursive
+SCP streams, the Windows session-backed automation route, the CA directory at
+connect time, SOCKS4/Telnet/local-command proxies, third-party servers,
+physical devices, a Kotlin compile in the pull request lane. The ledger's
+capabilities section stands at 73 verified / 43 partial / 3 missing (119
+rows); across all 187 entries the checker counts 79 verified.
