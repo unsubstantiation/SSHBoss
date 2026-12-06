@@ -47,6 +47,17 @@ jobs:
           sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get install -y -qq --no-install-recommends \
             cmake pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
 
+      # TEMPORARY (audit C1): this workspace has no cargo, so the lockfile it
+      # commits is printed here by a real toolchain and read back from the
+      # logs. Removed together with the commit that adds Cargo.lock.
+      - name: TEMPORARY print the resolved lockfile
+        run: |
+          set -euo pipefail
+          cargo generate-lockfile
+          echo '=====CARGO-LOCK-BEGIN====='
+          cat Cargo.lock
+          echo '=====CARGO-LOCK-END====='
+
       # The two commands the Debian job runs, for the same reason: a branch that
       # fails one of them should fail here, before it is merged, rather than in
       # the master run that follows the merge. `run_cargo_ci.py` is what turns a
