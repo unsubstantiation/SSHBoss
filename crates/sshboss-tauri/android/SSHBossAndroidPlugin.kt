@@ -66,6 +66,7 @@ internal class TreeArgs { lateinit var uri: String }
 internal class UriArgs { lateinit var uris: ArrayList<String> }
 @InvokeArg
 internal class SharePathsArgs { lateinit var paths: ArrayList<String> }
+@InvokeArg
 internal class LinkUrisArgs { lateinit var uris: ArrayList<String> }
 @InvokeArg
 internal class SingleUriArgs { lateinit var uri: String }

@@ -119,7 +119,8 @@ class AndroidApplicationIdTests(unittest.TestCase):
         for command in ['pickTree', 'grantedTrees', 'listTree', 'statUri', 'readUri',
                         'readUriChunk', 'writeUri', 'beginWriteUri', 'appendUriChunk',
                         'mkdirUri', 'deleteUri', 'renameUri',
-                        'stageUris', 'pendingShares', 'acknowledgeShares', 'openExternalUri',
+                        'stageUris', 'pendingShares', 'acknowledgeShares', 'pendingLinks', 'acknowledgeLinks',
+                        'openExternalUri',
                         'foregroundStart', 'foregroundUpdate', 'foregroundStop']:
             self.assertIn('fun ' + command + '(', kotlin)
         self.assertIn('"rdp", "vnc", "spice"', kotlin)
@@ -182,6 +183,35 @@ class AndroidApplicationIdTests(unittest.TestCase):
         self.assertNotIn('<data android:scheme="http"', prepare)
         host = (ROOT / 'crates/sshboss-tauri/src/lib.rs').read_text(encoding='utf-8')
         self.assertIn('android::mobile_plugin()', host)
+
+    def test_every_invoke_argument_class_is_marked_and_the_link_commands_mirror_the_share_ones(self):
+        """The Kotlin is compiled by master's Android job alone (audit 80f5367,
+        F2: nothing from PR #206 had been compiled when this was written), so
+        the shape the other argument classes have is pinned here. `@InvokeArg`
+        is a marker the loader never reads - `Invoke.parseArgs` is a plain
+        Jackson read - but every sibling class carries it, and the one that
+        did not was the link arguments (audit 2026-12-06, C8)."""
+        kotlin = (ROOT / 'crates/sshboss-tauri/android/SSHBossAndroidPlugin.kt').read_text(encoding='utf-8')
+        lines = kotlin.splitlines()
+        classes = [index for index, line in enumerate(lines) if re.match(r'^(internal )?class \w+Args\b', line)]
+        self.assertGreaterEqual(len(classes), 15, 'the plugin declares its argument classes one per line')
+        unmarked = [lines[index] for index in classes if lines[index - 1].strip() != '@InvokeArg']
+        self.assertEqual(unmarked, [], 'every argument class is marked @InvokeArg, like its siblings')
+        for command, share in [('pendingLinks', 'pendingShares'), ('acknowledgeLinks', 'acknowledgeShares')]:
+            self.assertIn('fun ' + command + '(invoke: Invoke)', kotlin)
+            self.assertIn('fun ' + share + '(invoke: Invoke)', kotlin)
+        self.assertIn('if (intent.action != Intent.ACTION_VIEW) return', kotlin)
+        self.assertIn('stageViewIntent(it)', kotlin)
+        # The Rust half of the link staging, which the Linux job never compiles
+        # either: the trait's defaults, the Android bridge and its two calls.
+        trait = (ROOT / 'crates/sshboss-platform/src/android.rs').read_text(encoding='utf-8')
+        self.assertIn('fn staged_link_uris(&self) -> Result<Vec<String>, PlatformError> { Ok(Vec::new()) }', trait)
+        self.assertIn('fn acknowledge_link_uris(&self, _uris: &[String]) -> Result<(), PlatformError> { Ok(()) }', trait)
+        bridge = (ROOT / 'crates/sshboss-tauri/src/android.rs').read_text(encoding='utf-8')
+        self.assertGreaterEqual(bridge.count('fn staged_link_uris('), 3, 'the Android bridge, the desktop stub and the plugin bridge')
+        self.assertIn('self.call::<UriList, _>("pendingLinks", ())?.uris', bridge)
+        self.assertIn('self.call("acknowledgeLinks", Args { uris })?', bridge)
+        self.assertIn('struct UriList { uris: Vec<String> }', bridge)
 
     def test_outgoing_share_provider_is_private_and_prepare_is_idempotent(self):
         # Exercise the real preparation script against a disposable generated

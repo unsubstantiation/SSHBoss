@@ -13,10 +13,14 @@ isolation of OS-specific code and a single UI transport boundary:
   4. Direct IPC primitives (__TAURI_INTERNALS__) in ui/src/ are allowed ONLY
      inside ui/src/transport/, so every UI component reaches the backend
      through the one native bridge.
-  5. Every workflow under .github/workflows loads: a ${{ }} expression names
-     only contexts and functions the workflow syntax defines, a bash `run:`
-     block has no `{{`/`}}` word (bash reads `{{` as a command name, not a
-     brace group) and passes `bash -n`.
+  5. Every workflow under .github/workflows loads: every ${{ }} expression in
+     the raw file - YAML, a shell comment inside a `run:` block, prose - is
+     non-empty, closed and written with the expression syntax (the loader
+     reads it wherever it appears, and refuses the whole file on a bad one),
+     names only contexts and functions the workflow syntax defines, no shell
+     comment in a `run:` block spells one out, a bash `run:` block has no
+     `{{`/`}}` word (bash reads `{{` as a command name, not a brace group)
+     and passes `bash -n`.
 
 Usage:
     python3 tools/check_repo_hygiene.py
@@ -412,6 +416,69 @@ JOB_KEY = re.compile(r'^ {2}(?P<name>[A-Za-z0-9_-]+):\s*$')
 BRACE_OPEN_WORD = re.compile(r'(?<![\w$\'"])\{\{(?![\w\'"])')
 BASH_SHELLS = frozenset({'bash', 'sh'})
 
+# The loader reads a ${{ ... }} expression wherever it appears in the file -
+# in YAML, in a shell comment inside a `run:` block, in prose - and an empty
+# or unreadable one is a syntax error that keeps the whole workflow from
+# loading, with the same jobless run as an unknown named-value. E1's own
+# explanation spelled the delimiter out to say it must not be used, and
+# master runs 47612910819, 47612910007 and 47612909178 did not start:
+# actionlint reads that comment as "unexpected end of input while parsing
+# variable access ... expecting IDENT". EXPRESSION_HEAD cannot see the shape:
+# it needs a name after the `${{`. This finds every opening delimiter in the
+# raw text and reads on to its `}}`, over single-quoted strings, which may
+# hold the delimiter.
+EXPRESSION_OPEN = '${{'
+EXPRESSION_CLOSE = '}}'
+# What an expression is written with outside its strings: names, numbers,
+# the operators, indexing and call arguments. A `#`, a double quote, a
+# backtick, a semicolon or a brace has no use in the syntax.
+EXPRESSION_SYNTAX = re.compile(r"[A-Za-z0-9_.+*/%()\[\]!<>=&|,' \t\n-]*")
+
+
+def expression_problems(text):
+    """(line, description) for every `${{` in `text` the loader cannot parse.
+
+    `line` is the opening delimiter's. A `${{` with no `}}` is reported once
+    and ends the scan: everything after it is inside that expression.
+    """
+    problems = []
+    cursor = 0
+    while True:
+        start = text.find(EXPRESSION_OPEN, cursor)
+        if start < 0:
+            return problems
+        line = text.count('\n', 0, start) + 1
+        index = start + len(EXPRESSION_OPEN)
+        close = -1
+        outside = []  # the expression with its strings emptied
+        while index < len(text):
+            char = text[index]
+            if char == "'":
+                end = text.find("'", index + 1)
+                if end < 0:
+                    break
+                outside.append("''")
+                index = end + 1
+                continue
+            if text.startswith(EXPRESSION_CLOSE, index):
+                close = index
+                break
+            outside.append(char)
+            index += 1
+        if close < 0:
+            problems.append((line, "a `${{` with no `}}` after it: the loader reads the rest of "
+                                   'the file as the expression and refuses it'))
+            return problems
+        body = ''.join(outside)
+        if not body.strip():
+            problems.append((line, "an empty `${{ }}`: the loader reads a syntax error "
+                                   '("expecting IDENT") and the workflow does not load'))
+        elif not EXPRESSION_SYNTAX.fullmatch(body):
+            odd = next(char for char in body if not EXPRESSION_SYNTAX.fullmatch(char))
+            problems.append((line, f'an expression written with {odd!r}, which the syntax has '
+                                   'no use for, so the workflow does not load'))
+        cursor = close + len(EXPRESSION_CLOSE)
+
 
 def _indent(line):
     return len(line) - len(line.lstrip(' '))
@@ -530,8 +597,13 @@ def check_workflow_expressions(root=ROOT):
 
     The build workflows run only on master, so nothing exercises them before a
     merge, and a file GitHub cannot load is found by the product build failing
-    to start. Three rules stand in for the loader where it can be read: an
-    expression may begin only with a documented context or function; a bash
+    to start. Five rules stand in for the loader where it can be read. The
+    loader reads a ${{ ... }} expression wherever it appears in the file, a
+    shell comment inside a `run:` block included, so: every expression in the
+    raw text is non-empty, closed and written with the expression syntax
+    (`expression_problems`); an expression begins only with a documented
+    context or function; no shell comment in a `run:` block spells one out,
+    since the loader substitutes it there and the comment is prose. A bash
     block contains no `{{` word, which bash runs as a command named `{{` and
     then runs the following lines unconditionally, and no `}}` line; and
     `bash -n` accepts the block. The last two rules skip steps that run under
@@ -545,7 +617,11 @@ def check_workflow_expressions(root=ROOT):
         return findings
     for path in sorted(directory.glob('*.yml')):
         text = path.read_text(encoding='utf-8')
-        for number, line in enumerate(text.splitlines(), start=1):
+        lines = text.splitlines()
+        for number, description in expression_problems(text):
+            findings.append((path, number, 'workflow-expression-syntax', description,
+                             lines[number - 1].strip()[:100]))
+        for number, line in enumerate(lines, start=1):
             for match in EXPRESSION_HEAD.finditer(line):
                 if match.group(1) not in EXPRESSION_HEADS:
                     findings.append((path, number, 'workflow-expression',
@@ -553,6 +629,15 @@ def check_workflow_expressions(root=ROOT):
                                      'workflow syntax defines, so the file does not load and no job starts',
                                      line.strip()[:100]))
         for first, shell, body in workflow_run_blocks(text):
+            for offset, line in enumerate(body.splitlines()):
+                stripped = line.strip()
+                if stripped.startswith('#') and EXPRESSION_OPEN in line:
+                    findings.append((path, first + offset, 'workflow-expression-in-comment',
+                                     'a shell comment in a `run:` block spells out a workflow expression: '
+                                     'the loader substitutes it there before the shell runs, a comment '
+                                     'line included, and an empty or unknown one keeps the workflow from '
+                                     'loading; name the delimiter in words',
+                                     stripped[:100]))
             shell_name = _quoted(shell) or 'bash'
             if shell_name not in BASH_SHELLS:
                 continue
@@ -596,8 +681,8 @@ def main():
               'platform boundaries, UI transport boundaries, one wording per '
               'refusal in the service crate, a committed lockfile every '
               'direct cargo build/test is locked to, and workflows whose '
-              'expressions name known contexts and whose bash run blocks are '
-              'bash are intact.')
+              'expressions parse, name known contexts and stay out of shell '
+              'comments, and whose bash run blocks are bash are intact.')
         return 0
     for path, line, name, description, text in findings:
         where = f'{path.relative_to(ROOT)}:{line}' if line else str(path.relative_to(ROOT))

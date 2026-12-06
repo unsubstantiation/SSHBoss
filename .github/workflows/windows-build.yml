@@ -41,9 +41,12 @@ jobs:
           # epoch; an empty value fails here, naming this step, rather than
           # downstream in the bundle's own stamp check (audit C2). The message
           # quotes the value with shell expansion and the group is a real brace
-          # group: a ${{ }} expression is GitHub's, not bash's, and the workflow
-          # loader refuses an unknown named-value in one, so the build never
-          # starts (audit f4bf01d, E1).
+          # group. Nothing in this step is a workflow expression, and none may
+          # be spelled out even in a comment: GitHub evaluates its expression
+          # delimiter wherever it appears in the file, shell comments included,
+          # and an empty or unknown one stops the workflow from loading at all
+          # (audit f4bf01d E1; master runs 47612910819, 47612910007 and
+          # 47612909178 failed to start for exactly that reason).
           [[ "${SOURCE_DATE_EPOCH}" =~ ^[1-9][0-9]*$ ]] || {
             echo "::error::git show did not name the commit epoch (got '${SOURCE_DATE_EPOCH}')"
             exit 1

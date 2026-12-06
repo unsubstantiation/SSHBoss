@@ -131,7 +131,9 @@ class BuildVersionTests(unittest.TestCase):
         bash reads `{{` as a command name and then runs the `exit 1` whatever
         the value was, and the loader refuses the expression, so master's
         three builds never started. Each workflow's step text is extracted
-        here and run under bash with a `git` that yields each shape.
+        here and run under bash with a `git` that yields each shape, and
+        read for a `${{` in code and comment alike: the first repair's own
+        comment spelled the delimiter out and the builds still did not load.
         """
         import os
         import shutil
@@ -166,8 +168,12 @@ class BuildVersionTests(unittest.TestCase):
                         self.assertEqual(completed.returncode, expected,
                                          f'{name}: exit {completed.returncode} for {value!r}: '
                                          f'{completed.stdout}{completed.stderr}')
-                        code = '\n'.join(l for l in guard.splitlines() if not l.lstrip().startswith('#'))
-                        self.assertNotIn('${{', code, f'{name}: the step carries a workflow expression')
+                        # Comments included: GitHub reads a `${{` in a shell comment as
+                        # readily as in code - E1's own explanation of the guard did
+                        # that, and the three builds stopped loading - so the whole
+                        # step text is read, not only its code.
+                        self.assertNotIn('${{', guard,
+                                        f'{name}: the step carries a workflow expression, in code or in a comment')
                         if expected:
                             self.assertIn('::error::git show did not name the commit epoch', completed.stdout)
                         else:

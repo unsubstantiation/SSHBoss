@@ -34,6 +34,19 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # The build workflows run only on master, so a file GitHub cannot load is
+      # otherwise found by the product build failing to start - twice now
+      # (audit f4bf01d E1, and again at 80f5367, where the repair's own comment
+      # held an empty expression). actionlint carries the loader's expression
+      # grammar and reads every workflow here, before the toolchain is set up;
+      # the hygiene gate's own reading of the same files is the second opinion.
+      # This step reads public files and publishes nothing.
+      - name: Parse every workflow with actionlint
+        run: |
+          set -euo pipefail
+          npm ci --prefix tools/workflow-lint --no-audit --no-fund
+          node tools/check_workflow_load.js
+
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
@@ -62,3 +75,54 @@ jobs:
           set -euo pipefail
           python3 tools/run_cargo_ci.py python3 tools/check_upstream_parity.py
           python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p 'test_*.py'
+
+  # The Android job compiles the Android target only on master, and nothing
+  # from PR #206 had reached a compiler when that merged (audit 80f5367, F2).
+  # A `cargo check` of the GUI crate for the Android target compiles every
+  # android-gated module in the four crates that carry one - the plugin bridge
+  # under `native-shell` included - on the runner's own NDK, without linking
+  # anything. The Kotlin's only compiler stays master's Android job. The UI is
+  # built first, as the Android job builds it: `generate_context!` embeds
+  # `ui/dist`, and this lane did not build the UI before - its first run said so
+  # (run 47614687986) - so the page is typechecked and built here too.
+  android-target:
+    name: Check the GUI crate for the Android target
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Build and test the UI
+        run: |
+          set -euo pipefail
+          npm ci --prefix ui --no-audit --no-fund
+          python3 tools/run_cargo_ci.py npm --prefix ui test
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: pr-android-target
+
+      - name: Check the GUI crate for the Android target
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$sdk" ] || [ ! -d "$sdk/ndk" ]; then
+            echo "::error::this runner has no Android NDK under ANDROID_HOME; the Android target cannot be checked here"
+            exit 1
+          fi
+          ndk=$(ls -d "$sdk"/ndk/* | sort -V | tail -n 1)
+          toolchain="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$toolchain/aarch64-linux-android24-clang"
+          export AR_aarch64_linux_android="$toolchain/llvm-ar"
+          export NDK_HOME="$ndk"
+          python3 tools/run_cargo_ci.py cargo check --locked --target aarch64-linux-android -p sshboss-tauri --features native-shell

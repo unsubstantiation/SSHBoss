@@ -255,6 +255,87 @@ jobs:
         self.assertEqual(self.workflow_findings(
             '          echo "{{ not_a_group }}"\n          echo \'${{ github.sha }}\'\n'), [])
 
+    def test_an_expression_the_loader_cannot_parse_is_reported_wherever_it_sits(self):
+        """The shape that kept master's three builds from loading after E1:
+        the guard's own explanation spelled the delimiter out, in a shell
+        comment. GitHub reads an expression wherever it appears - a comment
+        included - and an empty one is a syntax error to the loader, which
+        actionlint reports as "unexpected end of input ... expecting IDENT".
+        EXPRESSION_HEAD never saw it: it needs a name after the `${{`."""
+        e1 = """          # quotes the value with shell expansion and the group is a real brace
+          # group: a ${{ }} expression is GitHub's, not bash's, and the workflow
+          # loader refuses an unknown named-value in one, so the build never
+          # starts (audit f4bf01d, E1).
+          [[ "${SOURCE_DATE_EPOCH}" =~ ^[1-9][0-9]*$ ]] || {
+            echo "::error::git show did not name the commit epoch (got '${SOURCE_DATE_EPOCH}')"
+            exit 1
+          }
+"""
+        findings = self.workflow_findings(e1)
+        self.assertEqual(self.names(findings), ['workflow-expression-syntax', 'workflow-expression-in-comment'])
+        # The delimiter is on the comment's second line.
+        self.assertEqual([line for _, line, _, _, _ in findings], [14, 14])
+        self.assertEqual(findings[0][4], "# group: a ${{ }} expression is GitHub's, not bash's, and the workflow")
+        self.assertIn('empty', findings[0][3])
+        self.assertIn('substitutes', findings[1][3])
+        # The same text with the delimiter named in words is what the repair
+        # should have been, and is what the build workflows carry now.
+        words = e1.replace("a ${{ }} expression is GitHub's", "a workflow expression is GitHub's")
+        self.assertEqual(self.workflow_findings(words), [])
+        # Outside any job, a YAML comment is read the same way.
+        prose = 'name: Build\n# see ${{ }}\non:\n  push:\njobs:\n  build:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo one\n'
+        findings = self.workflow_findings('', workflow=prose)
+        self.assertEqual([(kind, line) for _, line, kind, _, _ in findings], [('workflow-expression-syntax', 2)])
+        # The loader reads to the first `}}`, across lines: a second `${{`
+        # before it is inside the first expression, and a `#` there is not
+        # a comment - one finding, at the first delimiter.
+        spanning = self.workflow_findings(
+            '', workflow='name: Build\n# see ${{ github.sha\n# and ${{ }}\non:\n  push:\njobs:\n  build:\n'
+                         '    runs-on: ubuntu-24.04\n    steps:\n      - run: echo one\n')
+        self.assertEqual([(kind, line) for _, line, kind, _, _ in spanning], [('workflow-expression-syntax', 2)])
+        self.assertIn("'#'", spanning[0][3])
+        # No closing delimiter anywhere after: one finding, and the scan ends.
+        unterminated = self.workflow_findings(
+            '', workflow='name: Build\non:\n  push:\njobs:\n  build:\n    runs-on: ubuntu-24.04\n'
+                          '    steps:\n      - run: echo one\n# trailing ${{ github.sha\n')
+        self.assertEqual([(kind, line) for _, line, kind, _, _ in unterminated], [('workflow-expression-syntax', 9)])
+        self.assertIn('no `}}`', unterminated[0][3])
+        # A character the syntax has no use for, and the shapes it does.
+        odd = self.workflow_findings('          echo "${{ github.sha; }} ${{ github.event.commits[0].message }}"\n')
+        self.assertEqual([(kind, line) for _, line, kind, _, _ in odd], [('workflow-expression-syntax', 13)])
+        self.assertIn("';'", odd[0][3])
+        for good in ('${{ github.sha }}', '${{env.FOO}}', '${{ format(\'}}\') }}', '${{ !contains(github.ref, \'x\') && github.sha || \'\' }}',
+                     '${{ fromJson(needs.build.outputs.matrix).job }}', '${{\n            github.sha\n          }}'):
+            with self.subTest(expression=good):
+                self.assertEqual(self.workflow_findings('          echo "%s"\n' % good), [])
+
+    def test_a_shell_comment_spelling_out_an_expression_is_reported_even_when_it_parses(self):
+        """A well-formed expression in a shell comment loads, and the loader
+        substitutes it there all the same: the comment is prose the loader
+        reads as code, so it is reported under every shell. Code that passes
+        a value into the script is what the delimiter is for and is not."""
+        findings = self.workflow_findings(
+            '          # The stamp is pinned to ${{ github.sha }} above.\n'
+            '          # A plain comment names nothing.\n'
+            '          echo "${{ github.sha }}"\n')
+        self.assertEqual([(kind, line) for _, line, kind, _, _ in findings], [('workflow-expression-in-comment', 13)])
+        self.assertEqual(findings[0][4], '# The stamp is pinned to ${{ github.sha }} above.')
+        pwsh = """name: Build
+on:
+  push:
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - name: Probe
+        shell: pwsh
+        run: |
+<<STEP>>
+"""
+        findings = self.workflow_findings("          # runner: ${{ runner.os }}\n          Write-Output ok\n", workflow=pwsh)
+        self.assertEqual([kind for _, _, kind, _, _ in findings], ['workflow-expression-in-comment'])
+        self.assertEqual(self.workflow_findings('          # runner: the runner is named in words\n          echo ok\n'), [])
+
     def test_a_bash_run_block_bash_rejects_is_reported(self):
         """`bash -n` stands in for the first thing a runner would say."""
         if shutil.which('bash') is None:

@@ -1,0 +1,10 @@
+{
+  "name": "sshboss-workflow-lint",
+  "version": "0.0.0",
+  "private": true,
+  "description": "actionlint for the pull request lane: the workflow loader's own expression grammar, run where the build workflows do not",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "actionlint": "2.0.6"
+  }
+}

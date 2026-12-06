@@ -1137,12 +1137,93 @@ const expression = `
     const connected = await invoke('POST', '/api/tabs/open', {site_name: 'android-site-manager/edge/primary'});
     if (!connected.tab?.connected) throw new Error('Renamed site did not retain working credentials');
     await invoke('POST', '/api/tabs/close', {tab: connected.tab.id});
+    // The site list's filter and sort, through the page's own renderSites()
+    // (audit 80f5367, F4): the filter box narrows by name, host, user and note;
+    // the Recent sort puts the one site that connected first and falls back to
+    // the name order for the rest; a filter nothing matches says so.
+    await loadSessions();
+    const shown = () => Array.from(document.querySelectorAll('#siteList .site-item > span:not(.site-color-swatch)')).map(span => span.textContent);
+    const filterBox = document.getElementById('siteSearchInput');
+    const sortBox = document.getElementById('siteSortSelect');
+    if (!filterBox || !sortBox || sortBox.value !== 'name') throw new Error('Site list lost its filter box or sort select');
+    filterBox.value = '';
+    sortBox.value = 'name';
+    renderSites();
+    const byName = shown();
+    for (const name of ['android-site-manager/team', 'android-site-manager/edge/primary', 'android-site-manager/edge/nested/two', 'android-site-manager/teamwork/one']) {
+      if (!byName.includes(name)) throw new Error('The site list does not show ' + name + ': ' + byName.join(', '));
+    }
+    sortBox.value = 'recent';
+    renderSites();
+    const recent = shown();
+    if (recent[0] !== 'android-site-manager/edge/primary') throw new Error('Recent sort did not put the connected site first: ' + recent.join(', '));
+    if (recent.length !== byName.length) throw new Error('Recent sort changed which sites are listed');
+    filterBox.value = 'teamwork';
+    renderSites();
+    const narrowed = shown();
+    if (narrowed.length !== 1 || narrowed[0] !== 'android-site-manager/teamwork/one') throw new Error('Filter by name did not narrow to one site: ' + narrowed.join(', '));
+    filterBox.value = '192.0.2';
+    renderSites();
+    if (shown().length !== 0) throw new Error('A host no site has matched something');
+    filterBox.value = 'no-such-site';
+    renderSites();
+    if (shown().length !== 0 || !document.getElementById('siteList').textContent.includes('No matching sessions.')) throw new Error('A filter nothing matches did not say so');
+    filterBox.value = '';
+    sortBox.value = 'name';
+    renderSites();
     await invoke('POST', '/api/sessions/delete', {name: 'android-site-manager/edge', folder: true});
     const remaining = await names();
     if (remaining.some(name => name.startsWith('android-site-manager/edge/')) || !remaining.includes('android-site-manager/team') || !remaining.includes('android-site-manager/teamwork/one')) throw new Error('Folder delete affected wrong sites');
     await invoke('POST', '/api/sessions/delete', {name: 'android-site-manager/team'});
     await invoke('POST', '/api/sessions/delete', {name: 'android-site-manager/teamwork', folder: true});
     if ((await names()).some(name => name.startsWith('android-site-manager/'))) throw new Error('Site deletion failed');
+    // Site import, as the Import dialog does it: an OpenSSH config handed to
+    // the service as content, scanned first, committed against that scan's
+    // fingerprint and only for the names chosen, then listed by the page.
+    const nl = String.fromCharCode(10);
+    const config = ['Host imported-alpha', '  HostName 192.0.2.10', '  Port 2222', '  User alice', '',
+                    'Host imported-beta', '  HostName 192.0.2.11', '  User bob', ''].join(nl);
+    const scanned = await invoke('POST', '/api/sessions/import', {source: 'openssh', file_name: 'config', content: config, scan_only: true});
+    const record = scanned.sources && scanned.sources[0];
+    if (!scanned.success || !record || (record.entries || []).map(entry => entry.name).join(',') !== 'imported-alpha,imported-beta') throw new Error('Import scan did not list the two hosts of the config: ' + JSON.stringify(scanned));
+    if (typeof record.fingerprint !== 'string' || record.fingerprint.length !== 64) throw new Error('Import scan carried no fingerprint: ' + JSON.stringify(record));
+    let staleRefused = false;
+    try { await invoke('POST', '/api/sessions/import', {source: 'openssh', file_name: 'config', content: config, names: ['imported-alpha'], overwrite: false, fingerprint: new Array(65).join('0')}); }
+    catch (error) { staleRefused = error.status === 409; }
+    if (!staleRefused) throw new Error('Import against a fingerprint of another scan was not refused');
+    const committed = await invoke('POST', '/api/sessions/import', {source: 'openssh', file_name: 'config', content: config, names: ['imported-alpha', 'imported-beta'], overwrite: false, fingerprint: record.fingerprint});
+    if ((committed.imported || []).slice().sort().join(',') !== 'imported-alpha,imported-beta') throw new Error('Import did not commit both hosts: ' + JSON.stringify(committed));
+    const stored = await invoke('GET', '/api/sessions');
+    const alpha = stored.sessions.find(site => site.name === 'imported-alpha');
+    if (!alpha || alpha.host !== '192.0.2.10' || Number(alpha.port) !== 2222 || alpha.username !== 'alice') throw new Error('Imported site lost its HostName, Port or User: ' + JSON.stringify(alpha));
+    const beta = stored.sessions.find(site => site.name === 'imported-beta');
+    if (!beta || beta.host !== '192.0.2.11' || Number(beta.port) !== 22 || beta.username !== 'bob') throw new Error('Imported site without a Port did not default to 22: ' + JSON.stringify(beta));
+    await loadSessions();
+    document.getElementById('siteSearchInput').value = 'imported-';
+    renderSites();
+    const importedShown = shown();
+    if (importedShown.length !== 2 || !importedShown.includes('imported-alpha') || !importedShown.includes('imported-beta')) throw new Error('The page does not list the imported sites: ' + importedShown.join(', '));
+    document.getElementById('siteSearchInput').value = '';
+    renderSites();
+    // Export of the same two sites as an encrypted key/session backup, then
+    // their import back once they are deleted: the dialog's own two routes.
+    // The backup bytes are never put in an error message.
+    const exported = await invoke('POST', '/api/vault/export', {password: 'android site export smoke password', plain_text: false, sessions: ['imported-alpha', 'imported-beta'], include_vault_keys: false, save_dir: ''});
+    if (!exported.success || typeof exported.data_base64 !== 'string' || exported.data_base64.length === 0) throw new Error('Key/session export returned no backup: ' + Object.keys(exported).join(','));
+    let wrongPasswordRefused = false;
+    try { await invoke('POST', '/api/vault/import', {password: 'not the export password', data_base64: exported.data_base64, replace: false, sessions: ['imported-alpha']}); }
+    catch (error) { wrongPasswordRefused = error.status === 400; }
+    if (!wrongPasswordRefused) throw new Error('Key/session import accepted another password');
+    await invoke('POST', '/api/sessions/delete', {name: 'imported-alpha'});
+    await invoke('POST', '/api/sessions/delete', {name: 'imported-beta'});
+    if ((await names()).some(name => name.startsWith('imported-'))) throw new Error('Imported sites survived their deletion before the export was read back');
+    const restored = await invoke('POST', '/api/vault/import', {password: 'android site export smoke password', data_base64: exported.data_base64, replace: false, sessions: ['imported-alpha', 'imported-beta']});
+    if (!restored.success || restored.imported !== 2 || restored.skipped_existing !== 0 || restored.ignored_entries !== 0) throw new Error('Key/session import did not restore both sites: ' + JSON.stringify(restored));
+    const restoredAlpha = (await invoke('GET', '/api/sessions')).sessions.find(site => site.name === 'imported-alpha');
+    if (!restoredAlpha || restoredAlpha.host !== '192.0.2.10' || Number(restoredAlpha.port) !== 2222 || restoredAlpha.username !== 'alice') throw new Error('Restored site lost its HostName, Port or User: ' + JSON.stringify(restoredAlpha));
+    await invoke('POST', '/api/sessions/delete', {name: 'imported-alpha'});
+    await invoke('POST', '/api/sessions/delete', {name: 'imported-beta'});
+    if ((await names()).some(name => name.startsWith('imported-'))) throw new Error('Imported sites survived their deletion');
   }
   await verifyAndroidSiteManager();
   const locked = await invoke('POST', '/api/vault/lock');
@@ -1150,7 +1231,7 @@ const expression = `
   let biometricRefused = false;
   try { await window.__TAURI_INTERNALS__.invoke('sshboss_biometric_unlock'); } catch (_) { biometricRefused = true; }
   if (!biometricRefused || (await invoke('GET', '/api/vault/status')).vault !== 'locked') throw new Error('Unenrolled biometric unlock did not fail closed');
-  return {transport: window.SSHBossTransport.mode, root, title: document.title, upload: true, download: true, resume: true, resumeSafetyRefusals: true, conflict: true, externalUriValidation: true, webViewRendering: true, ungrantedSafRefused: true, unenrolledBiometricsRefused: true};
+  return {transport: window.SSHBossTransport.mode, root, title: document.title, upload: true, download: true, resume: true, resumeSafetyRefusals: true, conflict: true, externalUriValidation: true, webViewRendering: true, ungrantedSafRefused: true, unenrolledBiometricsRefused: true, siteFilterSort: true, siteImport: true};
 })()`;
 let nextId = 0;
 async function evaluate(expression, timeout = 10000) {
