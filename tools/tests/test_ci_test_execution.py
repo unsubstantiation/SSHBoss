@@ -126,6 +126,53 @@ class CiTestExecutionTests(unittest.TestCase):
         self.workflow('cargo test --no-run -p alpha')
         self.assertEqual(self.missing(), [('alpha', 3)])
 
+    def gated_crate(self, gate):
+        self.workspace('alpha')
+        self.write('crates/alpha/src/lib.rs', 'pub fn thing() {}\n#[cfg(test)]\nmod tests {\n'
+                   f'    #[test]\n    fn live_case() {{\n        if std::env::var_os("{gate}").is_none() {{ return; }}\n    }}\n}}\n')
+
+    def test_the_real_workflows_set_every_live_gate(self):
+        # `live_sftp_restored_interchange_authenticates_across_backends` was
+        # gated on SSHBOSS_LIVE_SFTP_BACKUP, which nothing set: it had never
+        # run in CI and read as a passing case everywhere (audit 8d1cbc6, G3).
+        self.assertEqual(check.unreachable_gates(), [])
+
+    def test_a_live_gate_no_workflow_sets_is_reported(self):
+        self.gated_crate('SSHBOSS_LIVE_WIDGET')
+        self.workflow('cargo test -p alpha')
+        self.assertEqual(check.unreachable_gates(self.root), ['WIDGET'])
+
+    def test_a_live_gate_set_as_step_env_or_in_a_run_line_is_accepted(self):
+        self.gated_crate('SSHBOSS_LIVE_WIDGET')
+        self.write('.github/workflows/debian-build.yml',
+                   'jobs:\n  build:\n    steps:\n      - run: cargo test -p alpha\n        env:\n'
+                   '          SSHBOSS_LIVE_WIDGET: "1"\n')
+        self.assertEqual(check.unreachable_gates(self.root), [])
+        self.write('.github/workflows/debian-build.yml',
+                   'jobs:\n  build:\n    steps:\n      - run: |\n          export SSHBOSS_LIVE_WIDGET=1\n'
+                   '          cargo test -p alpha\n')
+        self.assertEqual(check.unreachable_gates(self.root), [])
+
+    def test_a_gate_set_only_in_a_comment_or_only_by_other_workflows_is_read_right(self):
+        self.gated_crate('SSHBOSS_LIVE_WIDGET')
+        # A comment is prose, not a setting.
+        self.workflow('cargo test -p alpha  # SSHBOSS_LIVE_WIDGET: "1"')
+        self.assertEqual(check.unreachable_gates(self.root), ['WIDGET'])
+        # Any workflow counts: the pull request lane may be the one that sets it.
+        # Either YAML quote style is a setting: the X2Go job writes '1'.
+        self.write('.github/workflows/pull-request-checks.yml',
+                   "jobs:\n  check:\n    steps:\n      - run: cargo test -p alpha\n        env:\n"
+                   "          SSHBOSS_LIVE_WIDGET: '1'\n")
+        self.assertEqual(check.unreachable_gates(self.root), [])
+
+    def test_a_longer_gate_name_is_not_covered_by_its_prefix(self):
+        self.gated_crate('SSHBOSS_LIVE_WIDGET_BACKUP')
+        self.workflow('cargo test -p alpha')
+        self.write('.github/workflows/other.yml',
+                   'jobs:\n  build:\n    steps:\n      - run: cargo test -p alpha\n        env:\n'
+                   '          SSHBOSS_LIVE_WIDGET: "1"\n')
+        self.assertEqual(check.unreachable_gates(self.root), ['WIDGET_BACKUP'])
+
     def test_the_windows_workspace_run_does_not_count_as_linux_coverage(self):
         # The Windows job runs `cargo test --workspace`, which really does
         # execute every crate - but on a different platform. A crate covered

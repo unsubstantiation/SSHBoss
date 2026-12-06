@@ -13,6 +13,7 @@ grow any of those quietly. Every tools test must also be wired into a workflow.
 The parser uses only the standard library, as in CI.
 """
 import json
+import re
 import pathlib
 import shutil
 import subprocess
@@ -329,6 +330,33 @@ class WorkflowTriggerTests(unittest.TestCase):
         self.assertIn('--features native-shell', android)
         tauri = (ROOT / 'crates/sshboss-tauri/src/android.rs').read_text(encoding='utf-8')
         self.assertIn('#[cfg(all(target_os = "android", feature = "native-shell"))]', tauri)
+
+    def test_the_pull_request_lane_runs_the_live_sftp_cases(self):
+        """The one live family whose fixture this runner has runs before a
+        merge. The service crate's live cases were skipped here wholesale
+        (`--skip live_`) and ran only in the Debian job; one of them, gated on
+        SSHBOSS_LIVE_SFTP_BACKUP, was set by nothing and had never run
+        (audit 8d1cbc6, G3). The fixture is TestSftpServer.py over paramiko,
+        so the lane installs it and sets both gates; the families that need
+        the Debian job's own servers stay skipped by name."""
+        text = (WORKFLOWS / PULL_REQUEST_WORKFLOW).read_text(encoding='utf-8')
+        self.assertIn('python3-paramiko', text, 'the SFTP fixture is paramiko')
+        step = text[text.index('- name: Exercise the offline workspace unit tests'):]
+        step = step[:step.index('\n      - name:') if '\n      - name:' in step else len(step)]
+        self.assertIn('SSHBOSS_LIVE_SFTP: "1"', step)
+        self.assertIn('SSHBOSS_LIVE_SFTP_BACKUP: "1"', step)
+        self.assertNotIn('--skip live_\n', step, 'the live families are skipped by name, not wholesale')
+        for family in ('live_s3', 'live_ftp', 'live_webdav'):
+            self.assertIn(f'--skip {family}', step, f'{family} has no fixture on this runner')
+        self.assertIn('-p sshboss-service', step)
+        # The Debian step, which has every fixture, sets both SFTP gates too.
+        debian = (WORKFLOWS / 'debian-build.yml').read_text(encoding='utf-8')
+        self.assertIn('SSHBOSS_LIVE_SFTP_BACKUP: "1"', debian)
+        # The gates name cases that exist and gate on exactly these names.
+        gates = set()
+        for source in (ROOT / 'crates').rglob('*.rs'):
+            gates.update(re.findall(r'env::var(?:_os)?\(\s*"(SSHBOSS_LIVE_[A-Z0-9_]+)"', source.read_text(encoding='utf-8')))
+        self.assertTrue({'SSHBOSS_LIVE_SFTP', 'SSHBOSS_LIVE_SFTP_BACKUP'} <= gates)
 
     def test_only_one_workflow_runs_on_pull_requests(self):
         allowed = sorted(path.name for path in workflow_files()

@@ -205,6 +205,41 @@ def missing_test_filters(root=ROOT):
     return missing
 
 
+# A live case gates on an environment variable that the step with its fixture
+# sets. A gate no workflow sets is the filter-that-matches-nothing of this
+# file: the case returns at once and reports success everywhere, and a reader
+# counting it as coverage is wrong. `SSHBOSS_LIVE_SFTP_BACKUP` gated a case for
+# exactly that long - set by nothing, run nowhere (audit 8d1cbc6, G3).
+ENV_GATE = re.compile(r'env::var(?:_os)?\(\s*"SSHBOSS_LIVE_([A-Z0-9_]+)"')
+WORKFLOW_ENV = re.compile(r'SSHBOSS_LIVE_([A-Z0-9_]+)\s*[:=]\s*["\']?[A-Za-z0-9_]')
+
+
+def env_gates(root=ROOT):
+    """Every `SSHBOSS_LIVE_*` variable a Rust case gates on."""
+    gates = set()
+    for source in (root / 'crates').rglob('*.rs'):
+        try:
+            text = source.read_text(encoding='utf-8')
+        except (OSError, UnicodeDecodeError):
+            continue
+        gates.update(ENV_GATE.findall(text))
+    return gates
+
+
+def workflow_gates(root=ROOT):
+    """Every `SSHBOSS_LIVE_*` variable some workflow sets, as env or in a run line."""
+    set_names = set()
+    for workflow in (root / '.github' / 'workflows').glob('*.yml'):
+        text = YAML_COMMENT.sub('', workflow.read_text(encoding='utf-8'))
+        set_names.update(WORKFLOW_ENV.findall(text))
+    return set_names
+
+
+def unreachable_gates(root=ROOT):
+    """Gates no workflow sets: cases that run nowhere and report success."""
+    return sorted(env_gates(root) - workflow_gates(root))
+
+
 def collect(root=ROOT):
     """Every crate whose tests are compiled but never executed."""
     executed = executed_crates(root)
@@ -239,6 +274,13 @@ def main():
               f'exits successfully, so name the test that exists or drop the filter',
               file=sys.stderr)
     if stale:
+        return 1
+    silent = unreachable_gates()
+    for gate in silent:
+        print(f'SSHBOSS_LIVE_{gate} gates a Rust case that no workflow sets, so the case '
+              f'returns at once and reports success everywhere: set it where its fixture '
+              f'exists or drop the gate', file=sys.stderr)
+    if silent:
         return 1
     total = sum(crates_with_tests().values())
     print(f'All {len(crates_with_tests())} crates with tests have a Debian step of their own '
