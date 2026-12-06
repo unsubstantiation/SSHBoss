@@ -134,8 +134,7 @@ lands on master, any product build at all.
 ## 4. Execution record
 
 Each entry says what ran and what did not. "Ran" means in this workspace
-(Python/Node gates) unless a workflow run is named. Appended as each chunk
-lands.
+(Python/Node gates) unless a workflow run is named.
 
 ### E1 — the three build workflows load again; the failure class is gated (done here)
 
@@ -154,3 +153,52 @@ ran green here. [reproducible-build-policy.md](reproducible-build-policy.md)
 records the failure and the gate. **Not proven here:** that GitHub loads the
 three files — the master runs after merge are that evidence, and the first
 product build since `f4bf01d`.
+
+### E2 — SFTP directory move by a no-replace server rename (done; loopback evidence only)
+
+The refusal "Cross-server and non-WebDAV directory moves are unsupported" is
+gone for its one protocol with an atomic rename and replaced by a narrower
+one that names what is supported. `RemoteSession` gained `rename_no_replace`
+(default unsupported); SFTP's implementation LSTATs the destination, refuses
+a taken or unlookable one, and sends only the v3 `SSH_FXP_RENAME` — never
+`posix-rename`, which replaces. The move route queues a `SessionMove` job for
+a same-tab SFTP directory, refuses a taken destination with 409 and an
+unlookable one with 400 before anything is queued, keeps the cross-server,
+SCP and FTP refusals, and no longer asks the SFTP copy confirmation for it
+(that gate moved into the per-item loop, so a file in the same selection
+still gets it). The SFTP rename dialog sends the same request. The mock SFTP
+server counts v3 and posix renames and now moves a directory with its
+children, as the first run showed it did not.
+
+Cases: `sftp_directory_move_renames_without_asking_the_server_to_replace`
+(proto, against a mock whose rename *replaces*) pins the refusal before any
+request, one v3 request and no extension, the children along, and the plain
+rename using the extension for contrast;
+`an_sftp_directory_moves_within_its_session_by_a_no_replace_server_rename`
+(service) pins the route's refusals before enqueueing, the 409 and the 400,
+a cancelled move sending nothing, the completed move, the other session
+untouched and the dialog's request. [safe-move-contract.md](safe-move-contract.md)
+gains the matrix row, the narrower refused row and a section on the first
+extension under its state model; [transfer-safety.md](transfer-safety.md) and
+ledger row `gui.remote-transfer` say what the route promises and name the
+residual window. The first `pull-request-checks` run (47606917129) failed
+only in the mock's fidelity, fixed in `709130a`; the run that followed is
+recorded under Final state. **Not proven here:** any real server — OpenSSH
+refuses a taken destination, a server that replaces an empty directory
+regardless is the residual risk, and no run has asked one.
+
+### E3 — the ledger says what C8 shipped (done, no code)
+
+`desktop.scheme-handlers` names the manifest filter, the plugin staging, the
+take command and the page review, cites the three cases that pin them under
+`gui-cli`, `gui` and the new suite key `android-manifest`
+(`tools/tests/test_android_application_id.py`, described for every platform
+that runs the tools suite), and says what only a device can show; the triage
+row is Evidence; [native-android-integration.md](native-android-integration.md)
+gains the section the row pointed at. The parity checker and its 38 cases ran
+green here with the regenerated inventory and plan.
+
+### E4 — decisions recorded, no code (done)
+
+The four deferrals in §2 stand as written. Nothing in the tree changed for
+them, and none of them is a refusal this audit lifted or added.
