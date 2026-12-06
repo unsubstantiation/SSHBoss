@@ -320,6 +320,9 @@ class WorkflowTriggerTests(unittest.TestCase):
         self.assertIn('cargo check --locked --target aarch64-linux-android -p sshboss-tauri --features native-shell', job)
         self.assertIn('CC_aarch64_linux_android=', job, 'ring is built from C for the target; without a cross compiler the check cannot start')
         self.assertIn('python3 tools/run_cargo_ci.py cargo check', job, 'a compile error must reach the reader as an annotation')
+        # `generate_context!` embeds `ui/dist`; the job's first run (47614687986)
+        # stopped there because nothing had built the UI.
+        self.assertLess(job.index('npm --prefix ui test'), job.index('cargo check'), 'the UI is built before the check')
         self.assertNotIn('cargo build', job, 'the check compiles and stops: nothing links and no APK is produced here')
         # The feature the check turns on is the one the Android build turns on.
         android = (WORKFLOWS / 'android-build.yml').read_text(encoding='utf-8')

@@ -81,13 +81,28 @@ jobs:
   # A `cargo check` of the GUI crate for the Android target compiles every
   # android-gated module in the four crates that carry one - the plugin bridge
   # under `native-shell` included - on the runner's own NDK, without linking
-  # anything. The Kotlin's only compiler stays master's Android job.
+  # anything. The Kotlin's only compiler stays master's Android job. The UI is
+  # built first, as the Android job builds it: `generate_context!` embeds
+  # `ui/dist`, and this lane did not build the UI before - its first run said so
+  # (run 47614687986) - so the page is typechecked and built here too.
   android-target:
     name: Check the GUI crate for the Android target
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Build and test the UI
+        run: |
+          set -euo pipefail
+          npm ci --prefix ui --no-audit --no-fund
+          python3 tools/run_cargo_ci.py npm --prefix ui test
 
       - uses: dtolnay/rust-toolchain@stable
         with:
