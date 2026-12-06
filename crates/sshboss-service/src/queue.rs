@@ -4132,10 +4132,10 @@ mod transfer_safety_tests {
             });
         let sides = |queue: &QueueManager| {
             let g = queue.inner.lock().unwrap();
-            let download = match &g.tasks[0].job { QueueJob::RemoteDownload { session, .. } => Arc::clone(session), other => panic!("{other:?}") };
+            let download = match &g.tasks[0].job { QueueJob::RemoteDownload { session, .. } => Arc::clone(session), _ => panic!("the first task is not the download the case enqueued") };
             let (source, target) = match &g.tasks[1].job {
                 QueueJob::StagedRemoteTransfer { source_session, target_session, .. } => (Arc::clone(source_session), Arc::clone(target_session)),
-                other => panic!("{other:?}"),
+                _ => panic!("the second task is not the two-session transfer the case enqueued"),
             };
             (download, source, target)
         };
