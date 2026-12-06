@@ -113,7 +113,7 @@ third-party server; a KDC outside the Debian job; an independent reviewer.
 
 ## 4. Execution record
 
-### J1 — the audit's checks, one function; stand-ins to refuse (`<sha>`)
+### J1 — the audit's checks, one function; stand-ins to refuse (`eb8caa6`)
 
 `tools/check_windows_native_listeners.ps1`: the checks moved into
 `Assert-GuiListeners`, which throws on the first refusal and returns the
@@ -135,4 +135,32 @@ checks, the mode, the step and its place before the smoke, and the row names
 exactly the audit's refusals beside the self-test's own. The row
 `security.gui-api-token` says what now runs and keeps the sampling window as
 its gap. First run: the Windows job on this merge.
+
+### J2 — every side of the tab's jobs, and a real drop mid-download
+
+`queue.rs`: `rebind_deletes` is `rebind_jobs`. The eight one-session variants
+are re-bound when the row is the tab's; `StagedRemoteTransfer` gets a
+`target_tab` (the destination tab's id, known where the job is built), and
+its source side follows the row's tab while its target side follows the tab
+it names - so a reconnect of the *destination* tab re-binds a cross-tab
+transfer's target after a drop, which the row's tab would never have matched.
+`RemoteToRemote` is matched for its source side and noted as built nowhere.
+A unit case in the queue module pins the rule with session doubles: tab 2's
+reconnect moves one side (the target) and nothing of tab 1's; tab 1's moves
+two; a tab with no jobs moves none. It runs in the service suite on Linux
+and Windows, so the rule is proven where the live case cannot run.
+
+The live case `live_sftp_queued_download_retries_on_the_reconnected_session`
+(Linux, `SSHBOSS_LIVE_SFTP`): the fixture gets
+`SSHBOSS_TEST_DROP_AFTER_READ=n`, which closes the transport after the nth
+read that returned data (the handle is handed its transport at `open`). A
+200 KB file in a 251-byte pattern, drop on the second read: the queued
+download fails retryable with nothing at the destination (a private stage,
+cleaned up); the control retry on the dead session fails the same way; the
+reconnect re-binds, and the retry completes with the file byte for byte.
+Before J2 that last retry would have run on the dead session and failed
+again - the control shows exactly that failure. The row
+`transfer.desktop-queue` cites both cases; `gui.remote-delete`'s sentence
+about what is not re-bound is rewritten to what is. First run: the lane on
+this pull request.
 

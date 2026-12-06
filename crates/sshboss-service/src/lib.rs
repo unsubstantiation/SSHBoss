@@ -1690,13 +1690,15 @@ impl CommanderService {
         tab.remote = None;
         let reply = self.connect_tab(&mut tab).await;
         if reply.status == 200 {
-            // The tab has a new session. A queued delete that stopped on the
+            // The tab has a new session. A queued job that stopped on the
             // connection that died retries on this one; its job still holds
-            // the old session (audit a94e9f8, I3). The state lock is released
-            // before the queue's own is taken.
+            // the old session (audit a94e9f8, I3, for deletes; ed3ed0c, J2,
+            // for every side of the tab's jobs). The automatic reconnect
+            // path comes through here too, so it needs no hook of its own.
+            // The state lock is released before the queue's own is taken.
             let session = self.state.lock().expect("state mutex").tabs.get(&id).and_then(|tab| tab.remote.clone());
             if let Some(session) = session {
-                self.queue.rebind_deletes(id, session);
+                self.queue.rebind_jobs(id, session);
             }
         }
         reply
@@ -2318,6 +2320,7 @@ impl CommanderService {
                 queue::QueueJob::StagedRemoteTransfer {
                     source_session: session.clone(),
                     target_session: target_session.clone(),
+                    target_tab: Some(target_id),
                     source: source.clone(),
                     target: target.clone(),
                     etag,
@@ -23023,6 +23026,76 @@ mod tests {
         // removal the drop landed on is one the client never saw acknowledged.
         assert!((5..=6).contains(&(removed + rest)), "five or six removals counted between the two attempts: {failed} {done}");
         assert!(!tree.exists(), "the retry removed the tree");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    /// A real server drops the connection in the middle of a queued download,
+    /// and the retry after the reconnect finishes it with the file's exact
+    /// bytes. The fixture closes its transport after its second read that
+    /// returned data (`SSHBOSS_TEST_DROP_AFTER_READ`): the download of a
+    /// 200 KB file in 32 KB chunks gets one chunk and then a dead connection,
+    /// so the row fails and the destination holds nothing - the download
+    /// stages privately and cleans up. The control: a retry *now* fails again,
+    /// on the session the job was queued with, and still publishes nothing.
+    /// Then the tab is reconnected, which re-binds every side of the tab's
+    /// jobs (audit ed3ed0c, J2; before it only deletes were), and the retry
+    /// completes with the bytes the server holds - a fresh download, since
+    /// nothing of the first attempt was kept to resume from.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn live_sftp_queued_download_retries_on_the_reconnected_session() {
+        if std::env::var_os("SSHBOSS_LIVE_SFTP").is_none() { return; }
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        struct Server(std::process::Child);
+        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        let tmp = std::env::temp_dir().join(format!("sshboss-live-drop-read-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let remote = tmp.join("remote");
+        let local = tmp.join("local");
+        std::fs::create_dir_all(&remote).unwrap();
+        std::fs::create_dir_all(&local).unwrap();
+        // A pattern that repeats every 251 bytes, so a download that resumed
+        // or skipped a chunk could not match by accident.
+        let body: Vec<u8> = (0..200 * 1024).map(|i| (i % 251) as u8).collect();
+        std::fs::write(remote.join("blob.bin"), &body).unwrap();
+        let server_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestSftpServer.py");
+        let child = Command::new("/usr/bin/python3").arg(server_path).env("SSHBOSS_TEST_PORT", "0").env("SSHBOSS_TEST_ROOT", &remote).env("SSHBOSS_TEST_DROP_AFTER_READ", "2").stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let mut server = Server(child);
+        let mut line = String::new();
+        BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let port: u16 = line.trim().strip_prefix("READY ").expect("SFTP server failed to start").parse().unwrap();
+        let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+        let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
+        let open = svc.dispatch_async(request("/api/tabs/open", json!({"name": "drop-read", "session": {"protocol": "sftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass"}}))).await;
+        assert_eq!(open.status, 409, "{}", open.payload);
+        let id = open.payload["challenge"]["tab"].as_u64().unwrap();
+        let fingerprint = open.payload["challenge"]["fingerprint"].as_str().unwrap().to_string();
+        let connected = svc.dispatch_async(request("/api/tabs/verify", json!({"tab": id, "role": "destination", "fingerprint": fingerprint, "remember": false}))).await;
+        assert_eq!(connected.status, 200, "{}", connected.payload);
+        let queued = svc.dispatch_async(request("/api/transfer/download", json!({
+            "tab": id, "local_dir": local.to_string_lossy(), "remote_dir": "/", "names": ["blob.bin"],
+        }))).await;
+        assert_eq!(queued.status, 200, "{}", queued.payload);
+        let task_id = svc.queue.snapshot().0.last().and_then(|task| task["id"].as_u64()).expect("the download is queued");
+        // The server goes away on the second read: one chunk arrived, the rest
+        // of the file never did.
+        let failed = wait_for_task(&svc, "Failed").await;
+        assert_eq!(failed["direction"], "download", "{failed}");
+        assert!(failed["retry_blocked_reason"].is_null(), "a dropped download is retryable: {failed}");
+        assert!(!local.join("blob.bin").exists(), "the failed download published nothing: {:?}", std::fs::read_dir(&local).unwrap().map(|e| e.unwrap().path()).collect::<Vec<_>>());
+        // The control: a retry before the reconnect runs on the dead session.
+        assert!(svc.queue.retry(task_id));
+        wait_for_task(&svc, "Failed").await;
+        assert!(!local.join("blob.bin").exists(), "the retry on the dead session published nothing either");
+        // The reconnect re-binds the tab's jobs to the new session, so this
+        // retry is a fresh download over a live connection.
+        let reconnected = svc.dispatch_async(request("/api/tabs/reconnect", json!({"tab": id}))).await;
+        assert_eq!(reconnected.status, 200, "{}", reconnected.payload);
+        assert!(svc.queue.retry(task_id));
+        let done = wait_for_task(&svc, "Completed").await;
+        assert_eq!(done["bytes_done"].as_u64().unwrap_or(0), body.len() as u64, "{done}");
+        assert_eq!(std::fs::read(local.join("blob.bin")).unwrap(), body, "the retried download is the server's file, byte for byte");
         let _ = std::fs::remove_dir_all(tmp);
     }
 

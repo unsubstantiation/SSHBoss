@@ -636,9 +636,13 @@ class InventoryTests(unittest.TestCase):
         exercised when it was not. A twentieth name has to be cited, or added to
         this list with its reason, not overlooked.
 
-        Three later retry-eligibility cases (24 attributes / 22 names total)
-        are also deliberately omitted: they check server predicate/snapshot
-        consistency, not rendered GUI controls or actual runtime acceptance.
+        Three later retry-eligibility cases (24 attributes / 22 names before
+        the re-bind case) are also deliberately omitted: they check server
+        predicate/snapshot consistency, not rendered GUI controls or actual
+        runtime acceptance. The twenty-fifth, the reconnect's re-bind of every
+        side of a tab's queued jobs (audit ed3ed0c, J2; 25 attributes / 23
+        names), is cited by `transfer.desktop-queue`, whose claim is the
+        queue's retry - so that row is the fifth resting on this module.
         """
         module = (ROOT / "crates/sshboss-service/src/queue.rs").read_text(encoding='utf-8')
         lines = module.split('\n')
@@ -650,9 +654,9 @@ class InventoryTests(unittest.TestCase):
                     if match:
                         declared.append(match.group(1))
                         break
-        self.assertEqual(len(declared), 24, "the module's case count changed")
+        self.assertEqual(len(declared), 25, "the module's case count changed")
         names = sorted(set(declared))
-        self.assertEqual(len(names), 22, "two names carry a Windows and a non-Windows arm each")
+        self.assertEqual(len(names), 23, "two names carry a Windows and a non-Windows arm each")
 
         inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding='utf-8'))
         entries = list(inventory["capabilities"]) + list(inventory["sshboss_additions"])
@@ -683,7 +687,7 @@ class InventoryTests(unittest.TestCase):
             self.assertNotIn("service-queue", verification["not_runnable"],
                              "these cases run in every job, so the suite is evidence and not a pointer")
         citing = [entry for entry in entries if "service-queue" in (entry.get("checks") or {})]
-        self.assertEqual(len(citing), 4, "four rows rest a claim on this module")
+        self.assertEqual(len(citing), 5, "five rows rest a claim on this module")
         for entry in citing:
             key = entry.get("id") or entry.get("name")
             for platform, suites in entry["verified_on"].items():

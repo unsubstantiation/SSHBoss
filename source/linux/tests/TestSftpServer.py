@@ -72,6 +72,11 @@ CHECK_FILE_NAME = os.environ.get("SSHBOSS_TEST_CHECK_FILE_NAME") == "1"
 DROP_AFTER_REMOVE = int(os.environ.get("SSHBOSS_TEST_DROP_AFTER_REMOVE", "0"))
 _remove_lock = threading.Lock()
 _removed = [0]
+# Close the session after this many reads that returned data: a server going
+# away in the middle of a download, for the queued transfer's retry case.
+DROP_AFTER_READ = int(os.environ.get("SSHBOSS_TEST_DROP_AFTER_READ", "0"))
+_read_lock = threading.Lock()
+_reads = [0]
 
 HOST_KEY = paramiko.RSAKey.generate(2048)
 
@@ -82,11 +87,24 @@ def _err(exc_info=None):
 
 
 class DelayedSFTPHandle(SFTPHandle):
+    # Set by `SftpSI.open`, so a read can end the session the way a server
+    # vanishing mid-download does.
+    transport = None
+
     def read(self, offset, length):
         delay = float(os.environ.get("SSHBOSS_TEST_READ_DELAY", "0"))
         if delay:
             time.sleep(delay)
-        return super().read(offset, length)
+        data = super().read(offset, length)
+        if DROP_AFTER_READ and data and self.transport is not None:
+            with _read_lock:
+                _reads[0] += 1
+                # Exactly the Nth read with data: the retry's own reads must
+                # not trip it again.
+                drop = _reads[0] == DROP_AFTER_READ
+            if drop:
+                self.transport.close()
+        return data
 
     def write(self, offset, data):
         delay = float(os.environ.get("SSHBOSS_TEST_WRITE_DELAY", "0"))
@@ -155,6 +173,7 @@ class SftpSI(paramiko.SFTPServerInterface):
             except OSError:
                 pass
         handle = DelayedSFTPHandle(fd)
+        handle.transport = self.transport
         mode = "r+b"  # both directions; SFTP handles manage offsets
         try:
             handle.readfile = handle.writefile = os.fdopen(fd, mode, 0)
