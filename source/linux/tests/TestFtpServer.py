@@ -45,6 +45,40 @@ if os.environ.get("SSHBOSS_TEST_FTP_LOGIN_GATE"):
                 time.sleep(0.01)
             return super().ftp_PASS(line)
     handler = GatedLoginHandler
+# A server going away in the middle of a recursive delete: after this many
+# successful DELE/RMD the control connection closes without any reply, so the
+# client sees the removal it never got acknowledged and nothing after it.
+DROP_AFTER_DELE = int(os.environ.get("SSHBOSS_TEST_FTP_DROP_AFTER_DELE", "0"))
+if DROP_AFTER_DELE:
+    import threading
+    _removed_lock = threading.Lock()
+    _removed = [0]
+    base_handler = handler
+    class DroppingHandler(base_handler):
+        # pyftpdlib 2 hands ftp_DELE/ftp_RMD the path already translated to
+        # the filesystem, and the real handlers pass it straight to the fs;
+        # the replies are theirs, too - the client insists on 250 for both.
+        def _remove_then_maybe_drop(self, remove, path, answer):
+            try:
+                self.run_as_current_user(remove, path)
+            except Exception:
+                self.respond("550 Remove failed.")
+                return
+            with _removed_lock:
+                _removed[0] += 1
+                # Exactly the Nth removal: the retry's own must not trip it.
+                drop = _removed[0] == DROP_AFTER_DELE
+            if drop:
+                self.close()
+                return
+            self.respond(answer)
+
+        def ftp_DELE(self, path):
+            self._remove_then_maybe_drop(self.fs.remove, path, "250 File removed.")
+
+        def ftp_RMD(self, path):
+            self._remove_then_maybe_drop(self.fs.rmdir, path, "250 Directory removed.")
+    handler = DroppingHandler
 if os.environ.get("SSHBOSS_TEST_FTP_THROTTLE") == "1":
     class SlowDTPHandler(ThrottledDTPHandler):
         write_limit = 256 * 1024

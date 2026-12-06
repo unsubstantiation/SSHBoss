@@ -116,6 +116,10 @@ pub enum QueueJob {
     StagedRemoteTransfer {
         source_session: Arc<dyn RemoteSession>,
         target_session: Arc<dyn RemoteSession>,
+        // The tab the target session came from. The row is the source tab's,
+        // so this is what lets a reconnect of the destination tab re-bind the
+        // target side after a drop (see `rebind_jobs`).
+        target_tab: Option<u64>,
         source: String,
         target: String,
         etag: Option<String>,
@@ -1042,24 +1046,51 @@ impl QueueManager {
         ok
     }
 
-    /// A reconnect gives a tab a new session, and a queued delete that stopped
-    /// on the connection that died must retry on the new one: the job holds the
+    /// A reconnect gives a tab a new session, and a queued job that stopped on
+    /// the connection that died must retry on the new one: the job holds the
     /// session it was queued with, so without this the retry runs on a dead
-    /// connection and fails again. Only the tab's own deletes are re-bound - a
-    /// transfer between two sessions would have to know which side the tab is
-    /// before it could be, and that is a separate decision. Returns how many
-    /// queued deletes were re-bound.
-    pub fn rebind_deletes(&self, tab_id: u64, session: Arc<dyn RemoteSession>) -> usize {
+    /// connection and fails again. Every side that is the tab's is re-bound:
+    /// the one session of a download, an upload, a captured upload, a WebDAV
+    /// move, a session move, a tree delete, a synchronization or a
+    /// keep-up-to-date watcher, and the source side of a transfer between two
+    /// sessions, whose row is the source tab's. That transfer's target side
+    /// is re-bound by a reconnect of the tab it names (`target_tab`), which
+    /// the row's own tab would never match. Returns how many sides moved.
+    pub fn rebind_jobs(&self, tab_id: u64, session: Arc<dyn RemoteSession>) -> usize {
         let mut rebound = 0;
         {
             let mut g = self.inner.lock().expect("queue mutex");
             for task in g.tasks.iter_mut() {
-                if task.tab_id != Some(tab_id) {
-                    continue;
-                }
-                if let QueueJob::RemoteTreeDelete { session: current, .. } = &mut task.job {
-                    *current = Arc::clone(&session);
-                    rebound += 1;
+                let own = task.tab_id == Some(tab_id);
+                match &mut task.job {
+                    QueueJob::CapturedUpload { session: current, .. }
+                    | QueueJob::RemoteDownload { session: current, .. }
+                    | QueueJob::RemoteUpload { session: current, .. }
+                    | QueueJob::DavMove { session: current, .. }
+                    | QueueJob::SessionMove { session: current, .. }
+                    | QueueJob::RemoteTreeDelete { session: current, .. }
+                    | QueueJob::SyncRun { session: current, .. }
+                    | QueueJob::KeepUpToDate { session: current, .. } if own => {
+                        *current = Arc::clone(&session);
+                        rebound += 1;
+                    }
+                    QueueJob::StagedRemoteTransfer { source_session, target_session, target_tab, .. } => {
+                        if own {
+                            *source_session = Arc::clone(&session);
+                            rebound += 1;
+                        }
+                        if *target_tab == Some(tab_id) {
+                            *target_session = Arc::clone(&session);
+                            rebound += 1;
+                        }
+                    }
+                    // The service does not build this one today; its
+                    // destination side would need the tab it came from.
+                    QueueJob::RemoteToRemote { src_session, .. } if own => {
+                        *src_session = Arc::clone(&session);
+                        rebound += 1;
+                    }
+                    _ => {}
                 }
             }
         }
@@ -1730,7 +1761,7 @@ impl QueueManager {
                     .map_err(|e| format!("Local worker panicked: {e}"))?
                 }
             }
-            QueueJob::StagedRemoteTransfer { source_session, target_session, source, target, etag, source_entry, move_item, target_ftp_risky_publish } => {
+            QueueJob::StagedRemoteTransfer { source_session, target_session, target_tab: _, source, target, etag, source_entry, move_item, target_ftp_risky_publish } => {
                 let stage = tempfile::Builder::new().prefix("sshboss-cross-move-").rand_bytes(16).tempdir()
                     .map_err(|e| format!("Cannot create local move staging directory: {e}"))?;
                 let payload = stage.path().join("payload");
@@ -4074,5 +4105,47 @@ mod transfer_safety_tests {
             ))
             .expect("a destination newer than the source did not answer at all");
         assert!(!skipped, "an up-to-date destination transferred anyway");
+    }
+
+    /// A reconnect re-points every side of the tab's queued jobs at the new
+    /// session (audit ed3ed0c, J2): the one session of a download, and the
+    /// source side of a transfer between two sessions, whose row is the source
+    /// tab's - while its target side belongs to the tab it names, so a
+    /// reconnect of *that* tab re-binds it and nothing else. Before this the
+    /// retry after a drop ran on the session the job was queued with.
+    #[test]
+    fn a_reconnect_rebinds_every_side_of_the_tabs_jobs() {
+        let queue = QueueManager::new(tokio::sync::broadcast::channel(4).0, Arc::new(sshboss_platform::NativeLocalFs::new()));
+        let double = || -> Arc<dyn RemoteSession> { Arc::new(StatOnlySession { stat: Mutex::new(Ok(None)) }) };
+        let (dead_a, dead_b, live_a, live_b) = (double(), double(), double(), double());
+        // This synchronous test has no Tokio runtime, so both tasks stay queued.
+        queue.enqueue(Some(1), "download", "a".into(), "/a".into(), "a".into(), 0, false,
+            QueueJob::RemoteDownload {
+                session: Arc::clone(&dead_a), remote_path: "/a".into(), local_dest: PathBuf::from("a"),
+                allow_overwrite: false, delete_source: false, flags: TransferFlags::default(),
+            });
+        queue.enqueue(Some(1), "copy", "b".into(), "/b".into(), "/b".into(), 0, false,
+            QueueJob::StagedRemoteTransfer {
+                source_session: Arc::clone(&dead_a), target_session: Arc::clone(&dead_b), target_tab: Some(2),
+                source: "/b".into(), target: "/b".into(), etag: None, source_entry: remote_entry(0, false),
+                move_item: false, target_ftp_risky_publish: false,
+            });
+        let sides = |queue: &QueueManager| {
+            let g = queue.inner.lock().unwrap();
+            let download = match &g.tasks[0].job { QueueJob::RemoteDownload { session, .. } => Arc::clone(session), _ => panic!("the first task is not the download the case enqueued") };
+            let (source, target) = match &g.tasks[1].job {
+                QueueJob::StagedRemoteTransfer { source_session, target_session, .. } => (Arc::clone(source_session), Arc::clone(target_session)),
+                _ => panic!("the second task is not the two-session transfer the case enqueued"),
+            };
+            (download, source, target)
+        };
+        assert_eq!(queue.rebind_jobs(2, Arc::clone(&live_b)), 1, "only the target side is tab 2's");
+        let (download, source, target) = sides(&queue);
+        assert!(Arc::ptr_eq(&target, &live_b), "the target side follows its own tab's reconnect");
+        assert!(Arc::ptr_eq(&download, &dead_a) && Arc::ptr_eq(&source, &dead_a), "nothing of tab 1 moved on tab 2's reconnect");
+        assert_eq!(queue.rebind_jobs(1, Arc::clone(&live_a)), 2, "the download and the source side are tab 1's");
+        let (download, source, target) = sides(&queue);
+        assert!(Arc::ptr_eq(&download, &live_a) && Arc::ptr_eq(&source, &live_a) && Arc::ptr_eq(&target, &live_b));
+        assert_eq!(queue.rebind_jobs(3, Arc::clone(&live_a)), 0, "a tab with no jobs re-binds nothing");
     }
 }

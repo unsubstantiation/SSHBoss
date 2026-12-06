@@ -78,6 +78,9 @@ class Store:
         self.next_stage_lock_mode = ""
         self.unlock_redirect_target_count = 0
         self.drop_next_get = os.environ.get("SSHBOSS_TEST_DROP_ONCE", "")
+        # The DELETE that breaks its connection, once: a retry of the same
+        # removal must reach the store, or a case could never show one.
+        self.drop_delete = os.environ.get("SSHBOSS_TEST_DROP_DELETE", "")
         # path -> token, and path -> {name: value} for the dead properties.
         # Both are what a LOCK/UNLOCK/PROPPATCH implementation has to keep,
         # and the If header is checked against the first of them.
@@ -794,9 +797,11 @@ class DavHandler(BaseHTTPRequestHandler):
         if not self.authorized():
             return
         path = self.local_path()
-        # Deliberately break the TCP connection on a selected delete, while
+        # Deliberately break the TCP connection on a selected delete - the
+        # first time only, so a retry of that removal is answered - while
         # keeping the server alive so a test can inspect the surviving tree.
-        if path == os.environ.get("SSHBOSS_TEST_DROP_DELETE", ""):
+        if path == SERVER_STORE.drop_delete:
+            SERVER_STORE.drop_delete = ""
             self.close_connection = True
             try:
                 self.connection.shutdown(socket.SHUT_RDWR)

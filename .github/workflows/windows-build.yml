@@ -133,6 +133,15 @@ jobs:
         shell: bash
         run: python tools/run_cargo_ci.py cargo build --release -p sshboss-tauri --features native-shell
 
+      - name: Self-test the Windows listener audit against stand-in processes
+        shell: pwsh
+        # The vault smoke below calls the audit three times against the real
+        # window; this runs the audit's own checks against stand-in processes
+        # it starts itself, so a refusal there is the product's and not the
+        # audit's. security.gui-api-token names the gap that remains: the walk
+        # is one call, not a sampling window as the Linux one is.
+        run: ./tools/check_windows_native_listeners.ps1 -SelfTest
+
       - name: Smoke test native vault placement, permissions and unlock
         shell: pwsh
         run: ./tools/windows_container_gui_smoke.ps1 -Binary "$PWD/target/release/sshboss-gui.exe"
