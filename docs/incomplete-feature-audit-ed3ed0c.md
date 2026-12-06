@@ -161,8 +161,10 @@ reconnect re-binds, and the retry completes with the file byte for byte.
 Before J2 that last retry would have run on the dead session and failed
 again - the control shows exactly that failure. The row
 `transfer.desktop-queue` cites both cases; `gui.remote-delete`'s sentence
-about what is not re-bound is rewritten to what is. First run: the lane on
-this pull request.
+about what is not re-bound is rewritten to what is. Its first lane run
+(47674468071) passed it whole: the drop on the second read, the retryable
+row with nothing at the destination, the control retry failing on the dead
+session, and the retry after the reconnect completing byte for byte.
 
 ### J3 — FTP needs the tab back; WebDAV does not
 
@@ -199,4 +201,40 @@ the contrast the two protocols needed: a control connection or a transport
 has to come back before a retry can run, a per-request HTTP connection does
 not. S3 is per-request like WebDAV and keeps its mock-only case; the row says
 so. First run: the lane on this pull request.
+
+### Final state
+
+**What the runs taught, not predicted:** four lane runs went red before the
+fifth went green, and every one was a fault in what I wrote, never in the
+product: `QueueJob` implements no `Debug` (a panic arm formatted it);
+`str::as_slice` is not stable (a byte slice was meant); the FTP fixture
+removes the second file *before* it closes, so two files are gone after the
+drop, not one; and pyftpdlib answers RMD with 250 - 257 is MKD's code - while
+handing its handlers a path already translated, which is why my reply had
+named a local path. Each cost one lane run of about five minutes; the two
+that ran the cases to the end show the product doing what the cases assert:
+the SFTP drop, the reconnect and the re-bound retry, the FTP drop through to
+its last `RMD`, and the WebDAV retry with no reconnect at all.
+
+**The lane on `4322422` (47680856417) is green** with every case of J1's pins,
+J2 and J3 in it beside the previous cycles': the queue module's re-bind case
+on the Linux lane (and, through the same crate's suite, on Windows and the
+Android job's host run), the three live drops in the lane's test step and in
+the Debian job's live step on master. Its test step took about twenty-five
+minutes against the fifteen of the previous cycle's green runs; four more
+live cases with a server each explain a minute or two of that, and the rest
+is the runner's hour - the next cycle reads the step's duration first.
+
+**Waiting for master on this merge:** the Windows job's new step, J1's first
+run of the self-test - green with the step, or red naming the stand-in and
+the outcome it got; and the Debian live step carrying J2's and J3's cases.
+
+**Deferred, unchanged:** the Windows listener walk's single-call sampling
+window (J1 proves the checks, not the window); loopback WebDAV on the Windows
+runner; S3's real-server drop case; Kerberos cross-realm; RDP/VNC/SPICE;
+recursive SCP streams; the Windows session-backed automation route; the CA
+directory at connect time; SOCKS4/Telnet/local-command proxies; third-party
+servers; physical devices; a Kotlin compile in the pull request lane. The
+ledger's capabilities stand at 73 verified / 43 partial / 3 missing (119
+rows); across all 187 entries the checker counts 79 verified.
 
