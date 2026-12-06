@@ -176,7 +176,12 @@ case's shape over FTP: one acknowledged removal before the drop while two
 files are gone - the fixture removes the second and then closes, so the
 listing's order decides which two, and the case counts the files left (its
 first run, 47674468071, found my count off by that one: the server executed
-the removal whose answer it then dropped) - the tree stays,
+the removal whose answer it then dropped; its second, 47677750201, reached
+the final retry - reconnect, re-bind, two more removals - and stopped on my
+fixture's own reply: I had answered RMD with 257, MKD's code, where pyftpdlib
+answers 250 and the client insists on it; pyftpdlib 2 also hands the handler
+a path already translated to the filesystem, which is why that reply named a
+local path) - the tree stays,
 the control retry on the dead connection fails again, the reconnect re-binds,
 the retry removes the four remaining entries - five of six ever acknowledged.
 
