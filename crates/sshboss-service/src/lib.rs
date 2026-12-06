@@ -23099,6 +23099,133 @@ mod tests {
         let _ = std::fs::remove_dir_all(tmp);
     }
 
+    /// The same drop over FTP's control connection, which the fixture ends
+    /// after its second removal (`SSHBOSS_TEST_FTP_DROP_AFTER_DELE`) without
+    /// answering it: the queued delete fails having counted one removal, the
+    /// partial tree stays, and a retry before the reconnect fails again on the
+    /// dead control connection. The reconnect re-binds the job (audit
+    /// ed3ed0c, J2), and the retry removes the rest and the tree - four more
+    /// removals, five of the six ever acknowledged, since the one the drop
+    /// landed on was executed by the server but never answered.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn live_ftp_queued_delete_survives_a_server_dropping_mid_delete() {
+        if std::env::var_os("SSHBOSS_LIVE_FTP").is_none() { return; }
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        struct Server(std::process::Child);
+        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        let tmp = std::env::temp_dir().join(format!("sshboss-live-ftp-drop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let remote = tmp.join("remote");
+        let tree = remote.join("tree");
+        std::fs::create_dir_all(tree.join("sub")).unwrap();
+        for (name, body) in [("a.txt", "a"), ("b.txt", "b"), ("c.txt", "c"), ("sub/d.txt", "d")] {
+            std::fs::write(tree.join(name), body).unwrap();
+        }
+        let server_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestFtpServer.py");
+        let child = Command::new("/usr/bin/python3").arg(server_path).env("SSHBOSS_TEST_ROOT", &remote).env("SSHBOSS_TEST_FTP_DROP_AFTER_DELE", "2").stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let mut server = Server(child);
+        let mut line = String::new();
+        BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let port: u16 = line.trim().strip_prefix("READY ").expect("FTP server failed to start").parse().unwrap();
+        let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+        let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
+        let local = tmp.join("local");
+        std::fs::create_dir_all(&local).unwrap();
+        let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "ftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": local.to_string_lossy(), "initial_dir": "/"}}))).await;
+        assert_eq!(open.status, 200, "{}", open.payload);
+        let id = open.payload["tab"]["id"].as_u64().unwrap();
+        let reply = svc.dispatch_async(request("/api/remote/delete", json!({"tab": id, "names": ["tree"], "recursive": true}))).await;
+        assert_eq!(reply.status, 200, "{}", reply.payload);
+        assert_eq!(reply.payload["queued"], json!(["tree"]), "{}", reply.payload);
+        let task_id = reply.payload["task_ids"][0].as_u64().expect("the queued delete names its row");
+        // The server removes the second file and ends the control connection
+        // without answering, so the client counted exactly the first one -
+        // whichever of the three the listing named first.
+        let failed = wait_for_task(&svc, "Failed").await;
+        assert_eq!(failed["direction"], "delete", "{failed}");
+        assert_eq!(failed["delete_removed"].as_u64().unwrap_or(0), 1, "one acknowledged removal before the drop: {failed}");
+        assert!(failed["retry_blocked_reason"].is_null(), "a stopped delete is retryable: {failed}");
+        let files_left = ["a.txt", "b.txt", "c.txt"].iter().filter(|name| tree.join(name).exists()).count();
+        assert_eq!(files_left, 2, "one file is gone and the drop took the second's answer: {failed}");
+        assert!(tree.join("sub").join("d.txt").exists() && tree.is_dir(), "the rest of the tree stays on the server");
+        // The control: a retry before the reconnect runs on the dead control
+        // connection.
+        assert!(svc.queue.retry(task_id));
+        wait_for_task(&svc, "Failed").await;
+        assert_eq!(["a.txt", "b.txt", "c.txt"].iter().filter(|name| tree.join(name).exists()).count(), 2);
+        let reconnected = svc.dispatch_async(request("/api/tabs/reconnect", json!({"tab": id}))).await;
+        assert_eq!(reconnected.status, 200, "{}", reconnected.payload);
+        assert!(svc.queue.retry(task_id));
+        let done = wait_for_task(&svc, "Completed").await;
+        let rest = done["delete_removed"].as_u64().unwrap_or(0);
+        // The server executed the removal the drop landed on, so four entries
+        // remain for the retry; five of the six are ever acknowledged.
+        assert_eq!(rest, 4, "the rest of the tree in four removals: {failed} {done}");
+        assert!(!tree.exists(), "the retry removed the tree");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    /// WebDAV opens a connection per request, so a server dropping one in
+    /// the middle of a queued tree delete needs no reconnect before the
+    /// retry. The fixture breaks the connection on the DELETE of one member
+    /// (`SSHBOSS_TEST_DROP_DELETE`) without removing it: the queued delete
+    /// fails having counted the member before it, and the retry alone - on
+    /// the same session, never reconnected - removes the rest and the
+    /// collection. The FTP and SFTP cases above need the tab back first;
+    /// this one is the contrast that says which protocols do.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn live_webdav_queued_delete_retries_on_the_same_session() {
+        if std::env::var_os("SSHBOSS_LIVE_WEBDAV").is_none() { return; }
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        struct Server(std::process::Child);
+        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        let tmp = tempfile::tempdir().unwrap();
+        let local = tmp.path().join("local");
+        std::fs::create_dir_all(&local).unwrap();
+        let server_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestDavServer.py");
+        let child = Command::new("/usr/bin/python3").arg(server_path)
+            .env("SSHBOSS_TEST_PORT", "0").env("SSHBOSS_TEST_DROP_DELETE", "/partial/b.txt")
+            .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let mut server = Server(child);
+        let mut line = String::new();
+        BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let port: u16 = line.trim().strip_prefix("READY ").expect("WebDAV server did not start").parse().unwrap();
+        let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+        let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
+        let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "dav", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": local, "initial_dir": "/"}}))).await;
+        assert_eq!(open.status, 200, "{}", open.payload);
+        let id = open.payload["tab"]["id"].as_u64().unwrap();
+        let session = svc.state.lock().unwrap().tabs.get(&id).unwrap().remote.as_ref().unwrap().clone();
+        session.mkdir("/partial").await.unwrap();
+        session.mkdir("/partial/sub").await.unwrap();
+        for (path, data) in [("/partial/a.txt", "a".as_slice()), ("/partial/b.txt", "b".as_slice()), ("/partial/sub/d.txt", "d".as_slice())] {
+            sshboss_proto::upload_bytes(session.as_ref(), path, data, Default::default()).await.unwrap();
+        }
+        let reply = svc.dispatch_async(request("/api/remote/delete", json!({"tab": id, "names": ["partial"], "recursive": true}))).await;
+        assert_eq!(reply.status, 200, "{}", reply.payload);
+        assert_eq!(reply.payload["queued"], json!(["partial"]), "{}", reply.payload);
+        let task_id = reply.payload["task_ids"][0].as_u64().expect("the queued delete names its row");
+        // a.txt went; the connection broke on b.txt's DELETE before anything
+        // was removed, and nothing after it was attempted.
+        let failed = wait_for_task(&svc, "Failed").await;
+        assert_eq!(failed["direction"], "delete", "{failed}");
+        assert_eq!(failed["delete_removed"].as_u64().unwrap_or(0), 1, "{failed}");
+        assert!(failed["retry_blocked_reason"].is_null(), "a stopped delete is retryable: {failed}");
+        assert!(session.stat("/partial/a.txt").await.unwrap().is_none());
+        assert!(session.stat("/partial/b.txt").await.unwrap().is_some() && session.stat("/partial/sub/d.txt").await.unwrap().is_some());
+        // No reconnect: the tab's session is the one that failed, and the
+        // retry opens its own connections.
+        assert!(svc.queue.retry(task_id));
+        let done = wait_for_task(&svc, "Completed").await;
+        assert_eq!(done["delete_removed"].as_u64().unwrap_or(0), 4, "b.txt, d.txt, sub and partial: {done}");
+        assert!(session.stat("/partial").await.unwrap().is_none(), "the retry removed the collection");
+        assert!(Arc::ptr_eq(&session, svc.state.lock().unwrap().tabs.get(&id).unwrap().remote.as_ref().unwrap()), "the tab was never reconnected");
+    }
+
     #[test]
     fn key_session_backup_includes_unreferenced_vault_keys_and_restores_without_fake_sites() {
         let source = tempfile::tempdir().unwrap();

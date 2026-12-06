@@ -164,3 +164,31 @@ again - the control shows exactly that failure. The row
 about what is not re-bound is rewritten to what is. First run: the lane on
 this pull request.
 
+### J3 — FTP needs the tab back; WebDAV does not
+
+The FTP fixture gets `SSHBOSS_TEST_FTP_DROP_AFTER_DELE=n`: a handler subclass
+whose `ftp_DELE`/`ftp_RMD` remove through the server's own
+`run_as_current_user`, count successes under a lock, and on exactly the nth
+call `close()` the control connection without a reply (pyftpdlib 2.0.1's
+`FTPHandler.close` disconnects without answering; the lane runs ubuntu-24.04).
+`live_ftp_queued_delete_survives_a_server_dropping_mid_delete` is the SFTP
+case's shape over FTP: one acknowledged removal before the drop (the listing's
+order decides which file, so the case counts the files left), the tree stays,
+the control retry on the dead connection fails again, the reconnect re-binds,
+the retry removes the four remaining entries - five of six ever acknowledged.
+
+The WebDAV fixture's `SSHBOSS_TEST_DROP_DELETE` used to break the connection
+on *every* DELETE of the marked path, which a retry would have tripped again;
+it now does so once, through the store object the fixture already keeps its
+"drop the next GET" in. Run here against curl before the case was written
+against it: the marked DELETE met an empty reply, the second was answered
+204, the collection's DELETE was refused 409 with a member still inside.
+`live_webdav_queued_delete_retries_on_the_same_session` queues a tree delete
+of a three-member collection: the row fails with one removal counted and
+`b.txt` still on the server; the retry *alone* completes with four removals,
+and the tab's session is the same object it was - never reconnected. That is
+the contrast the two protocols needed: a control connection or a transport
+has to come back before a retry can run, a per-request HTTP connection does
+not. S3 is per-request like WebDAV and keeps its mock-only case; the row says
+so. First run: the lane on this pull request.
+
