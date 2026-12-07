@@ -781,11 +781,13 @@ impl SessionLogger {
         let mut buf = format!("{indent}<call>\n");
         Self::push_param(&mut buf, indent, "command", &censored_for_log(command));
         Self::push_param(&mut buf, indent, "destination", destination);
+        // A called command's output is recorded as it came, with secret
+        // settings redacted the way every diagnostic is.
         if !output.is_empty() {
-            Self::push_param(&mut buf, indent, "output", output);
+            Self::push_param(&mut buf, indent, "output", &redact_diagnostic_secrets(output));
         }
         if !error_output.is_empty() {
-            Self::push_param(&mut buf, indent, "erroroutput", error_output);
+            Self::push_param(&mut buf, indent, "erroroutput", &redact_diagnostic_secrets(error_output));
         }
         Self::push_param(&mut buf, indent, "exitcode", &exit_code.to_string());
         Self::push_result(&mut buf, indent, result);
@@ -1137,6 +1139,27 @@ mod tests {
     }
 
     #[test]
+    fn xml_log_call_output_is_recorded_with_secret_settings_redacted() {
+        let tmp = std::env::temp_dir().join(format!("sshboss_xmllog_call_{}.xml", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        {
+            let mut logger = SessionLogger::open(None, 0, false, None, Some(&tmp), true, "/").unwrap();
+            logger.begin_command_group("call env");
+            logger.record_call("env | grep -i key", "/", "AWS_SECRET_ACCESS_KEY=abc123\nHOME=/home/bob",
+                "curl -u admin:s3cr3t https://x", 1, Ok(()));
+            logger.end_command_group();
+        }
+        let xml = std::fs::read_to_string(&tmp).unwrap();
+        let _ = std::fs::remove_file(&tmp);
+        assert!(xml.contains("AWS_SECRET_ACCESS_KEY=***"), "{xml}");
+        assert!(xml.contains("HOME=/home/bob"), "{xml}");
+        assert!(xml.contains("-u ***"), "{xml}");
+        for secret in ["abc123", "s3cr3t", "admin"] {
+            assert!(!xml.contains(secret), "{secret} leaked: {xml}");
+        }
+    }
+
+    #[test]
     fn xml_log_shared_writers_preserve_concurrent_records() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("shared.xml");
@@ -1225,5 +1248,39 @@ mod tests {
         assert!(appended.contains("🚀"));
         assert!(appended.contains("/new-folder"));
         assert!(appended.ends_with("</session>\n"));
+    }
+
+    #[test]
+    fn secret_settings_are_redacted_by_their_key_name_in_every_spelling() {
+        // The session store's INI keys, an environment variable, an HTTP
+        // header and a JSON member: one rule for every spelling of a secret.
+        let ini = "Malformed line: Password=hunter2 proxy_password=p-1 tunnel_passphrase=t-1";
+        assert_eq!(crate::script_params::redact_diagnostic_secrets(ini),
+            "Malformed line: Password=*** proxy_password=*** tunnel_passphrase=***");
+        let env = crate::script_params::redact_diagnostic_secrets("spawned with AWS_SECRET_ACCESS_KEY=abc123 and GH_TOKEN=ghp_x remaining");
+        assert_eq!(env, "spawned with AWS_SECRET_ACCESS_KEY=*** and GH_TOKEN=*** remaining");
+        let header = crate::script_params::redact_diagnostic_secrets("Authorization: Basic dXNlcjpwYXNz Proxy-Authorization: Bearer xyz");
+        assert_eq!(header, "Authorization: *** Proxy-Authorization: ***");
+        let json = crate::script_params::redact_diagnostic_secrets(r#"body {"api_key":"k-1","user":"bob"} kept"#);
+        assert_eq!(json, r#"body {"api_key":***,"user":"bob"} kept"#);
+        // A bare switch's value goes the same way.
+        assert_eq!(crate::script_params::redact_diagnostic_secrets("curl -u admin:s3cr3t https://x --password hunter2"),
+            "curl -u *** https://x --password ***");
+        // Prose that merely mentions a secret is left alone.
+        for untouched in ["the password was rejected", "Password policy: strict", "at 12:30",
+                          "sftp://host:22/path", "user bob connected", "switch: -password"] {
+            assert_eq!(crate::script_params::redact_diagnostic_secrets(untouched), untouched);
+        }
+    }
+
+    #[test]
+    fn a_bare_secret_switch_censors_the_next_word() {
+        assert_eq!(crate::script_params::censored_for_log("call curl -u admin:s3cr3t https://example.test/"),
+            "call curl -u *** https://example.test/");
+        assert_eq!(crate::script_params::censored_for_log("call tool --password hunter2 --proxy-user u:p -passphrase=key -pw x"),
+            "call tool --password *** --proxy-user *** -passphrase=*** -pw ***");
+        // the same words in prose are not switches
+        assert_eq!(crate::script_params::censored_for_log("user bob connected with password policy"),
+            "user bob connected with password policy");
     }
 }

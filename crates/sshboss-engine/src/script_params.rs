@@ -463,40 +463,159 @@ pub fn tokenize_script_line(line: &str) -> Result<Vec<String>, String> {
 /// Redacts inline URL passwords (`scheme://user:secret@host`) and secret switches/rawsettings
 /// (`-password=...`, `-passphrase=...`, `ProxyPassword=...`, `TunnelPassword=...`, `TunnelPassphrase=...`,
 /// `S3SessionToken=...`) before writing to action or diagnostic logs.
-pub fn censored_for_log(line: &str) -> String {
-    let Ok(tokens) = tokenize_script_line(line) else {
-        return mask_url_credentials_inline(line);
-    };
-    let mut out = Vec::with_capacity(tokens.len());
-    for tok in tokens {
-        out.push(censor_single_token(&tok));
+/// Switches whose *next* word is the secret (`-password hunter2`, curl's
+/// `-u user:pass`, `--proxy-user u:p`), for the token-wise censor: a value
+/// written after a bare switch is not a setting of the form `key=value`.
+const BARE_SECRET_SWITCHES: &[&str] = &[
+    "password", "passwd", "pw", "passphrase", "proxy-password", "proxy-passphrase",
+    "user", "proxy-user", "u", "token", "api-token", "secret", "private-key",
+];
+
+/// Only a switch (`-password`, `--proxy-user`, `/passphrase`) takes the next
+/// word as its value; the same word in prose names no secret.
+fn bare_secret_switch(token: &str) -> bool {
+    if !token.starts_with(['-', '/']) {
+        return false;
     }
-    out.join(" ")
+    let bare = token.trim_start_matches(['-', '/']).to_ascii_lowercase();
+    BARE_SECRET_SWITCHES.contains(&bare.as_str())
 }
 
-const SECRET_SWITCH_PREFIXES: &[&str] = &[
-        "-password=",
-        "/password=",
-        "-password:",
-        "/password:",
-        "-passphrase=",
-        "/passphrase=",
-        "-passphrase:",
-        "/passphrase:",
-        "proxypassword=",
-        "tunnelpassword=",
-        "tunnelpasswordplain=",
-        "tunnelpassphrase=",
-        "tunnelpassphraseplain=",
-        "s3sessiontoken=",
-    ];
+/// How many words the value of the named secret occupies - the scheme and
+/// its credential for an `Authorization`-style header, one for everything
+/// else - or `None` when the name is not a secret's. The name may carry
+/// leading dashes, slashes or quotes, and the rule is the one the vault
+/// import applies to field names, so the two never disagree about what a
+/// secret is called: the script's switches (`-Password=`, `/passphrase:`),
+/// the session store's INI keys (`proxy_password=`, `tunnel_passphrase=`),
+/// an environment variable (`AWS_SECRET_ACCESS_KEY=`), an HTTP header
+/// (`Authorization:`), a JSON member (`"api_key":`).
+fn secret_key_words(key: &str) -> Option<usize> {
+    let key = key.trim_start_matches(['-', '/', '"', '\\']).to_ascii_lowercase();
+    if key.contains("authorization") {
+        return Some(2);
+    }
+    (key.contains("password")
+        || key.contains("passwd")
+        || key.contains("passphrase")
+        || key.contains("secret")
+        || key.contains("token")
+        || key.contains("credential")
+        || key.contains("api_key")
+        || key.contains("apikey")
+        || (key.contains("private") && key.contains("key")))
+    .then_some(1)
+}
 
-fn censor_single_token(tok: &str) -> String {
-    let lower = tok.to_ascii_lowercase();
-    for &prefix in SECRET_SWITCH_PREFIXES {
-        if lower.starts_with(prefix) {
-            return format!("{}***", &tok[..prefix.len()]);
+/// A secret setting at the start of some text: `prefix_len` covers the name,
+/// the separator and any spaces, `value_len` the value, `words` how many
+/// words that value is.
+struct SecretSetting {
+    prefix_len: usize,
+    value_len: usize,
+    words: usize,
+}
+
+/// Length of a secret setting's value in `rest`: a quoted value through its
+/// closing quote (a backslash escapes the next character; an unterminated
+/// quote runs to the end, retaining none of it), else `words` whitespace-
+/// separated words.
+fn secret_value_len(rest: &str, words: usize) -> usize {
+    let mut chars = rest.char_indices();
+    match chars.next() {
+        Some((_, quote @ ('"' | '\'' ))) => {
+            let mut escaped = false;
+            for (i, c) in chars {
+                if escaped {
+                    escaped = false;
+                    continue;
+                }
+                if c == '\\' {
+                    escaped = true;
+                    continue;
+                }
+                if c == quote {
+                    return i + c.len_utf8();
+                }
+            }
+            rest.len()
         }
+        Some(_) => {
+            let mut len = 0;
+            let mut rest = rest;
+            for word in 0..words {
+                let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+                len += end;
+                rest = &rest[end..];
+                if word + 1 == words {
+                    break;
+                }
+                let spaces = rest.len() - rest.trim_start().len();
+                if spaces == 0 {
+                    break;
+                }
+                len += spaces;
+                rest = &rest[spaces..];
+            }
+            len
+        }
+        None => 0,
+    }
+}
+
+/// The secret setting `text` starts with, when it starts with a name made
+/// of setting characters, then `=` or `:`, then the value. Nothing else
+/// qualifies: prose that merely mentions a password is left alone.
+fn secret_setting_at(text: &str) -> Option<SecretSetting> {
+    let key_len = text
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-' | '/' | '"'))
+        .map(char::len_utf8)
+        .sum::<usize>();
+    let key = &text[..key_len];
+    let words = secret_key_words(key)?;
+    let separator = text[key_len..].chars().next()?;
+    if !matches!(separator, '=' | ':') {
+        return None;
+    }
+    let after = &text[key_len + separator.len_utf8()..];
+    let spaces = after.len() - after.trim_start_matches(' ').len();
+    let value_len = secret_value_len(&after[spaces..], words);
+    Some(SecretSetting { prefix_len: key_len + separator.len_utf8() + spaces, value_len, words })
+}
+
+/// A bare secret switch followed by its value at the start of `text`, or
+/// `None` when the word is no switch or nothing follows it.
+fn bare_secret_setting_at(text: &str) -> Option<SecretSetting> {
+    let switch_len = text.find(char::is_whitespace).unwrap_or(text.len());
+    if !bare_secret_switch(&text[..switch_len]) {
+        return None;
+    }
+    let after = &text[switch_len..];
+    let spaces = after.len() - after.trim_start_matches(' ').len();
+    let value_len = secret_value_len(&after[spaces..], 1);
+    (value_len > 0).then_some(SecretSetting { prefix_len: switch_len + spaces, value_len, words: 1 })
+}
+
+/// Words after `tok` that are its secret: one after a bare switch, or the
+/// value of a secret setting whose own token carries none (`password=`,
+/// `Authorization:`).
+fn secret_words_after(tok: &str) -> usize {
+    if bare_secret_switch(tok) {
+        return 1;
+    }
+    match secret_setting_at(tok) {
+        Some(setting) if setting.value_len == 0 && setting.prefix_len == tok.len() => setting.words,
+        _ => 0,
+    }
+}
+
+/// The token with any secret setting in it reduced to `key=***`, and any
+/// URL credential masked; a token that masked to several words is quoted
+/// the way the script would write it.
+fn censor_single_token(tok: &str) -> String {
+    if let Some(setting) = secret_setting_at(tok).filter(|setting| setting.value_len > 0) {
+        return format!("{}***", &tok[..setting.prefix_len]);
     }
     let masked = mask_url_credentials_inline(tok);
     if masked.contains(' ') {
@@ -506,41 +625,52 @@ fn censor_single_token(tok: &str) -> String {
     }
 }
 
-/// Redact recognized secret switches embedded in diagnostic prose while
+/// Mask a script line's secrets for the log: every secret setting by its
+/// name, the word after a bare secret switch, and URL credentials.
+pub fn censored_for_log(line: &str) -> String {
+    let Ok(tokens) = tokenize_script_line(line) else {
+        return mask_url_credentials_inline(line);
+    };
+    let mut out = Vec::with_capacity(tokens.len());
+    // The word(s) after a bare switch, or after a `key=` carrying no value
+    // of its own, are the secret itself.
+    let mut censor_next = 0;
+    for tok in tokens {
+        if censor_next > 0 {
+            out.push("***".to_string());
+            censor_next -= 1;
+            continue;
+        }
+        censor_next = secret_words_after(&tok);
+        out.push(censor_single_token(&tok));
+    }
+    out.join(" ")
+}
+
+/// Redact recognized secret settings embedded in diagnostic prose while
 /// preserving surrounding text. This is deliberately conservative for
 /// unterminated quoted values: the remainder of the input is not logged.
 pub fn redact_diagnostic_secrets(text: &str) -> String {
     let masked = mask_url_credentials_inline(text);
-    let lower = masked.to_ascii_lowercase();
     let mut out = String::with_capacity(masked.len());
     let mut pos = 0;
     while pos < masked.len() {
-        let boundary = pos == 0 || masked[..pos].chars().next_back().is_some_and(|c| c.is_whitespace() || matches!(c, '(' | '[' | '{' | '\'' | '"'));
-        let prefix = if boundary { SECRET_SWITCH_PREFIXES.iter().find(|prefix| lower[pos..].starts_with(**prefix)) } else { None };
-        if let Some(prefix) = prefix {
-            let value_start = pos + prefix.len();
-            out.push_str(&masked[pos..value_start]);
-            out.push_str("***");
-            let rest = &masked[value_start..];
-            pos = if let Some(quote) = rest.chars().next().filter(|c| *c == '\'' || *c == '"') {
-                // Retain no quoted contents. A backslash can escape the next
-                // character; a missing closing quote consumes the remainder.
-                let mut end = rest.len();
-                let mut escaped = false;
-                for (i, c) in rest[quote.len_utf8()..].char_indices() {
-                    if escaped { escaped = false; continue; }
-                    if c == '\\' { escaped = true; continue; }
-                    if c == quote { end = quote.len_utf8() + i + c.len_utf8(); break; }
-                }
-                value_start + end
-            } else {
-                value_start + rest.find(|c: char| c.is_whitespace()).unwrap_or(rest.len())
-            };
-        } else {
-            let c = masked[pos..].chars().next().unwrap();
-            out.push(c);
-            pos += c.len_utf8();
+        let boundary = pos == 0 || masked[..pos].chars().next_back().is_some_and(|c| c.is_whitespace() || matches!(c, '(' | '[' | '{' | '\'' | '"' | ',' | ';'));
+        let rest = &masked[pos..];
+        if boundary {
+            let setting = secret_setting_at(rest)
+                .or_else(|| bare_secret_setting_at(rest))
+                .filter(|setting| setting.value_len > 0);
+            if let Some(setting) = setting {
+                out.push_str(&rest[..setting.prefix_len]);
+                out.push_str("***");
+                pos += setting.prefix_len + setting.value_len;
+                continue;
+            }
         }
+        let c = rest.chars().next().expect("pos is on a char boundary");
+        out.push(c);
+        pos += c.len_utf8();
     }
     out
 }

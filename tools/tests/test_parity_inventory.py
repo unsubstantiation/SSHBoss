@@ -1237,5 +1237,59 @@ class SuiteRegistryTest(unittest.TestCase):
         self.assertIn("service", row["verified_on"]["linux"])
 
 
+    def test_the_action_log_redaction_is_pinned(self):
+        """Audit 49700ea, L3: the action log's redaction is by name.
+
+        The censor knows a secret setting by its name - the same markers the
+        vault import applies to field names - in any spelling, with the value
+        one word or one quoted string (two for an Authorization header), and
+        the word after a bare secret switch; the old list of switch spellings
+        is gone. A called command's output and error output go through the
+        diagnostic redaction. The store's malformed-line refusal names the
+        line's number and never repeats the line. The cases are plain unit
+        tests on every platform, and the ledger row names them.
+        """
+        params = (ROOT / "crates/sshboss-engine/src/script_params.rs").read_text(encoding="utf-8")
+        xml_log = (ROOT / "crates/sshboss-engine/src/xml_log.rs").read_text(encoding="utf-8")
+        store = (ROOT / "crates/sshboss-engine/src/session_store.rs").read_text(encoding="utf-8")
+        service = (ROOT / "crates/sshboss-service/src/lib.rs").read_text(encoding="utf-8")
+        self.assertNotIn("SECRET_SWITCH_PREFIXES", params, "the list of switch spellings is gone")
+        rule = params[params.index("fn secret_key_words("):params.index("struct SecretSetting")]
+        for marker in ["password", "passwd", "passphrase", "secret", "token", "credential", "api_key"]:
+            self.assertIn(marker, rule, "the censor knows " + marker)
+        vault = service[service.index("fn is_sensitive_vault_field("):service.index("fn is_local_path_vault_field(")]
+        for marker in ["password", "passphrase", "secret", "token"]:
+            # what the vault import and the censor call a secret agree
+            self.assertIn(marker, rule, marker)
+            self.assertIn(marker, vault, marker)
+        self.assertIn('return Some(2);', rule, "an Authorization header's value is scheme and credential")
+        self.assertIn("const BARE_SECRET_SWITCHES", params)
+        self.assertIn("censor_next = secret_words_after(&tok);", params, "the word after a bare switch is censored")
+        record_call = xml_log[xml_log.index("pub fn record_call("):xml_log.index("pub fn record_ls(")]
+        self.assertEqual(record_call.count("&redact_diagnostic_secrets("), 2, "a call's output and error output are redacted")
+        self.assertNotIn("Malformed session store line: {trimmed}", store, "the refusal does not repeat the line")
+        self.assertIn("Malformed session store line {}: a setting outside a section, or without '='", store)
+        self.assertIn("index + 1", store[store.index("for (index, raw_line) in"):][:3000], "the line's number is named")
+        self.assertIn("fn malformed_store_is_not_treated_as_empty_and_old_ftps_modes_migrate()", store)
+        store_cases = store[store.index("fn malformed_store_is_not_treated_as_empty_and_old_ftps_modes_migrate()"):]
+        self.assertIn('Password hunter2', store_cases[:4000], "the case feeds a credential the parser did not recognise")
+        self.assertIn('!malformed.contains("hunter2")', store_cases[:4000], "and the refusal keeps it out")
+        for name in ["secret_settings_are_redacted_by_their_key_name_in_every_spelling",
+                     "a_bare_secret_switch_censors_the_next_word",
+                     "xml_log_call_output_is_recorded_with_secret_settings_redacted"]:
+            self.assertIn("fn " + name + "()", xml_log, name)
+        inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        row = next(r for r in inventory["capabilities"] if r["id"] == "automation.xml-action-log")
+        for name in ["xml_log_call_output_is_recorded_with_secret_settings_redacted",
+                     "secret_settings_are_redacted_by_their_key_name_in_every_spelling",
+                     "a_bare_secret_switch_censors_the_next_word"]:
+            self.assertIn(name, row["checks"]["engine-xml"], name)
+        self.assertIn("49700ea (L3)", row["gap"])
+        self.assertIn("engine-xml", row["verified_on"]["linux"])
+        self.assertIn("engine-xml", row["verified_on"]["windows"])
+        for source in ["crates/sshboss-engine/src/script_params.rs", "crates/sshboss-engine/src/session_store.rs"]:
+            self.assertIn(source, row["source"], source)
+
+
 if __name__ == "__main__":
     unittest.main()

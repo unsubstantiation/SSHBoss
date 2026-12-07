@@ -98,7 +98,7 @@
           "engine-ftp-ascii": "Loopback FTP STOU text upload through the engine, including conversion, progress and refusal of conflicting destination guards.",
           "engine-conditional-resume": "crates/sshboss-engine/tests/ordinary_conditional_resume.rs - loopback WebDAV and S3 conditional prefix comparison, stale and weak ETag refusal, concurrent source change and direct partial refusal.",
           "engine-watcher": "crates/sshboss-engine/src/keepuptodate.rs - native watcher installation failure injected into the engine and timed fallback synchronization against a local destination.",
-          "engine-xml": "crates/sshboss-engine/src/xml_log.rs - XML and text logging unit tests, including multiple credential-bearing URLs in failure messages.",
+          "engine-xml": "crates/sshboss-engine/src/xml_log.rs - XML and text logging unit tests, including multiple credential-bearing URLs in failure messages, and the censor's own cases: secret settings by name in every spelling, the word after a bare secret switch, and a called command's output redacted.",
           "platform-signals": "crates/sshboss-platform/tests/signal_handling.rs - process-isolated Unix signal tests for interrupted and resize flags and restored SIGINT/SIGTERM default dispositions.",
           "platform-saf": "crates/sshboss-platform/src/lib.rs - the platform crate's own cases: the SAF document-URI parser and the granted-folder LocalFs, plus a DocumentsProvider fixture with opaque ids, two grants, revocation, a listed-then-refused document, a size that disagrees with its bytes, duplicate display names and a concurrent creator, which is what reaches the paths a provider that is not shared storage takes.",
           "engine-sync": "crates/sshboss-engine/src/sync_planner.rs - the synchronization planner's own cases: the decision a pair of existing entries produces, including a side that reports no timestamp, the entry-name and case-alias refusals and the baseline state format.",
@@ -188,7 +188,7 @@
           "engine-ftp-ascii": "Loopback FTP STOU text upload through the engine, including conversion, progress and refusal of conflicting destination guards.",
           "engine-conditional-resume": "crates/sshboss-engine/tests/ordinary_conditional_resume.rs - loopback WebDAV and S3 conditional prefix comparison, stale and weak ETag refusal, concurrent source change and direct partial refusal.",
           "engine-watcher": "crates/sshboss-engine/src/keepuptodate.rs - native watcher installation failure injected into the engine and timed fallback synchronization against a local destination.",
-          "engine-xml": "crates/sshboss-engine/src/xml_log.rs - XML and text logging unit tests, including multiple credential-bearing URLs in failure messages.",
+          "engine-xml": "crates/sshboss-engine/src/xml_log.rs - XML and text logging unit tests, including multiple credential-bearing URLs in failure messages, and the censor's own cases: secret settings by name in every spelling, the word after a bare secret switch, and a called command's output redacted.",
           "platform-saf": "crates/sshboss-platform/src/lib.rs - the platform crate's own cases, including the granted-folder LocalFs and the DocumentsProvider fixture with opaque ids, revocation and duplicate display names.",
           "engine-sync": "crates/sshboss-engine/src/sync_planner.rs - the synchronization planner's own cases: the decision a pair of existing entries produces, including a side that reports no timestamp, the entry-name and case-alias refusals and the baseline state format.",
           "shell-bridge": "crates/sshboss-tauri/src/lib.rs - the shell's own IPC bridge: what a WebView envelope reaches, the incoming-share hand-off (a staged path is published into a manifest before it is acknowledged, so a blocked publication is retried by the next poll instead of forgotten), the launch-URL queue's bound, and the desktop no-ops for the Android-only bridges.",
@@ -295,7 +295,7 @@
           "ui-transfer-status": "node --test tests/*.test.mjs in `npm --prefix ui test`: the terminal's transfer strip, read from the queue rows the service reports",
           "service-terminal": "crates/sshboss-service/src/terminal_bridge.rs - the bridge between the page's embedded terminal and the shell it opened: a prompt split across reads is recognized only after input and only once per submission, at every byte boundary, and the bridge refuses control characters and cancels on Ctrl-C.",
           "platform-signals": "crates/sshboss-platform/tests/signal_handling.rs - process-isolated Unix signal tests for interrupted and resize flags and restored SIGINT/SIGTERM default dispositions.",
-          "engine-xml": "crates/sshboss-engine/src/xml_log.rs - XML and text logging unit tests, including multiple credential-bearing URLs in failure messages.",
+          "engine-xml": "crates/sshboss-engine/src/xml_log.rs - XML and text logging unit tests, including multiple credential-bearing URLs in failure messages, and the censor's own cases: secret settings by name in every spelling, the word after a bare secret switch, and a called command's output redacted.",
           "engine-dav-ascii": "Conditional ASCII upload via engine and loopback WebDAV, including stale ETag refusal; exercised in Linux CI.",
           "engine-ftp-ascii": "Loopback FTP STOU text upload through the engine, including conversion, progress and refusal of conflicting destination guards.",
           "engine-conditional-resume": "crates/sshboss-engine/tests/ordinary_conditional_resume.rs - loopback WebDAV and S3 conditional prefix comparison, stale and weak ETag refusal, concurrent source change and direct partial refusal.",
@@ -4560,7 +4560,9 @@
         "crates/sshboss-engine/src/xml_log.rs",
         "crates/sshboss-service/src/queue.rs",
         "crates/sshboss-service/src/lib.rs",
-        "docs/remaining-parity-priorities.md"
+        "docs/remaining-parity-priorities.md",
+        "crates/sshboss-engine/src/script_params.rs",
+        "crates/sshboss-engine/src/session_store.rs"
       ],
       "checks": {
         "engine-script": [
@@ -4575,7 +4577,10 @@
           "multiline_quoted_diagnostic_secrets_are_redacted_before_xml_line_splitting",
           "xml_log_rejects_incomplete_existing_file_without_truncating_it",
           "xml_log_filters_invalid_xml_characters_in_names_and_errors",
-          "xml_log_shared_writers_preserve_concurrent_records"
+          "xml_log_shared_writers_preserve_concurrent_records",
+          "xml_log_call_output_is_recorded_with_secret_settings_redacted",
+          "secret_settings_are_redacted_by_their_key_name_in_every_spelling",
+          "a_bare_secret_switch_censors_the_next_word"
         ],
         "service": [
           "queue_and_gui_xml_records_share_a_lock_and_preserve_existing_log",
@@ -4600,7 +4605,7 @@
           "service-queue"
         ]
       },
-      "gap": "The XML action log is written in SSHBoss's own `urn:sshboss:session:1.0` namespace and validated against `docs/sshboss-session-1.0.xsd`, which is derived locally from the pinned upstream emitter - the element shape is that design, the identifier is this program's. Linux live WebDAV upload/download and GUI service samples are schema-checked; other real-server operations and Android schema behavior remain unverified. Logging stays best-effort in the sense that matters to the operation - a record that cannot be written never fails it - and the report of a dropped record runs in every job that runs the service suite: `a_queue_record_that_cannot_be_written_reaches_the_same_user_log` drives an unwritable path, asserts nothing is said until the page asks for the queue, asserts one error naming the reason, and asserts a second poll does not repeat it. What no case can produce is a process that dies between an operation and its record - that still leaves no reason anywhere - and concurrent external writers, crashes and I/O failure can still cause loss or malformed logs. The log is not a tamper-proof audit trail: its owner and any administrator can edit, truncate or redirect it, including through the preference that names the path. Secret redaction is not exhaustive.",
+      "gap": "The XML action log is written in SSHBoss's own `urn:sshboss:session:1.0` namespace and validated against `docs/sshboss-session-1.0.xsd`, which is derived locally from the pinned upstream emitter - the element shape is that design, the identifier is this program's. Linux live WebDAV upload/download and GUI service samples are schema-checked; other real-server operations and Android schema behavior remain unverified. Logging stays best-effort in the sense that matters to the operation - a record that cannot be written never fails it - and the report of a dropped record runs in every job that runs the service suite: `a_queue_record_that_cannot_be_written_reaches_the_same_user_log` drives an unwritable path, asserts nothing is said until the page asks for the queue, asserts one error naming the reason, and asserts a second poll does not repeat it. What no case can produce is a process that dies between an operation and its record - that still leaves no reason anywhere - and concurrent external writers, crashes and I/O failure can still cause loss or malformed logs. The log is not a tamper-proof audit trail: its owner and any administrator can edit, truncate or redirect it, including through the preference that names the path. Secret redaction is not exhaustive. Since audit 49700ea (L3) the redaction is by name rather than by a list of switch spellings: any setting whose name is a secret's - `password`, `passwd`, `passphrase`, `secret`, `token`, `credential`, `api_key`, `authorization`, a private key - loses its value whatever the spelling, be it a script switch (`-Password=`), a stored session's INI key (`proxy_password=`), an environment variable (`AWS_SECRET_ACCESS_KEY=`), an HTTP header (`Authorization: Basic ...`, scheme and credential together) or a JSON member (`\"api_key\":`), quoted values included; the word after a bare secret switch (`-password x`, curl's `-u user:pass`) goes the same way; a called command's output and error output are redacted like every other diagnostic the logger writes; and the store's refusal of a malformed line names the line's number instead of repeating the line, which may hold a credential in a form the parser did not recognise. The rule is the one the vault import applies to field names, so the two never disagree about what a secret is called. What stays open is what the sentence above says: redaction recognizes shapes, not meaning - a credential written in a shape none of the rules know (a bare word after `call echo`, a value under a name that is not a secret's) is logged as it came.",
       "acceptance": [
         "Validate additional supported GUI operations and failures against real protocol fixtures and independent consumers, in this program's own namespace.",
         "Exercise the failure report on a desktop host and on Android where applicable - the queue's drained reason and the per-path deduplication - while crash and interprocess handling stay open, and the log is never treated as a reliable audit trail."
