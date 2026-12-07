@@ -716,7 +716,11 @@ mod tests {
         let safe = redact_diagnostic_secrets(message);
         assert_eq!(safe, "échec (-Password=***) ProxyPassword=*** /passphrase:*** S3SessionToken=*** end");
         assert_eq!(redact_diagnostic_secrets("failed -password=\"unfinished secret"), "failed -password=***");
-        assert_eq!(redact_diagnostic_secrets("prefixProxyPassword=ordinary"), "prefixProxyPassword=ordinary");
+        // A name that merely contains a secret word is still a secret's name -
+        // the vault's rule - so its value is hidden too; only the prose
+        // around a setting is left alone.
+        assert_eq!(redact_diagnostic_secrets("prefixProxyPassword=ordinary"), "prefixProxyPassword=***");
+        assert_eq!(redact_diagnostic_secrets("the password was rotated; see ProxyPassword=hidden"), "the password was rotated; see ProxyPassword=***");
         assert_eq!(redact_diagnostic_secrets("open sftp://user:urlsecret@example.com/ -password=secret"), "open sftp://user:***@example.com/ -password=***");
     }
 
