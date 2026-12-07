@@ -1834,6 +1834,10 @@ impl ScpSession {
                 .await
                 .map_err(|e| ProtoError::Transport(format!("Failed to start '{cmd}': {e}")))?;
             let mut stream = channel.into_stream();
+            // `scp -f` answers the sink's first byte before it sends
+            // anything (`response()` ahead of `source()` in scp.c), so the
+            // sink speaks first or both wait for each other for good.
+            scp_write_ack(&mut stream).await?;
             receive_scp_tree(&mut stream, local_dir, options).await.map(Some)
         }
         .await;

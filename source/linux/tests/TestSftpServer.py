@@ -514,6 +514,16 @@ def handle(client):
             # the shell thread is still publishing its exit status/EOF.
             for thread in server.exec_threads + server.shell_threads:
                 thread.join(timeout=10)
+            # A client may run one command per channel over the same
+            # connection - the SCP protocol's `ls`, `find` and `scp -f` are
+            # separate execs, each opened after the last one closed - and
+            # closing the transport here dropped that client mid-session.
+            # As with sshd, the connection is the client's to close: it is
+            # torn down when the client goes away, not when a channel does.
+            while transport.is_active():
+                time.sleep(0.05)
+            for thread in server.exec_threads + server.shell_threads:
+                thread.join(timeout=10)
     except Exception as exc:  # noqa
         print("server error:", exc, file=sys.stderr)
     finally:

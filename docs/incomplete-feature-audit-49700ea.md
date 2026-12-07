@@ -237,6 +237,32 @@ now waits for the task queued after a recorded count, and a transfer that
 does not settle within 60 s names the queue and every exec the fixture
 had reported.
 
+That panic then showed the download arm's task at `Running` with nothing
+exec'd, lane after lane (47788220122, 47795713265, 47802747671 - the
+first and last of these also cost a round each to a type error in the
+panic itself). The collector had been the blind spot: it only saw lines a
+`reports()` call read, and no call precedes the first `settle`, so the
+empty list was the harness's, not the fixture's. Reproduced locally
+against the fixture with its own venv (paramiko 5.1, OpenSSH 9.2 `scp`),
+the arm has two causes, one in each house. The fixture's `handle()`
+accepted the connection's first channel, waited for that one channel to
+close and then closed the transport: the SCP tab's handler-side `ls`
+closed its channel, the fixture dropped the connection, and the queue's
+next `open_session_channel` went out on a dying transport - the
+"connection_lost" L1 saw. SFTP tabs never met it (one subsystem channel
+for the session's life). The connection is the client's to close now, as
+with `sshd`. And the product: upstream `scp -f` reads one byte before it
+sends anything (`response()` ahead of `source()` in `scp.c`), the byte
+`sink()` writes first; `download_tree` never wrote it, so the real source
+and my sink waited on each other for good - the unit cases had the
+handshake in their own harness, which is why they were green. It writes
+it now, as `upload_tree` has always read it. With both in place the real
+`scp -O -r -p` client moves the tree through the fixture both ways with
+the times intact, which is the reference the live case measures the Rust
+sink against. The case's collector is a reader thread now: a transfer
+that does not settle names every exec so far, and a missing report fails
+in 60 s instead of blocking the case for good.
+
 ### L2 — SOCKS4/4a through a real proxy
 
 `source/linux/tests/TestProxyServer.py` gains the SOCKS4 and SOCKS4a

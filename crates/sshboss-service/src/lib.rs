@@ -22943,28 +22943,50 @@ mod tests {
         use zeroize::Zeroizing;
         struct Server(std::process::Child);
         impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
-        // Every line the fixture reported so far, so a transfer that does
-        // not settle can say what the tab had exec'd up to then.
-        let execed = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
-        /// The fixture's lines up to and including the first that holds `needle`.
-        fn reports(out: &mut BufReader<ChildStdout>, needle: &str, execed: &std::cell::RefCell<Vec<String>>) -> Vec<String> {
-            let mut seen = Vec::new();
-            for _ in 0..40 {
+        // Every line the fixture reports, read as it arrives by a thread of
+        // its own, so a transfer that does not settle can say what the tab
+        // had exec'd up to then - and a report that never comes fails in 60 s
+        // instead of blocking the case for good. `read` is how many of the
+        // lines the case has consumed.
+        type Reported = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+        fn reported(stdout: ChildStdout) -> Reported {
+            let lines = Reported::default();
+            let sink = std::sync::Arc::clone(&lines);
+            std::thread::spawn(move || {
+                let mut out = BufReader::new(stdout);
                 let mut line = String::new();
-                if out.read_line(&mut line).unwrap() == 0 { break; }
-                let line = line.trim().to_string();
-                let hit = line.contains(needle);
-                seen.push(line.clone());
-                execed.borrow_mut().push(line);
-                if hit { break; }
+                while out.read_line(&mut line).unwrap_or(0) != 0 {
+                    sink.lock().unwrap().push(line.trim().to_string());
+                    line.clear();
+                }
+            });
+            lines
+        }
+        /// The fixture's lines from the first unread one up to and including
+        /// the first that holds `needle`; the unread count moves past them.
+        fn reports(reported: &Reported, read: &mut usize, needle: &str) -> Vec<String> {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            loop {
+                {
+                    let seen = reported.lock().unwrap();
+                    if let Some(at) = seen[*read..].iter().position(|l| l.contains(needle)) {
+                        let end = *read + at + 1;
+                        let lines = seen[*read..end].to_vec();
+                        *read = end;
+                        return lines;
+                    }
+                }
+                if std::time::Instant::now() > deadline {
+                    panic!("the fixture did not report '{needle}' within 60 s; it reported: {:#?}", reported.lock().unwrap());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
             }
-            seen
         }
         /// The queue's size now, so `settle` can tell the task a request is
         /// about to queue from the finished ones the queue keeps.
         fn queued(svc: &CommanderService) -> usize { svc.queue.snapshot().0.len() }
         /// Waits for the task queued after `before` to settle; `(status, the task)`.
-        async fn settle(svc: &CommanderService, execed: &std::cell::RefCell<Vec<String>>, before: usize) -> (String, Value) {
+        async fn settle(svc: &CommanderService, reported: &Reported, before: usize) -> (String, Value) {
             for _ in 0..3000 {
                 let (tasks, _) = svc.queue.snapshot();
                 if let Some(task) = tasks.get(before) {
@@ -22978,7 +23000,7 @@ mod tests {
             let status = field("status");
             let error = field("error");
             let detail = field("detail");
-            panic!("the transfer task did not settle within 60 s; status={status} detail={detail} error={error}; the fixture exec'd: {:#?}", execed.borrow());
+            panic!("the transfer task did not settle within 60 s; status={status} detail={detail} error={error}; the fixture reported: {:#?}", reported.lock().unwrap());
         }
         let tmp = std::env::temp_dir().join(format!("sshboss-live-scp-tree-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
@@ -23000,10 +23022,10 @@ mod tests {
             .stdout(Stdio::piped()).stderr(Stdio::null());
         let child = command.spawn().unwrap();
         let mut server = Server(child);
-        let mut out = BufReader::new(server.0.stdout.take().unwrap());
-        let mut line = String::new();
-        out.read_line(&mut line).unwrap();
-        let port: u16 = line.trim().strip_prefix("READY ").unwrap_or_else(|| panic!("fixture failed to start: {line}")).parse().unwrap();
+        let execed = reported(server.0.stdout.take().unwrap());
+        let mut read = 0usize;
+        let lines = reports(&execed, &mut read, "READY ");
+        let port: u16 = lines.last().and_then(|l| l.strip_prefix("READY ")).unwrap_or_else(|| panic!("fixture failed to start: {lines:?}")).parse().unwrap();
         let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
         let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
         let root = remote.to_string_lossy().into_owned();
@@ -23030,7 +23052,7 @@ mod tests {
         assert!(!local.join("pkg/sub/mid.bin.filepart").exists(), "no stage is left behind");
         let landed = std::fs::metadata(local.join("pkg/top.txt")).unwrap().modified().unwrap();
         assert_eq!(landed.duration_since(std::time::SystemTime::UNIX_EPOCH).unwrap().as_secs(), 1_700_000_000);
-        let lines = reports(&mut out, "-r -f -- ", &execed);
+        let lines = reports(&execed, &mut read, "-r -f -- ");
         let streamed = lines.last().map(String::as_str).unwrap_or("");
         assert!(streamed.starts_with("EXEC scp ") && streamed.contains("/pkg"), "{lines:?}");
         assert!(lines.iter().any(|l| l.starts_with("EXEC find ") && l.contains("/pkg") && l.contains("-type l")), "no link check: {lines:?}");
@@ -23051,7 +23073,7 @@ mod tests {
         assert_eq!(status, "Completed", "{task}");
         assert_eq!(std::fs::read(remote.join("tree/a.txt")).unwrap(), b"alpha");
         assert_eq!(std::fs::read(remote.join("tree/nested/b.bin")).unwrap().len(), 70_000);
-        let lines = reports(&mut out, "-r -t -- ", &execed);
+        let lines = reports(&execed, &mut read, "-r -t -- ");
         let streamed = lines.last().map(String::as_str).unwrap_or("");
         assert!(streamed.starts_with("EXEC scp ") && streamed.contains("/tree"), "{lines:?}");
         let made: Vec<&String> = lines.iter().filter(|l| l.contains("EXEC mkdir ")).collect();
@@ -23088,7 +23110,7 @@ mod tests {
         // linked tree reached neither a mkdir nor a stream (its `stat` is
         // the destination check, and the only exec naming it), and the link
         // check is all the refused download ran beyond the listing.
-        let lines = reports(&mut out, "find ", &execed);
+        let lines = reports(&execed, &mut read, "find ");
         assert!(!lines.iter().any(|l| l.contains("/linked") && (l.contains("mkdir ") || l.contains(" -t -- "))),
             "the linked tree was streamed or its directory made: {lines:?}");
         let checked = lines.last().map(String::as_str).unwrap_or("");
