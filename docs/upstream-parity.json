@@ -4402,7 +4402,8 @@
           "edit_normalizes_the_line_endings_before_the_upload",
           "edit_applies_the_line_ending_policy_before_the_upload",
           "edit_monitor_uploads_a_save_made_while_the_editor_is_open",
-          "edit_monitor_refuses_to_overwrite_a_file_that_changed_on_the_server"
+          "edit_monitor_refuses_to_overwrite_a_file_that_changed_on_the_server",
+          "edit_round_trips_a_windows_1252_file_through_webdav"
         ],
         "gui": [
           "editor save forwards encoding, eol and bom metadata",
@@ -4426,11 +4427,12 @@
           "gui"
         ]
       },
-      "gap": "The pre-upload line-ending policy has a case that needs no editor, no shell and no server, so Windows cites it beside the refusal path and the page's encoding metadata; since audit 8d1cbc6 (G5) the three end-to-end cases run on Windows as well: the Windows spawn has no shell and splits the editor on whitespace, so the double there is `python -c` with code that is one whitespace-free token reading the path from `argv[1]` (an append, a delayed rename-save, and a server change then a save); their first Windows run is master's Windows job on that change's merge, and a failure there names the case. Nothing here drives a real edit round trip against a server either; the retired live-sftp and UnitTest.cpp cases that described one need a `sshboss` binary this repo does not build and have no build target respectively.",
+      "gap": "The pre-upload line-ending policy has a case that needs no editor, no shell and no server, so Windows cites it beside the refusal path and the page's encoding metadata; since audit 8d1cbc6 (G5) the three end-to-end cases run on Windows as well: the Windows spawn has no shell and splits the editor on whitespace, so the double there is `python -c` with code that is one whitespace-free token reading the path from `argv[1]` (an append, a delayed rename-save, and a server change then a save); their first Windows run is master's Windows job on that change's merge, and a failure there names the case. Since audit 49700ea (L5) a download-edit-upload round trip runs against a WebDAV server on loopback with a chosen encoding - the file arrives as Windows-1252 with CRLF, the editor is given UTF-8 with LF and refuses anything else, the upload goes back encoded with its endings preserved, and a second session reads the bytes back - on Linux, Windows and the Android job's host step; what remains is a round trip against a third-party server and other protocols' real servers (SFTP/FTP/SCP edit round trips use the local session double). The retired live-sftp and UnitTest.cpp cases that described one need a `sshboss` binary this repo does not build and have no build target respectively.",
       "acceptance": [
         "Met: a normalization case that needs no shell editor double, so the pre-upload line-ending policy is cited on every platform; the end-to-end round trip stays unix-only and says so.",
         "Exercise a real edit round trip - download, edit, upload with a chosen encoding and line ending - against a third-party server (chunk 10).",
-        "Recorded at audit 8d1cbc6 (G5): the download-edit-upload round trip, the monitored save and the concurrent-change refusal run on Windows through a shell-free editor double; the first Windows run is the merge's Windows job."
+        "Recorded at audit 8d1cbc6 (G5): the download-edit-upload round trip, the monitored save and the concurrent-change refusal run on Windows through a shell-free editor double; the first Windows run is the merge's Windows job.",
+        "Recorded at audit 49700ea (L5): the WebDAV loopback encoding round trip (Windows-1252/CRLF in, UTF-8/LF at the editor, encoded back, read back by a second session) runs in the engine-editor suite on every platform that cites it; third-party servers stay open."
       ]
     },
     {

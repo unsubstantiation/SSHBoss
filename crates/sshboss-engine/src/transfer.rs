@@ -339,7 +339,7 @@ async fn verify_partial_prefix(
             if text.contains("do not match") {
                 "it holds other bytes than the local file's first ones".to_string()
             } else if text.contains("Reading local partial failed") {
-                format!("the local file cannot be read: {}", text.rsplit(": ", 1).next().unwrap_or(text.as_str()))
+                format!("the local file cannot be read: {}", text.rsplitn(2, ": ").next().unwrap_or(text.as_str()))
             } else {
                 text
             }

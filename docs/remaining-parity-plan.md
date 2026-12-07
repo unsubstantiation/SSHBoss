@@ -222,13 +222,14 @@ Native Tauri drops register a numeric transformCallback ID and carry physical po
 
 The browser editor and search enforce UTF-8 text and reject binary files, while CLI 'edit -eol=lf|crlf' normalizes line endings before upload.
 
-**Next:** The pre-upload line-ending policy has a case that needs no editor, no shell and no server, so Windows cites it beside the refusal path and the page's encoding metadata; since audit 8d1cbc6 (G5) the three end-to-end cases run on Windows as well: the Windows spawn has no shell and splits the editor on whitespace, so the double there is `python -c` with code that is one whitespace-free token reading the path from `argv[1]` (an append, a delayed rename-save, and a server change then a save); their first Windows run is master's Windows job on that change's merge, and a failure there names the case. Nothing here drives a real edit round trip against a server either; the retired live-sftp and UnitTest.cpp cases that described one need a `sshboss` binary this repo does not build and have no build target respectively.
+**Next:** The pre-upload line-ending policy has a case that needs no editor, no shell and no server, so Windows cites it beside the refusal path and the page's encoding metadata; since audit 8d1cbc6 (G5) the three end-to-end cases run on Windows as well: the Windows spawn has no shell and splits the editor on whitespace, so the double there is `python -c` with code that is one whitespace-free token reading the path from `argv[1]` (an append, a delayed rename-save, and a server change then a save); their first Windows run is master's Windows job on that change's merge, and a failure there names the case. Since audit 49700ea (L5) a download-edit-upload round trip runs against a WebDAV server on loopback with a chosen encoding - the file arrives as Windows-1252 with CRLF, the editor is given UTF-8 with LF and refuses anything else, the upload goes back encoded with its endings preserved, and a second session reads the bytes back - on Linux, Windows and the Android job's host step; what remains is a round trip against a third-party server and other protocols' real servers (SFTP/FTP/SCP edit round trips use the local session double). The retired live-sftp and UnitTest.cpp cases that described one need a `sshboss` binary this repo does not build and have no build target respectively.
 
 **Acceptance criteria:**
 
 - [ ] Met: a normalization case that needs no shell editor double, so the pre-upload line-ending policy is cited on every platform; the end-to-end round trip stays unix-only and says so.
 - [ ] Exercise a real edit round trip - download, edit, upload with a chosen encoding and line ending - against a third-party server (chunk 10).
 - [ ] Recorded at audit 8d1cbc6 (G5): the download-edit-upload round trip, the monitored save and the concurrent-change refusal run on Windows through a shell-free editor double; the first Windows run is the merge's Windows job.
+- [ ] Recorded at audit 49700ea (L5): the WebDAV loopback encoding round trip (Windows-1252/CRLF in, UTF-8/LF at the editor, encoded back, read back by a second session) runs in the engine-editor suite on every platform that cites it; third-party servers stay open.
 
 ## automation.command-interpreter
 
@@ -613,7 +614,7 @@ A row cites a case through a suite key that names its file. A case in a file no 
 | Crate | Cases | Citable | Uncitable (files) |
 | --- | --- | --- | --- |
 | `sshboss-crypto` | 14 | 0 | 14 (5) |
-| `sshboss-engine` | 235 | 140 | 95 (19) |
+| `sshboss-engine` | 236 | 141 | 95 (19) |
 | `sshboss-i18n` | 6 | 0 | 6 (1) |
 | `sshboss-platform` | 97 | 62 | 35 (7) |
 | `sshboss-proto` | 130 | 56 | 74 (14) |
@@ -621,7 +622,7 @@ A row cites a case through a suite key that names its file. A case in a file no 
 | `sshboss-tauri` | 13 | 6 | 7 (2) |
 | `sshboss-terminal` | 34 | 34 | 0 (0) |
 | `sshboss-types` | 3 | 0 | 3 (1) |
-| **Total** | 847 | 600 | 247 (51) |
+| **Total** | 848 | 601 | 247 (51) |
 
 ## Cross-cutting release gate
 

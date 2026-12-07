@@ -1184,6 +1184,38 @@ class SuiteRegistryTest(unittest.TestCase):
                 self.assertIn(name, row["checks"][suite])
         self.assertIn("since audit 49700ea, L4", row["gap"])
 
+    def test_the_webdav_edit_encoding_round_trip_is_pinned(self):
+        """Audit 49700ea, L5: the edit round trip runs against a real server.
+
+        The engine's editor suite holds a WebDAV server on loopback that
+        answers PROPFIND, GET and PUT; the case downloads a Windows-1252
+        file with CRLF, hands the editor UTF-8 with LF through a double
+        that refuses anything else, uploads encoded with the endings
+        preserved, and reads the bytes back through a second session. The
+        double exists for Unix and for Windows, where the spawn has no
+        shell, and the ledger row cites the case.
+        """
+        editor = (ROOT / "crates/sshboss-engine/src/editor.rs").read_text(encoding="utf-8")
+        attributes = re.compile(r"((?:#\[[^\n]*\]\s*)+)(?:async )?fn ")
+        head = attributes.search(editor[:editor.index("fn edit_round_trips_a_windows_1252_file_through_webdav(")][-400:] + "fn ")
+        self.assertIsNotNone(head)
+        self.assertRegex(head.group(1), r"#\[tokio::test", "the round trip is an async test")
+        self.assertNotIn("cfg(", head.group(1), "the round trip runs on every platform")
+        self.assertIn('async fn webdav_with(initial: &[u8])', editor)
+        self.assertEqual(editor.count("#[cfg(unix)]\n    fn utf8_appending_editor()"), 1)
+        self.assertEqual(editor.count("#[cfg(windows)]\n    fn utf8_appending_editor()"), 1)
+        case = editor[editor.index("async fn edit_round_trips_a_windows_1252_file_through_webdav("):]
+        self.assertIn('let wire: &[u8] = b"caf\\xe9\\r\\n";', case)
+        self.assertIn('encoding: "windows-1252".to_string(),', case)
+        self.assertIn('eol: "preserve".to_string(),', case)
+        self.assertIn('b"caf\\xe9\\r\\nn\\xe9w\\r\\n".to_vec()', case)
+        self.assertIn('WebDavSession::connect(connect(), None, 0).await.expect("second WebDAV session")', case)
+        self.assertIn('"PROPFIND" =>', editor, "the fixture answers the stat verb a WebDAV session speaks")
+        ledger = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        row = next(c for c in ledger["capabilities"] if c["id"] == "editing.encoding-policy")
+        self.assertIn("edit_round_trips_a_windows_1252_file_through_webdav", row["checks"]["engine-editor"])
+        self.assertIn("since audit 49700ea (l5)", row["gap"].lower())
+
     def test_the_recursive_scp_stream_is_pinned(self):
         """Audit 49700ea, L1: what the recursive SCP stream is and where it runs.
 
