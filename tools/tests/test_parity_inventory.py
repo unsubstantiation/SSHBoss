@@ -1195,6 +1195,36 @@ class SuiteRegistryTest(unittest.TestCase):
         self.assertIn("staged_ftp_publish_resume_is_refused_because_the_server_names_the_stage", row["checks"]["engine-ftp-ascii"])
         self.assertIn("since audit 49700ea, L4", row["gap"])
 
+    def test_the_container_lock_release_measurement_is_pinned(self):
+        """Audit 49700ea, L6: the sidecar lock's release is measured, not guessed.
+
+        One Debian run found the test module's last re-acquire blocked with
+        no holder anywhere in the tree: the guard holds the lock file by
+        value and drops release it, every test has its own tempdir, nothing
+        clones the handle, and the child processes other tests spawn are the
+        test binary under `--exact`, through `Command`, whose descriptors
+        are close-on-exec. So the measurement is a case that runs the failed
+        sequence and then cycles the guard thousands of times across
+        threads, retrying each acquire for a bounded time and reporting any
+        release that lagged with its attempts and delay.
+        """
+        source = (ROOT / "crates/sshboss-engine/src/container_credentials.rs").read_text(encoding="utf-8")
+        attributes = re.compile(r"((?:#\[[^\n]*\]\s*)+)(?:async )?fn ")
+        head = attributes.search(source[:source.index("fn container_lock_release_never_lags_across_many_parallel_cycles(")][-400:] + "fn ")
+        self.assertIsNotNone(head)
+        self.assertRegex(head.group(1), r"#\[test", "the measurement is a plain test")
+        self.assertNotIn("cfg(", head.group(1), "it runs on every platform")
+        case = source[source.index("fn container_lock_release_never_lags_across_many_parallel_cycles("):]
+        self.assertIn("const THREADS: usize = 8;", case)
+        self.assertIn("const CYCLES: usize = 2_000;", case)
+        self.assertIn("Err(error) if attempts < 500 =>", case, "a blocked acquire is retried for about a second, then reported")
+        self.assertIn('panic!("the lock was still held after {attempts} attempts: {error}")', case)
+        self.assertIn('eprintln!("thread {thread}: the lock was released only after {attempts} attempts ({delay:?})");', case)
+        self.assertIn('assert_eq!(lagging, 0, "{lagging} of {} releases lagged behind their guard\'s drop"', case)
+        self.assertIn("assert!(CredentialContainer::acquire(&path).unwrap().unlock(\"wrong password\").is_err());", case, "the sequence the Debian run failed on is run first")
+        audit = (ROOT / "docs/incomplete-feature-audit-49700ea.md").read_text(encoding="utf-8")
+        self.assertIn("container_lock_release_never_lags_across_many_parallel_cycles", audit)
+
     def test_the_recursive_scp_stream_is_pinned(self):
         """Audit 49700ea, L1: what the recursive SCP stream is and where it runs.
 

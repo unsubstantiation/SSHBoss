@@ -213,6 +213,161 @@ Cases: proto unit - `tree_download_plan_holds_the_untrusted_record_rules`,
 `test_the_recursive_scp_stream_is_pinned`. The run that first executed them
 is recorded in §5.
 
+Two things the lane runs taught, both in `6474ab9`. First, the service's
+lost-connection poll (`note_lost_connections`) read an idle `ScpSession` as
+dead: the session dials again for every call and disconnects its probe by
+design, storing the destination config pinned to the observed fingerprint,
+so `connection_lost()` now answers `self.dest_cfg.is_none() &&
+self.ssh.is_closed()` - false for an idle per-call session, true for a
+closed persistent one - and the trait's contract (request-per-call sessions
+answer false) is what the service relied on all along. The live case's
+second request had failed with `400 Not connected` for that reason alone
+(run 47768195233, 310 passed / 1 failed). Second, a tree the sink would
+refuse - a symbolic link, a non-plain entry, a tree past the depth, entry
+or size bounds - is now refused by `preflight_local_tree` before the
+destination's `mkdir` and before any `scp` exec, so nothing remote is left
+behind (`tree_upload_preflight_refuses_a_past_bounds_tree_before_anything_is_sent`).
+The three earlier lane failures (47757037725, 47757591293, 47758278191) were
+the unit cases' own stream shapes, not the drivers: a stray brace, paths
+moved into tasks, and a source paired with my sink's single-root
+expectation. The same run showed the live case's `settle` reading the
+queue's oldest task, which the queue keeps after completion, so from the
+second transfer on it would have returned the first one's status; `settle`
+now waits for the task queued after a recorded count, and a transfer that
+does not settle within 60 s names the queue and every exec the fixture
+had reported.
+
+### L2 — SOCKS4/4a through a real proxy
+
+`source/linux/tests/TestProxyServer.py` gains the SOCKS4 and SOCKS4a
+request forms beside its SOCKS5 and HTTP CONNECT modes: `04 01 <port BE>
+<IPv4> <userid>\0` for the classic form, `00 00 00 01` + userid + domain
+for 4a, reply byte `0x5a`; the report line names the destination as the
+client sent it, so the 4a form shows the name and the classic form the
+address. The dialer's userid is the session's username and `proxy_dns`
+off selects the plain form. The service case
+`live_proxy_sessions_are_carried_through_socks4_and_socks4a`
+(`crates/sshboss-service/src/lib.rs`, Linux, `SSHBOSS_LIVE_PROXY`, which
+the lane and the Debian job set) carries a session through each form: a
+wrong userid is rejected and the tab reports it; the right one ends in the
+fingerprint challenge and an open session whose report line shows
+`AUTH proxyuser` and `CONNECT <reported>:<port>`. Ledger row
+`sessions.proxy-settings`; pin - the case's name and the fixture's 4a
+report line. The lane's run of `7eb5161` taught the case something about
+its own reader: the proxy's report is a stream the case consumes up to a
+needle, and a tab an earlier iteration opened may dial again on its own
+account before the next request - that run read `AUTH proxyuser` and
+`CONNECT localhost:<port>` ahead of the second iteration's `REJECT
+wrong-userid`. The wrong userid's own exchange is what the case asserts
+now (the rejection reported, the wrong userid never authenticated, no
+tunnel to that iteration's target), not the absence of every line the
+proxy printed since. Whether an idle, verified tab re-dials through its
+proxy without a request is an observation recorded here, not a finding:
+the session it carries is persistent and the service's dispatches poll
+for lost connections, and this workspace cannot time it.
+
+### L3 — the action log redacts secrets by name
+
+`crates/sshboss-engine/src/script_params.rs` gains the by-name rule the
+log uses everywhere: `secret_key_words` (the vault import's own markers -
+`password`, `passwd`, `passphrase`, `secret`, `token`, `credential`,
+`api_key`, a private key - plus `Authorization`, whose value is two words),
+`secret_setting_at` / `bare_secret_setting_at` (a name made of setting
+characters, then `=` or `:`, then the value - a quoted value through its
+closing quote, an unterminated one to the end of the text; or a bare
+switch and the word after it), `censored_for_log` (token-wise, for a script
+line) and `redact_diagnostic_secrets` (for prose: only at a token
+boundary, so a sentence that merely mentions a password is left alone).
+`crates/sshboss-engine/src/xml_log.rs` routes every failure reason and
+status message through `censor_log_reason` and `record_call`'s output and
+error through the same redaction; the session store's malformed-line
+message no longer echoes the line. The lane's first compile of this
+(47771956776, 150 passed / 1 failed) failed on one expectation of mine:
+`prefixProxyPassword=` is censored, because a name that contains a secret
+word is a secret's name under the vault's rule, and the two must not
+disagree; the expectation was corrected and a prose line added. The
+redaction cases live at the end of `xml_log.rs`'s tests (the cited file);
+the store case is pinned by shape. Pin -
+`test_the_action_log_redaction_is_pinned`.
+
+### L4 — the acknowledged SFTP publish can resume, verified
+
+The first cut (`e4f1897`) verified the continuation in the plain
+`.filepart` path, and the lane showed that path is unreachable for SFTP
+and FTP: a plain SFTP/FTP/SCP/SSH upload is refused outright
+("Unguarded SFTP/FTP uploads are disabled"), `no_clobber` returns before
+it, and both acknowledged publish modes stage under a name a retry cannot
+find again (nanoseconds for SFTP, the server's `STOU` name for FTP). So
+the guarded uploads could not resume at all, and the fix belongs in the
+publish mode (`7eb5161`). An acknowledged SFTP publish asked to resume
+(`-resume` under `option sftpriskypublish on`) stages under
+`<destination>.filepart`; a found smaller plain stage is continued only
+after `verify_partial_prefix` has read it back through the session's own
+`verify_prefix_if_match` - the stage's size and time as its identity tag -
+and compared every byte with the local source, and only under the explicit
+best-effort approval a download resume needs, because nothing pins the
+stage or the source against changing during the rest of the upload; a
+stage of other bytes, or one that is no smaller plain file, is discarded
+with a log line and the whole file is written again; a fresh stage is still
+created exclusively. SCP/SSH publishes refuse a resume in their own words
+and the FTP publish keeps its fresh-copy refusal, because its stage is the
+server's to name. The plain path - WebDAV and S3 in practice - never
+continues a stage now but removes it, which also stops a stale WebDAV
+stage from failing every retry (its PUT refuses an offset). The mock SSH
+server counts the bytes its WRITE requests carry, so the SFTP cases
+(`sftp_live_cases.rs`: continuation writes 5 of 10, a foreign stage 10,
+no approval 0 and the stage untouched) tell continuation from a rewrite;
+the FTP case pins the refusal. Ledger row `transfer.filepart-resume`
+narrowed; pin - `test_the_staged_sftp_publish_resume_is_verified_against_the_local_source`.
+
+### L5 — a real edit round trip through WebDAV
+
+`crates/sshboss-engine/src/editor.rs` gains, beside the local-session
+cases, a WebDAV server on loopback (`webdav_with`: PROPFIND answers the
+file's size, a fixed time and an ETag derived from its bytes; GET returns
+them; PUT replaces them) and the case
+`edit_round_trips_a_windows_1252_file_through_webdav`: the file arrives as
+Windows-1252 with CRLF, the editor double (`utf8_appending_editor`, a
+shell one on Unix and a whitespace-free `python -c` one on Windows)
+refuses what it is given unless it is UTF-8 with LF and appends a line
+with a non-ASCII letter, the upload goes back encoded with the endings
+preserved (`caf\xe9\r\nn\xe9w\r\n`), and a second session reads those
+bytes back. The case runs in the `engine-editor` suite, which Linux,
+Windows and the Android job cite. Ledger row `editing.encoding-policy`
+narrowed to third-party servers; pin -
+`test_the_webdav_edit_encoding_round_trip_is_pinned`. Its first lane run
+(47774686521) failed to compile on a `str::rsplit` given a limit; fixed.
+
+### L6 — the container-lock re-acquire, measured
+
+§1's occurrence was read again against the tree before anything was
+measured. The lock is a non-blocking `flock` (`File::try_lock`) on a
+`<vault>.lock` sidecar, held by value in `ContainerFile` and released when
+the guard drops; the failing line re-acquires after `drop(locked)` and after
+a wrong-password `unlock` whose own guard was dropped with its error. Every
+test in the module uses its own `tempfile::tempdir()`, so no other thread or
+process of the workspace run can name the same lock file; nothing in either
+crate clones the handle or keeps a registry; and the only child processes
+the engine's tests spawn (`restore_journal`, `upload_operation`,
+`vault_material`) are the test binary itself under `--exact`, through
+`Command`, whose descriptors Rust opens close-on-exec - so a child cannot
+inherit the guard's description either. No holder is reachable from the
+tree; a one-off under `dpkg-buildpackage` is all the evidence there is.
+
+So the chunk measures rather than patches:
+`container_lock_release_never_lags_across_many_parallel_cycles`
+(`crates/sshboss-engine/src/container_credentials.rs`) runs the failed
+sequence first - a wrong-password unlock, then the re-acquire - and then
+cycles the guard two thousand times on each of eight threads, each vault in
+its own directory, retrying a blocked acquire for about a second and
+reporting any release that lagged with its attempts and delay; the case
+fails on a measured lag, with the measurement in its message, and passes
+only when every release was immediate. Every lane run of this branch and
+every Debian run of a merge executes it (the numbers are in §5). A lag
+never having been measured, no product change is made; the one occurrence
+stays on record as a runner artefact with this analysis beside it. Pin -
+`test_the_container_lock_release_measurement_is_pinned`.
+
 ## 5. Final state
 
 Written when the cycle closes.

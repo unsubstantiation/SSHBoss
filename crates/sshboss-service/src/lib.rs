@@ -22888,7 +22888,12 @@ mod tests {
             assert_eq!(refused.status, 400, "{host}: {}", refused.payload);
             let lines = reports(&mut socks, "REJECT wrong-userid");
             assert!(lines.iter().any(|l| l == "REJECT wrong-userid"), "{host}: no rejection reported: {lines:?}");
-            assert!(!lines.iter().any(|l| l.starts_with("CONNECT ")), "{host}: a wrong userid still opened a tunnel: {lines:?}");
+            // A tunnel for the wrong userid would show as the proxy
+            // authenticating it; a tab opened earlier may dial again on its
+            // own account (the proxy then reports that tab's userid and
+            // target), and those lines are not this request's.
+            assert!(!lines.iter().any(|l| l == "AUTH intruder"), "{host}: the wrong userid was authenticated: {lines:?}");
+            assert!(!lines.iter().any(|l| l == format!("CONNECT {host}:{ssh_port}")), "{host}: a wrong userid still opened a tunnel: {lines:?}");
             // The right userid: the proxy answers CD 90, opens its tunnel to
             // the SSH port, and the SSH handshake behind it reaches the
             // host-key challenge and then a connected, listing tab.
@@ -22937,30 +22942,38 @@ mod tests {
         use zeroize::Zeroizing;
         struct Server(std::process::Child);
         impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        /// Every line the fixture reported so far, so a transfer that does
+        /// not settle can say what the tab had exec'd up to then.
+        let execed = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
         /// The fixture's lines up to and including the first that holds `needle`.
-        fn reports(out: &mut BufReader<ChildStdout>, needle: &str) -> Vec<String> {
+        fn reports(out: &mut BufReader<ChildStdout>, needle: &str, execed: &std::cell::RefCell<Vec<String>>) -> Vec<String> {
             let mut seen = Vec::new();
             for _ in 0..40 {
                 let mut line = String::new();
                 if out.read_line(&mut line).unwrap() == 0 { break; }
                 let line = line.trim().to_string();
                 let hit = line.contains(needle);
-                seen.push(line);
+                seen.push(line.clone());
+                execed.borrow_mut().push(line);
                 if hit { break; }
             }
             seen
         }
-        /// Waits for the oldest queued task to settle; `(status, the task)`.
-        async fn settle(svc: &CommanderService) -> (String, Value) {
-            for _ in 0..1500 {
+        /// The queue's size now, so `settle` can tell the task a request is
+        /// about to queue from the finished ones the queue keeps.
+        fn queued(svc: &CommanderService) -> usize { svc.queue.snapshot().0.len() }
+        /// Waits for the task queued after `before` to settle; `(status, the task)`.
+        async fn settle(svc: &CommanderService, execed: &std::cell::RefCell<Vec<String>>, before: usize) -> (String, Value) {
+            for _ in 0..3000 {
                 let (tasks, _) = svc.queue.snapshot();
-                if let Some(first) = tasks.first() {
-                    let status = first["status"].as_str().unwrap_or("").to_string();
-                    if status == "Completed" || status == "Failed" { return (status, first.clone()); }
+                if let Some(task) = tasks.get(before) {
+                    let status = task["status"].as_str().unwrap_or("").to_string();
+                    if status == "Completed" || status == "Failed" { return (status, task.clone()); }
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
-            panic!("the transfer task did not settle");
+            let (tasks, _) = svc.queue.snapshot();
+            panic!("the transfer task did not settle within 60 s; the queue: {tasks:?}; the fixture had reported: {:?}", execed.borrow());
         }
         let tmp = std::env::temp_dir().join(format!("sshboss-live-scp-tree-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
@@ -23000,10 +23013,11 @@ mod tests {
 
         // Download: the whole tree in one `scp -r -f`, nested directories,
         // a multi-chunk file and the file's time all landing.
+        let before = queued(&svc);
         let download = svc.dispatch_async(request("/api/transfer/download", json!({
             "tab": id, "local_dir": local, "remote_dir": root, "names": ["pkg"], "transfer": "binary"}))).await;
         assert_eq!(download.status, 200, "{}", download.payload);
-        let (status, task) = settle(&svc).await;
+        let (status, task) = settle(&svc, &execed, before).await;
         assert_eq!(status, "Completed", "{task}");
         assert_eq!(std::fs::read(local.join("pkg/top.txt")).unwrap(), b"top");
         assert_eq!(std::fs::read(local.join("pkg/sub/mid.bin")).unwrap().len(), 64 * 1024 + 5);
@@ -23011,7 +23025,7 @@ mod tests {
         assert!(!local.join("pkg/sub/mid.bin.filepart").exists(), "no stage is left behind");
         let landed = std::fs::metadata(local.join("pkg/top.txt")).unwrap().modified().unwrap();
         assert_eq!(landed.duration_since(std::time::SystemTime::UNIX_EPOCH).unwrap().as_secs(), 1_700_000_000);
-        let lines = reports(&mut out, "-r -f -- ");
+        let lines = reports(&mut out, "-r -f -- ", &execed);
         let streamed = lines.last().map(String::as_str).unwrap_or("");
         assert!(streamed.starts_with("EXEC scp ") && streamed.contains("/pkg"), "{lines:?}");
         assert!(lines.iter().any(|l| l.starts_with("EXEC find ") && l.contains("/pkg") && l.contains("-type l")), "no link check: {lines:?}");
@@ -23024,14 +23038,15 @@ mod tests {
         std::fs::create_dir_all(outgoing.join("tree/nested")).unwrap();
         std::fs::write(outgoing.join("tree/a.txt"), b"alpha").unwrap();
         std::fs::write(outgoing.join("tree/nested/b.bin"), vec![0x5au8; 70_000]).unwrap();
+        let before = queued(&svc);
         let upload = svc.dispatch_async(request("/api/transfer/upload", json!({
             "tab": id, "local_dir": outgoing, "remote_dir": root, "names": ["tree"], "transfer": "binary"}))).await;
         assert_eq!(upload.status, 200, "{}", upload.payload);
-        let (status, task) = settle(&svc).await;
+        let (status, task) = settle(&svc, &execed, before).await;
         assert_eq!(status, "Completed", "{task}");
         assert_eq!(std::fs::read(remote.join("tree/a.txt")).unwrap(), b"alpha");
         assert_eq!(std::fs::read(remote.join("tree/nested/b.bin")).unwrap().len(), 70_000);
-        let lines = reports(&mut out, "-r -t -- ");
+        let lines = reports(&mut out, "-r -t -- ", &execed);
         let streamed = lines.last().map(String::as_str).unwrap_or("");
         assert!(streamed.starts_with("EXEC scp ") && streamed.contains("/tree"), "{lines:?}");
         let made: Vec<&String> = lines.iter().filter(|l| l.contains("EXEC mkdir ")).collect();
@@ -23043,10 +23058,11 @@ mod tests {
         std::fs::create_dir_all(outgoing.join("linked")).unwrap();
         std::fs::write(outgoing.join("linked/keep.txt"), b"keep").unwrap();
         std::os::unix::fs::symlink(outgoing.join("tree/a.txt"), outgoing.join("linked/link")).unwrap();
+        let before = queued(&svc);
         let upload = svc.dispatch_async(request("/api/transfer/upload", json!({
             "tab": id, "local_dir": outgoing, "remote_dir": root, "names": ["linked"], "transfer": "binary"}))).await;
         assert_eq!(upload.status, 200, "{}", upload.payload);
-        let (status, task) = settle(&svc).await;
+        let (status, task) = settle(&svc, &execed, before).await;
         assert_eq!(status, "Failed", "{task}");
         assert!(task.to_string().contains("symbolic link"), "{task}");
         assert!(!remote.join("linked/keep.txt").exists());
@@ -23056,17 +23072,18 @@ mod tests {
         std::os::unix::fs::symlink("top.txt", remote.join("pkg/link")).unwrap();
         let refused_dir = tmp.join("refused-download");
         std::fs::create_dir_all(&refused_dir).unwrap();
+        let before = queued(&svc);
         let download = svc.dispatch_async(request("/api/transfer/download", json!({
             "tab": id, "local_dir": refused_dir, "remote_dir": root, "names": ["pkg"], "transfer": "binary"}))).await;
         assert_eq!(download.status, 200, "{}", download.payload);
-        let (status, task) = settle(&svc).await;
+        let (status, task) = settle(&svc, &execed, before).await;
         assert_eq!(status, "Failed", "{task}");
         assert!(task.to_string().contains("symbolic link"), "{task}");
         // Everything the fixture reported since the upload before it: the
         // linked tree reached neither a mkdir nor a stream (its `stat` is
         // the destination check, and the only exec naming it), and the link
         // check is all the refused download ran beyond the listing.
-        let lines = reports(&mut out, "find ");
+        let lines = reports(&mut out, "find ", &execed);
         assert!(!lines.iter().any(|l| l.contains("/linked") && (l.contains("mkdir ") || l.contains(" -t -- "))),
             "the linked tree was streamed or its directory made: {lines:?}");
         let checked = lines.last().map(String::as_str).unwrap_or("");

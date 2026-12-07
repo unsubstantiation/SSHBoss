@@ -1314,4 +1314,65 @@ mod tests {
         assert_eq!(reopened.load_sessions("test password").unwrap().find("sample").unwrap().password.as_deref(), Some("secret-password"));
         assert_eq!(reopened.read_ssh_key("test password", id).unwrap().as_slice(), b"private-key-material");
     }
+
+    /// The sidecar lock is released the moment its guard drops, so the next
+    /// acquire never waits. One Debian run of this module's
+    /// `unlocked_session_keeps_lock_and_commits_without_password` found its
+    /// last re-acquire blocked with no holder anywhere in the tree (audit
+    /// 49700ea, L6); this measures instead of guessing. Every thread runs
+    /// that test's sequence once and then cycles the guard two thousand
+    /// times, each vault in its own directory, and a release that needed a
+    /// second attempt is reported with the attempts and the delay it took.
+    #[test]
+    fn container_lock_release_never_lags_across_many_parallel_cycles() {
+        const THREADS: usize = 8;
+        const CYCLES: usize = 2_000;
+        let lagging = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for thread in 0..THREADS {
+                let lagging = &lagging;
+                scope.spawn(move || {
+                    let dir = tempfile::tempdir().unwrap();
+                    let path = dir.path().join(format!("vault-{thread}.dat"));
+                    let vault = CredentialContainer::acquire(&path).unwrap();
+                    vault.create("test password").unwrap();
+                    let unlocked = vault.unlock("test password").ok().unwrap();
+                    let locked = unlocked.lock();
+                    assert!(CredentialContainer::acquire(&path).is_err(), "a held lock excludes a second acquire");
+                    drop(locked);
+                    assert!(CredentialContainer::acquire(&path).unwrap().unlock("wrong password").is_err());
+                    // The sequence the Debian run failed on: acquire, right
+                    // after a wrong-password unlock dropped its own guard.
+                    let reopened = CredentialContainer::acquire(&path).unwrap().unlock("test password").ok().unwrap();
+                    let locked = reopened.lock();
+                    drop(locked);
+                    let acquire = || {
+                        let started = std::time::Instant::now();
+                        let mut attempts = 1usize;
+                        let held = loop {
+                            match CredentialContainer::acquire(&path) {
+                                Ok(held) => break held,
+                                Err(error) if attempts < 500 => {
+                                    attempts += 1;
+                                    std::thread::sleep(std::time::Duration::from_millis(2));
+                                }
+                                Err(error) => panic!("the lock was still held after {attempts} attempts: {error}"),
+                            }
+                        };
+                        (held, attempts, started.elapsed())
+                    };
+                    for _ in 0..CYCLES {
+                        let (held, attempts, delay) = acquire();
+                        drop(held);
+                        if attempts > 1 {
+                            lagging.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            eprintln!("thread {thread}: the lock was released only after {attempts} attempts ({delay:?})");
+                        }
+                    }
+                });
+            }
+        });
+        let lagging = lagging.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(lagging, 0, "{lagging} of {} releases lagged behind their guard's drop", THREADS * CYCLES + 2 * THREADS);
+    }
 }
