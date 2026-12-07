@@ -320,6 +320,22 @@ async fn download_staged_remote_tree(
     if flags.cancel_flag.as_ref().is_some_and(|f| f.load(Ordering::SeqCst)) { return Err("Transfer cancelled.".to_string()); }
     let entry = session.stat(remote).await.map_err(|e| e.to_string())?.ok_or("Remote directory disappeared.")?;
     if !entry.is_dir || entry.is_symlink { return Err("Remote directory changed or is a symlink.".to_string()); }
+    // The session's own recursive stream (SCP's `scp -r -f`) lands the whole
+    // tree in one exec where it has one; the stage is fresh at the root,
+    // binary mode keeps the walk's text conversion out of play, and a
+    // session without a stream - or a tree it will not vouch for - keeps
+    // the walk below.
+    if depth == 0 && flags.transfer_mode == TransferMode::Binary {
+        if let Some(outcome) = sshboss_engine::transfer::download_tree_stream(session, remote, local, flags, progress).await {
+            let result = outcome.map(|stats| {
+                logger.record_transfer(false, remote, &local.to_string_lossy(), Some(stats.bytes), Ok(()));
+            });
+            if let Err(error) = &result {
+                logger.record_transfer(false, remote, &local.to_string_lossy(), None, Err(error.as_str()));
+            }
+            return result;
+        }
+    }
     match std::fs::symlink_metadata(local) {
         Ok(meta) if flags.merge_directories && meta.is_dir() && !meta.file_type().is_symlink() => {},
         Ok(_) => return Err(format!("Directory destination '{}' already exists or is not a directory.", local.display())),
@@ -501,10 +517,28 @@ async fn upload_new_remote_tree(
     if flags.cancel_flag.as_ref().is_some_and(|f| f.load(Ordering::SeqCst)) { return Err("Transfer cancelled.".to_string()); }
     let meta = std::fs::symlink_metadata(local).map_err(|e| e.to_string())?;
     if !meta.is_dir() || meta.file_type().is_symlink() { return Err("Local directory changed or is a symlink.".to_string()); }
-    match session.stat(remote).await.map_err(|e| e.to_string())? {
-        Some(entry) if flags.merge_directories && entry.is_dir && !entry.is_symlink => {},
+    let fresh = match session.stat(remote).await.map_err(|e| e.to_string())? {
+        Some(entry) if flags.merge_directories && entry.is_dir && !entry.is_symlink => false,
         Some(_) => return Err(format!("Directory destination '{remote}' already exists or is not a directory.")),
-        None => session.mkdir(remote).await.map_err(|e| e.to_string())?,
+        None => true,
+    };
+    // The session's own recursive stream (SCP's `scp -r -t`) sends the whole
+    // tree in one exec where it has one. Only into a destination that does
+    // not exist - the peer's sink overwrites what it finds - and only in
+    // binary mode; the stream creates the directory itself.
+    if fresh && depth == 0 && flags.transfer_mode == TransferMode::Binary {
+        if let Some(outcome) = sshboss_engine::transfer::upload_tree_stream(session, local, remote, flags, progress).await {
+            let result = outcome.map(|stats| {
+                logger.record_transfer(true, &local.to_string_lossy(), remote, Some(stats.bytes), Ok(()));
+            });
+            if let Err(error) = &result {
+                logger.record_transfer(true, &local.to_string_lossy(), remote, None, Err(error.as_str()));
+            }
+            return result;
+        }
+    }
+    if fresh {
+        session.mkdir(remote).await.map_err(|e| e.to_string())?;
     }
     let entries = std::fs::read_dir(local).map_err(|e| e.to_string())?;
     let mut count = 0usize;

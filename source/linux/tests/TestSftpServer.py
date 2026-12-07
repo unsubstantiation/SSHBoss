@@ -388,6 +388,12 @@ class Server(paramiko.ServerInterface):
         return paramiko.OPEN_SUCCEEDED
 
     def check_channel_exec_request(self, channel, command):
+        # Under SSHBOSS_TEST_EXEC_LOG, every exec request is reported on
+        # stdout as `EXEC <command>` - the evidence a case reads to prove
+        # which commands a transfer ran (one `scp -r` for a streamed tree,
+        # not a walk of per-file execs).
+        if os.environ.get("SSHBOSS_TEST_EXEC_LOG"):
+            print("EXEC %s" % command, flush=True)
         def run():
             # Stream all three pipes: SCP's interactive acknowledgement
             # exchange cannot work with subprocess.run(capture_output=True).

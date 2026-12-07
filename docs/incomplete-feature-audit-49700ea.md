@@ -1,0 +1,218 @@
+# Incomplete-feature audit — `49700ea`
+
+Baseline: `49700ea` (master, the merge of PR #215, which closed the records of
+[the 23b3acc audit](incomplete-feature-audit-23b3acc.md)). Branch
+`arena/045ad58f-sshboss`. This is a source-level audit of what is incomplete
+*at this baseline*, a prioritized list of workable chunks, and the record of
+executing them. Rows the earlier audits closed stay closed unless the
+evidence shows they are not; the ledger's three `missing` rows are recorded
+decisions, not work.
+
+Method: read the tree and the ledger, not the older documents' claims about
+them; read what master's own workflows reported for the baseline commit, job
+by job through the jobs API and the annotations its steps wrote; run every
+repository gate that runs without a Rust toolchain; and use the
+`pull-request-checks` workflow as the only available Rust compiler, the
+Windows job the only PowerShell. No physical device, emulator, third-party
+server, real desktop session or independent reviewer exists in this
+workspace, and nothing below claims their evidence. Run logs are not
+readable from here; a step's annotations are, and a green run keeps none.
+Where a protocol's own source was needed it was read from the pinned
+upstream (`scp.c` from openssh-portable), line by line, before a client was
+written against it. `docs/linux-feature-inventory.md` embeds the line number
+of every cited case, so it is regenerated as the last step before any commit
+that touches a cited source.
+
+## 1. What master said about the baseline (read first)
+
+**The Android ambiguity resolved green; Debian is red on a test that has
+nothing to do with the merge.** Android 47752190888: SUCCESS - the signed-APK
+job's release-launch check, which refused on the debuggable image at
+`94b05e1` (foreign rows 0, audit 23b3acc §5), passed this time with no
+product change, which is what "a documented ambiguity" predicted. X2Go
+47752191031 and Cross-OS 47752191063: SUCCESS. Windows 47752190975 was still
+running when this was written (it started 04:51:50Z; the job takes about 35
+minutes); its result is recorded in §5.
+
+Debian 47752191094: FAILURE, in the `Build the binary package` job's step
+of the same name (04:51:50Z-05:05:17Z), on a merge that changed only
+documentation. The step runs the workspace tests again under
+`dpkg-buildpackage`; the engine crate's binary reported `147 passed; 1
+failed` in 172 s, and the one failure was
+`container_credentials::tests::unlocked_session_keeps_lock_and_commits_without_password`,
+panicking at `crates/sshboss-engine/src/container_credentials.rs:1248:60`
+with `Cannot acquire container lock: lock acquisition failed because the
+operation would block`. The same crate had passed minutes earlier in the
+job's `Linux checks & unit tests` job (which completed 05:27:23Z, green), and
+the pull request lane for #215 had run it green too. The line is the test's
+last re-acquire of its own vault, after `drop(locked)` and a wrong-password
+unlock whose guard was dropped with its error; the lock is a non-blocking
+`try_lock` on a sidecar file that the `ContainerFile` holds by value and
+releases on drop, every test in the module uses its own `tempfile::tempdir()`,
+and nothing in either crate clones the handle, spawns a thread or keeps a
+registry. The holder is not identifiable from the tree, and this workspace
+cannot run the test; it is recorded as L6 below rather than patched blind.
+
+## 2. The chunk list, by priority
+
+### L1 (P1) — `scp.curl-file-transfer`: the recursive D/E stream, both roles
+
+The ledger row has said "recursive SCP D/E wire streams are not implemented"
+since the first audit, deferred "pending demonstrated product need and a
+design for untrusted records, containment, no-overwrite, symlinks, bounds,
+cancellation and partial-tree cleanup". The need is demonstrated by the row
+itself: a directory over an SCP tab is copied today by the listing walk, one
+`stat` and one `scp -f`/`-t` exec per file, where the protocol's own `scp -r`
+carries the tree in one exec - and no case in the repository has ever driven
+`ScpSession` against the real `scp`, only against the in-process mock. The
+design, from `scp.c` line by line: the source reads nothing before its first
+record and answers nothing; the sink writes one NUL before reading and one
+byte per record; byte 1 refuses the entry (a refused `D` takes its whole
+subtree with it, no `E`; a refused `C` its bytes), byte 2 is fatal.
+
+What the chunk builds: `ScpSession::download_tree` (`find <dir> -type l`, then
+`scp -p -r -f`) and `upload_tree` (`scp -p -r -t` into a destination that does
+not exist, created first - that is what makes the real sink land every record
+*under* it rather than at it), a pure `ScpDownloadPlan` that decides each
+record (names validated before any path is joined, depth 64 / 100,000 entries
+/ 1 TiB by declared sizes - the queue's own tree rules - an existing
+destination refused, a refused record answered in kind so the peer skips it),
+a sink and a source driver generic over the stream, and a defaulted
+`RemoteSession::download_tree_stream`/`upload_tree_stream` that every other
+session leaves `None`. The queue's two tree walks offer the stream at the root
+of a fresh stage in binary mode and keep the walk otherwise: text-mode trees
+(the walk converts line endings per file), merges, a tree with a remote
+symbolic link (`scp -r` follows one silently; the walk refuses it), a peer
+without `find`. A failed stream removes the stage in hand and the
+directories it made; a cancel flag is honoured between records. *Acceptance:*
+unit cases for the record rules and both drivers at each other over a duplex
+on every platform, and a Linux service case against the real OpenSSH binary
+through the upstream fixture's exec, reading the fixture's exec log
+(`SSHBOSS_TEST_EXEC_LOG`, new) to show one `scp -r` ran and no per-file exec
+did - nested directories, a multi-chunk file and `-p` times landing, both
+refusal paths (a local link before any byte; a directory record the sink
+refuses, which the real source skips), and the existing-destination refusal.
+
+### L2 (P2) — `sessions.proxy-settings`: a real SOCKS4/4a server
+
+SOCKS5 and HTTP CONNECT have carried a live session since H1 through the
+upstream suite's `TestProxyServer.py`, whose own report is the evidence.
+SOCKS4 and SOCKS4a have no live server: the dialer's handshake
+(`proxy.rs`: VN 4, CD 1, port, IPv4 address or the `0.0.0.1 + userid\0 +
+domain\0` 4a form, reply VN 0 CD 90/91) is cited only from cases that drive
+the dialer itself. The chunk gives the fixture a `socks4` kind that speaks
+the protocol (including the 4a domain form and a `CD 91` refusal on a wrong
+userid), and writes the H1 case's shape for it: a carried session through
+each, the proxy's `CONNECT`/`REJECT` report as evidence, and a wrong
+credential that never opens a tunnel. *Acceptance:* the lane and the Debian
+live step green with the case; the ledger row names it.
+
+### L3 (P2) — `automation.xml-action-log`: secret redaction
+
+"Secret redaction is not exhaustive" is the row's last gap sentence. The
+writer is `SessionLogger` (`crates/sshboss-engine/src/xml_log.rs`), whose
+`log_text` censors diagnostics and whose `record_*` methods write file
+names, destinations, commands and error strings as parameters. The chunk
+enumerates what every record can carry (a proxy credential in a dialer's
+error, a `password=` in a URL or a `call` command, an `Authorization` header
+in an FTP/WebDAV/S3 failure), extends the censor to those shapes with a case
+per shape, and keeps the rule that a record never fails its operation.
+*Acceptance:* unit cases per shape on every platform, the schema check still
+green, and the row's gap narrowed to what remains (a tamper-proof trail is
+not claimed, by decision).
+
+### L4 (P2) — `transfer.filepart-resume`: guarded SFTP/FTP upload resume
+
+"Guarded SFTP/FTP uploads still cannot resume" (`sftp.rs`: "Exclusive upload
+cannot resume or append"; `transfer.rs`: SCP/SSH cannot resume at all). A
+guarded upload stages to a temporary name and renames over the destination
+only once complete, which is what makes an interrupted upload's partial safe
+to leave - and the chunk would let the next attempt *verify* that partial
+(prefix comparison against the local source, as the download side already
+does for SFTP/FTP) and continue it under the same explicit best-effort
+consent the download side requires, or refuse it in the protocol's words.
+*Acceptance:* mock-server cases for the continuation and the stale-prefix
+refusal per protocol, and the row narrowed.
+
+### L5 (P3) — `editing.encoding-policy`: a real edit round trip
+
+The row's remaining gap is a download-edit-upload round trip against a real
+server with a chosen encoding and line ending; the live WebDAV fixture is a
+real server and the editor's download/upload paths are the service's. The
+chunk writes a Linux loopback WebDAV case: download Windows-1252 with CRLF,
+edit through the engine's `edit` policy (UTF-8, LF), upload, and read the
+bytes back through a second session. *Acceptance:* the case green in the
+lane; the row narrowed to third-party servers.
+
+### L6 (P3) — the container-lock re-acquire, diagnosed from evidence
+
+§1 records the one red step on the baseline and what the source rules out.
+The chunk is a diagnosis with the tools that exist: the engine test run with
+`--test-threads=1` and with the default, in the pull request lane, several
+times, with the test extended to retry its last acquire for up to a few
+seconds and report which attempt succeeded *and at what delay* - so a
+synchronous release shows as "first attempt" every time and a lagging one is
+measured. Only a measured lag justifies a product change; an unmeasured one
+is left alone. *Acceptance:* the evidence recorded, and either the test made
+robust against a measured lag or the flake left as a runner artefact with
+its one occurrence on record.
+
+### L7 (P3) — decisions, and what stays carried
+
+The Windows session-backed automation route, the CA directory at connect
+time, Kerberos cross-realm, RDP/VNC/SPICE, third-party servers, physical
+devices, a Kotlin compile in the pull request lane, X11/Waypipe over a jump
+host, the SFTP v3 empty-directory-replace window, runners refusing symlink
+privilege or a console, a workflow re-run from this workspace, loopback
+WebDAV on Android's device half, `live_webdav_gui_upload_download` on
+Windows: carried as before. The Android signed job's release-launch check on
+a debuggable image stays a documented ambiguity (green this time, red at
+`94b05e1`, no product change between); its candidate fix - the signed job's
+check deferring to `user-build` on a debuggable image - stays a candidate.
+The Debian package build running the whole workspace test suite a second
+time after the lane's job is what exposed L6; whether that second run should
+test at all is a workflow decision left open, not taken here.
+
+## 3. What no chunk here can schedule
+
+PowerShell or a Windows machine in this workspace; a re-run of a master
+workflow from this workspace (the token is refused); an emulator; a physical
+device; a third-party SCP, SOCKS or WebDAV server; a KDC outside the Debian
+job; an independent reviewer; run logs (annotations only).
+
+## 4. Execution record
+
+### L1 — the recursive stream, both roles, against the real `scp`
+
+Built as §2 describes. `crates/sshboss-proto/src/scp.rs` gains
+`ScpTreeBounds`, `ScpExisting`, `ScpTreeStats`, `ScpTreeOptions` (with the
+accept rule seeing an entry's name, directory flag, size and mtime - the
+facts the walk's file mask sees), `ScpDownloadPlan` (the record rules,
+untrusted-input first), `read_scp_answer` (acknowledgement, refusal or
+fatal), the sink (`receive_scp_tree`, landing under the root the queue's
+stage provides, a `.filepart` stage per file renamed into place after the
+source's trailing byte was read) and the source (`send_scp_tree`, sorted
+children like the walk, a refused `D` skipping its subtree with no `E`, a
+refused `C` its bytes, `T` records under `preserve_time`), and the two
+`ScpSession` entry points. The mode a local entry carries on the wire is the
+platform's `stat_local_path` reading, never a `cfg` in this crate (the
+hygiene gate refuses one). `crates/sshboss-proto/src/lib.rs` gains the two
+defaulted trait methods; `crates/sshboss-engine/src/transfer.rs` the two
+public bridges that build the options from `TransferFlags`;
+`crates/sshboss-service/src/queue.rs` the two dispatches, each logging one
+`record_transfer` for the tree. `source/linux/tests/TestSftpServer.py`
+reports `EXEC <command>` under `SSHBOSS_TEST_EXEC_LOG`. The lane
+(`pull-request-checks.yml`) and the Debian job set `SSHBOSS_LIVE_SCP`.
+
+Cases: proto unit - `tree_download_plan_holds_the_untrusted_record_rules`,
+`tree_source_and_sink_round_trip_a_nested_tree_with_times`,
+`tree_source_skips_what_the_sink_refuses`,
+`tree_sink_stops_at_an_unsafe_record_and_leaves_nothing_outside`,
+`a_cancelled_stream_stops_before_it_starts`; service, Linux -
+`live_scp_recursive_streams_carry_trees_between_the_real_openssh_scp`; pin -
+`test_the_recursive_scp_stream_is_pinned`. The run that first executed them
+is recorded in §5.
+
+## 5. Final state
+
+Written when the cycle closes.

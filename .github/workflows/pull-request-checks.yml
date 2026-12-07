@@ -87,6 +87,7 @@ jobs:
           SSHBOSS_LIVE_FTPES: "1"
           SSHBOSS_LIVE_FTPS_IMPLICIT: "1"
           SSHBOSS_LIVE_S3: "1"
+          SSHBOSS_LIVE_SCP: "1"
           RUST_MIN_STACK: "16777216"
         run: |
           set -euo pipefail

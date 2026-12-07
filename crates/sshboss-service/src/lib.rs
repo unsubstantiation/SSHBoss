@@ -22813,6 +22813,209 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(tmp);
     }
+    /// A directory copied over an SCP tab in one `scp -r` stream each way,
+    /// against the real OpenSSH `scp` in both roles - the upstream suite's
+    /// `TestSftpServer.py` execs the binary for `scp -f` and `scp -t` as real
+    /// subprocesses, so the tab's remote directory is the fixture root's own
+    /// absolute path on this host, and under `SSHBOSS_TEST_EXEC_LOG` it
+    /// reports every exec, which is how this case tells the stream from the
+    /// listing walk: one `find` and one `scp -r -f` for the download, one
+    /// `scp -r -t` and no `mkdir` for the upload. Nested directories, a file spanning several chunks and the
+    /// `-p` time records land. A local symbolic link refuses the upload
+    /// before a byte moves; a remote one keeps the download on the walk,
+    /// which refuses it in its own words (`scp -r` would follow it
+    /// silently). And straight against the session: a directory record the
+    /// sink refuses - its name is taken by a file - makes the real source
+    /// skip the whole subtree and go on with the rest; an upload into an
+    /// existing destination is refused before it starts, since the peer's
+    /// sink would replace what it finds (audit 49700ea, L1).
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn live_scp_recursive_streams_carry_trees_between_the_real_openssh_scp() {
+        if std::env::var_os("SSHBOSS_LIVE_SCP").is_none() { return; }
+        use std::io::{BufRead, BufReader};
+        use std::process::{ChildStdout, Command, Stdio};
+        use sshboss_proto::scp::{ScpExisting, ScpSession, ScpTreeBounds, ScpTreeOptions, ScpTreeStats};
+        use sshboss_proto::ssh::SshConnectConfig;
+        use zeroize::Zeroizing;
+        struct Server(std::process::Child);
+        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        /// The fixture's lines up to and including the first that holds `needle`.
+        fn reports(out: &mut BufReader<ChildStdout>, needle: &str) -> Vec<String> {
+            let mut seen = Vec::new();
+            for _ in 0..40 {
+                let mut line = String::new();
+                if out.read_line(&mut line).unwrap() == 0 { break; }
+                let line = line.trim().to_string();
+                let hit = line.contains(needle);
+                seen.push(line);
+                if hit { break; }
+            }
+            seen
+        }
+        /// Waits for the oldest queued task to settle; `(status, the task)`.
+        async fn settle(svc: &CommanderService) -> (String, Value) {
+            for _ in 0..1500 {
+                let (tasks, _) = svc.queue.snapshot();
+                if let Some(first) = tasks.first() {
+                    let status = first["status"].as_str().unwrap_or("").to_string();
+                    if status == "Completed" || status == "Failed" { return (status, first.clone()); }
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            panic!("the transfer task did not settle");
+        }
+        let tmp = std::env::temp_dir().join(format!("sshboss-live-scp-tree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let remote = tmp.join("remote");
+        let local = tmp.join("local");
+        std::fs::create_dir_all(remote.join("pkg/sub/deeper")).unwrap();
+        std::fs::create_dir_all(&local).unwrap();
+        std::fs::write(remote.join("pkg/top.txt"), b"top").unwrap();
+        std::fs::write(remote.join("pkg/sub/mid.bin"), vec![0xabu8; 64 * 1024 + 5]).unwrap();
+        std::fs::write(remote.join("pkg/sub/deeper/leaf.txt"), b"leaf").unwrap();
+        let stamp = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        std::fs::File::open(remote.join("pkg/top.txt")).unwrap().set_modified(stamp).unwrap();
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestSftpServer.py");
+        let mut command = Command::new("/usr/bin/python3");
+        command.arg(&script)
+            .env("SSHBOSS_TEST_PORT", "0")
+            .env("SSHBOSS_TEST_ROOT", remote.to_str().unwrap())
+            .env("SSHBOSS_TEST_EXEC_LOG", "1")
+            .stdout(Stdio::piped()).stderr(Stdio::null());
+        let child = command.spawn().unwrap();
+        let mut server = Server(child);
+        let mut out = BufReader::new(server.0.stdout.take().unwrap());
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+        let port: u16 = line.trim().strip_prefix("READY ").unwrap_or_else(|| panic!("fixture failed to start: {line}")).parse().unwrap();
+        let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+        let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
+        let root = remote.to_string_lossy().into_owned();
+        let open = svc.dispatch_async(request("/api/tabs/open", json!({"name": "live-scp", "session": {
+            "protocol": "scp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass",
+            "local_dir": local, "initial_dir": root}}))).await;
+        assert_eq!(open.status, 409, "{}", open.payload);
+        let id = open.payload["challenge"]["tab"].as_u64().unwrap();
+        let fingerprint = open.payload["challenge"]["fingerprint"].as_str().unwrap().to_string();
+        let connected = svc.dispatch_async(request("/api/tabs/verify", json!({"tab": id, "role": "destination", "fingerprint": fingerprint.clone(), "remember": false}))).await;
+        assert_eq!(connected.status, 200, "{}", connected.payload);
+
+        // Download: the whole tree in one `scp -r -f`, nested directories,
+        // a multi-chunk file and the file's time all landing.
+        let download = svc.dispatch_async(request("/api/transfer/download", json!({
+            "tab": id, "local_dir": local, "remote_dir": root, "names": ["pkg"], "transfer": "binary"}))).await;
+        assert_eq!(download.status, 200, "{}", download.payload);
+        let (status, task) = settle(&svc).await;
+        assert_eq!(status, "Completed", "{task}");
+        assert_eq!(std::fs::read(local.join("pkg/top.txt")).unwrap(), b"top");
+        assert_eq!(std::fs::read(local.join("pkg/sub/mid.bin")).unwrap().len(), 64 * 1024 + 5);
+        assert_eq!(std::fs::read(local.join("pkg/sub/deeper/leaf.txt")).unwrap(), b"leaf");
+        assert!(!local.join("pkg/sub/mid.bin.filepart").exists(), "no stage is left behind");
+        let landed = std::fs::metadata(local.join("pkg/top.txt")).unwrap().modified().unwrap();
+        assert_eq!(landed.duration_since(std::time::SystemTime::UNIX_EPOCH).unwrap().as_secs(), 1_700_000_000);
+        let lines = reports(&mut out, "-r -f -- ");
+        let streamed = lines.last().map(String::as_str).unwrap_or("");
+        assert!(streamed.starts_with("EXEC scp ") && streamed.contains("/pkg"), "{lines:?}");
+        assert!(lines.iter().any(|l| l.starts_with("EXEC find ") && l.contains("/pkg") && l.contains("-type l")), "no link check: {lines:?}");
+        assert!(!lines.iter().any(|l| l.contains(" -f -- ") && !l.contains("-r -f -- ")), "a file was walked: {lines:?}");
+
+        // Upload: the whole tree in one `scp -r -t`; no directory is made by
+        // the walk's `mkdir`.
+        let outgoing = tmp.join("outgoing");
+        std::fs::create_dir_all(outgoing.join("tree/nested")).unwrap();
+        std::fs::write(outgoing.join("tree/a.txt"), b"alpha").unwrap();
+        std::fs::write(outgoing.join("tree/nested/b.bin"), vec![0x5au8; 70_000]).unwrap();
+        let upload = svc.dispatch_async(request("/api/transfer/upload", json!({
+            "tab": id, "local_dir": outgoing, "remote_dir": root, "names": ["tree"], "transfer": "binary"}))).await;
+        assert_eq!(upload.status, 200, "{}", upload.payload);
+        let (status, task) = settle(&svc).await;
+        assert_eq!(status, "Completed", "{task}");
+        assert_eq!(std::fs::read(remote.join("tree/a.txt")).unwrap(), b"alpha");
+        assert_eq!(std::fs::read(remote.join("tree/nested/b.bin")).unwrap().len(), 70_000);
+        let lines = reports(&mut out, "-r -t -- ");
+        let streamed = lines.last().map(String::as_str).unwrap_or("");
+        assert!(streamed.starts_with("EXEC scp ") && streamed.contains("/tree"), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.contains("mkdir ")), "a directory was made by the walk: {lines:?}");
+
+        // A local symbolic link refuses the upload before anything is sent.
+        std::fs::create_dir_all(outgoing.join("linked")).unwrap();
+        std::fs::write(outgoing.join("linked/keep.txt"), b"keep").unwrap();
+        std::os::unix::fs::symlink(outgoing.join("tree/a.txt"), outgoing.join("linked/link")).unwrap();
+        let upload = svc.dispatch_async(request("/api/transfer/upload", json!({
+            "tab": id, "local_dir": outgoing, "remote_dir": root, "names": ["linked"], "transfer": "binary"}))).await;
+        assert_eq!(upload.status, 200, "{}", upload.payload);
+        let (status, task) = settle(&svc).await;
+        assert_eq!(status, "Failed", "{task}");
+        assert!(task.to_string().contains("symbolic link"), "{task}");
+        assert!(!remote.join("linked/keep.txt").exists());
+
+        // A remote symbolic link keeps the download on the walk, which
+        // refuses the tree rather than follow it.
+        std::os::unix::fs::symlink("top.txt", remote.join("pkg/link")).unwrap();
+        let refused_dir = tmp.join("refused-download");
+        std::fs::create_dir_all(&refused_dir).unwrap();
+        let download = svc.dispatch_async(request("/api/transfer/download", json!({
+            "tab": id, "local_dir": refused_dir, "remote_dir": root, "names": ["pkg"], "transfer": "binary"}))).await;
+        assert_eq!(download.status, 200, "{}", download.payload);
+        let (status, task) = settle(&svc).await;
+        assert_eq!(status, "Failed", "{task}");
+        assert!(task.to_string().contains("symbolic link"), "{task}");
+        // Everything the fixture reported since the upload before it: the
+        // linked tree never reached an exec, and the link check is all this
+        // download ran beyond the listing.
+        let lines = reports(&mut out, "find ");
+        assert!(!lines.iter().any(|l| l.contains("/linked")), "the linked tree was streamed: {lines:?}");
+        let checked = lines.last().map(String::as_str).unwrap_or("");
+        assert!(checked.starts_with("EXEC find ") && checked.contains("/pkg") && checked.contains("-type l"), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.contains(" -f -- ")), "the linked tree was streamed: {lines:?}");
+        assert!(!refused_dir.join("pkg/top.txt").exists(), "nothing of the linked tree was published");
+
+        // Straight against the session, pinned to the key the tab accepted.
+        let cfg = SshConnectConfig {
+            tab_id: id, role: "destination".to_string(), host: "127.0.0.1".to_string(), port,
+            username: "testuser".to_string(), password: Some(Zeroizing::new("testpass".to_string())),
+            pinned_host_key: Some(fingerprint), ..Default::default()
+        };
+        let scp = ScpSession::connect(&cfg, None, 0).await.expect("connect to the fixture");
+        let options = ScpTreeOptions {
+            bounds: ScpTreeBounds::default(), existing: ScpExisting::Refuse, preserve_time: true,
+            preserve_directory_times: true, speed_kbytes_per_sec: 0, cancel: None, accept: None, progress: None,
+        };
+        // A tree with a link is the walk's: `Ok(None)`.
+        let walked = tmp.join("walked/pkg");
+        std::fs::create_dir_all(&walked).unwrap();
+        let pkg = format!("{root}/pkg");
+        assert_eq!(scp.download_tree(&pkg, &walked, &options).await.unwrap(), None);
+        assert!(!walked.join("top.txt").exists());
+        std::fs::remove_file(remote.join("pkg/link")).unwrap();
+        // A directory record the sink refuses - its name is taken by a file -
+        // makes the real source skip that subtree and go on with the rest.
+        let refused = tmp.join("refused/pkg");
+        std::fs::create_dir_all(&refused).unwrap();
+        std::fs::write(refused.join("sub"), b"not a directory").unwrap();
+        let stats = scp.download_tree(&pkg, &refused, &options).await.unwrap().expect("no link in the tree");
+        assert_eq!(stats, ScpTreeStats { files: 1, directories: 0, bytes: 3, skipped: 1 });
+        assert_eq!(std::fs::read(refused.join("top.txt")).unwrap(), b"top");
+        assert_eq!(std::fs::read(refused.join("sub")).unwrap(), b"not a directory");
+        // An upload lands its tree with the times of its directories, and is
+        // refused into a destination that already exists.
+        let direct = tmp.join("direct/tree/inner");
+        std::fs::create_dir_all(&direct).unwrap();
+        std::fs::write(tmp.join("direct/tree/c.txt"), b"c").unwrap();
+        std::fs::write(direct.join("d.txt"), b"d").unwrap();
+        let direct_remote = format!("{root}/direct");
+        let stats = scp.upload_tree(&tmp.join("direct/tree"), &direct_remote, &options).await.unwrap();
+        assert_eq!(stats, ScpTreeStats { files: 2, directories: 1, bytes: 2, skipped: 0 });
+        assert_eq!(std::fs::read(remote.join("direct/inner/d.txt")).unwrap(), b"d");
+        let local_dir_time = std::fs::metadata(&direct).unwrap().modified().unwrap().duration_since(std::time::SystemTime::UNIX_EPOCH).unwrap().as_secs();
+        let remote_dir_time = std::fs::metadata(remote.join("direct/inner")).unwrap().modified().unwrap().duration_since(std::time::SystemTime::UNIX_EPOCH).unwrap().as_secs();
+        assert_eq!(remote_dir_time, local_dir_time, "the directory's time travelled with it");
+        assert!(scp.upload_tree(&tmp.join("direct/tree"), &direct_remote, &options).await.is_err());
+        assert_eq!(std::fs::read(remote.join("direct/c.txt")).unwrap(), b"c");
+        drop(server);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 
     /// A session that connects because of a raw setting read at connect time:
     /// the client key. The rawsettings row's settings are each applied and

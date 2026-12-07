@@ -1138,5 +1138,65 @@ class SuiteRegistryTest(unittest.TestCase):
                           if relative not in citable_files})
 
 
+    def test_the_recursive_scp_stream_is_pinned(self):
+        """Audit 49700ea, L1: what the recursive SCP stream is and where it runs.
+
+        The proto's two drivers and the record rules have unit cases on every
+        platform; the trait's defaults answer None so every other session
+        keeps the listing walk; the engine's bridge and the queue's two tree
+        walks offer the stream only at the root of a fresh stage in binary
+        mode; the download is offered only after a `find -type l` check; the
+        service case is Linux-only and gated on SSHBOSS_LIVE_SCP, which the
+        PR lane and the Debian job set; the fixture reports its execs under
+        SSHBOSS_TEST_EXEC_LOG; and the ledger row says so.
+        """
+        scp = (ROOT / "crates/sshboss-proto/src/scp.rs").read_text(encoding="utf-8")
+        proto = (ROOT / "crates/sshboss-proto/src/lib.rs").read_text(encoding="utf-8")
+        queue = (ROOT / "crates/sshboss-service/src/queue.rs").read_text(encoding="utf-8")
+        engine = (ROOT / "crates/sshboss-engine/src/transfer.rs").read_text(encoding="utf-8")
+        service = (ROOT / "crates/sshboss-service/src/lib.rs").read_text(encoding="utf-8")
+        attributes = re.compile(r'((?:#\[[^\n]*\]\s*)+)(?:async )?fn ')
+        for name in ["tree_download_plan_holds_the_untrusted_record_rules",
+                     "tree_source_and_sink_round_trip_a_nested_tree_with_times",
+                     "tree_source_skips_what_the_sink_refuses",
+                     "tree_sink_stops_at_an_unsafe_record_and_leaves_nothing_outside"]:
+            head = attributes.search(scp[:scp.index("fn " + name + "(")][-400:] + "fn ")
+            self.assertIsNotNone(head, name)
+            self.assertRegex(head.group(1), r"#\[(?:tokio::)?test", name + " is a test")
+            self.assertNotIn("cfg(", head.group(1), name + " runs on every platform")
+        for name in ["download_tree_stream", "upload_tree_stream"]:
+            self.assertIn("async fn " + name, proto, "the trait offers " + name)
+            self.assertIn("async fn " + name, scp, "ScpSession overrides " + name)
+            self.assertIn("pub async fn " + name, engine, "the engine bridges " + name)
+        self.assertIn("pub async fn download_tree(", scp)
+        self.assertIn("pub async fn upload_tree(", scp)
+        self.assertIn("find {} -type l", scp, "the download stream is offered only after a link check")
+        record = scp[scp.index("pub fn record(&mut self, record: &ScpRecord)"):scp.index("fn count_entry(&mut self)")]
+        self.assertEqual(record.count("validate_scp_received_name(name)?;"), 2, "every D and C record's name is validated")
+        for walker, call in [("download_staged_remote_tree", "download_tree_stream("),
+                             ("upload_new_remote_tree", "upload_tree_stream(")]:
+            start = queue.index("async fn " + walker + "(")
+            body = queue[start:queue.index("\n}\n", start)]
+            self.assertIn(call, body, walker + " offers the stream")
+            self.assertIn("depth == 0 && flags.transfer_mode == TransferMode::Binary", body, walker + " offers it only at the root, in binary mode")
+        self.assertEqual(queue.count("download_tree_stream("), 1, "one dispatch per walk")
+        self.assertEqual(queue.count("upload_tree_stream("), 1, "one dispatch per walk")
+        for workflow in ["pull-request-checks.yml", "debian-build.yml"]:
+            text = (ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8")
+            self.assertIn('SSHBOSS_LIVE_SCP: "1"', text, workflow + " runs the live SCP case")
+        name = "live_scp_recursive_streams_carry_trees_between_the_real_openssh_scp"
+        head = attributes.search(service[:service.index("async fn " + name + "(")][-400:] + "async fn ")
+        self.assertIsNotNone(head, name)
+        self.assertIn('cfg(target_os = "linux")', head.group(1), name + " stays Linux-only")
+        self.assertIn('std::env::var_os("SSHBOSS_LIVE_SCP").is_none()', service[service.index("async fn " + name + "("):][:400], name + " is gated")
+        self.assertIn("SSHBOSS_TEST_EXEC_LOG", (ROOT / "source/linux/tests/TestSftpServer.py").read_text(encoding="utf-8"))
+        inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        row = next(r for r in inventory["capabilities"] if r["id"] == "scp.curl-file-transfer")
+        self.assertIn(name, row["checks"]["service"])
+        self.assertIn("49700ea", row["gap"])
+        self.assertIn("service", row["verified_on"]["linux"])
+        self.assertNotIn("service", row["verified_on"]["windows"], "the live case is Linux-only")
+
+
 if __name__ == "__main__":
     unittest.main()

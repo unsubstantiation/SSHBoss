@@ -1525,6 +1525,113 @@ pub async fn upload_directory_recursive(
 /// Directory entries that are safe to join onto a staged tree, on either
 /// side of it. Shared with the queue's tree transfers so both refuse the
 /// same names with the same message.
+/// Bounds a recursive stream keeps to - the queue's own tree rules, which
+/// the listing walk applies per directory and a stream applies per record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScpTreeBounds {
+    pub max_depth: usize,
+    pub max_entries: u64,
+    pub max_total_bytes: u64,
+}
+
+impl ScpTreeBounds {
+    /// The tree rules the queue's walks apply.
+    pub fn queue_defaults() -> Self {
+        ScpTreeBounds { max_depth: 64, max_entries: 100_000, max_total_bytes: 1 << 40 }
+    }
+}
+
+fn scp_tree_options<'a>(
+    bounds: &ScpTreeBounds,
+    existing: sshboss_proto::scp::ScpExisting,
+    preserve_time: bool,
+    preserve_time_dirs: bool,
+    speed_kbytes_per_sec: Option<u64>,
+    cancel: Option<&'a AtomicBool>,
+    file_mask: Option<&FileMask>,
+    progress: Option<&'a ProgressCallback>,
+) -> sshboss_proto::scp::ScpTreeOptions<'a> {
+    let accept = file_mask.map(|mask| {
+        let mask = mask.clone();
+        Box::new(move |rel: &str, is_dir: bool, size: u64, mtime: i64| {
+            mask.accepts(rel, is_dir, size, mtime.max(0) as u64, rel)
+        }) as Box<dyn Fn(&str, bool, u64, i64) -> bool + Send + Sync>
+    });
+    sshboss_proto::scp::ScpTreeOptions {
+        bounds: sshboss_proto::scp::ScpTreeBounds {
+            max_depth: bounds.max_depth,
+            max_entries: bounds.max_entries,
+            max_total_bytes: bounds.max_total_bytes,
+        },
+        existing,
+        preserve_time,
+        preserve_directory_times: preserve_time_dirs,
+        speed_kbytes_per_sec: speed_kbytes_per_sec.unwrap_or(0).min(u32::MAX as u64) as u32,
+        cancel,
+        accept,
+        progress,
+    }
+}
+
+/// Offers a directory download to the session's own recursive stream, when
+/// it has one (`ScpSession`'s `scp -r -f`); `None` means the caller keeps
+/// the listing walk. The stream refuses a destination that exists.
+pub async fn download_tree_stream(
+    session: &dyn RemoteSession,
+    remote_dir: &str,
+    local_dir: &Path,
+    flags: &TransferFlags,
+    progress: Option<&ProgressCallback>,
+) -> Option<Result<sshboss_proto::scp::ScpTreeStats, String>> {
+    let bounds = ScpTreeBounds::queue_defaults();
+    let options = scp_tree_options(
+        &bounds,
+        sshboss_proto::scp::ScpExisting::Refuse,
+        flags.preserve_time,
+        flags.preserve_time_dirs,
+        flags.speed_kbytes_per_sec,
+        flags.cancel_flag.as_deref(),
+        Some(&flags.file_mask),
+        progress,
+    );
+    Some(
+        session
+            .download_tree_stream(remote_dir, local_dir, &options)
+            .await?
+            .map_err(|e| e.to_string()),
+    )
+}
+
+/// Uploads a plain local directory tree through the session's own recursive
+/// stream (`ScpSession`'s `scp -r -t`), when it has one; `None` means the
+/// caller keeps the listing walk. Offered only into a destination that
+/// does not exist: the sink creates it and nothing in it can be replaced.
+pub async fn upload_tree_stream(
+    session: &dyn RemoteSession,
+    local_dir: &Path,
+    remote_dir: &str,
+    flags: &TransferFlags,
+    progress: Option<&ProgressCallback>,
+) -> Option<Result<sshboss_proto::scp::ScpTreeStats, String>> {
+    let bounds = ScpTreeBounds::queue_defaults();
+    let options = scp_tree_options(
+        &bounds,
+        sshboss_proto::scp::ScpExisting::Replace,
+        flags.preserve_time,
+        flags.preserve_time_dirs,
+        flags.speed_kbytes_per_sec,
+        flags.cancel_flag.as_deref(),
+        Some(&flags.file_mask),
+        progress,
+    );
+    Some(
+        session
+            .upload_tree_stream(local_dir, remote_dir, &options)
+            .await?
+            .map_err(|e| e.to_string()),
+    )
+}
+
 pub fn safe_tree_name(name: &str) -> Result<(), String> {
     if name.is_empty() || name == "." || name == ".." || (name.contains('/') || name.contains('\\') || name.contains(':')) || name.chars().any(char::is_control) || Path::new(name).components().count() != 1 {
         return Err("Invalid directory entry name.".to_string());

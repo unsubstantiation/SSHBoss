@@ -12,13 +12,14 @@ Regenerate with `python3 tools/check_upstream_parity.py --write-report`.
 
 **Area:** SCP · **Status:** partial
 
-SCP single files use native SSH exec and scp -f/-t wire framing. Engine tests exercise file transfers and a tree walked file by file against a mock SSH/SCP server. The GUI adds protocol-specific safety refusals; engine tree-walk support does not imply every GUI SCP directory operation is allowed. SCP resume is refused. The historical CLI-dependent live suite does not run in the GUI-only distribution.
+SCP single files use native SSH exec and scp -f/-t wire framing. Engine tests exercise file transfers and a tree walked file by file against a mock SSH/SCP server. Since audit 49700ea (L1) a directory over an SCP tab can go as the protocol's own recursive stream instead: `ScpSession::download_tree` runs `find <dir> -type l` and then `scp -p -r -f`, `upload_tree` runs `scp -p -r -t` into a destination that does not exist, both over one exec, with every D/E/T/C record validated and counted (names never carry a separator or a dot entry; depth 64, 100,000 entries and 1 TiB by declared sizes, the queue's own tree rules), a refused record answered in kind so the peer skips that entry or subtree, a cancel flag honoured between records, and a failed stream removing the stage in hand and the directories it made. The queue's tree walks offer the stream at the root of a fresh stage in binary mode and keep the walk otherwise - text-mode trees, merges, a tree with a remote symbolic link (`scp -r` would follow it silently) or a peer without `find`. The GUI keeps its protocol-specific safety refusals. SCP resume is refused. The historical CLI-dependent live suite does not run in the GUI-only distribution.
 
-**Next:** Recursive SCP D/E wire streams are not implemented. They are deferred pending demonstrated product need and a design for untrusted records, containment, no-overwrite, symlinks, bounds, cancellation and partial-tree cleanup; no recursive stream or real-server GUI interoperability is claimed.
+**Next:** Since audit 49700ea (L1) recursive SCP D/E wire streams are implemented and verified on Linux end to end: the service case opens an SCP tab against the upstream suite's `TestSftpServer.py`, which execs the real OpenSSH `scp` for both roles, and reads the fixture's exec log to show the GUI download ran one `find` and one `scp -r -f` and the upload one `scp -r -t` with no `mkdir` - nested directories, a multi-chunk file and `-p` times landed, a local link refused the upload before any byte, a remote link kept the download on the walk, a directory record the sink refused made the real source skip that subtree and go on, and an upload into an existing destination was refused. The proto unit cases drive both drivers at each other over a duplex and the record rules on records alone, on every platform. What remains: the live case is Linux-only (the fixture spawns `/usr/bin/python3` and the OpenSSH binary), so Windows and Android cite the unit cases only; the stream is offered for binary-mode trees into a fresh destination, so text-mode trees and merges keep the per-file walk; resume stays refused; and no third-party server or device has been tried.
 
 **Acceptance criteria:**
 
-- [ ] If recursive wire SCP is prioritized, implement and test nested D/E streams with malicious-server, containment, interruption and live OpenSSH coverage without weakening GUI safety refusals.
+- [ ] Met at audit 49700ea (L1): nested D/E streams with malicious-record, containment, cancellation and partial-tree cleanup cases, and live OpenSSH coverage through the upstream fixture's exec of the real binary, with the GUI's refusals kept.
+- [ ] Exercise the stream against third-party SCP servers and on a device, and decide whether a text-mode tree may stream with a conversion pass after publication.
 
 ## transfer.ascii-automatic
 
@@ -615,12 +616,12 @@ A row cites a case through a suite key that names its file. A case in a file no 
 | `sshboss-engine` | 227 | 132 | 95 (19) |
 | `sshboss-i18n` | 6 | 0 | 6 (1) |
 | `sshboss-platform` | 97 | 62 | 35 (7) |
-| `sshboss-proto` | 124 | 50 | 74 (14) |
-| `sshboss-service` | 313 | 300 | 13 (2) |
+| `sshboss-proto` | 129 | 55 | 74 (14) |
+| `sshboss-service` | 314 | 301 | 13 (2) |
 | `sshboss-tauri` | 13 | 6 | 7 (2) |
 | `sshboss-terminal` | 34 | 34 | 0 (0) |
 | `sshboss-types` | 3 | 0 | 3 (1) |
-| **Total** | 831 | 584 | 247 (51) |
+| **Total** | 837 | 590 | 247 (51) |
 
 ## Cross-cutting release gate
 
