@@ -277,6 +277,7 @@ where
         &temp_path,
         &work_dir,
         opts.force,
+        opts.sftp_risky_publish,
         &encode_edited,
         &mut last_uploaded_wire,
         &mut expected_remote_mtime,
@@ -331,6 +332,7 @@ where
             &temp_path,
             &work_dir,
             opts.force,
+            opts.sftp_risky_publish,
             &encode_edited,
             &mut last_uploaded_wire,
             &mut expected_remote_mtime,
@@ -372,6 +374,7 @@ async fn upload_edited_if_changed<E>(
     temp_path: &Path,
     work_dir: &Path,
     force: bool,
+    sftp_risky_publish: bool,
     encode_edited: &E,
     last_wire: &mut Vec<u8>,
     exp_mtime: &mut i64,
@@ -409,7 +412,7 @@ where
         .map_err(|e| format!("Cannot stage encoded upload: {e}"))?;
     let up_flags = TransferFlags {
         preserve_time: false,
-        sftp_risky_publish: opts.sftp_risky_publish,
+        sftp_risky_publish,
         ..TransferFlags::default()
     };
     upload_single_file(

@@ -1571,7 +1571,9 @@ class SuiteRegistryTest(unittest.TestCase):
         # upload guard refuses one without the acknowledgement a put needs -
         # which the console edit had no way to give: the option is threaded
         # into the edit's upload flags, and a refused save names the kept copy.
-        self.assertIn("sftp_risky_publish: opts.sftp_risky_publish,", editor, "the edit's upload carries the acknowledgement")
+        self.assertIn("    force: bool,\n    sftp_risky_publish: bool,\n    encode_edited: &E,", editor, "the save helper takes the acknowledgement")
+        self.assertEqual(editor.count("opts.sftp_risky_publish,\n"), 2, "both saves - the first and the monitor's - pass it")
+        self.assertIn("        sftp_risky_publish,\n        ..TransferFlags::default()", editor, "the edit's upload flags carry it")
         self.assertIn(".map_err(|e| format!(\"{e}; the edited copy is kept at '{}'.\", temp_path.display()))?;",
                       editor, "a refused save says where the edited copy is")
         script = (ROOT / "crates/sshboss-engine/src/script.rs").read_text(encoding="utf-8")
@@ -1683,6 +1685,9 @@ class SuiteRegistryTest(unittest.TestCase):
             self.assertIn(needle, versions, needle)
         self.assertIn("backup_export_then_import_restores_the_stored_sites_under_the_backup_password",
                       additions["backup"]["checks"]["engine-script"])
+        capabilities = {row["id"]: row for row in inventory["capabilities"]}
+        self.assertIn("backup_export_then_import_restores_the_stored_sites_under_the_backup_password",
+                      capabilities["backup.full-export-import"]["checks"]["engine-script"])
         # The -versionid= switch on get and rm, and the per-version staging
         # the S3 versions entry named: the fixture drops the first version's
         # download once, and the second version's download to the same
