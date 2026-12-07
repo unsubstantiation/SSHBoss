@@ -857,10 +857,10 @@ mod tests {
             "Warning: a drop of 2 path(s) could not be handed to the page (webview gone); nothing will be queued for it."
         );
         assert!(!warning.contains("secret-plan"), "the paths are not printed: {warning}");
-        let mut seen: Option<(&str, serde_json::Value)> = None;
+        let mut seen: Option<(String, serde_json::Value)> = None;
         let delivered = deliver_drop_paths(
             |name, payload| {
-                seen = Some((name, payload));
+                seen = Some((name.to_string(), payload));
                 Ok(())
             },
             &paths,

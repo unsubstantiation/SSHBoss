@@ -147,20 +147,28 @@ Written as the chunks close (§4) and summarized in §5.
 
 PowerShell, a Windows machine, or the Windows workflow in the pull request
 lane (the M5 smoke runs only in master's Windows job); the Android workflow
-in the pull request lane, an emulator or a physical device; a re-run of a
-master workflow from this workspace; a third-party SCP, SOCKS, WebDAV, S3,
-FTP, RDP or VNC server; a KDC outside the Debian job; an independent
-reviewer; run logs (annotations only, and a green run keeps none);
-translators for a catalog beyond the four that ship (`en`, `de`, `es`,
-`fr`); a GPU host; a desktop session that drags a real file into a real
-window; a SAF provider outside the emulator's.
+in the pull request lane, an emulator or a physical device; a third-party
+SCP, SOCKS, WebDAV, S3, FTP, RDP or VNC server; a KDC outside the Debian
+job; an independent reviewer; run logs (annotations only, and a green run
+keeps none); translators for a catalog beyond the four that ship (`en`,
+`de`, `es`, `fr`); a GPU host; a desktop session that drags a real file into
+a real window; a SAF provider outside the emulator's.
 
 ## 4. Execution record
 
 ### N1 — cycle 10's record closed; the M5 smoke's first run
 
-(Written when the `32e1974` Windows run has ended.)
-
+The `32e1974` Windows job (run 47859375766) is green: step 17, "Smoke test
+native vault placement, permissions and unlock", and step 18, "Run both
+automation clients against the running window", both succeeded - the M5
+harness's first run on a packaged window, with the route it drove
+session-backed. The 32e1974 Android (47859376014) and Debian (47859375986)
+jobs are still running; the X2Go job (47859376205) failed in "Install the
+KDrive fixture packages" - `apt-get install` outran the step's ten-minute
+ceiling, so nothing of X2Go's own ran; it will be re-run once the pull
+request lane has ended, and its result recorded here. The `5559c87` Debian
+run 47851544095 was cancelled by #220's merge and is recorded as such in the
+cycle 10 doc's §5. The Cross-OS run 47859375983 is green.
 ## 5. Final state
 
 Written when the cycle closes.

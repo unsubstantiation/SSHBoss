@@ -155,7 +155,7 @@ Upstream proxy setting names are applied by open and stored with a site; both SO
 
 The current Rust proxy tests reject a no-auth downgrade when SOCKS credentials are configured and confirm a refused HTTP CONNECT is not retried directly. A loopback mock SSH bastion test checks independently pinned jump authentication, rejects unauthenticated and wrong-password local SOCKS clients, and uses reqwest successfully through the authenticated relay. Linux and Windows passed GitHub Actions run 46108545284; proxy bypass is evaluated on the actual network hop and loopback detection requires a real loopback IP. User-configured localhost and exclusion bypasses are intentional. Historical live-sftp and live-dav tests below require a retired binary and do not supply current evidence.
 
-**Next:** Isolation is asserted at the dialer, on every platform: a proxy that fails never connects directly, an unauthenticated relay is refused and a downgrade to no-auth rejected, the forward relay passes only what was asked for, and an invalid policy fails closed instead of choosing bypass or a default port. Since audit 32e1974 (N8) isolation is observed end to end on loopback: `a_proxied_sites_traffic_is_seen_by_the_relay_and_a_bypassed_spelling_is_not` runs the upstream suite's proxy fixture as a SOCKS5 relay and again as an HTTP CONNECT relay, with the stdlib WebDAV fixture as the target - a site whose policy names the relay lists through it, and the relay's own report holds `AUTH proxyuser` and then `CONNECT 127.0.0.1:<target port>`; the same server under its other spelling, excluded by name in the policy, lists directly and the relay hears nothing; and that spelling when not excluded goes through the relay as `CONNECT localhost:<port>` (`engine-url-raw`, Linux, Windows and the Android job's host). What remains is the same observation against a third-party server and on a device's own network. The retired live-sftp and live-dav cases described that and need a `sshboss` binary this repo does not build.
+**Next:** Isolation is asserted at the dialer, on every platform: a proxy that fails never connects directly, an unauthenticated relay is refused and a downgrade to no-auth rejected, the forward relay passes only what was asked for, and an invalid policy fails closed instead of choosing bypass or a default port. Since audit 32e1974 (N8) isolation is observed end to end on loopback: `a_proxied_sites_traffic_is_seen_by_the_relay_and_a_bypassed_spelling_is_not` runs the upstream suite's proxy fixture as a SOCKS5 relay and again as an HTTP CONNECT relay, with the mock SSH server as the target - a site whose policy names the relay gets an SFTP session through `build_proxy_config`'s `ProxyConfig`, lists through it, and the relay's own report holds `AUTH proxyuser` and then `CONNECT 127.0.0.1:<target port>`; the same server under its other spelling, excluded by name in the policy, gets a direct session and the relay hears nothing; and that spelling when not excluded goes through the relay as `CONNECT localhost:<port>` (`engine-url-raw`, Linux, Windows and the Android job's host). The reqwest-based protocols (WebDAV, S3) take the same `ProxyConfig` through reqwest's own proxy support, which for a plain-`http` destination sends absolute-form requests to an HTTP proxy rather than `CONNECT`; the fixture answers `CONNECT` only, so that combination is the proto suite's dialer case and not this one. What remains is the same observation against a third-party server and on a device's own network. The retired live-sftp and live-dav cases described that and need a `sshboss` binary this repo does not build.
 
 **Acceptance criteria:**
 
@@ -614,7 +614,7 @@ A row cites a case through a suite key that names its file. A case in a file no 
 | Crate | Cases | Citable | Uncitable (files) |
 | --- | --- | --- | --- |
 | `sshboss-crypto` | 14 | 0 | 14 (5) |
-| `sshboss-engine` | 246 | 150 | 96 (19) |
+| `sshboss-engine` | 248 | 152 | 96 (19) |
 | `sshboss-i18n` | 6 | 0 | 6 (1) |
 | `sshboss-platform` | 98 | 62 | 36 (7) |
 | `sshboss-proto` | 132 | 58 | 74 (14) |
@@ -622,7 +622,7 @@ A row cites a case through a suite key that names its file. A case in a file no 
 | `sshboss-tauri` | 14 | 7 | 7 (2) |
 | `sshboss-terminal` | 34 | 34 | 0 (0) |
 | `sshboss-types` | 3 | 0 | 3 (1) |
-| **Total** | 862 | 613 | 249 (51) |
+| **Total** | 864 | 615 | 249 (51) |
 
 ## Cross-cutting release gate
 

@@ -3104,21 +3104,23 @@ mod tests {
     /// `security.proxy-isolation` said what remains is isolation observed end
     /// to end - traffic through a real SOCKS relay and a real HTTP CONNECT
     /// proxy with the bypass list honoured. The upstream suite's proxy
-    /// fixture is both relays and reports what it was asked, and the stdlib
-    /// WebDAV fixture is the target: a site whose policy names the relay
-    /// sends its listing through it and the relay's report holds the
-    /// authenticated request for the target; a site whose exclude list names
-    /// the host under one spelling sends nothing through the relay for that
-    /// spelling while the other spelling of the same server still does. The
-    /// bypass is the policy's decision and the relay's silence is the
-    /// witness. A third-party server stays out of reach.
+    /// fixture is both relays and reports what it was asked, and the mock
+    /// SSH server is the target: a site whose policy names the relay gets an
+    /// SFTP session through it and the relay's report holds the authenticated
+    /// request for the target; a site whose exclude list names the host under
+    /// one spelling gets a direct session while the relay hears nothing; and
+    /// that spelling when not excluded goes through the relay by the name it
+    /// was given. The bypass is the policy's decision - `build_proxy_config`,
+    /// the function every SSH-family dialer is fed by - and the relay's
+    /// report is the witness. A third-party server stays out of reach.
     #[tokio::test]
     async fn a_proxied_sites_traffic_is_seen_by_the_relay_and_a_bypassed_spelling_is_not() {
         use std::io::{BufRead, BufReader};
         use std::process::{Command, Stdio};
         use std::sync::mpsc;
-        use sshboss_proto::webdav::{WebDavConnectConfig, WebDavSession};
-        use sshboss_proto::{RemoteSession, TransferRequest, upload_bytes};
+        use sshboss_proto::sftp::SftpClientSession;
+        use sshboss_proto::ssh::SshConnectConfig;
+        use sshboss_test_support::{generate_ed25519_ssh_key, start_mock_ssh_server_with};
         struct Server(std::process::Child);
         impl Drop for Server {
             fn drop(&mut self) {
@@ -3160,8 +3162,8 @@ mod tests {
             });
             (port, rx, Server(child))
         };
-        // Reads the relay's report until a line matches, and returns it with
-        // every line read before it.
+        // Reads the relay's report until a line starts with `matches`, and
+        // returns it with every line read before it.
         let until = |report: &mpsc::Receiver<String>, matches: &'static str| {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
             let mut seen = Vec::new();
@@ -3174,19 +3176,26 @@ mod tests {
                 }
             }
         };
-        let (dav_port, _dav_lines, _dav) = start("TestDavServer.py", &[]);
-        let connect = |host: &str, proxy: Option<ProxyConfig>| WebDavConnectConfig {
-            scheme: ProtocolScheme::Dav,
-            host: host.into(),
-            port: dav_port,
-            base_path: "/".into(),
-            username: Some("testuser".into()),
-            password: Some(Zeroizing::new("testpass".into())),
+        let user_key = generate_ed25519_ssh_key(0x81, "tester@sshboss");
+        let (ssh_port, host_sha256, _md5, _fs) = start_mock_ssh_server_with(
+            0x82,
+            user_key.private_key.public_key().clone(),
+            false,
+            /* check_file_name */ true,
+            /* copy_data */ true,
+        )
+        .await;
+        let ssh_cfg = |host: &str, proxy: Option<ProxyConfig>| SshConnectConfig {
+            tab_id: 1,
+            role: "destination".to_string(),
+            host: host.to_string(),
+            port: ssh_port,
+            username: "tester".to_string(),
+            password: Some(Zeroizing::new("correct-horse-battery".to_string())),
+            pinned_host_key: Some(host_sha256.clone()),
             proxy,
             ..Default::default()
         };
-        let seeder = WebDavSession::connect(connect("127.0.0.1", None), None, 0).await.expect("a direct WebDAV session");
-        upload_bytes(&seeder, "/notes.txt", b"seeded\n", TransferRequest::default()).await.expect("seed the target");
 
         for (kind, method) in [("socks5", ProxyKind::Socks5), ("http", ProxyKind::HttpConnect)] {
             let (proxy_port, report, _relay) = start(
@@ -3195,7 +3204,7 @@ mod tests {
             );
             let port_text = proxy_port.to_string();
             let policy = |host: &str| {
-                let mut spec = parse_site_url(&format!("dav://testuser:testpass@{host}:{dav_port}/")).expect("a dav site");
+                let mut spec = parse_site_url(&format!("sftp://tester@{host}:{ssh_port}/")).expect("an sftp site");
                 for (key, value) in [
                     ("proxy_method", kind),
                     ("proxy_host", "127.0.0.1"),
@@ -3209,43 +3218,49 @@ mod tests {
                 }
                 spec
             };
-            // Through the relay: the policy names it, the listing arrives, and
-            // the relay's report holds the authenticated request for the target.
+            // Through the relay: the policy names it, the session comes up
+            // and lists through it, and the relay's report holds the
+            // authenticated request for the target.
             let through = build_proxy_config(&policy("127.0.0.1")).expect("a valid policy").expect("the policy names the relay");
             assert_eq!(through.kind, method, "{kind}");
-            let session = WebDavSession::connect(connect("127.0.0.1", Some(through)), None, 0).await.expect("the session through the relay");
-            let names: Vec<String> = session.list_dir("/").await.expect("list through the relay").into_iter().map(|entry| entry.name).collect();
-            assert!(names.iter().any(|name| name == "notes.txt"), "{kind}: {names:?}");
+            let session = SftpClientSession::connect(ProtocolScheme::Sftp, &ssh_cfg("127.0.0.1", Some(through)), None, 0)
+                .await
+                .unwrap_or_else(|error| panic!("the session through the {kind} relay: {error}"));
+            session.list_dir("/home/tester").await.unwrap_or_else(|error| panic!("list through the {kind} relay: {error}"));
+            session.close().await.expect("the session closes");
             let (line, before) = until(&report, "CONNECT ");
-            assert_eq!(line, format!("CONNECT 127.0.0.1:{dav_port}"), "{kind}");
+            assert_eq!(line, format!("CONNECT 127.0.0.1:{ssh_port}"), "{kind}");
             assert!(before.iter().any(|seen| seen == "AUTH proxyuser"), "{kind}: the credentials reached the relay first: {before:?}");
 
             // The same server under its other spelling, excluded by name: the
-            // listing arrives directly and the relay hears nothing.
+            // session comes up directly and the relay hears nothing.
             let mut excluded = policy("localhost");
             excluded.raw_fields.insert("proxy_exclude".into(), "localhost".into());
             let bypassed = build_proxy_config(&excluded).expect("a valid policy");
             assert!(bypassed.is_none(), "{kind}: the exclude list names this spelling");
-            let session = WebDavSession::connect(connect("localhost", bypassed), None, 0).await.expect("the direct session");
-            let names: Vec<String> = session.list_dir("/").await.expect("list directly").into_iter().map(|entry| entry.name).collect();
-            assert!(names.iter().any(|name| name == "notes.txt"), "{kind}: {names:?}");
+            let session = SftpClientSession::connect(ProtocolScheme::Sftp, &ssh_cfg("localhost", bypassed), None, 0)
+                .await
+                .unwrap_or_else(|error| panic!("the direct session ({kind}): {error}"));
+            session.list_dir("/home/tester").await.expect("list directly");
+            session.close().await.expect("the session closes");
             std::thread::sleep(std::time::Duration::from_millis(400));
             let stray: Vec<String> = report.try_iter().collect();
             assert!(stray.is_empty(), "{kind}: nothing reached the relay for the bypassed spelling: {stray:?}");
 
-            // Not excluded: that spelling goes through the relay, by the name
-            // it was given.
-            let session = WebDavSession::connect(
-                connect("localhost", build_proxy_config(&policy("localhost")).expect("a valid policy")),
+            // Not excluded: that spelling goes through the relay, by the
+            // name it was given.
+            let session = SftpClientSession::connect(
+                ProtocolScheme::Sftp,
+                &ssh_cfg("localhost", build_proxy_config(&policy("localhost")).expect("a valid policy")),
                 None,
                 0,
             )
             .await
-            .expect("the session through the relay by name");
-            let names: Vec<String> = session.list_dir("/").await.expect("list through the relay by name").into_iter().map(|entry| entry.name).collect();
-            assert!(names.iter().any(|name| name == "notes.txt"), "{kind}: {names:?}");
+            .unwrap_or_else(|error| panic!("the session through the {kind} relay by name: {error}"));
+            session.list_dir("/home/tester").await.expect("list through the relay by name");
+            session.close().await.expect("the session closes");
             let (line, _) = until(&report, "CONNECT ");
-            assert_eq!(line, format!("CONNECT localhost:{dav_port}"), "{kind}");
+            assert_eq!(line, format!("CONNECT localhost:{ssh_port}"), "{kind}");
         }
     }
 

@@ -1714,7 +1714,7 @@ async fn test_the_help_exit_and_delsession_aliases_and_the_show_answer() {
     // A password given to savesession is the store's to keep: the file
     // does not hold it in the clear, and the store hands it back under
     // sessions.key.
-    let (ok, out) = run_line(&mut interp, "savesession secret -host=demo.example.com -username=alice -password=hush-hush").await;
+    let (ok, out) = run_line(&mut interp, "savesession secret -host=elsewhere.example.org -username=alice -password=hush-hush").await;
     assert!(ok, "the site with its password is stored: {out}");
     let text = std::fs::read_to_string(config_dir.join("sessions.ini")).expect("the store is readable");
     assert!(!text.contains("hush-hush"), "the password is not stored in the clear: {text}");
@@ -1846,5 +1846,131 @@ async fn test_lock_unlock_property_and_etag_run_against_a_webdav_server() {
         .expect("the unlocked path takes the stranger's write");
     let (ok, out) = run_line(&mut interp, "exit").await;
     assert!(ok, "exit: {out}");
+    drop(server);
+}
+/// `backup export` and `backup import` are the two console commands whose
+/// wiring the additions' entry claimed and no case drove: the syntax refusal,
+/// the independent password the command insists on, the bundle the export
+/// writes, and the restore that brings the stored sites back with their
+/// passwords. The password is passed to the interpreter rather than through
+/// the process environment, which every other test in this binary shares.
+/// A restore with another password is refused, and a wrong subcommand or a
+/// missing argument gets the syntax line.
+#[tokio::test]
+async fn backup_export_then_import_restores_the_stored_sites_under_the_backup_password() {
+    use zeroize::Zeroizing;
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let config_dir = tmp.path().join("config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    let bundle = tmp.path().join("bundle.sshboss");
+    let bundle_text = bundle.display().to_string().replace('\\', "/");
+    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    let (ok, out) = run_line(&mut interp, "backup export").await;
+    assert!(!ok && out.contains("Syntax: backup export <file> | import <file>."), "{out}");
+    let (ok, out) = run_line(&mut interp, "backup copy somewhere").await;
+    assert!(!ok && out.contains("Syntax: backup export <file> | import <file>."), "{out}");
+    let (ok, out) = run_line(&mut interp, &format!("backup export {bundle_text}")).await;
+    assert!(!ok, "without the independent password the export is refused: {out}");
+    assert!(out.contains("Set SSHBOSS_BACKUP_PASSWORD"), "{out}");
+    interp.set_backup_password(Zeroizing::new("independent-backup-passphrase".to_string()));
+    let (ok, out) = run_line(&mut interp, "savesession demo -host=demo.example.com -username=alice -password=hush-hush").await;
+    assert!(ok, "the site is stored: {out}");
+    let (ok, out) = run_line(&mut interp, &format!("backup export {bundle_text}")).await;
+    assert!(ok, "the export runs: {out}");
+    assert!(out.contains(&format!("Full backup exported to '{bundle_text}'.")), "{out}");
+    let bytes = std::fs::read(&bundle).expect("the bundle is written");
+    assert!(bytes.len() > 64, "the bundle holds more than a header: {} bytes", bytes.len());
+    assert!(!bytes.windows(9).any(|window| window == b"hush-hush"), "the password is not in the bundle in the clear");
+    let (ok, out) = run_line(&mut interp, "rmsession demo").await;
+    assert!(ok, "the site is removed: {out}");
+    let store = SessionStore::load_from_dir(&config_dir, &DefaultOsVault).expect("the store loads");
+    assert!(store.find("demo").is_none(), "the site is gone before the restore");
+
+    let mut other = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    other.set_backup_password(Zeroizing::new("a-different-passphrase".to_string()));
+    let (ok, out) = run_line(&mut other, &format!("backup import {bundle_text}")).await;
+    assert!(!ok, "a restore under another password is refused: {out}");
+    assert!(out.contains("Cannot restore backup from"), "{out}");
+
+    let (ok, out) = run_line(&mut interp, &format!("backup import {bundle_text}")).await;
+    assert!(ok, "the restore runs: {out}");
+    assert!(out.contains(&format!("Full backup restored from '{bundle_text}'.")), "{out}");
+    let store = SessionStore::load_from_dir(&config_dir, &DefaultOsVault).expect("the store loads");
+    let site = store.find("demo").expect("the restore brought the site back").clone();
+    assert_eq!(site.password.as_deref(), Some("hush-hush"), "with its password");
+    assert!(site.password_error.is_none(), "{:?}", site.password_error);
+}
+/// `versions` is the console command the S3 object-versions addition
+/// named without a case: the S3-only refusal on any other session, the
+/// syntax line, the empty answer, and the listing itself - two uploads of
+/// one object through the interpreter against the upstream suite's S3
+/// fixture, whose version ids are deliberately URL-hostile, listed newest
+/// first with the latest marked and the older one a plain version, each
+/// with its own size.
+#[tokio::test]
+async fn versions_lists_an_s3_objects_versions_through_the_interpreter() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    struct Server(std::process::Child);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let config_dir = tmp.path().join("config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests");
+    let python = if Path::new("/usr/bin/python3").exists() { "/usr/bin/python3" } else { "python" };
+    let mut child = Command::new(python)
+        .arg(tests.join("TestS3Server.py"))
+        .env("SSHBOSS_TEST_PORT", "0")
+        // The seed creates the 'photos' bucket the site's directory names,
+        // so 'open' finds it there before the first upload.
+        .env("SSHBOSS_TEST_SEED", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the S3 fixture starts");
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let port: u16 = line.trim().strip_prefix("READY ").expect("the fixture names its port").parse().unwrap();
+    let server = Server(child);
+
+    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    let (ok, out) = run_line(&mut interp, "versions").await;
+    assert!(!ok, "with no session open the command is refused: {out}");
+    let (ok, out) = run_line(&mut interp, "versions -all").await;
+    assert!(!ok && out.contains("Syntax: versions [<object-or-prefix>]"), "{out}");
+    let (ok, out) = run_line(&mut interp, &format!("open s3://AKIDTEST:testsecret42@127.0.0.1:{port}/photos -hostkey=*")).await;
+    assert!(ok, "the S3 site opens against the fixture: {out}");
+
+    let local = tmp.path().join("notes.txt");
+    let local_text = local.display().to_string().replace('\\', "/");
+    std::fs::write(&local, b"first").unwrap();
+    let (ok, out) = run_line(&mut interp, &format!("put {local_text} /photos/notes.txt")).await;
+    assert!(ok, "the first upload: {out}");
+    std::fs::write(&local, b"second, longer").unwrap();
+    let (ok, out) = run_line(&mut interp, &format!("put {local_text} /photos/notes.txt")).await;
+    assert!(ok, "the second upload: {out}");
+    let (ok, out) = run_line(&mut interp, "versions /photos/notes.txt").await;
+    assert!(ok, "{out}");
+    assert!(out.contains("Object versions for '/photos/notes.txt':"), "{out}");
+    let rows: Vec<&str> = out.lines().filter(|row| row.contains("notes.txt") && !row.starts_with("Object versions")).collect();
+    assert_eq!(rows.len(), 2, "two uploads, two versions: {out}");
+    assert!(rows[0].starts_with("latest") && rows[0].contains("  14  "), "the newest first, marked latest, with its size: {out}");
+    assert!(rows[1].starts_with("version") && rows[1].contains("  5  "), "then the older one as a plain version: {out}");
+    let ids: Vec<&str> = rows
+        .iter()
+        .map(|row| row.split_whitespace().nth(2).expect("the version id column"))
+        .collect();
+    assert_ne!(ids[0], ids[1], "each version has its own id: {out}");
+    assert!(ids.iter().all(|id| id.starts_with('v') && id.contains('%')), "the fixture's URL-hostile ids come through as they are: {out}");
+    // An object nobody uploaded has no versions, and the command says so
+    // rather than failing: the bucket exists now.
+    let (ok, out) = run_line(&mut interp, "versions /photos/absent.bin").await;
+    assert!(ok, "{out}");
+    assert!(out.contains("No S3 object versions found for '/photos/absent.bin'."), "{out}");
     drop(server);
 }

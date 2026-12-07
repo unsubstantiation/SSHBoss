@@ -1655,7 +1655,7 @@
     {
       "name": "S3 object versions",
       "status": "partial",
-      "notes": "The SSHBoss-only `versions` command lists S3 version history and delete markers. The upstream get/rm commands also accept SSHBoss `-versionid=` switches for exact-version download/removal; the per-version resumable staging path prevents mixing partial downloads from different immutable IDs. Covered by live-s3. (live-s3 needs a `sshboss` binary this repo does not build, so that citation stays a pointer rather than evidence. The protocol underneath it is not a pointer: `proto-dav-s3` drives ListObjectVersions, delete markers and `?versionId=` operations, with the resumable multipart path beside them, against a mock S3 in every job. What no runnable suite drives is the versions command this entry is about, or the `-versionid=` switch on get and rm and the per-version staging that keeps two versions' resumes from mixing - script.rs implements all three and nothing citable exercises them - so this stays partial.)",
+      "notes": "The SSHBoss-only `versions` command lists S3 version history and delete markers. The upstream get/rm commands also accept SSHBoss `-versionid=` switches for exact-version download/removal; the per-version resumable staging path prevents mixing partial downloads from different immutable IDs. Covered by live-s3. (live-s3 needs a `sshboss` binary this repo does not build, so that citation stays a pointer rather than evidence. The protocol underneath it is not a pointer: `proto-dav-s3` drives ListObjectVersions, delete markers and `?versionId=` operations, with the resumable multipart path beside them, against a mock S3 in every job. Since audit 32e1974, N4, the `versions` command itself is covered by `engine-script`: `versions_lists_an_s3_objects_versions_through_the_interpreter` opens an S3 site on the upstream suite's S3 fixture through the interpreter, uploads one object twice, and reads the listing back - newest first, the latest marked, the older one a plain version, each with its size and the fixture's URL-hostile version id as it is - beside the S3-only refusal, the syntax line and the empty answer; that suite runs wherever the engine crate's tests run, Linux, Windows and the Android job's host. What no runnable suite still drives is the `-versionid=` switch on get and rm and the per-version staging that keeps two versions' resumes from mixing - script.rs implements them and nothing citable exercises them - so this stays partial.)",
       "source": [
         "crates/sshboss-proto/src/s3.rs",
         "crates/sshboss-engine/src/script.rs"
@@ -1668,20 +1668,26 @@
         ],
         "proto-dav-s3": [
           "s3_sigv4_resumable_multipart_and_object_versioning_succeed"
+        ],
+        "engine-script": [
+          "versions_lists_an_s3_objects_versions_through_the_interpreter"
         ]
       },
       "verified_on": {
         "linux": [
           "live-s3",
-          "proto-dav-s3"
+          "proto-dav-s3",
+          "engine-script"
         ],
         "windows": [
           "live-s3",
-          "proto-dav-s3"
+          "proto-dav-s3",
+          "engine-script"
         ],
         "android": [
           "live-s3",
-          "proto-dav-s3"
+          "proto-dav-s3",
+          "engine-script"
         ]
       },
       "commands": [
@@ -1691,7 +1697,7 @@
     {
       "name": "backup",
       "status": "verified",
-      "notes": "Full application backup as a single distribution-compatible JSON bundle (version 1, LF UTF-8, CRLF-tolerant, unwrapped base64 sessions.key) via `backup export|import <file>` in script mode; covers sessions.ini + sessions.key, workspaces.json, bookmarks.json, preferences.json, accounts.ini, sshhostkeys, and explorer-commands.json, restores identically on Debian, Fedora, Arch, Windows (CRLF) and Android, and is covered by the `backup` (distribution round-trip, CRLF tolerance, fail-closed) and `engine-script` (sessions export/import, `test_session_export_import`) suites. Implemented in crates/sshboss-engine/src/backup.rs and dispatched in script.rs. (Since audit 32e1974, N4, both suites are the engine crate's own unit and integration tests, which run wherever that crate's tests run - the pull request lane, the Windows job, the Debian job and the Android job's host step - so every platform has runnable evidence; the retired `script` suite this entry used to cite needed a `sshboss` binary this repo does not build.)",
+      "notes": "Full application backup as a single distribution-compatible JSON bundle (version 1, LF UTF-8, CRLF-tolerant, unwrapped base64 sessions.key) via `backup export|import <file>` in script mode; covers sessions.ini + sessions.key, workspaces.json, bookmarks.json, preferences.json, accounts.ini, sshhostkeys, and explorer-commands.json, restores identically on Debian, Fedora, Arch, Windows (CRLF) and Android, and is covered by the `backup` (distribution round-trip, CRLF tolerance, fail-closed) and `engine-script` (`test_session_export_import` for the sessions list's export/import, and since audit 32e1974, N4, `backup_export_then_import_restores_the_stored_sites_under_the_backup_password`, which drives the `backup` command itself through the interpreter: the syntax line, the refusal without the independent password, the export's bundle with no password in the clear, a restore under another password refused, and the restore bringing the stored site back with its password) suites. Implemented in crates/sshboss-engine/src/backup.rs and dispatched in script.rs. (Since audit 32e1974, N4, both suites are the engine crate's own unit and integration tests, which run wherever that crate's tests run - the pull request lane, the Windows job, the Debian job and the Android job's host step - so every platform has runnable evidence; the retired `script` suite this entry used to cite needed a `sshboss` binary this repo does not build.)",
       "source": [
         "crates/sshboss-engine/src/backup.rs",
         "crates/sshboss-engine/src/script.rs"
@@ -1703,7 +1709,8 @@
           "backup_round_trips_via_file_with_crlf_tolerance"
         ],
         "engine-script": [
-          "test_session_export_import"
+          "test_session_export_import",
+          "backup_export_then_import_restores_the_stored_sites_under_the_backup_password"
         ]
       },
       "verified_on": {
@@ -3672,7 +3679,7 @@
           "proto-tunnel"
         ]
       },
-      "gap": "Isolation is asserted at the dialer, on every platform: a proxy that fails never connects directly, an unauthenticated relay is refused and a downgrade to no-auth rejected, the forward relay passes only what was asked for, and an invalid policy fails closed instead of choosing bypass or a default port. Since audit 32e1974 (N8) isolation is observed end to end on loopback: `a_proxied_sites_traffic_is_seen_by_the_relay_and_a_bypassed_spelling_is_not` runs the upstream suite's proxy fixture as a SOCKS5 relay and again as an HTTP CONNECT relay, with the stdlib WebDAV fixture as the target - a site whose policy names the relay lists through it, and the relay's own report holds `AUTH proxyuser` and then `CONNECT 127.0.0.1:<target port>`; the same server under its other spelling, excluded by name in the policy, lists directly and the relay hears nothing; and that spelling when not excluded goes through the relay as `CONNECT localhost:<port>` (`engine-url-raw`, Linux, Windows and the Android job's host). What remains is the same observation against a third-party server and on a device's own network. The retired live-sftp and live-dav cases described that and need a `sshboss` binary this repo does not build.",
+      "gap": "Isolation is asserted at the dialer, on every platform: a proxy that fails never connects directly, an unauthenticated relay is refused and a downgrade to no-auth rejected, the forward relay passes only what was asked for, and an invalid policy fails closed instead of choosing bypass or a default port. Since audit 32e1974 (N8) isolation is observed end to end on loopback: `a_proxied_sites_traffic_is_seen_by_the_relay_and_a_bypassed_spelling_is_not` runs the upstream suite's proxy fixture as a SOCKS5 relay and again as an HTTP CONNECT relay, with the mock SSH server as the target - a site whose policy names the relay gets an SFTP session through `build_proxy_config`'s `ProxyConfig`, lists through it, and the relay's own report holds `AUTH proxyuser` and then `CONNECT 127.0.0.1:<target port>`; the same server under its other spelling, excluded by name in the policy, gets a direct session and the relay hears nothing; and that spelling when not excluded goes through the relay as `CONNECT localhost:<port>` (`engine-url-raw`, Linux, Windows and the Android job's host). The reqwest-based protocols (WebDAV, S3) take the same `ProxyConfig` through reqwest's own proxy support, which for a plain-`http` destination sends absolute-form requests to an HTTP proxy rather than `CONNECT`; the fixture answers `CONNECT` only, so that combination is the proto suite's dialer case and not this one. What remains is the same observation against a third-party server and on a device's own network. The retired live-sftp and live-dav cases described that and need a `sshboss` binary this repo does not build.",
       "acceptance": [
         "Run the isolation regressions against a real proxy and a third-party server, including a bypass-list entry that must not be proxied and a wrong credential that must not fall back to a direct connection (chunk 10).",
         "Repeat the bypass and failed-proxy regressions on a physical Android device (chunk 11)."

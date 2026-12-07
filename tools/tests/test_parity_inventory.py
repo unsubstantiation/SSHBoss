@@ -1643,6 +1643,34 @@ class SuiteRegistryTest(unittest.TestCase):
             self.assertNotIn("no platform has runnable evidence", additions[name]["notes"], name)
         self.assertIn("edit_round_trips_a_windows_1252_file_through_sftp",
                       additions["edit"]["checks"]["engine-editor"])
+        # The backup command and the versions command had cases written after
+        # the first push of this cycle: the backup password is passed to the
+        # interpreter rather than through the shared process environment.
+        backup = script[script.index("async fn backup_export_then_import_restores_the_stored_sites_under_the_backup_password"):
+                        script.index("async fn versions_lists_an_s3_objects_versions_through_the_interpreter")]
+        for needle in ('out.contains("Syntax: backup export <file> | import <file>.")',
+                       'assert!(!ok, "without the independent password the export is refused: {out}");',
+                       'interp.set_backup_password(Zeroizing::new("independent-backup-passphrase".to_string()));',
+                       'Full backup exported to', 'bytes.windows(9).any(|window| window == b"hush-hush")',
+                       'out.contains("Cannot restore backup from")', 'Full backup restored from',
+                       'Some("hush-hush"), "with its password"'):
+            self.assertIn(needle, backup, needle)
+        self.assertNotIn("set_var(", script[-6000:], "the backup case does not touch the process environment")
+        versions = script[script.index("async fn versions_lists_an_s3_objects_versions_through_the_interpreter"):]
+        for needle in ('arg(tests.join("TestS3Server.py"))', '.env("SSHBOSS_TEST_SEED", "1")',
+                       '"open s3://AKIDTEST:testsecret42@127.0.0.1:{port}/photos -hostkey=*"',
+                       '"Syntax: versions [<object-or-prefix>]"',
+                       "No S3 object versions found for '/photos/absent.bin'.",
+                       'rows[0].starts_with("latest") && rows[0].contains("  14  ")',
+                       'rows[1].starts_with("version") && rows[1].contains("  5  ")',
+                       'assert_ne!(ids[0], ids[1]'):
+            self.assertIn(needle, versions, needle)
+        self.assertIn("backup_export_then_import_restores_the_stored_sites_under_the_backup_password",
+                      additions["backup"]["checks"]["engine-script"])
+        self.assertEqual(additions["S3 object versions"]["status"], "partial")
+        self.assertIn("versions_lists_an_s3_objects_versions_through_the_interpreter",
+                      additions["S3 object versions"]["checks"]["engine-script"])
+        self.assertNotIn("What no runnable suite drives is the versions command", additions["S3 object versions"]["notes"])
 
     def test_the_live_scp_case_on_the_android_host_is_pinned(self):
         """Audit 32e1974, N5: the Android job's host runs the live SCP case.
@@ -1710,26 +1738,30 @@ class SuiteRegistryTest(unittest.TestCase):
         """Audit 32e1974, N8: isolation observed through a real relay.
 
         The upstream proxy fixture runs as SOCKS5 and as HTTP CONNECT with the
-        stdlib WebDAV fixture as the target. The policy's relay is used and the
+        mock SSH server as the target. The policy's relay - build_proxy_config's
+        ProxyConfig, what every SSH-family dialer is fed by - is used and the
         relay's report holds AUTH then CONNECT for the target; an excluded
-        spelling lists directly and the relay hears nothing; the same spelling
-        not excluded goes through the relay by name. The ledger row cites the
-        case under engine-url-raw on every platform.
+        spelling gets a direct session and the relay hears nothing; the same
+        spelling not excluded goes through the relay by name. The ledger row
+        cites the case under engine-url-raw on every platform, and says why the
+        reqwest-based protocols' HTTP leg is not this case.
         """
         source = (ROOT / "crates/sshboss-engine/src/url_and_raw.rs").read_text(encoding="utf-8")
         case = source[source.index("async fn a_proxied_sites_traffic_is_seen_by_the_relay_and_a_bypassed_spelling_is_not"):
                       source.index("fn invalid_proxy_policy_does_not_silently_choose_bypass_or_default_port")]
-        for needle in ('start("TestDavServer.py", &[])',
+        for needle in ('start_mock_ssh_server_with(\n            0x82,',
                        '[("SSHBOSS_TEST_PROXY_KIND", kind), ("SSHBOSS_TEST_PROXY_AUTH", "proxyuser:proxypass")]',
                        'for (kind, method) in [("socks5", ProxyKind::Socks5), ("http", ProxyKind::HttpConnect)]',
                        'build_proxy_config(&policy("127.0.0.1")).expect("a valid policy").expect("the policy names the relay")',
-                       'assert_eq!(line, format!("CONNECT 127.0.0.1:{dav_port}"), "{kind}");',
+                       'SftpClientSession::connect(ProtocolScheme::Sftp, &ssh_cfg("127.0.0.1", Some(through)), None, 0)',
+                       'assert_eq!(line, format!("CONNECT 127.0.0.1:{ssh_port}"), "{kind}");',
                        'assert!(before.iter().any(|seen| seen == "AUTH proxyuser")',
                        'excluded.raw_fields.insert("proxy_exclude".into(), "localhost".into());',
                        'assert!(bypassed.is_none(), "{kind}: the exclude list names this spelling");',
                        'assert!(stray.is_empty(), "{kind}: nothing reached the relay for the bypassed spelling: {stray:?}");',
-                       'assert_eq!(line, format!("CONNECT localhost:{dav_port}"), "{kind}");'):
+                       'assert_eq!(line, format!("CONNECT localhost:{ssh_port}"), "{kind}");'):
             self.assertIn(needle, case, needle)
+        self.assertNotIn("TestDavServer.py", case, "the HTTP relay answers CONNECT only; a plain-http WebDAV target would not pass it")
         inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
         row = next(r for r in inventory["capabilities"] if r["id"] == "security.proxy-isolation")
         self.assertIn("a_proxied_sites_traffic_is_seen_by_the_relay_and_a_bypassed_spelling_is_not",
