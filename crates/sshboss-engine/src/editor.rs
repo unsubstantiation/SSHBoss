@@ -32,6 +32,13 @@ pub struct EditOptions {
     pub monitor_passes: u32,
     pub monitor_interval_ms: u64,
     pub confirm_upload: bool,
+    /// The user acknowledged the staged SFTP publish for the save (the
+    /// console's `option sftpriskypublish on`, the same acknowledgement a
+    /// `put` needs). Without it a save over SFTP or FTP of a file that
+    /// already exists is refused by the upload guard, exactly as a `put`
+    /// would be: the edit's change check reads the time of day, which is
+    /// not an ownership proof.
+    pub sftp_risky_publish: bool,
 }
 
 impl Default for EditOptions {
@@ -48,6 +55,7 @@ impl Default for EditOptions {
             monitor_passes: 0,
             monitor_interval_ms: 50,
             confirm_upload: false,
+            sftp_risky_publish: false,
         }
     }
 }
@@ -401,6 +409,7 @@ where
         .map_err(|e| format!("Cannot stage encoded upload: {e}"))?;
     let up_flags = TransferFlags {
         preserve_time: false,
+        sftp_risky_publish: opts.sftp_risky_publish,
         ..TransferFlags::default()
     };
     upload_single_file(
@@ -411,7 +420,10 @@ where
         logger,
         None,
     )
-    .await?;
+    .await
+    // A refused save leaves the user's edited copy in the work directory,
+    // and the refusal says where, as the two refusals above do.
+    .map_err(|e| format!("{e}; the edited copy is kept at '{}'.", temp_path.display()))?;
     let _ = std::fs::remove_file(&upload_stage_file);
     if let Ok(Some(updated)) = session.stat(remote_path).await {
         if updated.mtime != 0 {
@@ -932,7 +944,11 @@ mod tests {
     /// so the file arrives as Windows-1252 with CRLF over SFTP, the editor
     /// is given UTF-8 with LF and refuses anything else, and what the second
     /// session reads back over SFTP is the encoded form with its endings
-    /// preserved. Runs wherever the engine crate's tests run.
+    /// preserved. Saving over SFTP is a publish of an existing path, so the
+    /// save needs the acknowledgement a `put` needs: without it the upload
+    /// guard refuses, with the file untouched and the line that says what to
+    /// do; with it the round trip completes. Runs wherever the engine crate's
+    /// tests run.
     #[tokio::test]
     async fn edit_round_trips_a_windows_1252_file_through_sftp() {
         use sshboss_proto::RemoteSession;
@@ -974,6 +990,17 @@ mod tests {
             ..EditOptions::default()
         };
         let mut messages: Vec<String> = Vec::new();
+        let refused = edit_remote_file(&session, "/home/tester/notes.txt", &opts, &mut logger(), |message| messages.push(message.to_string())).await;
+        let error = refused.expect_err("without the acknowledgement the save is refused by the upload guard");
+        assert!(error.contains("Unguarded SFTP/FTP uploads are disabled"), "{error}");
+        assert!(error.contains("option sftpriskypublish on"), "the refusal says what to do: {error}");
+        assert!(error.contains("; the edited copy is kept at '"), "and where the edited copy is: {error}");
+        let untouched = sshboss_proto::download_bytes(&session, "/home/tester/notes.txt", sshboss_proto::TransferRequest::default())
+            .await
+            .expect("read the file back after the refusal");
+        assert_eq!(untouched, b"caf\xe9\r\n".to_vec(), "the refusal left the file as it was");
+
+        let opts = EditOptions { sftp_risky_publish: true, ..opts };
         let result = edit_remote_file(&session, "/home/tester/notes.txt", &opts, &mut logger(), |message| messages.push(message.to_string())).await;
         assert!(result.is_ok(), "{result:?} {messages:?}");
 

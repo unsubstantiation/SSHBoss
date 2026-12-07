@@ -1558,10 +1558,26 @@ class SuiteRegistryTest(unittest.TestCase):
                        "sshboss_proto::upload_bytes(&session, \"/home/tester/notes.txt\", b\"caf\\xe9\\r\\n\"",
                        "encoding: \"windows-1252\".to_string()",
                        "eol: \"preserve\".to_string()",
-                       "edit_remote_file(&session, \"/home/tester/notes.txt\", &opts",
+                       "let refused = edit_remote_file(&session, \"/home/tester/notes.txt\", &opts",
+                       'expect_err("without the acknowledgement the save is refused by the upload guard")',
+                       'assert!(error.contains("Unguarded SFTP/FTP uploads are disabled"), "{error}");',
+                       'assert!(error.contains("option sftpriskypublish on"), "the refusal says what to do: {error}");',
+                       "let opts = EditOptions { sftp_risky_publish: true, ..opts };",
+                       'assert_eq!(untouched, b\"caf\\xe9\\r\\n\".to_vec(), "the refusal left the file as it was");',
                        "expect(\"second SFTP session\")",
                        "assert_eq!(read_back, b\"caf\\xe9\\r\\nn\\xe9w\\r\\n\".to_vec());"):
             self.assertIn(needle, case, needle)
+        # Saving an existing file over SFTP is a publish, and since L4 the
+        # upload guard refuses one without the acknowledgement a put needs -
+        # which the console edit had no way to give: the option is threaded
+        # into the edit's upload flags, and a refused save names the kept copy.
+        self.assertIn("sftp_risky_publish: opts.sftp_risky_publish,", editor, "the edit's upload carries the acknowledgement")
+        self.assertIn(".map_err(|e| format!(\"{e}; the edited copy is kept at '{}'.\", temp_path.display()))?;",
+                      editor, "a refused save says where the edited copy is")
+        script = (ROOT / "crates/sshboss-engine/src/script.rs").read_text(encoding="utf-8")
+        cmd_edit = script[script.index("async fn cmd_edit(&mut self"):script.index("async fn cmd_etag(&mut self")]
+        self.assertIn("sftp_risky_publish: self.sftp_risky_publish,", cmd_edit, "the console edit passes the option through")
+        self.assertIn("Saving an existing file over\\n  SFTP needs 'option sftpriskypublish on', as a 'put' does.", script)
         webdav = editor[editor.index("async fn edit_round_trips_a_windows_1252_file_through_webdav"):
                         editor.index("async fn edit_round_trips_a_windows_1252_file_through_sftp")]
         self.assertIn("assert_eq!(read_back, b\"caf\\xe9\\r\\nn\\xe9w\\r\\n\".to_vec());", webdav, "the WebDAV twin keeps its own read-back")
@@ -1667,10 +1683,37 @@ class SuiteRegistryTest(unittest.TestCase):
             self.assertIn(needle, versions, needle)
         self.assertIn("backup_export_then_import_restores_the_stored_sites_under_the_backup_password",
                       additions["backup"]["checks"]["engine-script"])
-        self.assertEqual(additions["S3 object versions"]["status"], "partial")
-        self.assertIn("versions_lists_an_s3_objects_versions_through_the_interpreter",
-                      additions["S3 object versions"]["checks"]["engine-script"])
-        self.assertNotIn("What no runnable suite drives is the versions command", additions["S3 object versions"]["notes"])
+        # The -versionid= switch on get and rm, and the per-version staging
+        # the S3 versions entry named: the fixture drops the first version's
+        # download once, and the second version's download to the same
+        # destination neither continues nor consumes that partial.
+        staged = script[script.index("async fn get_and_rm_honour_versionid_and_two_versions_keep_separate_resume_stages"):]
+        for needle in ('.env("SSHBOSS_TEST_DROP_ONCE", "/photos/big.bin")',
+                       '"get /photos/notes.txt -versionid={older} {tmp_text}/old.txt"',
+                       'assert_eq!(std::fs::read(tmp.path().join("old.txt")).unwrap(), b"first", "as it was")',
+                       'assert_eq!(std::fs::read(tmp.path().join("new.txt")).unwrap(), b"second, longer"',
+                       'assert!(!ok && out.contains("does not exist"), "{out}")',
+                       '.filter(|name| name.starts_with("big.bin.filepart.v"))',
+                       'assert!(kept_len > 0 && kept_len < 100 * 1024',
+                       'assert_eq!(newest_bytes, vec![b\'b\'; 100 * 1024]',
+                       'assert_eq!(stages(), kept,',
+                       'assert_eq!(std::fs::read(tmp.path().join("big.bin")).unwrap(), vec![b\'a\'; 100 * 1024]',
+                       'assert!(stages().is_empty()',
+                       '"rm /photos/notes.txt -versionid={newest}"',
+                       'assert_eq!(left, vec![older.clone()]',
+                       'rows[0].starts_with("delete marker") && rows[0].contains("  -  ")'):
+            self.assertIn(needle, staged, needle)
+        self.assertEqual(additions["S3 object versions"]["status"], "verified")
+        self.assertEqual(additions["S3 object versions"]["checks"]["engine-script"],
+                         ["versions_lists_an_s3_objects_versions_through_the_interpreter",
+                          "get_and_rm_honour_versionid_and_two_versions_keep_separate_resume_stages"])
+        for platform in ("linux", "windows", "android"):
+            self.assertEqual(additions["S3 object versions"]["verified_on"][platform], ["engine-script", "proto-dav-s3"])
+        self.assertNotIn("What no runnable suite drives", additions["S3 object versions"]["notes"])
+        verified = [entry for entry in inventory["sshboss_additions"] if entry["status"] == "verified"]
+        self.assertEqual(len(verified), 11, "eleven additions verified, two partial")
+        partial = sorted(entry["name"] for entry in inventory["sshboss_additions"] if entry["status"] == "partial")
+        self.assertEqual(partial, ["etag", "lock / unlock / property"])
 
     def test_the_live_scp_case_on_the_android_host_is_pinned(self):
         """Audit 32e1974, N5: the Android job's host runs the live SCP case.

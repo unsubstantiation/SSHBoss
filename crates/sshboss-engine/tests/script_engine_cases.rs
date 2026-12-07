@@ -1974,3 +1974,149 @@ async fn versions_lists_an_s3_objects_versions_through_the_interpreter() {
     assert!(out.contains("No S3 object versions found for '/photos/absent.bin'."), "{out}");
     drop(server);
 }
+/// The `-versionid=` switch on `get` and `rm`, and the per-version staging
+/// the S3 object-versions addition named without a case: a specific version
+/// downloads as it was and the plain download still gets the newest; a
+/// version that does not exist is refused as such; and two versions of one
+/// object downloaded to one destination with `-resume` keep separate stages
+/// - the fixture drops the first version's download once, after 32 KiB, and
+/// the second version's download neither continues nor consumes that
+/// partial, while the first version's next download resumes from it. `rm`
+/// with the switch deletes that version alone, and the listing then shows
+/// the other as the latest.
+#[tokio::test]
+async fn get_and_rm_honour_versionid_and_two_versions_keep_separate_resume_stages() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    struct Server(std::process::Child);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let config_dir = tmp.path().join("config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests");
+    let python = if Path::new("/usr/bin/python3").exists() { "/usr/bin/python3" } else { "python" };
+    let mut child = Command::new(python)
+        .arg(tests.join("TestS3Server.py"))
+        .env("SSHBOSS_TEST_PORT", "0")
+        .env("SSHBOSS_TEST_SEED", "1")
+        // The first GET of this object is dropped after 32 KiB, once.
+        .env("SSHBOSS_TEST_DROP_ONCE", "/photos/big.bin")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the S3 fixture starts");
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let port: u16 = line.trim().strip_prefix("READY ").expect("the fixture names its port").parse().unwrap();
+    let server = Server(child);
+    let tmp_text = tmp.path().display().to_string().replace('\\', "/");
+
+    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    let (ok, out) = run_line(&mut interp, &format!("open s3://AKIDTEST:testsecret42@127.0.0.1:{port}/photos -hostkey=*")).await;
+    assert!(ok, "the S3 site opens against the fixture: {out}");
+    // The version ids of an object, newest first, as the listing prints them.
+    async fn versions_of(interp: &mut ScriptInterpreter, key: &str) -> Vec<String> {
+        let (ok, out) = run_line(interp, &format!("versions /photos/{key}")).await;
+        assert!(ok, "{out}");
+        out.lines()
+            .filter(|row| row.contains(key) && !row.starts_with("Object versions"))
+            .map(|row| row.split_whitespace().nth(2).expect("the version id column").to_string())
+            .collect()
+    }
+    async fn put(interp: &mut ScriptInterpreter, local: &str, remote: &str) {
+        let (ok, out) = run_line(interp, &format!("put {local} {remote}")).await;
+        assert!(ok, "upload {local}: {out}");
+    }
+
+    let notes = tmp.path().join("notes.txt");
+    std::fs::write(&notes, b"first").unwrap();
+    put(&mut interp, &format!("{tmp_text}/notes.txt"), "/photos/notes.txt").await;
+    std::fs::write(&notes, b"second, longer").unwrap();
+    put(&mut interp, &format!("{tmp_text}/notes.txt"), "/photos/notes.txt").await;
+    let ids = versions_of(&mut interp, "notes.txt").await;
+    assert_eq!(ids.len(), 2, "{ids:?}");
+    let (newest, older) = (ids[0].clone(), ids[1].clone());
+
+    let (ok, out) = run_line(&mut interp, "rm /photos/notes.txt -versionid=").await;
+    assert!(!ok && out.contains("The value of '-versionid' cannot be empty."), "{out}");
+    let (ok, out) = run_line(&mut interp, &format!("get /photos/notes.txt -versionid={older} -versionid={older} {tmp_text}/twice.txt")).await;
+    assert!(!ok && out.contains("Give '-versionid' only once."), "{out}");
+    let (ok, out) = run_line(&mut interp, &format!("get /photos/notes.txt -versionid=no-such-version {tmp_text}/none.txt")).await;
+    assert!(!ok && out.contains("does not exist"), "{out}");
+    assert!(!tmp.path().join("none.txt").exists(), "nothing was written for a version that is not there");
+
+    let (ok, out) = run_line(&mut interp, &format!("get /photos/notes.txt -versionid={older} {tmp_text}/old.txt")).await;
+    assert!(ok, "the older version downloads: {out}");
+    assert_eq!(std::fs::read(tmp.path().join("old.txt")).unwrap(), b"first", "as it was");
+    let (ok, out) = run_line(&mut interp, &format!("get /photos/notes.txt {tmp_text}/new.txt")).await;
+    assert!(ok, "the plain download: {out}");
+    assert_eq!(std::fs::read(tmp.path().join("new.txt")).unwrap(), b"second, longer", "the plain download is the newest version");
+
+    // Two versions of one object, one destination: the stages do not mix.
+    let big = tmp.path().join("big-a.bin");
+    std::fs::write(&big, vec![b'a'; 100 * 1024]).unwrap();
+    put(&mut interp, &format!("{tmp_text}/big-a.bin"), "/photos/big.bin").await;
+    std::fs::write(tmp.path().join("big-b.bin"), vec![b'b'; 100 * 1024]).unwrap();
+    put(&mut interp, &format!("{tmp_text}/big-b.bin"), "/photos/big.bin").await;
+    let big_ids = versions_of(&mut interp, "big.bin").await;
+    assert_eq!(big_ids.len(), 2, "{big_ids:?}");
+    let (big_newest, big_older) = (big_ids[0].clone(), big_ids[1].clone());
+    let stages = || {
+        let mut names: Vec<String> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+            .filter(|name| name.starts_with("big.bin.filepart.v"))
+            .collect();
+        names.sort();
+        names
+    };
+    let (ok, out) = run_line(&mut interp, &format!("get /photos/big.bin -versionid={big_older} -resume {tmp_text}/big.bin")).await;
+    assert!(!ok, "the dropped download fails the command: {out}");
+    assert!(!tmp.path().join("big.bin").exists(), "nothing complete was written");
+    let kept = stages();
+    assert_eq!(kept.len(), 1, "the first version's partial is kept under its own stage: {kept:?}");
+    let kept_path = tmp.path().join(&kept[0]);
+    let kept_len = std::fs::metadata(&kept_path).unwrap().len();
+    assert!(kept_len > 0 && kept_len < 100 * 1024, "a partial, not the whole: {kept_len}");
+
+    let (ok, out) = run_line(&mut interp, &format!("get /photos/big.bin -versionid={big_newest} -resume {tmp_text}/big.bin")).await;
+    assert!(ok, "the newest version downloads whole: {out}");
+    let newest_bytes = std::fs::read(tmp.path().join("big.bin")).unwrap();
+    assert_eq!(newest_bytes, vec![b'b'; 100 * 1024], "every byte is the newest version's: the older version's partial was not continued");
+    assert_eq!(stages(), kept, "the older version's partial is untouched by the newer version's download");
+    assert_eq!(std::fs::metadata(&kept_path).unwrap().len(), kept_len);
+
+    let (ok, out) = run_line(&mut interp, &format!("get /photos/big.bin -versionid={big_older} -resume {tmp_text}/big.bin")).await;
+    assert!(ok, "the older version resumes from its own partial: {out}");
+    assert_eq!(std::fs::read(tmp.path().join("big.bin")).unwrap(), vec![b'a'; 100 * 1024], "resumed to the whole older version");
+    assert!(stages().is_empty(), "a completed resume leaves no stage: {:?}", stages());
+
+    let (ok, out) = run_line(&mut interp, &format!("rm /photos/notes.txt -versionid={newest}")).await;
+    assert!(ok, "the newest version is deleted alone: {out}");
+    let left = versions_of(&mut interp, "notes.txt").await;
+    assert_eq!(left, vec![older.clone()], "the other version remains");
+    let (ok, out) = run_line(&mut interp, "versions /photos/notes.txt").await;
+    assert!(out.lines().any(|row| row.starts_with("latest") && row.contains(&older)), "and is now the latest: {out}");
+    let (ok, out) = run_line(&mut interp, &format!("get /photos/notes.txt -versionid={older} {tmp_text}/after-rm.txt")).await;
+    assert!(ok, "it still downloads: {out}");
+    assert_eq!(std::fs::read(tmp.path().join("after-rm.txt")).unwrap(), b"first");
+
+    // A plain rm of a versioned object leaves a delete marker, and the
+    // listing shows it as such, newest first, with no size.
+    std::fs::write(tmp.path().join("marker.txt"), b"here").unwrap();
+    put(&mut interp, &format!("{tmp_text}/marker.txt"), "/photos/marker.txt").await;
+    let (ok, out) = run_line(&mut interp, "rm /photos/marker.txt").await;
+    assert!(ok, "the plain rm: {out}");
+    let (ok, out) = run_line(&mut interp, "versions /photos/marker.txt").await;
+    assert!(ok, "{out}");
+    let rows: Vec<&str> = out.lines().filter(|row| row.contains("marker.txt") && !row.starts_with("Object versions")).collect();
+    assert_eq!(rows.len(), 2, "a version and a delete marker: {out}");
+    assert!(rows[0].starts_with("delete marker") && rows[0].contains("  -  "), "the marker first, with no size: {out}");
+    assert!(rows[1].starts_with("version") && rows[1].contains("  4  "), "then the version that was there: {out}");
+    drop(server);
+}

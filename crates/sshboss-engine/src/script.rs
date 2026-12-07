@@ -181,7 +181,7 @@ const SCRIPT_COMMAND_HELPS: &[(&str, &str)] = &[
     ("echo", "echo <message>\n  Prints the message."),
     (
         "edit",
-        "edit <file>\n  Downloads the file, opens it in the configured editor and\n  uploads it back when it changed.",
+        "edit <file>\n  Downloads the file, opens it in the configured editor and\n  uploads it back when it changed. Saving an existing file over\n  SFTP needs 'option sftpriskypublish on', as a 'put' does.",
     ),
     ("exit", "exit\n  Ends the session and exits."),
     (
@@ -5361,6 +5361,10 @@ impl ScriptInterpreter {
             editor: self.editor_cmd.clone(),
             max_size: self.edit_max_size,
             confirm_upload: self.is_interactive_confirm(),
+            // Saving over SFTP is a publish of an existing path: it needs the
+            // same acknowledgement a `put` does, and without it the upload
+            // guard refuses with the line that says so.
+            sftp_risky_publish: self.sftp_risky_publish,
             ..EditOptions::default()
         };
         let mut paths = Vec::new();

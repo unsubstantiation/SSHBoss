@@ -1654,40 +1654,33 @@
     },
     {
       "name": "S3 object versions",
-      "status": "partial",
-      "notes": "The SSHBoss-only `versions` command lists S3 version history and delete markers. The upstream get/rm commands also accept SSHBoss `-versionid=` switches for exact-version download/removal; the per-version resumable staging path prevents mixing partial downloads from different immutable IDs. Covered by live-s3. (live-s3 needs a `sshboss` binary this repo does not build, so that citation stays a pointer rather than evidence. The protocol underneath it is not a pointer: `proto-dav-s3` drives ListObjectVersions, delete markers and `?versionId=` operations, with the resumable multipart path beside them, against a mock S3 in every job. Since audit 32e1974, N4, the `versions` command itself is covered by `engine-script`: `versions_lists_an_s3_objects_versions_through_the_interpreter` opens an S3 site on the upstream suite's S3 fixture through the interpreter, uploads one object twice, and reads the listing back - newest first, the latest marked, the older one a plain version, each with its size and the fixture's URL-hostile version id as it is - beside the S3-only refusal, the syntax line and the empty answer; that suite runs wherever the engine crate's tests run, Linux, Windows and the Android job's host. What no runnable suite still drives is the `-versionid=` switch on get and rm and the per-version staging that keeps two versions' resumes from mixing - script.rs implements them and nothing citable exercises them - so this stays partial.)",
+      "status": "verified",
+      "notes": "The SSHBoss-only `versions` command lists S3 version history and delete markers. The upstream get/rm commands also accept SSHBoss `-versionid=` switches for exact-version download/removal; the per-version resumable staging path prevents mixing partial downloads from different immutable IDs. Since audit 32e1974, N4, all three are covered by `engine-script`, which runs wherever the engine crate's tests run - Linux, Windows and the Android job's host - against the upstream suite's S3 fixture: `versions_lists_an_s3_objects_versions_through_the_interpreter` opens an S3 site through the interpreter, uploads one object twice and reads the listing back (newest first, the latest marked, the older one a plain version, each with its size and the fixture's URL-hostile version id as it is), beside the S3-only refusal, the syntax line and the empty answer; `get_and_rm_honour_versionid_and_two_versions_keep_separate_resume_stages` downloads a specific version as it was and the plain download as the newest, refuses a version that is not there and a switch given twice or empty, drops the first version's download once after 32 KiB and shows the second version's `-resume` download to the same destination neither continuing nor consuming that partial (every byte the newest version's; the older version's stage untouched) while the first version's next download resumes from its own stage to the whole, deletes one version alone with `rm -versionid=` and finds the other then listed as the latest, and lists a plain `rm`'s delete marker first with no size. The protocol underneath is `proto-dav-s3`'s (`s3_sigv4_resumable_multipart_and_object_versioning_succeed`: ListObjectVersions, delete markers and `?versionId=` operations, with the resumable multipart path beside them, against a mock S3 in every job). The `live-s3` cases this entry used to cite need a `sshboss` binary this repository does not build, so they are not cited: the two suites above are the evidence.",
       "source": [
         "crates/sshboss-proto/src/s3.rs",
         "crates/sshboss-engine/src/script.rs"
       ],
       "checks": {
-        "live-s3": [
-          "test_version_listing_get_delete_markers_and_versioned_resume",
-          "test_version_listing_paginates_all_versions",
-          "test_version_listing_rejects_broken_pagination_state"
-        ],
         "proto-dav-s3": [
           "s3_sigv4_resumable_multipart_and_object_versioning_succeed"
         ],
         "engine-script": [
-          "versions_lists_an_s3_objects_versions_through_the_interpreter"
+          "versions_lists_an_s3_objects_versions_through_the_interpreter",
+          "get_and_rm_honour_versionid_and_two_versions_keep_separate_resume_stages"
         ]
       },
       "verified_on": {
         "linux": [
-          "live-s3",
-          "proto-dav-s3",
-          "engine-script"
+          "engine-script",
+          "proto-dav-s3"
         ],
         "windows": [
-          "live-s3",
-          "proto-dav-s3",
-          "engine-script"
+          "engine-script",
+          "proto-dav-s3"
         ],
         "android": [
-          "live-s3",
-          "proto-dav-s3",
-          "engine-script"
+          "engine-script",
+          "proto-dav-s3"
         ]
       },
       "commands": [
@@ -4523,7 +4516,7 @@
           "gui"
         ]
       },
-      "gap": "The pre-upload line-ending policy has a case that needs no editor, no shell and no server, so Windows cites it beside the refusal path and the page's encoding metadata; since audit 8d1cbc6 (G5) the three end-to-end cases run on Windows as well: the Windows spawn has no shell and splits the editor on whitespace, so the double there is `python -c` with code that is one whitespace-free token reading the path from `argv[1]` (an append, a delayed rename-save, and a server change then a save); their first Windows run is master's Windows job on that change's merge, and a failure there names the case. Since audit 49700ea (L5) a download-edit-upload round trip runs against a WebDAV server on loopback with a chosen encoding - the file arrives as Windows-1252 with CRLF, the editor is given UTF-8 with LF and refuses anything else, the upload goes back encoded with its endings preserved, and a second session reads the bytes back - on Linux, Windows and the Android job's host step; what remains is a round trip against a third-party server and the FTP and SCP protocols' real servers: the SFTP round trip no longer uses the local session double - since audit 32e1974 (N3) `edit_round_trips_a_windows_1252_file_through_sftp` runs the same round trip through a `SftpClientSession` to the mock SSH server, so the download, the stat the change check reads, the upload and the second session's read-back all cross the SFTP wire, and the file comes back as Windows-1252 with CRLF through it (`engine-editor`, Linux, Windows and the Android job's host); the other editor cases still serve a scratch directory through the local session, which is what they are for. The retired live-sftp and UnitTest.cpp cases that described one need a `sshboss` binary this repo does not build and have no build target respectively.",
+      "gap": "The pre-upload line-ending policy has a case that needs no editor, no shell and no server, so Windows cites it beside the refusal path and the page's encoding metadata; since audit 8d1cbc6 (G5) the three end-to-end cases run on Windows as well: the Windows spawn has no shell and splits the editor on whitespace, so the double there is `python -c` with code that is one whitespace-free token reading the path from `argv[1]` (an append, a delayed rename-save, and a server change then a save); their first Windows run is master's Windows job on that change's merge, and a failure there names the case. Since audit 49700ea (L5) a download-edit-upload round trip runs against a WebDAV server on loopback with a chosen encoding - the file arrives as Windows-1252 with CRLF, the editor is given UTF-8 with LF and refuses anything else, the upload goes back encoded with its endings preserved, and a second session reads the bytes back - on Linux, Windows and the Android job's host step; what remains is a round trip against a third-party server and the FTP and SCP protocols' real servers: the SFTP round trip no longer uses the local session double - since audit 32e1974 (N3) `edit_round_trips_a_windows_1252_file_through_sftp` runs the same round trip through a `SftpClientSession` to the mock SSH server, so the download, the stat the change check reads, the upload and the second session's read-back all cross the SFTP wire, and the file comes back as Windows-1252 with CRLF through it (`engine-editor`, Linux, Windows and the Android job's host). That case found a regression the local-session cases could not: saving an existing file over SFTP is a publish, and since L4 the upload guard refuses one without the acknowledgement a `put` needs - which the console `edit` had no way to give, so every save over SFTP was refused. The option now reaches the edit's upload (`option sftpriskypublish on ; edit <file>`), the refusal without it leaves the file as it was and says what to do, a refused save names where the edited copy is kept, and the case drives both halves; the other editor cases still serve a scratch directory through the local session, which is what they are for. The retired live-sftp and UnitTest.cpp cases that described one need a `sshboss` binary this repo does not build and have no build target respectively.",
       "acceptance": [
         "Met: a normalization case that needs no shell editor double, so the pre-upload line-ending policy is cited on every platform; the end-to-end round trip stays unix-only and says so.",
         "Exercise a real edit round trip - download, edit, upload with a chosen encoding and line ending - against a third-party server (chunk 10).",

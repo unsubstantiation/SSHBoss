@@ -222,7 +222,7 @@ Native Tauri drops register a numeric transformCallback ID and carry physical po
 
 The browser editor and search enforce UTF-8 text and reject binary files, while CLI 'edit -eol=lf|crlf' normalizes line endings before upload.
 
-**Next:** The pre-upload line-ending policy has a case that needs no editor, no shell and no server, so Windows cites it beside the refusal path and the page's encoding metadata; since audit 8d1cbc6 (G5) the three end-to-end cases run on Windows as well: the Windows spawn has no shell and splits the editor on whitespace, so the double there is `python -c` with code that is one whitespace-free token reading the path from `argv[1]` (an append, a delayed rename-save, and a server change then a save); their first Windows run is master's Windows job on that change's merge, and a failure there names the case. Since audit 49700ea (L5) a download-edit-upload round trip runs against a WebDAV server on loopback with a chosen encoding - the file arrives as Windows-1252 with CRLF, the editor is given UTF-8 with LF and refuses anything else, the upload goes back encoded with its endings preserved, and a second session reads the bytes back - on Linux, Windows and the Android job's host step; what remains is a round trip against a third-party server and the FTP and SCP protocols' real servers: the SFTP round trip no longer uses the local session double - since audit 32e1974 (N3) `edit_round_trips_a_windows_1252_file_through_sftp` runs the same round trip through a `SftpClientSession` to the mock SSH server, so the download, the stat the change check reads, the upload and the second session's read-back all cross the SFTP wire, and the file comes back as Windows-1252 with CRLF through it (`engine-editor`, Linux, Windows and the Android job's host); the other editor cases still serve a scratch directory through the local session, which is what they are for. The retired live-sftp and UnitTest.cpp cases that described one need a `sshboss` binary this repo does not build and have no build target respectively.
+**Next:** The pre-upload line-ending policy has a case that needs no editor, no shell and no server, so Windows cites it beside the refusal path and the page's encoding metadata; since audit 8d1cbc6 (G5) the three end-to-end cases run on Windows as well: the Windows spawn has no shell and splits the editor on whitespace, so the double there is `python -c` with code that is one whitespace-free token reading the path from `argv[1]` (an append, a delayed rename-save, and a server change then a save); their first Windows run is master's Windows job on that change's merge, and a failure there names the case. Since audit 49700ea (L5) a download-edit-upload round trip runs against a WebDAV server on loopback with a chosen encoding - the file arrives as Windows-1252 with CRLF, the editor is given UTF-8 with LF and refuses anything else, the upload goes back encoded with its endings preserved, and a second session reads the bytes back - on Linux, Windows and the Android job's host step; what remains is a round trip against a third-party server and the FTP and SCP protocols' real servers: the SFTP round trip no longer uses the local session double - since audit 32e1974 (N3) `edit_round_trips_a_windows_1252_file_through_sftp` runs the same round trip through a `SftpClientSession` to the mock SSH server, so the download, the stat the change check reads, the upload and the second session's read-back all cross the SFTP wire, and the file comes back as Windows-1252 with CRLF through it (`engine-editor`, Linux, Windows and the Android job's host). That case found a regression the local-session cases could not: saving an existing file over SFTP is a publish, and since L4 the upload guard refuses one without the acknowledgement a `put` needs - which the console `edit` had no way to give, so every save over SFTP was refused. The option now reaches the edit's upload (`option sftpriskypublish on ; edit <file>`), the refusal without it leaves the file as it was and says what to do, a refused save names where the edited copy is kept, and the case drives both halves; the other editor cases still serve a scratch directory through the local session, which is what they are for. The retired live-sftp and UnitTest.cpp cases that described one need a `sshboss` binary this repo does not build and have no build target respectively.
 
 **Acceptance criteria:**
 
@@ -614,7 +614,7 @@ A row cites a case through a suite key that names its file. A case in a file no 
 | Crate | Cases | Citable | Uncitable (files) |
 | --- | --- | --- | --- |
 | `sshboss-crypto` | 14 | 0 | 14 (5) |
-| `sshboss-engine` | 248 | 152 | 96 (19) |
+| `sshboss-engine` | 249 | 153 | 96 (19) |
 | `sshboss-i18n` | 6 | 0 | 6 (1) |
 | `sshboss-platform` | 98 | 62 | 36 (7) |
 | `sshboss-proto` | 132 | 58 | 74 (14) |
@@ -622,7 +622,7 @@ A row cites a case through a suite key that names its file. A case in a file no 
 | `sshboss-tauri` | 14 | 7 | 7 (2) |
 | `sshboss-terminal` | 34 | 34 | 0 (0) |
 | `sshboss-types` | 3 | 0 | 3 (1) |
-| **Total** | 864 | 615 | 249 (51) |
+| **Total** | 865 | 616 | 249 (51) |
 
 ## Cross-cutting release gate
 

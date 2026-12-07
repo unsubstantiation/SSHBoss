@@ -141,14 +141,57 @@ direct connection leaves no row, a proxied one leaves the request. In
 
 ### N9 (P3) — decisions, and what stays carried
 
-Written as the chunks close (§4) and summarized in §5.
+Decisions taken while the chunks closed:
+
+- **A product seam for a case.** `ScriptInterpreter::set_backup_password` is
+  an embedder-facing addition made so the `backup` case does not set a
+  process-wide variable every other test in the binary shares. It is kept
+  because an embedder that already holds the password in memory should not
+  have to write it into the environment to use the command; the environment
+  variable stays the documented route and the fallback.
+- **Observed where it can be observed.** N8's relay case drives the engine's
+  own dialer with an SFTP session, not the reqwest-based protocols, because
+  the HTTP proxy fixture answers `CONNECT` only and reqwest sends
+  absolute-form requests for a plain-`http` destination; the row says so
+  rather than implying WebDAV's HTTP leg was seen. No product change: a
+  proxy that refuses absolute-form plain HTTP is a proxy configuration, not
+  an SSHBoss defect.
+- **A claim that waits for its run.** N5's step exists and is pinned, but its
+  first run is the master Android job after this pull request merges. The
+  `scp.curl-file-transfer` row cites `service` under android now, with the
+  gap text naming that the step has not run; the next cycle reads that run,
+  and if the step fails the citation is withdrawn until it passes.
+- **Reading before pushing.** This workspace has no Rust compiler; every
+  compile error costs a lane of about twenty-five minutes. Before lane 4 the
+  new cases were read against the code they drive and four runtime slips
+  were found without a run (a host name inside a listing another assertion
+  expected absent, a row filter counting the header, a `starts_with` on
+  console output, and an HTTP-CONNECT pairing that could not pass). The
+  read is kept as a gate.
+- **The X2Go failure on `32e1974` is infrastructure.** Nothing of X2Go's ran:
+  `apt-get install` outran its ten-minute ceiling, and a re-run from this
+  workspace is refused (403). The next master push's X2Go job is the next
+  observation; nothing between `5559c87` and `32e1974` touches X2Go.
+
+What stays carried, none of it schedulable from this workspace: a
+third-party SCP, SOCKS, HTTP, WebDAV, S3, FTP, RDP or VNC server; a Telnet
+relay with a real server behind it; a Kerberos KDC outside the Debian job;
+the Windows machine for the M5 smoke on a later master run and for a user's
+editor opening an edited file; a desktop session that drags a file into a
+real window; a device's own network for the proxy bypass and the loopback
+WebDAV; a GPU host; translators beyond the four catalogs that ship; an
+independent reviewer. The SFTP v3 empty-directory-replace window, the runner
+symlink and console refusals, and the workflow re-run from the workspace stay
+recorded exclusions.
 
 ## 3. What no chunk here can schedule
 
 PowerShell, a Windows machine, or the Windows workflow in the pull request
 lane (the M5 smoke runs only in master's Windows job); the Android workflow
-in the pull request lane, an emulator or a physical device; a third-party
-SCP, SOCKS, WebDAV, S3, FTP, RDP or VNC server; a KDC outside the Debian
+in the pull request lane, an emulator or a physical device; a re-run of a
+master workflow from this workspace (the token is refused, 403 "Resource not
+accessible by integration", so a failed job waits for the next master push);
+a third-party SCP, SOCKS, WebDAV, S3, FTP, RDP or VNC server; a KDC outside the Debian
 job; an independent reviewer; run logs (annotations only, and a green run
 keeps none); translators for a catalog beyond the four that ship (`en`,
 `de`, `es`, `fr`); a GPU host; a desktop session that drags a real file into
@@ -165,10 +208,158 @@ harness's first run on a packaged window, with the route it drove
 session-backed. The 32e1974 Android (47859376014) and Debian (47859375986)
 jobs are still running; the X2Go job (47859376205) failed in "Install the
 KDrive fixture packages" - `apt-get install` outran the step's ten-minute
-ceiling, so nothing of X2Go's own ran; it will be re-run once the pull
-request lane has ended, and its result recorded here. The `5559c87` Debian
-run 47851544095 was cancelled by #220's merge and is recorded as such in the
-cycle 10 doc's §5. The Cross-OS run 47859375983 is green.
+ceiling, so nothing of X2Go's own ran. A re-run of that job from this
+workspace is refused (403, "Resource not accessible by integration"), so the
+next observation of X2Go is the job the next master push starts; the five
+X2Go runs before it, back to `49700ea`, are green, and nothing between
+`5559c87` and `32e1974` touches X2Go. The `5559c87` Debian run 47851544095
+was cancelled by #220's merge and is recorded as such in the cycle 10 doc's
+§5. The Cross-OS run 47859375983 and the Android run 47859376014 are green;
+the Debian run 47859375986 was still running when this was written.
+### N2 — the Telnet and local-command kinds meet a relay
+
+`proto-proxy` gained `a_telnet_proxy_is_sent_the_connect_line_and_relays_both_ways`
+(a relay reads the one line the dialer writes - the default template and a given
+one, each with the target filled in - and the echo through it is the dialer's
+stream both ways) and `a_local_command_proxy_carries_the_stream_through_the_command_it_spawns`
+(the spawned command is a relay written for the case; the echo through its stdio
+is the stream; a host with shell syntax in it is refused before anything is
+spawned). `engine-sftp` gained `test_an_sftp_session_runs_through_a_local_command_proxy`
+(the SSH handshake, the authentication, the subsystem request and a listing all
+cross a spawned command's stdio, then the interpreter lists through it). The
+row's gap names what stays: a third-party proxy product, and a Telnet relay
+the dialer meets with a real server behind it. Lane 1 (47861944600, `9aa0c92`)
+failed on three compile errors in the proto cases - two `[u8; N]` buffers one
+byte long, `expect_err` on a `Box<dyn AsyncStream>` that has no `Debug` - all
+fixed in `52d0be1`.
+
+### N3 — the edit round trip through an SFTP session
+
+`engine-editor` gained `edit_round_trips_a_windows_1252_file_through_sftp`: a
+`SftpClientSession` to the mock SSH server seeds a Windows-1252 CRLF file over
+SFTP, `edit_remote_file` downloads it, the editor double refuses anything but
+UTF-8 with LF and appends a non-ASCII line, and a second session reads the
+re-encoded CRLF bytes back over SFTP. Lane 4 (47868943210, `f976141`) ran
+it and it failed - and found a regression no local-session case could: the
+save is an upload of an existing path, and since L4 (`7eb5161`) the upload
+guard refuses one over SFTP without the acknowledgement a `put` needs
+(`option sftpriskypublish on`), which the console `edit` had no way to
+give, so every save of an existing file over SFTP was refused. The option
+now reaches the edit's upload through `EditOptions::sftp_risky_publish`,
+the help line says so, a refused save names where the edited copy is kept
+(as the two neighbouring refusals already did), and the case drives both
+halves: without the acknowledgement the guard's refusal with the file
+untouched, with it the round trip. The row's gap keeps its remaining
+aspects: the editor double is not a user's editor, and no Windows job has
+opened one. `edit_refuses_a_file_over_editmaxsize_unless_forced` was added
+under N4 (below) for the limit the row names. Everything else in the engine
+lib binary passed in lane 4 (157 of 158), which is the first run of N8's
+relay case; the lane stops at the first failing binary, so the proto, tauri
+and integration suites had not run yet.
+
+### N4 — the console interpreter's commands have cases; the additions say which
+
+Five cases in `engine-script` and `engine-sftp` and one in `engine-editor`:
+`test_the_help_exit_and_delsession_aliases_and_the_show_answer` (`?`/`man`
+read the same text `help` does; `quit`/`end`/`bye` set the run loop's exit
+flag; `delsession` is `rmsession` on the store; a `savesession` password is
+not in `sessions.ini` in the clear and comes back under `sessions.key`; `show`
+is refused with its reason), `test_lock_unlock_property_and_etag_run_against_a_webdav_server`
+(the stdlib WebDAV fixture with LOCK, UNLOCK and PROPPATCH: the lock is taken
+and named; a second session's tokenless write meets the server's 423 while the
+interpreter's own upload - carrying the token it kept - succeeds; a second lock
+is refused; a dead property is set and read back; the ETag is read and recorded
+as a precondition; the unlock frees the path), `test_the_md_del_and_sync_aliases_and_attr_run_against_a_server`
+(`md` makes the directory, `attr` prints the block, `del` removes, and `sync`
+prints exactly what `synchronize` prints), `test_open_by_name_resolves_a_stored_site_to_the_mock_server`
+(`savesession` then `open <name>` ends in a session that lists; a name nothing
+stored is refused by name), `edit_refuses_a_file_over_editmaxsize_unless_forced`
+(the exact refusal, and `-force` edits anyway),
+`backup_export_then_import_restores_the_stored_sites_under_the_backup_password`
+(the syntax line; the refusal without the independent password; the export's
+bundle with no password in the clear; a restore under another password
+refused; the restore bringing the stored site back with its password),
+`versions_lists_an_s3_objects_versions_through_the_interpreter` (the S3
+fixture through the interpreter: the S3-only refusal, the syntax line, the
+empty answer, two uploads of one object listed newest first with the latest
+marked and the URL-hostile version ids as they are) and
+`get_and_rm_honour_versionid_and_two_versions_keep_separate_resume_stages`
+(`-versionid=` on `get` downloads the version as it was and the plain
+download gets the newest; a version that is not there is refused as such;
+two versions of one object downloaded to one destination with `-resume`
+keep separate stages - the fixture drops the first version's download once
+after 32 KiB, the second version's download neither continues nor consumes
+that partial, and the first version's next download resumes from its own
+stage; `rm -versionid=` deletes one version alone and the other is then the
+latest; a plain `rm`'s delete marker is listed first with no size). With
+that the `S3 object versions` addition is `verified`: 11 verified, 2
+partial (`lock / unlock / property`, `etag`). `ScriptInterpreter`
+gained `set_backup_password`, which `backup` prefers to
+`SSHBOSS_BACKUP_PASSWORD`, so a case does not set a process-wide variable
+every other test in the binary shares. The additions' entries for `edit`,
+`show`, the aliases, `attr`, `backup`, `savesession / rmsession`, `sessions`
+and the presets are `verified` and say which suites cover them; `lock / unlock
+/ property` and `etag` stay `partial` with their notes narrowed to what
+still has no case (the 405 a server with no lock support gives, a delete or
+a move under a lock; `-nomatch=` and `-clear`, and a recorded precondition
+reaching a real request's `If` header through the command). Lane 2
+(47863458944, `52d0be1`) failed on a tuple where an array was needed in the
+alias case; lane 3 (47865771974, `48cb00c`) on N7's closure (below). Before
+lane 4 the cases were read again against the code and three runtime slips
+fixed: a stored site whose host contained the name another assertion expected
+absent, a row filter that counted the listing's header, and a `starts_with`
+on console output.
+
+### N5 — the live SCP case on the Android job's host
+
+The signed Android job (`android-build.yml`, the `build` job that runs on
+master) gained a step after its paramiko install:
+`--require-one-test cargo test -p sshboss-service --lib tests::live_scp_recursive_streams_carry_trees_between_the_real_openssh_scp -- --exact`
+with `SSHBOSS_LIVE_SCP=1`. The `scp.curl-file-transfer` row cites `service`
+under android and its gap says so; Windows stays the platform citing the unit
+cases only. The step's first run is the next master Android run after this
+pull request merges; until then the row's Android evidence for the live case
+is a step that has not run, which is why the row's text names the run.
+
+### N6 — the resume contract's matrix
+
+`docs/resume-capability-contract.md` said "Guarded FTP/SFTP upload resume |
+Refused | Refused" while L4 had made the acknowledged SFTP publish resumable.
+The row now says why the FTP publish refuses (the stage is the server's to
+name through `STOU`, so a retry cannot find it) and a new row names the SFTP
+publish resume with its conditions - the `<destination>.filepart` stage, the
+prefix comparison through `verify_prefix_if_match`, a mismatching stage
+discarded - and the paragraph under the matrix says what the approval is bound
+to and what nothing pins, which is why the mode is explicit and best-effort.
+
+### N7 — the drop hand-off's warning has a case
+
+The window handler's delivery and its warning are one function,
+`deliver_drop_paths(emit, paths, position)`, which takes the emit as an
+argument; the handler passes its own, and
+`a_refused_drop_hand_off_is_reported_with_the_count_and_the_reason_and_never_a_path`
+passes one that refuses. The warning is compared whole - the count and the
+reason, never a path - and a willing emit receives the lossy paths with the
+position. `gui.native-path-drop` cites `shell-bridge` for Linux and Windows;
+no run has made a real webview refuse one. Lane 3 failed on the first form of
+the case (`&str` escaping the closure); fixed in `f976141`.
+
+### N8 — isolation observed through a real relay
+
+`engine-url-raw` gained `a_proxied_sites_traffic_is_seen_by_the_relay_and_a_bypassed_spelling_is_not`:
+the upstream proxy fixture as a SOCKS5 relay and again as an HTTP CONNECT
+relay, the mock SSH server as the target. A site whose policy names the relay
+gets an SFTP session through `build_proxy_config`'s `ProxyConfig` and lists
+through it; the relay's report holds `AUTH proxyuser` and then `CONNECT
+127.0.0.1:<port>`; the same server under its other spelling, excluded by
+name, gets a direct session while the relay hears nothing; and that spelling
+when not excluded goes through the relay as `CONNECT localhost:<port>`. The
+first form of the case used the stdlib WebDAV fixture as the target; that
+could not have passed for the HTTP kind, because reqwest sends absolute-form
+requests to an HTTP proxy for a plain-`http` destination and the fixture
+answers `CONNECT` only - so the row now says that the reqwest-based protocols'
+HTTP leg is the proto suite's dialer case, not this one.
+
 ## 5. Final state
 
 Written when the cycle closes.
