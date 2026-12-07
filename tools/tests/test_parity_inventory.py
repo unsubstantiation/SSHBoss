@@ -1252,6 +1252,16 @@ class SuiteRegistryTest(unittest.TestCase):
             self.assertIsNotNone(head, name)
             self.assertRegex(head.group(1), r"#\[(?:tokio::)?test", name + " is a test")
             self.assertNotIn("cfg(", head.group(1), name + " runs on every platform")
+        # Audit 6908e41, M2: the sink's directory time goes through the
+        # platform's opener, which a directory can be given on Windows too,
+        # and the round trip's fixture sets its time through a write handle.
+        self.assertIn("sshboss_platform::terminal::apply_local_file_mtime(path, mtime);", scp)
+        self.assertNotIn("File::open(path)", scp[scp.index("fn apply_directory_time"):scp.index("fn apply_directory_time") + 500])
+        platform = (ROOT / "crates/sshboss-platform/src/terminal.rs").read_text(encoding="utf-8")
+        self.assertIn("pub fn set_local_file_mtime(", platform)
+        self.assertIn("pub fn apply_local_file_mtime(", platform)
+        self.assertIn("let file = open_path_for_set_times(&target)?;", platform[platform.index("pub fn set_local_file_mtime("):])
+        self.assertIn("fn a_modification_time_lands_on_a_file_and_on_a_directory()", platform)
         for name in ["download_tree_stream", "upload_tree_stream"]:
             self.assertIn("async fn " + name, proto, "the trait offers " + name)
             self.assertIn("async fn " + name, scp, "ScpSession overrides " + name)
@@ -1383,6 +1393,106 @@ class SuiteRegistryTest(unittest.TestCase):
         self.assertIn("engine-xml", row["verified_on"]["windows"])
         for source in ["crates/sshboss-engine/src/script_params.rs", "crates/sshboss-engine/src/session_store.rs"]:
             self.assertIn(source, row["source"], source)
+
+    def test_the_utf16_edit_encoding_case_is_pinned(self):
+        """Audit 6908e41, M4: an explicit UTF-16 encoding is not refused as binary.
+
+        UTF-16 is the one encoding family in which NUL bytes are the text, so
+        `edit_remote_file` lets the strict decode decide when the encoding is
+        UTF-16 and reads the line-ending style from the decoded text; every
+        other explicit encoding and the no-encoding path keep the heuristic.
+        The case runs on Linux and Windows through the platform's editor
+        double, and the ledger row cites it under engine-editor for both.
+        """
+        editor = (ROOT / "crates/sshboss-engine/src/editor.rs").read_text(encoding="utf-8")
+        text_mode = (ROOT / "crates/sshboss-engine/src/text_mode.rs").read_text(encoding="utf-8")
+        self.assertIn("pub fn is_utf16_label(", text_mode)
+        for label in ['"utf-16"', '"utf-16le"', '"utf-16be"']:
+            self.assertIn(label, text_mode[text_mode.index("pub fn is_utf16_label("):], label)
+        self.assertIn("let utf16_explicit = is_utf16_label(explicit_encoding);", editor)
+        self.assertIn(
+            "if !opts.allow_binary && !utf16_explicit && !looks_like_text(&original_wire_bytes) {",
+            editor, "the raw-byte heuristic yields only to an explicit UTF-16 encoding")
+        self.assertIn("Some((text, _)) => uses_pure_crlf(text.as_bytes()),", editor,
+                      "the line-ending style is read from the decoded text when there is one")
+        head = editor[:editor.index("fn edit_reads_a_utf16_file_through_its_explicit_encoding(")][-300:]
+        self.assertRegex(head, r"#\[cfg\(any\(unix, windows\)\)\]\s*#\[tokio::test\]")
+        self.assertIn('b"c\\x00a\\x00f\\x00\\xe9\\x00\\r\\x00\\n\\x00x\\x00"', editor,
+                      "the upload is asserted byte for byte as UTF-16LE with its CRLF")
+        inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        row = [r for r in inventory["capabilities"] if r["id"] == "editing.non-utf8-encodings"][0]
+        self.assertIn("edit_reads_a_utf16_file_through_its_explicit_encoding",
+                      row["checks"]["engine-editor"])
+        self.assertIn("engine-editor", row["verified_on"]["windows"])
+        self.assertIn("engine-editor", row["verified_on"]["linux"])
+        for needle in ("6908e41", "utf-16le", "read from the decoded text"):
+            self.assertIn(needle, row["gap"], needle)
+
+    def test_the_ca_directory_at_connect_time_is_pinned(self):
+        """Audit 6908e41, M3: the CA directory and file are driven through a handshake.
+
+        The engine's test starts a davs loopback server with the test PKI and
+        opens the site through the GUI connect path with the raw setting
+        applied: the signer in the directory or file carries the handshake to
+        a listing, and an empty directory, another CA's directory and no
+        setting are refused by the verifier. The ledger row cites the case
+        under engine-url-raw for Linux, Windows and Android.
+        """
+        engine = (ROOT / "crates/sshboss-engine/src/url_and_raw.rs").read_text(encoding="utf-8")
+        self.assertIn("async fn a_davs_site_connects_through_the_ca_directory_and_file_raw_settings()", engine)
+        self.assertIn("async fn webdavs_with_pki(server_config: std::sync::Arc<rustls::ServerConfig>) -> u16 {", engine)
+        self.assertIn("let Ok(mut tls) = acceptor.accept(stream).await else {", engine)
+        self.assertIn("connect_gui_site_spec(&spec, config_dir, false, \"en\", None, vault).await", engine)
+        for needle in ("CaCertificateDir=", "CaCertificateFile=", "\"certificate\""):
+            self.assertIn(needle, engine[engine.index("async fn a_davs_site_connects_through"):], needle)
+        manifest = (ROOT / "crates/sshboss-engine/Cargo.toml").read_text(encoding="utf-8")
+        self.assertIn("tokio-rustls.workspace = true", manifest, "the TLS loopback needs the acceptor")
+        self.assertIn("rustls.workspace = true", manifest)
+        lock = (ROOT / "Cargo.lock").read_text(encoding="utf-8")
+        block = lock[lock.index('name = "sshboss-engine"'):]
+        block = block[:block.index("\n[[package]]")]
+        self.assertIn('"tokio-rustls",', block, "the lock names the engine's dev-dependency")
+        inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        row = [r for r in inventory["capabilities"] if r["id"] == "sessions.rawsettings"][0]
+        self.assertIn("a_davs_site_connects_through_the_ca_directory_and_file_raw_settings",
+                      row["checks"]["engine-url-raw"])
+        for platform in ("linux", "windows", "android"):
+            self.assertIn("engine-url-raw", row["verified_on"][platform])
+        for needle in ("6908e41", "TLS, not SSH", "another CA"):
+            self.assertIn(needle, row["gap"], needle)
+
+    def test_the_terminal_resize_repaint_is_pinned(self):
+        """Audit 6908e41, M6: the page repaints the frame it holds on a resize.
+
+        The jsdom case drives TerminalSession from a window resize to the
+        screen: the PTY request carries the new grid, the canvas is the new
+        width, and the synchronous calls after the event are the held frame's
+        glyphs again over a clear as wide as the new container. The ledger row
+        cites it under ui-terminal-renderer for Linux, Windows and Android.
+        """
+        test = (ROOT / "ui/tests/TerminalRenderer.test.mjs").read_text(encoding="utf-8")
+        self.assertIn("test('a resize repaints the last frame at the new size before any new frame arrives'", test)
+        body = test[test.index("test('a resize repaints the last frame"):test.index("test('ResizeObserver on the terminal container")]
+        for needle in ("dom.dom.window.dispatchEvent(new dom.dom.window.Event('resize'));",
+                       "const after = dom.calls.slice(drawn);",
+                       "assert.ok(widths.includes(180)",
+                       "assert.ok(!widths.includes(90)",
+                       "[[10, 2], [20, 4]]",
+                       "assert.equal(session.element.width, 180);"):
+            self.assertIn(needle, body, needle)
+        session = (ROOT / "ui/src/platform/terminal-session.ts").read_text(encoding="utf-8")
+        handler = session[session.index("private readonly handleViewportChange"):]
+        self.assertIn("this.renderer.resizeBackingStore();", handler[:600])
+        self.assertLess(handler.index("void this.resize("), handler.index("this.renderer.repaint();"),
+                        "the repaint follows the resize request in the handler")
+        inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        row = [r for r in inventory["capabilities"] if r["id"] == "platform.terminal-and-console"][0]
+        self.assertIn("a resize repaints the last frame at the new size before any new frame arrives",
+                      row["checks"]["ui-terminal-renderer"])
+        for platform in ("linux", "windows", "android"):
+            self.assertIn("ui-terminal-renderer", row["verified_on"][platform])
+        self.assertIn("6908e41", row["gap"])
+        self.assertNotIn("remains the page's half", row["gap"])
 
 
 if __name__ == "__main__":

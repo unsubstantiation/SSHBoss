@@ -1356,15 +1356,15 @@ fn create_tree_directory(path: &Path) -> Result<bool, String> {
     }
 }
 
-/// Best effort: a directory's timestamps where the platform lets a directory
-/// be opened; files get theirs through the stage before publication.
+/// Best effort: a directory's modification time through the platform's own
+/// opener, which asks for write access where a read-only open of a directory is
+/// refused (Windows) and records a refusal instead of dropping it; files get
+/// theirs through the stage before publication (audit 6908e41, M2).
 fn apply_directory_time(path: &Path, mtime: i64) {
     if mtime <= 0 {
         return;
     }
-    if let Ok(dir) = std::fs::File::open(path) {
-        let _ = dir.set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(mtime as u64));
-    }
+    sshboss_platform::terminal::apply_local_file_mtime(path, mtime);
 }
 
 /// Takes `size` bytes of one file into the stage.
@@ -2067,7 +2067,15 @@ mod tests {
         std::fs::write(src.join("pkg/sub/mid.bin"), vec![7u8; SCP_CHUNK_SIZE * 2 + 5]).unwrap();
         std::fs::write(src.join("pkg/sub/deeper/leaf.txt"), b"leaf").unwrap();
         let stamp = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
-        std::fs::File::open(src.join("pkg/top.txt")).unwrap().set_modified(stamp).unwrap();
+        // Opened for writing: Windows refuses to set a time through a read-only
+        // handle, where Unix allows it - the first Windows run of this case
+        // (47839026132) failed on exactly that.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(src.join("pkg/top.txt"))
+            .unwrap()
+            .set_modified(stamp)
+            .unwrap();
         // A local symbolic link refuses the source before a byte moves; that
         // arm needs a link, so it is the Linux lane case's.
         let dest = temp_root("dest");

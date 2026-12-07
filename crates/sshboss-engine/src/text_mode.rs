@@ -120,6 +120,19 @@ pub fn looks_like_text(bytes: &[u8]) -> bool {
     !bytes.contains(&0)
 }
 
+/// Whether `label` names UTF-16 - the one encoding family in which NUL bytes
+/// are the text itself, so `looks_like_text` cannot be applied to its bytes:
+/// the strict decode decides instead.
+pub fn is_utf16_label(label: &str) -> bool {
+    let label = label.trim();
+    label.eq_ignore_ascii_case("utf-16")
+        || label.eq_ignore_ascii_case("utf-16le")
+        || label.eq_ignore_ascii_case("utf-16be")
+        || label.eq_ignore_ascii_case("ucs-2")
+        || label.eq_ignore_ascii_case("ucs-2le")
+        || label.eq_ignore_ascii_case("ucs-2be")
+}
+
 pub fn uses_pure_crlf(bytes: &[u8]) -> bool {
     let mut saw_crlf = false;
     for (i, &b) in bytes.iter().enumerate() {

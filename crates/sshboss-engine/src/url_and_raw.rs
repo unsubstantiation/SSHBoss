@@ -3147,4 +3147,145 @@ mod tests {
         assert!(apply_raw_settings(&mut ftp, &["Mosh=1".to_string()]).is_err());
         assert!(apply_raw_settings(&mut spec, &["MoshPort=61000:60000".to_string()]).is_err());
     }
+    /// One PROPFIND answer over TLS: the file the listing will show, in the
+    /// shape the editor's WebDAV fixture uses and the parser already reads.
+    const DAVS_MULTISTATUS: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/dav/notes.txt</D:href><D:propstat><D:prop><D:getcontentlength>3</D:getcontentlength><D:getlastmodified>Sun, 15 Mar 2026 12:00:00 GMT</D:getlastmodified><D:getetag>\"abc\"</D:getetag></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>";
+
+    /// A TLS loopback WebDAV server with the test PKI. PROPFIND is answered
+    /// with one file; any other method is a 405; a connection whose handshake
+    /// the client refuses simply ends. The client can only get through with
+    /// the CA that signed the server's certificate.
+    async fn webdavs_with_pki(server_config: std::sync::Arc<rustls::ServerConfig>) -> u16 {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback listener");
+        let port = listener.local_addr().unwrap().port();
+        let acceptor = tokio_rustls::TlsAcceptor::from(server_config);
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    let Ok(mut tls) = acceptor.accept(stream).await else {
+                        return;
+                    };
+                    loop {
+                        let mut head: Vec<u8> = Vec::new();
+                        let mut byte = [0u8; 1];
+                        loop {
+                            if tls.read(&mut byte).await.unwrap_or(0) == 0 {
+                                return;
+                            }
+                            head.push(byte[0]);
+                            if head.ends_with(b"\r\n\r\n") {
+                                break;
+                            }
+                            if head.len() > 64 * 1024 {
+                                return;
+                            }
+                        }
+                        let head_text = String::from_utf8_lossy(&head).into_owned();
+                        let length = head_text
+                            .lines()
+                            .find_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse::<usize>().ok())?
+                            })
+                            .unwrap_or(0);
+                        let mut body = vec![0u8; length];
+                        if tls.read_exact(&mut body).await.is_err() {
+                            return;
+                        }
+                        let propfind = head_text.starts_with("PROPFIND ");
+                        let (status, text) = if propfind {
+                            ("207 Multi-Status", DAVS_MULTISTATUS)
+                        } else {
+                            ("405 Method Not Allowed", "")
+                        };
+                        let response = format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: application/xml; charset=utf-8\r\nContent-Length: {}\r\n\r\n{text}",
+                            text.len()
+                        );
+                        if tls.write_all(response.as_bytes()).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        port
+    }
+
+    /// `CaCertificateDir` and `CaCertificateFile` are read at connect time and
+    /// the handshake decides: a signer the directory or file holds carries a
+    /// `davs` session to a listing - the bundle skips a file beside the
+    /// certificate that is not one - and the system roots alone, or a
+    /// directory holding another CA, are refused by the verifier with its own
+    /// words, not by a connection error. No case had driven a connection with
+    /// these settings in force (audit 6908e41, M3).
+    #[tokio::test]
+    async fn a_davs_site_connects_through_the_ca_directory_and_file_raw_settings() {
+        let pki = sshboss_test_support::generate_test_tls_pki(9);
+        let other = sshboss_test_support::generate_test_tls_pki(10);
+        let port = webdavs_with_pki(pki.server_config.clone()).await;
+        let root = tempfile::tempdir().unwrap();
+        let ca_dir = root.path().join("ca");
+        std::fs::create_dir(&ca_dir).unwrap();
+        std::fs::write(ca_dir.join("ca.pem"), &pki.ca_cert_pem).unwrap();
+        std::fs::write(ca_dir.join("notes.txt"), b"not a certificate").unwrap();
+        let empty_dir = root.path().join("empty");
+        std::fs::create_dir(&empty_dir).unwrap();
+        let other_dir = root.path().join("other");
+        std::fs::create_dir(&other_dir).unwrap();
+        std::fs::write(other_dir.join("ca.pem"), &other.ca_cert_pem).unwrap();
+        let config_dir = root.path().join("config");
+        std::fs::create_dir(&config_dir).unwrap();
+        let vault: Arc<dyn sshboss_platform::SecretVault> = Arc::new(DefaultOsVault);
+
+        async fn open(
+            raw: Option<&str>,
+            port: u16,
+            config_dir: &Path,
+            vault: Arc<dyn sshboss_platform::SecretVault>,
+        ) -> Result<Box<dyn RemoteSession>, GuiConnectError> {
+            let mut spec = parse_site_url(&format!("davs://127.0.0.1:{port}/dav")).expect("a davs URL parses");
+            if let Some(raw) = raw {
+                apply_raw_settings(&mut spec, &[raw.to_string()]).expect("the raw setting applies");
+            }
+            connect_gui_site_spec(&spec, config_dir, false, "en", None, vault).await
+        }
+
+        for (label, raw) in [
+            ("CaCertificateDir", format!("CaCertificateDir={}", ca_dir.display())),
+            ("CaCertificateFile", format!("CaCertificateFile={}", ca_dir.join("ca.pem").display())),
+        ] {
+            let session = open(Some(&raw), port, &config_dir, vault.clone())
+                .await
+                .unwrap_or_else(|error| panic!("{label} carries the handshake: {error:?}"))
+                .list_dir("/")
+                .await
+                .unwrap_or_else(|error| panic!("{label}: the listing over the trusted connection: {error}"));
+            let names: Vec<&str> = session.iter().map(|entry| entry.name.as_str()).collect();
+            assert_eq!(names, ["notes.txt"], "{label}: the listing the fixture served");
+        }
+
+        for (label, raw) in [
+            ("an empty directory", Some(format!("CaCertificateDir={}", empty_dir.display()))),
+            ("a directory holding another CA", Some(format!("CaCertificateDir={}", other_dir.display()))),
+            ("no CA setting", None),
+        ] {
+            let refused = match open(raw.as_deref(), port, &config_dir, vault.clone()).await {
+                Ok(session) => session
+                    .list_dir("/")
+                    .await
+                    .expect_err(label)
+                    .to_string(),
+                Err(error) => format!("{error:?}"),
+            };
+            assert!(refused.contains("certificate"), "{label}: {refused}");
+            assert!(!refused.contains("Connection refused"), "{label}: {refused}");
+            assert!(!refused.contains("refused by the server"), "{label}: {refused}");
+        }
+    }
 }
