@@ -503,28 +503,43 @@ class ReleaseLaunchCheckTests(unittest.TestCase):
         ro.debuggable is 1. On such an image a process that hosts a WebView gets
         such a socket whether its own code asked or not, so lifecycle attribution
         alone cannot separate this build from its device. Whether the library can
-        ask is the build step's scan of the .so; this script reports the device,
-        and refuses only when nothing else on it explains the row.
+        ask is decided by the user-build job's run of this APK (ro.debuggable 0,
+        where any such socket is refused) and by the build step's scan of the .so.
+
+        The discriminator is the image property the script reads itself, not the
+        count of other live rows: that count is timing. Until audit 6908e41 the
+        image branch required a foreign row to be alive, which refused this same
+        APK at 94b05e1 and 811c4db (no other row alive) and passed it at
+        49700ea, each beside a green user-build job.
         """
         script = self.check()
         self.assertIn('foreign_sockets=$((foreign_sockets + 1))', script)
-        self.assertIn('if [[ $foreign_sockets -gt 0 && $ro_debuggable == 1 ]]; then', script)
+        self.assertIn('if [[ $ro_debuggable == 1 ]]; then', script)
+        self.assertNotIn('foreign_sockets -gt 0 && $ro_debuggable == 1', script,
+                         'the foreign row count is timing, not attribution, and must not decide')
         self.assertIn('this image gives a WebView host such a socket', script)
-        self.assertIn('artifact-only cause remains unproven', script)
         # The two branches have to end differently, or the discriminator is
         # prose: the image branch sets the verdict sentence and falls through to
-        # the success line, and the branch where this build is the only process
-        # on the device with such a row still exits 1.
+        # the success line, and the branch for a user image (or an unreadable
+        # one) still exits 1.
         image_branch = 'socket_verdict=", and the WebView socket this image gives every host'
         self.assertIn(image_branch, script)
-        self.assertLess(
-            script.index('other live process(es) on this device expose the same'),
-            script.index(image_branch),
-            'the report has to name the other processes before it may excuse the row')
-        alone = script.index('artifact-only cause remains unproven')
-        self.assertLess(script.index(image_branch), alone)
-        self.assertIn('exit 1', script[alone:],
-                      'a row nothing else explains is still a refusal')
+        self.assertIn('the user-build job decides that leg', script)
+        # The foreign count is still reported when there is one and still named
+        # when there is none - an observation, in both branches of the count.
+        self.assertIn('other live process(es) on this device expose the same kind of', script)
+        self.assertIn('no other live process holds such a row right now', script)
+        self.assertLess(script.index('if [[ $foreign_sockets -gt 0 ]]; then'),
+                        script.index(image_branch),
+                        'the count is reported before the verdict sentence is set')
+        refusal = script.index('refused: release-process WebView socket')
+        self.assertLess(script.index(image_branch), refusal)
+        self.assertIn('exit 1', script[refusal:refusal + 400],
+                      'a process-owned socket on a user image is still a refusal')
+        self.assertIn("a user image does not hand a host that socket, so the row is this build's", script)
+        self.assertNotIn('artifact-only cause remains unproven on a debuggable image', script,
+                         'the debuggable image is reported, not refused, so the old refusal text is gone')
+        self.assertIn('ro.debuggable is unreadable, so nothing excuses the row', script)
         # The success line says which of the two it found instead of claiming
         # there was no socket at all.
         self.assertIn('not debuggable, with no TCP listener$socket_verdict', script)
@@ -537,6 +552,13 @@ class ReleaseLaunchCheckTests(unittest.TestCase):
         self.assertIn('head -n 3', script)
         self.assertIn('ro_debuggable=$(adb shell getprop ro.debuggable', script)
         self.assertIn('${ro_debuggable:-unreadable}', script)
+        # The leg this job no longer decides on a debuggable image is decided
+        # by the user-build job, which runs the same script with the guard set
+        # on an image where ro.debuggable is 0 - so the deferral loses nothing.
+        emulator = (ROOT / 'tools/android_emulator_ci.py').read_text()
+        self.assertIn("env['SSHBOSS_REQUIRE_USER_BUILD'] = '1'", emulator)
+        self.assertIn('if [[ ${SSHBOSS_REQUIRE_USER_BUILD:-0} == 1 && $ro_debuggable != 0 ]]; then', script)
+
 
 
 @unittest.skipUnless(shutil.which('keytool'), 'needs a JDK to create a keystore')

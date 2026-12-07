@@ -193,7 +193,53 @@ readable from here, and M1 does not depend on which it was.
 
 ## 4. Execution record
 
-Written as each chunk lands.
+### M1 — the launch check decides where it can, reports where it cannot
+
+`tools/android_release_launch_check.sh` :214 reads `if [[ $ro_debuggable == 1 ]]`
+now: a process-owned socket on a debuggable image is reported and the check
+goes on to its success line, whose verdict sentence names the decider ("the
+WebView socket this image gives every host was reported rather than charged to
+this build (the user-build job decides that leg)"). The foreign row count is
+still read and still printed, as the observation it is - one notice when other
+live processes hold such a row, another when none does, each saying that the
+count is timing and `ro.debuggable` is the attribution. The `else` branch
+refuses as before, on a user image with the reason stated ("a user image does
+not hand a host that socket, so the row is this build's") and on an unreadable
+one with its own; the survivor probe, the `run-as` refusal, the listener audit,
+the guard for `SSHBOSS_REQUIRE_USER_BUILD=1` and everything before them are
+untouched. `bash -n` passes; the script is run here against a stand-in.
+
+The stand-in existed already - `test_release_socket_verdicts_execute_against_device_fixtures`
+drives the whole script with a fake `adb` and a fake `sleep` on `PATH` - and
+its matrix had the old decision encoded as `debug-own-only → 1`. It now has
+nine cells: the five old ones with that cell turned to 0, plus `debug-no-socket`
+(the shape of the green `49700ea` run, whichever it was), `debug-stale-row`
+(a row that survives the force-stop is refused on a debuggable image too) and
+`unreadable-own-socket` (`ro.debuggable` empty → refused, "nothing excuses the
+row"). Each cell asserts the exit code, and the socket cells assert their
+verdict text: the reported ones carry "reported rather than charged to this
+build" and "the user-build job decides that leg" on the success line, the
+refused ones carry "refused: release-process WebView socket" and never the
+reported sentence. Nine cells run in 0.9 s with the fake `sleep`. Against the
+script as it was, the new matrix fails on three cells; against the script as
+it is, it passes.
+
+The static pins in `test_android_release_signing.py` followed: the old
+condition string is asserted *absent* ("the foreign row count is timing, not
+attribution, and must not decide"), the new one present, the unreadable-image
+refusal present, the old refusal text absent, and the deferral's other half
+pinned where it lives - `android_emulator_ci.py` still sets
+`SSHBOSS_REQUIRE_USER_BUILD=1` for the user-release target, and the script's
+guard still reads it - so a later edit that dropped either would fail a suite
+rather than silently decide the leg nowhere. Both files compile; the two
+modules run 55 tests, OK.
+
+What this does not claim: that the release APK exposes no DevTools socket.
+That is the user-build job's verdict, green beside both refusals, and it is
+unchanged. The signed job's check on a debuggable image no longer pretends to
+decide it; whether the refusal was the artifact's on that image stays
+unprovable, as its own text said. Master's Android run after the merge is the
+first run of the changed verdict on a device; its result is recorded in §5.
 
 ## 5. Final state
 

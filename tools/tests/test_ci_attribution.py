@@ -52,12 +52,22 @@ class AttributionTests(unittest.TestCase):
         # Execute the whole shell check, not a copied decision expression.
         # adb and listener checks are fixtures, so these assert control flow,
         # never actual Android socket ownership or release security.
+        # The prop is ro.debuggable as the device reports it ('' is unreadable).
+        # On a debuggable image the process-owned row is reported, not refused,
+        # whatever the foreign count: whether another app's WebView is alive with
+        # its socket open is timing, and making the verdict depend on it refused
+        # the same APK at 94b05e1 and 811c4db and passed it at 49700ea. A row
+        # that survives the app's force-stop is still refused on any image, and
+        # a user image (or an unreadable one) still refuses a process-owned row.
         cases = [
             ('user-no-socket', '0', False, False, False, 0),
             ('user-own-socket', '0', True, False, False, 1),
             ('user-own-and-foreign', '0', True, True, False, 1),
-            ('debug-own-only', '1', True, False, False, 1),
+            ('debug-no-socket', '1', False, False, False, 0),
+            ('debug-own-only', '1', True, False, False, 0),
             ('debug-confounded', '1', True, True, False, 0),
+            ('debug-stale-row', '1', True, False, True, 1),
+            ('unreadable-own-socket', '', True, False, False, 1),
             ('stale-row', '0', True, False, True, 1),
         ]
         for name, prop, own, foreign, survives, expected in cases:
@@ -103,9 +113,22 @@ exit 0
                 self.assertEqual(result.returncode, expected, result.stdout+result.stderr)
                 if own:
                     self.assertTrue((root / 'stopped').exists())
+                if name in ('debug-own-only', 'debug-confounded'):
+                    # The verdict sentence reaches the success line, and the
+                    # run record names the job that decides the leg.
+                    self.assertIn('reported rather than charged to this build', result.stdout)
+                    self.assertIn('the user-build job decides that leg', result.stdout)
                 if name == 'debug-own-only':
-                    self.assertIn('artifact-only cause remains unproven', result.stderr)
-                if name == 'stale-row':
+                    self.assertIn('no other live process holds such a row right now', result.stderr)
+                if name == 'debug-confounded':
+                    self.assertIn('other live process(es) on this device expose the same kind of', result.stderr)
+                for refused in ('user-own-socket', 'user-own-and-foreign', 'unreadable-own-socket'):
+                    if name == refused:
+                        self.assertIn('refused: release-process WebView socket', result.stderr)
+                        self.assertNotIn('reported rather than charged', result.stdout + result.stderr)
+                if name == 'unreadable-own-socket':
+                    self.assertIn("ro.debuggable is unreadable", result.stderr)
+                if name in ('stale-row', 'debug-stale-row'):
                     self.assertIn('SURVIVED force-stopping', result.stderr)
 
     def test_independent_job_uses_uploaded_artifact_even_after_producer_failure(self):
