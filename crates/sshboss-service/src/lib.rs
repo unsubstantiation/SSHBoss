@@ -22813,6 +22813,102 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(tmp);
     }
+
+    /// A session carried through a real SOCKS4 proxy in both of its forms,
+    /// each checking its credential end to end. The upstream suite's
+    /// `TestProxyServer.py` speaks the classic request (VN 4, CD 1, port,
+    /// IPv4 address, `userid\0`) and the SOCKS4a form (`0.0.0.1`, then the
+    /// domain after the userid), answers CD 90 or 91 in an eight-byte reply
+    /// as a client reads it, and reports `AUTH <userid>`,
+    /// `CONNECT <name>:<port>` with the name as the client sent it, and
+    /// `REJECT wrong-userid` without a tunnel; it was checked against curl's
+    /// own `--socks4` and `--socks4a` before this case was written (a real
+    /// request through each, exit 97 on a wrong userid). A tab whose host
+    /// is a name leaves the resolving to the proxy and goes out as SOCKS4a;
+    /// one whose host is an address goes out as plain SOCKS4 - the proxy's
+    /// report tells the two apart (`localhost` against `127.0.0.1`). The
+    /// dialer's own cases cover the handshake and the no-fallback rule; this
+    /// is the half they cannot produce - a server that refuses (audit
+    /// 49700ea, L2).
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn live_proxy_sessions_are_carried_through_socks4_and_socks4a() {
+        if std::env::var_os("SSHBOSS_LIVE_PROXY").is_none() { return; }
+        use std::io::{BufRead, BufReader};
+        use std::process::{ChildStdout, Command, Stdio};
+        struct Server(std::process::Child);
+        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        fn reports(out: &mut BufReader<ChildStdout>, needle: &str) -> Vec<String> {
+            let mut seen = Vec::new();
+            for _ in 0..40 {
+                let mut line = String::new();
+                if out.read_line(&mut line).unwrap() == 0 { break; }
+                let line = line.trim().to_string();
+                let hit = line.contains(needle);
+                seen.push(line);
+                if hit { break; }
+            }
+            seen
+        }
+        let tmp = std::env::temp_dir().join(format!("sshboss-live-proxy4-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let remote = tmp.join("remote");
+        std::fs::create_dir_all(&remote).unwrap();
+        let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests");
+        let spawn = |script: &str, envs: &[(&str, &str)]| -> (Server, BufReader<ChildStdout>, u16) {
+            let mut command = Command::new("/usr/bin/python3");
+            command.arg(tests.join(script)).env("SSHBOSS_TEST_PORT", "0");
+            for (key, value) in envs { command.env(key, value); }
+            let child = command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+            let mut server = Server(child);
+            let mut out = BufReader::new(server.0.stdout.take().unwrap());
+            let mut line = String::new();
+            out.read_line(&mut line).unwrap();
+            let port: u16 = line.trim().strip_prefix("READY ").unwrap_or_else(|| panic!("{script} failed to start: {line}")).parse().unwrap();
+            (server, out, port)
+        };
+        let (_sftp, _, ssh_port) = spawn("TestSftpServer.py", &[("SSHBOSS_TEST_ROOT", remote.to_str().unwrap())]);
+        let (_socks, mut socks, socks_port) = spawn("TestProxyServer.py", &[("SSHBOSS_TEST_PROXY_KIND", "socks4"), ("SSHBOSS_TEST_PROXY_AUTH", "proxyuser")]);
+        let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+        let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
+        // (the tab's host, the name the proxy's report must show)
+        for (host, reported) in [("localhost", "localhost"), ("127.0.0.1", "127.0.0.1")] {
+            let open_through = |host: &str, username: &str| request("/api/tabs/open", json!({
+                "name": format!("proxied-socks4-{host}"),
+                "session": {
+                    "protocol": "sftp", "host": host, "port": ssh_port, "username": "testuser", "password": "testpass",
+                    "proxy_method": "socks4", "proxy_host": "127.0.0.1", "proxy_port": socks_port,
+                    "proxy_username": username, "proxy_password": "unused", "proxy_localhost": true
+                }
+            }));
+            // A wrong userid is refused by the proxy itself (CD 91): no tunnel
+            // is ever opened, so the SSH host key is never seen and the open
+            // fails as a connection failure, not as a challenge.
+            let refused = svc.dispatch_async(open_through(host, "intruder")).await;
+            assert_eq!(refused.status, 400, "{host}: {}", refused.payload);
+            let lines = reports(&mut socks, "REJECT wrong-userid");
+            assert!(lines.iter().any(|l| l == "REJECT wrong-userid"), "{host}: no rejection reported: {lines:?}");
+            assert!(!lines.iter().any(|l| l.starts_with("CONNECT ")), "{host}: a wrong userid still opened a tunnel: {lines:?}");
+            // The right userid: the proxy answers CD 90, opens its tunnel to
+            // the SSH port, and the SSH handshake behind it reaches the
+            // host-key challenge and then a connected, listing tab.
+            let open = svc.dispatch_async(open_through(host, "proxyuser")).await;
+            assert_eq!(open.status, 409, "{host}: {}", open.payload);
+            let id = open.payload["challenge"]["tab"].as_u64().unwrap();
+            let fingerprint = open.payload["challenge"]["fingerprint"].as_str().unwrap().to_string();
+            let lines = reports(&mut socks, "CONNECT ");
+            assert!(lines.iter().any(|l| l == "AUTH proxyuser"), "{host}: {lines:?}");
+            let target = format!("CONNECT {reported}:{ssh_port}");
+            assert_eq!(lines.last().map(String::as_str), Some(target.as_str()), "{host}: {lines:?}");
+            let connected = svc.dispatch_async(request("/api/tabs/verify", json!({"tab": id, "role": "destination", "fingerprint": fingerprint, "remember": false}))).await;
+            assert_eq!(connected.status, 200, "{host}: {}", connected.payload);
+            let list = svc.dispatch_async(ApiEnvelope { method: "GET".into(), path: format!("/api/remote/list?tab={id}&path=%2F"), body: json!({}) }).await;
+            assert_eq!(list.status, 200, "{host}: {}", list.payload);
+            assert!(list.payload["entries"].is_array(), "{host}: {}", list.payload);
+        }
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
     /// A directory copied over an SCP tab in one `scp -r` stream each way,
     /// against the real OpenSSH `scp` in both roles - the upstream suite's
     /// `TestSftpServer.py` execs the binary for `scp -f` and `scp -t` as real
@@ -22820,8 +22916,9 @@ mod tests {
     /// absolute path on this host, and under `SSHBOSS_TEST_EXEC_LOG` it
     /// reports every exec, which is how this case tells the stream from the
     /// listing walk: one `find` and one `scp -r -f` for the download, one
-    /// `scp -r -t` and no `mkdir` for the upload. Nested directories, a file spanning several chunks and the
-    /// `-p` time records land. A local symbolic link refuses the upload
+    /// `scp -r -t` and no `mkdir` for the upload. Nested directories, a
+    /// file spanning several chunks and the `-p` time records land. A
+    /// local symbolic link refuses the upload
     /// before a byte moves; a remote one keeps the download on the walk,
     /// which refuses it in its own words (`scp -r` would follow it
     /// silently). And straight against the session: a directory record the

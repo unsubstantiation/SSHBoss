@@ -129,7 +129,7 @@ The native service encrypts saved session metadata in an authenticated vault env
 
 Upstream proxy setting names are applied by open and stored with a site; both SOCKS5 and HTTP CONNECT proxies carry live SFTP sessions and refuse bad credentials. A proxy method the protocol cannot run, and a proxy without a host, are refused when they are set rather than dropped.
 
-**Next:** The live half runs: since audit b09a993 (H1) `live_proxy_sessions_are_carried_through_socks5_and_http_connect` opens an SFTP session to the paramiko fixture through the upstream suite's own `TestProxyServer.py` - once as a SOCKS5 proxy (RFC 1928 with RFC 1929 credentials) and once as an HTTP CONNECT proxy with Basic auth - and the proxy's own report is the evidence: `AUTH proxyuser` then `CONNECT 127.0.0.1:<ssh port>` for a carried session that reaches the host-key challenge and lists through the tunnel, and `REJECT wrong-password` with no tunnel at all for a wrong credential, the open failing as a connection failure rather than as a challenge. It runs in the pull request lane and the Debian job's live step, on Linux. The dialer-level behaviour behind it - the handshake, the refusal to run unauthenticated or to accept a downgrade, the rule that a failed proxy never falls back to a direct connection, and the policy built from the stored names - is cited from cases that run on all three platforms. The retired live-sftp cases needed a `sshboss` binary this repo does not build. SOCKS4, Telnet and local-command proxies have no live server here, and neither Windows nor Android carries a session through a proxy in CI.
+**Next:** The live half runs: since audit b09a993 (H1) `live_proxy_sessions_are_carried_through_socks5_and_http_connect` opens an SFTP session to the paramiko fixture through the upstream suite's own `TestProxyServer.py` - once as a SOCKS5 proxy (RFC 1928 with RFC 1929 credentials) and once as an HTTP CONNECT proxy with Basic auth - and the proxy's own report is the evidence: `AUTH proxyuser` then `CONNECT 127.0.0.1:<ssh port>` for a carried session that reaches the host-key challenge and lists through the tunnel, and `REJECT wrong-password` with no tunnel at all for a wrong credential, the open failing as a connection failure rather than as a challenge. It runs in the pull request lane and the Debian job's live step, on Linux. The dialer-level behaviour behind it - the handshake, the refusal to run unauthenticated or to accept a downgrade, the rule that a failed proxy never falls back to a direct connection, and the policy built from the stored names - is cited from cases that run on all three platforms. The retired live-sftp cases needed a `sshboss` binary this repo does not build. Since audit 49700ea (L2) SOCKS4 has one too: `live_proxy_sessions_are_carried_through_socks4_and_socks4a` carries a session through `TestProxyServer.py` as a SOCKS4 proxy in both forms - plain SOCKS4 for an address host, SOCKS4a (`0.0.0.1` plus the domain after the userid) for a name host, which the proxy's report tells apart by the name it was given - with `AUTH proxyuser` before the tunnel and `REJECT wrong-userid` (CD 91) with no tunnel for a wrong userid; the fixture was checked against curl's own `--socks4`/`--socks4a` first. Telnet and local-command proxies have no live server here, and neither Windows nor Android carries a session through a proxy in CI.
 
 **Acceptance criteria:**
 
@@ -613,15 +613,15 @@ A row cites a case through a suite key that names its file. A case in a file no 
 | Crate | Cases | Citable | Uncitable (files) |
 | --- | --- | --- | --- |
 | `sshboss-crypto` | 14 | 0 | 14 (5) |
-| `sshboss-engine` | 227 | 132 | 95 (19) |
+| `sshboss-engine` | 230 | 133 | 97 (19) |
 | `sshboss-i18n` | 6 | 0 | 6 (1) |
 | `sshboss-platform` | 97 | 62 | 35 (7) |
 | `sshboss-proto` | 129 | 55 | 74 (14) |
-| `sshboss-service` | 314 | 301 | 13 (2) |
+| `sshboss-service` | 315 | 302 | 13 (2) |
 | `sshboss-tauri` | 13 | 6 | 7 (2) |
 | `sshboss-terminal` | 34 | 34 | 0 (0) |
 | `sshboss-types` | 3 | 0 | 3 (1) |
-| **Total** | 837 | 590 | 247 (51) |
+| **Total** | 841 | 592 | 249 (51) |
 
 ## Cross-cutting release gate
 

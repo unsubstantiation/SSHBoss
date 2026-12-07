@@ -2,12 +2,16 @@
 
 TestSftpServer.py covers SFTP, TestDavServer.py WebDAV and TestS3Server.py
 signed HTTP; a session that connects through a proxy needs one more piece,
-because the proxy is what the client talks to first. This one speaks the two
+because the proxy is what the client talks to first. This one speaks the
 dialects a file transfer client meets in practice:
 
   SOCKS5 (RFC 1928) with the no-authentication and the
-  username/password (RFC 1929) methods, and HTTP CONNECT with Basic
-  proxy authentication.
+  username/password (RFC 1929) methods, HTTP CONNECT with Basic
+  proxy authentication, and SOCKS4 - the classic request with a userid,
+  and the SOCKS4a form that names the destination after it, as
+  `0.0.0.1` plus `domain\\0`, for a client that leaves the resolving to
+  the proxy. SOCKS4 has no password: SSHBOSS_TEST_PROXY_AUTH is the
+  userid it expects, and a different one is refused (CD 91).
 
 Both forward bytes in either direction once the destination answered, so a
 whole SSH session or a whole WebDAV request runs through them unchanged.
@@ -19,6 +23,8 @@ one that quietly went around it:
     CONNECT <host>:<port>     per accepted request
     AUTH <user>               per successful authentication
     REJECT <reason>           per refused request
+    CONNECT <name>:<port>     the name as the client sent it, so a SOCKS4a
+                              request reports the domain, not its address
 
     SSHBOSS_TEST_PORT=0 SSHBOSS_TEST_PROXY_KIND=socks5 \\
     SSHBOSS_TEST_PROXY_AUTH=user:pass python3 TestProxyServer.py
@@ -106,6 +112,8 @@ class ProxyServer(threading.Thread):
         try:
             if self.kind == "http":
                 self.handle_http(client)
+            elif self.kind == "socks4":
+                self.handle_socks4(client)
             else:
                 self.handle_socks5(client)
         except OSError:
@@ -204,6 +212,69 @@ class ProxyServer(threading.Thread):
             self.report("REJECT host-unreachable %s:%d" % (host, port))
             return
         client.sendall(b"\x05\x00\x00\x01" + socket.inet_aton("127.0.0.1") +
+                       (0).to_bytes(2, "big"))
+        self.connections += 1
+        self.report("CONNECT %s:%d" % (host, port))
+        pipe(client, target)
+
+    # -- SOCKS4 / SOCKS4a -----------------------------------------------------
+    #
+    # REQUEST: VN(0x04) CD(0x01=CONNECT) DSTPORT DSTIP USERID\0 [DOMAIN\0]
+    # The 4a form puts 0.0.0.1 in DSTIP and the domain name after the userid.
+    # REPLY: VN(0x00) CD(0x5A=granted, 0x5B=refused) DSTPORT DSTIP - eight
+    # bytes, which is what a client reads before it sends anything else.
+    def read_until_nul(self, client, limit=256):
+        """One NUL-terminated field, without its NUL; None when it never ends."""
+        data = bytearray()
+        while len(data) < limit:
+            byte = recv_exact(client, 1)
+            if byte is None:
+                return None
+            if byte == b"\x00":
+                return bytes(data)
+            data += byte
+        return None
+
+    def handle_socks4(self, client):
+        header = recv_exact(client, 8)
+        if header is None or header[0] != 4:
+            client.close()
+            return
+        if header[1] != 1:
+            client.sendall(b"\x00\x5b" + b"\x00" * 6)
+            client.close()
+            self.report("REJECT unsupported-command")
+            return
+        port = int.from_bytes(header[2:4], "big")
+        address = header[4:8]
+        userid = self.read_until_nul(client)
+        if userid is None:
+            client.close()
+            return
+        if address == b"\x00\x00\x00\x01":
+            # SOCKS4a: the destination's name follows the userid's NUL.
+            domain = self.read_until_nul(client)
+            if domain is None:
+                client.close()
+                return
+            host = domain.decode("utf-8", "replace")
+        else:
+            host = socket.inet_ntoa(address)
+        supplied = userid.decode("utf-8", "replace")
+        if self.credentials:
+            if supplied != self.credentials:
+                client.sendall(b"\x00\x5b" + b"\x00" * 6)
+                client.close()
+                self.report("REJECT wrong-userid")
+                return
+            self.report("AUTH %s" % supplied)
+        target = connect_to(host, port)
+        if target is None:
+            client.sendall(b"\x00\x5b" + b"\x00" * 6)
+            client.close()
+            self.report("REJECT host-unreachable %s:%d" % (host, port))
+            return
+        client.sendall(b"\x00\x5a" + socket.inet_aton("127.0.0.1") +
                        (0).to_bytes(2, "big"))
         self.connections += 1
         self.report("CONNECT %s:%d" % (host, port))

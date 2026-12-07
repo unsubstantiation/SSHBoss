@@ -1198,5 +1198,44 @@ class SuiteRegistryTest(unittest.TestCase):
         self.assertNotIn("service", row["verified_on"]["windows"], "the live case is Linux-only")
 
 
+    def test_the_socks4_proxy_server_is_pinned(self):
+        """Audit 49700ea, L2: a real SOCKS4/4a server behind the carried-session case.
+
+        The upstream fixture speaks SOCKS4 (IPv4 address, userid) and SOCKS4a
+        (`0.0.0.1` plus the domain after the userid), answers CD 90/91 in the
+        eight-byte reply a client reads, reports the name as the client sent
+        it and refuses a wrong userid without a tunnel; the service case is
+        Linux-only, gated on SSHBOSS_LIVE_PROXY (set by the PR lane and the
+        Debian job), and drives a session through both forms; the ledger row
+        names it.
+        """
+        fixture = (ROOT / "source/linux/tests/TestProxyServer.py").read_text(encoding="utf-8")
+        for needle in ['elif self.kind == "socks4":', "def handle_socks4(self, client):",
+                       "def read_until_nul(self, client", 'address == b"\\x00\\x00\\x00\\x01"',
+                       'b"\\x00\\x5a"', 'b"\\x00\\x5b"', '"REJECT wrong-userid"', '"REJECT unsupported-command"']:
+            self.assertIn(needle, fixture, needle)
+        self.assertEqual(fixture.count("def handle_socks4("), 1)
+        service = (ROOT / "crates/sshboss-service/src/lib.rs").read_text(encoding="utf-8")
+        name = "live_proxy_sessions_are_carried_through_socks4_and_socks4a"
+        attributes = re.compile(r'((?:#\[[^\n]*\]\s*)+)(?:async )?fn ')
+        head = attributes.search(service[:service.index("async fn " + name + "(")][-400:] + "async fn ")
+        self.assertIsNotNone(head, name)
+        self.assertIn('cfg(target_os = "linux")', head.group(1), name + " stays Linux-only")
+        body = service[service.index("async fn " + name + "("):]
+        body = body[:body.index("\n    }\n")]
+        self.assertIn('std::env::var_os("SSHBOSS_LIVE_PROXY").is_none()', body[:400], name + " is gated")
+        for needle in ['("SSHBOSS_TEST_PROXY_KIND", "socks4")', '"proxy_method": "socks4"', '"REJECT wrong-userid"',
+                       '[("localhost", "localhost"), ("127.0.0.1", "127.0.0.1")]']:
+            self.assertIn(needle, body, needle)
+        for workflow in ["pull-request-checks.yml", "debian-build.yml"]:
+            text = (ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8")
+            self.assertIn('SSHBOSS_LIVE_PROXY: "1"', text, workflow + " runs the live proxy cases")
+        inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        row = next(r for r in inventory["capabilities"] if r["id"] == "sessions.proxy-settings")
+        self.assertIn(name, row["checks"]["service"])
+        self.assertIn("49700ea", row["gap"])
+        self.assertIn("service", row["verified_on"]["linux"])
+
+
 if __name__ == "__main__":
     unittest.main()
