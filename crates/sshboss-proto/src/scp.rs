@@ -1946,14 +1946,16 @@ mod tests {
         // the entry bound counts every record that lands
         assert!(plan.record(&scp_parse_header_line("E\n").unwrap()).is_ok());
         let d = "D0755 0 d\n";
-        let mut full = ScpDownloadPlan::new(&root, &tree_options(
-            ScpTreeBounds { max_depth: 8, max_entries: 2, max_total_bytes: 1 << 40 }, ScpExisting::Refuse));
+        let full_options = tree_options(
+            ScpTreeBounds { max_depth: 8, max_entries: 2, max_total_bytes: 1 << 40 }, ScpExisting::Refuse);
+        let mut full = ScpDownloadPlan::new(&root, &full_options);
         assert!(full.record(&scp_parse_header_line("D0755 0 pkg\n").unwrap()).is_ok());
         assert!(full.record(&scp_parse_header_line(d).unwrap()).is_ok());
         let many = full.record(&scp_parse_header_line("D0755 0 e\n").unwrap()).unwrap_err();
         assert!(many.to_string().contains("entry limit"), "{many}");
         // no file outside a directory, no E without one
-        let mut loose = ScpDownloadPlan::new(&root, &tree_options(ScpTreeBounds::default(), ScpExisting::Refuse));
+        let loose_options = tree_options(ScpTreeBounds::default(), ScpExisting::Refuse);
+        let mut loose = ScpDownloadPlan::new(&root, &loose_options);
         let stray = loose.record(&scp_parse_header_line(a).unwrap()).unwrap_err();
         assert!(stray.to_string().contains("outside any directory"), "{stray}");
         let stray_e = loose.record(&scp_parse_header_line("E\n").unwrap()).unwrap_err();
@@ -1961,12 +1963,14 @@ mod tests {
         // an existing destination: refused by policy, or staged beside under Replace
         std::fs::create_dir_all(root.join("sub")).unwrap();
         std::fs::write(root.join("sub/a.txt"), b"old").unwrap();
-        let mut refusing = ScpDownloadPlan::new(&root, &tree_options(ScpTreeBounds::default(), ScpExisting::Refuse));
+        let refusing_options = tree_options(ScpTreeBounds::default(), ScpExisting::Refuse);
+        let mut refusing = ScpDownloadPlan::new(&root, &refusing_options);
         assert!(refusing.record(&scp_parse_header_line("D0755 0 pkg\n").unwrap()).is_ok());
         assert!(refusing.record(&scp_parse_header_line("D0755 0 sub\n").unwrap()).is_ok());
         let present = refusing.record(&scp_parse_header_line(a).unwrap()).unwrap_err();
         assert!(present.to_string().contains("already exists"), "{present}");
-        let mut replacing = ScpDownloadPlan::new(&root, &tree_options(ScpTreeBounds::default(), ScpExisting::Replace));
+        let replacing_options = tree_options(ScpTreeBounds::default(), ScpExisting::Replace);
+        let mut replacing = ScpDownloadPlan::new(&root, &replacing_options);
         assert!(replacing.record(&scp_parse_header_line("D0755 0 pkg\n").unwrap()).is_ok());
         assert!(replacing.record(&scp_parse_header_line("D0755 0 sub\n").unwrap()).is_ok());
         assert!(matches!(replacing.record(&scp_parse_header_line(a).unwrap()).unwrap(),
@@ -1987,17 +1991,18 @@ mod tests {
         // arm needs a link, so it is the Linux lane case's.
         let dest = temp_root("dest");
         let (mut peer, mut sink_side) = tokio::io::duplex(64);
+        let (src_task, dest_task) = (src.clone(), dest.clone());
         let sender = tokio::spawn(async move {
             // the sink's initial acknowledgement, as `upload_tree` reads it
             read_scp_ack(&mut peer).await.unwrap();
             let mut state = upload_state();
-            send_scp_tree(&mut peer, &src, 0, &tree_options(ScpTreeBounds::default(), ScpExisting::Refuse), &mut state)
+            send_scp_tree(&mut peer, &src_task, 0, &tree_options(ScpTreeBounds::default(), ScpExisting::Refuse), &mut state)
                 .await
                 .map(|()| state.stats)
         });
         let receiver = tokio::spawn(async move {
             sink_side.write_all(&[0u8]).await.unwrap();
-            receive_scp_tree(&mut sink_side, &dest, &tree_options(ScpTreeBounds::default(), ScpExisting::Refuse)).await
+            receive_scp_tree(&mut sink_side, &dest_task, &tree_options(ScpTreeBounds::default(), ScpExisting::Refuse)).await
         });
         let sent = tokio::time::timeout(std::time::Duration::from_secs(60), sender)
             .await.expect("the source finished").unwrap().unwrap();
@@ -2024,10 +2029,11 @@ mod tests {
         std::fs::write(src.join("sub/inner.txt"), b"inner").unwrap();
         let dest = temp_root("skip-dest");
         let (mut peer, mut sink_side) = tokio::io::duplex(64);
+        let (src_task, dest_task) = (src.clone(), dest.clone());
         let sender = tokio::spawn(async move {
             read_scp_ack(&mut peer).await.unwrap();
             let mut state = upload_state();
-            send_scp_tree(&mut peer, &src, 0, &tree_options(ScpTreeBounds::default(), ScpExisting::Refuse), &mut state)
+            send_scp_tree(&mut peer, &src_task, 0, &tree_options(ScpTreeBounds::default(), ScpExisting::Refuse), &mut state)
                 .await
                 .map(|()| state.stats)
         });
@@ -2035,7 +2041,7 @@ mod tests {
             sink_side.write_all(&[0u8]).await.unwrap();
             let mut options = tree_options(ScpTreeBounds::default(), ScpExisting::Refuse);
             options.accept = Some(Box::new(|name: &str, _: bool, _: u64, _: i64| name != "sub" && name != "no.txt"));
-            receive_scp_tree(&mut sink_side, &dest, &options).await
+            receive_scp_tree(&mut sink_side, &dest_task, &options).await
         });
         let sent = tokio::time::timeout(std::time::Duration::from_secs(60), sender)
             .await.expect("the source finished").unwrap().unwrap();
