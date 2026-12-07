@@ -19667,14 +19667,16 @@ mod tests {
         drop(server); let _ = std::fs::remove_dir_all(tmp);
     }
 
-    #[cfg(target_os = "linux")]
+    /// Portable with the live WebDAV cases (audit 23b3acc, K2): it spawns the
+    /// stdlib fixture itself, and its S3 branch is chosen by the destination
+    /// directory at run time, not by the platform.
     async fn exercise_cross_move_destination(svc: &CommanderService, dest_id: u64, dest_dir: &str, local: &Path) {
         use std::io::{BufRead, BufReader};
         use std::process::{Command, Stdio};
         struct Server(std::process::Child);
         impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
         let server_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestDavServer.py");
-        let child = Command::new("/usr/bin/python3").arg(server_path).env("SSHBOSS_TEST_PORT", "0").env("SSHBOSS_TEST_GET_DELAY", "0.005")
+        let child = Command::new(python3()).arg(server_path).env("SSHBOSS_TEST_PORT", "0").env("SSHBOSS_TEST_GET_DELAY", "0.005")
             .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
         let mut server = Server(child); let mut line = String::new();
         BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();

@@ -149,7 +149,18 @@ URL path (no `normpath`), the cases' names are Windows-safe. The pull
 request lane is Linux-only, so the first Windows run of these is the master
 job on the merge. The ledger: `sync.one-way` and `editing.non-utf8-encodings`
 said the live case was Linux-only and now say what runs where. First run:
-(pending - the Windows job on the merge).
+the Windows job on the merge `3e11224` (run 47738660683) failed to compile
+the service crate's tests, and the Cross-OS job's Windows export
+(47738660621) on the same error: `live_webdav_cross_server_trees` calls
+`exercise_cross_move_destination`, which kept its own Linux-only cfg - the
+lane is Linux, so it could not see what Windows would; my scan of the
+cases' helpers had covered the four `exercise_webdav_*` ones and missed
+this. The helper is portable too: it spawns the stdlib fixture itself
+through `python3()`, and its S3 branch is chosen by the destination
+directory at run time. The pin now walks every test-module function the
+three cases reach, through helpers, and refuses a target-os cfg or a bare
+`/usr/bin/python3` spawn in any of them. Second run: (pending - the Windows
+job on the follow-up pull request's merge).
 
 ### K3 — the Windows walk samples a window
 

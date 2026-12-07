@@ -901,14 +901,30 @@ class InventoryTests(unittest.TestCase):
         script's window, the smoke's call sites, and the rows saying so.
         """
         lib = (ROOT / "crates/sshboss-service/src/lib.rs").read_text(encoding="utf-8")
+        # Every test-module function the three cases reach, directly or
+        # through another helper, must be free of a target-os cfg: the first
+        # Windows compile of this found the cross-server case calling a helper
+        # that had kept its own (run 47738660683, E0425), which the Linux
+        # lane could not see.
+        definitions = {}
+        for match in re.finditer(r'(?m)^((?:    #\[[^\n]*\]\n)*)    (?:async )?fn ([a-z_0-9]+)\(', lib[lib.index("\nmod tests {"):]):
+            definitions[match.group(2)] = match.group(1)
+        self.assertIn("python3", definitions)
+        reached, pending = set(), ["live_webdav_cross_server_trees", "live_webdav_sync_encoding_and_interrupted_delete",
+                                   "live_webdav_queued_delete_retries_on_the_same_session"]
+        while pending:
+            name = pending.pop()
+            if name in reached or name not in definitions:
+                continue
+            reached.add(name)
+            self.assertNotIn("cfg(", definitions[name], name + " is reachable from a portable case and must not carry a cfg")
+            start = lib.index("fn " + name + "(")
+            body = lib[start:lib.index("\n    }\n", start)]
+            self.assertNotIn('Command::new("/usr/bin/python3")', body, name + " must spawn its fixture through python3()")
+            pending.extend(set(re.findall(r'\b([a-z_0-9]+)\(', body)))
+        self.assertIn("exercise_cross_move_destination", reached)
+        self.assertEqual(lib.count("Command::new(python3())"), 4, "the three cases and their helper spawn through python3()")
         attributes = re.compile(r'((?:#\[[^\n]*\]\s*)+)async fn ')
-        for name in ["live_webdav_cross_server_trees", "live_webdav_sync_encoding_and_interrupted_delete",
-                     "live_webdav_queued_delete_retries_on_the_same_session"]:
-            match = attributes.search(lib[:lib.index("async fn " + name + "(")][-400:] + "async fn ")
-            self.assertIsNotNone(match, name)
-            self.assertNotIn('cfg(target_os = "linux")', match.group(1), name + " is portable")
-        self.assertIn("fn python3() -> &'static str", lib)
-        self.assertEqual(lib.count("Command::new(python3())"), 3, "the three portable cases spawn through the helper")
         for name, gate in [("live_webdav_gui_upload_download", None),
                            ("live_s3_queued_delete_retries_on_the_same_session", 'std::env::var_os("SSHBOSS_LIVE_S3").is_none()')]:
             head = attributes.search(lib[:lib.index("async fn " + name + "(")][-400:] + "async fn ")
