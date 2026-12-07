@@ -22893,7 +22893,8 @@ mod tests {
             // own account (the proxy then reports that tab's userid and
             // target), and those lines are not this request's.
             assert!(!lines.iter().any(|l| l == "AUTH intruder"), "{host}: the wrong userid was authenticated: {lines:?}");
-            assert!(!lines.iter().any(|l| l == format!("CONNECT {host}:{ssh_port}")), "{host}: a wrong userid still opened a tunnel: {lines:?}");
+            let target = format!("CONNECT {host}:{ssh_port}");
+            assert!(!lines.iter().any(|l| l == &target), "{host}: a wrong userid still opened a tunnel: {lines:?}");
             // The right userid: the proxy answers CD 90, opens its tunnel to
             // the SSH port, and the SSH handshake behind it reaches the
             // host-key challenge and then a connected, listing tab.
