@@ -41,11 +41,21 @@ job, and both refusals were the audit's own to fix.**
   binaries after the engine did not run on Windows at `811c4db` although
   #216 changed both crates: **master's Windows run on `6908e41` is their
   first Windows run**, and nothing here can compile them for that target.
+  Its result (47839026132, job 146697463158): the engine lib's 151 cases
+  pass - the #217 fix held - and the proto lib fails one,
+  `scp::tests::tree_source_and_sink_round_trip_a_nested_tree_with_times`,
+  on its own fixture: `File::open(..).set_modified(..)` through a read-only
+  handle, which Windows refuses (`Os { code: 5, PermissionDenied }`) and
+  Unix allows. The service lib did not run; cargo had stopped at the proto.
+  The service binary's first Windows run is therefore still ahead.
 - Android 47823194601: FAILURE in the signed job's release-launch check,
   with the user-build job green beside it - the second such refusal (the
   first was 47743563060 at `94b05e1`, user-build job 146394960144 green
   there too), with 47752191088 green at `49700ea` between them and no GUI
-  change in any of those merges.
+  change in any of those merges. On this baseline (`6908e41`, 47839026191,
+  read after §1 was first written) the Android build was green again with
+  no GUI change: the fourth toss of the same coin, and which way it landed
+  is unreadable - a green run keeps no annotations.
 
 **Why the Android check refuses nondeterministically, from its source.**
 `tools/android_release_launch_check.sh` finds the release process's WebView
@@ -238,8 +248,130 @@ What this does not claim: that the release APK exposes no DevTools socket.
 That is the user-build job's verdict, green beside both refusals, and it is
 unchanged. The signed job's check on a debuggable image no longer pretends to
 decide it; whether the refusal was the artifact's on that image stays
-unprovable, as its own text said. Master's Android run after the merge is the
-first run of the changed verdict on a device; its result is recorded in §5.
+unprovable, as its own text said. M1 landed as PR #218 (lane 47841388041
+green: the workspace compile and the offline tests, the GUI crate for the
+Android target; the Python harness suite ran the nine-cell matrix there) and
+master is `fe4b22f`; master's Android run on it is the first run of the
+changed verdict on a device, and its result is recorded in §5.
+
+### M2 — what master's Windows job said about `6908e41`
+
+Read above (§1): one case, the L1 round trip's fixture. Two things came out
+of reading the sink beside it. The first is the fixture itself: a time set
+through a read-only handle, which Windows refuses - it opens the file for
+writing now, with the reason in a comment beside the line. The second is
+that the sink had the same mistake in its best-effort directory path:
+`apply_directory_time` opened the directory with `File::open`, which on
+Windows is refused for a directory (`FILE_FLAG_BACKUP_SEMANTICS` is needed),
+and the `let _ =` in front of `set_modified` dropped whatever went wrong - so
+a tree downloaded over an SCP tab on Windows got its files' times (the stage
+is opened for writing) and not its directories'. The platform crate already
+had the right opener for exactly this, `open_path_for_set_times` (`write(true)`
+plus `FILE_FLAG_BACKUP_SEMANTICS` on Windows, `File::open` elsewhere), behind
+`set_local_file_times`; the chunk adds the mtime-only pair beside it -
+`set_local_file_mtime` / `apply_local_file_mtime`, since `scp -p` carries one
+time - and the sink calls that, so a refusal is recorded by the platform's
+recorder rather than dropped. A platform case,
+`a_modification_time_lands_on_a_file_and_on_a_directory`, sets the time on a
+file and on a directory and reads both back, on every host that runs the
+platform crate; the Windows half of it is the point, and it first runs on
+master after the merge. Nothing here compiles for Windows; the lane compiles
+the Linux half.
+
+What is still ahead: the service lib's first Windows run since #216 (it is
+after the proto in cargo's order). Its result is recorded in §5.
+
+### M4 — an explicit UTF-16 encoding is consulted before the binary refusal
+
+Two defects in `edit_remote_file`, not one. The first is the one the chunk
+named: `editor.rs` :177 refused any file holding a NUL byte as binary before
+looking at `opts.encoding`, and UTF-16 is the one encoding family in which
+NUL bytes are the text - so `edit -encoding=utf-16le` answered "appears to be
+a binary file (contains NUL bytes); pass '-binary' to edit anyway" unless
+`-binary` was passed as well. The second was hiding behind it: the
+line-ending style was read from the raw bytes (`uses_pure_crlf(&original_wire_bytes)`),
+where a UTF-16 `\r\n` is `0D 00 0A 00`, so even with `-binary` a CRLF file
+came back with LF under `eol=preserve`.
+
+The change: the file is decoded once when an encoding is explicit; for a
+UTF-16 label (`is_utf16_label`, in `text_mode.rs`: utf-16, utf-16le, utf-16be
+and the ucs-2 spellings) the strict decode decides whether the file is text
+instead of the NUL heuristic, and the line-ending style is read from the
+decoded text whenever there is one (for an 8-bit encoding the two agree).
+Every other explicit encoding keeps the heuristic, because in those a NUL is
+a NUL; the no-encoding path is untouched.
+
+The case, `edit_reads_a_utf16_file_through_its_explicit_encoding`
+(`engine-editor`, Linux and Windows through the platform's editor double):
+"café\r\n" as UTF-16LE without a BOM round-trips and comes back as UTF-16LE
+with its CRLF and the appended line in UTF-16; the same text with a BOM gets
+the BOM back; a NUL under `windows-1252` is refused as binary as before; an
+odd number of bytes under `utf-16le` is refused by the decode, which names
+the encoding and does not say "binary". The ledger row cites the case for both
+platforms and says what changed; the pin
+`test_the_utf16_edit_encoding_case_is_pinned` holds the heuristic's guard,
+the decoded-text read, the case's byte-for-byte assertion and the row's
+wording. The lane is the first compile.
+
+### M3 — the CA directory and file at connect time, through a handshake
+
+The setting is TLS (`ca_certificate_file` / `ca_certificate_dir`, refused for
+SSH sessions at `url_and_raw.rs` :1012-1031), so "no fixture here signs a host
+key for it" was the wrong obstacle: what it needed was a TLS server whose
+certificate a private CA signs. The test-support crate already generates one
+in process (`generate_test_tls_pki`: a root CA, a leaf valid for `localhost`
+and `127.0.0.1`, and a `ServerConfig`), so no certificate leaves the process
+and none is checked in.
+
+`a_davs_site_connects_through_the_ca_directory_and_file_raw_settings`
+(`engine-url-raw`, cited for Linux, Windows and Android): a TLS loopback
+server - `webdavs_with_pki`, `tokio-rustls` over a `TcpListener`, answering
+`PROPFIND` with the one-file multistatus the editor's fixture uses and 405 to
+anything else, a connection the handshake refuses simply ending - and a site
+opened through `connect_gui_site_spec` with `apply_raw_settings`, the same
+path the GUI and the script `open` take. With `CaCertificateDir=<dir>` (the
+CA's PEM beside a file that is no certificate, which the bundle skips) the
+session lists `notes.txt`; with `CaCertificateFile=<pem>` likewise; with an
+empty directory, with a directory holding another test CA, and with no CA
+setting at all, `list_dir` is refused with "certificate" in the error and
+never a connection error - the verifier's words for a signer it does not
+hold. The engine crate gains `rustls` and `tokio-rustls` as dev-dependencies
+for the acceptor; both were already in the lock through the proto crate, so
+the lock changes only in the engine's own dependency list. The pin
+`test_the_ca_directory_at_connect_time_is_pinned` holds the case, the server,
+the two raw settings, the three refusals' word, the manifest and lock lines,
+and the row's citation and wording. The lane is the first compile.
+
+### M6 — the page's half of a resize
+
+Read first, as the chunk said to: the request half was already driven
+(`the session reports its initial window grid and later window resizes in
+order`, `a container-only layout change updates the PTY on the next frame`,
+`ResizeObserver on the terminal container updates PTY columns immediately`),
+and the canvas backing store's new width with it; the renderer's own
+`takeResize` has its case. What no case asserted is the repaint:
+`TerminalSession.handleViewportChange` resizes the backing store, sends the
+grid if it changed, and then calls `renderer.repaint()`, so the frame already
+held is drawn again at the new size - the prompt stays on the screen while
+the shell catches up instead of blanking or leaving stale pixels.
+
+The case, `a resize repaints the last frame at the new size before any new
+frame arrives` (`ui/tests/TerminalRenderer.test.mjs`, jsdom, the page's own
+`TerminalSession`): a frame with "hello" on its first row is painted once;
+the container doubles in width and the window fires `resize`; the calls the
+canvas context recorded *synchronously after the event* - the handler's own,
+with no frame fetched to cause them - are the word's glyphs drawn again and
+a clear 180 wide and never one 90 wide; then the PTY request carries
+`[20, 4]` after the initial `[10, 2]` and the canvas is 180x72. The first
+case written here waited a fixed 20 ms for the first frame and found none:
+`poll()` schedules the first fetch one interval after `start()`, so the case
+waits for the frame's GET instead. Run here with the UI toolchain this
+workspace has (Node 22; `npm ci`, typecheck, build, the suite): 166 tests,
+165 pass, none fail; the two page suites (`ClientTest.js`,
+`LocalizationTest.js`) pass. The row cites the case under
+`ui-terminal-renderer` for Linux, Windows and Android, and the pin
+`test_the_terminal_resize_repaint_is_pinned` holds the case's assertions, the
+handler's order (resize request before repaint) and the row's wording.
 
 ## 5. Final state
 

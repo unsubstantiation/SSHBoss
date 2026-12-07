@@ -425,6 +425,54 @@ test('a container-only layout change updates the PTY on the next frame', async (
   dom.cleanup();
 });
 
+test('a resize repaints the last frame at the new size before any new frame arrives', async () => {
+  // The renderer and the request were each covered on their own; this is the
+  // page's own path from a resized window to what is on the screen: the PTY is
+  // told the new grid, the canvas is the new width, and the frame already held
+  // is painted again across it - so the prompt stays where the user can see it
+  // while the shell catches up, rather than blanking or leaving stale pixels.
+  const dom = installDom();
+  const container = fakeContainer(90, 36);
+  const frame = blankFrame(10, 2);
+  'hello'.split('').forEach((ch, index) => { frame.cells[index].text = [ch.charCodeAt(0)]; });
+  // The cursor sits away from the word, which would otherwise be drawn once
+  // and then again underneath the cursor block.
+  frame.cursor = { column: 9, line: 1, shape: 'block' };
+  const transport = fakeTransport({
+    '/api/terminal/frame': () => ({ success: true, dirty: true, alive: true, frame }),
+  });
+  const session = new TerminalSession({ transport, terminal: 'term-1', container, pollInterval: 200 });
+  session.start();
+  // The first poll comes one interval after start; wait for the frame rather
+  // than for a number of milliseconds.
+  const deadline = Date.now() + 5000;
+  while (!transport.calls.some(call => call.method === 'GET') && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  await new Promise(resolve => setTimeout(resolve, 5));
+  const hellos = calls => calls.filter(call => call[0] === 'fillText' && call[1] === 'h').length;
+  const clears = calls => calls.filter(call => call[0] === 'fillRect' && call[1] === 0 && call[2] === 0).map(call => call[3]);
+  assert.equal(hellos(dom.calls), 1, 'the word was painted once');
+  const drawn = dom.calls.length;
+  container.clientWidth = 180; container.clientHeight = 72;
+  dom.dom.window.dispatchEvent(new dom.dom.window.Event('resize'));
+  // The repaint is the resize handler's own and synchronous, so the calls
+  // since the event are exactly the repaint: no frame arrived to cause them.
+  const after = dom.calls.slice(drawn);
+  assert.equal(hellos(after), 1, 'the word was painted again from the frame already held');
+  assert.ok(after.length > 1, `the repaint drew more than one thing: ${JSON.stringify(after)}`);
+  const widths = clears(after);
+  assert.ok(widths.includes(180), `the repaint cleared the new width: ${JSON.stringify(widths)}`);
+  assert.ok(!widths.includes(90), `and not the old one: ${JSON.stringify(widths)}`);
+  await new Promise(resolve => setTimeout(resolve, 5));
+  const inputs = transport.calls.filter(call => call.path === '/api/terminal/input');
+  assert.deepEqual(inputs.map(call => [call.body.cols, call.body.rows]), [[10, 2], [20, 4]], 'the PTY was told the new grid');
+  assert.equal(session.element.width, 180);
+  assert.equal(session.element.height, 72);
+  session.stop();
+  dom.cleanup();
+});
+
 test('ResizeObserver on the terminal container updates PTY columns immediately when display width expands', async () => {
   const dom = installDom();
   let observerCallback = null;

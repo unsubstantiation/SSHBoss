@@ -864,6 +864,29 @@ pub fn apply_local_file_times(path: &Path, atime: i64, mtime: i64) {
     }
 }
 
+/// Sets only the modification timestamp on a local path, for a protocol that
+/// carries no access time (`scp -p` sends one). The path is opened the way
+/// `set_local_file_times` opens it, so a directory takes its time on Windows
+/// too, where a read-only open of a directory is refused (audit 6908e41, M2).
+pub fn set_local_file_mtime(path: &Path, mtime: i64) -> Result<(), PlatformError> {
+    #[cfg(target_os = "windows")]
+    let target = crate::windows::to_extended_length_path(path);
+    #[cfg(not(target_os = "windows"))]
+    let target = path.to_path_buf();
+    let mt = system_time_from_unix_secs(mtime);
+    let file = open_path_for_set_times(&target)?;
+    file.set_times(std::fs::FileTimes::new().set_modified(mt))?;
+    Ok(())
+}
+
+/// Applies a modification time to a path that is already written, recording a
+/// refusal.
+pub fn apply_local_file_mtime(path: &Path, mtime: i64) {
+    if let Err(error) = set_local_file_mtime(path, mtime) {
+        note_unapplied_attribute(path, "modification time", &error.to_string());
+    }
+}
+
 /// One durable record this process could not keep: a write that was refused, or
 /// a file that could not be read back.
 ///
@@ -1400,6 +1423,44 @@ mod attribute_reporting_tests {
         // Taking the record is what keeps the report to one line per batch.
         let (_, total_after) = super::take_unapplied_attributes();
         assert_eq!(total_after, 0, "taking the slot did not empty it");
+    }
+
+    /// A protocol that carries one time (`scp -p`) gives it to a directory as
+    /// well as to a file, through the opener the two-time setter uses: a
+    /// read-only open of a directory is refused on Windows, so the opener asks
+    /// for write access there. Runs on every host that runs this crate.
+    #[test]
+    fn a_modification_time_lands_on_a_file_and_on_a_directory() {
+        super::take_unapplied_attributes();
+        let root = std::env::temp_dir().join(format!(
+            "sshboss-mtime-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(root.join("dir")).unwrap();
+        std::fs::write(root.join("file.txt"), b"x").unwrap();
+        let stamp = 1_700_000_000i64;
+        super::set_local_file_mtime(&root.join("file.txt"), stamp).unwrap();
+        super::set_local_file_mtime(&root.join("dir"), stamp).unwrap();
+        for path in [root.join("file.txt"), root.join("dir")] {
+            let got = std::fs::metadata(&path)
+                .unwrap()
+                .modified()
+                .unwrap()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            assert_eq!(got, stamp as u64, "{}", path.display());
+        }
+        // A path that is not there is recorded, never returned as the
+        // operation's own failure.
+        super::apply_local_file_mtime(&root.join("never-written"), stamp);
+        let (_, total) = super::take_unapplied_attributes();
+        assert_eq!(total, 1);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

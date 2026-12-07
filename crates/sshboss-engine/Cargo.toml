@@ -32,7 +32,9 @@ zeroize.workspace = true
 futures-util = "0.3"
 axum.workspace = true
 filetime.workspace = true
+rustls.workspace = true
 sshboss-test-support.workspace = true
+tokio-rustls.workspace = true
 
 [lints]
 workspace = true

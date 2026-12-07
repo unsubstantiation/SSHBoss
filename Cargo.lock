@@ -5116,6 +5116,7 @@ dependencies = [
  "futures-util",
  "rand 0.8.8",
  "roxmltree",
+ "rustls",
  "serde",
  "serde_json",
  "sshboss-crypto",
@@ -5127,6 +5128,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "zeroize",
 ]
 

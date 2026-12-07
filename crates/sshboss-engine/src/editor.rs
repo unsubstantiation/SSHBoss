@@ -11,8 +11,8 @@ use sshboss_platform::terminal::{
 use sshboss_proto::RemoteSession;
 
 use crate::text_mode::{
-    EolStyle, convert_eol_bytes, decode_to_utf8_strict, encode_from_utf8_strict, looks_like_text,
-    uses_pure_crlf,
+    EolStyle, convert_eol_bytes, decode_to_utf8_strict, encode_from_utf8_strict, is_utf16_label,
+    looks_like_text, uses_pure_crlf,
 };
 use crate::transfer::{TransferFlags, download_single_file, upload_single_file};
 use crate::xml_log::SessionLogger;
@@ -174,38 +174,52 @@ where
         format!("Cannot read downloaded file '{}': {e}", temp_path.display())
     })?;
 
-    if !opts.allow_binary && !looks_like_text(&original_wire_bytes) {
+    let explicit_encoding = opts.encoding.trim();
+    // UTF-16 is the one encoding family in which NUL bytes are the text itself
+    // (`\r\n` on the wire is `0D 00 0A 00`), so a raw-byte "has a NUL"
+    // heuristic cannot tell its text from binary: given an explicit UTF-16
+    // encoding, the strict decode below decides instead - it succeeds and the
+    // file is text in that encoding, or it fails and the error names the
+    // encoding. Every other explicit encoding keeps the heuristic, because in
+    // those a NUL is a NUL (audit 6908e41, M4).
+    let utf16_explicit = is_utf16_label(explicit_encoding);
+    if !opts.allow_binary && !utf16_explicit && !looks_like_text(&original_wire_bytes) {
         cleanup_temp(&temp_path, &work_dir, opts.keep_temp_file);
         return Err(format!(
             "'{remote_path}' appears to be a binary file (contains NUL bytes); pass '-binary' to edit anyway."
         ));
     }
 
-    let original_was_crlf = uses_pure_crlf(&original_wire_bytes);
+    let decoded_explicit = if explicit_encoding.is_empty() {
+        None
+    } else {
+        Some(
+            decode_to_utf8_strict(&original_wire_bytes, explicit_encoding)
+                .inspect_err(|_| cleanup_temp(&temp_path, &work_dir, opts.keep_temp_file))?,
+        )
+    };
+    // The line-ending style is read from the decoded text whenever there is
+    // one and from the bytes otherwise: for an 8-bit encoding the two agree,
+    // and for UTF-16 only the text has `\r\n` as two adjacent bytes.
+    let original_was_crlf = match &decoded_explicit {
+        Some((text, _)) => uses_pure_crlf(text.as_bytes()),
+        None => uses_pure_crlf(&original_wire_bytes),
+    };
     let mut had_utf8_bom = false;
-    let editor_initial_bytes = if !opts.encoding.trim().is_empty() || !opts.allow_binary {
-        let enc_label = if opts.encoding.trim().is_empty() {
-            ""
+    let editor_initial_bytes = if let Some((utf8_text, bom)) = &decoded_explicit {
+        had_utf8_bom = *bom;
+        convert_eol_bytes(utf8_text.as_bytes(), EolStyle::Lf)
+    } else if !opts.allow_binary {
+        let body = if let Some(rest) = original_wire_bytes.strip_prefix(b"\xEF\xBB\xBF") {
+            had_utf8_bom = true;
+            rest
         } else {
-            opts.encoding.trim()
+            original_wire_bytes.as_slice()
         };
-        if !enc_label.is_empty() {
-            let (utf8_text, bom) = decode_to_utf8_strict(&original_wire_bytes, enc_label)
-                .inspect_err(|_| cleanup_temp(&temp_path, &work_dir, opts.keep_temp_file))?;
-            had_utf8_bom = bom;
-            convert_eol_bytes(utf8_text.as_bytes(), EolStyle::Lf)
+        if original_was_crlf {
+            convert_eol_bytes(body, EolStyle::Lf)
         } else {
-            let body = if let Some(rest) = original_wire_bytes.strip_prefix(b"\xEF\xBB\xBF") {
-                had_utf8_bom = true;
-                rest
-            } else {
-                original_wire_bytes.as_slice()
-            };
-            if original_was_crlf {
-                convert_eol_bytes(body, EolStyle::Lf)
-            } else {
-                body.to_vec()
-            }
+            body.to_vec()
         }
     } else {
         original_wire_bytes.clone()
@@ -811,6 +825,63 @@ mod tests {
     #[cfg(windows)]
     fn utf8_appending_editor() -> String {
         "python -c p=__import__('sys').argv[1];d=open(p,'rb').read();assert(b'caf\\xc3\\xa9\\n'in(d)and(d.count(b'\\r'))==0);open(p,'ab').write(b'n\\xc3\\xa9w\\n')".to_string()
+    }
+
+    /// UTF-16 is the one encoding family in which NUL bytes are the text
+    /// itself, so the raw-byte binary heuristic cannot apply to it: given an
+    /// explicit UTF-16 encoding, the strict decode decides whether the file is
+    /// text, and the line-ending style is read from the decoded text, where
+    /// `\r\n` is two adjacent bytes (on the wire it is `0D 00 0A 00`). Before
+    /// audit 6908e41 (M4) `-encoding=utf-16le` was refused as binary unless
+    /// `-binary` was passed as well, and a CRLF file came back with LF.
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn edit_reads_a_utf16_file_through_its_explicit_encoding() {
+        async fn edit(root: &Path, editor: &str, name: &str, encoding: &str) -> Result<(), String> {
+            let opts = EditOptions {
+                editor: editor.to_string(),
+                encoding: encoding.to_string(),
+                ..EditOptions::default()
+            };
+            edit_remote_file(&session(root), name, &opts, &mut logger(), |_message| {}).await
+        }
+        let root = scratch("utf16-edit");
+        // "café\r\n" as UTF-16LE without a BOM: a NUL in every character.
+        let plain = remote_file(&root, "plain.txt", b"c\x00a\x00f\x00\xe9\x00\r\x00\n\x00");
+        // The same text with the BOM, which the upload has to put back.
+        let with_bom = remote_file(&root, "bom.txt", b"\xFF\xFEc\x00a\x00f\x00\xe9\x00\r\x00\n\x00");
+        // A NUL under an 8-bit encoding is a NUL: still binary, still refused.
+        let latin1 = remote_file(&root, "latin1.txt", b"a\x00b\n");
+        // An odd number of bytes is not UTF-16 at all: the decode says so.
+        let odd = remote_file(&root, "odd.txt", b"\x00\x01\x02");
+        let editor = appending_editor();
+
+        edit(&root, &editor, "/plain.txt", "utf-16le")
+            .await
+            .expect("the explicit encoding is consulted, not the NUL heuristic");
+        assert_eq!(
+            std::fs::read(&plain).unwrap(),
+            b"c\x00a\x00f\x00\xe9\x00\r\x00\n\x00x\x00",
+            "the appended line is UTF-16LE and the CRLF endings were preserved from the decoded text"
+        );
+        edit(&root, &editor, "/bom.txt", "utf-16le")
+            .await
+            .expect("a BOM is UTF-16 too");
+        assert_eq!(
+            std::fs::read(&with_bom).unwrap(),
+            b"\xFF\xFEc\x00a\x00f\x00\xe9\x00\r\x00\n\x00x\x00",
+            "the BOM goes back in front of the re-encoded text"
+        );
+
+        let refused = edit(&root, &editor, "/latin1.txt", "windows-1252")
+            .await
+            .expect_err("a NUL under an 8-bit encoding is binary");
+        assert!(refused.contains("appears to be a binary file"), "{refused}");
+        let undecodable = edit(&root, &editor, "/odd.txt", "utf-16le")
+            .await
+            .expect_err("an odd length is not UTF-16");
+        assert!(undecodable.contains("'utf-16le'"), "{undecodable}");
+        assert!(!undecodable.contains("binary"), "{undecodable}");
     }
 
     /// A download-edit-upload round trip against a real WebDAV server with a
