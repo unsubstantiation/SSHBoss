@@ -259,7 +259,12 @@ handshake in their own harness, which is why they were green. It writes
 it now, as `upload_tree` has always read it. With both in place the real
 `scp -O -r -p` client moves the tree through the fixture both ways with
 the times intact, which is the reference the live case measures the Rust
-sink against. The case's collector is a reader thread now: a transfer
+sink against. The next lane (47812515437) took the download arm through
+every file, size and time assertion, and stopped on the report's shape:
+under current paramiko the fixture printed each exec as a Python bytes
+literal (`EXEC b"scp -p -r -f -- ..."`), which no `starts_with("EXEC …")`
+read can accept; the fixture decodes the command now, so the line is the
+command. The case's collector is a reader thread now: a transfer
 that does not settle names every exec so far, and a missing report fails
 in 60 s instead of blocking the case for good.
 

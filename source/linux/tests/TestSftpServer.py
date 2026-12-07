@@ -392,6 +392,10 @@ class Server(paramiko.ServerInterface):
         # stdout as `EXEC <command>` - the evidence a case reads to prove
         # which commands a transfer ran (one `scp -r` for a streamed tree,
         # not a walk of per-file execs).
+        if isinstance(command, bytes):
+            # Current paramiko hands the command over as bytes; the report
+            # is the command itself, never a Python literal of it.
+            command = command.decode("utf-8", "replace")
         if os.environ.get("SSHBOSS_TEST_EXEC_LOG"):
             print("EXEC %s" % command, flush=True)
         def run():
