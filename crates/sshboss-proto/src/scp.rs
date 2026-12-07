@@ -455,10 +455,14 @@ impl RemoteSession for ScpSession {
         Some(&self.ssh)
     }
 
-    // The shell a command runs in and this session share the connection, so a
-    // host that shuts down ends both and the session cannot answer again.
+    // A session that dials again for every call has no connection to lose:
+    // once `connect` has observed the host key it stores the dial's settings
+    // and closes the probe connection, so a closed idle connection is this
+    // session's resting state, not a loss - the next call dials again, and a
+    // destination that will not answer says so there. Only a session handed
+    // a live connection it keeps answers from that connection's own state.
     fn connection_lost(&self) -> bool {
-        self.ssh.is_closed()
+        self.dest_cfg.is_none() && self.ssh.is_closed()
     }
 
     fn observed_host_key(&self) -> Option<&str> {
@@ -1536,6 +1540,65 @@ async fn receive_scp_tree<R: AsyncRead + AsyncWrite + Unpin>(
     Ok(stats)
 }
 
+/// Walks the local tree as `send_scp_tree` will - the same entries, the
+/// same bounds - and refuses it before anything is made or sent remotely
+/// when the source would refuse it mid-stream: a symbolic link, an entry
+/// that is neither a plain file nor a directory, or a tree past its bounds.
+/// The source keeps its own checks; this walk only moves the refusal ahead
+/// of the remote mkdir and the exec, so a refused tree leaves nothing.
+fn preflight_local_tree(root: &Path, bounds: &ScpTreeBounds) -> Result<(), ProtoError> {
+    fn walk(dir: &Path, depth: usize, bounds: &ScpTreeBounds, entries: &mut u64) -> Result<(), ProtoError> {
+        if depth > bounds.max_depth {
+            return Err(ProtoError::Transport(format!(
+                "SCP tree exceeds the directory nesting limit of {}.",
+                bounds.max_depth
+            )));
+        }
+        let mut children = Vec::new();
+        for entry in std::fs::read_dir(dir)
+            .map_err(|e| ProtoError::Transport(format!("Cannot read local directory '{}': {e}", dir.display())))?
+        {
+            let entry = entry.map_err(|e| ProtoError::Transport(format!("Directory iteration failed: {e}")))?;
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| ProtoError::Transport("Non-UTF-8 file name is not supported.".to_string()))?;
+            if name == "." || name == ".." {
+                continue;
+            }
+            let path = entry.path();
+            let info = sshboss_platform::terminal::stat_local_path(&path);
+            if info.is_symlink {
+                return Err(ProtoError::Transport(format!(
+                    "Refusing to transfer local symbolic link '{}'.",
+                    path.display()
+                )));
+            }
+            if !info.exists || (!info.is_dir && !info.is_regular) {
+                return Err(ProtoError::Transport(format!(
+                    "Cannot inspect or transfer '{}': it is not a plain file or directory.",
+                    path.display()
+                )));
+            }
+            *entries += 1;
+            if *entries > bounds.max_entries {
+                return Err(ProtoError::Transport(
+                    "SCP tree exceeds the directory entry limit.".to_string(),
+                ));
+            }
+            if info.is_dir {
+                children.push(path);
+            }
+        }
+        children.sort();
+        for child in children {
+            walk(&child, depth + 1, bounds, entries)?;
+        }
+        Ok(())
+    }
+    walk(root, 0, bounds, &mut 0)
+}
+
 /// What the source side carries across a tree.
 struct ScpUploadState {
     stats: ScpTreeStats,
@@ -1783,8 +1846,10 @@ impl ScpSession {
     /// The local tree under `local_dir` goes out as one `scp -r -t` stream
     /// into `remote_dir`, which must not exist: it is created here, which is
     /// what keeps the stream from replacing anything - a sink opens its
-    /// files with O_CREAT and no O_EXCL. A local symbolic link anywhere in
-    /// the tree refuses the upload before a byte is sent.
+    /// files with O_CREAT and no O_EXCL. The tree is inspected first, so a
+    /// local symbolic link anywhere in it, an entry the source could not
+    /// send, or a tree past its bounds refuses the upload before anything
+    /// is made or sent remotely.
     pub async fn upload_tree(
         &self,
         local_dir: &Path,
@@ -1804,6 +1869,7 @@ impl ScpSession {
                 "Directory destination '{remote_dir}' already exists or is not a directory."
             )));
         }
+        preflight_local_tree(local_dir, &options.bounds)?;
         RemoteSession::mkdir(self, remote_dir).await?;
         let norm = prepare_remote_path(remote_dir)?;
         let p_flag = if options.preserve_time { "-p " } else { "" };
@@ -2030,6 +2096,25 @@ mod tests {
         assert_eq!(landed_stamp.duration_since(std::time::SystemTime::UNIX_EPOCH).unwrap().as_secs(), 1_700_000_000);
         let _ = std::fs::remove_dir_all(&src);
         let _ = std::fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn tree_upload_preflight_refuses_a_past_bounds_tree_before_anything_is_sent() {
+        let root = temp_root("preflight");
+        std::fs::create_dir_all(root.join("a/b/c")).unwrap();
+        std::fs::write(root.join("a/b/c/leaf.txt"), b"leaf").unwrap();
+        std::fs::write(root.join("top.txt"), b"top").unwrap();
+        let walkable = ScpTreeBounds { max_depth: 8, max_entries: 10, max_total_bytes: 1 << 40 };
+        assert!(preflight_local_tree(&root, &walkable).is_ok());
+        // three directories deep is one past a limit of two
+        let shallow = ScpTreeBounds { max_depth: 2, max_entries: 10, max_total_bytes: 1 << 40 };
+        let deep = preflight_local_tree(&root, &shallow).unwrap_err();
+        assert!(deep.to_string().contains("nesting limit"), "{deep}");
+        // a, b, c, leaf.txt and top.txt are five entries
+        let few = ScpTreeBounds { max_depth: 8, max_entries: 4, max_total_bytes: 1 << 40 };
+        let many = preflight_local_tree(&root, &few).unwrap_err();
+        assert!(many.to_string().contains("entry limit"), "{many}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]

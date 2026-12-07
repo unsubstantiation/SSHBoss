@@ -1159,7 +1159,8 @@ class SuiteRegistryTest(unittest.TestCase):
         for name in ["tree_download_plan_holds_the_untrusted_record_rules",
                      "tree_source_and_sink_round_trip_a_nested_tree_with_times",
                      "tree_source_skips_what_the_sink_refuses",
-                     "tree_sink_stops_at_an_unsafe_record_and_leaves_nothing_outside"]:
+                     "tree_sink_stops_at_an_unsafe_record_and_leaves_nothing_outside",
+                     "tree_upload_preflight_refuses_a_past_bounds_tree_before_anything_is_sent"]:
             head = attributes.search(scp[:scp.index("fn " + name + "(")][-400:] + "fn ")
             self.assertIsNotNone(head, name)
             self.assertRegex(head.group(1), r"#\[(?:tokio::)?test", name + " is a test")
@@ -1170,6 +1171,12 @@ class SuiteRegistryTest(unittest.TestCase):
             self.assertIn("pub async fn " + name, engine, "the engine bridges " + name)
         self.assertIn("pub async fn download_tree(", scp)
         self.assertIn("pub async fn upload_tree(", scp)
+        # the session dials again per call, so a closed idle connection is no
+        # loss; the service's lost-connection poll reads this answer
+        self.assertIn("self.dest_cfg.is_none() && self.ssh.is_closed()", scp)
+        # the tree is inspected before the remote is touched, so a refused
+        # tree leaves no empty directory and no exec behind
+        self.assertIn("preflight_local_tree(local_dir, &options.bounds)?;\n        RemoteSession::mkdir(self, remote_dir).await?;", scp)
         self.assertIn("find {} -type l", scp, "the download stream is offered only after a link check")
         record = scp[scp.index("pub fn record(&mut self, record: &ScpRecord)"):scp.index("fn count_entry(&mut self)")]
         self.assertEqual(record.count("validate_scp_received_name(name)?;"), 2, "every D and C record's name is validated")

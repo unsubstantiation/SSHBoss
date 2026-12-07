@@ -23017,8 +23017,9 @@ mod tests {
         assert!(lines.iter().any(|l| l.starts_with("EXEC find ") && l.contains("/pkg") && l.contains("-type l")), "no link check: {lines:?}");
         assert!(!lines.iter().any(|l| l.contains(" -f -- ") && !l.contains("-r -f -- ")), "a file was walked: {lines:?}");
 
-        // Upload: the whole tree in one `scp -r -t`; no directory is made by
-        // the walk's `mkdir`.
+        // Upload: the whole tree in one `scp -r -t`. The walk would make
+        // every directory itself; the stream makes only the destination,
+        // and the sink makes the nested ones from the stream's records.
         let outgoing = tmp.join("outgoing");
         std::fs::create_dir_all(outgoing.join("tree/nested")).unwrap();
         std::fs::write(outgoing.join("tree/a.txt"), b"alpha").unwrap();
@@ -23033,9 +23034,12 @@ mod tests {
         let lines = reports(&mut out, "-r -t -- ");
         let streamed = lines.last().map(String::as_str).unwrap_or("");
         assert!(streamed.starts_with("EXEC scp ") && streamed.contains("/tree"), "{lines:?}");
-        assert!(!lines.iter().any(|l| l.contains("mkdir ")), "a directory was made by the walk: {lines:?}");
+        let made: Vec<&String> = lines.iter().filter(|l| l.contains("EXEC mkdir ")).collect();
+        assert_eq!(made.len(), 1, "one mkdir, the destination's, and none for a nested directory: {lines:?}");
+        assert!(made[0].contains("/tree"), "{lines:?}");
 
-        // A local symbolic link refuses the upload before anything is sent.
+        // A local symbolic link refuses the upload before anything is made
+        // or sent remotely: no mkdir of its directory, no stream.
         std::fs::create_dir_all(outgoing.join("linked")).unwrap();
         std::fs::write(outgoing.join("linked/keep.txt"), b"keep").unwrap();
         std::os::unix::fs::symlink(outgoing.join("tree/a.txt"), outgoing.join("linked/link")).unwrap();
@@ -23059,10 +23063,12 @@ mod tests {
         assert_eq!(status, "Failed", "{task}");
         assert!(task.to_string().contains("symbolic link"), "{task}");
         // Everything the fixture reported since the upload before it: the
-        // linked tree never reached an exec, and the link check is all this
-        // download ran beyond the listing.
+        // linked tree reached neither a mkdir nor a stream (its `stat` is
+        // the destination check, and the only exec naming it), and the link
+        // check is all the refused download ran beyond the listing.
         let lines = reports(&mut out, "find ");
-        assert!(!lines.iter().any(|l| l.contains("/linked")), "the linked tree was streamed: {lines:?}");
+        assert!(!lines.iter().any(|l| l.contains("/linked") && (l.contains("mkdir ") || l.contains(" -t -- "))),
+            "the linked tree was streamed or its directory made: {lines:?}");
         let checked = lines.last().map(String::as_str).unwrap_or("");
         assert!(checked.starts_with("EXEC find ") && checked.contains("/pkg") && checked.contains("-type l"), "{lines:?}");
         assert!(!lines.iter().any(|l| l.contains(" -f -- ")), "the linked tree was streamed: {lines:?}");
