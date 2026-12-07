@@ -23105,7 +23105,7 @@ mod tests {
         assert_eq!(download.status, 200, "{}", download.payload);
         let (status, task) = settle(&svc, &execed, before).await;
         assert_eq!(status, "Failed", "{task}");
-        assert!(task.to_string().contains("symbolic link"), "{task}");
+        assert!(task.to_string().contains("remote symlink"), "{task}");
         // Everything the fixture reported since the upload before it: the
         // linked tree reached neither a mkdir nor a stream (its `stat` is
         // the destination check, and the only exec naming it), and the link
