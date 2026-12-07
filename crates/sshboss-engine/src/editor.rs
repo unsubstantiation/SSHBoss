@@ -810,7 +810,7 @@ mod tests {
     }
     #[cfg(windows)]
     fn utf8_appending_editor() -> String {
-        "python -c import(sys);p=sys.argv[1];d=open(p,'rb').read();assert(b'caf\\xc3\\xa9\\n'in(d)and(d.count(b'\\r'))==0);open(p,'ab').write(b'n\\xc3\\xa9w\\n')".to_string()
+        "python -c p=__import__('sys').argv[1];d=open(p,'rb').read();assert(b'caf\\xc3\\xa9\\n'in(d)and(d.count(b'\\r'))==0);open(p,'ab').write(b'n\\xc3\\xa9w\\n')".to_string()
     }
 
     /// A download-edit-upload round trip against a real WebDAV server with a

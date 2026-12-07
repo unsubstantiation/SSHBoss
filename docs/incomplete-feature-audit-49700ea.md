@@ -166,9 +166,10 @@ host, the SFTP v3 empty-directory-replace window, runners refusing symlink
 privilege or a console, a workflow re-run from this workspace, loopback
 WebDAV on Android's device half, `live_webdav_gui_upload_download` on
 Windows: carried as before. The Android signed job's release-launch check on
-a debuggable image stays a documented ambiguity (green this time, red at
-`94b05e1`, no product change between); its candidate fix - the signed job's
-check deferring to `user-build` on a debuggable image - stays a candidate.
+a debuggable image stays a documented ambiguity (green at `49700ea`, red at
+`94b05e1` and again at `811c4db` with the user-build job green beside it, no
+GUI change between); its candidate fix - the signed job's check deferring to
+`user-build` on a debuggable image - stays a candidate.
 The Debian package build running the whole workspace test suite a second
 time after the lane's job is what exposed L6; whether that second run should
 test at all is a workflow decision left open, not taken here.
@@ -365,9 +366,13 @@ with a non-ASCII letter, the upload goes back encoded with the endings
 preserved (`caf\xe9\r\nn\xe9w\r\n`), and a second session reads those
 bytes back. The case runs in the `engine-editor` suite, which Linux,
 Windows and the Android job cite. Ledger row `editing.encoding-policy`
-narrowed to third-party servers; pin -
-`test_the_webdav_edit_encoding_round_trip_is_pinned`. Its first lane run
-(47774686521) failed to compile on a `str::rsplit` given a limit; fixed.
+narrowed to third-party servers, with the case cited under that suite (it
+has no pin of its own; a draft of this record named one that was never
+written). Its first lane run (47774686521) failed to compile on a
+`str::rsplit` given a limit; fixed. The Windows double's first run anywhere
+was master's Windows job on the merge (47823194363): a SyntaxError
+(`import(sys)`; the other doubles spell `__import__('sys')`), fixed to that
+and run here against a clean and a CR-bearing file - §5.
 
 ### L6 — the container-lock re-acquire, measured
 
@@ -401,4 +406,62 @@ stays on record as a runner artefact with this analysis beside it. Pin -
 
 ## 5. Final state
 
-Written when the cycle closes.
+**Pulled from the runs, not predicted.** The lane that closed the cycle is
+47818397225 on `bc61404` (job 146626487708: the workspace compile, the
+offline unit tests, the ledger and repo-state suites; Android GUI job
+146626488211). Thirteen lanes went red before it, each read where it failed:
+47757037725, 47757591293, 47758278191 and 47768195233 were the unit cases'
+own shapes and the SCP tab's `connection_lost`; 47773976444 (E0061),
+47774686521 (E0308), 47793307920 (E0277) and 47801308629 (E0308) were type
+errors in test-side code, which a local toolchain catches in seconds - there
+is none here, and a test-side compile error runs no test at all; 47775382798
+showed L4 v1's path unreachable; 47788220122 the proxy case's stale lines
+and the SCP case's first `settle`; 47795713265 and 47802747671 the download
+arm's hang behind diagnostics that could not see it; 47812515437 took that
+arm green and found the report's `b"..."` shape; 47817895807 was cancelled
+by the push that fixed the remote-link arm's wording.
+
+**L1-L5:** green in the lane on `bc61404`, both live cases included. Master
+on `811c4db` (PR #216): X2Go 47823194398, Cross-OS 47823194349 and Debian
+47823194295 green - the Debian job's live step, where `SSHBOSS_LIVE_SCP` is
+set since this merge, ran the SCP case against the real `scp` on a second
+image. Windows 47823194363 is red on one case: L5's Windows editor double
+(`edit_round_trips_a_windows_1252_file_through_webdav`) is a `python -c`
+one-liner that opened with `import(sys)`, a SyntaxError - the other Windows
+doubles spell `__import__('sys')` - and nothing here runs Windows, so the
+double first ran there. It reads `__import__('sys')` now, still one
+whitespace-free token (the spawn splits on whitespace), run here against a
+clean file (it appends) and a CR-bearing one (it refuses); it lands with
+this record, and since cargo stops at the first failing binary, the proto
+and service test binaries after it get their Windows run then too.
+
+**L6:** `container_lock_release_never_lags_across_many_parallel_cycles` ran
+for the first time in the closing lane and twice on Debian (the checks job's
+offline step and the package build's `debian/rules`): 16,000 cycles, no
+lagging release. `unlocked_session_keeps_lock_and_commits_without_password`,
+which failed master's Debian run at the baseline (47752191094,
+`container_credentials.rs:1248`), passed both times. The lock itself is
+unchanged: nothing measured a lag.
+
+**Android on `811c4db`** (47823194601): the user-build-image job, the one
+that can prove the artifact, is green; the signed job's release-launch check
+refused the release process's own WebView DevTools socket on the debuggable
+image (`ro.debuggable 1`) - the ambiguity L7 carries, red at `94b05e1`, green
+at `49700ea`, red again here with no GUI change in this cycle.
+
+**No run covers:** my source against a refusing real sink. The live case
+drives my sink against a real source that skips a refused subtree, and the
+duplex unit case pairs my two halves; a real `scp -t` refusing one of my
+`D` records - a name taken by a file on the peer - has no live case.
+
+**Deferred class** (carried, unchanged): the Windows session-backed
+automation route, the CA directory at connect time, Kerberos cross-realm,
+RDP/VNC/SPICE, third-party servers, physical devices, a Kotlin compile in the
+pull request lane, X11/Waypipe over a jump host, the SFTP v3
+empty-directory-replace window, runners refusing symlink privilege or a
+console, a workflow re-run from this workspace, loopback WebDAV on Android's
+device half, `live_webdav_gui_upload_download` on Windows, the Android signed
+job's release-launch check on a debuggable image; whether the Debian package
+build should re-run the whole workspace test suite. The ledger's capabilities
+section stands at 73 verified / 43 partial / 3 missing (119 rows); across all
+187 entries the checker counts 79 verified.
