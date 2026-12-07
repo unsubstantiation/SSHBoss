@@ -1983,13 +1983,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    #[tokio::test]
     /// The two halves meet the way each meets OpenSSH's scp: a source sends
     /// the selected directory's children as top-level records, and the sink
     /// takes a stream of one root `D` (OpenSSH's `scp -f <dir>`) and lands
     /// its contents in the local root. A source tree with a single
     /// directory at its top therefore produces exactly that stream, and
     /// `pkg` is what the sink calls its root.
+    #[tokio::test]
     async fn tree_source_and_sink_round_trip_a_nested_tree_with_times() {
         let src = temp_root("src");
         std::fs::create_dir_all(src.join("pkg/sub/deeper")).unwrap();
