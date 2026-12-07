@@ -2,7 +2,8 @@
 
 Baseline: `23b3acc` (master, the merge of PR #212, which executed every chunk
 of [the ed3ed0c audit](incomplete-feature-audit-ed3ed0c.md)). Branch
-`arena/77c81f59-sshboss`, pull request #213. This is a source-level audit of
+`arena/77c81f59-sshboss`, pull requests #213 and #214 (the follow-up that
+made K2's cross-server helper portable). This is a source-level audit of
 what is incomplete *at this baseline*, a prioritized list of workable chunks,
 and the record of executing them. Rows the earlier audits closed stay closed
 unless the evidence shows they are not.
@@ -131,8 +132,15 @@ exclude a directory's own marker from its listing, and the listing is a
 gone. The lane (`SSHBOSS_LIVE_S3=1` at the job level) and the Debian live
 step carry it. First run: the lane on this branch, run 47734152853 on
 `1905944`, green - the workspace unit test step carried the case under the
-job-level `SSHBOSS_LIVE_S3=1` on its first run, with no fix needed; the
-Debian live step's verdict is read on the merge (below).
+job-level `SSHBOSS_LIVE_S3=1` on its first run, with no fix needed. On the
+merge `3e11224` the Debian job's "Exercise live protocol integration tests"
+step (run 47738660608, 03:16:26-03:17:48Z) carried it green as well. That
+run's other job, the .deb packaging, failed its "Smoke test the native
+window" step - the `SSHBoss` window belonged to the right pid and never
+mapped in 120 s, where the same step took nine seconds on the previous
+merge (47687130655); nothing in this cycle is in the binary (every Rust
+change is test code), so it is read as a runner flake and the Debian run on
+the follow-up merge (47743563029) is its re-test.
 
 ### K2 — the live WebDAV cases on the Windows runner
 
@@ -159,8 +167,12 @@ this. The helper is portable too: it spawns the stdlib fixture itself
 through `python3()`, and its S3 branch is chosen by the destination
 directory at run time. The pin now walks every test-module function the
 three cases reach, through helpers, and refuses a target-os cfg or a bare
-`/usr/bin/python3` spawn in any of them. Second run: (pending - the Windows
-job on the follow-up pull request's merge).
+`/usr/bin/python3` spawn in any of them. Second run: the Windows job on the
+follow-up merge `94b05e1` (run 47743563016) - the compile step that had
+caught it green in nine minutes, "Run the Rust workspace unit tests" green
+03:48:40-04:03:36Z with the three cases in it under `SSHBOSS_LIVE_WEBDAV=1`,
+their first run on a Windows runner, no fix needed; the Cross-OS job's
+Windows export (47743563083) green with all four of its jobs.
 
 ### K3 — the Windows walk samples a window
 
@@ -176,5 +188,49 @@ at once - in the tree - but has `-LateStart` and binds nothing until
 `<port file>.go` appears; the idle call passes it, the go-file is written,
 and `-Watch 8` refuses it at a later sample. The inventory test pins the
 window, the call sites, the two-copies rule and the rows. Written blind (no
-PowerShell here). First run: (pending - the Windows self-test step and the
-smoke on the merge).
+PowerShell here). First run: the Windows job on `94b05e1` (run 47743563016) -
+"Self-test the Windows listener audit against stand-in processes" green
+04:11:29-04:11:35Z, six seconds in which the idle call passed the late
+stand-in and the `-Watch 8` window refused it; "Smoke test native vault
+placement, permissions and unlock" green 04:11:35-04:13:30Z with its three
+`-Watch 3` audits, eight seconds longer than the last run without the
+window; the automation, Explorer and URL smokes after it green. No fix
+needed.
+
+## 5. Final state
+
+Every chunk of this audit is merged: K1 in pull request #213 (`3e11224`),
+the K2 helper fix in #214 (`94b05e1`), K3 in #213. Master on `94b05e1`:
+Windows build 47743563016 green (Rust step 03:48:40-04:03:36Z with K2's
+three cases; self-test 04:11:29-04:11:35Z and smoke 04:11:35-04:13:30Z with
+K3's window; automation, Explorer and URL smokes green); Debian build
+47743563029 green (live step 03:59:20-04:00:42Z with K1's S3 case and the
+J2/J3 drops; the packaging smoke that had flaked on `3e11224` green in
+eight seconds); Cross-OS backup portability 47743563083 green on all four
+export/import jobs; X2Go KDrive integration 47743563011 green; Android
+build 47743563060 red on its signed-APK job alone, and not on anything this
+cycle changed: step 25's release launch check refused the release process's
+WebView DevTools socket with no foreign row alive on the debuggable
+`google_apis` image (`ro.debuggable 1`, foreign rows 0) - the ambiguity
+docs/android.md records, where a WebView host gets such a socket whether or
+not its code asked and the check refuses whenever this build is the only
+process holding one. The same step passed on 23b3acc (47687130628) with a
+foreign row present; nothing here is in the APK (sha256 56b3a960...); and
+the `user-build` job, the non-debuggable image that can attribute the
+socket, is green on that APK. The signed job's check deferring to that job
+on a debuggable image is a candidate for the next audit. The ledger rows `gui.remote-delete`,
+`sync.one-way`, `editing.non-utf8-encodings` and `security.gui-api-token`
+say what runs where, and the inventory test pins it: the S3 fixture's hook
+and the Linux-only S3 case, the three portable cases and every helper they
+reach free of a target-os cfg and of a bare `/usr/bin/python3`, the Windows
+Rust step's gate, the audit's window and the smoke's three call sites.
+
+Carried, unchanged: the recursive SCP D/E wire streams with their design
+list, the Windows session-backed automation route, the CA directory at
+connect time, SOCKS4/Telnet/local-command proxies, Kerberos cross-realm,
+RDP/VNC/SPICE, third-party servers, physical devices, a Kotlin compile in
+the pull request lane, X11/Waypipe over a jump host, the SFTP v3
+empty-directory-replace window, runners refusing symlink privilege or a
+console, a workflow re-run from this workspace, loopback WebDAV on
+Android's device half - and, new here, `live_webdav_gui_upload_download`'s
+Unix symlink arm.
