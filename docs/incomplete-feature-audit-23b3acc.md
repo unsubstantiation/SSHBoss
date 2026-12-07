@@ -129,7 +129,10 @@ the prefix empty, then DELETEs `<key>/`; the client and the fixture both
 exclude a directory's own marker from its listing, and the listing is a
 `BTreeMap`, so a is acknowledged before b is dropped), and the folder is
 gone. The lane (`SSHBOSS_LIVE_S3=1` at the job level) and the Debian live
-step carry it. First run: (pending - the lane on this branch).
+step carry it. First run: the lane on this branch, run 47734152853 on
+`1905944`, green - the workspace unit test step carried the case under the
+job-level `SSHBOSS_LIVE_S3=1` on its first run, with no fix needed; the
+Debian live step's verdict is read on the merge (below).
 
 ### K2 — the live WebDAV cases on the Windows runner
 
