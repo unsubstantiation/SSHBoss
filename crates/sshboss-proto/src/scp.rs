@@ -1933,8 +1933,13 @@ mod tests {
         // one level below the root is the limit of one; a second is refused
         let deep = plan.record(&scp_parse_header_line("D0755 0 deeper\n").unwrap()).unwrap_err();
         assert!(deep.to_string().contains("nesting limit"), "{deep}");
-        // a traversal name is refused outright, before any path is joined
-        let bad = plan.record(&scp_parse_header_line("C0644 4 ../x\n").unwrap()).unwrap_err();
+        // a traversal name is refused outright, before any path is joined:
+        // by the parser, and by the plan for any record that reached it anyway
+        let bad = scp_parse_header_line("C0644 4 ../x\n").unwrap_err();
+        assert!(bad.to_string().contains("unsafe filename"), "{bad}");
+        let bad = plan
+            .record(&ScpRecord::File { mode: 0o644, size: 4, name: "../x".to_string() })
+            .unwrap_err();
         assert!(bad.to_string().contains("unsafe filename"), "{bad}");
         // the byte bound counts declared sizes
         let (a, b, c) = ("C0644 4 a.txt\n", "C0644 6 b.txt\n", "C0644 1 c.txt\n");
@@ -1979,14 +1984,20 @@ mod tests {
     }
 
     #[tokio::test]
+    /// The two halves meet the way each meets OpenSSH's scp: a source sends
+    /// the selected directory's children as top-level records, and the sink
+    /// takes a stream of one root `D` (OpenSSH's `scp -f <dir>`) and lands
+    /// its contents in the local root. A source tree with a single
+    /// directory at its top therefore produces exactly that stream, and
+    /// `pkg` is what the sink calls its root.
     async fn tree_source_and_sink_round_trip_a_nested_tree_with_times() {
         let src = temp_root("src");
-        std::fs::create_dir_all(src.join("sub/deeper")).unwrap();
-        std::fs::write(src.join("top.txt"), b"top").unwrap();
-        std::fs::write(src.join("sub/mid.bin"), vec![7u8; SCP_CHUNK_SIZE * 2 + 5]).unwrap();
-        std::fs::write(src.join("sub/deeper/leaf.txt"), b"leaf").unwrap();
+        std::fs::create_dir_all(src.join("pkg/sub/deeper")).unwrap();
+        std::fs::write(src.join("pkg/top.txt"), b"top").unwrap();
+        std::fs::write(src.join("pkg/sub/mid.bin"), vec![7u8; SCP_CHUNK_SIZE * 2 + 5]).unwrap();
+        std::fs::write(src.join("pkg/sub/deeper/leaf.txt"), b"leaf").unwrap();
         let stamp = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
-        std::fs::File::open(src.join("top.txt")).unwrap().set_modified(stamp).unwrap();
+        std::fs::File::open(src.join("pkg/top.txt")).unwrap().set_modified(stamp).unwrap();
         // A local symbolic link refuses the source before a byte moves; that
         // arm needs a link, so it is the Linux lane case's.
         let dest = temp_root("dest");
@@ -2008,8 +2019,9 @@ mod tests {
             .await.expect("the source finished").unwrap().unwrap();
         let landed = tokio::time::timeout(std::time::Duration::from_secs(60), receiver)
             .await.expect("the sink finished").unwrap().unwrap();
-        assert_eq!(sent, ScpTreeStats { files: 3, directories: 2, bytes: (SCP_CHUNK_SIZE as u64) * 2 + 5 + 3 + 4, skipped: 0 });
-        assert_eq!(landed, sent);
+        assert_eq!(sent, ScpTreeStats { files: 3, directories: 3, bytes: (SCP_CHUNK_SIZE as u64) * 2 + 5 + 3 + 4, skipped: 0 });
+        // the sink counts the directories below the root, not the root itself
+        assert_eq!(landed, ScpTreeStats { directories: 2, ..sent });
         assert_eq!(tree_files(&dest), vec!["sub/deeper/leaf.txt".to_string(), "sub/mid.bin".to_string(), "top.txt".to_string()]);
         assert_eq!(std::fs::read(dest.join("sub/mid.bin")).unwrap().len(), SCP_CHUNK_SIZE * 2 + 5);
         assert_eq!(std::fs::read(dest.join("sub/deeper/leaf.txt")).unwrap(), b"leaf");
@@ -2023,10 +2035,10 @@ mod tests {
     #[tokio::test]
     async fn tree_source_skips_what_the_sink_refuses() {
         let src = temp_root("skip-src");
-        std::fs::create_dir_all(src.join("sub")).unwrap();
-        std::fs::write(src.join("top.txt"), b"top").unwrap();
-        std::fs::write(src.join("no.txt"), b"no").unwrap();
-        std::fs::write(src.join("sub/inner.txt"), b"inner").unwrap();
+        std::fs::create_dir_all(src.join("pkg/sub")).unwrap();
+        std::fs::write(src.join("pkg/top.txt"), b"top").unwrap();
+        std::fs::write(src.join("pkg/no.txt"), b"no").unwrap();
+        std::fs::write(src.join("pkg/sub/inner.txt"), b"inner").unwrap();
         let dest = temp_root("skip-dest");
         let (mut peer, mut sink_side) = tokio::io::duplex(64);
         let (src_task, dest_task) = (src.clone(), dest.clone());
@@ -2048,8 +2060,8 @@ mod tests {
         let landed = tokio::time::timeout(std::time::Duration::from_secs(60), receiver)
             .await.expect("the sink finished").unwrap().unwrap();
         // the refused directory takes its subtree with it; the refused file its bytes
-        assert_eq!(sent, ScpTreeStats { files: 1, directories: 0, bytes: 3, skipped: 2 });
-        assert_eq!(landed, sent);
+        assert_eq!(sent, ScpTreeStats { files: 1, directories: 1, bytes: 3, skipped: 2 });
+        assert_eq!(landed, ScpTreeStats { directories: 0, ..sent });
         assert_eq!(tree_files(&dest), vec!["top.txt".to_string()]);
         let _ = std::fs::remove_dir_all(&src);
         let _ = std::fs::remove_dir_all(&dest);
