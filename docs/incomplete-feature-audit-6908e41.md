@@ -373,6 +373,44 @@ workspace has (Node 22; `npm ci`, typecheck, build, the suite): 166 tests,
 `test_the_terminal_resize_repaint_is_pinned` holds the case's assertions, the
 handler's order (resize request before repaint) and the row's wording.
 
+M2, M3, M4 and M6 landed together as PR #219 on lane 47847067118 (green:
+the workspace compile, the offline unit tests - the proto round trip's
+fixture, the platform's directory time, the engine's TLS handshake and UTF-16
+cases among them - the UI suite, and the ledger and repo-state suites), master
+`5559c87`. Master's Windows job on `fe4b22f` (47846785933, before this merge)
+failed on the same proto fixture again, as expected; the Windows run on
+`5559c87` is the first with the fix and the first to reach the service lib.
+
+### M5 — a session-backed route through both wrappers
+
+Both rows said the same thing, and reading the harness confirmed it:
+`tools/windows_automation_smoke.ps1` read `/api/status`, set the vault up by
+POST, had a path outside `/api/` refused, and the .NET client read the vault
+state the module had written - a read, a write and a guard, none needing a
+session. What a session needs was already on the runner: Python, and the
+portable `source/linux/tests/TestDavServer.py` the Rust step of the same
+Windows job starts under `SSHBOSS_LIVE_WEBDAV=1` (port 0, `READY <port>`,
+Basic auth `testuser`/`testpass`, files in memory). The channel reaches
+`dispatch_async` (`sshboss-tauri/src/lib.rs` :130), so the remote listing
+route answers through it.
+
+The harness now starts that fixture the same way, seeds one file into it by
+a direct PUT (the fixture is the server; the claim under test is the
+service's own session to it), and each client - the PowerShell module and
+the .NET client - opens a `dav` tab with the body the service's live WebDAV
+case opens one with, lists the root through the tab and has to find the
+seeded file's name among the entries, and closes the tab. Both new calls that
+can meet a busy service go through `Invoke-WhenReady`; the .NET program
+prints `open=`, `list=`, `entries=` and `close=` before it decides, so a red
+run's annotation says which half failed. The fixture is killed in `finally`.
+The pin `test_the_harness_drives_a_session_backed_route_through_both_clients`
+holds the fixture start, the seeded file, both clients' open, list and close,
+the retry count (now four) and the body's agreement with the live case's.
+
+No PowerShell exists in this workspace, so the script's syntax is checked by
+reading it twice and by the Windows job on master after the merge; the pin
+suite checks its text. That first run's result is in §5.
+
 ## 5. Final state
 
 Written when the cycle closes.
