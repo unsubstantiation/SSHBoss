@@ -113,7 +113,7 @@ async fn ftp_fixture_counted() -> (u16, Arc<Mutex<HashMap<String, Vec<u8>>>>, Ar
             control.get_mut().write_all(response.as_bytes()).await.unwrap();
         }
     });
-    (port, files, server)
+    (port, files, stored_bytes, server)
 }
 
 /// A staged FTP upload that finds the stage an interrupted earlier attempt
