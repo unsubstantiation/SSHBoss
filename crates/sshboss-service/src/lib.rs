@@ -22974,9 +22974,10 @@ mod tests {
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
             let (tasks, _) = svc.queue.snapshot();
-            let status = tasks.get(before).and_then(|t| t["status"].as_str().unwrap_or("").to_string()).unwrap_or_default();
-            let error = tasks.get(before).and_then(|t| t["error"].as_str().map(str::to_string)).unwrap_or_default();
-            let detail = tasks.get(before).and_then(|t| t["detail"].as_str().map(str::to_string)).unwrap_or_default();
+            let field = |name: &str| tasks.get(before).and_then(|t| t[name].as_str()).map(str::to_string).unwrap_or_default();
+            let status = field("status");
+            let error = field("error");
+            let detail = field("detail");
             panic!("the transfer task did not settle within 60 s; status={status} detail={detail} error={error}; the fixture exec'd: {:#?}", execed.borrow());
         }
         let tmp = std::env::temp_dir().join(format!("sshboss-live-scp-tree-{}", std::process::id()));
