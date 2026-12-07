@@ -411,6 +411,87 @@ No PowerShell exists in this workspace, so the script's syntax is checked by
 reading it twice and by the Windows job on master after the merge; the pin
 suite checks its text. That first run's result is in §5.
 
+### M7 — decisions, and what stays carried
+
+**Decided this cycle, with the evidence that decided it:**
+
+- *A debuggable image's process-owned socket is reported, not refused*
+  (M1). The refusal punished the image for a property of the test
+  environment, and four green runs at `49700ea`, `3e11224`, `94b05e1` and
+  `6908e41` were coin tosses the check could not explain. The check now
+  says what it saw, and the user-build job decides the leg it can decide.
+  Master's Android run on `5559c87` (47851543823) is the first under the
+  new rule and was green at the first attempt.
+- *A directory's time is the platform's to set* (M2). The SCP sink opened
+  the directory itself and Windows refused silently; the platform's
+  `apply_local_file_mtime` opens it for writing and is proven by a case
+  that runs wherever the platform crate runs. No sink opens a directory
+  for its time again.
+- *The CA directory and file are consulted by the handshake, not by a
+  verifier's text match* (M3). A `davs` site whose signer the directory
+  holds connects and lists; one whose signer is absent is refused with the
+  verifier's own words. A signing fixture for an SSH host key was the
+  first idea and is not what the raw settings mean.
+- *The automation wrappers' session-backed route uses the stdlib WebDAV
+  fixture as its server* (M5). The claim under test is the service's own
+  session through the automation channel, so a loopback server is the
+  right witness and a third-party server would test the server.
+- *The binary heuristic yields to an explicit UTF-16 encoding* (M4), and
+  *the page repaints on resize* (M6) - both narrowings, no design left open.
+
+**What stays carried** (from cycle 9's list, minus what this cycle
+closed): Kerberos cross-realm, expired tickets and Windows SSPI; RDP, VNC,
+SPICE and X11/Waypipe against real servers; third-party servers of every
+protocol; physical devices and a SAF provider outside the emulator's; a
+Kotlin compile in the pull request lane; the SFTP v3
+empty-directory-replace window; runners refusing symlink privilege or a
+console; a workflow re-run from this workspace; loopback WebDAV on
+Android's device half; `live_webdav_gui_upload_download` on Windows;
+whether the Debian package build should re-run the whole workspace test
+suite. Closed by this cycle and so off the list: the Windows
+session-backed automation route (M5, with its first run in §5), the CA
+directory at connect time (M3), the Windows sink time (M2), the launch
+check's ambiguity (M1).
+
 ## 5. Final state
 
-Written when the cycle closes.
+**Pulled from the runs, not predicted.** Three lanes, all green at their
+heads: 47841388041 on `d3186e1` (M1, PR #218), 47847067118 on `5cf52ec`
+(M2-M4, M6, PR #219) and 47852567363 on `2a78c48` (M5, PR #220). The
+record's own branch lost remote access with #220 open and green; the
+merge was made from the next cycle's branch with the head unchanged.
+
+**Merged:** #218 → `fe4b22f`, #219 → `5559c87`, #220 → `32e1974`.
+
+**Master on `fe4b22f` (M1 alone):** X2Go 47846785944 and Cross-OS
+47846786103 green; Windows 47846785933 red on the proto fixture
+(`tree_source_and_sink_round_trip_a_nested_tree_with_times`, `scp.rs:2070`)
+that M2 fixes - the same sentence as every Windows run since `811c4db`,
+and nothing else; Android 47846785957 and Debian 47846786471 were
+cancelled by the `5559c87` push before they finished, so M1's first
+device run is the next Android run.
+
+**Master on `5559c87` (M1-M4, M6):** Windows 47851544159 **green** - the
+first since #216; its workspace-test step passed with the fixture M2
+fixed and carried the engine, platform and service binaries past it for
+their first Windows run in the same span. Android 47851543823 **green**
+under M1's rule, decided at the first attempt. X2Go 47851543921 and
+Cross-OS 47851544037 green. Debian 47851544095 was still running when
+this record was written from the next cycle's branch; its end is in
+[the 32e1974 audit](incomplete-feature-audit-32e1974.md) §1.
+
+**Master on `32e1974` (M5):** the Windows job is the rewritten smoke's
+first run. Its result is recorded in
+[the 32e1974 audit](incomplete-feature-audit-32e1974.md) §4 (N1), which
+was written after it ended; this record does not predict it.
+
+**No run covers:** a third-party WebDAV server for the wrappers' route; a
+device's own SAF path for the UTF-16 edit; an SSH host-key signing
+fixture, which is not what the CA settings mean.
+
+**Ledger:** 73 verified / 43 partial / 3 missing (119 rows) at the close,
+unchanged by this cycle - six rows narrowed (`scp.curl-file-transfer`,
+`sessions.rawsettings`, `editing.non-utf8-encodings`,
+`platform.terminal-and-console`, `automation.powershell`,
+`automation.dotnet`), none flipped; the three `missing` rows are the
+recorded exclusions of cycles 1-9.

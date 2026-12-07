@@ -1494,6 +1494,331 @@ class SuiteRegistryTest(unittest.TestCase):
         self.assertIn("6908e41", row["gap"])
         self.assertNotIn("remains the page's half", row["gap"])
 
+    def test_the_telnet_and_command_proxy_kinds_are_pinned(self):
+        """Audit 32e1974, N2: the Telnet and local-command proxy kinds meet a relay.
+
+        The proto case drives the Telnet dialer's stream through a relay that
+        reads the one line the dialer writes and compares it with the template;
+        the other runs the LocalCommand kind through a relay the dialer spawns,
+        and a destination with shell syntax in it is refused by the platform's
+        substitution. The engine case opens a whole SFTP session to the mock
+        SSH server through such a spawned command and has the interpreter list
+        through it. The ledger row cites proto-proxy and engine-sftp on every
+        platform.
+        """
+        proxy = (ROOT / "crates/sshboss-proto/src/proxy.rs").read_text(encoding="utf-8")
+        telnet = proxy[proxy.index("async fn a_telnet_proxy_is_sent_the_connect_line_and_relays_both_ways"):
+                       proxy.index("const COMMAND_RELAY")]
+        for needle in ('None => format!("connect 127.0.0.1 {target_port}\\r\\n")',
+                       ".replace(\"%host\", \"127.0.0.1\").replace(\"%port\", &target_port.to_string())",
+                       "assert_eq!(line, expected);",
+                       "assert_eq!(&heard, b\"through the line\");"):
+            self.assertIn(needle, telnet, needle)
+        command = proxy[proxy.index("async fn a_local_command_proxy_carries_the_stream_through_the_command_it_spawns"):
+                        proxy.index("fn socks5_packet_round_trips_ipv4_domain_ipv6_and_rejects_wildcard")]
+        for needle in ("kind: ProxyKind::LocalCommand",
+                       "connect_stream_maybe_proxied(\"127.0.0.1\", target_port, Some(&config)",
+                       "stream.write_all(b\"through the command\").await.unwrap();",
+                       "assert_eq!(&heard, b\"through the command\");",
+                       "\"127.0.0.1;id\"",
+                       "Ok(_stream) => panic!(\"a destination with shell syntax in it is refused before anything is spawned\"),",
+                       "assert!(refused.to_string().contains(\"unsafe\""):
+            self.assertIn(needle, command, needle)
+        engine = (ROOT / "crates/sshboss-engine/tests/sftp_live_cases.rs").read_text(encoding="utf-8")
+        case = engine[engine.index("async fn test_an_sftp_session_runs_through_a_local_command_proxy"):]
+        for needle in ("kind: ProxyKind::LocalCommand",
+                       "SftpClientSession::connect(ProtocolScheme::Sftp, &cfg, None, 0)",
+                       "run_line_captured(&mut interp, \"ls /home/tester/by-command\")",
+                       "assert!(out.contains(\"through-the-command.txt\")"):
+            self.assertIn(needle, case, needle)
+        inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        row = [r for r in inventory["capabilities"] if r["id"] == "sessions.proxy-settings"][0]
+        for name in ("a_telnet_proxy_is_sent_the_connect_line_and_relays_both_ways",
+                     "a_local_command_proxy_carries_the_stream_through_the_command_it_spawns"):
+            self.assertIn(name, row["checks"]["proto-proxy"])
+        self.assertIn("test_an_sftp_session_runs_through_a_local_command_proxy", row["checks"]["engine-sftp"])
+        for platform in ("linux", "windows", "android"):
+            self.assertIn("proto-proxy", row["verified_on"][platform])
+            self.assertIn("engine-sftp", row["verified_on"][platform])
+        self.assertIn("32e1974", row["gap"])
+        self.assertNotIn("have no live server here", row["gap"])
+
+    def test_the_sftp_edit_round_trip_is_pinned(self):
+        """Audit 32e1974, N3: the edit round trip through a real SFTP session.
+
+        The WebDAV round trip's twin connects a SftpClientSession to the mock
+        SSH server, seeds the Windows-1252 CRLF file over SFTP, edits it with
+        the UTF-8-appending editor, and a second session reads the encoded
+        CRLF form back over SFTP. The ledger row cites it under engine-editor,
+        which every platform already cites.
+        """
+        editor = (ROOT / "crates/sshboss-engine/src/editor.rs").read_text(encoding="utf-8")
+        case = editor[editor.index("async fn edit_round_trips_a_windows_1252_file_through_sftp"):]
+        for needle in ("SftpClientSession::connect(ProtocolScheme::Sftp, &connect(), None, 0)",
+                       "sshboss_proto::upload_bytes(&session, \"/home/tester/notes.txt\", b\"caf\\xe9\\r\\n\"",
+                       "encoding: \"windows-1252\".to_string()",
+                       "eol: \"preserve\".to_string()",
+                       "let refused = edit_remote_file(&session, \"/home/tester/notes.txt\", &opts",
+                       'expect_err("without the acknowledgement the save is refused by the upload guard")',
+                       'assert!(error.contains("Unguarded SFTP/FTP uploads are disabled"), "{error}");',
+                       'assert!(error.contains("option sftpriskypublish on"), "the refusal says what to do: {error}");',
+                       "let opts = EditOptions { sftp_risky_publish: true, ..opts };",
+                       'assert_eq!(untouched, b\"caf\\xe9\\r\\n\".to_vec(), "the refusal left the file as it was");',
+                       "expect(\"second SFTP session\")",
+                       "assert_eq!(read_back, b\"caf\\xe9\\r\\nn\\xe9w\\r\\n\".to_vec());"):
+            self.assertIn(needle, case, needle)
+        # Saving an existing file over SFTP is a publish, and since L4 the
+        # upload guard refuses one without the acknowledgement a put needs -
+        # which the console edit had no way to give: the option is threaded
+        # into the edit's upload flags, and a refused save names the kept copy.
+        self.assertIn("    force: bool,\n    sftp_risky_publish: bool,\n    encode_edited: &E,", editor, "the save helper takes the acknowledgement")
+        self.assertEqual(editor.count("opts.sftp_risky_publish,\n"), 2, "both saves - the first and the monitor's - pass it")
+        self.assertIn("        sftp_risky_publish,\n        ..TransferFlags::default()", editor, "the edit's upload flags carry it")
+        self.assertIn(".map_err(|e| format!(\"{e}; the edited copy is kept at '{}'.\", temp_path.display()))?;",
+                      editor, "a refused save says where the edited copy is")
+        script = (ROOT / "crates/sshboss-engine/src/script.rs").read_text(encoding="utf-8")
+        cmd_edit = script[script.index("async fn cmd_edit(&mut self"):script.index("async fn cmd_etag(&mut self")]
+        self.assertIn("sftp_risky_publish: self.sftp_risky_publish,", cmd_edit, "the console edit passes the option through")
+        self.assertIn("Saving an existing file over\\n  SFTP needs 'option sftpriskypublish on', as a 'put' does.", script)
+        webdav = editor[editor.index("async fn edit_round_trips_a_windows_1252_file_through_webdav"):
+                        editor.index("async fn edit_round_trips_a_windows_1252_file_through_sftp")]
+        self.assertIn("assert_eq!(read_back, b\"caf\\xe9\\r\\nn\\xe9w\\r\\n\".to_vec());", webdav, "the WebDAV twin keeps its own read-back")
+        inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        row = [r for r in inventory["capabilities"] if r["id"] == "editing.encoding-policy"][0]
+        self.assertIn("edit_round_trips_a_windows_1252_file_through_sftp", row["checks"]["engine-editor"])
+        for platform in ("linux", "windows", "android"):
+            self.assertIn("engine-editor", row["verified_on"][platform])
+        self.assertIn("32e1974", row["gap"])
+        self.assertNotIn("SFTP/FTP/SCP edit round trips use the local session double", row["gap"])
+
+    def test_the_console_command_wiring_is_pinned(self):
+        """Audit 32e1974, N4: the interpreter's commands have cases, and the
+        additions' notes say which.
+
+        The aliases run through the interpreter (? compared with help, the
+        exits read from the run loop's flag, delsession from the store), the
+        session-backed aliases and attr against the mock server, lock/unlock/
+        property/etag against the stdlib WebDAV fixture with the server's own
+        423 as the witness, open-by-name to the mock server, and the editmaxsize
+        refusal. The additions' entries cite the suites that run in every job
+        and no longer say that no runnable suite drives them.
+        """
+        script = (ROOT / "crates/sshboss-engine/tests/script_engine_cases.rs").read_text(encoding="utf-8")
+        aliases = script[script.index("async fn test_the_help_exit_and_delsession_aliases_and_the_show_answer"):
+                         script.index("async fn test_lock_unlock_property_and_etag_run_against_a_webdav_server")]
+        for needle in ("for alias in [\"?\", \"man\"] {", "assert_eq!(out, help, \"'{alias}' is 'help'\");",
+                       "for alias in [\"quit\", \"end\", \"bye\"] {", "assert!(interp.should_exit(), \"'{alias}' is 'exit'\");",
+                       "-password=hush-hush", "assert!(!text.contains(\"hush-hush\")",
+                       "Some(\"hush-hush\"), \"the password comes back under sessions.key\"",
+                       "assert!(store.find(\"demo\").is_none()", "run_line(&mut interp, \"show\").await",
+                       "assert!(out.contains(\"SFTP subsystem\")"):
+            self.assertIn(needle, aliases, needle)
+        locks = script[script.index("async fn test_lock_unlock_property_and_etag_run_against_a_webdav_server"):]
+        for needle in ("TestDavServer.py", "strip_prefix(\"READY \")",
+                       "open dav://testuser:testpass@127.0.0.1:{port}/",
+                       "lock /notes.txt -timeout=60", "assert!(out.contains(\"Locked /notes.txt with token\")",
+                       ".expect_err(\"a tokenless write meets the lock\");", "assert!(refused.to_string().contains(\"423\")",
+                       "assert!(ok, \"the upload under the lock carries the token: {out}\");",
+                       "assert!(!ok, \"a second lock is refused: {out}\");",
+                       "property /notes.txt -set=Colour=blue", "assert!(out.contains(\"Colour=blue\")",
+                       "etag /notes.txt -get", "assert!(out.contains(\"No ETag\")",
+                       "assert!(out.contains(\"Unlocked /notes.txt.\")",
+                       ".expect(\"the unlocked path takes the stranger's write\");"):
+            self.assertIn(needle, locks, needle)
+        sftp = (ROOT / "crates/sshboss-engine/tests/sftp_live_cases.rs").read_text(encoding="utf-8")
+        case = sftp[sftp.index("async fn test_the_md_del_and_sync_aliases_and_attr_run_against_a_server"):
+                    sftp.index("async fn test_open_by_name_resolves_a_stored_site_to_the_mock_server")]
+        for needle in ("\"md /home/tester/made-by-alias\"", "\"attr /home/tester/gone.txt\"",
+                       "\"SizeBytes:   10\"", "\"del /home/tester/gone.txt\"",
+                       "assert!(sftp.stat(\"/home/tester/gone.txt\").await.unwrap().is_none()",
+                       "assert_eq!(alias, canonical, \"'sync' is 'synchronize'\");"):
+            self.assertIn(needle, case, needle)
+        by_name = sftp[sftp.index("async fn test_open_by_name_resolves_a_stored_site_to_the_mock_server"):]
+        for needle in ("savesession mock sftp://tester@127.0.0.1:{port}/ -password=correct-horse-battery",
+                       "assert!(!text.contains(\"correct-horse-battery\")",
+                       "open mock -hostkey={host_sha256}", "\"ls /home/tester\"",
+                       "\"open nowhere\""):
+            self.assertIn(needle, by_name, needle)
+        editor = (ROOT / "crates/sshboss-engine/src/editor.rs").read_text(encoding="utf-8")
+        limit = editor[editor.index("async fn edit_refuses_a_file_over_editmaxsize_unless_forced"):]
+        for needle in ("max_size: 4", "which exceeds 'editmaxsize' (4 bytes); pass '-force' to edit anyway.",
+                       "the editor never ran: the file is as it was", "opts.force = true;",
+                       "b\"caf\\xc3\\xa9\\nn\\xc3\\xa9w\\n\""):
+            self.assertIn(needle, limit, needle)
+        inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        additions = {entry["name"]: entry for entry in inventory["sshboss_additions"]}
+        for name in ("edit", "show", "del, md, sync, quit, end, ?, delsession", "attr", "backup",
+                     "savesession / rmsession", "sessions", "presets / savepreset / rmspreset"):
+            self.assertEqual(additions[name]["status"], "verified", name)
+            self.assertTrue(additions[name].get("checks"), name)
+            for platform in ("linux", "windows", "android"):
+                self.assertTrue(additions[name]["verified_on"][platform], name)
+        for name in ("lock / unlock / property", "etag"):
+            self.assertEqual(additions[name]["status"], "partial", name)
+            self.assertIn("test_lock_unlock_property_and_etag_run_against_a_webdav_server",
+                          additions[name]["checks"]["engine-script"], name)
+            self.assertNotIn("What no runnable suite drives", additions[name]["notes"], name)
+            self.assertNotIn("no platform has runnable evidence", additions[name]["notes"], name)
+        self.assertIn("edit_round_trips_a_windows_1252_file_through_sftp",
+                      additions["edit"]["checks"]["engine-editor"])
+        # The backup command and the versions command had cases written after
+        # the first push of this cycle: the backup password is passed to the
+        # interpreter rather than through the shared process environment.
+        backup = script[script.index("async fn backup_export_then_import_restores_the_stored_sites_under_the_backup_password"):
+                        script.index("async fn versions_lists_an_s3_objects_versions_through_the_interpreter")]
+        for needle in ('out.contains("Syntax: backup export <file> | import <file>.")',
+                       'assert!(!ok, "without the independent password the export is refused: {out}");',
+                       'interp.set_backup_password(Zeroizing::new("independent-backup-passphrase".to_string()));',
+                       'Full backup exported to', 'bytes.windows(9).any(|window| window == b"hush-hush")',
+                       'out.contains("Cannot restore backup from")', 'Full backup restored from',
+                       'Some("hush-hush"), "with its password"'):
+            self.assertIn(needle, backup, needle)
+        self.assertNotIn("set_var(", script[-6000:], "the backup case does not touch the process environment")
+        versions = script[script.index("async fn versions_lists_an_s3_objects_versions_through_the_interpreter"):]
+        for needle in ('arg(tests.join("TestS3Server.py"))', '.env("SSHBOSS_TEST_SEED", "1")',
+                       '"open s3://AKIDTEST:testsecret42@127.0.0.1:{port}/photos -hostkey=*"',
+                       '"Syntax: versions [<object-or-prefix>]"',
+                       "No S3 object versions found for '/photos/absent.bin'.",
+                       'rows[0].starts_with("latest") && rows[0].contains("  14  ")',
+                       'rows[1].starts_with("version") && rows[1].contains("  5  ")',
+                       'assert_ne!(ids[0], ids[1]'):
+            self.assertIn(needle, versions, needle)
+        self.assertIn("backup_export_then_import_restores_the_stored_sites_under_the_backup_password",
+                      additions["backup"]["checks"]["engine-script"])
+        capabilities = {row["id"]: row for row in inventory["capabilities"]}
+        self.assertIn("backup_export_then_import_restores_the_stored_sites_under_the_backup_password",
+                      capabilities["backup.full-export-import"]["checks"]["engine-script"])
+        # The -versionid= switch on get and rm, and the per-version staging
+        # the S3 versions entry named: the fixture drops the first version's
+        # download once, and the second version's download to the same
+        # destination neither continues nor consumes that partial.
+        staged = script[script.index("async fn get_and_rm_honour_versionid_and_two_versions_keep_separate_resume_stages"):]
+        for needle in ('.env("SSHBOSS_TEST_DROP_ONCE", "/photos/big.bin")',
+                       '"get /photos/notes.txt -versionid={older} {tmp_text}/old.txt"',
+                       'assert_eq!(std::fs::read(tmp.path().join("old.txt")).unwrap(), b"first", "as it was")',
+                       'assert_eq!(std::fs::read(tmp.path().join("new.txt")).unwrap(), b"second, longer"',
+                       'assert!(!ok && out.contains("does not exist"), "{out}")',
+                       '.filter(|name| name.starts_with("big.bin.filepart.v"))',
+                       'assert!(kept_len > 0 && kept_len < 100 * 1024',
+                       'assert_eq!(newest_bytes, vec![b\'b\'; 100 * 1024]',
+                       'assert_eq!(stages(), kept,',
+                       'assert_eq!(std::fs::read(tmp.path().join("big.bin")).unwrap(), vec![b\'a\'; 100 * 1024]',
+                       'assert_eq!(stages(), kept, "the consumed checkpoint is neither deleted nor changed: {:?}", stages());',
+                       '"rm /photos/notes.txt -versionid={newest}"',
+                       'assert_eq!(left, vec![older.clone()]',
+                       'rows[0].starts_with("delete marker") && rows[0].contains("  -  ")'):
+            self.assertIn(needle, staged, needle)
+        self.assertEqual(additions["S3 object versions"]["status"], "verified")
+        self.assertEqual(additions["S3 object versions"]["checks"]["engine-script"],
+                         ["versions_lists_an_s3_objects_versions_through_the_interpreter",
+                          "get_and_rm_honour_versionid_and_two_versions_keep_separate_resume_stages"])
+        for platform in ("linux", "windows", "android"):
+            self.assertEqual(additions["S3 object versions"]["verified_on"][platform], ["engine-script", "proto-dav-s3"])
+        self.assertNotIn("What no runnable suite drives", additions["S3 object versions"]["notes"])
+        verified = [entry for entry in inventory["sshboss_additions"] if entry["status"] == "verified"]
+        self.assertEqual(len(verified), 11, "eleven additions verified, two partial")
+        partial = sorted(entry["name"] for entry in inventory["sshboss_additions"] if entry["status"] == "partial")
+        self.assertEqual(partial, ["etag", "lock / unlock / property"])
+
+    def test_the_live_scp_case_on_the_android_host_is_pinned(self):
+        """Audit 32e1974, N5: the Android job's host runs the live SCP case.
+
+        The host step skips every live_ case, so the SCP row had no Android
+        evidence for the recursive tree streams. The signed job runs the one
+        case the host can run - paramiko and the OpenSSH scp are both there -
+        with --require-one-test, after its paramiko install; the row cites
+        service under android, and Windows stays the platform citing the unit
+        cases only.
+        """
+        workflow = (ROOT / ".github/workflows/android-build.yml").read_text(encoding="utf-8")
+        step = workflow[workflow.index("Run the live SCP tree case against the real scp on this host"):]
+        step = step[:step.index("- name: Enable emulator acceleration")]
+        self.assertIn('SSHBOSS_LIVE_SCP: "1"', step)
+        self.assertIn("--require-one-test cargo test -p sshboss-service --lib tests::live_scp_recursive_streams_carry_trees_between_the_real_openssh_scp -- --exact",
+                      step)
+        signed = workflow[workflow.index("name: Signed Android release APK"):]
+        self.assertLess(signed.index("Install SSH fixture dependency"), signed.index("Run the live SCP tree case"),
+                        "paramiko is installed before the case that needs it")
+        inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        row = next(r for r in inventory["capabilities"] if r["id"] == "scp.curl-file-transfer")
+        self.assertIn("service", row["verified_on"]["android"])
+        for suite in ("engine-scp", "proto-scp", "proto-ssh"):
+            self.assertIn(suite, row["verified_on"]["android"])
+        self.assertNotIn("service", row["verified_on"]["windows"])
+        self.assertIn("32e1974", row["gap"])
+        self.assertNotIn("Windows and Android cite the unit cases only", row["gap"])
+
+    def test_the_refused_drop_hand_off_is_pinned(self):
+        """Audit 32e1974, N7: the drop hand-off's warning is produced by a case.
+
+        The delivery and its warning are one function that takes the emit as an
+        argument; the window handler passes its own, and the case one that
+        refuses. The warning names the count and the reason and never a path.
+        The ledger row cites the case under shell-bridge for Linux and Windows.
+        """
+        lib = (ROOT / "crates/sshboss-tauri/src/lib.rs").read_text(encoding="utf-8")
+        deliver = lib[lib.index("pub fn deliver_drop_paths("):lib.index("#[cfg(test)]\nmod tests {")]
+        for needle in ("emit: impl FnOnce(&str, serde_json::Value) -> Result<(), String>",
+                       "emit(\"native:file-drop\", payload)",
+                       "\"Warning: a drop of {} path(s) could not be handed to the page ({error}); nothing will be queued for it.\",",
+                       "paths.len()"):
+            self.assertIn(needle, deliver, needle)
+        self.assertNotIn("to_string_lossy()", deliver[deliver.index("Err(error)"):], "the warning never carries a path")
+        handler = lib[lib.index("tauri::DragDropEvent::Drop { paths, position }"):lib.index(".invoke_handler(")]
+        self.assertIn("deliver_drop_paths(|name, payload| window.emit(name, payload).map_err(|e| e.to_string()), &paths, (position.x, position.y))", handler)
+        self.assertIn("eprintln!(\"{warning}\");", handler)
+        case = lib[lib.index("fn a_refused_drop_hand_off_is_reported_with_the_count_and_the_reason_and_never_a_path"):]
+        for needle in ("deliver_drop_paths(|_, _| Err(\"webview gone\".to_string()), &paths, (10.0, 20.0))",
+                       "assert!(!warning.contains(\"secret-plan\")",
+                       "assert_eq!(payload[\"paths\"], json!([",
+                       "assert!(delivered.is_none()"):
+            self.assertIn(needle, case[:2500], needle)
+        inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        row = next(r for r in inventory["capabilities"] if r["id"] == "gui.native-path-drop")
+        self.assertIn("a_refused_drop_hand_off_is_reported_with_the_count_and_the_reason_and_never_a_path",
+                      row["checks"]["shell-bridge"])
+        for platform in ("linux", "windows"):
+            self.assertIn("shell-bridge", row["verified_on"][platform])
+        self.assertIn("32e1974", row["gap"])
+        self.assertNotIn("has never been produced", row["gap"])
+
+    def test_the_proxy_isolation_end_to_end_is_pinned(self):
+        """Audit 32e1974, N8: isolation observed through a real relay.
+
+        The upstream proxy fixture runs as SOCKS5 and as HTTP CONNECT with the
+        mock SSH server as the target. The policy's relay - build_proxy_config's
+        ProxyConfig, what every SSH-family dialer is fed by - is used and the
+        relay's report holds AUTH then CONNECT for the target; an excluded
+        spelling gets a direct session and the relay hears nothing; the same
+        spelling not excluded goes through the relay by name. The ledger row
+        cites the case under engine-url-raw on every platform, and says why the
+        reqwest-based protocols' HTTP leg is not this case.
+        """
+        source = (ROOT / "crates/sshboss-engine/src/url_and_raw.rs").read_text(encoding="utf-8")
+        case = source[source.index("async fn a_proxied_sites_traffic_is_seen_by_the_relay_and_a_bypassed_spelling_is_not"):
+                      source.index("fn invalid_proxy_policy_does_not_silently_choose_bypass_or_default_port")]
+        for needle in ('start_mock_ssh_server_with(\n            0x82,',
+                       '[("SSHBOSS_TEST_PROXY_KIND", kind), ("SSHBOSS_TEST_PROXY_AUTH", "proxyuser:proxypass")]',
+                       'for (kind, method) in [("socks5", ProxyKind::Socks5), ("http", ProxyKind::HttpConnect)]',
+                       'build_proxy_config(&policy("127.0.0.1")).expect("a valid policy").expect("the policy names the relay")',
+                       'SftpClientSession::connect(ProtocolScheme::Sftp, &ssh_cfg("127.0.0.1", Some(through)), None, 0)',
+                       'assert_eq!(line, format!("CONNECT 127.0.0.1:{ssh_port}"), "{kind}");',
+                       'assert!(before.iter().any(|seen| seen == "AUTH proxyuser")',
+                       'excluded.raw_fields.insert("proxy_exclude".into(), "localhost".into());',
+                       'assert!(bypassed.is_none(), "{kind}: the exclude list names this spelling");',
+                       'assert!(stray.is_empty(), "{kind}: nothing reached the relay for the bypassed spelling: {stray:?}");',
+                       'assert_eq!(line, format!("CONNECT localhost:{ssh_port}"), "{kind}");'):
+            self.assertIn(needle, case, needle)
+        self.assertNotIn("TestDavServer.py", case, "the HTTP relay answers CONNECT only; a plain-http WebDAV target would not pass it")
+        inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        row = next(r for r in inventory["capabilities"] if r["id"] == "security.proxy-isolation")
+        self.assertIn("a_proxied_sites_traffic_is_seen_by_the_relay_and_a_bypassed_spelling_is_not",
+                      row["checks"]["engine-url-raw"])
+        for platform in ("linux", "windows", "android"):
+            self.assertIn("engine-url-raw", row["verified_on"][platform])
+        self.assertIn("32e1974", row["gap"])
+        self.assertNotIn("What remains is isolation observed end to end", row["gap"])
+
 
 if __name__ == "__main__":
     unittest.main()

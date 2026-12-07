@@ -444,6 +444,17 @@ jobs:
       - name: Install SSH fixture dependency
         run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends python3-paramiko
 
+      # The one live case this host can run for the SCP row: the host step
+      # above skips every live_ case, so the row cited no Android evidence
+      # for the recursive tree streams (audit 32e1974, N5). The fixture is
+      # the upstream suite's paramiko server execing the real OpenSSH scp,
+      # which this host has beside python3. --require-one-test fails the
+      # step when the filter names nothing.
+      - name: Run the live SCP tree case against the real scp on this host
+        env:
+          SSHBOSS_LIVE_SCP: "1"
+        run: python3 tools/run_cargo_ci.py --require-one-test cargo test -p sshboss-service --lib tests::live_scp_recursive_streams_carry_trees_between_the_real_openssh_scp -- --exact --nocapture --test-threads=1
+
       - name: Enable emulator acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

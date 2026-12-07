@@ -1683,3 +1683,462 @@ async fn test_script_command_list() {
         "a quoted separator is not a command separator"
     );
 }
+
+/// `?` is `help`, `quit`, `end` and `bye` are `exit`, `delsession` is
+/// `rmsession`, and `show` is answered with the reason this build has no
+/// shell state to show - none of which had a case driving it. The `?`
+/// output is compared with `help`'s rather than trusted, each exit alias
+/// is read back from the flag the run loop acts on, and the deletion from
+/// the listing and the store.
+#[tokio::test]
+async fn test_the_help_exit_and_delsession_aliases_and_the_show_answer() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let config_dir = tmp.path().to_path_buf();
+    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    let (ok, help) = run_line(&mut interp, "help").await;
+    assert!(ok, "{help}");
+    for alias in ["?", "man"] {
+        let (ok, out) = run_line(&mut interp, alias).await;
+        assert!(ok, "{alias}: {out}");
+        assert_eq!(out, help, "'{alias}' is 'help'");
+    }
+    for alias in ["quit", "end", "bye"] {
+        let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+        assert!(!interp.should_exit());
+        let (ok, out) = run_line(&mut interp, alias).await;
+        assert!(ok, "{alias}: {out}");
+        assert!(interp.should_exit(), "'{alias}' is 'exit'");
+    }
+    let (ok, out) = run_line(&mut interp, "savesession demo -host=demo.example.com -username=alice -port=2222").await;
+    assert!(ok, "the session is stored: {out}");
+    // A password given to savesession is the store's to keep: the file
+    // does not hold it in the clear, and the store hands it back under
+    // sessions.key.
+    let (ok, out) = run_line(&mut interp, "savesession secret -host=elsewhere.example.org -username=alice -password=hush-hush").await;
+    assert!(ok, "the site with its password is stored: {out}");
+    let text = std::fs::read_to_string(config_dir.join("sessions.ini")).expect("the store is readable");
+    assert!(!text.contains("hush-hush"), "the password is not stored in the clear: {text}");
+    let store = SessionStore::load_from_dir(&config_dir, &DefaultOsVault).expect("the store loads");
+    let site = store.find("secret").expect("the stored site is found").clone();
+    assert_eq!(site.password.as_ref().map(|p| p.as_str()), Some("hush-hush"), "the password comes back under sessions.key");
+    assert!(site.password_error.is_none(), "{:?}", site.password_error);
+    let (ok, out) = run_line(&mut interp, "sessions").await;
+    assert!(ok && out.contains("demo") && out.contains("secret"), "the listing names the sessions: {out}");
+    let (ok, out) = run_line(&mut interp, "delsession demo").await;
+    assert!(ok, "delsession removes it: {out}");
+    let (ok, out) = run_line(&mut interp, "sessions").await;
+    assert!(ok, "{out}");
+    assert!(!out.contains("demo"), "'delsession' is 'rmsession': {out}");
+    let store = SessionStore::load_from_dir(&config_dir, &DefaultOsVault).expect("the store loads");
+    assert!(store.find("demo").is_none(), "the store no longer holds 'demo'");
+
+    let (ok, out) = run_line(&mut interp, "show").await;
+    assert!(!ok, "show is refused: {out}");
+    assert!(out.contains("SFTP subsystem"), "the refusal names the reason: {out}");
+}
+
+/// `lock`, `unlock`, `property` and `etag` are the four console commands
+/// whose wiring no runnable suite drove: the protocol underneath them is
+/// the proto suite's, but the commands - the token the session keeps for
+/// the path and carries on a later upload, the 423 a second lock meets,
+/// the switch parsing - were not. The stdlib WebDAV fixture implements
+/// LOCK, UNLOCK and PROPPATCH with the 423 a real server answers, so the
+/// interpreter runs against a real server: the lock is taken and named, a
+/// tokenless write from a second session is refused with 423 while the
+/// interpreter's own upload - carrying the token it kept - succeeds, a
+/// second lock meets the server's refusal, a dead property is set and read
+/// back, the ETag is read and recorded as a precondition, and the unlock
+/// frees the path for the second session's write.
+#[tokio::test]
+async fn test_lock_unlock_property_and_etag_run_against_a_webdav_server() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    use sshboss_proto::webdav::{WebDavConnectConfig, WebDavSession};
+    use zeroize::Zeroizing;
+    struct Server(std::process::Child);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let python = if Path::new("/usr/bin/python3").exists() { "/usr/bin/python3" } else { "python" };
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestDavServer.py");
+    let child = Command::new(python)
+        .arg(script)
+        .env("SSHBOSS_TEST_PORT", "0")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the WebDAV fixture starts");
+    let mut server = Server(child);
+    let mut line = String::new();
+    BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let port: u16 = line.trim().strip_prefix("READY ").expect("the fixture names its port").parse().unwrap();
+
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let config_dir = tmp.path().join("config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    let local = tmp.path().join("local.txt");
+    std::fs::write(&local, b"first\n").unwrap();
+    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    let (ok, out) = run_line(&mut interp, &format!("open dav://testuser:testpass@127.0.0.1:{port}/")).await;
+    assert!(ok, "open: {out}");
+    let put = || format!("put \"{}\" /notes.txt", local.display());
+    let (ok, out) = run_line(&mut interp, &put()).await;
+    assert!(ok, "the first upload: {out}");
+
+    let (ok, out) = run_line(&mut interp, "lock /notes.txt -timeout=60").await;
+    assert!(ok, "lock: {out}");
+    assert!(out.contains("Locked /notes.txt with token"), "the lock names the path and its token: {out}");
+
+    // The lock is the server's to enforce: a second session holding no
+    // token is refused with 423, while the interpreter's own upload - which
+    // carries the token it kept for the path - succeeds.
+    let connect = || WebDavConnectConfig {
+        scheme: ProtocolScheme::Dav,
+        host: "127.0.0.1".into(),
+        port,
+        base_path: "/".into(),
+        username: Some("testuser".into()),
+        password: Some(Zeroizing::new("testpass".into())),
+        ..Default::default()
+    };
+    let stranger = WebDavSession::connect(connect(), None, 0).await.expect("a second WebDAV session");
+    let refused = sshboss_proto::upload_bytes(&stranger, "/notes.txt", b"stranger\n", sshboss_proto::TransferRequest::default())
+        .await
+        .expect_err("a tokenless write meets the lock");
+    assert!(refused.to_string().contains("423"), "{refused}");
+    std::fs::write(&local, b"second\n").unwrap();
+    let (ok, out) = run_line(&mut interp, &put()).await;
+    assert!(ok, "the upload under the lock carries the token: {out}");
+
+    let (ok, out) = run_line(&mut interp, "lock /notes.txt").await;
+    assert!(!ok, "a second lock is refused: {out}");
+    assert!(out.to_ascii_lowercase().contains("locked"), "the refusal is the server's: {out}");
+
+    let (ok, out) = run_line(&mut interp, "property /notes.txt -set=Colour=blue").await;
+    assert!(ok, "property set: {out}");
+    let (ok, out) = run_line(&mut interp, "property /notes.txt -get=Colour").await;
+    assert!(ok, "property get: {out}");
+    assert!(out.contains("Colour=blue"), "the property reads back: {out}");
+    let (ok, out) = run_line(&mut interp, "property /notes.txt").await;
+    assert!(!ok, "one of -get or -set, not neither: {out}");
+
+    let (ok, out) = run_line(&mut interp, "etag /notes.txt -get").await;
+    assert!(ok, "etag get: {out}");
+    let etag = out
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with('"') && l.ends_with('"') && l.len() > 2)
+        .expect("the ETag line is the quoted tag");
+    let (ok, out) = run_line(&mut interp, &format!("etag /notes.txt -match={etag}")).await;
+    assert!(ok, "etag match: {out}");
+    let (ok, out) = run_line(&mut interp, "etag /missing.txt -get").await;
+    assert!(ok, "a missing path is an answer, not a failure: {out}");
+    assert!(out.contains("No ETag"), "{out}");
+
+    let (ok, out) = run_line(&mut interp, "unlock /notes.txt").await;
+    assert!(ok, "unlock: {out}");
+    assert!(out.contains("Unlocked /notes.txt."), "{out}");
+    sshboss_proto::upload_bytes(&stranger, "/notes.txt", b"after\n", sshboss_proto::TransferRequest::default())
+        .await
+        .expect("the unlocked path takes the stranger's write");
+    let (ok, out) = run_line(&mut interp, "exit").await;
+    assert!(ok, "exit: {out}");
+    drop(server);
+}
+/// `backup export` and `backup import` are the two console commands whose
+/// wiring the additions' entry claimed and no case drove: the syntax refusal,
+/// the independent password the command insists on, the bundle the export
+/// writes, and the restore that brings the stored sites back with their
+/// passwords. The password is passed to the interpreter rather than through
+/// the process environment, which every other test in this binary shares.
+/// A restore with another password is refused, and a wrong subcommand or a
+/// missing argument gets the syntax line.
+#[tokio::test]
+async fn backup_export_then_import_restores_the_stored_sites_under_the_backup_password() {
+    use zeroize::Zeroizing;
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let config_dir = tmp.path().join("config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    let bundle = tmp.path().join("bundle.sshboss");
+    let bundle_text = bundle.display().to_string().replace('\\', "/");
+    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    // A restore needs an unlocked password vault (the store's protection is
+    // what the restore re-wraps), which is the vault the embedding app
+    // unlocks and hands the interpreter; the standalone default vault is
+    // refused, and the refusal is checked first.
+    let (ok, out) = run_line(&mut interp, "backup export").await;
+    assert!(!ok && out.contains("Syntax: backup export <file> | import <file>."), "{out}");
+    let (ok, out) = run_line(&mut interp, "backup copy somewhere").await;
+    assert!(!ok && out.contains("Syntax: backup export <file> | import <file>."), "{out}");
+    let (ok, out) = run_line(&mut interp, &format!("backup export {bundle_text}")).await;
+    assert!(!ok, "without the independent password the export is refused: {out}");
+    assert!(out.contains("Set SSHBOSS_BACKUP_PASSWORD"), "{out}");
+    let vault = std::sync::Arc::new(sshboss_platform::password_vault::PasswordSecretVault::new());
+    vault
+        .unlock_or_setup(&config_dir, "the console vault passphrase", &sshboss_platform::NativeSecretVault::new())
+        .expect("the password vault unlocks in the configuration directory");
+    interp.set_secret_vault(vault.clone());
+    interp.set_backup_password(Zeroizing::new("independent-backup-passphrase".to_string()));
+    let (ok, out) = run_line(&mut interp, "savesession demo -host=demo.example.com -username=alice -password=hush-hush").await;
+    assert!(ok, "the site is stored: {out}");
+    let (ok, out) = run_line(&mut interp, &format!("backup export {bundle_text}")).await;
+    assert!(ok, "the export runs: {out}");
+    assert!(out.contains(&format!("Full backup exported to '{bundle_text}'.")), "{out}");
+    let bytes = std::fs::read(&bundle).expect("the bundle is written");
+    assert!(bytes.len() > 64, "the bundle holds more than a header: {} bytes", bytes.len());
+    assert!(!bytes.windows(9).any(|window| window == b"hush-hush"), "the password is not in the bundle in the clear");
+    let (ok, out) = run_line(&mut interp, "rmsession demo").await;
+    assert!(ok, "the site is removed: {out}");
+    let store = SessionStore::load_from_dir(&config_dir, vault.as_ref()).expect("the store loads");
+    assert!(store.find("demo").is_none(), "the site is gone before the restore");
+
+    // The standalone interpreter - the default vault, no password vault - is
+    // refused a restore, with the reason.
+    let mut standalone = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    standalone.set_backup_password(Zeroizing::new("independent-backup-passphrase".to_string()));
+    let (ok, out) = run_line(&mut standalone, &format!("backup import {bundle_text}")).await;
+    assert!(!ok && out.contains("An unlocked password vault is required to restore a full backup."), "{out}");
+
+    let mut other = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    other.set_secret_vault(vault.clone());
+    other.set_backup_password(Zeroizing::new("a-different-passphrase".to_string()));
+    let (ok, out) = run_line(&mut other, &format!("backup import {bundle_text}")).await;
+    assert!(!ok, "a restore under another password is refused: {out}");
+    assert!(out.contains("Cannot restore backup from"), "{out}");
+
+    let (ok, out) = run_line(&mut interp, &format!("backup import {bundle_text}")).await;
+    assert!(ok, "the restore runs: {out}");
+    assert!(out.contains(&format!("Full backup restored from '{bundle_text}'.")), "{out}");
+    let store = SessionStore::load_from_dir(&config_dir, vault.as_ref()).expect("the store loads");
+    let site = store.find("demo").expect("the restore brought the site back").clone();
+    assert_eq!(site.password.as_deref(), Some("hush-hush"), "with its password");
+    assert!(site.password_error.is_none(), "{:?}", site.password_error);
+}
+/// `versions` is the console command the S3 object-versions addition
+/// named without a case: the S3-only refusal on any other session, the
+/// syntax line, the empty answer, and the listing itself - two uploads of
+/// one object through the interpreter against the upstream suite's S3
+/// fixture, whose version ids are deliberately URL-hostile, listed newest
+/// first with the latest marked and the older one a plain version, each
+/// with its own size.
+#[tokio::test]
+async fn versions_lists_an_s3_objects_versions_through_the_interpreter() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    struct Server(std::process::Child);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let config_dir = tmp.path().join("config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests");
+    let python = if Path::new("/usr/bin/python3").exists() { "/usr/bin/python3" } else { "python" };
+    let mut child = Command::new(python)
+        .arg(tests.join("TestS3Server.py"))
+        .env("SSHBOSS_TEST_PORT", "0")
+        // The seed creates the 'photos' bucket the site's directory names,
+        // so 'open' finds it there before the first upload.
+        .env("SSHBOSS_TEST_SEED", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the S3 fixture starts");
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let port: u16 = line.trim().strip_prefix("READY ").expect("the fixture names its port").parse().unwrap();
+    let server = Server(child);
+
+    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    let (ok, out) = run_line(&mut interp, "versions").await;
+    assert!(!ok, "with no session open the command is refused: {out}");
+    let (ok, out) = run_line(&mut interp, "versions -all").await;
+    assert!(!ok && out.contains("Syntax: versions [<object-or-prefix>]"), "{out}");
+    let (ok, out) = run_line(&mut interp, &format!("open s3://AKIDTEST:testsecret42@127.0.0.1:{port}/photos -hostkey=*")).await;
+    assert!(ok, "the S3 site opens against the fixture: {out}");
+
+    let local = tmp.path().join("notes.txt");
+    let local_text = local.display().to_string().replace('\\', "/");
+    std::fs::write(&local, b"first").unwrap();
+    let (ok, out) = run_line(&mut interp, &format!("put {local_text} /photos/notes.txt")).await;
+    assert!(ok, "the first upload: {out}");
+    std::fs::write(&local, b"second, longer").unwrap();
+    let (ok, out) = run_line(&mut interp, &format!("put {local_text} /photos/notes.txt")).await;
+    assert!(ok, "the second upload: {out}");
+    let (ok, out) = run_line(&mut interp, "versions /photos/notes.txt").await;
+    assert!(ok, "{out}");
+    assert!(out.contains("Object versions for '/photos/notes.txt':"), "{out}");
+    let rows: Vec<&str> = out.lines().filter(|row| row.contains("notes.txt") && !row.starts_with("Object versions")).collect();
+    assert_eq!(rows.len(), 2, "two uploads, two versions: {out}");
+    assert!(rows[0].starts_with("latest") && rows[0].contains("  14  "), "the newest first, marked latest, with its size: {out}");
+    assert!(rows[1].starts_with("version") && rows[1].contains("  5  "), "then the older one as a plain version: {out}");
+    let ids: Vec<&str> = rows
+        .iter()
+        .map(|row| row.split_whitespace().nth(2).expect("the version id column"))
+        .collect();
+    assert_ne!(ids[0], ids[1], "each version has its own id: {out}");
+    assert!(ids.iter().all(|id| id.starts_with('v') && id.contains('%')), "the fixture's URL-hostile ids come through as they are: {out}");
+    // An object nobody uploaded has no versions, and the command says so
+    // rather than failing: the bucket exists now.
+    let (ok, out) = run_line(&mut interp, "versions /photos/absent.bin").await;
+    assert!(ok, "{out}");
+    assert!(out.contains("No S3 object versions found for '/photos/absent.bin'."), "{out}");
+    drop(server);
+}
+/// The `-versionid=` switch on `get` and `rm`, and the per-version staging
+/// the S3 object-versions addition named without a case: a specific version
+/// downloads as it was and the plain download still gets the newest; a
+/// version that does not exist is refused as such; and two versions of one
+/// object downloaded to one destination with `-resume` keep separate stages
+/// - the fixture drops the first version's download once, after 32 KiB, and
+/// the second version's download neither continues nor consumes that
+/// partial, while the first version's next download resumes from it to the
+/// whole (the consumed checkpoint stays, as the resume routines leave it).
+/// `rm` with the switch deletes that version alone, and the listing then
+/// shows the other as the latest.
+#[tokio::test]
+async fn get_and_rm_honour_versionid_and_two_versions_keep_separate_resume_stages() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    struct Server(std::process::Child);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let config_dir = tmp.path().join("config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests");
+    let python = if Path::new("/usr/bin/python3").exists() { "/usr/bin/python3" } else { "python" };
+    let mut child = Command::new(python)
+        .arg(tests.join("TestS3Server.py"))
+        .env("SSHBOSS_TEST_PORT", "0")
+        .env("SSHBOSS_TEST_SEED", "1")
+        // The first GET of this object is dropped after 32 KiB, once.
+        .env("SSHBOSS_TEST_DROP_ONCE", "/photos/big.bin")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the S3 fixture starts");
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let port: u16 = line.trim().strip_prefix("READY ").expect("the fixture names its port").parse().unwrap();
+    let server = Server(child);
+    let tmp_text = tmp.path().display().to_string().replace('\\', "/");
+
+    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    let (ok, out) = run_line(&mut interp, &format!("open s3://AKIDTEST:testsecret42@127.0.0.1:{port}/photos -hostkey=*")).await;
+    assert!(ok, "the S3 site opens against the fixture: {out}");
+    // The version ids of an object, newest first, as the listing prints them.
+    async fn versions_of(interp: &mut ScriptInterpreter, key: &str) -> Vec<String> {
+        let (ok, out) = run_line(interp, &format!("versions /photos/{key}")).await;
+        assert!(ok, "{out}");
+        out.lines()
+            .filter(|row| row.contains(key) && !row.starts_with("Object versions"))
+            .map(|row| row.split_whitespace().nth(2).expect("the version id column").to_string())
+            .collect()
+    }
+    async fn put(interp: &mut ScriptInterpreter, local: &str, remote: &str) {
+        let (ok, out) = run_line(interp, &format!("put {local} {remote}")).await;
+        assert!(ok, "upload {local}: {out}");
+    }
+
+    let notes = tmp.path().join("notes.txt");
+    std::fs::write(&notes, b"first").unwrap();
+    put(&mut interp, &format!("{tmp_text}/notes.txt"), "/photos/notes.txt").await;
+    std::fs::write(&notes, b"second, longer").unwrap();
+    put(&mut interp, &format!("{tmp_text}/notes.txt"), "/photos/notes.txt").await;
+    let ids = versions_of(&mut interp, "notes.txt").await;
+    assert_eq!(ids.len(), 2, "{ids:?}");
+    let (newest, older) = (ids[0].clone(), ids[1].clone());
+
+    let (ok, out) = run_line(&mut interp, "rm /photos/notes.txt -versionid=").await;
+    assert!(!ok && out.contains("The value of '-versionid' cannot be empty."), "{out}");
+    let (ok, out) = run_line(&mut interp, &format!("get /photos/notes.txt -versionid={older} -versionid={older} {tmp_text}/twice.txt")).await;
+    assert!(!ok && out.contains("Give '-versionid' only once."), "{out}");
+    let (ok, out) = run_line(&mut interp, &format!("get /photos/notes.txt -versionid=no-such-version {tmp_text}/none.txt")).await;
+    assert!(!ok && out.contains("does not exist"), "{out}");
+    assert!(!tmp.path().join("none.txt").exists(), "nothing was written for a version that is not there");
+
+    let (ok, out) = run_line(&mut interp, &format!("get /photos/notes.txt -versionid={older} {tmp_text}/old.txt")).await;
+    assert!(ok, "the older version downloads: {out}");
+    assert_eq!(std::fs::read(tmp.path().join("old.txt")).unwrap(), b"first", "as it was");
+    let (ok, out) = run_line(&mut interp, &format!("get /photos/notes.txt {tmp_text}/new.txt")).await;
+    assert!(ok, "the plain download: {out}");
+    assert_eq!(std::fs::read(tmp.path().join("new.txt")).unwrap(), b"second, longer", "the plain download is the newest version");
+
+    // Two versions of one object, one destination: the stages do not mix.
+    let big = tmp.path().join("big-a.bin");
+    std::fs::write(&big, vec![b'a'; 100 * 1024]).unwrap();
+    put(&mut interp, &format!("{tmp_text}/big-a.bin"), "/photos/big.bin").await;
+    std::fs::write(tmp.path().join("big-b.bin"), vec![b'b'; 100 * 1024]).unwrap();
+    put(&mut interp, &format!("{tmp_text}/big-b.bin"), "/photos/big.bin").await;
+    let big_ids = versions_of(&mut interp, "big.bin").await;
+    assert_eq!(big_ids.len(), 2, "{big_ids:?}");
+    let (big_newest, big_older) = (big_ids[0].clone(), big_ids[1].clone());
+    let stages = || {
+        let mut names: Vec<String> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+            .filter(|name| name.starts_with("big.bin.filepart.v"))
+            .collect();
+        names.sort();
+        names
+    };
+    let (ok, out) = run_line(&mut interp, &format!("get /photos/big.bin -versionid={big_older} -resume {tmp_text}/big.bin")).await;
+    assert!(!ok, "the dropped download fails the command: {out}");
+    assert!(!tmp.path().join("big.bin").exists(), "nothing complete was written");
+    let kept = stages();
+    assert_eq!(kept.len(), 1, "the first version's partial is kept under its own stage: {kept:?}");
+    let kept_path = tmp.path().join(&kept[0]);
+    let kept_len = std::fs::metadata(&kept_path).unwrap().len();
+    assert!(kept_len > 0 && kept_len < 100 * 1024, "a partial, not the whole: {kept_len}");
+
+    let (ok, out) = run_line(&mut interp, &format!("get /photos/big.bin -versionid={big_newest} -resume {tmp_text}/big.bin")).await;
+    assert!(ok, "the newest version downloads whole: {out}");
+    let newest_bytes = std::fs::read(tmp.path().join("big.bin")).unwrap();
+    assert_eq!(newest_bytes, vec![b'b'; 100 * 1024], "every byte is the newest version's: the older version's partial was not continued");
+    assert_eq!(stages(), kept, "the older version's partial is untouched by the newer version's download");
+    assert_eq!(std::fs::metadata(&kept_path).unwrap().len(), kept_len);
+
+    let (ok, out) = run_line(&mut interp, &format!("get /photos/big.bin -versionid={big_older} -resume {tmp_text}/big.bin")).await;
+    assert!(ok, "the older version resumes from its own partial: {out}");
+    assert_eq!(std::fs::read(tmp.path().join("big.bin")).unwrap(), vec![b'a'; 100 * 1024], "resumed to the whole older version");
+    // The checkpoint is the design's to keep: the resume routines never
+    // delete it (the service suite pins that for the verified resume), so
+    // the consumed partial stays beside the finished file, untouched.
+    assert_eq!(stages(), kept, "the consumed checkpoint is neither deleted nor changed: {:?}", stages());
+    assert_eq!(std::fs::metadata(&kept_path).unwrap().len(), kept_len);
+
+    let (ok, out) = run_line(&mut interp, &format!("rm /photos/notes.txt -versionid={newest}")).await;
+    assert!(ok, "the newest version is deleted alone: {out}");
+    let left = versions_of(&mut interp, "notes.txt").await;
+    assert_eq!(left, vec![older.clone()], "the other version remains");
+    let (ok, out) = run_line(&mut interp, "versions /photos/notes.txt").await;
+    assert!(out.lines().any(|row| row.starts_with("latest") && row.contains(&older)), "and is now the latest: {out}");
+    let (ok, out) = run_line(&mut interp, &format!("get /photos/notes.txt -versionid={older} {tmp_text}/after-rm.txt")).await;
+    assert!(ok, "it still downloads: {out}");
+    assert_eq!(std::fs::read(tmp.path().join("after-rm.txt")).unwrap(), b"first");
+
+    // A plain rm of a versioned object leaves a delete marker, and the
+    // listing shows it as such, newest first, with no size.
+    std::fs::write(tmp.path().join("marker.txt"), b"here").unwrap();
+    put(&mut interp, &format!("{tmp_text}/marker.txt"), "/photos/marker.txt").await;
+    let (ok, out) = run_line(&mut interp, "rm /photos/marker.txt").await;
+    assert!(ok, "the plain rm: {out}");
+    let (ok, out) = run_line(&mut interp, "versions /photos/marker.txt").await;
+    assert!(ok, "{out}");
+    let rows: Vec<&str> = out.lines().filter(|row| row.contains("marker.txt") && !row.starts_with("Object versions")).collect();
+    assert_eq!(rows.len(), 2, "a version and a delete marker: {out}");
+    assert!(rows[0].starts_with("delete marker") && rows[0].contains("  -  "), "the marker first, with no size: {out}");
+    assert!(rows[1].starts_with("version") && rows[1].contains("  4  "), "then the version that was there: {out}");
+    drop(server);
+}

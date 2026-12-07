@@ -32,6 +32,13 @@ pub struct EditOptions {
     pub monitor_passes: u32,
     pub monitor_interval_ms: u64,
     pub confirm_upload: bool,
+    /// The user acknowledged the staged SFTP publish for the save (the
+    /// console's `option sftpriskypublish on`, the same acknowledgement a
+    /// `put` needs). Without it a save over SFTP or FTP of a file that
+    /// already exists is refused by the upload guard, exactly as a `put`
+    /// would be: the edit's change check reads the time of day, which is
+    /// not an ownership proof.
+    pub sftp_risky_publish: bool,
 }
 
 impl Default for EditOptions {
@@ -48,6 +55,7 @@ impl Default for EditOptions {
             monitor_passes: 0,
             monitor_interval_ms: 50,
             confirm_upload: false,
+            sftp_risky_publish: false,
         }
     }
 }
@@ -269,6 +277,7 @@ where
         &temp_path,
         &work_dir,
         opts.force,
+        opts.sftp_risky_publish,
         &encode_edited,
         &mut last_uploaded_wire,
         &mut expected_remote_mtime,
@@ -323,6 +332,7 @@ where
             &temp_path,
             &work_dir,
             opts.force,
+            opts.sftp_risky_publish,
             &encode_edited,
             &mut last_uploaded_wire,
             &mut expected_remote_mtime,
@@ -364,6 +374,7 @@ async fn upload_edited_if_changed<E>(
     temp_path: &Path,
     work_dir: &Path,
     force: bool,
+    sftp_risky_publish: bool,
     encode_edited: &E,
     last_wire: &mut Vec<u8>,
     exp_mtime: &mut i64,
@@ -401,6 +412,7 @@ where
         .map_err(|e| format!("Cannot stage encoded upload: {e}"))?;
     let up_flags = TransferFlags {
         preserve_time: false,
+        sftp_risky_publish,
         ..TransferFlags::default()
     };
     upload_single_file(
@@ -411,7 +423,10 @@ where
         logger,
         None,
     )
-    .await?;
+    .await
+    // A refused save leaves the user's edited copy in the work directory,
+    // and the refusal says where, as the two refusals above do.
+    .map_err(|e| format!("{e}; the edited copy is kept at '{}'.", temp_path.display()))?;
     let _ = std::fs::remove_file(&upload_stage_file);
     if let Ok(Some(updated)) = session.stat(remote_path).await {
         if updated.mtime != 0 {
@@ -921,5 +936,114 @@ mod tests {
             .await
             .expect("read the edited file back");
         assert_eq!(read_back, b"caf\xe9\r\nn\xe9w\r\n".to_vec());
+    }
+
+    /// The WebDAV round trip's SFTP twin, through a real protocol session:
+    /// the other SFTP editor cases serve a scratch directory through the
+    /// local session, which proves the editor's own steps and nothing about
+    /// the protocol the row names. Here the session is a `SftpClientSession`
+    /// to the mock SSH server - the SFTP wire for the download, the stat the
+    /// change check reads, the upload and the second session's read-back -
+    /// so the file arrives as Windows-1252 with CRLF over SFTP, the editor
+    /// is given UTF-8 with LF and refuses anything else, and what the second
+    /// session reads back over SFTP is the encoded form with its endings
+    /// preserved. Saving over SFTP is a publish of an existing path, so the
+    /// save needs the acknowledgement a `put` needs: without it the upload
+    /// guard refuses, with the file untouched and the line that says what to
+    /// do; with it the round trip completes. Runs wherever the engine crate's
+    /// tests run.
+    #[tokio::test]
+    async fn edit_round_trips_a_windows_1252_file_through_sftp() {
+        use sshboss_proto::RemoteSession;
+        use sshboss_proto::sftp::SftpClientSession;
+        use sshboss_proto::ssh::SshConnectConfig;
+        use sshboss_test_support::{generate_ed25519_ssh_key, start_mock_ssh_server_with};
+        use sshboss_types::ProtocolScheme;
+        use zeroize::Zeroizing;
+
+        let user_key = generate_ed25519_ssh_key(0xA7, "tester@sshboss");
+        let (port, host_sha256, _md5, _fs) = start_mock_ssh_server_with(
+            0xA8,
+            user_key.private_key.public_key().clone(),
+            false,
+            /* check_file_name */ true,
+            /* copy_data */ true,
+        )
+        .await;
+        let connect = || SshConnectConfig {
+            tab_id: 1,
+            role: "editor".to_string(),
+            host: "127.0.0.1".to_string(),
+            port,
+            username: "tester".to_string(),
+            password: Some(Zeroizing::new("correct-horse-battery".to_string())),
+            pinned_host_key: Some(host_sha256.clone()),
+            ..Default::default()
+        };
+        let session = SftpClientSession::connect(ProtocolScheme::Sftp, &connect(), None, 0)
+            .await
+            .expect("first SFTP session");
+        sshboss_proto::upload_bytes(&session, "/home/tester/notes.txt", b"caf\xe9\r\n", sshboss_proto::TransferRequest::default())
+            .await
+            .expect("seed the Windows-1252 file over SFTP");
+        let opts = EditOptions {
+            editor: utf8_appending_editor(),
+            encoding: "windows-1252".to_string(),
+            eol: "preserve".to_string(),
+            ..EditOptions::default()
+        };
+        let mut messages: Vec<String> = Vec::new();
+        let refused = edit_remote_file(&session, "/home/tester/notes.txt", &opts, &mut logger(), |message| messages.push(message.to_string())).await;
+        let error = refused.expect_err("without the acknowledgement the save is refused by the upload guard");
+        assert!(error.contains("Unguarded SFTP/FTP uploads are disabled"), "{error}");
+        assert!(error.contains("option sftpriskypublish on"), "the refusal says what to do: {error}");
+        assert!(error.contains("; the edited copy is kept at '"), "and where the edited copy is: {error}");
+        let untouched = sshboss_proto::download_bytes(&session, "/home/tester/notes.txt", sshboss_proto::TransferRequest::default())
+            .await
+            .expect("read the file back after the refusal");
+        assert_eq!(untouched, b"caf\xe9\r\n".to_vec(), "the refusal left the file as it was");
+
+        let opts = EditOptions { sftp_risky_publish: true, ..opts };
+        let result = edit_remote_file(&session, "/home/tester/notes.txt", &opts, &mut logger(), |message| messages.push(message.to_string())).await;
+        assert!(result.is_ok(), "{result:?} {messages:?}");
+
+        // What a later session sees is what the server holds, not what the
+        // editor saw: the bytes are the encoded, CRLF form, read over SFTP.
+        let reader = SftpClientSession::connect(ProtocolScheme::Sftp, &connect(), None, 0)
+            .await
+            .expect("second SFTP session");
+        let read_back = sshboss_proto::download_bytes(&reader, "/home/tester/notes.txt", sshboss_proto::TransferRequest::default())
+            .await
+            .expect("read the edited file back over SFTP");
+        assert_eq!(read_back, b"caf\xe9\r\nn\xe9w\r\n".to_vec());
+    }
+
+    /// `editmaxsize` had no case of its own: a file over the limit is
+    /// refused before the editor runs - the refusal names the size, the
+    /// limit and the switch that overrides it, and the file is as it was -
+    /// and `-force` edits it anyway. The `edit` entry in the ledger's
+    /// additions listed the refusal among what it does.
+    #[tokio::test]
+    async fn edit_refuses_a_file_over_editmaxsize_unless_forced() {
+        let root = scratch("editmaxsize");
+        let path = remote_file(&root, "big.txt", b"caf\xc3\xa9\n");
+        let mut opts = EditOptions {
+            editor: utf8_appending_editor(),
+            max_size: 4,
+            ..EditOptions::default()
+        };
+        let mut messages: Vec<String> = Vec::new();
+        let refused = edit_remote_file(&session(&root), "big.txt", &opts, &mut logger(), |message| messages.push(message.to_string())).await;
+        let error = refused.expect_err("a file over the limit is refused");
+        assert_eq!(
+            error,
+            "'big.txt' is 6 bytes, which exceeds 'editmaxsize' (4 bytes); pass '-force' to edit anyway."
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"caf\xc3\xa9\n", "the editor never ran: the file is as it was");
+        opts.force = true;
+        edit_remote_file(&session(&root), "big.txt", &opts, &mut logger(), |message| messages.push(message.to_string()))
+            .await
+            .expect("-force edits the file anyway");
+        assert_eq!(std::fs::read(&path).unwrap(), b"caf\xc3\xa9\nn\xc3\xa9w\n", "the editor appended its line");
     }
 }

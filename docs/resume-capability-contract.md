@@ -16,14 +16,25 @@ paths unless stated otherwise. They do not cover directory resume.
 | GUI verified download resume | Conditional strong ETag | Conditional ETag; confirm version where selected | Explicit per-transfer best-effort approval | Explicit per-transfer best-effort approval | Refused |
 | Ordinary engine download resume | Conditional strong ETag | Conditional ETag/version rules | Explicit best-effort approval | Explicit best-effort approval | Not implied by native-file API |
 | GUI upload resume | Refused | Refused | Refused | Refused | Refused |
-| Guarded FTP/SFTP upload resume | Not this path | Not this path | Refused | Refused | Not this path |
+| Guarded FTP/SFTP upload resume | Not this path | Not this path | Refused: the stage is the server's to name (`STOU`), so a retry cannot find it again | Refused as a fresh publish; resumable only as the acknowledged staged publish below | Not this path |
+| Acknowledged staged SFTP publish resume (`-resume` under `sftpriskypublish`) | Not this path | Not this path | Not this path | Explicit per-transfer best-effort approval; the stage is `<destination>.filepart`, a found smaller stage is continued only after `verify_partial_prefix` compared every byte with the local source through the session's own `verify_prefix_if_match`, and a stage of other bytes is discarded and the whole file written again (audit 49700ea, L4) | Not this path |
 | Internal S3 multipart retry | Not this path | Matching part digests, source length and endpoint/account checkpoint scope | Not this path | Not this path | Not implied |
 | ASCII resume / directory resume | Refused | Refused | Refused | Refused | Refused |
 
 SCP/SSH-shell transfers have no resume promise in this contract; retain the
-existing refusal/capability policy. Fresh upload and append are different
-operations and cannot be used to bypass a resume refusal. Internal multipart
-retry is not GUI upload resume or a multi-process checkpoint ownership guarantee.
+existing refusal/capability policy. The acknowledged SFTP publish's resume is
+the one upload resume this contract has, and it keeps the invariants below as
+follows: the approval is bound to the operation and to the stage's identity
+tag (its size and time as the session reads them), a fresh stage is created
+exclusively, a stage that fails the comparison is never published, and nothing
+pins the stage or the local source against changing during the rest of the
+upload - which is why the approval is explicit and the mode best-effort. The
+FTP publish keeps its fresh-copy refusal for the reason in its row: a
+client-named stage would need an exclusive create FTP does not have, and two
+concurrent publishes of one destination would share it. Fresh upload and
+append are different operations and cannot be used to bypass a resume
+refusal. Internal multipart retry is not GUI upload resume or a multi-process
+checkpoint ownership guarantee.
 
 ## Invariants for every proposed extension
 

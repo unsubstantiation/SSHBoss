@@ -5,6 +5,7 @@
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use zeroize::Zeroizing;
 use std::time::Duration;
 
 use sshboss_i18n::{CatalogDomain, translate, translate_with};
@@ -180,7 +181,7 @@ const SCRIPT_COMMAND_HELPS: &[(&str, &str)] = &[
     ("echo", "echo <message>\n  Prints the message."),
     (
         "edit",
-        "edit <file>\n  Downloads the file, opens it in the configured editor and\n  uploads it back when it changed.",
+        "edit <file>\n  Downloads the file, opens it in the configured editor and\n  uploads it back when it changed. Saving an existing file over\n  SFTP needs 'option sftpriskypublish on', as a 'put' does.",
     ),
     ("exit", "exit\n  Ends the session and exits."),
     (
@@ -416,6 +417,9 @@ pub struct ScriptInterpreter {
     cfg: ScriptRunConfig,
     logger: SessionLogger,
     secret_vault: Option<Arc<dyn SecretVault>>,
+    /// The backup password an embedder set with `set_backup_password`;
+    /// `backup` falls back to `SSHBOSS_BACKUP_PASSWORD` when it is None.
+    backup_password: Option<Zeroizing<String>>,
     console: Option<ScriptConsoleSink>,
     /// The slot this interpreter adopted from a tab the user already opened,
     /// so `ls` on the active tab lists that tab's directory, not the
@@ -449,6 +453,7 @@ impl ScriptInterpreter {
             cfg,
             logger,
             secret_vault: None,
+            backup_password: None,
             console: None,
             adopted_slot: None,
             local_cwd,
@@ -476,6 +481,15 @@ impl ScriptInterpreter {
     /// the standalone OS vault implementation.
     pub fn set_secret_vault(&mut self, vault: Arc<dyn SecretVault>) {
         self.secret_vault = Some(vault);
+    }
+
+    /// Sets the independent backup password `backup export`/`import` uses
+    /// instead of `SSHBOSS_BACKUP_PASSWORD`. An embedder that already holds
+    /// the password in memory - a GUI that asked for it, or a case that would
+    /// otherwise race every other test in the binary through the process
+    /// environment - passes it here.
+    pub fn set_backup_password(&mut self, password: Zeroizing<String>) {
+        self.backup_password = Some(password);
     }
 
     pub fn set_console(&mut self, sink: ScriptConsoleSink) {
@@ -2522,8 +2536,13 @@ impl ScriptInterpreter {
         }
         let path = std::path::PathBuf::from(expand_tilde(&args[1]));
         // Keep passphrases out of command text, history, and status messages.
-        let password = zeroize::Zeroizing::new(std::env::var("SSHBOSS_BACKUP_PASSWORD")
-            .map_err(|_| "Set SSHBOSS_BACKUP_PASSWORD to an independent backup password (6 or more bytes).".to_string())?);
+        let password = match self.backup_password.clone() {
+            Some(password) => password,
+            None => match std::env::var("SSHBOSS_BACKUP_PASSWORD") {
+                Ok(value) => Zeroizing::new(value),
+                Err(_) => return Err("Set SSHBOSS_BACKUP_PASSWORD to an independent backup password (6 or more bytes).".to_string()),
+            },
+        };
         let vault_override = self.secret_vault.clone();
         let default_vault = sshboss_platform::NativeSecretVault::new();
         let vault: &dyn SecretVault = vault_override.as_deref().unwrap_or(&default_vault);
@@ -5342,6 +5361,10 @@ impl ScriptInterpreter {
             editor: self.editor_cmd.clone(),
             max_size: self.edit_max_size,
             confirm_upload: self.is_interactive_confirm(),
+            // Saving over SFTP is a publish of an existing path: it needs the
+            // same acknowledgement a `put` does, and without it the upload
+            // guard refuses with the line that says so.
+            sftp_risky_publish: self.sftp_risky_publish,
             ..EditOptions::default()
         };
         let mut paths = Vec::new();

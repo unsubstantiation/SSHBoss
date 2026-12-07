@@ -29,6 +29,7 @@ use sshboss_engine::text_mode::EolStyle;
 use sshboss_engine::script::{BatchMode, ScriptInterpreter, ScriptRunConfig};
 use sshboss_engine::url_and_raw::ParsedSiteSpec;
 use sshboss_engine::xml_log::SessionLogger;
+use sshboss_proto::proxy::{ProxyConfig, ProxyKind};
 use sshboss_proto::sftp::SftpClientSession;
 use sshboss_proto::ssh::SshConnectConfig;
 use sshboss_proto::{download_bytes, upload_bytes, RemoteSession, TransferRequest};
@@ -1508,4 +1509,177 @@ async fn sftp_resume_prefix_verification_obeys_speed_limit() {
     assert!(start.elapsed() >= Duration::from_millis(220), "SFTP prefix verification ignored speed limit");
     assert!(prefix.is_empty());
     sftp.close().await.unwrap();
+}
+
+/// The relay a `ProxyMethod=Cmd` session spawns from `ProxyLocalCommand`:
+/// the platform runs the template through a shell and uses the command's
+/// stdio as the tunnel. `os.read` returns what is there, so the SSH
+/// handshake's short packets travel at once instead of waiting for a full
+/// buffer.
+const COMMAND_RELAY: &str = r#"
+import os, socket, sys, threading
+host, port = sys.argv[1], int(sys.argv[2])
+upstream = socket.create_connection((host, port))
+def pump():
+    while True:
+        data = os.read(0, 4096)
+        if not data:
+            break
+        upstream.sendall(data)
+threading.Thread(target=pump, daemon=True).start()
+while True:
+    data = upstream.recv(4096)
+    if not data:
+        break
+    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.flush()
+"#;
+
+/// `sessions.proxy-settings` said the Telnet and local-command proxy kinds
+/// "have no live server here". The proto suite drives the dialer's own
+/// bytes through a relay of each kind; this case drives a whole SFTP
+/// session through a spawned command - the SSH handshake, the
+/// authentication, the subsystem request and the listing all cross the
+/// command's stdio - and then the interpreter lists what the server holds
+/// through it, and a second listing shows a file the first session wrote
+/// through the same command. The relay is told the destination by the
+/// platform's own substitution, from the session's host and port.
+#[tokio::test]
+async fn test_an_sftp_session_runs_through_a_local_command_proxy() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let user_key = generate_ed25519_ssh_key(0x91, "tester@sshboss");
+    let (port, host_sha256, _md5, _fs) = start_mock_ssh_server_with(
+        0x92,
+        user_key.private_key.public_key().clone(),
+        false,
+        /* check_file_name */ true,
+        /* copy_data */ true,
+    )
+    .await;
+    // The template runs through `/bin/sh -c` on Unix and `cmd /C` on
+    // Windows, and the latter strips the first and last quote of a line
+    // that starts with one, so only the Unix template quotes. The script
+    // goes beside the test binary, a path without spaces on every runner.
+    let python = if Path::new("/usr/bin/python3").exists() { "/usr/bin/python3" } else { "python" };
+    let script = std::env::current_exe()
+        .expect("the test binary's path")
+        .parent()
+        .expect("the test binary's directory")
+        .join(format!("sshboss-cmd-proxy-relay-{}.py", std::process::id()));
+    std::fs::write(&script, COMMAND_RELAY).expect("the relay script");
+    #[cfg(unix)]
+    let template = format!("\"{python}\" \"{}\" %host %port", script.display());
+    #[cfg(not(unix))]
+    let template = format!("{python} {} %host %port", script.display());
+    let cfg = SshConnectConfig {
+        tab_id: 1,
+        role: "destination".to_string(),
+        host: "127.0.0.1".to_string(),
+        port,
+        username: "tester".to_string(),
+        password: Some(Zeroizing::new("correct-horse-battery".to_string())),
+        pinned_host_key: Some(host_sha256.clone()),
+        proxy: Some(ProxyConfig {
+            kind: ProxyKind::LocalCommand,
+            command: Some(template),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let connect = SftpClientSession::connect(ProtocolScheme::Sftp, &cfg, None, 0).await;
+    let sftp = match connect {
+        Ok(sftp) => Arc::new(sftp),
+        Err(error) => {
+            let _ = std::fs::remove_file(&script);
+            panic!("the SFTP session did not come up through the spawned command: {error}");
+        }
+    };
+    sftp.mkdir("/home/tester/by-command").await.expect("mkdir through the command");
+    seed_remote(&sftp, "/home/tester/by-command/through-the-command.txt", b"listed\n", None).await;
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    adopt(&mut interp, Arc::clone(&sftp), tmp.path());
+    let (ok, out) = run_line_captured(&mut interp, "ls /home/tester/by-command").await;
+    let _ = std::fs::remove_file(&script);
+    assert!(ok, "ls through the command failed: {out}");
+    assert!(out.contains("through-the-command.txt"), "the listing through the command names the file: {out}");
+    sftp.close().await.unwrap();
+}
+
+/// `md` is `mkdir`, `del` is `rm`, `sync` is `synchronize`, and `attr`
+/// prints the attribute block a `stat` carries - none of which had a case
+/// driving it through the interpreter. Each runs here against the mock
+/// server, and the `sync` alias is compared with the canonical command's
+/// own preview rather than trusted.
+#[tokio::test]
+async fn test_the_md_del_and_sync_aliases_and_attr_run_against_a_server() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let (sftp, _fp) = connect_mock(0x61, 0x62).await;
+    seed_remote(&sftp, "/home/tester/gone.txt", b"0123456789", None).await;
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    adopt(&mut interp, Arc::clone(&sftp), tmp.path());
+
+    let (ok, out) = run_line_captured(&mut interp, "md /home/tester/made-by-alias").await;
+    assert!(ok, "md makes the directory: {out}");
+    assert!(sftp.stat("/home/tester/made-by-alias").await.unwrap().expect("the alias made the directory").is_dir);
+
+    let (ok, out) = run_line_captured(&mut interp, "attr /home/tester/gone.txt").await;
+    assert!(ok, "attr reads the block: {out}");
+    for needle in ["Path:        /home/tester/gone.txt", "Size:        10", "SizeBytes:   10", "Permissions: "] {
+        assert!(out.contains(needle), "the attribute block has '{needle}': {out}");
+    }
+
+    let (ok, out) = run_line_captured(&mut interp, "del /home/tester/gone.txt").await;
+    assert!(ok, "del removes the file: {out}");
+    assert!(sftp.stat("/home/tester/gone.txt").await.unwrap().is_none(), "the alias removed the file");
+
+    fs::create_dir_all(tmp.path().join("alias-sync")).unwrap();
+    fs::write(tmp.path().join("alias-sync").join("new.txt"), b"by alias\n").unwrap();
+    sftp.mkdir("/home/tester/alias-sync").await.expect("remote sync root");
+    let (ok, canonical) = run_line_captured(&mut interp, "synchronize remote -preview ./alias-sync /home/tester/alias-sync").await;
+    assert!(ok, "the canonical preview runs: {canonical}");
+    assert!(canonical.contains("new.txt"), "the preview names the file: {canonical}");
+    let (ok, alias) = run_line_captured(&mut interp, "sync remote -preview ./alias-sync /home/tester/alias-sync").await;
+    assert!(ok, "the alias preview runs: {alias}");
+    assert_eq!(alias, canonical, "'sync' is 'synchronize'");
+    sftp.close().await.unwrap();
+}
+
+/// `savesession` stores a site under a name and `open <name>` resolves it:
+/// the host, port, username and encrypted password the store holds are
+/// what the connection is made with. The mock SSH server is the site, so
+/// the resolution ends in a session that lists - the proof that the store
+/// and the open agree on what the name means. The password is not in the
+/// store's file in the clear, and a name nothing stored is refused by name.
+#[tokio::test]
+async fn test_open_by_name_resolves_a_stored_site_to_the_mock_server() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let config_dir = tmp.path().join("config");
+    fs::create_dir_all(&config_dir).unwrap();
+    let user_key = generate_ed25519_ssh_key(0x71, "tester@sshboss");
+    let (port, host_sha256, _md5, _fs) = start_mock_ssh_server_with(
+        0x72,
+        user_key.private_key.public_key().clone(),
+        false,
+        /* check_file_name */ true,
+        /* copy_data */ true,
+    )
+    .await;
+    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    let (ok, out) = run_line_captured(
+        &mut interp,
+        &format!("savesession mock sftp://tester@127.0.0.1:{port}/ -password=correct-horse-battery"),
+    )
+    .await;
+    assert!(ok, "the site is stored: {out}");
+    let text = fs::read_to_string(config_dir.join("sessions.ini")).expect("the store is readable");
+    assert!(!text.contains("correct-horse-battery"), "the password is not stored in the clear: {text}");
+
+    let (ok, out) = run_line_captured(&mut interp, &format!("open mock -hostkey={host_sha256}")).await;
+    assert!(ok, "open by name resolves the stored site: {out}");
+    let (ok, out) = run_line_captured(&mut interp, "ls /home/tester").await;
+    assert!(ok, "the listing runs through the stored site: {out}");
+    let (ok, out) = run_line_captured(&mut interp, "open nowhere").await;
+    assert!(!ok, "a name nothing stored is refused: {out}");
+    let (ok, out) = run_line_captured(&mut interp, "exit").await;
+    assert!(ok, "exit: {out}");
 }
