@@ -1,5 +1,7 @@
 # Incomplete-feature audit — `ed3ed0c`
 
+> **Superseded on 2026-12-07 by [the audit at 23b3acc](incomplete-feature-audit-23b3acc.md).** This document stays for its records; the current chunk list and its execution record live there.
+
 Baseline: `ed3ed0c` (master, the merge of PR #211, which executed every chunk
 of [the a94e9f8 audit](incomplete-feature-audit-a94e9f8.md) but I4, carried).
 Branch `arena/0e005a1b-sshboss`, pull request #212. This is a source-level
