@@ -181,8 +181,11 @@ function Assert-DirectoryUnchanged {
 try {
     Start-App
     # The packaged IPC entry point must be the authenticated loopback activation
-    # socket only, before any vault exists.
-    & "$PSScriptRoot/check_windows_native_listeners.ps1" -ProcessId $app.Id -ConfigDir $configDir
+    # socket only, before any vault exists. Each of the three audits below
+    # samples the tree for three seconds as well as at the idle moment, so a
+    # listener a child opens just after the window appears is caught (audit
+    # 23b3acc, K3) - the window the Linux smoke gives its walk.
+    & "$PSScriptRoot/check_windows_native_listeners.ps1" -ProcessId $app.Id -ConfigDir $configDir -Watch 3
     if (Test-Path -LiteralPath $vault) { throw 'A fresh install unexpectedly created a vault before setup' }
     Set-ControlText 'Vault password' 'correctVaultPass9'
     Set-ControlText 'Confirm vault password' 'correctVaultPass9'
@@ -219,7 +222,7 @@ try {
     Start-App
     # The restarted instance listener must still be private, and a second launch
     # must activate through it instead of opening another port or window.
-    & "$PSScriptRoot/check_windows_native_listeners.ps1" -ProcessId $app.Id -ConfigDir $configDir
+    & "$PSScriptRoot/check_windows_native_listeners.ps1" -ProcessId $app.Id -ConfigDir $configDir -Watch 3
     if ($stale) {
         $fresh = @((Get-Content -LiteralPath $record -Raw).Trim() -split '\s+')
         if ($fresh[1] -eq $stale[1]) { throw 'A restarted instance reused the previous activation token' }
@@ -229,7 +232,7 @@ try {
     if ($second.ExitCode -ne 0) { throw "The second instance exited $($second.ExitCode) instead of activating the primary" }
     $app.Refresh()
     if ($app.HasExited) { throw 'The primary instance exited when a second instance activated it' }
-    & "$PSScriptRoot/check_windows_native_listeners.ps1" -ProcessId $app.Id -ConfigDir $configDir
+    & "$PSScriptRoot/check_windows_native_listeners.ps1" -ProcessId $app.Id -ConfigDir $configDir -Watch 3
     if (Test-LockHeld) { throw 'Vault unlocked before a password was supplied' }
     Set-ControlText 'Vault password' 'wrongVaultPass9'
     Click-Control 'Unlock vault' 'Button'

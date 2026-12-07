@@ -20809,7 +20809,6 @@ mod tests {
         assert_eq!(sshboss_proto::download_bytes(session, "/tree-upload/nested/data.txt", Default::default()).await.unwrap(), b"upload tree");
     }
 
-    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn live_webdav_cross_server_trees() {
         if std::env::var_os("SSHBOSS_LIVE_WEBDAV").is_none() { return; }
@@ -20821,7 +20820,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestDavServer.py");
-        let child = Command::new("/usr/bin/python3").arg(path).env("SSHBOSS_TEST_PORT", "0")
+        let child = Command::new(python3()).arg(path).env("SSHBOSS_TEST_PORT", "0")
             .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
         let mut server = Server(child);
         let mut line = String::new();
@@ -20837,7 +20836,6 @@ mod tests {
 
     /// Service routes against an actual loopback WebDAV server: one-way
     /// synchronization, encoded editing/search, and a broken TCP delete.
-    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn live_webdav_sync_encoding_and_interrupted_delete() {
         if std::env::var_os("SSHBOSS_LIVE_WEBDAV").is_none() { return; }
@@ -20850,7 +20848,7 @@ mod tests {
         std::fs::create_dir_all(local.join("nested")).unwrap();
         std::fs::write(local.join("nested/file.txt"), b"sync contents").unwrap();
         let server_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestDavServer.py");
-        let child = Command::new("/usr/bin/python3").arg(server_path)
+        let child = Command::new(python3()).arg(server_path)
             .env("SSHBOSS_TEST_PORT", "0").env("SSHBOSS_TEST_DROP_DELETE", "/partial/b.txt")
             .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
         let mut server = Server(child);
@@ -23177,7 +23175,6 @@ mod tests {
     /// the same session, never reconnected - removes the rest and the
     /// collection. The FTP and SFTP cases above need the tab back first;
     /// this one is the contrast that says which protocols do.
-    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn live_webdav_queued_delete_retries_on_the_same_session() {
         if std::env::var_os("SSHBOSS_LIVE_WEBDAV").is_none() { return; }
@@ -23189,7 +23186,7 @@ mod tests {
         let local = tmp.path().join("local");
         std::fs::create_dir_all(&local).unwrap();
         let server_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestDavServer.py");
-        let child = Command::new("/usr/bin/python3").arg(server_path)
+        let child = Command::new(python3()).arg(server_path)
             .env("SSHBOSS_TEST_PORT", "0").env("SSHBOSS_TEST_DROP_DELETE", "/partial/b.txt")
             .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
         let mut server = Server(child);
@@ -23225,6 +23222,67 @@ mod tests {
         let done = wait_for_task(&svc, "Completed").await;
         assert_eq!(done["delete_removed"].as_u64().unwrap_or(0), 4, "b.txt, d.txt, sub and partial: {done}");
         assert!(session.stat("/partial").await.unwrap().is_none(), "the retry removed the collection");
+        assert!(Arc::ptr_eq(&session, svc.state.lock().unwrap().tabs.get(&id).unwrap().remote.as_ref().unwrap()), "the tab was never reconnected");
+    }
+
+    /// S3 is per-request like WebDAV, over a signed TLS loopback: the fixture
+    /// shuts the connection down on the first successful DELETE of a marked
+    /// key (`SSHBOSS_TEST_DROP_DELETE`), after the store removed the object
+    /// and before a byte of the reply - so the client counted the removal
+    /// before it while two objects are gone. The queued delete fails with one
+    /// removal counted, and the retry alone - on the same session, never
+    /// reconnected - removes the rest and the folder marker. The fixture was
+    /// run here against a signed client before the case was written against
+    /// it: PUT, PUT, the dropped DELETE, a 204 the second time, and a 404 for
+    /// the object the drop took.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn live_s3_queued_delete_retries_on_the_same_session() {
+        if std::env::var_os("SSHBOSS_LIVE_S3").is_none() { return; }
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        struct Server(std::process::Child);
+        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        let tmp = tempfile::tempdir().unwrap();
+        let local = tmp.path().join("local");
+        std::fs::create_dir_all(&local).unwrap();
+        let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests");
+        let child = Command::new("/usr/bin/python3").arg(tests.join("TestS3Server.py"))
+            .env("SSHBOSS_TEST_PORT", "0").env("SSHBOSS_TEST_SEED", "1").env("SSHBOSS_TEST_DROP_DELETE", "/photos/partial/b.txt")
+            .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let mut server = Server(child);
+        let mut line = String::new();
+        BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let port: u16 = line.trim().strip_prefix("READY ").expect("S3 server failed to start").parse().unwrap();
+        let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+        let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
+        let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": tests.join("fixtures/s3-server-cert.pem"), "local_dir": local.to_string_lossy(), "initial_dir": "/photos"}}))).await;
+        assert_eq!(open.status, 200, "{}", open.payload);
+        let id = open.payload["tab"]["id"].as_u64().unwrap();
+        let session = svc.state.lock().unwrap().tabs.get(&id).unwrap().remote.as_ref().unwrap().clone();
+        session.mkdir("/photos/partial").await.unwrap();
+        for (path, data) in [("/photos/partial/a.txt", b"a".as_slice()), ("/photos/partial/b.txt", b"b".as_slice()), ("/photos/partial/c.txt", b"c".as_slice())] {
+            sshboss_proto::upload_bytes(session.as_ref(), path, data, Default::default()).await.unwrap();
+        }
+        let reply = svc.dispatch_async(request("/api/remote/delete", json!({"tab": id, "remote_dir": "/photos", "names": ["partial"], "recursive": true}))).await;
+        assert_eq!(reply.status, 200, "{}", reply.payload);
+        assert_eq!(reply.payload["queued"], json!(["partial"]), "{}", reply.payload);
+        let task_id = reply.payload["task_ids"][0].as_u64().expect("the queued delete names its row");
+        // a.txt's answer arrived and was counted; b.txt was removed and its
+        // answer never came; c.txt was not attempted.
+        let failed = wait_for_task(&svc, "Failed").await;
+        assert_eq!(failed["direction"], "delete", "{failed}");
+        assert_eq!(failed["delete_removed"].as_u64().unwrap_or(0), 1, "{failed}");
+        assert!(failed["retry_blocked_reason"].is_null(), "a stopped delete is retryable: {failed}");
+        assert!(session.stat("/photos/partial/a.txt").await.unwrap().is_none());
+        assert!(session.stat("/photos/partial/b.txt").await.unwrap().is_none(), "the object the drop took is gone from the store");
+        assert!(session.stat("/photos/partial/c.txt").await.unwrap().is_some());
+        // No reconnect: the tab's session is the one that failed, and the
+        // retry signs its own requests over its own connections.
+        assert!(svc.queue.retry(task_id));
+        let done = wait_for_task(&svc, "Completed").await;
+        assert_eq!(done["delete_removed"].as_u64().unwrap_or(0), 2, "c.txt and the folder marker: {done}");
+        assert!(session.stat("/photos/partial").await.unwrap().is_none(), "the retry removed the folder");
         assert!(Arc::ptr_eq(&session, svc.state.lock().unwrap().tabs.get(&id).unwrap().remote.as_ref().unwrap()), "the tab was never reconnected");
     }
 
@@ -24868,6 +24926,13 @@ mod tests {
     /// Waits for the newest queue task to land on `want` (`Completed` or
     /// `Failed`) and returns its row; the other terminal state panics with
     /// the task's own error, so a failure never reads as a timeout.
+    /// The interpreter the stdlib loopback fixtures run under: `/usr/bin/python3`
+    /// where there is one, `python` on a Windows runner that has only that
+    /// name (audit 23b3acc, K2).
+    fn python3() -> &'static str {
+        if Path::new("/usr/bin/python3").exists() { "/usr/bin/python3" } else { "python" }
+    }
+
     async fn wait_for_task(service: &CommanderService, want: &str) -> Value {
         for _ in 0..500 {
             let (tasks, _) = service.queue.snapshot();
