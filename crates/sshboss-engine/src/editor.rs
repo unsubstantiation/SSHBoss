@@ -731,4 +731,124 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(root);
     }
+
+    /// A WebDAV server on loopback holding the one file the round trip
+    /// edits: PROPFIND answers its size, a fixed time and an ETag derived
+    /// from its bytes, GET returns them and PUT replaces them. That is all
+    /// the edit asks of a server, and it is a real HTTP server rather than
+    /// a local directory, so the bytes cross a wire in both directions.
+    async fn webdav_with(initial: &[u8]) -> (u16, Arc<std::sync::Mutex<Vec<u8>>>) {
+        use axum::body::{Body, Bytes};
+        use axum::extract::State;
+        use axum::http::{HeaderValue, Method, StatusCode};
+        use axum::response::{IntoResponse, Response};
+        use axum::routing::any;
+        use axum::Router;
+
+        fn etag_of(bytes: &[u8]) -> String {
+            let mut hash: u64 = 5381;
+            for byte in bytes {
+                hash = hash.wrapping_mul(33).wrapping_add(u64::from(*byte));
+            }
+            format!("\"{hash:x}\"")
+        }
+
+        async fn dav(
+            State(file): State<Arc<std::sync::Mutex<Vec<u8>>>>,
+            method: Method,
+            bytes: Bytes,
+        ) -> Response {
+            match method.as_str() {
+                "PROPFIND" => {
+                    let current = file.lock().unwrap().clone();
+                    let xml = format!(
+                        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/dav/notes.txt</D:href><D:propstat><D:prop><D:getcontentlength>{}</D:getcontentlength><D:getlastmodified>Sun, 15 Mar 2026 12:00:00 GMT</D:getlastmodified><D:getetag>{}</D:getetag></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>",
+                        current.len(),
+                        etag_of(&current)
+                    );
+                    let mut response = Response::new(Body::from(xml));
+                    *response.status_mut() = StatusCode::MULTI_STATUS;
+                    response.headers_mut().insert(
+                        axum::http::header::CONTENT_TYPE,
+                        HeaderValue::from_static("application/xml; charset=utf-8"),
+                    );
+                    response
+                }
+                "GET" => {
+                    let current = file.lock().unwrap().clone();
+                    let mut response = Response::new(Body::from(current.clone()));
+                    response.headers_mut().insert(
+                        axum::http::header::ETAG,
+                        HeaderValue::from_str(&etag_of(&current)).expect("a plain etag"),
+                    );
+                    response
+                }
+                "PUT" => {
+                    *file.lock().unwrap() = bytes.to_vec();
+                    StatusCode::NO_CONTENT.into_response()
+                }
+                _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+            }
+        }
+
+        let file = Arc::new(std::sync::Mutex::new(initial.to_vec()));
+        let app = Router::new()
+            .route("/dav/notes.txt", any(dav))
+            .with_state(Arc::clone(&file));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("loopback listener");
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, app).await.expect("the fixture serves") });
+        (port, file)
+    }
+
+    /// The editor double of the encoding round trip: it refuses what it is
+    /// given unless it is UTF-8 with LF - the decoded form of a Windows-1252
+    /// CRLF file - and appends a line holding a non-ASCII letter.
+    #[cfg(unix)]
+    fn utf8_appending_editor() -> String {
+        "sh -c 'grep -q \"café\" \"$1\" && ! grep -q \"$(printf \"\\r\")\" \"$1\" && printf \"néw\\n\" >> \"$1\"' editor".to_string()
+    }
+    #[cfg(windows)]
+    fn utf8_appending_editor() -> String {
+        "python -c import(sys);p=sys.argv[1];d=open(p,'rb').read();assert(b'caf\\xc3\\xa9\\n'in(d)and(d.count(b'\\r'))==0);open(p,'ab').write(b'n\\xc3\\xa9w\\n')".to_string()
+    }
+
+    /// A download-edit-upload round trip against a real WebDAV server with a
+    /// chosen encoding: the file arrives as Windows-1252 with CRLF, the
+    /// editor works on UTF-8 with LF, the upload goes back as Windows-1252
+    /// with the endings preserved, and a second session reads those bytes.
+    #[tokio::test]
+    async fn edit_round_trips_a_windows_1252_file_through_webdav() {
+        use sshboss_proto::webdav::{WebDavConnectConfig, WebDavSession};
+        use sshboss_types::ProtocolScheme;
+
+        let wire: &[u8] = b"caf\xe9\r\n";
+        let (port, file) = webdav_with(wire).await;
+        let connect = || WebDavConnectConfig {
+            scheme: ProtocolScheme::Dav,
+            host: "127.0.0.1".into(),
+            port,
+            base_path: "/dav".into(),
+            ..Default::default()
+        };
+        let session = WebDavSession::connect(connect(), None, 0).await.expect("first WebDAV session");
+        let opts = EditOptions {
+            editor: utf8_appending_editor(),
+            encoding: "windows-1252".to_string(),
+            eol: "preserve".to_string(),
+            ..EditOptions::default()
+        };
+        let mut messages: Vec<String> = Vec::new();
+        let result = edit_remote_file(&session, "notes.txt", &opts, &mut logger(), |message| messages.push(message.to_string())).await;
+        assert!(result.is_ok(), "{result:?} {messages:?}");
+        assert_eq!(*file.lock().unwrap(), b"caf\xe9\r\nn\xe9w\r\n".to_vec(), "the upload is Windows-1252 with the CRLF endings the file arrived with");
+
+        // What a later session sees is what the server holds, not what the
+        // editor saw: the bytes are the encoded, CRLF form.
+        let reader = WebDavSession::connect(connect(), None, 0).await.expect("second WebDAV session");
+        let read_back = sshboss_proto::download_bytes(&reader, "notes.txt", sshboss_proto::TransferRequest::default())
+            .await
+            .expect("read the edited file back");
+        assert_eq!(read_back, b"caf\xe9\r\nn\xe9w\r\n".to_vec());
+    }
 }

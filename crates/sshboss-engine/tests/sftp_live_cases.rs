@@ -32,7 +32,7 @@ use sshboss_engine::xml_log::SessionLogger;
 use sshboss_proto::sftp::SftpClientSession;
 use sshboss_proto::ssh::SshConnectConfig;
 use sshboss_proto::{download_bytes, upload_bytes, RemoteSession, TransferRequest};
-use sshboss_test_support::{generate_ed25519_ssh_key, start_mock_ssh_server_with};
+use sshboss_test_support::{generate_ed25519_ssh_key, start_mock_ssh_server_with, MemFs};
 use sshboss_types::ProtocolScheme;
 use zeroize::Zeroizing;
 
@@ -65,8 +65,19 @@ async fn connect_mock_with(
     key_seed: u8,
     copy_data: bool,
 ) -> (Arc<SftpClientSession>, String) {
+    let (sftp, fingerprint, _fs) = connect_mock_fs_with(host_seed, key_seed, copy_data).await;
+    (sftp, fingerprint)
+}
+
+/// Like `connect_mock_with`, keeping the mock's filesystem so a case can
+/// read what the server was asked to write.
+async fn connect_mock_fs_with(
+    host_seed: u8,
+    key_seed: u8,
+    copy_data: bool,
+) -> (Arc<SftpClientSession>, String, Arc<tokio::sync::Mutex<MemFs>>) {
     let user_key = generate_ed25519_ssh_key(key_seed, "tester@sshboss");
-    let (port, host_sha256, _md5, _fs) = start_mock_ssh_server_with(
+    let (port, host_sha256, _md5, fs) = start_mock_ssh_server_with(
         host_seed,
         user_key.private_key.public_key().clone(),
         false,
@@ -87,7 +98,7 @@ async fn connect_mock_with(
     let sftp = SftpClientSession::connect(ProtocolScheme::Sftp, &cfg, None, 0)
         .await
         .expect("connect to the mock SSH server");
-    (Arc::new(sftp), host_sha256)
+    (Arc::new(sftp), host_sha256, fs)
 }
 
 /// Adopts the session in a script interpreter rooted at `local_dir`.
@@ -547,6 +558,80 @@ async fn test_staged_resume_continues_the_staging_file_not_the_old_final() {
         "the original checkpoint remains unchanged"
     );
 
+    sftp.close().await.unwrap();
+}
+
+/// An acknowledged staged SFTP publish asked to resume finds the stage an
+/// interrupted earlier attempt left under the one name a retry can find
+/// again, continues it only after its whole content has been read back and
+/// found to be the local file's first bytes, with the explicit approval a
+/// download resume needs, and then publishes it. Here it is, and only the
+/// bytes after its end are written.
+#[tokio::test]
+async fn test_staged_sftp_publish_resume_continues_a_stage_that_is_the_source_prefix() {
+    use sshboss_engine::transfer::{upload_single_file, TransferFlags};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (sftp, _, server_fs) = connect_mock_fs_with(0x71, 0x72, true).await;
+    let payload = b"0123456789".to_vec();
+    let local = tmp.path().join("resume.bin");
+    fs::write(&local, &payload).unwrap();
+    seed_remote(&sftp, "/resume.bin.filepart", b"01234", None).await;
+    let written_before = server_fs.lock().await.write_bytes;
+
+    let flags = TransferFlags { sftp_risky_publish: true, resume: true, allow_best_effort_resume: true, ..Default::default() };
+    upload_single_file(&*sftp, &local, "/resume.bin", &flags, &mut in_memory_logger(), None).await.unwrap();
+
+    assert_eq!(download_bytes(&*sftp, "/resume.bin", TransferRequest::default()).await.unwrap(), payload);
+    assert_eq!(server_fs.lock().await.write_bytes - written_before, 5, "only the bytes after the stage's end were written");
+    assert!(sftp.stat("/resume.bin.filepart").await.unwrap().is_none(), "the stage was published");
+    sftp.close().await.unwrap();
+}
+
+/// The continuation is the user's explicit call, as it is for a download:
+/// without the approval the resume is refused and the stage, the
+/// destination and the wire are all left alone.
+#[tokio::test]
+async fn test_staged_sftp_publish_resume_needs_the_explicit_approval() {
+    use sshboss_engine::transfer::{upload_single_file, TransferFlags};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (sftp, _, server_fs) = connect_mock_fs_with(0x75, 0x76, true).await;
+    let local = tmp.path().join("resume.bin");
+    fs::write(&local, b"0123456789").unwrap();
+    seed_remote(&sftp, "/resume.bin.filepart", b"01234", None).await;
+    let written_before = server_fs.lock().await.write_bytes;
+
+    let flags = TransferFlags { sftp_risky_publish: true, resume: true, ..Default::default() };
+    let refused = upload_single_file(&*sftp, &local, "/resume.bin", &flags, &mut in_memory_logger(), None).await.unwrap_err();
+    assert!(refused.contains("explicit best-effort resume approval is required"), "{refused}");
+    assert_eq!(server_fs.lock().await.write_bytes - written_before, 0, "nothing was written without the approval");
+    assert_eq!(download_bytes(&*sftp, "/resume.bin.filepart", TransferRequest::default()).await.unwrap(), b"01234", "the stage was left as it was");
+    assert!(sftp.stat("/resume.bin").await.unwrap().is_none(), "nothing was published");
+    sftp.close().await.unwrap();
+}
+
+/// A stage holding other bytes than the local file's first ones - left by an
+/// earlier upload of a different file to the same name - is never spliced in
+/// front of the file: it is discarded and the whole file is written again.
+#[tokio::test]
+async fn test_staged_sftp_publish_resume_discards_a_stage_that_is_not_the_source_prefix() {
+    use sshboss_engine::transfer::{upload_single_file, TransferFlags};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (sftp, _, server_fs) = connect_mock_fs_with(0x73, 0x74, true).await;
+    let payload = b"0123456789".to_vec();
+    let local = tmp.path().join("fresh.bin");
+    fs::write(&local, &payload).unwrap();
+    seed_remote(&sftp, "/fresh.bin.filepart", b"XXXXX", None).await;
+    let written_before = server_fs.lock().await.write_bytes;
+
+    let flags = TransferFlags { sftp_risky_publish: true, resume: true, allow_best_effort_resume: true, ..Default::default() };
+    upload_single_file(&*sftp, &local, "/fresh.bin", &flags, &mut in_memory_logger(), None).await.unwrap();
+
+    assert_eq!(download_bytes(&*sftp, "/fresh.bin", TransferRequest::default()).await.unwrap(), payload);
+    assert_eq!(server_fs.lock().await.write_bytes - written_before, 10, "the whole file was written again");
+    assert!(sftp.stat("/fresh.bin.filepart").await.unwrap().is_none(), "the stale stage was published over");
     sftp.close().await.unwrap();
 }
 

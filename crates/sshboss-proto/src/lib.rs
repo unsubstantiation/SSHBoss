@@ -9,6 +9,7 @@
 //! - `listing`, `ftp`: hardened `MLSD`/`MLST` + Unix/DOS/VMS `LIST` parser and
 //!   async FTP / Explicit FTPS (`ftpes://`) / Implicit FTPS (`ftps://`) engine
 
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -441,6 +442,30 @@ pub trait RemoteSession: Send + Sync {
     }
     async fn readlink(&self, _link_path: &str) -> Result<String, ProtoError> {
         Err(ProtoError::UnsupportedCapability("readlink", self.scheme()))
+    }
+    /// The session's own recursive stream for a directory download, when it
+    /// has one that can be offered safely; `None` leaves the tree to the
+    /// listing walk, which every session supports. `ScpSession` answers
+    /// `Some` unless the peer cannot vouch that the tree holds no symbolic
+    /// link.
+    async fn download_tree_stream(
+        &self,
+        _remote_dir: &str,
+        _local_dir: &Path,
+        _options: &scp::ScpTreeOptions<'_>,
+    ) -> Option<Result<scp::ScpTreeStats, ProtoError>> {
+        None
+    }
+    /// The session's own recursive stream for a directory upload, when it
+    /// has one; `None` leaves the tree to the listing walk. `ScpSession`
+    /// always answers `Some` - an upload follows no remote link.
+    async fn upload_tree_stream(
+        &self,
+        _local_dir: &Path,
+        _remote_dir: &str,
+        _options: &scp::ScpTreeOptions<'_>,
+    ) -> Option<Result<scp::ScpTreeStats, ProtoError>> {
+        None
     }
     async fn exec_command(&self, _command: &str) -> Result<ssh::ExecOutput, ProtoError> {
         Err(ProtoError::UnsupportedCapability("exec", self.scheme()))

@@ -1138,5 +1138,252 @@ class SuiteRegistryTest(unittest.TestCase):
                           if relative not in citable_files})
 
 
+    def test_the_staged_sftp_publish_resume_is_verified_against_the_local_source(self):
+        """Audit 49700ea, L4: the acknowledged SFTP publish can resume, verified.
+
+        The plain SFTP/FTP upload is refused outright and both acknowledged
+        publish modes stage under a name a retry cannot find again, so the
+        only place an upload partial can be continued is the SFTP publish
+        asked to resume: it stages under `<destination>.filepart`, continues
+        a found smaller stage only after the session's prefix verifier has
+        compared every byte with the local source, under the explicit
+        best-effort approval a download resume needs, and discards a stage
+        of other bytes. SCP/SSH publishes and the FTP publish (whose stage
+        is the server's STOU name) refuse a resume in their own words. A
+        plain WebDAV/S3 upload never continues a stage but removes it. The
+        mock SFTP server counts written bytes so the cases tell
+        continuation from a rewrite, and the ledger row cites them.
+        """
+        engine = (ROOT / "crates/sshboss-engine/src/transfer.rs").read_text(encoding="utf-8")
+        support = (ROOT / "crates/sshboss-test-support/src/lib.rs").read_text(encoding="utf-8")
+        sftp_cases = (ROOT / "crates/sshboss-engine/tests/sftp_live_cases.rs").read_text(encoding="utf-8")
+        ftp_cases = (ROOT / "crates/sshboss-engine/tests/ftp_staged_ascii.rs").read_text(encoding="utf-8")
+        helper = engine[engine.index("async fn verify_partial_prefix("):engine.index("/// Resume a supported conditional download")]
+        self.assertIn('let protocol = if session.scheme() == ProtocolScheme::Sftp { "sftp" } else { "ftp" };', helper)
+        self.assertIn("let tag = format!(", helper)
+        self.assertIn('{protocol}:{}:{}\\"", partial.size, partial.mtime);', helper)
+        self.assertIn(".verify_prefix_if_match(partial_path, &tag, partial.size, partial.size, &mut source, None,", helper)
+        upload = engine[engine.index("pub async fn upload_single_file("):engine.index("pub async fn download_directory_recursive(")]
+        publish_start = upload.index("if flags.sftp_risky_publish {")
+        first_refusal = upload.index("if flags.no_clobber || flags.overwrite_etag.is_some() {", publish_start)
+        publish = upload[publish_start:upload.index("if flags.no_clobber || flags.overwrite_etag.is_some() {", first_refusal + 1)]
+        self.assertIn('if flags.resume && session.scheme() != ProtocolScheme::Sftp {\n            return Err("Only an SFTP staged upload can resume; this session\'s cannot.".to_string());', publish)
+        self.assertEqual(publish.count("remote_stage_path(remote_dest, None)"), 1, "a resume stages under the one name a retry can find again")
+        self.assertEqual(publish.count("if !flags.allow_best_effort_resume {"), 1, "the continuation is the explicit call a download resume is")
+        self.assertIn("FTP/SFTP upload resume cannot pin the remote partial; explicit best-effort resume approval is required.", publish)
+        self.assertEqual(publish.count("verify_partial_prefix(session, &named, &found, local_src, flags)"), 1)
+        self.assertEqual(publish.count("it is discarded and the upload starts over"), 2, "a foreign or unusable stage is discarded, and logged")
+        self.assertIn("session.upload(&stage, req, &mut reader, Some(expected), progress).await", publish)
+        self.assertIn("session.upload_exclusive(&stage, req, &mut reader, Some(expected), progress).await", publish)
+        self.assertIn("if resume_offset + bytes != upload_size {", publish)
+        plain = upload[upload.index("let (upload_path, resume_offset) = if let Some(ref sp) = stage_opt {"):]
+        self.assertIn("if session.stat(sp).await.map_or(false, |found| found.is_some()) {\n            let _ = session.remove_file(sp).await;\n        }\n        (sp.clone(), 0u64)", plain)
+        self.assertNotIn("can_resume_proto", engine, "no plain upload continues a stage")
+        self.assertIn("guard.write_bytes += chunk.len() as u64;", support, "the mock SFTP server counts written bytes")
+        self.assertIn("write_bytes - written_before, 5", sftp_cases)
+        self.assertIn("write_bytes - written_before, 10", sftp_cases)
+        self.assertIn("write_bytes - written_before, 0", sftp_cases)
+        self.assertIn('refused.contains("explicit best-effort resume approval is required")', sftp_cases)
+        self.assertIn('refused.contains("FTP staged upload requires a fresh copy")', ftp_cases)
+        self.assertNotIn("ftp_fixture_counted", ftp_cases, "the FTP fixture stays what it was")
+        ledger = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        row = next(c for c in ledger["capabilities"] if c["id"] == "transfer.filepart-resume")
+        for name in ["test_staged_sftp_publish_resume_continues_a_stage_that_is_the_source_prefix",
+                     "test_staged_sftp_publish_resume_discards_a_stage_that_is_not_the_source_prefix",
+                     "test_staged_sftp_publish_resume_needs_the_explicit_approval"]:
+            self.assertIn(name, row["checks"]["engine-sftp"])
+        self.assertIn("staged_ftp_publish_resume_is_refused_because_the_server_names_the_stage", row["checks"]["engine-ftp-ascii"])
+        self.assertIn("since audit 49700ea, L4", row["gap"])
+
+    def test_the_container_lock_release_measurement_is_pinned(self):
+        """Audit 49700ea, L6: the sidecar lock's release is measured, not guessed.
+
+        One Debian run found the test module's last re-acquire blocked with
+        no holder anywhere in the tree: the guard holds the lock file by
+        value and drops release it, every test has its own tempdir, nothing
+        clones the handle, and the child processes other tests spawn are the
+        test binary under `--exact`, through `Command`, whose descriptors
+        are close-on-exec. So the measurement is a case that runs the failed
+        sequence and then cycles the guard thousands of times across
+        threads, retrying each acquire for a bounded time and reporting any
+        release that lagged with its attempts and delay.
+        """
+        source = (ROOT / "crates/sshboss-engine/src/container_credentials.rs").read_text(encoding="utf-8")
+        attributes = re.compile(r"((?:#\[[^\n]*\]\s*)+)(?:async )?fn ")
+        head = attributes.search(source[:source.index("fn container_lock_release_never_lags_across_many_parallel_cycles(")][-400:] + "fn ")
+        self.assertIsNotNone(head)
+        self.assertRegex(head.group(1), r"#\[test", "the measurement is a plain test")
+        self.assertNotIn("cfg(", head.group(1), "it runs on every platform")
+        case = source[source.index("fn container_lock_release_never_lags_across_many_parallel_cycles("):]
+        self.assertIn("const THREADS: usize = 8;", case)
+        self.assertIn("const CYCLES: usize = 2_000;", case)
+        self.assertIn("Err(error) if attempts < 500 =>", case, "a blocked acquire is retried for about a second, then reported")
+        self.assertIn('panic!("the lock was still held after {attempts} attempts: {error}")', case)
+        self.assertIn('eprintln!("thread {thread}: the lock was released only after {attempts} attempts ({delay:?})");', case)
+        self.assertIn('assert_eq!(lagging, 0, "{lagging} of {} releases lagged behind their guard\'s drop"', case)
+        self.assertIn("assert!(CredentialContainer::acquire(&path).unwrap().unlock(\"wrong password\").is_err());", case, "the sequence the Debian run failed on is run first")
+        audit = (ROOT / "docs/incomplete-feature-audit-49700ea.md").read_text(encoding="utf-8")
+        self.assertIn("container_lock_release_never_lags_across_many_parallel_cycles", audit)
+
+    def test_the_recursive_scp_stream_is_pinned(self):
+        """Audit 49700ea, L1: what the recursive SCP stream is and where it runs.
+
+        The proto's two drivers and the record rules have unit cases on every
+        platform; the trait's defaults answer None so every other session
+        keeps the listing walk; the engine's bridge and the queue's two tree
+        walks offer the stream only at the root of a fresh stage in binary
+        mode; the download is offered only after a `find -type l` check; the
+        service case is Linux-only and gated on SSHBOSS_LIVE_SCP, which the
+        PR lane and the Debian job set; the fixture reports its execs under
+        SSHBOSS_TEST_EXEC_LOG; and the ledger row says so.
+        """
+        scp = (ROOT / "crates/sshboss-proto/src/scp.rs").read_text(encoding="utf-8")
+        proto = (ROOT / "crates/sshboss-proto/src/lib.rs").read_text(encoding="utf-8")
+        queue = (ROOT / "crates/sshboss-service/src/queue.rs").read_text(encoding="utf-8")
+        engine = (ROOT / "crates/sshboss-engine/src/transfer.rs").read_text(encoding="utf-8")
+        service = (ROOT / "crates/sshboss-service/src/lib.rs").read_text(encoding="utf-8")
+        attributes = re.compile(r'((?:#\[[^\n]*\]\s*)+)(?:async )?fn ')
+        for name in ["tree_download_plan_holds_the_untrusted_record_rules",
+                     "tree_source_and_sink_round_trip_a_nested_tree_with_times",
+                     "tree_source_skips_what_the_sink_refuses",
+                     "tree_sink_stops_at_an_unsafe_record_and_leaves_nothing_outside",
+                     "tree_upload_preflight_refuses_a_past_bounds_tree_before_anything_is_sent"]:
+            head = attributes.search(scp[:scp.index("fn " + name + "(")][-400:] + "fn ")
+            self.assertIsNotNone(head, name)
+            self.assertRegex(head.group(1), r"#\[(?:tokio::)?test", name + " is a test")
+            self.assertNotIn("cfg(", head.group(1), name + " runs on every platform")
+        for name in ["download_tree_stream", "upload_tree_stream"]:
+            self.assertIn("async fn " + name, proto, "the trait offers " + name)
+            self.assertIn("async fn " + name, scp, "ScpSession overrides " + name)
+            self.assertIn("pub async fn " + name, engine, "the engine bridges " + name)
+        self.assertIn("pub async fn download_tree(", scp)
+        self.assertIn("pub async fn upload_tree(", scp)
+        # the session dials again per call, so a closed idle connection is no
+        # loss; the service's lost-connection poll reads this answer
+        self.assertIn("self.dest_cfg.is_none() && self.ssh.is_closed()", scp)
+        # the tree is inspected before the remote is touched, so a refused
+        # tree leaves no empty directory and no exec behind
+        self.assertIn("preflight_local_tree(local_dir, &options.bounds)?;\n        RemoteSession::mkdir(self, remote_dir).await?;", scp)
+        self.assertIn("find {} -type l", scp, "the download stream is offered only after a link check")
+        record = scp[scp.index("pub fn record(&mut self, record: &ScpRecord)"):scp.index("fn count_entry(&mut self)")]
+        self.assertEqual(record.count("validate_scp_received_name(name)?;"), 2, "every D and C record's name is validated")
+        for walker, call in [("download_staged_remote_tree", "download_tree_stream("),
+                             ("upload_new_remote_tree", "upload_tree_stream(")]:
+            start = queue.index("async fn " + walker + "(")
+            body = queue[start:queue.index("\n}\n", start)]
+            self.assertIn(call, body, walker + " offers the stream")
+            self.assertIn("depth == 0 && flags.transfer_mode == TransferMode::Binary", body, walker + " offers it only at the root, in binary mode")
+        self.assertEqual(queue.count("download_tree_stream("), 1, "one dispatch per walk")
+        self.assertEqual(queue.count("upload_tree_stream("), 1, "one dispatch per walk")
+        for workflow in ["pull-request-checks.yml", "debian-build.yml"]:
+            text = (ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8")
+            self.assertIn('SSHBOSS_LIVE_SCP: "1"', text, workflow + " runs the live SCP case")
+        name = "live_scp_recursive_streams_carry_trees_between_the_real_openssh_scp"
+        head = attributes.search(service[:service.index("async fn " + name + "(")][-400:] + "async fn ")
+        self.assertIsNotNone(head, name)
+        self.assertIn('cfg(target_os = "linux")', head.group(1), name + " stays Linux-only")
+        self.assertIn('std::env::var_os("SSHBOSS_LIVE_SCP").is_none()', service[service.index("async fn " + name + "("):][:400], name + " is gated")
+        self.assertIn("SSHBOSS_TEST_EXEC_LOG", (ROOT / "source/linux/tests/TestSftpServer.py").read_text(encoding="utf-8"))
+        inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        row = next(r for r in inventory["capabilities"] if r["id"] == "scp.curl-file-transfer")
+        self.assertIn(name, row["checks"]["service"])
+        self.assertIn("49700ea", row["gap"])
+        self.assertIn("service", row["verified_on"]["linux"])
+        self.assertNotIn("service", row["verified_on"]["windows"], "the live case is Linux-only")
+
+
+    def test_the_socks4_proxy_server_is_pinned(self):
+        """Audit 49700ea, L2: a real SOCKS4/4a server behind the carried-session case.
+
+        The upstream fixture speaks SOCKS4 (IPv4 address, userid) and SOCKS4a
+        (`0.0.0.1` plus the domain after the userid), answers CD 90/91 in the
+        eight-byte reply a client reads, reports the name as the client sent
+        it and refuses a wrong userid without a tunnel; the service case is
+        Linux-only, gated on SSHBOSS_LIVE_PROXY (set by the PR lane and the
+        Debian job), and drives a session through both forms; the ledger row
+        names it.
+        """
+        fixture = (ROOT / "source/linux/tests/TestProxyServer.py").read_text(encoding="utf-8")
+        for needle in ['elif self.kind == "socks4":', "def handle_socks4(self, client):",
+                       "def read_until_nul(self, client", 'address == b"\\x00\\x00\\x00\\x01"',
+                       'b"\\x00\\x5a"', 'b"\\x00\\x5b"', '"REJECT wrong-userid"', '"REJECT unsupported-command"']:
+            self.assertIn(needle, fixture, needle)
+        self.assertEqual(fixture.count("def handle_socks4("), 1)
+        service = (ROOT / "crates/sshboss-service/src/lib.rs").read_text(encoding="utf-8")
+        name = "live_proxy_sessions_are_carried_through_socks4_and_socks4a"
+        attributes = re.compile(r'((?:#\[[^\n]*\]\s*)+)(?:async )?fn ')
+        head = attributes.search(service[:service.index("async fn " + name + "(")][-400:] + "async fn ")
+        self.assertIsNotNone(head, name)
+        self.assertIn('cfg(target_os = "linux")', head.group(1), name + " stays Linux-only")
+        body = service[service.index("async fn " + name + "("):]
+        body = body[:body.index("\n    }\n")]
+        self.assertIn('std::env::var_os("SSHBOSS_LIVE_PROXY").is_none()', body[:400], name + " is gated")
+        for needle in ['("SSHBOSS_TEST_PROXY_KIND", "socks4")', '"proxy_method": "socks4"', '"REJECT wrong-userid"',
+                       '[("localhost", "localhost"), ("127.0.0.1", "127.0.0.1")]']:
+            self.assertIn(needle, body, needle)
+        for workflow in ["pull-request-checks.yml", "debian-build.yml"]:
+            text = (ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8")
+            self.assertIn('SSHBOSS_LIVE_PROXY: "1"', text, workflow + " runs the live proxy cases")
+        inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        row = next(r for r in inventory["capabilities"] if r["id"] == "sessions.proxy-settings")
+        self.assertIn(name, row["checks"]["service"])
+        self.assertIn("49700ea", row["gap"])
+        self.assertIn("service", row["verified_on"]["linux"])
+
+
+    def test_the_action_log_redaction_is_pinned(self):
+        """Audit 49700ea, L3: the action log's redaction is by name.
+
+        The censor knows a secret setting by its name - the same markers the
+        vault import applies to field names - in any spelling, with the value
+        one word or one quoted string (two for an Authorization header), and
+        the word after a bare secret switch; the old list of switch spellings
+        is gone. A called command's output and error output go through the
+        diagnostic redaction. The store's malformed-line refusal names the
+        line's number and never repeats the line. The cases are plain unit
+        tests on every platform, and the ledger row names them.
+        """
+        params = (ROOT / "crates/sshboss-engine/src/script_params.rs").read_text(encoding="utf-8")
+        xml_log = (ROOT / "crates/sshboss-engine/src/xml_log.rs").read_text(encoding="utf-8")
+        store = (ROOT / "crates/sshboss-engine/src/session_store.rs").read_text(encoding="utf-8")
+        service = (ROOT / "crates/sshboss-service/src/lib.rs").read_text(encoding="utf-8")
+        self.assertNotIn("SECRET_SWITCH_PREFIXES", params, "the list of switch spellings is gone")
+        rule = params[params.index("fn secret_key_words("):params.index("struct SecretSetting")]
+        for marker in ["password", "passwd", "passphrase", "secret", "token", "credential", "api_key"]:
+            self.assertIn(marker, rule, "the censor knows " + marker)
+        vault = service[service.index("fn is_sensitive_vault_field("):service.index("fn is_local_path_vault_field(")]
+        for marker in ["password", "passphrase", "secret", "token"]:
+            # what the vault import and the censor call a secret agree
+            self.assertIn(marker, rule, marker)
+            self.assertIn(marker, vault, marker)
+        self.assertIn('return Some(2);', rule, "an Authorization header's value is scheme and credential")
+        self.assertIn("const BARE_SECRET_SWITCHES", params)
+        self.assertIn("censor_next = secret_words_after(&tok);", params, "the word after a bare switch is censored")
+        record_call = xml_log[xml_log.index("pub fn record_call("):xml_log.index("pub fn record_ls(")]
+        self.assertEqual(record_call.count("&redact_diagnostic_secrets("), 2, "a call's output and error output are redacted")
+        self.assertNotIn("Malformed session store line: {trimmed}", store, "the refusal does not repeat the line")
+        self.assertIn("Malformed session store line {}: a setting outside a section, or without '='", store)
+        self.assertIn("index + 1", store[store.index("for (index, raw_line) in"):][:3000], "the line's number is named")
+        self.assertIn("fn malformed_store_is_not_treated_as_empty_and_old_ftps_modes_migrate()", store)
+        store_cases = store[store.index("fn malformed_store_is_not_treated_as_empty_and_old_ftps_modes_migrate()"):]
+        self.assertIn('Password hunter2', store_cases[:4000], "the case feeds a credential the parser did not recognise")
+        self.assertIn('!malformed.contains("hunter2")', store_cases[:4000], "and the refusal keeps it out")
+        for name in ["secret_settings_are_redacted_by_their_key_name_in_every_spelling",
+                     "a_bare_secret_switch_censors_the_next_word",
+                     "xml_log_call_output_is_recorded_with_secret_settings_redacted"]:
+            self.assertIn("fn " + name + "()", xml_log, name)
+        inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        row = next(r for r in inventory["capabilities"] if r["id"] == "automation.xml-action-log")
+        for name in ["xml_log_call_output_is_recorded_with_secret_settings_redacted",
+                     "secret_settings_are_redacted_by_their_key_name_in_every_spelling",
+                     "a_bare_secret_switch_censors_the_next_word"]:
+            self.assertIn(name, row["checks"]["engine-xml"], name)
+        self.assertIn("49700ea (L3)", row["gap"])
+        self.assertIn("engine-xml", row["verified_on"]["linux"])
+        self.assertIn("engine-xml", row["verified_on"]["windows"])
+        for source in ["crates/sshboss-engine/src/script_params.rs", "crates/sshboss-engine/src/session_store.rs"]:
+            self.assertIn(source, row["source"], source)
+
+
 if __name__ == "__main__":
     unittest.main()

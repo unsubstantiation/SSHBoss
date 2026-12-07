@@ -355,6 +355,11 @@ pub struct MemFs {
     /// for, so the counters are the only thing that tells them apart.
     pub rename_requests: u32,
     pub posix_rename_requests: u32,
+    /// Every `SSH_FXP_WRITE` the SFTP subsystem took, and how many bytes they
+    /// carried, so a case can tell an upload that continued a partial (the
+    /// remaining bytes) from one that wrote the whole file again.
+    pub write_requests: u64,
+    pub write_bytes: u64,
 }
 
 impl MemFs {
@@ -410,6 +415,8 @@ impl MemFs {
             ls_full_time_attempts: 0,
             rename_requests: 0,
             posix_rename_requests: 0,
+            write_requests: 0,
+            write_bytes: 0,
         }
     }
 
@@ -1565,6 +1572,8 @@ async fn serve_mock_sftp(
                 let chunk = r.read_bytes().unwrap_or(&[]).to_vec();
                 if let Some(OpenSftpHandle::File { path, pflags }) = handles.get(&hid) {
                     let mut guard = fs.lock().await;
+                    guard.write_requests += 1;
+                    guard.write_bytes += chunk.len() as u64;
                     if let Some(MemNode::File { data, .. }) = guard.nodes.get_mut(path) {
                         if (*pflags & SSH_FXF_APPEND) != 0 && offset >= data.len() {
                             data.extend_from_slice(&chunk);

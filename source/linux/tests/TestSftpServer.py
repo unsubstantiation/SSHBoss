@@ -388,6 +388,16 @@ class Server(paramiko.ServerInterface):
         return paramiko.OPEN_SUCCEEDED
 
     def check_channel_exec_request(self, channel, command):
+        # Under SSHBOSS_TEST_EXEC_LOG, every exec request is reported on
+        # stdout as `EXEC <command>` - the evidence a case reads to prove
+        # which commands a transfer ran (one `scp -r` for a streamed tree,
+        # not a walk of per-file execs).
+        if isinstance(command, bytes):
+            # Current paramiko hands the command over as bytes; the report
+            # is the command itself, never a Python literal of it.
+            command = command.decode("utf-8", "replace")
+        if os.environ.get("SSHBOSS_TEST_EXEC_LOG"):
+            print("EXEC %s" % command, flush=True)
         def run():
             # Stream all three pipes: SCP's interactive acknowledgement
             # exchange cannot work with subprocess.run(capture_output=True).
@@ -506,6 +516,16 @@ def handle(client):
             # Channel.close marks it closed before its final packets have
             # necessarily been sent. Do not tear down the transport while
             # the shell thread is still publishing its exit status/EOF.
+            for thread in server.exec_threads + server.shell_threads:
+                thread.join(timeout=10)
+            # A client may run one command per channel over the same
+            # connection - the SCP protocol's `ls`, `find` and `scp -f` are
+            # separate execs, each opened after the last one closed - and
+            # closing the transport here dropped that client mid-session.
+            # As with sshd, the connection is the client's to close: it is
+            # torn down when the client goes away, not when a channel does.
+            while transport.is_active():
+                time.sleep(0.05)
             for thread in server.exec_threads + server.shell_threads:
                 thread.join(timeout=10)
     except Exception as exc:  # noqa

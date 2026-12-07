@@ -80,6 +80,24 @@ async fn ftp_fixture() -> (u16, Arc<Mutex<HashMap<String, Vec<u8>>>>, tokio::tas
     (port, files, server)
 }
 
+/// The acknowledged FTP publish cannot resume, and says so: its stage is
+/// whatever unique name the server picks for `STOU`, so a later attempt
+/// has no stage to find again; the refusal names the fresh copy and
+/// nothing is sent.
+#[tokio::test]
+async fn staged_ftp_publish_resume_is_refused_because_the_server_names_the_stage() {
+    let (port, _files, server) = ftp_fixture().await;
+    let ftp = FtpSession::connect(FtpConnectConfig { scheme: ProtocolScheme::Ftp, host: "127.0.0.1".into(), port, ..Default::default() }, None, 0).await.unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let local = tmp.path().join("resume.bin");
+    std::fs::write(&local, b"0123456789").unwrap();
+    let mut logger = SessionLogger::open(None, 0, false, None, None, false, "test").unwrap();
+    let flags = TransferFlags { ftp_risky_publish: true, resume: true, ..Default::default() };
+    let refused = upload_single_file(&ftp, &local, "/resume.bin", &flags, &mut logger, None).await.unwrap_err();
+    assert!(refused.contains("FTP staged upload requires a fresh copy"), "{refused}");
+    server.abort();
+}
+
 #[tokio::test]
 async fn staged_ftp_ascii_preserves_guards_and_reports_converted_size() {
     let (port, files, server) = ftp_fixture().await;

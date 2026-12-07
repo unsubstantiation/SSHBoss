@@ -524,7 +524,7 @@ impl SessionStore {
             }
         };
 
-        for raw_line in ini_text.lines() {
+        for (index, raw_line) in ini_text.lines().enumerate() {
             let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
             let trimmed = line.trim();
             if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
@@ -542,7 +542,12 @@ impl SessionStore {
                 return Err(format!("Malformed session section header: {trimmed}"));
             }
             if current_name.is_none() || !line.contains('=') {
-                return Err(format!("Malformed session store line: {trimmed}"));
+                // The line may hold a credential in a form the parser did
+                // not recognise; its number locates it without repeating it.
+                return Err(format!(
+                    "Malformed session store line {}: a setting outside a section, or without '='",
+                    index + 1
+                ));
             }
             if let Some((key, value)) = line.split_once('=') {
                 let clean_key = key.trim().to_ascii_lowercase();
@@ -975,6 +980,11 @@ mod tests {
     fn malformed_store_is_not_treated_as_empty_and_old_ftps_modes_migrate() {
         assert!(super::SessionStore::parse_ini("[broken\nhost=example\n", None).is_err());
         assert!(super::SessionStore::parse_ini("[site]\nport=abc\n", None).is_err());
+        let malformed = super::SessionStore::parse_ini("[site]\nHost=example.test\nPassword hunter2\n", None)
+            .err()
+            .expect("a line without '=' is malformed");
+        assert_eq!(malformed, "Malformed session store line 3: a setting outside a section, or without '='");
+        assert!(!malformed.contains("hunter2"), "{malformed}");
         assert!(super::SessionStore::parse_ini("[site]\nprotocol=unknown\n", None).is_err());
         let store = super::SessionStore::parse_ini("[site]\nprotocol=ftp\nhost=example\nftps=explicit\n", None).unwrap();
         assert_eq!(store.find("site").unwrap().extra_fields.get("ftps").map(String::as_str), Some("3"));
