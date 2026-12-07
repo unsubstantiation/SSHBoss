@@ -96,8 +96,10 @@ class AutomationWrapperHarnessTest(unittest.TestCase):
         self.assertIn("$deadline = [DateTime]::UtcNow.AddSeconds($Seconds)", smoke)
         self.assertIn("if ([DateTime]::UtcNow -gt $deadline) { return $reply }", smoke,
                       "a busy answer must not be retried past the deadline")
-        self.assertEqual(smoke.count("= Invoke-WhenReady {"), 2,
-                         "both the read and the write must go through the retry")
+        # The read, the write, and (audit 6908e41, M5) the session's open and
+        # listing: every call that can meet a busy service goes through it.
+        self.assertEqual(smoke.count("= Invoke-WhenReady {"), 4,
+                         "the read, the write, the session's open and its listing must go through the retry")
         self.assertIn("$(Format-Reply $setup)", smoke,
                       "the vault-setup refusal must carry the reason the service gave")
         self.assertIn("$(Format-Reply $reply)", smoke,
@@ -124,6 +126,44 @@ class AutomationWrapperHarnessTest(unittest.TestCase):
                       "the .NET client must unwrap the same envelope")
         self.assertIn('Console.WriteLine("envelope=" + vault.PayloadJson)', smoke,
                       "a reply without a payload member must be reported verbatim")
+
+    def test_the_harness_drives_a_session_backed_route_through_both_clients(self):
+        """Audit 6908e41, M5: a route that needs a live server, through each client.
+
+        Both ledger rows said no session-backed automation had been exercised
+        through its channel: the harness read /api/status and set the vault up.
+        The Windows step now starts the portable WebDAV fixture the Rust step
+        of the same job starts (port 0, `READY <port>`), seeds one file into
+        it, and each client opens a dav tab to it, lists its root - the seeded
+        file's name has to be in the entries - and closes the tab. The harness
+        cannot run here; the Windows job on master runs it after the merge.
+        """
+        smoke = SMOKE.read_text(encoding="utf-8")
+        for needle in [
+            "source/linux/tests/TestDavServer.py",
+            "$env:SSHBOSS_TEST_PORT = '0'",
+            "-match 'READY (\\d+)'",
+            "-Method Put -Uri \"http://127.0.0.1:$fixturePort/automation-smoke.txt\"",
+            "-Path '/api/tabs/open' -Body $sessionBody",
+            "protocol = 'dav'; host = '127.0.0.1'; port = $fixturePort",
+            "local_dir = $workingDir; initial_dir = '/'",
+            "-Path \"/api/remote/list?tab=$moduleTab&path=%2F\"",
+            "$names -notcontains 'automation-smoke.txt'",
+            "-Path '/api/tabs/close' -Body @{ tab = $moduleTab }",
+            "JsonSerializer.Serialize(session)",
+            '"/api/remote/list?tab=" + tabId + "&path=%2F"',
+            'names.Contains("automation-smoke.txt")',
+            '{\\"tab\\":" + tabId + "}"',
+            "-- $configDir $fixturePort $workingDir",
+            "$fixture.Kill()",
+        ]:
+            self.assertIn(needle, smoke, needle)
+        # The seeded file is a fixture, not the claim: the claim is the
+        # service's own session to the fixture, so the body the harness opens
+        # the tab with is the one the service's live WebDAV case uses.
+        service = (ROOT / "crates/sshboss-service/src/lib.rs").read_text(encoding="utf-8")
+        self.assertIn('"protocol": "dav", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": tmp, "initial_dir": "/"',
+                      service, "the live case's tab body changed; the harness mirrors it")
 
     def test_the_harness_is_not_hidden_behind_a_pull_request(self):
         # No workflow may run on a pull request until that policy changes on
