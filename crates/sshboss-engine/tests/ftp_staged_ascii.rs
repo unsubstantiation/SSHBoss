@@ -8,10 +8,20 @@ use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, net::
 /// Minimal FTP fixture supporting unique staging and publication. Stored paths
 /// are inspected directly so the test does not depend on an FTP download path.
 async fn ftp_fixture() -> (u16, Arc<Mutex<HashMap<String, Vec<u8>>>>, tokio::task::JoinHandle<()>) {
+    let (port, files, _stored, server) = ftp_fixture_counted().await;
+    (port, files, server)
+}
+
+/// The same fixture, also reporting every byte a `STOR` or `STOU` took, so a
+/// case can tell an upload that continued a partial from one that wrote the
+/// whole file again.
+async fn ftp_fixture_counted() -> (u16, Arc<Mutex<HashMap<String, Vec<u8>>>>, Arc<AtomicU64>, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let files = Arc::new(Mutex::new(HashMap::from([("/dest.txt".to_string(), b"old".to_vec())])));
     let shared = Arc::clone(&files);
+    let stored_bytes = Arc::new(AtomicU64::new(0));
+    let stored = Arc::clone(&stored_bytes);
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         let mut control = BufReader::new(stream);
@@ -43,8 +53,35 @@ async fn ftp_fixture() -> (u16, Arc<Mutex<HashMap<String, Vec<u8>>>>, tokio::tas
                     let (mut data, _) = data_listener.take().unwrap().accept().await.unwrap();
                     let mut bytes = Vec::new();
                     data.read_to_end(&mut bytes).await.unwrap();
+                    stored.fetch_add(bytes.len() as u64, Ordering::SeqCst);
                     shared.lock().await.insert(stage, bytes);
+                    bytes.clear();
                     "226 transfer complete\r\n".to_string()
+                }
+                "STOR" => {
+                    // A REST before the STOR is where the bytes land in the file.
+                    control.get_mut().write_all(b"150 Ready to receive\r\n").await.unwrap();
+                    let (mut data, _) = data_listener.take().unwrap().accept().await.unwrap();
+                    let mut bytes = Vec::new();
+                    data.read_to_end(&mut bytes).await.unwrap();
+                    stored.fetch_add(bytes.len() as u64, Ordering::SeqCst);
+                    let offset = rest_offset;
+                    rest_offset = 0;
+                    let mut guard = shared.lock().await;
+                    match guard.get_mut(arg) {
+                        Some(existing) => {
+                            if offset + bytes.len() > existing.len() {
+                                existing.resize(offset + bytes.len(), 0);
+                            }
+                            existing[offset..offset + bytes.len()].copy_from_slice(&bytes);
+                        }
+                        None => { guard.insert(arg.to_string(), bytes); }
+                    }
+                    "226 transfer complete\r\n".to_string()
+                }
+                "DELE" => {
+                    let removed = shared.lock().await.remove(arg).is_some();
+                    if removed { "250 Deleted\r\n".to_string() } else { "550 Not found\r\n".to_string() }
                 }
                 "REST" => { rest_offset = arg.parse().unwrap(); "350 Restart position accepted\r\n".to_string() }
                 "RETR" => {
@@ -78,6 +115,50 @@ async fn ftp_fixture() -> (u16, Arc<Mutex<HashMap<String, Vec<u8>>>>, tokio::tas
         }
     });
     (port, files, server)
+}
+
+/// A staged FTP upload that finds the stage an interrupted earlier attempt
+/// left continues it, writing only the bytes after its end, once the stage
+/// has been read back and found to be the local file's first bytes.
+#[tokio::test]
+async fn staged_ftp_upload_resume_continues_a_stage_that_is_the_source_prefix() {
+    use sshboss_engine::presets::ResumeSupportMode;
+
+    let (port, files, stored, _server) = ftp_fixture_counted().await;
+    let ftp = FtpSession::connect(FtpConnectConfig { scheme: ProtocolScheme::Ftp, host: "127.0.0.1".into(), port, ..Default::default() }, None, 0).await.unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let local = tmp.path().join("resume.bin");
+    std::fs::write(&local, b"0123456789").unwrap();
+    files.lock().await.insert("/resume.bin.filepart".into(), b"01234".to_vec());
+    let before = stored.load(Ordering::SeqCst);
+    let mut logger = SessionLogger::open(None, 0, false, None, None, false, "test").unwrap();
+    let flags = TransferFlags { resume_support: ResumeSupportMode::On, ..Default::default() };
+    upload_single_file(&ftp, &local, "/resume.bin", &flags, &mut logger, None).await.unwrap();
+    assert_eq!(files.lock().await.get("/resume.bin").unwrap(), b"0123456789");
+    assert!(files.lock().await.get("/resume.bin.filepart").is_none(), "the stage was published");
+    assert_eq!(stored.load(Ordering::SeqCst) - before, 5, "only the bytes after the stage's end were written");
+}
+
+/// A stage holding other bytes than the local file's first ones is never
+/// spliced in front of the file: it is deleted and the whole file is stored
+/// again.
+#[tokio::test]
+async fn staged_ftp_upload_resume_discards_a_stage_that_is_not_the_source_prefix() {
+    use sshboss_engine::presets::ResumeSupportMode;
+
+    let (port, files, stored, _server) = ftp_fixture_counted().await;
+    let ftp = FtpSession::connect(FtpConnectConfig { scheme: ProtocolScheme::Ftp, host: "127.0.0.1".into(), port, ..Default::default() }, None, 0).await.unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let local = tmp.path().join("fresh.bin");
+    std::fs::write(&local, b"0123456789").unwrap();
+    files.lock().await.insert("/fresh.bin.filepart".into(), b"XXXXX".to_vec());
+    let before = stored.load(Ordering::SeqCst);
+    let mut logger = SessionLogger::open(None, 0, false, None, None, false, "test").unwrap();
+    let flags = TransferFlags { resume_support: ResumeSupportMode::On, ..Default::default() };
+    upload_single_file(&ftp, &local, "/fresh.bin", &flags, &mut logger, None).await.unwrap();
+    assert_eq!(files.lock().await.get("/fresh.bin").unwrap(), b"0123456789");
+    assert!(files.lock().await.get("/fresh.bin.filepart").is_none(), "the stale stage was published over");
+    assert_eq!(stored.load(Ordering::SeqCst) - before, 10, "the whole file was stored again");
 }
 
 #[tokio::test]

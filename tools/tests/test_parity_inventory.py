@@ -1138,6 +1138,52 @@ class SuiteRegistryTest(unittest.TestCase):
                           if relative not in citable_files})
 
 
+    def test_the_staged_upload_resume_is_verified_against_the_local_source(self):
+        """Audit 49700ea, L4: a plain staged upload continues a found stage
+        only after comparing it with the local source.
+
+        Only SFTP and FTP can write at an offset; the other schemes' stages
+        are removed. The stage is read back through the session's own prefix
+        verifier with the stage's size and time as its identity tag; a
+        mismatch discards the stage, an explicit in-place resume of other
+        bytes is refused. The mock SFTP server counts written bytes so the
+        cases can tell continuation from a rewrite, and the ledger row
+        cites both protocols' cases.
+        """
+        engine = (ROOT / "crates/sshboss-engine/src/transfer.rs").read_text(encoding="utf-8")
+        support = (ROOT / "crates/sshboss-test-support/src/lib.rs").read_text(encoding="utf-8")
+        sftp_cases = (ROOT / "crates/sshboss-engine/tests/sftp_live_cases.rs").read_text(encoding="utf-8")
+        ftp_cases = (ROOT / "crates/sshboss-engine/tests/ftp_staged_ascii.rs").read_text(encoding="utf-8")
+        helper = engine[engine.index("async fn verify_partial_prefix("):engine.index("/// Resume a supported conditional download")]
+        self.assertIn('let protocol = if session.scheme() == ProtocolScheme::Sftp { "sftp" } else { "ftp" };', helper)
+        self.assertIn("let tag = format!(", helper)
+        self.assertIn('{protocol}:{}:{}\\"", partial.size, partial.mtime);', helper)
+        self.assertIn(".verify_prefix_if_match(partial_path, &tag, partial.size, partial.size, &mut source, None,", helper)
+        upload = engine[engine.index("pub async fn upload_single_file("):engine.index("pub async fn download_directory_recursive(")]
+        self.assertIn('let can_resume_proto = matches!(session.scheme(), ProtocolScheme::Sftp) || is_ftp_scheme(session.scheme());', upload)
+        self.assertEqual(upload.count("verify_partial_prefix(session,"), 3, "the stage and both in-place resumes are verified")
+        self.assertEqual(upload.count("if !flags.allow_best_effort_resume {"), 2, "both in-place resumes need the explicit approval a download needs")
+        self.assertIn("FTP/SFTP upload resume cannot pin the remote partial; explicit best-effort resume approval is required.", upload)
+        self.assertIn("it is discarded and the upload starts over", upload)
+        self.assertIn('Err(reason) => return Err(format!("Cannot resume \'{}\': {reason}", remote_dest)),', upload)
+        self.assertIn("guard.write_bytes += chunk.len() as u64;", support, "the mock SFTP server counts written bytes")
+        self.assertIn("write_bytes - written_before, 5", sftp_cases)
+        self.assertIn("write_bytes - written_before, 10", sftp_cases)
+        self.assertIn("refused.contains(\"explicit best-effort resume approval is required\")", sftp_cases)
+        self.assertIn("refused.contains(\"Cannot resume '/inplace.bin'\")", sftp_cases)
+        self.assertIn("stored.load(Ordering::SeqCst) - before, 5", ftp_cases)
+        self.assertIn("stored.load(Ordering::SeqCst) - before, 10", ftp_cases)
+        ledger = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        row = next(c for c in ledger["capabilities"] if c["id"] == "transfer.filepart-resume")
+        for suite, names in [("engine-sftp", ["test_staged_upload_resume_continues_a_stage_that_is_the_source_prefix",
+                                              "test_staged_upload_resume_discards_a_stage_that_is_not_the_source_prefix",
+                                              "test_in_place_sftp_upload_resume_needs_approval_and_refuses_other_bytes"]),
+                             ("engine-ftp-ascii", ["staged_ftp_upload_resume_continues_a_stage_that_is_the_source_prefix",
+                                                   "staged_ftp_upload_resume_discards_a_stage_that_is_not_the_source_prefix"])]:
+            for name in names:
+                self.assertIn(name, row["checks"][suite])
+        self.assertIn("since audit 49700ea, L4", row["gap"])
+
     def test_the_recursive_scp_stream_is_pinned(self):
         """Audit 49700ea, L1: what the recursive SCP stream is and where it runs.
 

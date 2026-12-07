@@ -313,6 +313,39 @@ fn validate_protocol_transfer_flags(
     Ok(())
 }
 
+/// Reads an upload's existing partial - a stage the last attempt left, or
+/// the destination the user asked to resume - back from the server and
+/// compares every byte of it with the local source's first bytes. `Ok` only
+/// when they all match, so the upload may continue at the partial's end.
+/// The partial's own size and time are its identity tag, read back and
+/// checked by the session the way the download side pins its source: a
+/// partial that changes under the comparison is not matched either.
+async fn verify_partial_prefix(
+    session: &dyn RemoteSession, partial_path: &str, partial: &FileEntry, local_src: &Path,
+    flags: &TransferFlags,
+) -> Result<(), String> {
+    let std_file = std::fs::File::open(local_src)
+        .map_err(|e| format!("Cannot open local file '{}': {e}", local_src.display()))?;
+    let mut source = InterruptibleReader { inner: tokio::fs::File::from_std(std_file), cancel_flag: flags.cancel_flag.clone() };
+    let protocol = if session.scheme() == ProtocolScheme::Sftp { "sftp" } else { "ftp" };
+    let tag = format!("\"{protocol}:{}:{}\"", partial.size, partial.mtime);
+    session
+        .verify_prefix_if_match(partial_path, &tag, partial.size, partial.size, &mut source, None, speed_u32(flags.speed_kbytes_per_sec))
+        .await
+        .map_err(|e| {
+            // The verifier is written for the download direction, where the
+            // partial is local; here the partial is the one on the server.
+            let text = e.to_string();
+            if text.contains("do not match") {
+                "it holds other bytes than the local file's first ones".to_string()
+            } else if text.contains("Reading local partial failed") {
+                format!("the local file cannot be read: {}", text.rsplit(": ", 1).next().unwrap_or(text.as_str()))
+            } else {
+                text
+            }
+        })
+}
+
 /// Resume a supported conditional download only after comparing every existing partial byte
 /// against the same ETag-pinned remote representation. The existing partial is
 /// read-only and is never deleted or modified by this routine.
@@ -1238,11 +1271,29 @@ pub async fn upload_single_file(
         None
     };
 
-    let can_resume_proto = !matches!(session.scheme(), ProtocolScheme::Scp | ProtocolScheme::Ssh);
+    // Only SFTP and FTP write at an offset. WebDAV's PUT refuses one and
+    // S3's PutObject ignores it, so a stage either left behind is never
+    // continued - it would be published holding only the tail - but removed,
+    // and the upload starts over.
+    let can_resume_proto = matches!(session.scheme(), ProtocolScheme::Sftp) || is_ftp_scheme(session.scheme());
+    // A found partial is continued only after its whole content has been read
+    // back and found to be this file's prefix. Without that, a stage left by
+    // an earlier upload of other bytes to the same name would be published
+    // under this file's name with that prefix in front. A stage that does
+    // not match is discarded - it is this program's own temporary file; the
+    // destination, which the user asked to resume, is refused instead.
     let (upload_path, resume_offset) = if let Some(ref sp) = stage_opt {
         if let Ok(Some(st)) = session.stat(sp).await {
             if can_resume_proto && !st.is_dir && st.size < local_info.size {
-                (sp.clone(), st.size)
+                match verify_partial_prefix(session, sp, &st, local_src, flags).await {
+                    Ok(()) => (sp.clone(), st.size),
+                    Err(reason) => {
+                        logger.log_event(&format!(
+                            "Resume partial '{}' is not continued ({reason}); it is discarded and the upload starts over.", sp));
+                        let _ = session.remove_file(sp).await;
+                        (sp.clone(), 0u64)
+                    }
+                }
             } else {
                 let _ = session.remove_file(sp).await;
                 (sp.clone(), 0u64)
@@ -1250,10 +1301,22 @@ pub async fn upload_single_file(
         } else if can_resume_proto && flags.resume {
             if let Ok(Some(dst_st)) = session.stat(remote_dest).await {
                 if !dst_st.is_dir && dst_st.size < local_info.size {
-                    if session.rename(remote_dest, sp).await.is_ok() {
-                        (sp.clone(), dst_st.size)
-                    } else {
-                        (remote_dest.to_string(), dst_st.size)
+                    // The comparison reads the partial as it is now; nothing
+                    // pins it or the local source against changing during the
+                    // rest of the upload, so continuing the destination itself
+                    // is the user's explicit call, as it is for a download.
+                    if !flags.allow_best_effort_resume {
+                        return Err("FTP/SFTP upload resume cannot pin the remote partial; explicit best-effort resume approval is required.".to_string());
+                    }
+                    match verify_partial_prefix(session, remote_dest, &dst_st, local_src, flags).await {
+                        Ok(()) => {
+                            if session.rename(remote_dest, sp).await.is_ok() {
+                                (sp.clone(), dst_st.size)
+                            } else {
+                                (remote_dest.to_string(), dst_st.size)
+                            }
+                        }
+                        Err(reason) => return Err(format!("Cannot resume '{}': {reason}", remote_dest)),
                     }
                 } else {
                     (sp.clone(), 0u64)
@@ -1267,7 +1330,17 @@ pub async fn upload_single_file(
     } else if can_resume_proto && flags.resume {
         if let Ok(Some(dst_st)) = session.stat(remote_dest).await {
             if !dst_st.is_dir && dst_st.size < local_info.size {
-                (remote_dest.to_string(), dst_st.size)
+                // The comparison reads the partial as it is now; nothing
+                // pins it or the local source against changing during the
+                // rest of the upload, so continuing the destination itself
+                // is the user's explicit call, as it is for a download.
+                if !flags.allow_best_effort_resume {
+                    return Err("FTP/SFTP upload resume cannot pin the remote partial; explicit best-effort resume approval is required.".to_string());
+                }
+                match verify_partial_prefix(session, remote_dest, &dst_st, local_src, flags).await {
+                    Ok(()) => (remote_dest.to_string(), dst_st.size),
+                    Err(reason) => return Err(format!("Cannot resume '{}': {reason}", remote_dest)),
+                }
             } else {
                 (remote_dest.to_string(), 0u64)
             }
