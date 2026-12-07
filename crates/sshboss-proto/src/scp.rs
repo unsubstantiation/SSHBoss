@@ -1764,7 +1764,7 @@ impl ScpSession {
         let p_flag = if options.preserve_time { "-p " } else { "" };
         let cmd = format!("scp {p_flag}-r -f -- {}", scp_shell_quote(&norm));
         let (conn, owned) = self.acquire_ssh().await?;
-        let res: Result<ScpTreeStats, ProtoError> = async {
+        let res: Result<Option<ScpTreeStats>, ProtoError> = async {
             let channel = conn.open_session_channel().await?;
             channel
                 .exec(true, cmd.as_str())
@@ -1865,7 +1865,7 @@ mod tests {
         );
         assert!(scp_parse_header_line("C0644 10 ../escape\n").is_err());
     }
-}
+
     // --- recursive streams (audit 49700ea, L1) -------------------------------
 
     fn tree_options(bounds: ScpTreeBounds, existing: ScpExisting) -> ScpTreeOptions<'static> {
