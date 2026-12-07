@@ -885,6 +885,64 @@ class InventoryTests(unittest.TestCase):
         self.assertNotIn("still unaudited", row["gap"])
         self.assertNotIn("nothing audits Windows", row["gap"])
 
+    def test_live_webdav_on_windows_the_watch_window_and_the_s3_drop_case_are_pinned(self):
+        """Audit 23b3acc, K1-K3: what each runner now carries.
+
+        K2: the three self-contained live WebDAV cases are portable - no
+        Linux-only cfg, the fixture spawned through the shared `python3()` -
+        and the Windows job's Rust step sets the gate that runs them; the GUI
+        upload/download case keeps its Unix symlink arm and stays Linux-only.
+        K3: the Windows listener audit samples its tree walk on a `-Watch`
+        window with the one copy of its checks, the smoke's three call sites
+        pass the window, and the self-test's late child is gated on a go-file
+        so one call passes it and the window refuses it. K1: the S3 fixture
+        has the delete hook and the ledger names the real-server drop case.
+        Pinned: the cases' attributes, the helper, the workflow gate, the
+        script's window, the smoke's call sites, and the rows saying so.
+        """
+        lib = (ROOT / "crates/sshboss-service/src/lib.rs").read_text(encoding="utf-8")
+        attributes = re.compile(r'((?:#\[[^\n]*\]\s*)+)async fn ')
+        for name in ["live_webdav_cross_server_trees", "live_webdav_sync_encoding_and_interrupted_delete",
+                     "live_webdav_queued_delete_retries_on_the_same_session"]:
+            match = attributes.search(lib[:lib.index("async fn " + name + "(")][-400:] + "async fn ")
+            self.assertIsNotNone(match, name)
+            self.assertNotIn('cfg(target_os = "linux")', match.group(1), name + " is portable")
+        self.assertIn("fn python3() -> &'static str", lib)
+        self.assertEqual(lib.count("Command::new(python3())"), 3, "the three portable cases spawn through the helper")
+        for name, gate in [("live_webdav_gui_upload_download", None),
+                           ("live_s3_queued_delete_retries_on_the_same_session", 'std::env::var_os("SSHBOSS_LIVE_S3").is_none()')]:
+            head = attributes.search(lib[:lib.index("async fn " + name + "(")][-400:] + "async fn ")
+            self.assertIsNotNone(head, name)
+            self.assertIn('cfg(target_os = "linux")', head.group(1), name + " stays Linux-only")
+            if gate:
+                self.assertIn(gate, lib[lib.index("async fn " + name + "("):][:400], name + " is gated")
+        workflow = (ROOT / ".github/workflows/windows-build.yml").read_text(encoding="utf-8")
+        rust_step = workflow[workflow.index("name: Run the Rust workspace unit tests"):workflow.index("name: Run the Python harness suite")]
+        self.assertIn('SSHBOSS_LIVE_WEBDAV: "1"', rust_step, "the Windows Rust step gates the live WebDAV cases in")
+        audit = (ROOT / "tools/check_windows_native_listeners.ps1").read_text(encoding="utf-8")
+        for needle in ["[double]$Watch = 0", "function Get-ProcessTree", "Start-Sleep -Milliseconds 250",
+                       "over $samples sample(s)", "[switch]$LateChild", "[switch]$LateStart",
+                       "-Watch 8", "late.port.go", "Assert-GuiListeners -ProcessId $ProcessId -ConfigDir $ConfigDir -Watch $Watch"]:
+            self.assertIn(needle, audit, needle)
+        self.assertEqual(audit.count("Get-NetTCPConnection -State Listen -OwningProcess"), 2,
+                         "one copy of the checks, inside the sampling loop")
+        smoke = (ROOT / "tools/windows_container_gui_smoke.ps1").read_text(encoding="utf-8")
+        self.assertEqual(smoke.count("-ConfigDir $configDir -Watch 3"), 3, "the three call sites pass the window")
+        self.assertIn("SSHBOSS_TEST_DROP_DELETE", (ROOT / "source/linux/tests/TestS3Server.py").read_text(encoding="utf-8"))
+        inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        rows = {row["id"]: row for row in inventory["capabilities"]}
+        for row_id in ("sync.one-way", "editing.non-utf8-encodings"):
+            self.assertIn("SSHBOSS_LIVE_WEBDAV=1", rows[row_id]["gap"], row_id)
+            self.assertIn("23b3acc", rows[row_id]["gap"], row_id)
+            self.assertIn("live_webdav_sync_encoding_and_interrupted_delete", rows[row_id]["checks"]["service"], row_id)
+            self.assertIn("service", rows[row_id]["verified_on"]["windows"], row_id)
+        row = rows["security.gui-api-token"]
+        for needle in ["-Watch", "go-file", "23b3acc", "47619120481"]:
+            self.assertIn(needle, row["gap"], needle)
+        row = rows["gui.remote-delete"]
+        self.assertIn("live_s3_queued_delete_retries_on_the_same_session", row["checks"]["service"])
+        self.assertIn("23b3acc", row["gap"])
+
     def test_an_emulator_phase_no_row_can_cite_is_declared_a_fixture(self):
         """The inline-phase blind spot is pinned shut rather than fixed one at a time.
 
