@@ -22943,8 +22943,8 @@ mod tests {
         use zeroize::Zeroizing;
         struct Server(std::process::Child);
         impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
-        /// Every line the fixture reported so far, so a transfer that does
-        /// not settle can say what the tab had exec'd up to then.
+        // Every line the fixture reported so far, so a transfer that does
+        // not settle can say what the tab had exec'd up to then.
         let execed = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
         /// The fixture's lines up to and including the first that holds `needle`.
         fn reports(out: &mut BufReader<ChildStdout>, needle: &str, execed: &std::cell::RefCell<Vec<String>>) -> Vec<String> {
@@ -22974,7 +22974,10 @@ mod tests {
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
             let (tasks, _) = svc.queue.snapshot();
-            panic!("the transfer task did not settle within 60 s; the queue: {tasks:?}; the fixture had reported: {:?}", execed.borrow());
+            let status = tasks.get(before).and_then(|t| t["status"].as_str().unwrap_or("").to_string()).unwrap_or_default();
+            let error = tasks.get(before).and_then(|t| t["error"].as_str().map(str::to_string)).unwrap_or_default();
+            let detail = tasks.get(before).and_then(|t| t["detail"].as_str().map(str::to_string)).unwrap_or_default();
+            panic!("the transfer task did not settle within 60 s; status={status} detail={detail} error={error}; the fixture exec'd: {:#?}", execed.borrow());
         }
         let tmp = std::env::temp_dir().join(format!("sshboss-live-scp-tree-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
