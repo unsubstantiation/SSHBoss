@@ -1329,7 +1329,7 @@
     {
       "name": "lock / unlock / property",
       "status": "partial",
-      "notes": "WebDAV locks and dead properties, covered by LiveDavTest.py against a server that implements LOCK/UNLOCK/PROPPATCH and by the unit suite's XML checks: 'lock <file> [-timeout=SECONDS]' takes an exclusive write lock and remembers its token, every later upload, delete and move of that path carries the token in the If header, 'unlock <file>' releases it, and 'property <file> -get=NAME | -set=NAME=VALUE' reads and writes one dead property in this client's own namespace. Upstream's WebDAV backend has no LOCK, UNLOCK or PROPPATCH at all, so these are SSHBoss commands; a server that does not implement one answers 405 and the command says so. (live-dav needs a `sshboss` binary this repo does not build and unit has no build target and cannot be compiled, so those two citations stay pointers rather than evidence. The protocol underneath them is not a pointer: `proto-dav-s3` drives LOCK, UNLOCK and dead properties against a mock server that implements them, and `proto-webdav` pins the RFC 4918 If-header and lock-token XML a later request carries the token in, both in every job. What no runnable suite drives is the command wiring this entry is about - script.rs's cmd_lock, cmd_unlock and cmd_property, the token a later upload, delete or move of that path has to carry, and the 405 answer a server that implements none of them gives - so this stays partial.)",
+      "notes": "WebDAV locks and dead properties, covered by LiveDavTest.py against a server that implements LOCK/UNLOCK/PROPPATCH and by the unit suite's XML checks: 'lock <file> [-timeout=SECONDS]' takes an exclusive write lock and remembers its token, every later upload, delete and move of that path carries the token in the If header, 'unlock <file>' releases it, and 'property <file> -get=NAME | -set=NAME=VALUE' reads and writes one dead property in this client's own namespace. Upstream's WebDAV backend has no LOCK, UNLOCK or PROPPATCH at all, so these are SSHBoss commands; a server that does not implement one answers 405 and the command says so. (The retired `live-dav` and `unit` suites need a `sshboss` binary this repo does not build and have no build target, so those two citations stay pointers rather than evidence. The protocol underneath them is not a pointer: `proto-dav-s3` drives LOCK, UNLOCK and dead properties against a mock server that implements them, and `proto-webdav` pins the RFC 4918 If-header and lock-token XML a later request carries the token in, both in every job. Since audit 32e1974 (N4) the command wiring has a runnable suite too: `test_lock_unlock_property_and_etag_run_against_a_webdav_server` runs `lock`, `property` and `unlock` through the interpreter against the stdlib WebDAV fixture, which implements all three - the lock names the path and its token, a second session's tokenless write meets the server's 423 while the interpreter's own upload carries the token it kept, a second lock meets the server's refusal, the dead property is set and read back, and the unlock frees the path for the second session's write (`engine-script`, Linux, Windows and the Android job's host). What remains: the 405 a server that implements none of them gives, and a delete or a move under a lock.)",
       "source": [
         "crates/sshboss-proto/src/webdav.rs",
         "crates/sshboss-engine/src/script.rs"
@@ -1347,6 +1347,9 @@
         ],
         "proto-webdav": [
           "dav_if_header_and_xml_helpers_match_rfc4918"
+        ],
+        "engine-script": [
+          "test_lock_unlock_property_and_etag_run_against_a_webdav_server"
         ]
       },
       "verified_on": {
@@ -1354,19 +1357,22 @@
           "live-dav",
           "unit",
           "proto-dav-s3",
-          "proto-webdav"
+          "proto-webdav",
+          "engine-script"
         ],
         "windows": [
           "live-dav",
           "unit",
           "proto-dav-s3",
-          "proto-webdav"
+          "proto-webdav",
+          "engine-script"
         ],
         "android": [
           "live-dav",
           "unit",
           "proto-dav-s3",
-          "proto-webdav"
+          "proto-webdav",
+          "engine-script"
         ]
       },
       "commands": [
@@ -1377,100 +1383,137 @@
     },
     {
       "name": "edit",
-      "status": "partial",
-      "notes": "Downloads the remote file, normalizes line endings when -eol=lf|crlf is requested, runs $SSHBOSS_EDITOR/$EDITOR or option editor, compares full file contents and mtime (with -monitor re-uploading across multiple saves while the editor stays open), and refuses files over option editmaxsize or modified remotely since download; covered by unit and live-sftp. (live-sftp needs a `sshboss` binary this repo does not build; unit has no build target and cannot be compiled, so no platform has runnable evidence, and this stays partial until a runnable suite covers it.)",
+      "status": "verified",
+      "notes": "Downloads the remote file, normalizes line endings when -eol=lf|crlf is requested, runs $SSHBOSS_EDITOR/$EDITOR or option editor, compares full file contents and mtime (with -monitor re-uploading across multiple saves while the editor stays open), and refuses files over option editmaxsize or modified remotely since download. Every one of those has a runnable case in `engine-editor` (`crates/sshboss-engine/src/editor.rs`), which runs wherever the engine crate's tests run - Linux, Windows and the Android job's host: the line-ending policy and the normalization (`edit_applies_the_line_ending_policy_before_the_upload`, `edit_normalizes_the_line_endings_before_the_upload`), the change check and the monitor's re-upload (`edit_monitor_refuses_to_overwrite_a_file_that_changed_on_the_server`, `edit_monitor_uploads_a_save_made_while_the_editor_is_open`), the editmaxsize refusal and `-force` (since audit 32e1974, N4: `edit_refuses_a_file_over_editmaxsize_unless_forced`), an explicit UTF-16 encoding (`edit_reads_a_utf16_file_through_its_explicit_encoding`), and the download-edit-upload round trips through a WebDAV server and, since the same audit, through a real SFTP session (`edit_round_trips_a_windows_1252_file_through_webdav`, `edit_round_trips_a_windows_1252_file_through_sftp`). The retired `unit` and `live-sftp` suites this entry used to cite need a `sshboss` binary this repo does not build.",
       "verified_on": {
         "linux": [
-          "unit",
-          "live-sftp"
+          "engine-editor"
         ],
         "windows": [
-          "unit",
-          "live-sftp"
+          "engine-editor"
         ],
         "android": [
-          "unit",
-          "live-sftp"
+          "engine-editor"
         ]
       },
       "commands": [
         "edit"
+      ],
+      "checks": {
+        "engine-editor": [
+          "edit_applies_the_line_ending_policy_before_the_upload",
+          "edit_normalizes_the_line_endings_before_the_upload",
+          "edit_monitor_refuses_to_overwrite_a_file_that_changed_on_the_server",
+          "edit_monitor_uploads_a_save_made_while_the_editor_is_open",
+          "edit_refuses_a_file_over_editmaxsize_unless_forced",
+          "edit_reads_a_utf16_file_through_its_explicit_encoding",
+          "edit_round_trips_a_windows_1252_file_through_webdav",
+          "edit_round_trips_a_windows_1252_file_through_sftp"
+        ]
+      },
+      "source": [
+        "crates/sshboss-engine/src/editor.rs"
       ]
     },
     {
       "name": "savesession / rmsession",
-      "status": "partial",
-      "notes": "Store and forget a named site in sessions.ini, which 'open <name>' and the graphical site manager then resolve. Upstream has no such script commands; it edits the configuration through its GUI and the .NET assembly. The password given with -password is encrypted under sessions.key on save, likewise the key password given with -passphrase (an explicit -passphrase is required; a passphrase used merely to connect is never persisted), '-rawsettings' stores the proxy settings with the site the same way - its password encrypted under the same key file, kept byte for byte across a re-save this machine cannot decrypt, dropped with the credential when ProxyMethod=None clears the proxy, and refused at open when the key file is gone rather than connected around - and a stored value that cannot be decrypted is preserved across an unrelated re-save. Covered by the script suite. (script needs a `sshboss` binary this repo does not build, so no platform has runnable evidence, and this stays partial until a runnable suite covers it.)",
+      "status": "verified",
+      "notes": "Store and forget a named site in sessions.ini, which 'open <name>' and the graphical site manager then resolve. Upstream has no such script commands; it edits the configuration through its GUI and the .NET assembly. The password given with -password is encrypted under sessions.key on save, likewise the key password given with -passphrase (an explicit -passphrase is required; a passphrase used merely to connect is never persisted), '-rawsettings' stores the proxy settings with the site the same way - its password encrypted under the same key file, kept byte for byte across a re-save this machine cannot decrypt, dropped with the credential when ProxyMethod=None clears the proxy, and refused at open when the key file is gone rather than connected around - and a stored value that cannot be decrypted is preserved across an unrelated re-save. Covered by the script suite. (Since audit 32e1974, N4, these commands run through the interpreter in `engine-script` and `engine-sftp`, which run wherever the engine crate's tests run - Linux, Windows and the Android job's host: the password given with -password is not in the store's file in the clear and comes back under sessions.key, and `open <name>` resolves the stored site to the mock SSH server and lists through it (`test_open_by_name_resolves_a_stored_site_to_the_mock_server`, `engine-sftp`). The retired `script` suite needed a `sshboss` binary this repo does not build.)",
       "verified_on": {
         "linux": [
-          "script"
+          "engine-script",
+          "engine-sftp"
         ],
         "windows": [
-          "script"
+          "engine-script",
+          "engine-sftp"
         ],
         "android": [
-          "script"
+          "engine-script",
+          "engine-sftp"
         ]
       },
       "commands": [
         "savesession",
         "rmsession"
-      ]
+      ],
+      "checks": {
+        "engine-script": [
+          "test_stored_sessions",
+          "test_a_stored_session_keeps_its_proxy",
+          "test_the_help_exit_and_delsession_aliases_and_the_show_answer"
+        ],
+        "engine-sftp": [
+          "test_open_by_name_resolves_a_stored_site_to_the_mock_server"
+        ]
+      }
     },
     {
       "name": "sessions",
-      "status": "partial",
-      "notes": "Stored-sites companion of 'session': lists the sites in sessions.ini with their URL and remote directory, opens one by name (as does 'open <name>'), and exports or imports the whole list (sessions export/import). Not an upstream command name - upstream keeps none of this in its script language - while 'session' itself now follows upstream's open-session semantics. Covered by the script suite. (script needs a `sshboss` binary this repo does not build, so no platform has runnable evidence, and this stays partial until a runnable suite covers it.)",
+      "status": "verified",
+      "notes": "Stored-sites companion of 'session': lists the sites in sessions.ini with their URL and remote directory, opens one by name (as does 'open <name>'), and exports or imports the whole list (sessions export/import). Not an upstream command name - upstream keeps none of this in its script language - while 'session' itself now follows upstream's open-session semantics. Covered by the script suite. (Since audit 32e1974, N4, these commands run through the interpreter in `engine-script` and `engine-sftp`, which run wherever the engine crate's tests run - Linux, Windows and the Android job's host: `sessions` lists the stored sites with their URLs and the export/import round trip runs (`test_session_export_import`). The retired `script` suite needed a `sshboss` binary this repo does not build.)",
       "verified_on": {
         "linux": [
-          "script"
+          "engine-script"
         ],
         "windows": [
-          "script"
+          "engine-script"
         ],
         "android": [
-          "script"
+          "engine-script"
         ]
       },
       "commands": [
         "sessions"
-      ]
+      ],
+      "checks": {
+        "engine-script": [
+          "test_stored_sessions",
+          "test_session_export_import",
+          "test_the_help_exit_and_delsession_aliases_and_the_show_answer"
+        ]
+      }
     },
     {
       "name": "show",
-      "status": "partial",
-      "notes": "Recognised and answered with the reason: this build connects with the SFTP subsystem, so there is no shell state to show, and the command says so instead of failing as an unknown name. Not an upstream script command. Covered by the script suite. (script needs a `sshboss` binary this repo does not build, so no platform has runnable evidence, and this stays partial until a runnable suite covers it.)",
+      "status": "verified",
+      "notes": "Recognised and answered with the reason: this build connects with the SFTP subsystem, so there is no shell state to show, and the command says so instead of failing as an unknown name. Not an upstream script command. Driven through the interpreter since audit 32e1974 (N4): `test_the_help_exit_and_delsession_aliases_and_the_show_answer` runs `show` and reads the refusal with its reason (`engine-script`, which runs wherever the engine crate's tests run: Linux, Windows and the Android job's host). The retired `script` suite needed a `sshboss` binary this repo does not build.",
       "verified_on": {
         "linux": [
-          "script"
+          "engine-script"
         ],
         "windows": [
-          "script"
+          "engine-script"
         ],
         "android": [
-          "script"
+          "engine-script"
         ]
       },
       "commands": [
         "show"
-      ]
+      ],
+      "checks": {
+        "engine-script": [
+          "test_the_help_exit_and_delsession_aliases_and_the_show_answer"
+        ]
+      }
     },
     {
       "name": "del, md, sync, quit, end, ?, delsession",
-      "status": "partial",
-      "notes": "Extra aliases accepted for convenience (rm, mkdir, synchronize, exit, exit). Upstream registers 'dir' but not these, so they are not counted as upstream coverage. Covered by the script suite (sync, quit, end) and the live WebDAV suite (md, del). The ? alias routes to help, and delsession routes to rmsession; covered by the script alias regression. (live-dav and script need a `sshboss` binary this repo does not build, so no platform has runnable evidence, and this stays partial until a runnable suite covers it.)",
+      "status": "verified",
+      "notes": "Extra aliases accepted for convenience (rm, mkdir, synchronize, exit, exit). Upstream registers 'dir' but not these, so they are not counted as upstream coverage. Since audit 32e1974 (N4) each alias runs through the interpreter: `?` prints what `help` prints (compared, not trusted), `quit`, `end` and `bye` set the flag the run loop acts on, and `delsession` removes a stored site from the listing and the store (`test_the_help_exit_and_delsession_aliases_and_the_show_answer`, `engine-script`); `md` makes a directory the server then holds, `del` removes a file the server then lacks, and `sync` prints the preview `synchronize` prints for the same arguments (`test_the_md_del_and_sync_aliases_and_attr_run_against_a_server`, `engine-sftp`). Both suites run wherever the engine crate's tests run: Linux, Windows and the Android job's host. The retired `script` and `live-dav` suites needed a `sshboss` binary this repo does not build.",
       "verified_on": {
         "linux": [
-          "script",
-          "live-dav"
+          "engine-script",
+          "engine-sftp"
         ],
         "windows": [
-          "script",
-          "live-dav"
+          "engine-script",
+          "engine-sftp"
         ],
         "android": [
-          "script",
-          "live-dav"
+          "engine-script",
+          "engine-sftp"
         ]
       },
       "commands": [
@@ -1481,54 +1524,71 @@
         "end",
         "?",
         "delsession"
-      ]
+      ],
+      "checks": {
+        "engine-script": [
+          "test_the_help_exit_and_delsession_aliases_and_the_show_answer"
+        ],
+        "engine-sftp": [
+          "test_the_md_del_and_sync_aliases_and_attr_run_against_a_server"
+        ]
+      }
     },
     {
       "name": "attr",
-      "status": "partial",
-      "notes": "The key/value attribute block the console printed before 'stat' followed upstream: path, size, permissions, modified time, SizeBytes, ModifiedEpoch and owner lines, parsed by the graphical client (remote_stat). Not an upstream command - upstream's 'stat' prints the single listing line instead. Covered by the live WebDAV and S3 suites. (live-dav and live-s3 need a `sshboss` binary this repo does not build, so no platform has runnable evidence, and this stays partial until a runnable suite covers it.)",
+      "status": "verified",
+      "notes": "The key/value attribute block the console printed before 'stat' followed upstream: path, size, permissions, modified time, SizeBytes, ModifiedEpoch and owner lines, parsed by the graphical client (remote_stat). Not an upstream command - upstream's 'stat' prints the single listing line instead. Since audit 32e1974 (N4) `attr` runs through the interpreter against the mock SSH server and the block is read back line by line - the path, the size and SizeBytes with the file's own ten bytes, the permissions line (`test_the_md_del_and_sync_aliases_and_attr_run_against_a_server`, `engine-sftp`, Linux, Windows and the Android job's host). The retired `live-dav` and `live-s3` suites needed a `sshboss` binary this repo does not build.",
       "verified_on": {
         "linux": [
-          "live-dav",
-          "live-s3"
+          "engine-sftp"
         ],
         "windows": [
-          "live-dav",
-          "live-s3"
+          "engine-sftp"
         ],
         "android": [
-          "live-dav",
-          "live-s3"
+          "engine-sftp"
         ]
       },
       "commands": [
         "attr"
-      ]
+      ],
+      "checks": {
+        "engine-sftp": [
+          "test_the_md_del_and_sync_aliases_and_attr_run_against_a_server"
+        ]
+      }
     },
     {
       "name": "presets / savepreset / rmspreset",
-      "status": "partial",
-      "notes": "Lists, stores, updates, activates and removes named transfer presets and validates preset options; covered by script. (script needs a `sshboss` binary this repo does not build, so no platform has runnable evidence, and this stays partial until a runnable suite covers it.)",
+      "status": "verified",
+      "notes": "Lists, stores, updates, activates and removes named transfer presets and validates preset options; covered by script. (Since audit 32e1974, N4, these commands run through the interpreter in `engine-script` and `engine-sftp`, which run wherever the engine crate's tests run - Linux, Windows and the Android job's host: `savepreset`, `presets` and `rmspreset` run through the interpreter, a preset matches a session and a mask, and the store round-trips. The retired `script` suite needed a `sshboss` binary this repo does not build.)",
       "source": [
         "crates/sshboss-engine/src/presets.rs",
         "crates/sshboss-engine/src/script.rs"
       ],
       "verified_on": {
         "linux": [
-          "script"
+          "engine-script"
         ],
         "windows": [
-          "script"
+          "engine-script"
         ],
         "android": [
-          "script"
+          "engine-script"
         ]
       },
       "commands": [
         "presets",
         "savepreset",
         "rmspreset"
-      ]
+      ],
+      "checks": {
+        "engine-script": [
+          "test_transfer_presets_and_permission_switches",
+          "test_preset_store_round_trips",
+          "test_preset_matches_a_session_and_a_mask"
+        ]
+      }
     },
     {
       "name": "terminal",
@@ -1557,7 +1617,7 @@
     {
       "name": "etag",
       "status": "partial",
-      "notes": "'etag <file> -match=ETAG | -nomatch=ETAG' records an If-Match or If-None-Match precondition with the session, '-get' asks the server for the path's ETag with a Depth-0 PROPFIND and prints it, and '-clear' forgets a recorded one. A recorded precondition travels in the If header of every later upload, delete and move of that path, in the same condition list as a lock token, and the tag is re-quoted on the way out because the command splitter has already taken the quotes 'etag -get' printed off it. Exactly one action per call is required, '*' is refused rather than sent as a tag nothing matches, and a session whose protocol has no ETags - the SSH engines, FTP, S3 - is refused by name instead of recording a precondition nothing would compare. The If header it produces, the tag it refuses, the 412 a stale one earns and the refusal on a protocol with no entity tags are covered by unit, live-dav and live-sftp; dav.etag-preconditions is the capability row. (live-dav and live-sftp need a `sshboss` binary this repo does not build; unit has no build target and cannot be compiled, so no platform has runnable evidence, and this stays partial until a runnable suite covers it.)",
+      "notes": "'etag <file> -match=ETAG | -nomatch=ETAG' records an If-Match or If-None-Match precondition with the session, '-get' asks the server for the path's ETag with a Depth-0 PROPFIND and prints it, and '-clear' forgets a recorded one. A recorded precondition travels in the If header of every later upload, delete and move of that path, in the same condition list as a lock token, and the tag is re-quoted on the way out because the command splitter has already taken the quotes 'etag -get' printed off it. Exactly one action per call is required, '*' is refused rather than sent as a tag nothing matches, and a session whose protocol has no ETags - the SSH engines, FTP, S3 - is refused by name instead of recording a precondition nothing would compare. The If header it produces, the tag it refuses, the 412 a stale one earns and the refusal on a protocol with no entity tags are covered by unit, live-dav and live-sftp; dav.etag-preconditions is the capability row. (The retired `live-dav`, `live-sftp` and `unit` suites need a `sshboss` binary this repo does not build or have no build target. Since audit 32e1974 (N4) the command has a runnable suite: `test_lock_unlock_property_and_etag_run_against_a_webdav_server` runs `etag -get` against the stdlib WebDAV fixture and reads the quoted tag, records it with `-match=`, and reads the answer for a path that is not there (`engine-script`, Linux, Windows and the Android job's host). What remains: `-nomatch=` and `-clear`, and a recorded precondition reaching a real request's If header through the command rather than the proto suite.)",
       "source": [
         "crates/sshboss-engine/src/script.rs",
         "crates/sshboss-proto/src/webdav.rs",
@@ -1570,17 +1630,25 @@
         "linux": [
           "live-dav",
           "live-sftp",
-          "unit"
+          "unit",
+          "engine-script"
         ],
         "windows": [
           "live-dav",
           "live-sftp",
-          "unit"
+          "unit",
+          "engine-script"
         ],
         "android": [
           "live-dav",
           "live-sftp",
-          "unit"
+          "unit",
+          "engine-script"
+        ]
+      },
+      "checks": {
+        "engine-script": [
+          "test_lock_unlock_property_and_etag_run_against_a_webdav_server"
         ]
       }
     },
@@ -1622,8 +1690,8 @@
     },
     {
       "name": "backup",
-      "status": "partial",
-      "notes": "Full application backup as a single distribution-compatible JSON bundle (version 1, LF UTF-8, CRLF-tolerant, unwrapped base64 sessions.key) via `backup export|import <file>` in script mode; covers sessions.ini + sessions.key, workspaces.json, bookmarks.json, preferences.json, accounts.ini, sshhostkeys, and explorer-commands.json, restores identically on Debian, Fedora, Arch, Windows (CRLF) and Android, and is covered by the `backup` (distribution round-trip, CRLF tolerance, fail-closed) and `script` (sessions export/import) suites. Implemented in crates/sshboss-engine/src/backup.rs and dispatched in script.rs. (script needs a `sshboss` binary this repo does not build; the script citation is a pointer rather than evidence, and the runnable residue is backup on Linux and Windows, but Android has no runnable evidence, so this stays partial until every platform has some.)",
+      "status": "verified",
+      "notes": "Full application backup as a single distribution-compatible JSON bundle (version 1, LF UTF-8, CRLF-tolerant, unwrapped base64 sessions.key) via `backup export|import <file>` in script mode; covers sessions.ini + sessions.key, workspaces.json, bookmarks.json, preferences.json, accounts.ini, sshhostkeys, and explorer-commands.json, restores identically on Debian, Fedora, Arch, Windows (CRLF) and Android, and is covered by the `backup` (distribution round-trip, CRLF tolerance, fail-closed) and `engine-script` (sessions export/import, `test_session_export_import`) suites. Implemented in crates/sshboss-engine/src/backup.rs and dispatched in script.rs. (Since audit 32e1974, N4, both suites are the engine crate's own unit and integration tests, which run wherever that crate's tests run - the pull request lane, the Windows job, the Debian job and the Android job's host step - so every platform has runnable evidence; the retired `script` suite this entry used to cite needed a `sshboss` binary this repo does not build.)",
       "source": [
         "crates/sshboss-engine/src/backup.rs",
         "crates/sshboss-engine/src/script.rs"
@@ -1634,22 +1702,22 @@
           "backup_refuses_encrypted_ini_without_key",
           "backup_round_trips_via_file_with_crlf_tolerance"
         ],
-        "script": [
+        "engine-script": [
           "test_session_export_import"
         ]
       },
       "verified_on": {
         "linux": [
           "backup",
-          "script"
+          "engine-script"
         ],
         "windows": [
           "backup",
-          "script"
+          "engine-script"
         ],
         "android": [
           "backup",
-          "script"
+          "engine-script"
         ]
       },
       "commands": [

@@ -987,4 +987,33 @@ mod tests {
             .expect("read the edited file back over SFTP");
         assert_eq!(read_back, b"caf\xe9\r\nn\xe9w\r\n".to_vec());
     }
+
+    /// `editmaxsize` had no case of its own: a file over the limit is
+    /// refused before the editor runs - the refusal names the size, the
+    /// limit and the switch that overrides it, and the file is as it was -
+    /// and `-force` edits it anyway. The `edit` entry in the ledger's
+    /// additions listed the refusal among what it does.
+    #[tokio::test]
+    async fn edit_refuses_a_file_over_editmaxsize_unless_forced() {
+        let root = scratch("editmaxsize");
+        let path = remote_file(&root, "big.txt", b"caf\xc3\xa9\n");
+        let mut opts = EditOptions {
+            editor: utf8_appending_editor(),
+            max_size: 4,
+            ..EditOptions::default()
+        };
+        let mut messages: Vec<String> = Vec::new();
+        let refused = edit_remote_file(&session(&root), "big.txt", &opts, &mut logger(), |message| messages.push(message.to_string())).await;
+        let error = refused.expect_err("a file over the limit is refused");
+        assert_eq!(
+            error,
+            "'big.txt' is 6 bytes, which exceeds 'editmaxsize' (4 bytes); pass '-force' to edit anyway."
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"caf\xc3\xa9\n", "the editor never ran: the file is as it was");
+        opts.force = true;
+        edit_remote_file(&session(&root), "big.txt", &opts, &mut logger(), |message| messages.push(message.to_string()))
+            .await
+            .expect("-force edits the file anyway");
+        assert_eq!(std::fs::read(&path).unwrap(), b"caf\xc3\xa9\nn\xc3\xa9w\n", "the editor appended its line");
+    }
 }

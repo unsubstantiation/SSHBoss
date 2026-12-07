@@ -1521,7 +1521,7 @@ class SuiteRegistryTest(unittest.TestCase):
                        "stream.write_all(b\"through the command\").await.unwrap();",
                        "assert_eq!(&heard, b\"through the command\");",
                        "\"127.0.0.1;id\"",
-                       "expect_err(\"a destination with shell syntax in it is refused before anything is spawned\")",
+                       "Ok(_stream) => panic!(\"a destination with shell syntax in it is refused before anything is spawned\"),",
                        "assert!(refused.to_string().contains(\"unsafe\""):
             self.assertIn(needle, command, needle)
         engine = (ROOT / "crates/sshboss-engine/tests/sftp_live_cases.rs").read_text(encoding="utf-8")
@@ -1572,6 +1572,77 @@ class SuiteRegistryTest(unittest.TestCase):
             self.assertIn("engine-editor", row["verified_on"][platform])
         self.assertIn("32e1974", row["gap"])
         self.assertNotIn("SFTP/FTP/SCP edit round trips use the local session double", row["gap"])
+
+    def test_the_console_command_wiring_is_pinned(self):
+        """Audit 32e1974, N4: the interpreter's commands have cases, and the
+        additions' notes say which.
+
+        The aliases run through the interpreter (? compared with help, the
+        exits read from the run loop's flag, delsession from the store), the
+        session-backed aliases and attr against the mock server, lock/unlock/
+        property/etag against the stdlib WebDAV fixture with the server's own
+        423 as the witness, open-by-name to the mock server, and the editmaxsize
+        refusal. The additions' entries cite the suites that run in every job
+        and no longer say that no runnable suite drives them.
+        """
+        script = (ROOT / "crates/sshboss-engine/tests/script_engine_cases.rs").read_text(encoding="utf-8")
+        aliases = script[script.index("async fn test_the_help_exit_and_delsession_aliases_and_the_show_answer"):
+                         script.index("async fn test_lock_unlock_property_and_etag_run_against_a_webdav_server")]
+        for needle in ("for alias in [\"?\", \"man\"] {", "assert_eq!(out, help, \"'{alias}' is 'help'\");",
+                       "for alias in [\"quit\", \"end\", \"bye\"] {", "assert!(interp.should_exit(), \"'{alias}' is 'exit'\");",
+                       "-password=hush-hush", "assert!(!text.contains(\"hush-hush\")",
+                       "Some(\"hush-hush\"), \"the password comes back under sessions.key\"",
+                       "assert!(store.find(\"demo\").is_none()", "run_line(&mut interp, \"show\").await",
+                       "assert!(out.contains(\"SFTP subsystem\")"):
+            self.assertIn(needle, aliases, needle)
+        locks = script[script.index("async fn test_lock_unlock_property_and_etag_run_against_a_webdav_server"):]
+        for needle in ("TestDavServer.py", "strip_prefix(\"READY \")",
+                       "open dav://testuser:testpass@127.0.0.1:{port}/",
+                       "lock /notes.txt -timeout=60", "assert!(out.contains(\"Locked /notes.txt with token\")",
+                       ".expect_err(\"a tokenless write meets the lock\");", "assert!(refused.to_string().contains(\"423\")",
+                       "assert!(ok, \"the upload under the lock carries the token: {out}\");",
+                       "assert!(!ok, \"a second lock is refused: {out}\");",
+                       "property /notes.txt -set=Colour=blue", "assert!(out.contains(\"Colour=blue\")",
+                       "etag /notes.txt -get", "assert!(out.contains(\"No ETag\")",
+                       "assert!(out.contains(\"Unlocked /notes.txt.\")",
+                       ".expect(\"the unlocked path takes the stranger's write\");"):
+            self.assertIn(needle, locks, needle)
+        sftp = (ROOT / "crates/sshboss-engine/tests/sftp_live_cases.rs").read_text(encoding="utf-8")
+        case = sftp[sftp.index("async fn test_the_md_del_and_sync_aliases_and_attr_run_against_a_server"):
+                    sftp.index("async fn test_open_by_name_resolves_a_stored_site_to_the_mock_server")]
+        for needle in ("\"md /home/tester/made-by-alias\"", "\"attr /home/tester/gone.txt\"",
+                       "\"SizeBytes:   10\"", "\"del /home/tester/gone.txt\"",
+                       "assert!(sftp.stat(\"/home/tester/gone.txt\").await.unwrap().is_none()",
+                       "assert_eq!(alias, canonical, \"'sync' is 'synchronize'\");"):
+            self.assertIn(needle, case, needle)
+        by_name = sftp[sftp.index("async fn test_open_by_name_resolves_a_stored_site_to_the_mock_server"):]
+        for needle in ("savesession mock sftp://tester@127.0.0.1:{port}/ -password=correct-horse-battery",
+                       "assert!(!text.contains(\"correct-horse-battery\")",
+                       "open mock -hostkey={host_sha256}", "\"ls /home/tester\"",
+                       "\"open nowhere\""):
+            self.assertIn(needle, by_name, needle)
+        editor = (ROOT / "crates/sshboss-engine/src/editor.rs").read_text(encoding="utf-8")
+        limit = editor[editor.index("async fn edit_refuses_a_file_over_editmaxsize_unless_forced"):]
+        for needle in ("max_size: 4", "which exceeds 'editmaxsize' (4 bytes); pass '-force' to edit anyway.",
+                       "the editor never ran: the file is as it was", "opts.force = true;",
+                       "b\"caf\\xc3\\xa9\\nn\\xc3\\xa9w\\n\""):
+            self.assertIn(needle, limit, needle)
+        inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        additions = {entry["name"]: entry for entry in inventory["sshboss_additions"]}
+        for name in ("edit", "show", "del, md, sync, quit, end, ?, delsession", "attr", "backup",
+                     "savesession / rmsession", "sessions", "presets / savepreset / rmspreset"):
+            self.assertEqual(additions[name]["status"], "verified", name)
+            self.assertTrue(additions[name].get("checks"), name)
+            for platform in ("linux", "windows", "android"):
+                self.assertTrue(additions[name]["verified_on"][platform], name)
+        for name in ("lock / unlock / property", "etag"):
+            self.assertEqual(additions[name]["status"], "partial", name)
+            self.assertIn("test_lock_unlock_property_and_etag_run_against_a_webdav_server",
+                          additions[name]["checks"]["engine-script"], name)
+            self.assertNotIn("What no runnable suite drives", additions[name]["notes"], name)
+            self.assertNotIn("no platform has runnable evidence", additions[name]["notes"], name)
+        self.assertIn("edit_round_trips_a_windows_1252_file_through_sftp",
+                      additions["edit"]["checks"]["engine-editor"])
 
 
 if __name__ == "__main__":

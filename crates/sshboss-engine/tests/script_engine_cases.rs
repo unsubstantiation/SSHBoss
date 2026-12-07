@@ -1683,3 +1683,168 @@ async fn test_script_command_list() {
         "a quoted separator is not a command separator"
     );
 }
+
+/// `?` is `help`, `quit`, `end` and `bye` are `exit`, `delsession` is
+/// `rmsession`, and `show` is answered with the reason this build has no
+/// shell state to show - none of which had a case driving it. The `?`
+/// output is compared with `help`'s rather than trusted, each exit alias
+/// is read back from the flag the run loop acts on, and the deletion from
+/// the listing and the store.
+#[tokio::test]
+async fn test_the_help_exit_and_delsession_aliases_and_the_show_answer() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let config_dir = tmp.path().to_path_buf();
+    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    let (ok, help) = run_line(&mut interp, "help").await;
+    assert!(ok, "{help}");
+    for alias in ["?", "man"] {
+        let (ok, out) = run_line(&mut interp, alias).await;
+        assert!(ok, "{alias}: {out}");
+        assert_eq!(out, help, "'{alias}' is 'help'");
+    }
+    for alias in ["quit", "end", "bye"] {
+        let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+        assert!(!interp.should_exit());
+        let (ok, out) = run_line(&mut interp, alias).await;
+        assert!(ok, "{alias}: {out}");
+        assert!(interp.should_exit(), "'{alias}' is 'exit'");
+    }
+    let (ok, out) = run_line(&mut interp, "savesession demo -host=demo.example.com -username=alice -port=2222").await;
+    assert!(ok, "the session is stored: {out}");
+    // A password given to savesession is the store's to keep: the file
+    // does not hold it in the clear, and the store hands it back under
+    // sessions.key.
+    let (ok, out) = run_line(&mut interp, "savesession secret -host=demo.example.com -username=alice -password=hush-hush").await;
+    assert!(ok, "the site with its password is stored: {out}");
+    let text = std::fs::read_to_string(config_dir.join("sessions.ini")).expect("the store is readable");
+    assert!(!text.contains("hush-hush"), "the password is not stored in the clear: {text}");
+    let store = SessionStore::load_from_dir(&config_dir, &DefaultOsVault).expect("the store loads");
+    let site = store.find("secret").expect("the stored site is found").clone();
+    assert_eq!(site.password.as_ref().map(|p| p.as_str()), Some("hush-hush"), "the password comes back under sessions.key");
+    assert!(site.password_error.is_none(), "{:?}", site.password_error);
+    let (ok, out) = run_line(&mut interp, "sessions").await;
+    assert!(ok && out.contains("demo") && out.contains("secret"), "the listing names the sessions: {out}");
+    let (ok, out) = run_line(&mut interp, "delsession demo").await;
+    assert!(ok, "delsession removes it: {out}");
+    let (ok, out) = run_line(&mut interp, "sessions").await;
+    assert!(ok, "{out}");
+    assert!(!out.contains("demo"), "'delsession' is 'rmsession': {out}");
+    let store = SessionStore::load_from_dir(&config_dir, &DefaultOsVault).expect("the store loads");
+    assert!(store.find("demo").is_none(), "the store no longer holds 'demo'");
+
+    let (ok, out) = run_line(&mut interp, "show").await;
+    assert!(!ok, "show is refused: {out}");
+    assert!(out.contains("SFTP subsystem"), "the refusal names the reason: {out}");
+}
+
+/// `lock`, `unlock`, `property` and `etag` are the four console commands
+/// whose wiring no runnable suite drove: the protocol underneath them is
+/// the proto suite's, but the commands - the token the session keeps for
+/// the path and carries on a later upload, the 423 a second lock meets,
+/// the switch parsing - were not. The stdlib WebDAV fixture implements
+/// LOCK, UNLOCK and PROPPATCH with the 423 a real server answers, so the
+/// interpreter runs against a real server: the lock is taken and named, a
+/// tokenless write from a second session is refused with 423 while the
+/// interpreter's own upload - carrying the token it kept - succeeds, a
+/// second lock meets the server's refusal, a dead property is set and read
+/// back, the ETag is read and recorded as a precondition, and the unlock
+/// frees the path for the second session's write.
+#[tokio::test]
+async fn test_lock_unlock_property_and_etag_run_against_a_webdav_server() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    use sshboss_proto::webdav::{WebDavConnectConfig, WebDavSession};
+    use zeroize::Zeroizing;
+    struct Server(std::process::Child);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let python = if Path::new("/usr/bin/python3").exists() { "/usr/bin/python3" } else { "python" };
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestDavServer.py");
+    let child = Command::new(python)
+        .arg(script)
+        .env("SSHBOSS_TEST_PORT", "0")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the WebDAV fixture starts");
+    let mut server = Server(child);
+    let mut line = String::new();
+    BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let port: u16 = line.trim().strip_prefix("READY ").expect("the fixture names its port").parse().unwrap();
+
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let config_dir = tmp.path().join("config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    let local = tmp.path().join("local.txt");
+    std::fs::write(&local, b"first\n").unwrap();
+    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    let (ok, out) = run_line(&mut interp, &format!("open dav://testuser:testpass@127.0.0.1:{port}/")).await;
+    assert!(ok, "open: {out}");
+    let put = || format!("put \"{}\" /notes.txt", local.display());
+    let (ok, out) = run_line(&mut interp, &put()).await;
+    assert!(ok, "the first upload: {out}");
+
+    let (ok, out) = run_line(&mut interp, "lock /notes.txt -timeout=60").await;
+    assert!(ok, "lock: {out}");
+    assert!(out.contains("Locked /notes.txt with token"), "the lock names the path and its token: {out}");
+
+    // The lock is the server's to enforce: a second session holding no
+    // token is refused with 423, while the interpreter's own upload - which
+    // carries the token it kept for the path - succeeds.
+    let connect = || WebDavConnectConfig {
+        scheme: ProtocolScheme::Dav,
+        host: "127.0.0.1".into(),
+        port,
+        base_path: "/".into(),
+        username: Some("testuser".into()),
+        password: Some(Zeroizing::new("testpass".into())),
+        ..Default::default()
+    };
+    let stranger = WebDavSession::connect(connect(), None, 0).await.expect("a second WebDAV session");
+    let refused = sshboss_proto::upload_bytes(&stranger, "/notes.txt", b"stranger\n", sshboss_proto::TransferRequest::default())
+        .await
+        .expect_err("a tokenless write meets the lock");
+    assert!(refused.to_string().contains("423"), "{refused}");
+    std::fs::write(&local, b"second\n").unwrap();
+    let (ok, out) = run_line(&mut interp, &put()).await;
+    assert!(ok, "the upload under the lock carries the token: {out}");
+
+    let (ok, out) = run_line(&mut interp, "lock /notes.txt").await;
+    assert!(!ok, "a second lock is refused: {out}");
+    assert!(out.to_ascii_lowercase().contains("locked"), "the refusal is the server's: {out}");
+
+    let (ok, out) = run_line(&mut interp, "property /notes.txt -set=Colour=blue").await;
+    assert!(ok, "property set: {out}");
+    let (ok, out) = run_line(&mut interp, "property /notes.txt -get=Colour").await;
+    assert!(ok, "property get: {out}");
+    assert!(out.contains("Colour=blue"), "the property reads back: {out}");
+    let (ok, out) = run_line(&mut interp, "property /notes.txt").await;
+    assert!(!ok, "one of -get or -set, not neither: {out}");
+
+    let (ok, out) = run_line(&mut interp, "etag /notes.txt -get").await;
+    assert!(ok, "etag get: {out}");
+    let etag = out
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with('"') && l.ends_with('"') && l.len() > 2)
+        .expect("the ETag line is the quoted tag");
+    let (ok, out) = run_line(&mut interp, &format!("etag /notes.txt -match={etag}")).await;
+    assert!(ok, "etag match: {out}");
+    let (ok, out) = run_line(&mut interp, "etag /missing.txt -get").await;
+    assert!(ok, "a missing path is an answer, not a failure: {out}");
+    assert!(out.contains("No ETag"), "{out}");
+
+    let (ok, out) = run_line(&mut interp, "unlock /notes.txt").await;
+    assert!(ok, "unlock: {out}");
+    assert!(out.contains("Unlocked /notes.txt."), "{out}");
+    sshboss_proto::upload_bytes(&stranger, "/notes.txt", b"after\n", sshboss_proto::TransferRequest::default())
+        .await
+        .expect("the unlocked path takes the stranger's write");
+    let (ok, out) = run_line(&mut interp, "exit").await;
+    assert!(ok, "exit: {out}");
+    drop(server);
+}

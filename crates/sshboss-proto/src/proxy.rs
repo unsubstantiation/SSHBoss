@@ -689,7 +689,7 @@ mod tests {
         let target_port = target.local_addr().unwrap().port();
         tokio::spawn(async move {
             let (mut socket, _) = target.accept().await.unwrap();
-            let mut buf = [0u8; 17];
+            let mut buf = [0u8; 16];
             socket.read_exact(&mut buf).await.unwrap();
             socket.write_all(&buf).await.unwrap();
         });
@@ -736,7 +736,7 @@ mod tests {
                 .await
                 .unwrap();
             stream.write_all(b"through the line").await.unwrap();
-            let mut heard = [0u8; 17];
+            let mut heard = [0u8; 16];
             stream.read_exact(&mut heard).await.unwrap();
             assert_eq!(&heard, b"through the line");
             drop(stream);
@@ -798,7 +798,7 @@ while True:
         let target_port = target.local_addr().unwrap().port();
         let echo = tokio::spawn(async move {
             let (mut socket, _) = target.accept().await.unwrap();
-            let mut buf = [0u8; 20];
+            let mut buf = [0u8; 19];
             socket.read_exact(&mut buf).await.unwrap();
             socket.write_all(&buf).await.unwrap();
         });
@@ -820,7 +820,7 @@ while True:
             }
         };
         stream.write_all(b"through the command").await.unwrap();
-        let mut heard = [0u8; 20];
+        let mut heard = [0u8; 19];
         let read = tokio::time::timeout(Duration::from_secs(10), stream.read_exact(&mut heard)).await;
         let _ = std::fs::remove_file(&script);
         read.expect("the echo came back through the command").expect("the stream read");
@@ -830,14 +830,17 @@ while True:
         // check (`;` is not whitespace or a slash) and is stopped by the
         // platform's substitution, which allows a plain host only - before
         // any command is spawned.
-        let refused = connect_stream_maybe_proxied(
+        let refused = match connect_stream_maybe_proxied(
             "127.0.0.1;id",
             target_port,
             Some(&ProxyConfig { kind: ProxyKind::LocalCommand, command: Some(template), ..Default::default() }),
             Duration::from_secs(5),
         )
         .await
-        .expect_err("a destination with shell syntax in it is refused before anything is spawned");
+        {
+            Ok(_stream) => panic!("a destination with shell syntax in it is refused before anything is spawned"),
+            Err(error) => error,
+        };
         assert!(refused.to_string().contains("unsafe"), "{refused}");
     }
 
