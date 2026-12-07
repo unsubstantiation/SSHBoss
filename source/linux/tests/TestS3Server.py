@@ -214,6 +214,11 @@ class Store:
         self.copy_count = 0
         self.embedded_errors = set()
         self.drop_next_get = os.environ.get("SSHBOSS_TEST_DROP_ONCE", "")
+        # The first successful DELETE of this path gets no reply at all: the
+        # object is gone from the store and the connection shuts down before
+        # a byte of the answer is written. Once, so a retry of the same
+        # removal is answered.
+        self.drop_delete = os.environ.get("SSHBOSS_TEST_DROP_DELETE", "")
 
     def ensure_bucket(self, bucket, epoch):
         if bucket not in self.buckets:
@@ -333,6 +338,19 @@ class S3Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def send_bytes(self, status, data, extra=(), content_length=None):
+        # A server vanishing mid-delete, as the client sees it: the removal
+        # happened, the answer never arrives. Checked before the status line
+        # is written, since a 204 with no body would otherwise be complete
+        # the moment the headers went out.
+        if (self.command == "DELETE" and status == 204
+                and urllib.parse.urlsplit(self.path).path == STORE.drop_delete):
+            STORE.drop_delete = ""
+            self.close_connection = True
+            try:
+                self.connection.shutdown(2)
+            except OSError:
+                pass
+            return
         self.send_response(status)
         for name, value in extra:
             self.send_header(name, value)
