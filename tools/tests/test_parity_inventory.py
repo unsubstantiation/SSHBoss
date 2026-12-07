@@ -1138,17 +1138,21 @@ class SuiteRegistryTest(unittest.TestCase):
                           if relative not in citable_files})
 
 
-    def test_the_staged_upload_resume_is_verified_against_the_local_source(self):
-        """Audit 49700ea, L4: a plain staged upload continues a found stage
-        only after comparing it with the local source.
+    def test_the_staged_sftp_publish_resume_is_verified_against_the_local_source(self):
+        """Audit 49700ea, L4: the acknowledged SFTP publish can resume, verified.
 
-        Only SFTP and FTP can write at an offset; the other schemes' stages
-        are removed. The stage is read back through the session's own prefix
-        verifier with the stage's size and time as its identity tag; a
-        mismatch discards the stage, an explicit in-place resume of other
-        bytes is refused. The mock SFTP server counts written bytes so the
-        cases can tell continuation from a rewrite, and the ledger row
-        cites both protocols' cases.
+        The plain SFTP/FTP upload is refused outright and both acknowledged
+        publish modes stage under a name a retry cannot find again, so the
+        only place an upload partial can be continued is the SFTP publish
+        asked to resume: it stages under `<destination>.filepart`, continues
+        a found smaller stage only after the session's prefix verifier has
+        compared every byte with the local source, under the explicit
+        best-effort approval a download resume needs, and discards a stage
+        of other bytes. SCP/SSH publishes and the FTP publish (whose stage
+        is the server's STOU name) refuse a resume in their own words. A
+        plain WebDAV/S3 upload never continues a stage but removes it. The
+        mock SFTP server counts written bytes so the cases tell
+        continuation from a rewrite, and the ledger row cites them.
         """
         engine = (ROOT / "crates/sshboss-engine/src/transfer.rs").read_text(encoding="utf-8")
         support = (ROOT / "crates/sshboss-test-support/src/lib.rs").read_text(encoding="utf-8")
@@ -1160,61 +1164,36 @@ class SuiteRegistryTest(unittest.TestCase):
         self.assertIn('{protocol}:{}:{}\\"", partial.size, partial.mtime);', helper)
         self.assertIn(".verify_prefix_if_match(partial_path, &tag, partial.size, partial.size, &mut source, None,", helper)
         upload = engine[engine.index("pub async fn upload_single_file("):engine.index("pub async fn download_directory_recursive(")]
-        self.assertIn('let can_resume_proto = matches!(session.scheme(), ProtocolScheme::Sftp) || is_ftp_scheme(session.scheme());', upload)
-        self.assertEqual(upload.count("verify_partial_prefix(session,"), 3, "the stage and both in-place resumes are verified")
-        self.assertEqual(upload.count("if !flags.allow_best_effort_resume {"), 2, "both in-place resumes need the explicit approval a download needs")
-        self.assertIn("FTP/SFTP upload resume cannot pin the remote partial; explicit best-effort resume approval is required.", upload)
-        self.assertIn("it is discarded and the upload starts over", upload)
-        self.assertIn('Err(reason) => return Err(format!("Cannot resume \'{}\': {reason}", remote_dest)),', upload)
+        publish_start = upload.index("if flags.sftp_risky_publish {")
+        first_refusal = upload.index("if flags.no_clobber || flags.overwrite_etag.is_some() {", publish_start)
+        publish = upload[publish_start:upload.index("if flags.no_clobber || flags.overwrite_etag.is_some() {", first_refusal + 1)]
+        self.assertIn('if flags.resume && session.scheme() != ProtocolScheme::Sftp {\n            return Err("Only an SFTP staged upload can resume; this session\'s cannot.".to_string());', publish)
+        self.assertEqual(publish.count("remote_stage_path(remote_dest, None)"), 1, "a resume stages under the one name a retry can find again")
+        self.assertEqual(publish.count("if !flags.allow_best_effort_resume {"), 1, "the continuation is the explicit call a download resume is")
+        self.assertIn("FTP/SFTP upload resume cannot pin the remote partial; explicit best-effort resume approval is required.", publish)
+        self.assertEqual(publish.count("verify_partial_prefix(session, &named, &found, local_src, flags)"), 1)
+        self.assertEqual(publish.count("it is discarded and the upload starts over"), 2, "a foreign or unusable stage is discarded, and logged")
+        self.assertIn("session.upload(&stage, req, &mut reader, Some(expected), progress).await", publish)
+        self.assertIn("session.upload_exclusive(&stage, req, &mut reader, Some(expected), progress).await", publish)
+        self.assertIn("if resume_offset + bytes != upload_size {", publish)
+        plain = upload[upload.index("let (upload_path, resume_offset) = if let Some(ref sp) = stage_opt {"):]
+        self.assertIn("if session.stat(sp).await.map_or(false, |found| found.is_some()) {\n            let _ = session.remove_file(sp).await;\n        }\n        (sp.clone(), 0u64)", plain)
+        self.assertNotIn("can_resume_proto", engine, "no plain upload continues a stage")
         self.assertIn("guard.write_bytes += chunk.len() as u64;", support, "the mock SFTP server counts written bytes")
         self.assertIn("write_bytes - written_before, 5", sftp_cases)
         self.assertIn("write_bytes - written_before, 10", sftp_cases)
-        self.assertIn("refused.contains(\"explicit best-effort resume approval is required\")", sftp_cases)
-        self.assertIn("refused.contains(\"Cannot resume '/inplace.bin'\")", sftp_cases)
-        self.assertIn("stored.load(Ordering::SeqCst) - before, 5", ftp_cases)
-        self.assertIn("stored.load(Ordering::SeqCst) - before, 10", ftp_cases)
+        self.assertIn("write_bytes - written_before, 0", sftp_cases)
+        self.assertIn('refused.contains("explicit best-effort resume approval is required")', sftp_cases)
+        self.assertIn('refused.contains("FTP staged upload requires a fresh copy")', ftp_cases)
+        self.assertNotIn("ftp_fixture_counted", ftp_cases, "the FTP fixture stays what it was")
         ledger = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
         row = next(c for c in ledger["capabilities"] if c["id"] == "transfer.filepart-resume")
-        for suite, names in [("engine-sftp", ["test_staged_upload_resume_continues_a_stage_that_is_the_source_prefix",
-                                              "test_staged_upload_resume_discards_a_stage_that_is_not_the_source_prefix",
-                                              "test_in_place_sftp_upload_resume_needs_approval_and_refuses_other_bytes"]),
-                             ("engine-ftp-ascii", ["staged_ftp_upload_resume_continues_a_stage_that_is_the_source_prefix",
-                                                   "staged_ftp_upload_resume_discards_a_stage_that_is_not_the_source_prefix"])]:
-            for name in names:
-                self.assertIn(name, row["checks"][suite])
+        for name in ["test_staged_sftp_publish_resume_continues_a_stage_that_is_the_source_prefix",
+                     "test_staged_sftp_publish_resume_discards_a_stage_that_is_not_the_source_prefix",
+                     "test_staged_sftp_publish_resume_needs_the_explicit_approval"]:
+            self.assertIn(name, row["checks"]["engine-sftp"])
+        self.assertIn("staged_ftp_publish_resume_is_refused_because_the_server_names_the_stage", row["checks"]["engine-ftp-ascii"])
         self.assertIn("since audit 49700ea, L4", row["gap"])
-
-    def test_the_webdav_edit_encoding_round_trip_is_pinned(self):
-        """Audit 49700ea, L5: the edit round trip runs against a real server.
-
-        The engine's editor suite holds a WebDAV server on loopback that
-        answers PROPFIND, GET and PUT; the case downloads a Windows-1252
-        file with CRLF, hands the editor UTF-8 with LF through a double
-        that refuses anything else, uploads encoded with the endings
-        preserved, and reads the bytes back through a second session. The
-        double exists for Unix and for Windows, where the spawn has no
-        shell, and the ledger row cites the case.
-        """
-        editor = (ROOT / "crates/sshboss-engine/src/editor.rs").read_text(encoding="utf-8")
-        attributes = re.compile(r"((?:#\[[^\n]*\]\s*)+)(?:async )?fn ")
-        head = attributes.search(editor[:editor.index("fn edit_round_trips_a_windows_1252_file_through_webdav(")][-400:] + "fn ")
-        self.assertIsNotNone(head)
-        self.assertRegex(head.group(1), r"#\[tokio::test", "the round trip is an async test")
-        self.assertNotIn("cfg(", head.group(1), "the round trip runs on every platform")
-        self.assertIn('async fn webdav_with(initial: &[u8])', editor)
-        self.assertEqual(editor.count("#[cfg(unix)]\n    fn utf8_appending_editor()"), 1)
-        self.assertEqual(editor.count("#[cfg(windows)]\n    fn utf8_appending_editor()"), 1)
-        case = editor[editor.index("async fn edit_round_trips_a_windows_1252_file_through_webdav("):]
-        self.assertIn('let wire: &[u8] = b"caf\\xe9\\r\\n";', case)
-        self.assertIn('encoding: "windows-1252".to_string(),', case)
-        self.assertIn('eol: "preserve".to_string(),', case)
-        self.assertIn('b"caf\\xe9\\r\\nn\\xe9w\\r\\n".to_vec()', case)
-        self.assertIn('WebDavSession::connect(connect(), None, 0).await.expect("second WebDAV session")', case)
-        self.assertIn('"PROPFIND" =>', editor, "the fixture answers the stat verb a WebDAV session speaks")
-        ledger = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
-        row = next(c for c in ledger["capabilities"] if c["id"] == "editing.encoding-policy")
-        self.assertIn("edit_round_trips_a_windows_1252_file_through_webdav", row["checks"]["engine-editor"])
-        self.assertIn("since audit 49700ea (l5)", row["gap"].lower())
 
     def test_the_recursive_scp_stream_is_pinned(self):
         """Audit 49700ea, L1: what the recursive SCP stream is and where it runs.

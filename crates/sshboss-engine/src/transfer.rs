@@ -1168,8 +1168,11 @@ pub async fn upload_single_file(
         if !matches!(session.scheme(), ProtocolScheme::Sftp | ProtocolScheme::Scp | ProtocolScheme::Ssh) {
             return Err("The acknowledged staged publish is for SFTP/SCP sessions; FTP(S) uploads have their own staged mode, and WebDAV and S3 have their own approved overwrite preconditions.".to_string());
         }
-        if flags.resume || flags.append || flags.delete_source {
+        if flags.append || flags.delete_source {
             return Err("SFTP staged upload requires a fresh copy without source deletion.".to_string());
+        }
+        if flags.resume && session.scheme() != ProtocolScheme::Sftp {
+            return Err("Only an SFTP staged upload can resume; this session's cannot.".to_string());
         }
         if flags.no_clobber || flags.overwrite_etag.is_some() {
             return Err("Exclusive or ETag-conditional creation and staged SFTP publication are separate modes; give only one of them.".to_string());
@@ -1179,15 +1182,68 @@ pub async fn upload_single_file(
             .map(|(dir, _)| if dir.is_empty() { "/" } else { dir })
             .unwrap_or(".");
         let leaf = remote_dest.rsplit('/').next().unwrap_or("upload");
+        // A resume continues the one stage name a retry can find again,
+        // `<destination>.filepart`, and only after the stage has been read
+        // back and found to be the local file's first bytes, under the
+        // explicit consent a download resume needs: nothing pins the stage
+        // or the source against changing during the rest of the upload. A
+        // stage of other bytes, or one that is no smaller plain file, is
+        // discarded. Any other publish stages under a name of its own, so
+        // two attempts never write the same file.
+        let mut resume_offset = 0u64;
+        let mut resumable_stage = None;
+        if flags.resume {
+            if let Some(named) = remote_stage_path(remote_dest, None) {
+                match session.stat(&named).await {
+                    Ok(None) => resumable_stage = Some(named),
+                    Ok(Some(found)) if !found.is_dir && !found.is_symlink && found.size < local_info.size => {
+                        if !flags.allow_best_effort_resume {
+                            return Err("FTP/SFTP upload resume cannot pin the remote partial; explicit best-effort resume approval is required.".to_string());
+                        }
+                        match verify_partial_prefix(session, &named, &found, local_src, flags).await {
+                            Ok(()) => {
+                                resume_offset = found.size;
+                                resumable_stage = Some(named);
+                            }
+                            Err(reason) => {
+                                logger.log_event(&format!(
+                                    "Resume partial '{named}' is not continued ({reason}); it is discarded and the upload starts over."));
+                                let _ = session.remove_file(&named).await;
+                                resumable_stage = Some(named);
+                            }
+                        }
+                    }
+                    Ok(Some(_)) => {
+                        logger.log_event(&format!(
+                            "Resume partial '{named}' is no smaller plain file; it is discarded and the upload starts over."));
+                        let _ = session.remove_file(&named).await;
+                        resumable_stage = Some(named);
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let stage = format!("{directory}/.{leaf}.sshboss-sftp-stage-{nanos}");
-        let (input, upload_size) = staged_upload_source(local_src, local_info.size, effective_ascii, flags.eol_override).await?;
+        let stage = resumable_stage
+            .unwrap_or_else(|| format!("{directory}/.{leaf}.sshboss-sftp-stage-{nanos}"));
+        // A resume is binary (ASCII is refused with it above), so the wire
+        // bytes are the local bytes and the reader starts at the stage's end.
+        let (input, upload_size) = if resume_offset > 0 {
+            let mut std_file = std::fs::File::open(local_src)
+                .map_err(|e| format!("Cannot open local file '{src_label}': {e}"))?;
+            std_file
+                .seek(SeekFrom::Start(resume_offset))
+                .map_err(|e| format!("Cannot seek local file '{src_label}': {e}"))?;
+            (Box::new(tokio::fs::File::from_std(std_file)) as Box<dyn AsyncRead + Unpin + Send>, local_info.size)
+        } else {
+            staged_upload_source(local_src, local_info.size, effective_ascii, flags.eol_override).await?
+        };
         let mut reader = InterruptibleReader { inner: input, cancel_flag: flags.cancel_flag.clone() };
         let req = TransferRequest {
-            resume_offset: 0,
+            resume_offset,
             append: false,
             preserve_time: desired_mtime.is_some(),
             mtime: desired_mtime,
@@ -1195,17 +1251,22 @@ pub async fn upload_single_file(
             speed_kbytes_per_sec: speed_u32(flags.speed_kbytes_per_sec),
             version_id: None,
         };
-        // The stage is ours: exclusive creation proves we created it, so it
-        // is ours to rename onto the destination. The destination itself is
-        // never unlinked; the server replaces it atomically on publish.
-        let bytes = session
-            .upload_exclusive(&stage, req, &mut reader, Some(upload_size), progress)
-            .await
-            .map_err(|e| format!("Cannot stage the upload as '{stage}': {e}"))?;
+        // The stage is ours: a fresh one by exclusive creation, which proves
+        // we created it, and a resumed one by the prefix comparison, which
+        // proves it holds our file's first bytes. Either way it is ours to
+        // rename onto the destination. The destination itself is never
+        // unlinked; the server replaces it atomically on publish.
+        let expected = upload_size - resume_offset;
+        let bytes = if resume_offset > 0 {
+            session.upload(&stage, req, &mut reader, Some(expected), progress).await
+        } else {
+            session.upload_exclusive(&stage, req, &mut reader, Some(expected), progress).await
+        }
+        .map_err(|e| format!("Cannot stage the upload as '{stage}': {e}"))?;
         if flags.cancel_flag.as_ref().is_some_and(|f| f.load(Ordering::SeqCst)) {
             return Err(format!("Cancelled before publication; temporary SFTP file '{stage}' remains."));
         }
-        if bytes != upload_size {
+        if resume_offset + bytes != upload_size {
             return Err(format!("Source size changed; temporary SFTP file '{stage}' remains."));
         }
         let current = session
@@ -1271,86 +1332,19 @@ pub async fn upload_single_file(
         None
     };
 
-    // Only SFTP and FTP write at an offset. WebDAV's PUT refuses one and
-    // S3's PutObject ignores it, so a stage either left behind is never
-    // continued - it would be published holding only the tail - but removed,
-    // and the upload starts over.
-    let can_resume_proto = matches!(session.scheme(), ProtocolScheme::Sftp) || is_ftp_scheme(session.scheme());
-    // A found partial is continued only after its whole content has been read
-    // back and found to be this file's prefix. Without that, a stage left by
-    // an earlier upload of other bytes to the same name would be published
-    // under this file's name with that prefix in front. A stage that does
-    // not match is discarded - it is this program's own temporary file; the
-    // destination, which the user asked to resume, is refused instead.
+    // A stage an interrupted attempt left is never continued here: WebDAV's
+    // PUT refuses an offset and S3's PutObject ignores one, the plain
+    // SFTP/FTP upload is refused above, and the acknowledged SFTP publish,
+    // which can resume, returned before this point. The stage is this
+    // program's own temporary file; it is removed and the upload starts over.
     let (upload_path, resume_offset) = if let Some(ref sp) = stage_opt {
-        if let Ok(Some(st)) = session.stat(sp).await {
-            if can_resume_proto && !st.is_dir && st.size < local_info.size {
-                match verify_partial_prefix(session, sp, &st, local_src, flags).await {
-                    Ok(()) => (sp.clone(), st.size),
-                    Err(reason) => {
-                        logger.log_event(&format!(
-                            "Resume partial '{}' is not continued ({reason}); it is discarded and the upload starts over.", sp));
-                        let _ = session.remove_file(sp).await;
-                        (sp.clone(), 0u64)
-                    }
-                }
-            } else {
-                let _ = session.remove_file(sp).await;
-                (sp.clone(), 0u64)
-            }
-        } else if can_resume_proto && flags.resume {
-            if let Ok(Some(dst_st)) = session.stat(remote_dest).await {
-                if !dst_st.is_dir && dst_st.size < local_info.size {
-                    // The comparison reads the partial as it is now; nothing
-                    // pins it or the local source against changing during the
-                    // rest of the upload, so continuing the destination itself
-                    // is the user's explicit call, as it is for a download.
-                    if !flags.allow_best_effort_resume {
-                        return Err("FTP/SFTP upload resume cannot pin the remote partial; explicit best-effort resume approval is required.".to_string());
-                    }
-                    match verify_partial_prefix(session, remote_dest, &dst_st, local_src, flags).await {
-                        Ok(()) => {
-                            if session.rename(remote_dest, sp).await.is_ok() {
-                                (sp.clone(), dst_st.size)
-                            } else {
-                                (remote_dest.to_string(), dst_st.size)
-                            }
-                        }
-                        Err(reason) => return Err(format!("Cannot resume '{}': {reason}", remote_dest)),
-                    }
-                } else {
-                    (sp.clone(), 0u64)
-                }
-            } else {
-                (sp.clone(), 0u64)
-            }
-        } else {
-            (sp.clone(), 0u64)
+        if session.stat(sp).await.map_or(false, |found| found.is_some()) {
+            let _ = session.remove_file(sp).await;
         }
-    } else if can_resume_proto && flags.resume {
-        if let Ok(Some(dst_st)) = session.stat(remote_dest).await {
-            if !dst_st.is_dir && dst_st.size < local_info.size {
-                // The comparison reads the partial as it is now; nothing
-                // pins it or the local source against changing during the
-                // rest of the upload, so continuing the destination itself
-                // is the user's explicit call, as it is for a download.
-                if !flags.allow_best_effort_resume {
-                    return Err("FTP/SFTP upload resume cannot pin the remote partial; explicit best-effort resume approval is required.".to_string());
-                }
-                match verify_partial_prefix(session, remote_dest, &dst_st, local_src, flags).await {
-                    Ok(()) => (remote_dest.to_string(), dst_st.size),
-                    Err(reason) => return Err(format!("Cannot resume '{}': {reason}", remote_dest)),
-                }
-            } else {
-                (remote_dest.to_string(), 0u64)
-            }
-        } else {
-            (remote_dest.to_string(), 0u64)
-        }
+        (sp.clone(), 0u64)
     } else {
         (remote_dest.to_string(), 0u64)
     };
-
     let mut std_file = std::fs::File::open(local_src)
         .map_err(|e| format!("Cannot open local file '{src_label}': {e}"))?;
     if resume_offset > 0 {

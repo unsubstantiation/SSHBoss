@@ -561,13 +561,14 @@ async fn test_staged_resume_continues_the_staging_file_not_the_old_final() {
     sftp.close().await.unwrap();
 }
 
-/// A staged SFTP upload that finds the stage an interrupted earlier attempt
-/// left continues it only after the stage's whole content has been read back
-/// and found to be the local file's first bytes. Here it is, and only the
+/// An acknowledged staged SFTP publish asked to resume finds the stage an
+/// interrupted earlier attempt left under the one name a retry can find
+/// again, continues it only after its whole content has been read back and
+/// found to be the local file's first bytes, with the explicit approval a
+/// download resume needs, and then publishes it. Here it is, and only the
 /// bytes after its end are written.
 #[tokio::test]
-async fn test_staged_upload_resume_continues_a_stage_that_is_the_source_prefix() {
-    use sshboss_engine::presets::ResumeSupportMode;
+async fn test_staged_sftp_publish_resume_continues_a_stage_that_is_the_source_prefix() {
     use sshboss_engine::transfer::{upload_single_file, TransferFlags};
 
     let tmp = tempfile::tempdir().unwrap();
@@ -578,7 +579,7 @@ async fn test_staged_upload_resume_continues_a_stage_that_is_the_source_prefix()
     seed_remote(&sftp, "/resume.bin.filepart", b"01234", None).await;
     let written_before = server_fs.lock().await.write_bytes;
 
-    let flags = TransferFlags { resume_support: ResumeSupportMode::On, ..Default::default() };
+    let flags = TransferFlags { sftp_risky_publish: true, resume: true, allow_best_effort_resume: true, ..Default::default() };
     upload_single_file(&*sftp, &local, "/resume.bin", &flags, &mut in_memory_logger(), None).await.unwrap();
 
     assert_eq!(download_bytes(&*sftp, "/resume.bin", TransferRequest::default()).await.unwrap(), payload);
@@ -587,12 +588,34 @@ async fn test_staged_upload_resume_continues_a_stage_that_is_the_source_prefix()
     sftp.close().await.unwrap();
 }
 
+/// The continuation is the user's explicit call, as it is for a download:
+/// without the approval the resume is refused and the stage, the
+/// destination and the wire are all left alone.
+#[tokio::test]
+async fn test_staged_sftp_publish_resume_needs_the_explicit_approval() {
+    use sshboss_engine::transfer::{upload_single_file, TransferFlags};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (sftp, _, server_fs) = connect_mock_fs_with(0x75, 0x76, true).await;
+    let local = tmp.path().join("resume.bin");
+    fs::write(&local, b"0123456789").unwrap();
+    seed_remote(&sftp, "/resume.bin.filepart", b"01234", None).await;
+    let written_before = server_fs.lock().await.write_bytes;
+
+    let flags = TransferFlags { sftp_risky_publish: true, resume: true, ..Default::default() };
+    let refused = upload_single_file(&*sftp, &local, "/resume.bin", &flags, &mut in_memory_logger(), None).await.unwrap_err();
+    assert!(refused.contains("explicit best-effort resume approval is required"), "{refused}");
+    assert_eq!(server_fs.lock().await.write_bytes - written_before, 0, "nothing was written without the approval");
+    assert_eq!(download_bytes(&*sftp, "/resume.bin.filepart", TransferRequest::default()).await.unwrap(), b"01234", "the stage was left as it was");
+    assert!(sftp.stat("/resume.bin").await.unwrap().is_none(), "nothing was published");
+    sftp.close().await.unwrap();
+}
+
 /// A stage holding other bytes than the local file's first ones - left by an
 /// earlier upload of a different file to the same name - is never spliced in
 /// front of the file: it is discarded and the whole file is written again.
 #[tokio::test]
-async fn test_staged_upload_resume_discards_a_stage_that_is_not_the_source_prefix() {
-    use sshboss_engine::presets::ResumeSupportMode;
+async fn test_staged_sftp_publish_resume_discards_a_stage_that_is_not_the_source_prefix() {
     use sshboss_engine::transfer::{upload_single_file, TransferFlags};
 
     let tmp = tempfile::tempdir().unwrap();
@@ -603,40 +626,12 @@ async fn test_staged_upload_resume_discards_a_stage_that_is_not_the_source_prefi
     seed_remote(&sftp, "/fresh.bin.filepart", b"XXXXX", None).await;
     let written_before = server_fs.lock().await.write_bytes;
 
-    let flags = TransferFlags { resume_support: ResumeSupportMode::On, ..Default::default() };
+    let flags = TransferFlags { sftp_risky_publish: true, resume: true, allow_best_effort_resume: true, ..Default::default() };
     upload_single_file(&*sftp, &local, "/fresh.bin", &flags, &mut in_memory_logger(), None).await.unwrap();
 
     assert_eq!(download_bytes(&*sftp, "/fresh.bin", TransferRequest::default()).await.unwrap(), payload);
     assert_eq!(server_fs.lock().await.write_bytes - written_before, 10, "the whole file was written again");
     assert!(sftp.stat("/fresh.bin.filepart").await.unwrap().is_none(), "the stale stage was published over");
-    sftp.close().await.unwrap();
-}
-
-/// An explicit in-place upload resume (`-resume` onto an existing smaller
-/// destination) over SFTP is the user's call - it needs the explicit
-/// best-effort approval a download needs - and even with it, a destination
-/// holding other bytes than the local file's first ones is refused and left
-/// as it was.
-#[tokio::test]
-async fn test_in_place_sftp_upload_resume_needs_approval_and_refuses_other_bytes() {
-    use sshboss_engine::transfer::{upload_single_file, TransferFlags};
-
-    let tmp = tempfile::tempdir().unwrap();
-    let (sftp, _) = connect_mock(0x75, 0x76).await;
-    let local = tmp.path().join("inplace.bin");
-    fs::write(&local, b"0123456789").unwrap();
-    seed_remote(&sftp, "/inplace.bin", b"XXXXX", None).await;
-    let mut flags = TransferFlags { resume: true, ..Default::default() };
-    let mut logger = in_memory_logger();
-
-    let refused = upload_single_file(&*sftp, &local, "/inplace.bin", &flags, &mut logger, None).await.unwrap_err();
-    assert!(refused.contains("explicit best-effort resume approval is required"), "{refused}");
-    assert_eq!(download_bytes(&*sftp, "/inplace.bin", TransferRequest::default()).await.unwrap(), b"XXXXX", "nothing was written without approval");
-
-    flags.allow_best_effort_resume = true;
-    let refused = upload_single_file(&*sftp, &local, "/inplace.bin", &flags, &mut logger, None).await.unwrap_err();
-    assert!(refused.contains("Cannot resume '/inplace.bin'") && refused.contains("other bytes"), "{refused}");
-    assert_eq!(download_bytes(&*sftp, "/inplace.bin", TransferRequest::default()).await.unwrap(), b"XXXXX", "the destination was left as it was");
     sftp.close().await.unwrap();
 }
 
