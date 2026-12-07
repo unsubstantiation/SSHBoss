@@ -1865,6 +1865,10 @@ async fn backup_export_then_import_restores_the_stored_sites_under_the_backup_pa
     let bundle = tmp.path().join("bundle.sshboss");
     let bundle_text = bundle.display().to_string().replace('\\', "/");
     let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    // A restore needs an unlocked password vault (the store's protection is
+    // what the restore re-wraps), which is the vault the embedding app
+    // unlocks and hands the interpreter; the standalone default vault is
+    // refused, and the refusal is checked first.
     let (ok, out) = run_line(&mut interp, "backup export").await;
     assert!(!ok && out.contains("Syntax: backup export <file> | import <file>."), "{out}");
     let (ok, out) = run_line(&mut interp, "backup copy somewhere").await;
@@ -1872,6 +1876,11 @@ async fn backup_export_then_import_restores_the_stored_sites_under_the_backup_pa
     let (ok, out) = run_line(&mut interp, &format!("backup export {bundle_text}")).await;
     assert!(!ok, "without the independent password the export is refused: {out}");
     assert!(out.contains("Set SSHBOSS_BACKUP_PASSWORD"), "{out}");
+    let vault = std::sync::Arc::new(sshboss_platform::password_vault::PasswordSecretVault::new());
+    vault
+        .unlock_or_setup(&config_dir, "the console vault passphrase", &sshboss_platform::NativeSecretVault::new())
+        .expect("the password vault unlocks in the configuration directory");
+    interp.set_secret_vault(vault.clone());
     interp.set_backup_password(Zeroizing::new("independent-backup-passphrase".to_string()));
     let (ok, out) = run_line(&mut interp, "savesession demo -host=demo.example.com -username=alice -password=hush-hush").await;
     assert!(ok, "the site is stored: {out}");
@@ -1883,10 +1892,18 @@ async fn backup_export_then_import_restores_the_stored_sites_under_the_backup_pa
     assert!(!bytes.windows(9).any(|window| window == b"hush-hush"), "the password is not in the bundle in the clear");
     let (ok, out) = run_line(&mut interp, "rmsession demo").await;
     assert!(ok, "the site is removed: {out}");
-    let store = SessionStore::load_from_dir(&config_dir, &DefaultOsVault).expect("the store loads");
+    let store = SessionStore::load_from_dir(&config_dir, vault.as_ref()).expect("the store loads");
     assert!(store.find("demo").is_none(), "the site is gone before the restore");
 
+    // The standalone interpreter - the default vault, no password vault - is
+    // refused a restore, with the reason.
+    let mut standalone = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    standalone.set_backup_password(Zeroizing::new("independent-backup-passphrase".to_string()));
+    let (ok, out) = run_line(&mut standalone, &format!("backup import {bundle_text}")).await;
+    assert!(!ok && out.contains("An unlocked password vault is required to restore a full backup."), "{out}");
+
     let mut other = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    other.set_secret_vault(vault.clone());
     other.set_backup_password(Zeroizing::new("a-different-passphrase".to_string()));
     let (ok, out) = run_line(&mut other, &format!("backup import {bundle_text}")).await;
     assert!(!ok, "a restore under another password is refused: {out}");
@@ -1895,7 +1912,7 @@ async fn backup_export_then_import_restores_the_stored_sites_under_the_backup_pa
     let (ok, out) = run_line(&mut interp, &format!("backup import {bundle_text}")).await;
     assert!(ok, "the restore runs: {out}");
     assert!(out.contains(&format!("Full backup restored from '{bundle_text}'.")), "{out}");
-    let store = SessionStore::load_from_dir(&config_dir, &DefaultOsVault).expect("the store loads");
+    let store = SessionStore::load_from_dir(&config_dir, vault.as_ref()).expect("the store loads");
     let site = store.find("demo").expect("the restore brought the site back").clone();
     assert_eq!(site.password.as_deref(), Some("hush-hush"), "with its password");
     assert!(site.password_error.is_none(), "{:?}", site.password_error);
@@ -1981,9 +1998,10 @@ async fn versions_lists_an_s3_objects_versions_through_the_interpreter() {
 /// object downloaded to one destination with `-resume` keep separate stages
 /// - the fixture drops the first version's download once, after 32 KiB, and
 /// the second version's download neither continues nor consumes that
-/// partial, while the first version's next download resumes from it. `rm`
-/// with the switch deletes that version alone, and the listing then shows
-/// the other as the latest.
+/// partial, while the first version's next download resumes from it to the
+/// whole (the consumed checkpoint stays, as the resume routines leave it).
+/// `rm` with the switch deletes that version alone, and the listing then
+/// shows the other as the latest.
 #[tokio::test]
 async fn get_and_rm_honour_versionid_and_two_versions_keep_separate_resume_stages() {
     use std::io::{BufRead, BufReader};
@@ -2094,7 +2112,11 @@ async fn get_and_rm_honour_versionid_and_two_versions_keep_separate_resume_stage
     let (ok, out) = run_line(&mut interp, &format!("get /photos/big.bin -versionid={big_older} -resume {tmp_text}/big.bin")).await;
     assert!(ok, "the older version resumes from its own partial: {out}");
     assert_eq!(std::fs::read(tmp.path().join("big.bin")).unwrap(), vec![b'a'; 100 * 1024], "resumed to the whole older version");
-    assert!(stages().is_empty(), "a completed resume leaves no stage: {:?}", stages());
+    // The checkpoint is the design's to keep: the resume routines never
+    // delete it (the service suite pins that for the verified resume), so
+    // the consumed partial stays beside the finished file, untouched.
+    assert_eq!(stages(), kept, "the consumed checkpoint is neither deleted nor changed: {:?}", stages());
+    assert_eq!(std::fs::metadata(&kept_path).unwrap().len(), kept_len);
 
     let (ok, out) = run_line(&mut interp, &format!("rm /photos/notes.txt -versionid={newest}")).await;
     assert!(ok, "the newest version is deleted alone: {out}");

@@ -168,6 +168,15 @@ Decisions taken while the chunks closed:
   expected absent, a row filter counting the header, a `starts_with` on
   console output, and an HTTP-CONNECT pairing that could not pass). The
   read is kept as a gate.
+- **A completed resume keeps its checkpoint - by design.** The `-versionid=`
+  case expected the consumed `.filepart.v<sha>` to be gone after a
+  successful resume; it stays, because neither resume routine deletes a
+  checkpoint and the service suite pins that for the verified resume. For
+  the console that means a finished `get -resume` leaves `file.filepart…`
+  beside the file, and a later resume of a changed source is refused on it
+  until the user removes it. Whether the console should remove a checkpoint
+  it just consumed is an owner's decision against a pinned design; it is
+  recorded here, not changed.
 - **The X2Go failure on `32e1974` is infrastructure.** Nothing of X2Go's ran:
   `apt-get install` outran its ten-minute ceiling, and a re-run from this
   workspace is refused (403). The next master push's X2Go job is the next
@@ -293,7 +302,19 @@ that partial, and the first version's next download resumes from its own
 stage; `rm -versionid=` deletes one version alone and the other is then the
 latest; a plain `rm`'s delete marker is listed first with no size). With
 that the `S3 object versions` addition is `verified`: 11 verified, 2
-partial (`lock / unlock / property`, `etag`). `ScriptInterpreter`
+partial (`lock / unlock / property`, `etag`). Lane 6 (47873026570,
+`95cb119`) was the first lane where the integration suites ran: the engine
+lib binary passed whole (158), the scp cases passed (19), and the script
+cases 28 of 30 - the help/exit/delsession case, the WebDAV lock case and
+the `versions` case among them. The two that failed were the two newest:
+the backup case had given the interpreter no password vault, which a
+restore requires (`An unlocked password vault is required to restore a full
+backup.`) - the case now unlocks one as the embedding app does, and checks
+the standalone refusal first; and the `-versionid=` case expected a
+completed resume to remove its checkpoint, where the resume routines
+deliberately never delete one (the service suite pins that for the
+verified resume) - the case now asserts the consumed checkpoint stays,
+untouched. `ScriptInterpreter`
 gained `set_backup_password`, which `backup` prefers to
 `SSHBOSS_BACKUP_PASSWORD`, so a case does not set a process-wide variable
 every other test in the binary shares. The additions' entries for `edit`,

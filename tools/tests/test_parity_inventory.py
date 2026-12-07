@@ -1703,7 +1703,7 @@ class SuiteRegistryTest(unittest.TestCase):
                        'assert_eq!(newest_bytes, vec![b\'b\'; 100 * 1024]',
                        'assert_eq!(stages(), kept,',
                        'assert_eq!(std::fs::read(tmp.path().join("big.bin")).unwrap(), vec![b\'a\'; 100 * 1024]',
-                       'assert!(stages().is_empty()',
+                       'assert_eq!(stages(), kept, "the consumed checkpoint is neither deleted nor changed: {:?}", stages());',
                        '"rm /photos/notes.txt -versionid={newest}"',
                        'assert_eq!(left, vec![older.clone()]',
                        'rows[0].starts_with("delete marker") && rows[0].contains("  -  ")'):
