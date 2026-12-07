@@ -205,25 +205,48 @@ if [[ $found_socket == 1 ]]; then
   fi
   echo "  the row went when $application (pid $pid) was force-stopped, so the release" >&2
   echo "  process itself opened it: this is the app, not a leftover from the smoke" >&2
-  # Process attribution does not establish artifact-only causation. Keep the
-  # existing confounded-image report only on a debuggable image with a foreign
-  # row; never excuse a user-image socket because another process has one.
-  # The independent user-build job drives this exact APK even if this check
-  # refuses. The static native-library scan is complementary, not a proof
-  # that no Java/plugin/provider path can enable debugging.
-  if [[ $foreign_sockets -gt 0 && $ro_debuggable == 1 ]]; then
-    echo "::notice title=Release launch check::the release process's socket row died with it, but $foreign_sockets other live process(es) hold the same kind of row (first $foreign_first, ro.debuggable ${ro_debuggable:-unreadable}): reported as the image's, not charged to this build" >&2
-    echo "  $foreign_sockets other live process(es) on this device expose the same kind of" >&2
-    echo "  row, the first being $foreign_first, with ro.debuggable ${ro_debuggable:-unreadable}:" >&2
+  # Process attribution does not establish artifact-only causation, and on a
+  # debuggable image nothing can: the image itself hands a WebView host this
+  # socket whether its own code asked or not (ro.debuggable is 1, read from the
+  # device above). So on such an image the row is reported whatever other
+  # processes hold at that moment - whether another app's WebView happens to be
+  # alive with its socket open is timing, not attribution, and making the
+  # verdict depend on it refused this same APK at 94b05e1 and 811c4db with no
+  # foreign row alive and passed it at 49700ea - and the leg is decided by the
+  # run that can decide it: the user-build job drives this exact APK by digest
+  # on an image where ro.debuggable is 0, where the guard above and the refusal
+  # below both stand. Never excuse a user-image socket: there the image does not
+  # hand a host that socket, so the row is this build's. The static
+  # native-library scan is complementary, not a proof that no
+  # Java/plugin/provider path can enable debugging.
+  if [[ $ro_debuggable == 1 ]]; then
+    if [[ $foreign_sockets -gt 0 ]]; then
+      echo "::notice title=Release launch check::the release process's socket row died with it, and $foreign_sockets other live process(es) hold the same kind of row (first $foreign_first): reported as the image's, not charged to this build" >&2
+      echo "  $foreign_sockets other live process(es) on this device expose the same kind of" >&2
+      echo "  row, the first being $foreign_first, with ro.debuggable $ro_debuggable:" >&2
+    else
+      echo "::notice title=Release launch check::the release process's socket row died with it and no other live process holds such a row right now: still the image's on ro.debuggable 1, reported rather than charged to this build" >&2
+      echo "  no other live process holds such a row right now; on this image that is" >&2
+      echo "  timing, not attribution: a foreign row is not what makes the socket the" >&2
+      echo "  image's, ro.debuggable $ro_debuggable is, and another app's WebView alive" >&2
+      echo "  with its socket open would have said nothing about this build either." >&2
+    fi
     echo "  this image gives a WebView host such a socket whether its own code asked or" >&2
     echo "  not, so the row is reported rather than charged to this build. Whether the" >&2
-    echo "  shipped library can ask is decided by the build step's scan of the .so." >&2
-    socket_verdict=", and the WebView socket this image gives every host was reported rather than charged to this build"
+    echo "  shipped library can ask is decided by the user-build job's run of this APK" >&2
+    echo "  (ro.debuggable 0, where any such socket is refused) and by the build step's" >&2
+    echo "  scan of the .so." >&2
+    socket_verdict=", and the WebView socket this image gives every host was reported rather than charged to this build (the user-build job decides that leg)"
   else
-    echo "  a process-owned socket is not acceptable evidence of a secure release." >&2
-    echo "  No inference that only the artifact caused it is justified by the" >&2
-    echo "  absence of a foreign row; compare the same APK on a user image." >&2
-    echo "::notice title=Release launch check::refused: release-process WebView socket; foreign rows $foreign_sockets, ro.debuggable ${ro_debuggable:-unreadable}; artifact-only cause remains unproven on a debuggable image" >&2
+    if [[ -n "$ro_debuggable" ]]; then
+      echo "  a process-owned socket is not acceptable evidence of a secure release:" >&2
+      echo "  a user image (ro.debuggable $ro_debuggable) does not hand a WebView host" >&2
+      echo "  that socket, so the row is this build's, not the image's." >&2
+    else
+      echo "  a process-owned socket is not acceptable evidence of a secure release," >&2
+      echo "  and this image's ro.debuggable is unreadable, so nothing excuses the row." >&2
+    fi
+    echo "::notice title=Release launch check::refused: release-process WebView socket; foreign rows $foreign_sockets, ro.debuggable ${ro_debuggable:-unreadable}; a user image does not hand a host that socket, so the row is this build's" >&2
     exit 1
   fi
 fi
