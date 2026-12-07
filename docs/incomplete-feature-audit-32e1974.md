@@ -383,4 +383,63 @@ HTTP leg is the proto suite's dialer case, not this one.
 
 ## 5. Final state
 
-Written when the cycle closes.
+**Chunks.** N1 closed: cycle 10's M7 and §5 are in the `6908e41` doc, and
+the M5 smoke's first run is read (green, `32e1974` Windows 47859375766,
+steps 17–18). N2–N8 are done: the Telnet and local-command proxy kinds meet
+a relay (`proto-proxy`, `engine-sftp`); the SFTP edit round trip runs
+through a real session (`engine-editor`) and found and fixed a regression -
+the console `edit` could not save an existing file over SFTP since L4, and
+`option sftpriskypublish on` now reaches its upload; the interpreter's
+commands have cases (`engine-script`, `engine-sftp`, `engine-editor`:
+help/exit/delsession/show, lock/unlock/property/etag against the WebDAV
+fixture, md/del/sync/attr, open-by-name, editmaxsize, backup, versions,
+`-versionid=` with the per-version stage); the live SCP case has a step on
+the signed Android job (first run: the next master Android run); the resume
+contract's matrix says what L4 made possible; the drop hand-off's warning is
+produced by a case (`shell-bridge`); proxy isolation is observed through a
+real SOCKS5 and HTTP CONNECT relay with the bypass silent
+(`engine-url-raw`). N9 is the decisions above.
+
+**Ledger.** Capabilities 73 verified / 43 partial / 3 missing (119,
+unchanged counts; six rows' gaps narrowed: `sessions.proxy-settings`,
+`editing.encoding-policy`, `scp.curl-file-transfer`,
+`gui.native-path-drop`, `security.proxy-isolation`,
+`backup.full-export-import`). Additions 11 verified / 2 partial
+(`lock / unlock / property`, `etag`), from 10 / 3. Every changed row cites
+cases that ran in lane 7 and says which suites cover what. Pins:
+`test_the_telnet_and_command_proxy_kinds_are_pinned`,
+`test_the_sftp_edit_round_trip_is_pinned`,
+`test_the_console_command_wiring_is_pinned`,
+`test_the_live_scp_case_on_the_android_host_is_pinned`,
+`test_the_refused_drop_hand_off_is_pinned`,
+`test_the_proxy_isolation_end_to_end_is_pinned`.
+
+**Product changes.** `ScriptInterpreter::set_backup_password`; the `edit`
+save carries the interpreter's `sftpriskypublish` acknowledgement through
+`EditOptions::sftp_risky_publish` into the upload flags, its help line says
+so, and a refused save names where the edited copy is kept;
+`deliver_drop_paths` extracted from the window handler; the signed Android
+job's live SCP step.
+
+**Lanes.** 47861944600 (`9aa0c92`) proto compile errors; 47863458944
+(`52d0be1`) a tuple for an array; 47865771974 (`48cb00c`) a borrowed
+`&str` escaping a closure; 47868943210 (`f976141`) the first run of the
+engine lib binary - 157 of 158, the SFTP edit round trip on the L4 guard;
+47872032375 (`ac243f1`) the save helper's missing parameter;
+47873026570 (`95cb119`) the first run of the integration suites - 28 of 30
+script cases, the backup case without a password vault and the checkpoint a
+completed resume keeps by design; **47875876396 (`e7ea85d`) green**: every
+Rust suite, the Python harness (458 tests, 13 skipped), hygiene and the CI
+execution check (866 test attributes). Seven lanes for one green one is the
+price of a workspace with no compiler; the pre-push read (N9) found four
+runtime slips without a run and is kept.
+
+**Master on `32e1974`.** Windows 47859375766 green (M5 smoke first run),
+Android 47859376014 green, Cross-OS 47859375983 green, Debian 47859375986
+green; X2Go 47859376205 failed in its apt install step (infrastructure, no
+X2Go step ran; a re-run is refused from here). The runs this pull request's
+merge starts on master - the Windows job, the Debian job with the new
+cases, and the Android job with the live SCP step's first run - are the
+next cycle's N1, as this cycle read cycle 10's.
+
+**Carried.** §2's N9 list, unchanged.
