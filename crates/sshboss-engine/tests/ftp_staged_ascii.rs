@@ -55,7 +55,6 @@ async fn ftp_fixture_counted() -> (u16, Arc<Mutex<HashMap<String, Vec<u8>>>>, Ar
                     data.read_to_end(&mut bytes).await.unwrap();
                     stored.fetch_add(bytes.len() as u64, Ordering::SeqCst);
                     shared.lock().await.insert(stage, bytes);
-                    bytes.clear();
                     "226 transfer complete\r\n".to_string()
                 }
                 "STOR" => {
