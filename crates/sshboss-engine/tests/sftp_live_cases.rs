@@ -29,6 +29,7 @@ use sshboss_engine::text_mode::EolStyle;
 use sshboss_engine::script::{BatchMode, ScriptInterpreter, ScriptRunConfig};
 use sshboss_engine::url_and_raw::ParsedSiteSpec;
 use sshboss_engine::xml_log::SessionLogger;
+use sshboss_proto::proxy::{ProxyConfig, ProxyKind};
 use sshboss_proto::sftp::SftpClientSession;
 use sshboss_proto::ssh::SshConnectConfig;
 use sshboss_proto::{download_bytes, upload_bytes, RemoteSession, TransferRequest};
@@ -1507,5 +1508,99 @@ async fn sftp_resume_prefix_verification_obeys_speed_limit() {
     sftp.verify_prefix_if_match("/limited.bin", &token, info.size, info.size, &mut prefix, None, 64).await.unwrap();
     assert!(start.elapsed() >= Duration::from_millis(220), "SFTP prefix verification ignored speed limit");
     assert!(prefix.is_empty());
+    sftp.close().await.unwrap();
+}
+
+/// The relay a `ProxyMethod=Cmd` session spawns from `ProxyLocalCommand`:
+/// the platform runs the template through a shell and uses the command's
+/// stdio as the tunnel. `os.read` returns what is there, so the SSH
+/// handshake's short packets travel at once instead of waiting for a full
+/// buffer.
+const COMMAND_RELAY: &str = r#"
+import os, socket, sys, threading
+host, port = sys.argv[1], int(sys.argv[2])
+upstream = socket.create_connection((host, port))
+def pump():
+    while True:
+        data = os.read(0, 4096)
+        if not data:
+            break
+        upstream.sendall(data)
+threading.Thread(target=pump, daemon=True).start()
+while True:
+    data = upstream.recv(4096)
+    if not data:
+        break
+    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.flush()
+"#;
+
+/// `sessions.proxy-settings` said the Telnet and local-command proxy kinds
+/// "have no live server here". The proto suite drives the dialer's own
+/// bytes through a relay of each kind; this case drives a whole SFTP
+/// session through a spawned command - the SSH handshake, the
+/// authentication, the subsystem request and the listing all cross the
+/// command's stdio - and then the interpreter lists what the server holds
+/// through it, and a second listing shows a file the first session wrote
+/// through the same command. The relay is told the destination by the
+/// platform's own substitution, from the session's host and port.
+#[tokio::test]
+async fn test_an_sftp_session_runs_through_a_local_command_proxy() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let user_key = generate_ed25519_ssh_key(0x91, "tester@sshboss");
+    let (port, host_sha256, _md5, _fs) = start_mock_ssh_server_with(
+        0x92,
+        user_key.private_key.public_key().clone(),
+        false,
+        /* check_file_name */ true,
+        /* copy_data */ true,
+    )
+    .await;
+    // The template runs through `/bin/sh -c` on Unix and `cmd /C` on
+    // Windows, and the latter strips the first and last quote of a line
+    // that starts with one, so only the Unix template quotes. The script
+    // goes beside the test binary, a path without spaces on every runner.
+    let python = if Path::new("/usr/bin/python3").exists() { "/usr/bin/python3" } else { "python" };
+    let script = std::env::current_exe()
+        .expect("the test binary's path")
+        .parent()
+        .expect("the test binary's directory")
+        .join(format!("sshboss-cmd-proxy-relay-{}.py", std::process::id()));
+    std::fs::write(&script, COMMAND_RELAY).expect("the relay script");
+    #[cfg(unix)]
+    let template = format!("\"{python}\" \"{}\" %host %port", script.display());
+    #[cfg(not(unix))]
+    let template = format!("{python} {} %host %port", script.display());
+    let cfg = SshConnectConfig {
+        tab_id: 1,
+        role: "destination".to_string(),
+        host: "127.0.0.1".to_string(),
+        port,
+        username: "tester".to_string(),
+        password: Some(Zeroizing::new("correct-horse-battery".to_string())),
+        pinned_host_key: Some(host_sha256.clone()),
+        proxy: Some(ProxyConfig {
+            kind: ProxyKind::LocalCommand,
+            command: Some(template),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let connect = SftpClientSession::connect(ProtocolScheme::Sftp, &cfg, None, 0).await;
+    let sftp = match connect {
+        Ok(sftp) => Arc::new(sftp),
+        Err(error) => {
+            let _ = std::fs::remove_file(&script);
+            panic!("the SFTP session did not come up through the spawned command: {error}");
+        }
+    };
+    sftp.mkdir("/home/tester/by-command").await.expect("mkdir through the command");
+    seed_remote(&sftp, "/home/tester/by-command/through-the-command.txt", b"listed\n", None).await;
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    adopt(&mut interp, Arc::clone(&sftp), tmp.path());
+    let (ok, out) = run_line_captured(&mut interp, "ls /home/tester/by-command").await;
+    let _ = std::fs::remove_file(&script);
+    assert!(ok, "ls through the command failed: {out}");
+    assert!(out.contains("through-the-command.txt"), "the listing through the command names the file: {out}");
     sftp.close().await.unwrap();
 }

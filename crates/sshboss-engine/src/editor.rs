@@ -922,4 +922,69 @@ mod tests {
             .expect("read the edited file back");
         assert_eq!(read_back, b"caf\xe9\r\nn\xe9w\r\n".to_vec());
     }
+
+    /// The WebDAV round trip's SFTP twin, through a real protocol session:
+    /// the other SFTP editor cases serve a scratch directory through the
+    /// local session, which proves the editor's own steps and nothing about
+    /// the protocol the row names. Here the session is a `SftpClientSession`
+    /// to the mock SSH server - the SFTP wire for the download, the stat the
+    /// change check reads, the upload and the second session's read-back -
+    /// so the file arrives as Windows-1252 with CRLF over SFTP, the editor
+    /// is given UTF-8 with LF and refuses anything else, and what the second
+    /// session reads back over SFTP is the encoded form with its endings
+    /// preserved. Runs wherever the engine crate's tests run.
+    #[tokio::test]
+    async fn edit_round_trips_a_windows_1252_file_through_sftp() {
+        use sshboss_proto::RemoteSession;
+        use sshboss_proto::sftp::SftpClientSession;
+        use sshboss_proto::ssh::SshConnectConfig;
+        use sshboss_test_support::{generate_ed25519_ssh_key, start_mock_ssh_server_with};
+        use sshboss_types::ProtocolScheme;
+        use zeroize::Zeroizing;
+
+        let user_key = generate_ed25519_ssh_key(0xA7, "tester@sshboss");
+        let (port, host_sha256, _md5, _fs) = start_mock_ssh_server_with(
+            0xA8,
+            user_key.private_key.public_key().clone(),
+            false,
+            /* check_file_name */ true,
+            /* copy_data */ true,
+        )
+        .await;
+        let connect = || SshConnectConfig {
+            tab_id: 1,
+            role: "editor".to_string(),
+            host: "127.0.0.1".to_string(),
+            port,
+            username: "tester".to_string(),
+            password: Some(Zeroizing::new("correct-horse-battery".to_string())),
+            pinned_host_key: Some(host_sha256.clone()),
+            ..Default::default()
+        };
+        let session = SftpClientSession::connect(ProtocolScheme::Sftp, &connect(), None, 0)
+            .await
+            .expect("first SFTP session");
+        sshboss_proto::upload_bytes(&session, "/home/tester/notes.txt", b"caf\xe9\r\n", sshboss_proto::TransferRequest::default())
+            .await
+            .expect("seed the Windows-1252 file over SFTP");
+        let opts = EditOptions {
+            editor: utf8_appending_editor(),
+            encoding: "windows-1252".to_string(),
+            eol: "preserve".to_string(),
+            ..EditOptions::default()
+        };
+        let mut messages: Vec<String> = Vec::new();
+        let result = edit_remote_file(&session, "/home/tester/notes.txt", &opts, &mut logger(), |message| messages.push(message.to_string())).await;
+        assert!(result.is_ok(), "{result:?} {messages:?}");
+
+        // What a later session sees is what the server holds, not what the
+        // editor saw: the bytes are the encoded, CRLF form, read over SFTP.
+        let reader = SftpClientSession::connect(ProtocolScheme::Sftp, &connect(), None, 0)
+            .await
+            .expect("second SFTP session");
+        let read_back = sshboss_proto::download_bytes(&reader, "/home/tester/notes.txt", sshboss_proto::TransferRequest::default())
+            .await
+            .expect("read the edited file back over SFTP");
+        assert_eq!(read_back, b"caf\xe9\r\nn\xe9w\r\n".to_vec());
+    }
 }

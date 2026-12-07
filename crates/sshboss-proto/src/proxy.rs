@@ -680,6 +680,167 @@ mod tests {
         assert!(tokio::time::timeout(Duration::from_millis(150), target.accept()).await.is_err());
     }
 
+    /// A relay for the `Telnet` kind: it reads one line - the command the
+    /// dialer writes - connects to wherever the target listens, and copies
+    /// both ways until either side closes. The line it read is what the
+    /// task returns, so the case can compare it with the template.
+    async fn telnet_relay() -> (u16, u16, tokio::task::JoinHandle<String>) {
+        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_port = target.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut socket, _) = target.accept().await.unwrap();
+            let mut buf = [0u8; 17];
+            socket.read_exact(&mut buf).await.unwrap();
+            socket.write_all(&buf).await.unwrap();
+        });
+        let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_port = proxy.local_addr().unwrap().port();
+        let relay = tokio::spawn(async move {
+            let (mut client, _) = proxy.accept().await.unwrap();
+            let mut line: Vec<u8> = Vec::new();
+            let mut byte = [0u8; 1];
+            while !line.ends_with(b"\r\n") {
+                client.read_exact(&mut byte).await.unwrap();
+                line.push(byte[0]);
+                assert!(line.len() < 256, "the dialer never ended its line");
+            }
+            let mut upstream = TcpStream::connect(("127.0.0.1", target_port)).await.unwrap();
+            let (mut client_read, mut client_write) = client.split();
+            let (mut upstream_read, mut upstream_write) = upstream.split();
+            let up = tokio::io::copy(&mut client_read, &mut upstream_write);
+            let down = tokio::io::copy(&mut upstream_read, &mut client_write);
+            let _ = tokio::join!(up, down);
+            String::from_utf8(line).expect("the line is ASCII")
+        });
+        (proxy_port, target_port, relay)
+    }
+
+    /// The `Telnet` kind had met no server: the dialer writes the template
+    /// with the target filled in and relays, and that is all a telnet proxy
+    /// is. The default template and a given one both reach the relay as the
+    /// relay reads them, and the echo through the relay is the dialer's
+    /// stream in both directions.
+    #[tokio::test]
+    async fn a_telnet_proxy_is_sent_the_connect_line_and_relays_both_ways() {
+        let given = "open %host %port /veryunsafe";
+        for template in [None, Some(given)] {
+            let (proxy_port, target_port, relay) = telnet_relay().await;
+            let config = ProxyConfig {
+                kind: ProxyKind::Telnet,
+                host: "127.0.0.1".into(),
+                port: proxy_port,
+                command: template.map(str::to_string),
+                ..Default::default()
+            };
+            let mut stream = connect_tcp_maybe_proxied("127.0.0.1", target_port, Some(&config), Duration::from_secs(5))
+                .await
+                .unwrap();
+            stream.write_all(b"through the line").await.unwrap();
+            let mut heard = [0u8; 17];
+            stream.read_exact(&mut heard).await.unwrap();
+            assert_eq!(&heard, b"through the line");
+            drop(stream);
+            let line = tokio::time::timeout(Duration::from_secs(5), relay).await.unwrap().unwrap();
+            let expected = match template {
+                None => format!("connect 127.0.0.1 {target_port}\r\n"),
+                Some(t) => format!("{}\r\n", t.replace("%host", "127.0.0.1").replace("%port", &target_port.to_string())),
+            };
+            assert_eq!(line, expected);
+        }
+    }
+
+    /// The relay a `LocalCommand` proxy spawns: whatever the dialer writes
+    /// to the command's stdin goes to the target, whatever the target
+    /// answers comes back on the command's stdout. `os.read` returns what
+    /// is there rather than waiting for a full buffer, so a short line
+    /// travels at once.
+    const COMMAND_RELAY: &str = r#"
+import os, socket, sys, threading
+host, port = sys.argv[1], int(sys.argv[2])
+upstream = socket.create_connection((host, port))
+def pump():
+    while True:
+        data = os.read(0, 4096)
+        if not data:
+            break
+        upstream.sendall(data)
+threading.Thread(target=pump, daemon=True).start()
+while True:
+    data = upstream.recv(4096)
+    if not data:
+        break
+    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.flush()
+"#;
+
+    /// The `LocalCommand` kind had met no server either, and cannot meet one
+    /// in-process: the dialer runs the template as a shell command and uses
+    /// its stdio as the tunnel. So the command is a relay written for the
+    /// case, the target echoes, and the echo through the spawned command is
+    /// the dialer's stream in both directions. The destination is filled in
+    /// by the platform's own substitution, which refuses anything but a
+    /// plain host in it.
+    #[tokio::test]
+    async fn a_local_command_proxy_carries_the_stream_through_the_command_it_spawns() {
+        // The template runs through `/bin/sh -c` on Unix and `cmd /C` on
+        // Windows, and the latter strips the first and last quote of a line
+        // that starts with one, so only the Unix template quotes. The script
+        // goes beside the test binary, a path without spaces on every runner,
+        // because an unquoted path with a space in it is two words to `cmd`.
+        let python = if std::path::Path::new("/usr/bin/python3").exists() { "/usr/bin/python3" } else { "python" };
+        let script = std::env::current_exe()
+            .expect("the test binary's path")
+            .parent()
+            .expect("the test binary's directory")
+            .join(format!("sshboss-cmd-proxy-relay-{}.py", std::process::id()));
+        std::fs::write(&script, COMMAND_RELAY).expect("the relay script");
+        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_port = target.local_addr().unwrap().port();
+        let echo = tokio::spawn(async move {
+            let (mut socket, _) = target.accept().await.unwrap();
+            let mut buf = [0u8; 20];
+            socket.read_exact(&mut buf).await.unwrap();
+            socket.write_all(&buf).await.unwrap();
+        });
+        #[cfg(unix)]
+        let template = format!("\"{python}\" \"{}\" %host %port", script.display());
+        #[cfg(not(unix))]
+        let template = format!("{python} {} %host %port", script.display());
+        let config = ProxyConfig {
+            kind: ProxyKind::LocalCommand,
+            command: Some(template.clone()),
+            ..Default::default()
+        };
+        let result = connect_stream_maybe_proxied("127.0.0.1", target_port, Some(&config), Duration::from_secs(5)).await;
+        let mut stream = match result {
+            Ok(stream) => stream,
+            Err(error) => {
+                let _ = std::fs::remove_file(&script);
+                panic!("the local command proxy did not start: {error}");
+            }
+        };
+        stream.write_all(b"through the command").await.unwrap();
+        let mut heard = [0u8; 20];
+        let read = tokio::time::timeout(Duration::from_secs(10), stream.read_exact(&mut heard)).await;
+        let _ = std::fs::remove_file(&script);
+        read.expect("the echo came back through the command").expect("the stream read");
+        assert_eq!(&heard, b"through the command");
+        echo.await.unwrap();
+        // A host with shell syntax in it passes the dialer's own character
+        // check (`;` is not whitespace or a slash) and is stopped by the
+        // platform's substitution, which allows a plain host only - before
+        // any command is spawned.
+        let refused = connect_stream_maybe_proxied(
+            "127.0.0.1;id",
+            target_port,
+            Some(&ProxyConfig { kind: ProxyKind::LocalCommand, command: Some(template), ..Default::default() }),
+            Duration::from_secs(5),
+        )
+        .await
+        .expect_err("a destination with shell syntax in it is refused before anything is spawned");
+        assert!(refused.to_string().contains("unsafe"), "{refused}");
+    }
+
     #[test]
     fn socks5_packet_round_trips_ipv4_domain_ipv6_and_rejects_wildcard() {
         let v4 = build_socks5_connect_request("192.0.2.10", 22, true).unwrap();

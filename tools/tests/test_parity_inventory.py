@@ -1494,6 +1494,85 @@ class SuiteRegistryTest(unittest.TestCase):
         self.assertIn("6908e41", row["gap"])
         self.assertNotIn("remains the page's half", row["gap"])
 
+    def test_the_telnet_and_command_proxy_kinds_are_pinned(self):
+        """Audit 32e1974, N2: the Telnet and local-command proxy kinds meet a relay.
+
+        The proto case drives the Telnet dialer's stream through a relay that
+        reads the one line the dialer writes and compares it with the template;
+        the other runs the LocalCommand kind through a relay the dialer spawns,
+        and a destination with shell syntax in it is refused by the platform's
+        substitution. The engine case opens a whole SFTP session to the mock
+        SSH server through such a spawned command and has the interpreter list
+        through it. The ledger row cites proto-proxy and engine-sftp on every
+        platform.
+        """
+        proxy = (ROOT / "crates/sshboss-proto/src/proxy.rs").read_text(encoding="utf-8")
+        telnet = proxy[proxy.index("async fn a_telnet_proxy_is_sent_the_connect_line_and_relays_both_ways"):
+                       proxy.index("const COMMAND_RELAY")]
+        for needle in ('None => format!("connect 127.0.0.1 {target_port}\\r\\n")',
+                       ".replace(\"%host\", \"127.0.0.1\").replace(\"%port\", &target_port.to_string())",
+                       "assert_eq!(line, expected);",
+                       "assert_eq!(&heard, b\"through the line\");"):
+            self.assertIn(needle, telnet, needle)
+        command = proxy[proxy.index("async fn a_local_command_proxy_carries_the_stream_through_the_command_it_spawns"):
+                        proxy.index("fn socks5_packet_round_trips_ipv4_domain_ipv6_and_rejects_wildcard")]
+        for needle in ("kind: ProxyKind::LocalCommand",
+                       "connect_stream_maybe_proxied(\"127.0.0.1\", target_port, Some(&config)",
+                       "stream.write_all(b\"through the command\").await.unwrap();",
+                       "assert_eq!(&heard, b\"through the command\");",
+                       "\"127.0.0.1;id\"",
+                       "expect_err(\"a destination with shell syntax in it is refused before anything is spawned\")",
+                       "assert!(refused.to_string().contains(\"unsafe\""):
+            self.assertIn(needle, command, needle)
+        engine = (ROOT / "crates/sshboss-engine/tests/sftp_live_cases.rs").read_text(encoding="utf-8")
+        case = engine[engine.index("async fn test_an_sftp_session_runs_through_a_local_command_proxy"):]
+        for needle in ("kind: ProxyKind::LocalCommand",
+                       "SftpClientSession::connect(ProtocolScheme::Sftp, &cfg, None, 0)",
+                       "run_line_captured(&mut interp, \"ls /home/tester/by-command\")",
+                       "assert!(out.contains(\"through-the-command.txt\")"):
+            self.assertIn(needle, case, needle)
+        inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        row = [r for r in inventory["capabilities"] if r["id"] == "sessions.proxy-settings"][0]
+        for name in ("a_telnet_proxy_is_sent_the_connect_line_and_relays_both_ways",
+                     "a_local_command_proxy_carries_the_stream_through_the_command_it_spawns"):
+            self.assertIn(name, row["checks"]["proto-proxy"])
+        self.assertIn("test_an_sftp_session_runs_through_a_local_command_proxy", row["checks"]["engine-sftp"])
+        for platform in ("linux", "windows", "android"):
+            self.assertIn("proto-proxy", row["verified_on"][platform])
+            self.assertIn("engine-sftp", row["verified_on"][platform])
+        self.assertIn("32e1974", row["gap"])
+        self.assertNotIn("have no live server here", row["gap"])
+
+    def test_the_sftp_edit_round_trip_is_pinned(self):
+        """Audit 32e1974, N3: the edit round trip through a real SFTP session.
+
+        The WebDAV round trip's twin connects a SftpClientSession to the mock
+        SSH server, seeds the Windows-1252 CRLF file over SFTP, edits it with
+        the UTF-8-appending editor, and a second session reads the encoded
+        CRLF form back over SFTP. The ledger row cites it under engine-editor,
+        which every platform already cites.
+        """
+        editor = (ROOT / "crates/sshboss-engine/src/editor.rs").read_text(encoding="utf-8")
+        case = editor[editor.index("async fn edit_round_trips_a_windows_1252_file_through_sftp"):]
+        for needle in ("SftpClientSession::connect(ProtocolScheme::Sftp, &connect(), None, 0)",
+                       "sshboss_proto::upload_bytes(&session, \"/home/tester/notes.txt\", b\"caf\\xe9\\r\\n\"",
+                       "encoding: \"windows-1252\".to_string()",
+                       "eol: \"preserve\".to_string()",
+                       "edit_remote_file(&session, \"/home/tester/notes.txt\", &opts",
+                       "expect(\"second SFTP session\")",
+                       "assert_eq!(read_back, b\"caf\\xe9\\r\\nn\\xe9w\\r\\n\".to_vec());"):
+            self.assertIn(needle, case, needle)
+        webdav = editor[editor.index("async fn edit_round_trips_a_windows_1252_file_through_webdav"):
+                        editor.index("async fn edit_round_trips_a_windows_1252_file_through_sftp")]
+        self.assertIn("assert_eq!(read_back, b\"caf\\xe9\\r\\nn\\xe9w\\r\\n\".to_vec());", webdav, "the WebDAV twin keeps its own read-back")
+        inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        row = [r for r in inventory["capabilities"] if r["id"] == "editing.encoding-policy"][0]
+        self.assertIn("edit_round_trips_a_windows_1252_file_through_sftp", row["checks"]["engine-editor"])
+        for platform in ("linux", "windows", "android"):
+            self.assertIn("engine-editor", row["verified_on"][platform])
+        self.assertIn("32e1974", row["gap"])
+        self.assertNotIn("SFTP/FTP/SCP edit round trips use the local session double", row["gap"])
+
 
 if __name__ == "__main__":
     unittest.main()
