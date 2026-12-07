@@ -1384,7 +1384,7 @@
     {
       "name": "edit",
       "status": "verified",
-      "notes": "Downloads the remote file, normalizes line endings when -eol=lf|crlf is requested, runs $SSHBOSS_EDITOR/$EDITOR or option editor, compares full file contents and mtime (with -monitor re-uploading across multiple saves while the editor stays open), and refuses files over option editmaxsize or modified remotely since download. Every one of those has a runnable case in `engine-editor` (`crates/sshboss-engine/src/editor.rs`), which runs wherever the engine crate's tests run - Linux, Windows and the Android job's host: the line-ending policy and the normalization (`edit_applies_the_line_ending_policy_before_the_upload`, `edit_normalizes_the_line_endings_before_the_upload`), the change check and the monitor's re-upload (`edit_monitor_refuses_to_overwrite_a_file_that_changed_on_the_server`, `edit_monitor_uploads_a_save_made_while_the_editor_is_open`), the editmaxsize refusal and `-force` (since audit 32e1974, N4: `edit_refuses_a_file_over_editmaxsize_unless_forced`), an explicit UTF-16 encoding (`edit_reads_a_utf16_file_through_its_explicit_encoding`), and the download-edit-upload round trips through a WebDAV server and, since the same audit, through a real SFTP session (`edit_round_trips_a_windows_1252_file_through_webdav`, `edit_round_trips_a_windows_1252_file_through_sftp`). The retired `unit` and `live-sftp` suites this entry used to cite need a `sshboss` binary this repo does not build.",
+      "notes": "Downloads the remote file, normalizes line endings when -eol=lf|crlf is requested, runs $SSHBOSS_EDITOR/$EDITOR or option editor, compares full file contents and mtime (with -monitor re-uploading across multiple saves while the editor stays open), and refuses files over option editmaxsize or modified remotely since download. Since audit 32e1974 (N4) every one of those is covered by `engine-editor` (`crates/sshboss-engine/src/editor.rs`), which runs wherever the engine crate's tests run - Linux, Windows and the Android job's host: the line-ending policy and the normalization (`edit_applies_the_line_ending_policy_before_the_upload`, `edit_normalizes_the_line_endings_before_the_upload`), the change check and the monitor's re-upload (`edit_monitor_refuses_to_overwrite_a_file_that_changed_on_the_server`, `edit_monitor_uploads_a_save_made_while_the_editor_is_open`), the editmaxsize refusal and `-force` (since audit 32e1974, N4: `edit_refuses_a_file_over_editmaxsize_unless_forced`), an explicit UTF-16 encoding (`edit_reads_a_utf16_file_through_its_explicit_encoding`), and the download-edit-upload round trips through a WebDAV server and, since the same audit, through a real SFTP session (`edit_round_trips_a_windows_1252_file_through_webdav`, `edit_round_trips_a_windows_1252_file_through_sftp`). The retired `unit` and `live-sftp` suites this entry used to cite need a `sshboss` binary this repo does not build.",
       "verified_on": {
         "linux": [
           "engine-editor"
@@ -1418,7 +1418,7 @@
     {
       "name": "savesession / rmsession",
       "status": "verified",
-      "notes": "Store and forget a named site in sessions.ini, which 'open <name>' and the graphical site manager then resolve. Upstream has no such script commands; it edits the configuration through its GUI and the .NET assembly. The password given with -password is encrypted under sessions.key on save, likewise the key password given with -passphrase (an explicit -passphrase is required; a passphrase used merely to connect is never persisted), '-rawsettings' stores the proxy settings with the site the same way - its password encrypted under the same key file, kept byte for byte across a re-save this machine cannot decrypt, dropped with the credential when ProxyMethod=None clears the proxy, and refused at open when the key file is gone rather than connected around - and a stored value that cannot be decrypted is preserved across an unrelated re-save. Covered by the script suite. (Since audit 32e1974, N4, these commands run through the interpreter in `engine-script` and `engine-sftp`, which run wherever the engine crate's tests run - Linux, Windows and the Android job's host: the password given with -password is not in the store's file in the clear and comes back under sessions.key, and `open <name>` resolves the stored site to the mock SSH server and lists through it (`test_open_by_name_resolves_a_stored_site_to_the_mock_server`, `engine-sftp`). The retired `script` suite needed a `sshboss` binary this repo does not build.)",
+      "notes": "Store and forget a named site in sessions.ini, which 'open <name>' and the graphical site manager then resolve. Upstream has no such script commands; it edits the configuration through its GUI and the .NET assembly. The password given with -password is encrypted under sessions.key on save, likewise the key password given with -passphrase (an explicit -passphrase is required; a passphrase used merely to connect is never persisted), '-rawsettings' stores the proxy settings with the site the same way - its password encrypted under the same key file, kept byte for byte across a re-save this machine cannot decrypt, dropped with the credential when ProxyMethod=None clears the proxy, and refused at open when the key file is gone rather than connected around - and a stored value that cannot be decrypted is preserved across an unrelated re-save. (Since audit 32e1974, N4, these commands are covered by `engine-script` and `engine-sftp`, which run wherever the engine crate's tests run - Linux, Windows and the Android job's host: the password given with -password is not in the store's file in the clear and comes back under sessions.key, and `open <name>` resolves the stored site to the mock SSH server and lists through it (`test_open_by_name_resolves_a_stored_site_to_the_mock_server`, `engine-sftp`). The retired `script` suite needed a `sshboss` binary this repo does not build.)",
       "verified_on": {
         "linux": [
           "engine-script",
@@ -1451,7 +1451,7 @@
     {
       "name": "sessions",
       "status": "verified",
-      "notes": "Stored-sites companion of 'session': lists the sites in sessions.ini with their URL and remote directory, opens one by name (as does 'open <name>'), and exports or imports the whole list (sessions export/import). Not an upstream command name - upstream keeps none of this in its script language - while 'session' itself now follows upstream's open-session semantics. Covered by the script suite. (Since audit 32e1974, N4, these commands run through the interpreter in `engine-script` and `engine-sftp`, which run wherever the engine crate's tests run - Linux, Windows and the Android job's host: `sessions` lists the stored sites with their URLs and the export/import round trip runs (`test_session_export_import`). The retired `script` suite needed a `sshboss` binary this repo does not build.)",
+      "notes": "Stored-sites companion of 'session': lists the sites in sessions.ini with their URL and remote directory, opens one by name (as does 'open <name>'), and exports or imports the whole list (sessions export/import). Not an upstream command name - upstream keeps none of this in its script language - while 'session' itself now follows upstream's open-session semantics. (Since audit 32e1974, N4, these commands are covered by `engine-script` and `engine-sftp`, which run wherever the engine crate's tests run - Linux, Windows and the Android job's host: `sessions` lists the stored sites with their URLs and the export/import round trip runs (`test_session_export_import`). The retired `script` suite needed a `sshboss` binary this repo does not build.)",
       "verified_on": {
         "linux": [
           "engine-script"
@@ -1477,7 +1477,7 @@
     {
       "name": "show",
       "status": "verified",
-      "notes": "Recognised and answered with the reason: this build connects with the SFTP subsystem, so there is no shell state to show, and the command says so instead of failing as an unknown name. Not an upstream script command. Driven through the interpreter since audit 32e1974 (N4): `test_the_help_exit_and_delsession_aliases_and_the_show_answer` runs `show` and reads the refusal with its reason (`engine-script`, which runs wherever the engine crate's tests run: Linux, Windows and the Android job's host). The retired `script` suite needed a `sshboss` binary this repo does not build.",
+      "notes": "Recognised and answered with the reason: this build connects with the SFTP subsystem, so there is no shell state to show, and the command says so instead of failing as an unknown name. Not an upstream script command. Since audit 32e1974 (N4) it is covered by `engine-script`, which runs wherever the engine crate's tests run (Linux, Windows and the Android job's host): `test_the_help_exit_and_delsession_aliases_and_the_show_answer` runs `show` and reads the refusal with its reason (`engine-script`, which runs wherever the engine crate's tests run: Linux, Windows and the Android job's host). The retired `script` suite needed a `sshboss` binary this repo does not build.",
       "verified_on": {
         "linux": [
           "engine-script"
@@ -1501,7 +1501,7 @@
     {
       "name": "del, md, sync, quit, end, ?, delsession",
       "status": "verified",
-      "notes": "Extra aliases accepted for convenience (rm, mkdir, synchronize, exit, exit). Upstream registers 'dir' but not these, so they are not counted as upstream coverage. Since audit 32e1974 (N4) each alias runs through the interpreter: `?` prints what `help` prints (compared, not trusted), `quit`, `end` and `bye` set the flag the run loop acts on, and `delsession` removes a stored site from the listing and the store (`test_the_help_exit_and_delsession_aliases_and_the_show_answer`, `engine-script`); `md` makes a directory the server then holds, `del` removes a file the server then lacks, and `sync` prints the preview `synchronize` prints for the same arguments (`test_the_md_del_and_sync_aliases_and_attr_run_against_a_server`, `engine-sftp`). Both suites run wherever the engine crate's tests run: Linux, Windows and the Android job's host. The retired `script` and `live-dav` suites needed a `sshboss` binary this repo does not build.",
+      "notes": "Extra aliases accepted for convenience (rm, mkdir, synchronize, exit, exit). Upstream registers 'dir' but not these, so they are not counted as upstream coverage. Since audit 32e1974 (N4) each alias is covered by a case that runs it through the interpreter: `?` prints what `help` prints (compared, not trusted), `quit`, `end` and `bye` set the flag the run loop acts on, and `delsession` removes a stored site from the listing and the store (`test_the_help_exit_and_delsession_aliases_and_the_show_answer`, `engine-script`); `md` makes a directory the server then holds, `del` removes a file the server then lacks, and `sync` prints the preview `synchronize` prints for the same arguments (`test_the_md_del_and_sync_aliases_and_attr_run_against_a_server`, `engine-sftp`). Both suites run wherever the engine crate's tests run: Linux, Windows and the Android job's host. The retired `script` and `live-dav` suites needed a `sshboss` binary this repo does not build.",
       "verified_on": {
         "linux": [
           "engine-script",
@@ -1537,7 +1537,7 @@
     {
       "name": "attr",
       "status": "verified",
-      "notes": "The key/value attribute block the console printed before 'stat' followed upstream: path, size, permissions, modified time, SizeBytes, ModifiedEpoch and owner lines, parsed by the graphical client (remote_stat). Not an upstream command - upstream's 'stat' prints the single listing line instead. Since audit 32e1974 (N4) `attr` runs through the interpreter against the mock SSH server and the block is read back line by line - the path, the size and SizeBytes with the file's own ten bytes, the permissions line (`test_the_md_del_and_sync_aliases_and_attr_run_against_a_server`, `engine-sftp`, Linux, Windows and the Android job's host). The retired `live-dav` and `live-s3` suites needed a `sshboss` binary this repo does not build.",
+      "notes": "The key/value attribute block the console printed before 'stat' followed upstream: path, size, permissions, modified time, SizeBytes, ModifiedEpoch and owner lines, parsed by the graphical client (remote_stat). Not an upstream command - upstream's 'stat' prints the single listing line instead. Since audit 32e1974 (N4) `attr` is covered by `engine-sftp`: it runs through the interpreter against the mock SSH server and the block is read back line by line - the path, the size and SizeBytes with the file's own ten bytes, the permissions line (`test_the_md_del_and_sync_aliases_and_attr_run_against_a_server`, `engine-sftp`, Linux, Windows and the Android job's host). The retired `live-dav` and `live-s3` suites needed a `sshboss` binary this repo does not build.",
       "verified_on": {
         "linux": [
           "engine-sftp"
@@ -1561,7 +1561,7 @@
     {
       "name": "presets / savepreset / rmspreset",
       "status": "verified",
-      "notes": "Lists, stores, updates, activates and removes named transfer presets and validates preset options; covered by script. (Since audit 32e1974, N4, these commands run through the interpreter in `engine-script` and `engine-sftp`, which run wherever the engine crate's tests run - Linux, Windows and the Android job's host: `savepreset`, `presets` and `rmspreset` run through the interpreter, a preset matches a session and a mask, and the store round-trips. The retired `script` suite needed a `sshboss` binary this repo does not build.)",
+      "notes": "Lists, stores, updates, activates and removes named transfer presets and validates preset options; covered by script. (Since audit 32e1974, N4, these commands are covered by `engine-script` and `engine-sftp`, which run wherever the engine crate's tests run - Linux, Windows and the Android job's host: `savepreset`, `presets` and `rmspreset` run through the interpreter, a preset matches a session and a mask, and the store round-trips. The retired `script` suite needed a `sshboss` binary this repo does not build.)",
       "source": [
         "crates/sshboss-engine/src/presets.rs",
         "crates/sshboss-engine/src/script.rs"
@@ -1947,9 +1947,15 @@
           "engine-scp",
           "proto-scp",
           "proto-ssh"
+        ],
+        "android": [
+          "engine-scp",
+          "proto-scp",
+          "proto-ssh",
+          "service"
         ]
       },
-      "gap": "Since audit 49700ea (L1) recursive SCP D/E wire streams are implemented and verified on Linux end to end: the service case opens an SCP tab against the upstream suite's `TestSftpServer.py`, which execs the real OpenSSH `scp` for both roles, and reads the fixture's exec log to show the GUI download ran one `find` and one `scp -r -f` and the upload one `mkdir` of the destination itself and one `scp -r -t`, the nested directories made by the sink from the stream's records - nested directories, a multi-chunk file and `-p` times landed, a local link refused the upload before anything was made or sent remotely (the tree is inspected first, so a refused tree leaves no empty directory and no exec behind), a remote link kept the download on the walk, a directory record the sink refused made the real source skip that subtree and go on, and an upload into an existing destination was refused. The proto unit cases drive both drivers at each other over a duplex and the record rules on records alone, on every platform. The session dials again for every call, so its idle connection is closed by design; the service's lost-connection poll now reads that as no loss - the live case found the tab marked disconnected before its first transfer. What remains: the live case is Linux-only (the fixture spawns `/usr/bin/python3` and the OpenSSH binary), so Windows and Android cite the unit cases only; the stream is offered for binary-mode trees into a fresh destination, so text-mode trees and merges keep the per-file walk; resume stays refused; and no third-party server or device has been tried. Since audit 6908e41 (M2) the sink gives a directory its time through the platform's own `apply_local_file_mtime`, which opens the directory for writing: the first Windows run of these cases (47839026132, after #216's engine failure had hidden them) failed on the fixture setting a time through a read-only handle, which Windows refuses and Unix allows, and the sink's directory time had been dropped the same way there (`File::open` on a directory is refused on Windows), silently. The file time lands through the stage's write handle on both; the platform case `a_modification_time_lands_on_a_file_and_on_a_directory` runs on every host that runs the platform crate.",
+      "gap": "Since audit 49700ea (L1) recursive SCP D/E wire streams are implemented and verified on Linux end to end: the service case opens an SCP tab against the upstream suite's `TestSftpServer.py`, which execs the real OpenSSH `scp` for both roles, and reads the fixture's exec log to show the GUI download ran one `find` and one `scp -r -f` and the upload one `mkdir` of the destination itself and one `scp -r -t`, the nested directories made by the sink from the stream's records - nested directories, a multi-chunk file and `-p` times landed, a local link refused the upload before anything was made or sent remotely (the tree is inspected first, so a refused tree leaves no empty directory and no exec behind), a remote link kept the download on the walk, a directory record the sink refused made the real source skip that subtree and go on, and an upload into an existing destination was refused. The proto unit cases drive both drivers at each other over a duplex and the record rules on records alone, on every platform. The session dials again for every call, so its idle connection is closed by design; the service's lost-connection poll now reads that as no loss - the live case found the tab marked disconnected before its first transfer. What remains: the live case is Linux-only (the fixture spawns `/usr/bin/python3` and the OpenSSH binary), so Windows cites the unit cases only, and Android's host - a Linux host that runs the proto and engine suites - cited the unit cases only too until audit 32e1974 (N5): the signed Android job now runs the live case as well, with `SSHBOSS_LIVE_SCP=1` and `--require-one-test` after its paramiko install, so Android cites `service` too, and its first run is the next master Android run (recorded in the 32e1974 audit); the stream is offered for binary-mode trees into a fresh destination, so text-mode trees and merges keep the per-file walk; resume stays refused; and no third-party server or device has been tried. Since audit 6908e41 (M2) the sink gives a directory its time through the platform's own `apply_local_file_mtime`, which opens the directory for writing: the first Windows run of these cases (47839026132, after #216's engine failure had hidden them) failed on the fixture setting a time through a read-only handle, which Windows refuses and Unix allows, and the sink's directory time had been dropped the same way there (`File::open` on a directory is refused on Windows), silently. The file time lands through the stage's write handle on both; the platform case `a_modification_time_lands_on_a_file_and_on_a_directory` runs on every host that runs the platform crate.",
       "acceptance": [
         "Met at audit 49700ea (L1): nested D/E streams with malicious-record, containment, cancellation and partial-tree cleanup cases, and live OpenSSH coverage through the upstream fixture's exec of the real binary, with the GUI's refusals kept.",
         "Exercise the stream against third-party SCP servers and on a device, and decide whether a text-mode tree may stream with a conversion pass after publication."
@@ -3642,7 +3648,8 @@
         ],
         "engine-url-raw": [
           "proxy_bypass_uses_real_loopback_and_actual_jump_endpoint",
-          "invalid_proxy_policy_does_not_silently_choose_bypass_or_default_port"
+          "invalid_proxy_policy_does_not_silently_choose_bypass_or_default_port",
+          "a_proxied_sites_traffic_is_seen_by_the_relay_and_a_bypassed_spelling_is_not"
         ]
       },
       "verified_on": {
@@ -3665,7 +3672,7 @@
           "proto-tunnel"
         ]
       },
-      "gap": "Isolation is asserted at the dialer, on every platform: a proxy that fails never connects directly, an unauthenticated relay is refused and a downgrade to no-auth rejected, the forward relay passes only what was asked for, and an invalid policy fails closed instead of choosing bypass or a default port. What remains is isolation observed end to end - traffic through a real SOCKS relay and a real HTTP CONNECT proxy with the bypass list honoured against a third-party server - and on a device's own network. The retired live-sftp and live-dav cases described that and need a `sshboss` binary this repo does not build.",
+      "gap": "Isolation is asserted at the dialer, on every platform: a proxy that fails never connects directly, an unauthenticated relay is refused and a downgrade to no-auth rejected, the forward relay passes only what was asked for, and an invalid policy fails closed instead of choosing bypass or a default port. Since audit 32e1974 (N8) isolation is observed end to end on loopback: `a_proxied_sites_traffic_is_seen_by_the_relay_and_a_bypassed_spelling_is_not` runs the upstream suite's proxy fixture as a SOCKS5 relay and again as an HTTP CONNECT relay, with the stdlib WebDAV fixture as the target - a site whose policy names the relay lists through it, and the relay's own report holds `AUTH proxyuser` and then `CONNECT 127.0.0.1:<target port>`; the same server under its other spelling, excluded by name in the policy, lists directly and the relay hears nothing; and that spelling when not excluded goes through the relay as `CONNECT localhost:<port>` (`engine-url-raw`, Linux, Windows and the Android job's host). What remains is the same observation against a third-party server and on a device's own network. The retired live-sftp and live-dav cases described that and need a `sshboss` binary this repo does not build.",
       "acceptance": [
         "Run the isolation regressions against a real proxy and a third-party server, including a bypass-list entry that must not be proxied and a wrong credential that must not fall back to a direct connection (chunk 10).",
         "Repeat the bypass and failed-proxy regressions on a physical Android device (chunk 11)."
@@ -4134,9 +4141,12 @@
         ],
         "android-emulator": [
           "verifyAndroidGrantedSafEditing"
+        ],
+        "shell-bridge": [
+          "a_refused_drop_hand_off_is_reported_with_the_count_and_the_reason_and_never_a_path"
         ]
       },
-      "gap": "Real desktop OS drag delivery, Android share-sheet resolution and SEND_MULTIPLE, upload conflict behavior, files larger than memory and physical devices remain unverified. So does the hand-off failing: no case can make a webview refuse an emit, and no desktop run has dragged anything into a real window, so the warning that now exists has never been produced. Whether a failed drop should be recoverable rather than reported - through the pending shell-upload manifest the file-manager action already uses, which would lose the pane the user aimed at, or through a retry - is an open decision and not a small one. The share hand-off is not transactional or exactly once; local and SAF drop copies may buffer complete files.",
+      "gap": "Real desktop OS drag delivery, Android share-sheet resolution and SEND_MULTIPLE, upload conflict behavior, files larger than memory and physical devices remain unverified. The hand-off failing has a case since audit 32e1974 (N7): the delivery and its warning are one function that takes the emit as an argument, and `a_refused_drop_hand_off_is_reported_with_the_count_and_the_reason_and_never_a_path` refuses it - the warning names the count and the reason and never a path, and a willing emit receives the lossy paths with the position (`shell-bridge`, Linux and Windows); no run has made a real webview refuse one, and no desktop run has dragged anything into a real window. Whether a failed drop should be recoverable rather than reported - through the pending shell-upload manifest the file-manager action already uses, which would lose the pane the user aimed at, or through a retry - is an open decision and not a small one. The share hand-off is not transactional or exactly once; local and SAF drop copies may buffer complete files.",
       "acceptance": [
         "Drive a real WebKit/GTK drop onto the native window and show the queued task names the dropped paths (the shell's `dragDropEnabled` handler cannot be exercised by jsdom).",
         "Exercise the existing generated Android SEND/SEND_MULTIPLE filters end to end with a shared file, including the conflict question and queue entry.",
@@ -4146,10 +4156,12 @@
         "linux": [
           "gui",
           "ui-transport",
-          "service"
+          "service",
+          "shell-bridge"
         ],
         "windows": [
-          "service"
+          "service",
+          "shell-bridge"
         ],
         "android": [
           "android-emulator"

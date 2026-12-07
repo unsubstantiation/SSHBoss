@@ -3101,6 +3101,154 @@ mod tests {
         assert!(build_proxy_config(&spec).unwrap().is_some());
     }
 
+    /// `security.proxy-isolation` said what remains is isolation observed end
+    /// to end - traffic through a real SOCKS relay and a real HTTP CONNECT
+    /// proxy with the bypass list honoured. The upstream suite's proxy
+    /// fixture is both relays and reports what it was asked, and the stdlib
+    /// WebDAV fixture is the target: a site whose policy names the relay
+    /// sends its listing through it and the relay's report holds the
+    /// authenticated request for the target; a site whose exclude list names
+    /// the host under one spelling sends nothing through the relay for that
+    /// spelling while the other spelling of the same server still does. The
+    /// bypass is the policy's decision and the relay's silence is the
+    /// witness. A third-party server stays out of reach.
+    #[tokio::test]
+    async fn a_proxied_sites_traffic_is_seen_by_the_relay_and_a_bypassed_spelling_is_not() {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        use std::sync::mpsc;
+        use sshboss_proto::webdav::{WebDavConnectConfig, WebDavSession};
+        use sshboss_proto::{RemoteSession, TransferRequest, upload_bytes};
+        struct Server(std::process::Child);
+        impl Drop for Server {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let python = if std::path::Path::new("/usr/bin/python3").exists() { "/usr/bin/python3" } else { "python" };
+        let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests");
+        // Starts a fixture, reads its READY line and returns the port with a
+        // channel of every line it prints afterwards.
+        let start = |script: &str, envs: &[(&str, &str)]| {
+            let mut command = Command::new(python);
+            command
+                .arg(tests.join(script))
+                .env("SSHBOSS_TEST_PORT", "0")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            for (key, value) in envs {
+                command.env(key, value);
+            }
+            let mut child = command.spawn().expect("a fixture starts");
+            let mut reader = BufReader::new(child.stdout.take().expect("the fixture's stdout"));
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("the fixture's first line");
+            let port: u16 = line.trim().strip_prefix("READY ").expect("the fixture names its port").parse().unwrap();
+            let (tx, rx) = mpsc::channel::<String>();
+            std::thread::spawn(move || {
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            let _ = tx.send(line.trim_end().to_string());
+                        }
+                    }
+                }
+            });
+            (port, rx, Server(child))
+        };
+        // Reads the relay's report until a line matches, and returns it with
+        // every line read before it.
+        let until = |report: &mpsc::Receiver<String>, matches: &'static str| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+            let mut seen = Vec::new();
+            loop {
+                match report.try_recv() {
+                    Ok(line) if line.starts_with(matches) => return (line, seen),
+                    Ok(line) => seen.push(line),
+                    Err(_) if std::time::Instant::now() > deadline => panic!("the relay never reported '{matches}'; saw {seen:?}"),
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                }
+            }
+        };
+        let (dav_port, _dav_lines, _dav) = start("TestDavServer.py", &[]);
+        let connect = |host: &str, proxy: Option<ProxyConfig>| WebDavConnectConfig {
+            scheme: ProtocolScheme::Dav,
+            host: host.into(),
+            port: dav_port,
+            base_path: "/".into(),
+            username: Some("testuser".into()),
+            password: Some(Zeroizing::new("testpass".into())),
+            proxy,
+            ..Default::default()
+        };
+        let seeder = WebDavSession::connect(connect("127.0.0.1", None), None, 0).await.expect("a direct WebDAV session");
+        upload_bytes(&seeder, "/notes.txt", b"seeded\n", TransferRequest::default()).await.expect("seed the target");
+
+        for (kind, method) in [("socks5", ProxyKind::Socks5), ("http", ProxyKind::HttpConnect)] {
+            let (proxy_port, report, _relay) = start(
+                "TestProxyServer.py",
+                &[("SSHBOSS_TEST_PROXY_KIND", kind), ("SSHBOSS_TEST_PROXY_AUTH", "proxyuser:proxypass")],
+            );
+            let port_text = proxy_port.to_string();
+            let policy = |host: &str| {
+                let mut spec = parse_site_url(&format!("dav://testuser:testpass@{host}:{dav_port}/")).expect("a dav site");
+                for (key, value) in [
+                    ("proxy_method", kind),
+                    ("proxy_host", "127.0.0.1"),
+                    ("proxy_port", port_text.as_str()),
+                    ("proxy_username", "proxyuser"),
+                    ("proxy_password", "proxypass"),
+                    ("proxy_dns", "1"),
+                    ("proxy_localhost", "1"),
+                ] {
+                    spec.raw_fields.insert(key.into(), value.into());
+                }
+                spec
+            };
+            // Through the relay: the policy names it, the listing arrives, and
+            // the relay's report holds the authenticated request for the target.
+            let through = build_proxy_config(&policy("127.0.0.1")).expect("a valid policy").expect("the policy names the relay");
+            assert_eq!(through.kind, method, "{kind}");
+            let session = WebDavSession::connect(connect("127.0.0.1", Some(through)), None, 0).await.expect("the session through the relay");
+            let names: Vec<String> = session.list_dir("/").await.expect("list through the relay").into_iter().map(|entry| entry.name).collect();
+            assert!(names.iter().any(|name| name == "notes.txt"), "{kind}: {names:?}");
+            let (line, before) = until(&report, "CONNECT ");
+            assert_eq!(line, format!("CONNECT 127.0.0.1:{dav_port}"), "{kind}");
+            assert!(before.iter().any(|seen| seen == "AUTH proxyuser"), "{kind}: the credentials reached the relay first: {before:?}");
+
+            // The same server under its other spelling, excluded by name: the
+            // listing arrives directly and the relay hears nothing.
+            let mut excluded = policy("localhost");
+            excluded.raw_fields.insert("proxy_exclude".into(), "localhost".into());
+            let bypassed = build_proxy_config(&excluded).expect("a valid policy");
+            assert!(bypassed.is_none(), "{kind}: the exclude list names this spelling");
+            let session = WebDavSession::connect(connect("localhost", bypassed), None, 0).await.expect("the direct session");
+            let names: Vec<String> = session.list_dir("/").await.expect("list directly").into_iter().map(|entry| entry.name).collect();
+            assert!(names.iter().any(|name| name == "notes.txt"), "{kind}: {names:?}");
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            let stray: Vec<String> = report.try_iter().collect();
+            assert!(stray.is_empty(), "{kind}: nothing reached the relay for the bypassed spelling: {stray:?}");
+
+            // Not excluded: that spelling goes through the relay, by the name
+            // it was given.
+            let session = WebDavSession::connect(
+                connect("localhost", build_proxy_config(&policy("localhost")).expect("a valid policy")),
+                None,
+                0,
+            )
+            .await
+            .expect("the session through the relay by name");
+            let names: Vec<String> = session.list_dir("/").await.expect("list through the relay by name").into_iter().map(|entry| entry.name).collect();
+            assert!(names.iter().any(|name| name == "notes.txt"), "{kind}: {names:?}");
+            let (line, _) = until(&report, "CONNECT ");
+            assert_eq!(line, format!("CONNECT localhost:{dav_port}"), "{kind}");
+        }
+    }
+
     #[test]
     fn invalid_proxy_policy_does_not_silently_choose_bypass_or_default_port() {
         let mut spec = parse_site_url("sftp://alice@127.0.0.1/").unwrap();

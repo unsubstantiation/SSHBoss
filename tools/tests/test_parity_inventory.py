@@ -1644,6 +1644,101 @@ class SuiteRegistryTest(unittest.TestCase):
         self.assertIn("edit_round_trips_a_windows_1252_file_through_sftp",
                       additions["edit"]["checks"]["engine-editor"])
 
+    def test_the_live_scp_case_on_the_android_host_is_pinned(self):
+        """Audit 32e1974, N5: the Android job's host runs the live SCP case.
+
+        The host step skips every live_ case, so the SCP row had no Android
+        evidence for the recursive tree streams. The signed job runs the one
+        case the host can run - paramiko and the OpenSSH scp are both there -
+        with --require-one-test, after its paramiko install; the row cites
+        service under android, and Windows stays the platform citing the unit
+        cases only.
+        """
+        workflow = (ROOT / ".github/workflows/android-build.yml").read_text(encoding="utf-8")
+        step = workflow[workflow.index("Run the live SCP tree case against the real scp on this host"):]
+        step = step[:step.index("- name: Enable emulator acceleration")]
+        self.assertIn('SSHBOSS_LIVE_SCP: "1"', step)
+        self.assertIn("--require-one-test cargo test -p sshboss-service --lib tests::live_scp_recursive_streams_carry_trees_between_the_real_openssh_scp -- --exact",
+                      step)
+        signed = workflow[workflow.index("name: Signed Android release APK"):]
+        self.assertLess(signed.index("Install SSH fixture dependency"), signed.index("Run the live SCP tree case"),
+                        "paramiko is installed before the case that needs it")
+        inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        row = next(r for r in inventory["capabilities"] if r["id"] == "scp.curl-file-transfer")
+        self.assertIn("service", row["verified_on"]["android"])
+        for suite in ("engine-scp", "proto-scp", "proto-ssh"):
+            self.assertIn(suite, row["verified_on"]["android"])
+        self.assertNotIn("service", row["verified_on"]["windows"])
+        self.assertIn("32e1974", row["gap"])
+        self.assertNotIn("Windows and Android cite the unit cases only", row["gap"])
+
+    def test_the_refused_drop_hand_off_is_pinned(self):
+        """Audit 32e1974, N7: the drop hand-off's warning is produced by a case.
+
+        The delivery and its warning are one function that takes the emit as an
+        argument; the window handler passes its own, and the case one that
+        refuses. The warning names the count and the reason and never a path.
+        The ledger row cites the case under shell-bridge for Linux and Windows.
+        """
+        lib = (ROOT / "crates/sshboss-tauri/src/lib.rs").read_text(encoding="utf-8")
+        deliver = lib[lib.index("pub fn deliver_drop_paths("):lib.index("#[cfg(test)]\nmod tests {")]
+        for needle in ("emit: impl FnOnce(&str, serde_json::Value) -> Result<(), String>",
+                       "emit(\"native:file-drop\", payload)",
+                       "\"Warning: a drop of {} path(s) could not be handed to the page ({error}); nothing will be queued for it.\",",
+                       "paths.len()"):
+            self.assertIn(needle, deliver, needle)
+        self.assertNotIn("to_string_lossy()", deliver[deliver.index("Err(error)"):], "the warning never carries a path")
+        handler = lib[lib.index("tauri::DragDropEvent::Drop { paths, position }"):lib.index(".invoke_handler(")]
+        self.assertIn("deliver_drop_paths(|name, payload| window.emit(name, payload).map_err(|e| e.to_string()), &paths, (position.x, position.y))", handler)
+        self.assertIn("eprintln!(\"{warning}\");", handler)
+        case = lib[lib.index("fn a_refused_drop_hand_off_is_reported_with_the_count_and_the_reason_and_never_a_path"):]
+        for needle in ("deliver_drop_paths(|_, _| Err(\"webview gone\".to_string()), &paths, (10.0, 20.0))",
+                       "assert!(!warning.contains(\"secret-plan\")",
+                       "assert_eq!(payload[\"paths\"], json!([",
+                       "assert!(delivered.is_none()"):
+            self.assertIn(needle, case[:2500], needle)
+        inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        row = next(r for r in inventory["capabilities"] if r["id"] == "gui.native-path-drop")
+        self.assertIn("a_refused_drop_hand_off_is_reported_with_the_count_and_the_reason_and_never_a_path",
+                      row["checks"]["shell-bridge"])
+        for platform in ("linux", "windows"):
+            self.assertIn("shell-bridge", row["verified_on"][platform])
+        self.assertIn("32e1974", row["gap"])
+        self.assertNotIn("has never been produced", row["gap"])
+
+    def test_the_proxy_isolation_end_to_end_is_pinned(self):
+        """Audit 32e1974, N8: isolation observed through a real relay.
+
+        The upstream proxy fixture runs as SOCKS5 and as HTTP CONNECT with the
+        stdlib WebDAV fixture as the target. The policy's relay is used and the
+        relay's report holds AUTH then CONNECT for the target; an excluded
+        spelling lists directly and the relay hears nothing; the same spelling
+        not excluded goes through the relay by name. The ledger row cites the
+        case under engine-url-raw on every platform.
+        """
+        source = (ROOT / "crates/sshboss-engine/src/url_and_raw.rs").read_text(encoding="utf-8")
+        case = source[source.index("async fn a_proxied_sites_traffic_is_seen_by_the_relay_and_a_bypassed_spelling_is_not"):
+                      source.index("fn invalid_proxy_policy_does_not_silently_choose_bypass_or_default_port")]
+        for needle in ('start("TestDavServer.py", &[])',
+                       '[("SSHBOSS_TEST_PROXY_KIND", kind), ("SSHBOSS_TEST_PROXY_AUTH", "proxyuser:proxypass")]',
+                       'for (kind, method) in [("socks5", ProxyKind::Socks5), ("http", ProxyKind::HttpConnect)]',
+                       'build_proxy_config(&policy("127.0.0.1")).expect("a valid policy").expect("the policy names the relay")',
+                       'assert_eq!(line, format!("CONNECT 127.0.0.1:{dav_port}"), "{kind}");',
+                       'assert!(before.iter().any(|seen| seen == "AUTH proxyuser")',
+                       'excluded.raw_fields.insert("proxy_exclude".into(), "localhost".into());',
+                       'assert!(bypassed.is_none(), "{kind}: the exclude list names this spelling");',
+                       'assert!(stray.is_empty(), "{kind}: nothing reached the relay for the bypassed spelling: {stray:?}");',
+                       'assert_eq!(line, format!("CONNECT localhost:{dav_port}"), "{kind}");'):
+            self.assertIn(needle, case, needle)
+        inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        row = next(r for r in inventory["capabilities"] if r["id"] == "security.proxy-isolation")
+        self.assertIn("a_proxied_sites_traffic_is_seen_by_the_relay_and_a_bypassed_spelling_is_not",
+                      row["checks"]["engine-url-raw"])
+        for platform in ("linux", "windows", "android"):
+            self.assertIn("engine-url-raw", row["verified_on"][platform])
+        self.assertIn("32e1974", row["gap"])
+        self.assertNotIn("What remains is isolation observed end to end", row["gap"])
+
 
 if __name__ == "__main__":
     unittest.main()

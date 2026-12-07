@@ -1624,7 +1624,7 @@ async fn test_the_md_del_and_sync_aliases_and_attr_run_against_a_server() {
 
     let (ok, out) = run_line_captured(&mut interp, "attr /home/tester/gone.txt").await;
     assert!(ok, "attr reads the block: {out}");
-    for needle in ("Path:        /home/tester/gone.txt", "Size:        10", "SizeBytes:   10", "Permissions: ") {
+    for needle in ["Path:        /home/tester/gone.txt", "Size:        10", "SizeBytes:   10", "Permissions: "] {
         assert!(out.contains(needle), "the attribute block has '{needle}': {out}");
     }
 

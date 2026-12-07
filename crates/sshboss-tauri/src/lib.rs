@@ -722,25 +722,10 @@ fn build_native_app_with_bridge(
         if let WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, position }) = event {
             // The webview converts the physical position to CSS pixels and
             // identifies the pane under the cursor.
-            let payload = serde_json::json!({
-                "paths": paths.iter().map(|path| path.to_string_lossy()).collect::<Vec<_>>(),
-                "position": { "x": position.x, "y": position.y },
-            });
-            // This emit is the whole delivery: the window consumed the drop before
-            // the page could see it, so a refusal means the user dropped files and
-            // nothing at all will happen. There is no channel left to say that
-            // through - the page cannot be reached, and a dialog would need the same
-            // webview - so the reason and the count go to stderr, which a window
-            // started from a terminal shows and a session journal keeps. The paths
-            // themselves are not printed: a desktop window's stderr can end up in a
-            // log nobody expected, and what the user dragged is not this process's
-            // to publish.
-            if let Err(error) = window.emit("native:file-drop", payload) {
-                eprintln!(
-                    "Warning: a drop of {} path(s) could not be handed to the page ({error}); \
-                     nothing will be queued for it.",
-                    paths.len()
-                );
+            if let Some(warning) =
+                deliver_drop_paths(|name, payload| window.emit(name, payload).map_err(|e| e.to_string()), &paths, (position.x, position.y))
+            {
+                eprintln!("{warning}");
             }
         }
     });
@@ -823,10 +808,71 @@ pub fn run() {
     run_native_app(tauri::generate_context!());
 }
 
+/// Hands the operating system's drop to the page: the payload is the lossy
+/// paths and the physical position, and `emit` is the window's own. The emit
+/// is the whole delivery - the window consumed the drop before the page could
+/// see it, so a refusal means the user dropped files and nothing at all will
+/// happen. There is no channel left to say that through - the page cannot be
+/// reached, and a dialog would need the same webview - so the refusal comes
+/// back as the warning the handler prints, with the reason and the count and
+/// never a path: a desktop window's stderr can end up in a log nobody
+/// expected, and what the user dragged is not this process's to publish.
+/// The emit is an argument so a case can refuse it; no run has made a real
+/// webview refuse one.
+pub fn deliver_drop_paths(
+    emit: impl FnOnce(&str, serde_json::Value) -> Result<(), String>,
+    paths: &[std::path::PathBuf],
+    position: (f64, f64),
+) -> Option<String> {
+    let payload = serde_json::json!({
+        "paths": paths.iter().map(|path| path.to_string_lossy()).collect::<Vec<_>>(),
+        "position": { "x": position.0, "y": position.1 },
+    });
+    match emit("native:file-drop", payload) {
+        Ok(()) => None,
+        Err(error) => Some(format!(
+            "Warning: a drop of {} path(s) could not be handed to the page ({error}); nothing will be queued for it.",
+            paths.len()
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// The warning the drag-drop handler prints when the page could not be
+    /// reached - the one the `gui.native-path-drop` row said had never been
+    /// produced - is produced here by an emit that refuses: it names the
+    /// count and the reason and never a path, and the payload a willing emit
+    /// receives is the lossy paths with the position.
+    #[test]
+    fn a_refused_drop_hand_off_is_reported_with_the_count_and_the_reason_and_never_a_path() {
+        let paths = vec![std::path::PathBuf::from("/home/someone/secret-plan.txt"), std::path::PathBuf::from("/home/someone/notes.txt")];
+        let warning = deliver_drop_paths(|_, _| Err("webview gone".to_string()), &paths, (10.0, 20.0))
+            .expect("the refusal is reported");
+        assert_eq!(
+            warning,
+            "Warning: a drop of 2 path(s) could not be handed to the page (webview gone); nothing will be queued for it."
+        );
+        assert!(!warning.contains("secret-plan"), "the paths are not printed: {warning}");
+        let mut seen: Option<(&str, serde_json::Value)> = None;
+        let delivered = deliver_drop_paths(
+            |name, payload| {
+                seen = Some((name, payload));
+                Ok(())
+            },
+            &paths,
+            (10.0, 20.0),
+        );
+        assert!(delivered.is_none(), "a willing emit is not reported: {delivered:?}");
+        let (name, payload) = seen.expect("the emit was called once");
+        assert_eq!(name, "native:file-drop");
+        assert_eq!(payload["paths"], json!(["/home/someone/secret-plan.txt", "/home/someone/notes.txt"]));
+        assert_eq!(payload["position"]["x"], 10.0);
+        assert_eq!(payload["position"]["y"], 20.0);
+    }
 
     #[test]
     fn shared_paths_are_acknowledged_only_after_publication() {
