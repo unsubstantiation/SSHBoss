@@ -506,7 +506,10 @@ class InventoryTests(unittest.TestCase):
                           r"no platform has runnable evidence", str(entry.get("notes", ""))),
                 label + " cites " + ", ".join(cited) + ", which run nowhere, "
                 "without saying so in its own notes")
-        self.assertGreaterEqual(citing, 8, "the retired suites stopped being cited at all")
+        # Seven entries still cite one (nine before audit 376d5f5's O4 verified
+        # the etag and lock additions, which dropped their pointers); the
+        # floor leaves room for the next verifications.
+        self.assertGreaterEqual(citing, 6, "the retired suites stopped being cited at all")
 
     def test_the_kerberos_citation_points_at_a_step_the_job_really_runs(self):
         """A run number is not a citation, and the fixture that earned it exists.
@@ -1654,13 +1657,54 @@ class SuiteRegistryTest(unittest.TestCase):
             for platform in ("linux", "windows", "android"):
                 self.assertTrue(additions[name]["verified_on"][platform], name)
         for name in ("lock / unlock / property", "etag"):
-            self.assertEqual(additions[name]["status"], "partial", name)
-            self.assertIn("test_lock_unlock_property_and_etag_run_against_a_webdav_server",
-                          additions[name]["checks"]["engine-script"], name)
+            # Verified since audit 376d5f5 (O4): the conditions reach the wire
+            # through the command, locks hold deletes and moves, and a server
+            # without them answers 405.
+            self.assertEqual(additions[name]["status"], "verified", name)
+            for case in ("test_lock_unlock_property_and_etag_run_against_a_webdav_server",
+                         "test_etag_conditions_and_locks_reach_requests_and_a_server_without_locks_answers_405"):
+                self.assertIn(case, additions[name]["checks"]["engine-script"], name)
+            for platform in ("linux", "windows", "android"):
+                for suite in additions[name]["verified_on"][platform]:
+                    self.assertNotIn(suite, ("live-dav", "live-sftp", "unit"), (name, platform, suite))
             self.assertNotIn("What no runnable suite drives", additions[name]["notes"], name)
             self.assertNotIn("no platform has runnable evidence", additions[name]["notes"], name)
         self.assertIn("edit_round_trips_a_windows_1252_file_through_sftp",
                       additions["edit"]["checks"]["engine-editor"])
+        # O3: a completed ordinary resume removes the checkpoint it consumed,
+        # and the versionid case shows the next resume starting from nothing.
+        transfer = (ROOT / "crates/sshboss-engine/src/transfer.rs").read_text(encoding="utf-8")
+        resume = transfer[transfer.index("async fn download_ordinary_resume("):transfer.index("pub async fn download_single_file(")]
+        self.assertIn("if partial_path.as_os_str() != local_dest.as_os_str() {", resume)
+        self.assertIn("let _ = std::fs::remove_file(partial_path);", resume)
+        self.assertLess(resume.index("Cannot publish resumed file"), resume.index("std::fs::remove_file(partial_path)"))
+        live = (ROOT / "crates/sshboss-engine/tests/sftp_live_cases.rs").read_text(encoding="utf-8")
+        self.assertIn("the consumed checkpoint goes once the destination holds the whole file", live)
+        # O4: the conditions, the locks' verbs and the 405 through the command.
+        conditions = script[script.index("async fn test_etag_conditions_and_locks_reach_requests_and_a_server_without_locks_answers_405"):]
+        for needle in ('command.env("SSHBOSS_TEST_NO_LOCK", "1")', 'etag /cond.txt -match=', 'a stale If-Match earns the server',
+                       '"and on a delete: {out}"', 'Cleared ETag precondition on /cond.txt.',
+                       '-nomatch={tag}', '"a stale If-None-Match allows it: {out}"',
+                       '"mv /move.txt /moved.txt"', 'expect_err("a stranger\'s move under the lock")',
+                       '"rm /theirs.txt"', '"and a move: {out}"',
+                       '["lock /plain.txt", "unlock /plain.txt", "property /plain.txt -set=Colour=blue"]',
+                       '"\'{line}\' meets the server\'s 405: {out}"'):
+            self.assertIn(needle, conditions, needle)
+        # O6: the interpreter's resume modes against a server that cuts.
+        modes = script[script.index("async fn test_option_resume_modes_decide_staging_through_the_interpreter"):]
+        for needle in ('.env("SSHBOSS_TEST_DROP_EVERY", "/photos/every.bin")', '"option resume off"', '"option resume 1024"',
+                       '"option resume on"', '"off transfers without a staging file: {:?}", stages()',
+                       '"a threshold above the size stages nothing: {:?}", stages()',
+                       '"on stages under the checkpoint name: {kept:?}"', 'assert_eq!(stages(), kept, "{:?}")'):
+            self.assertIn(needle, modes, needle)
+        s3 = (ROOT / "source/linux/tests/TestS3Server.py").read_text(encoding="utf-8")
+        self.assertIn('os.environ.get("SSHBOSS_TEST_DROP_EVERY", "")', s3)
+        self.assertIn("status in (200, 206) and STORE.drop_every_get", s3)
+        dav = (ROOT / "source/linux/tests/TestDavServer.py").read_text(encoding="utf-8")
+        self.assertEqual(dav.count('os.environ.get("SSHBOSS_TEST_NO_LOCK") == "1"'), 3)
+        resume_modes = next(c for c in inventory["capabilities"] if c["id"] == "transfer.resume-modes")
+        self.assertIn("test_option_resume_modes_decide_staging_through_the_interpreter",
+                      resume_modes["checks"]["engine-script"])
         # The backup command and the versions command had cases written after
         # the first push of this cycle: the backup password is passed to the
         # interpreter rather than through the shared process environment.
@@ -1703,7 +1747,8 @@ class SuiteRegistryTest(unittest.TestCase):
                        'assert_eq!(newest_bytes, vec![b\'b\'; 100 * 1024]',
                        'assert_eq!(stages(), kept,',
                        'assert_eq!(std::fs::read(tmp.path().join("big.bin")).unwrap(), vec![b\'a\'; 100 * 1024]',
-                       'assert_eq!(stages(), kept, "the consumed checkpoint is neither deleted nor changed: {:?}", stages());',
+                       'a completed resume leaves no checkpoint',
+                       'assert!(ok, "the older version downloads again from nothing: {out}");',
                        '"rm /photos/notes.txt -versionid={newest}"',
                        'assert_eq!(left, vec![older.clone()]',
                        'rows[0].starts_with("delete marker") && rows[0].contains("  -  ")'):
@@ -1716,9 +1761,9 @@ class SuiteRegistryTest(unittest.TestCase):
             self.assertEqual(additions["S3 object versions"]["verified_on"][platform], ["engine-script", "proto-dav-s3"])
         self.assertNotIn("What no runnable suite drives", additions["S3 object versions"]["notes"])
         verified = [entry for entry in inventory["sshboss_additions"] if entry["status"] == "verified"]
-        self.assertEqual(len(verified), 11, "eleven additions verified, two partial")
+        self.assertEqual(len(verified), 13, "every addition verified since audit 376d5f5 (O4)")
         partial = sorted(entry["name"] for entry in inventory["sshboss_additions"] if entry["status"] == "partial")
-        self.assertEqual(partial, ["etag", "lock / unlock / property"])
+        self.assertEqual(partial, [])
 
     def test_the_live_scp_case_on_the_android_host_is_pinned(self):
         """Audit 32e1974, N5: the Android job's host runs the live SCP case.

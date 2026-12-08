@@ -1999,7 +1999,7 @@ async fn versions_lists_an_s3_objects_versions_through_the_interpreter() {
 /// - the fixture drops the first version's download once, after 32 KiB, and
 /// the second version's download neither continues nor consumes that
 /// partial, while the first version's next download resumes from it to the
-/// whole (the consumed checkpoint stays, as the resume routines leave it).
+/// whole, after which the consumed checkpoint is gone.
 /// `rm` with the switch deletes that version alone, and the listing then
 /// shows the other as the latest.
 #[tokio::test]
@@ -2112,11 +2112,16 @@ async fn get_and_rm_honour_versionid_and_two_versions_keep_separate_resume_stage
     let (ok, out) = run_line(&mut interp, &format!("get /photos/big.bin -versionid={big_older} -resume {tmp_text}/big.bin")).await;
     assert!(ok, "the older version resumes from its own partial: {out}");
     assert_eq!(std::fs::read(tmp.path().join("big.bin")).unwrap(), vec![b'a'; 100 * 1024], "resumed to the whole older version");
-    // The checkpoint is the design's to keep: the resume routines never
-    // delete it (the service suite pins that for the verified resume), so
-    // the consumed partial stays beside the finished file, untouched.
-    assert_eq!(stages(), kept, "the consumed checkpoint is neither deleted nor changed: {:?}", stages());
-    assert_eq!(std::fs::metadata(&kept_path).unwrap().len(), kept_len);
+    // The consumed checkpoint goes once the destination holds the whole
+    // file (the verified resume keeps its own, which the service suite
+    // pins), so the next resume of this version starts from nothing instead
+    // of being refused on a full-size partial beside a finished file.
+    assert!(stages().is_empty(), "a completed resume leaves no checkpoint: {:?}", stages());
+    std::fs::remove_file(tmp.path().join("big.bin")).unwrap();
+    let (ok, out) = run_line(&mut interp, &format!("get /photos/big.bin -versionid={big_older} -resume {tmp_text}/big.bin")).await;
+    assert!(ok, "the older version downloads again from nothing: {out}");
+    assert_eq!(std::fs::read(tmp.path().join("big.bin")).unwrap(), vec![b'a'; 100 * 1024]);
+    assert!(stages().is_empty(), "{:?}", stages());
 
     let (ok, out) = run_line(&mut interp, &format!("rm /photos/notes.txt -versionid={newest}")).await;
     assert!(ok, "the newest version is deleted alone: {out}");
@@ -2141,4 +2146,250 @@ async fn get_and_rm_honour_versionid_and_two_versions_keep_separate_resume_stage
     assert!(rows[0].starts_with("delete marker") && rows[0].contains("  -  "), "the marker first, with no size: {out}");
     assert!(rows[1].starts_with("version") && rows[1].contains("  4  "), "then the version that was there: {out}");
     drop(server);
+}
+
+/// The halves of `etag` and `lock` the first case left for a server to
+/// answer. A recorded precondition reaches the request through the command:
+/// a stale `-match=` earns the fixture's 412 on an upload and on a delete,
+/// the current tag under `-nomatch=` refuses the overwrite while a stale one
+/// allows it, and `-clear` forgets it. A delete and a move under a lock
+/// carry the token the interpreter kept, a stranger's move under that lock
+/// meets the server's 423, and the interpreter's own delete and move under
+/// a lock it holds no token for - the stranger's - meet it too. A server
+/// that implements none of LOCK, UNLOCK and PROPPATCH
+/// (`SSHBOSS_TEST_NO_LOCK=1`) answers 405 to each, and the command says so.
+#[tokio::test]
+async fn test_etag_conditions_and_locks_reach_requests_and_a_server_without_locks_answers_405() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    use sshboss_proto::webdav::{WebDavConnectConfig, WebDavSession};
+    use sshboss_proto::RemoteSession;
+    use zeroize::Zeroizing;
+    struct Server(std::process::Child);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    fn start(python: &str, script: &Path, no_lock: bool) -> (Server, u16) {
+        let mut command = Command::new(python);
+        command.arg(script).env("SSHBOSS_TEST_PORT", "0").stdout(Stdio::piped()).stderr(Stdio::null());
+        if no_lock {
+            command.env("SSHBOSS_TEST_NO_LOCK", "1");
+        }
+        let mut child = command.spawn().expect("the WebDAV fixture starts");
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let port: u16 = line.trim().strip_prefix("READY ").expect("the fixture names its port").parse().unwrap();
+        (Server(child), port)
+    }
+    let python = if Path::new("/usr/bin/python3").exists() { "/usr/bin/python3" } else { "python" };
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestDavServer.py");
+    let (_server, port) = start(python, &script, false);
+
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let config_dir = tmp.path().join("config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    let local = tmp.path().join("local.txt");
+    std::fs::write(&local, b"one\n").unwrap();
+    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    let (ok, out) = run_line(&mut interp, &format!("open dav://testuser:testpass@127.0.0.1:{port}/")).await;
+    assert!(ok, "open: {out}");
+    let put = |name: &str| format!("put \"{}\" /{name}", local.display());
+    let (ok, out) = run_line(&mut interp, &put("cond.txt")).await;
+    assert!(ok, "the upload: {out}");
+
+    // The recorded precondition is what the next request carries: a stale
+    // If-Match is the server's 412 on an upload and on a delete, the current
+    // tag under If-None-Match refuses the overwrite while a stale one allows
+    // it, and -clear forgets the whole thing.
+    let (ok, out) = run_line(&mut interp, "etag /cond.txt -get").await;
+    assert!(ok, "etag get: {out}");
+    let tag = out
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with('"') && l.ends_with('"') && l.len() > 2)
+        .expect("the quoted tag")
+        .to_string();
+    let (ok, out) = run_line(&mut interp, "etag /cond.txt -match=\"stale\"").await;
+    assert!(ok && out.contains("If-Match:") && out.contains("on /cond.txt."), "{out}");
+    let (ok, out) = run_line(&mut interp, &put("cond.txt")).await;
+    assert!(!ok && out.contains("412"), "a stale If-Match earns the server's refusal on an upload: {out}");
+    let (ok, out) = run_line(&mut interp, "rm /cond.txt").await;
+    assert!(!ok && out.contains("412"), "and on a delete: {out}");
+    let (ok, out) = run_line(&mut interp, "etag /cond.txt -clear").await;
+    assert!(ok && out.contains("Cleared ETag precondition on /cond.txt."), "{out}");
+    let (ok, out) = run_line(&mut interp, &put("cond.txt")).await;
+    assert!(ok, "with nothing recorded the upload goes through: {out}");
+    let (ok, out) = run_line(&mut interp, &format!("etag /cond.txt -nomatch={tag}")).await;
+    assert!(ok && out.contains("If-None-Match:") && out.contains("on /cond.txt."), "{out}");
+    let (ok, out) = run_line(&mut interp, &put("cond.txt")).await;
+    assert!(!ok && out.contains("412"), "the current tag under If-None-Match refuses the overwrite: {out}");
+    let (ok, out) = run_line(&mut interp, "etag /cond.txt -nomatch=\"stale\"").await;
+    assert!(ok, "{out}");
+    let (ok, out) = run_line(&mut interp, &put("cond.txt")).await;
+    assert!(ok, "a stale If-None-Match allows it: {out}");
+    let (ok, out) = run_line(&mut interp, "etag /cond.txt -clear").await;
+    assert!(ok, "{out}");
+
+    // A lock is the server's to enforce, and the token travels with every
+    // mutating verb of the path: the interpreter's own delete and move under
+    // its lock go through, a stranger's move under it meets 423, and the
+    // interpreter's delete and move under the stranger's lock meet 423 too.
+    let connect = || WebDavConnectConfig {
+        scheme: ProtocolScheme::Dav,
+        host: "127.0.0.1".into(),
+        port,
+        base_path: "/".into(),
+        username: Some("testuser".into()),
+        password: Some(Zeroizing::new("testpass".into())),
+        ..Default::default()
+    };
+    let stranger = WebDavSession::connect(connect(), None, 0).await.expect("a second WebDAV session");
+    for name in ["del.txt", "move.txt", "guard.txt", "theirs.txt"] {
+        let (ok, out) = run_line(&mut interp, &put(name)).await;
+        assert!(ok, "upload {name}: {out}");
+    }
+    let (ok, out) = run_line(&mut interp, "lock /del.txt -timeout=60").await;
+    assert!(ok, "lock: {out}");
+    let (ok, out) = run_line(&mut interp, "rm /del.txt").await;
+    assert!(ok, "the delete under the lock carries the token: {out}");
+    let (ok, out) = run_line(&mut interp, "lock /move.txt -timeout=60").await;
+    assert!(ok, "lock: {out}");
+    let (ok, out) = run_line(&mut interp, "mv /move.txt /moved.txt").await;
+    assert!(ok, "the move under the lock carries the token: {out}");
+    let (ok, out) = run_line(&mut interp, "lock /guard.txt -timeout=60").await;
+    assert!(ok, "lock: {out}");
+    let refused = stranger.rename("/guard.txt", "/stolen.txt").await.expect_err("a stranger's move under the lock");
+    assert!(refused.to_string().contains("423"), "{refused}");
+    stranger.lock("/theirs.txt", 60).await.expect("the stranger locks theirs");
+    let (ok, out) = run_line(&mut interp, "rm /theirs.txt").await;
+    assert!(!ok && out.contains("423"), "a delete under a lock this session holds no token for: {out}");
+    let (ok, out) = run_line(&mut interp, "mv /theirs.txt /ours.txt").await;
+    assert!(!ok && out.contains("423"), "and a move: {out}");
+
+    // A server that implements none of them answers 405, and the command
+    // says so rather than pretending.
+    let (_bare, bare_port) = start(python, &script, true);
+    let mut bare = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    let (ok, out) = run_line(&mut bare, &format!("open dav://testuser:testpass@127.0.0.1:{bare_port}/")).await;
+    assert!(ok, "open the server without locks: {out}");
+    let (ok, out) = run_line(&mut bare, &put("plain.txt")).await;
+    assert!(ok, "the upload needs no lock support: {out}");
+    for line in ["lock /plain.txt", "unlock /plain.txt", "property /plain.txt -set=Colour=blue"] {
+        let (ok, out) = run_line(&mut bare, line).await;
+        assert!(!ok && out.contains("405"), "'{line}' meets the server's 405: {out}");
+    }
+    let (ok, out) = run_line(&mut interp, "exit").await;
+    assert!(ok, "exit: {out}");
+    let (ok, out) = run_line(&mut bare, "exit").await;
+    assert!(ok, "exit: {out}");
+}
+
+/// `option resume off`, `on` and a size threshold through the interpreter,
+/// against an S3 fixture that cuts every GET of one object after 32 KiB
+/// (`SSHBOSS_TEST_DROP_EVERY`), resumed requests included. `off` transfers
+/// without a staging file, so the cut download leaves neither a partial nor
+/// a destination; a threshold above the object's size does the same, which
+/// is the automatic mode's rule; `on` stages, so the same cut leaves the
+/// partial under the checkpoint name that the next attempt resumes from -
+/// and an attempt cut again keeps it as it was, since a checkpoint is only
+/// ever copied. A whole object under `on` then downloads and leaves no
+/// checkpoint behind.
+#[tokio::test]
+async fn test_option_resume_modes_decide_staging_through_the_interpreter() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    struct Server(std::process::Child);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let config_dir = tmp.path().join("config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests");
+    let python = if Path::new("/usr/bin/python3").exists() { "/usr/bin/python3" } else { "python" };
+    let mut child = Command::new(python)
+        .arg(tests.join("TestS3Server.py"))
+        .env("SSHBOSS_TEST_PORT", "0")
+        .env("SSHBOSS_TEST_SEED", "1")
+        // Every GET of this object is cut after 32 KiB, resumed ones included.
+        .env("SSHBOSS_TEST_DROP_EVERY", "/photos/every.bin")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the S3 fixture starts");
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let port: u16 = line.trim().strip_prefix("READY ").expect("the fixture names its port").parse().unwrap();
+    let _server = Server(child);
+    let tmp_text = tmp.path().display().to_string().replace('\\', "/");
+
+    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    let (ok, out) = run_line(&mut interp, &format!("open s3://AKIDTEST:testsecret42@127.0.0.1:{port}/photos -hostkey=*")).await;
+    assert!(ok, "the S3 site opens against the fixture: {out}");
+    let every = tmp.path().join("every.bin");
+    std::fs::write(&every, vec![b'a'; 100 * 1024]).unwrap();
+    let whole = tmp.path().join("whole.bin");
+    std::fs::write(&whole, vec![b'b'; 100 * 1024]).unwrap();
+    for name in ["every.bin", "whole.bin"] {
+        let (ok, out) = run_line(&mut interp, &format!("put {tmp_text}/{name} /photos/{name}")).await;
+        assert!(ok, "upload {name}: {out}");
+    }
+    let stages = || -> Vec<String> {
+        std::fs::read_dir(tmp.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("cut.bin.filepart"))
+            .collect()
+    };
+    let get = || format!("get /photos/every.bin -resume {tmp_text}/cut.bin");
+    let destination = tmp.path().join("cut.bin");
+
+    // off: no staging file, so the cut leaves nothing behind at all.
+    let (ok, out) = run_line(&mut interp, "option resume off").await;
+    assert!(ok, "option resume off: {out}");
+    let (ok, out) = run_line(&mut interp, &get()).await;
+    assert!(!ok, "the cut download fails: {out}");
+    assert!(!destination.exists() && stages().is_empty(), "off transfers without a staging file: {:?}", stages());
+
+    // A threshold above the object is the automatic mode's rule for a small
+    // file: no staging file either.
+    let (ok, out) = run_line(&mut interp, "option resume 1024").await;
+    assert!(ok, "option resume 1024: {out}");
+    let (ok, out) = run_line(&mut interp, &get()).await;
+    assert!(!ok, "{out}");
+    assert!(!destination.exists() && stages().is_empty(), "a threshold above the size stages nothing: {:?}", stages());
+
+    // on: the stage is the checkpoint, and the cut leaves a partial under it.
+    let (ok, out) = run_line(&mut interp, "option resume on").await;
+    assert!(ok, "option resume on: {out}");
+    let (ok, out) = run_line(&mut interp, &get()).await;
+    assert!(!ok, "{out}");
+    let kept = stages();
+    assert_eq!(kept.len(), 1, "on stages under the checkpoint name: {kept:?}");
+    let kept_path = tmp.path().join(&kept[0]);
+    let kept_len = std::fs::metadata(&kept_path).unwrap().len();
+    assert!(kept_len > 0 && kept_len < 100 * 1024, "a partial, not the whole: {kept_len}");
+    // The resumed attempt is cut again: the checkpoint was only copied, so
+    // it keeps what it had, neither more nor less.
+    let (ok, out) = run_line(&mut interp, &get()).await;
+    assert!(!ok, "{out}");
+    assert_eq!(stages(), kept, "{:?}");
+    assert_eq!(std::fs::metadata(&kept_path).unwrap().len(), kept_len);
+
+    // A whole object under on downloads and leaves no checkpoint: the stage
+    // it was written through is published, not kept.
+    std::fs::remove_file(&kept_path).unwrap();
+    let (ok, out) = run_line(&mut interp, &format!("get /photos/whole.bin -resume {tmp_text}/cut.bin")).await;
+    assert!(ok, "{out}");
+    assert_eq!(std::fs::read(&destination).unwrap(), vec![b'b'; 100 * 1024]);
+    assert!(stages().is_empty(), "{:?}", stages());
+    let (ok, out) = run_line(&mut interp, "exit").await;
+    assert!(ok, "exit: {out}");
 }

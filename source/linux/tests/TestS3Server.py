@@ -214,6 +214,9 @@ class Store:
         self.copy_count = 0
         self.embedded_errors = set()
         self.drop_next_get = os.environ.get("SSHBOSS_TEST_DROP_ONCE", "")
+        # Every GET of this object is cut after 32 KiB, however often it is
+        # asked for and whether or not the request is a resumed range.
+        self.drop_every_get = os.environ.get("SSHBOSS_TEST_DROP_EVERY", "")
         # The first successful DELETE of this path gets no reply at all: the
         # object is gone from the store and the connection shuts down before
         # a byte of the answer is written. Once, so a retry of the same
@@ -361,6 +364,13 @@ class S3Handler(BaseHTTPRequestHandler):
         if data and self.command != "HEAD" and status not in (204, 304):
             if self.command == "GET" and status == 200 and urllib.parse.urlsplit(self.path).path == STORE.drop_next_get:
                 STORE.drop_next_get = ""
+                self.wfile.write(data[:32768])
+                self.wfile.flush()
+                self.close_connection = True
+                self.connection.shutdown(2)
+                return
+            if (self.command == "GET" and status in (200, 206) and STORE.drop_every_get
+                    and urllib.parse.urlsplit(self.path).path == STORE.drop_every_get):
                 self.wfile.write(data[:32768])
                 self.wfile.flush()
                 self.close_connection = True

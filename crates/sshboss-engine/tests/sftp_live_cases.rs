@@ -1394,7 +1394,7 @@ async fn test_interrupted_staged_download_resumes_its_partial() {
     flags.allow_best_effort_resume = true;
     assert!(download_single_file(&*sftp, "/interrupt.bin", None, &destination, &flags, &mut logger, None).await.unwrap());
     assert_eq!(fs::read(&destination).unwrap(), payload);
-    assert_eq!(fs::read(&stage).unwrap(), partial, "the original checkpoint remains unchanged");
+    assert!(!stage.exists(), "the consumed checkpoint goes once the destination holds the whole file");
     sftp.close().await.unwrap();
 }
 

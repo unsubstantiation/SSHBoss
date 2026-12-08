@@ -1328,20 +1328,13 @@
   "sshboss_additions": [
     {
       "name": "lock / unlock / property",
-      "status": "partial",
-      "notes": "WebDAV locks and dead properties, covered by LiveDavTest.py against a server that implements LOCK/UNLOCK/PROPPATCH and by the unit suite's XML checks: 'lock <file> [-timeout=SECONDS]' takes an exclusive write lock and remembers its token, every later upload, delete and move of that path carries the token in the If header, 'unlock <file>' releases it, and 'property <file> -get=NAME | -set=NAME=VALUE' reads and writes one dead property in this client's own namespace. Upstream's WebDAV backend has no LOCK, UNLOCK or PROPPATCH at all, so these are SSHBoss commands; a server that does not implement one answers 405 and the command says so. (The retired `live-dav` and `unit` suites need a `sshboss` binary this repo does not build and have no build target, so those two citations stay pointers rather than evidence. The protocol underneath them is not a pointer: `proto-dav-s3` drives LOCK, UNLOCK and dead properties against a mock server that implements them, and `proto-webdav` pins the RFC 4918 If-header and lock-token XML a later request carries the token in, both in every job. Since audit 32e1974 (N4) the command wiring has a runnable suite too: `test_lock_unlock_property_and_etag_run_against_a_webdav_server` runs `lock`, `property` and `unlock` through the interpreter against the stdlib WebDAV fixture, which implements all three - the lock names the path and its token, a second session's tokenless write meets the server's 423 while the interpreter's own upload carries the token it kept, a second lock meets the server's refusal, the dead property is set and read back, and the unlock frees the path for the second session's write (`engine-script`, Linux, Windows and the Android job's host). What remains: the 405 a server that implements none of them gives, and a delete or a move under a lock.)",
+      "status": "verified",
+      "notes": "WebDAV locks and dead properties, covered by LiveDavTest.py against a server that implements LOCK/UNLOCK/PROPPATCH and by the unit suite's XML checks: 'lock <file> [-timeout=SECONDS]' takes an exclusive write lock and remembers its token, every later upload, delete and move of that path carries the token in the If header, 'unlock <file>' releases it, and 'property <file> -get=NAME | -set=NAME=VALUE' reads and writes one dead property in this client's own namespace. Upstream's WebDAV backend has no LOCK, UNLOCK or PROPPATCH at all, so these are SSHBoss commands; a server that does not implement one answers 405 and the command says so. (The retired `live-dav` and `unit` suites need a `sshboss` binary this repo does not build and have no build target, so those two citations stay pointers rather than evidence. The protocol underneath them is not a pointer: `proto-dav-s3` drives LOCK, UNLOCK and dead properties against a mock server that implements them, and `proto-webdav` pins the RFC 4918 If-header and lock-token XML a later request carries the token in, both in every job. Since audit 32e1974 (N4) the command wiring has a runnable suite too: `test_lock_unlock_property_and_etag_run_against_a_webdav_server` runs `lock`, `property` and `unlock` through the interpreter against the stdlib WebDAV fixture, which implements all three - the lock names the path and its token, a second session's tokenless write meets the server's 423 while the interpreter's own upload carries the token it kept, a second lock meets the server's refusal, the dead property is set and read back, and the unlock frees the path for the second session's write (`engine-script`, Linux, Windows and the Android job's host). Since audit 376d5f5 (O4) those are covered too: `test_etag_conditions_and_locks_reach_requests_and_a_server_without_locks_answers_405` deletes and moves under its own lock through the interpreter, meets 423 for a stranger's move under it and for its own delete and move under a lock it holds no token for, and against a second fixture started with `SSHBOSS_TEST_NO_LOCK=1` gets 405 from `lock`, `unlock` and `property -set`, each said by the command (`engine-script`).)",
       "source": [
         "crates/sshboss-proto/src/webdav.rs",
         "crates/sshboss-engine/src/script.rs"
       ],
       "checks": {
-        "live-dav": [
-          "test_webdav_lock_makes_the_other_writer_wait",
-          "test_webdav_dead_property_roundtrip"
-        ],
-        "unit": [
-          "TestDavLockAndPropertyXml"
-        ],
         "proto-dav-s3": [
           "webdavs_spki_pinning_locks_etags_and_properties_round_trip"
         ],
@@ -1349,27 +1342,22 @@
           "dav_if_header_and_xml_helpers_match_rfc4918"
         ],
         "engine-script": [
-          "test_lock_unlock_property_and_etag_run_against_a_webdav_server"
+          "test_lock_unlock_property_and_etag_run_against_a_webdav_server",
+          "test_etag_conditions_and_locks_reach_requests_and_a_server_without_locks_answers_405"
         ]
       },
       "verified_on": {
         "linux": [
-          "live-dav",
-          "unit",
           "proto-dav-s3",
           "proto-webdav",
           "engine-script"
         ],
         "windows": [
-          "live-dav",
-          "unit",
           "proto-dav-s3",
           "proto-webdav",
           "engine-script"
         ],
         "android": [
-          "live-dav",
-          "unit",
           "proto-dav-s3",
           "proto-webdav",
           "engine-script"
@@ -1616,8 +1604,8 @@
     },
     {
       "name": "etag",
-      "status": "partial",
-      "notes": "'etag <file> -match=ETAG | -nomatch=ETAG' records an If-Match or If-None-Match precondition with the session, '-get' asks the server for the path's ETag with a Depth-0 PROPFIND and prints it, and '-clear' forgets a recorded one. A recorded precondition travels in the If header of every later upload, delete and move of that path, in the same condition list as a lock token, and the tag is re-quoted on the way out because the command splitter has already taken the quotes 'etag -get' printed off it. Exactly one action per call is required, '*' is refused rather than sent as a tag nothing matches, and a session whose protocol has no ETags - the SSH engines, FTP, S3 - is refused by name instead of recording a precondition nothing would compare. The If header it produces, the tag it refuses, the 412 a stale one earns and the refusal on a protocol with no entity tags are covered by unit, live-dav and live-sftp; dav.etag-preconditions is the capability row. (The retired `live-dav`, `live-sftp` and `unit` suites need a `sshboss` binary this repo does not build or have no build target. Since audit 32e1974 (N4) the command has a runnable suite: `test_lock_unlock_property_and_etag_run_against_a_webdav_server` runs `etag -get` against the stdlib WebDAV fixture and reads the quoted tag, records it with `-match=`, and reads the answer for a path that is not there (`engine-script`, Linux, Windows and the Android job's host). What remains: `-nomatch=` and `-clear`, and a recorded precondition reaching a real request's If header through the command rather than the proto suite.)",
+      "status": "verified",
+      "notes": "'etag <file> -match=ETAG | -nomatch=ETAG' records an If-Match or If-None-Match precondition with the session, '-get' asks the server for the path's ETag with a Depth-0 PROPFIND and prints it, and '-clear' forgets a recorded one. A recorded precondition travels in the If header of every later upload, delete and move of that path, in the same condition list as a lock token, and the tag is re-quoted on the way out because the command splitter has already taken the quotes 'etag -get' printed off it. Exactly one action per call is required, '*' is refused rather than sent as a tag nothing matches, and a session whose protocol has no ETags - the SSH engines, FTP, S3 - is refused by name instead of recording a precondition nothing would compare. The If header it produces, the tag it refuses, the 412 a stale one earns and the refusal on a protocol with no entity tags are covered by the proto suite's If-header case and, through the command, by `engine-script`; dav.etag-preconditions is the capability row. (The retired `live-dav`, `live-sftp` and `unit` suites need a `sshboss` binary this repo does not build or have no build target. Since audit 32e1974 (N4) the command has a runnable suite: `test_lock_unlock_property_and_etag_run_against_a_webdav_server` runs `etag -get` against the stdlib WebDAV fixture and reads the quoted tag, records it with `-match=`, and reads the answer for a path that is not there (`engine-script`, Linux, Windows and the Android job's host). Since audit 376d5f5 (O4) those are covered too: `test_etag_conditions_and_locks_reach_requests_and_a_server_without_locks_answers_405` records a stale `-match=` through the command and meets the fixture's 412 on an upload and on a delete, clears it and uploads again, records the current tag under `-nomatch=` and is refused the overwrite while a stale one is allowed, and clears that too (`engine-script`, Linux, Windows and the Android job's host).)",
       "source": [
         "crates/sshboss-engine/src/script.rs",
         "crates/sshboss-proto/src/webdav.rs",
@@ -1628,27 +1616,25 @@
       ],
       "verified_on": {
         "linux": [
-          "live-dav",
-          "live-sftp",
-          "unit",
-          "engine-script"
+          "engine-script",
+          "proto-webdav"
         ],
         "windows": [
-          "live-dav",
-          "live-sftp",
-          "unit",
-          "engine-script"
+          "engine-script",
+          "proto-webdav"
         ],
         "android": [
-          "live-dav",
-          "live-sftp",
-          "unit",
-          "engine-script"
+          "engine-script",
+          "proto-webdav"
         ]
       },
       "checks": {
         "engine-script": [
-          "test_lock_unlock_property_and_etag_run_against_a_webdav_server"
+          "test_lock_unlock_property_and_etag_run_against_a_webdav_server",
+          "test_etag_conditions_and_locks_reach_requests_and_a_server_without_locks_answers_405"
+        ],
+        "proto-webdav": [
+          "dav_if_header_and_xml_helpers_match_rfc4918"
         ]
       }
     },
@@ -2692,7 +2678,7 @@
           "live-sftp"
         ]
       },
-      "gap": "Linux and Windows loopback CI exercise stale FTP/SFTP/WebDAV/S3 prefixes and conditional WebDAV/S3 source changes. FTP/SFTP resume is best-effort only with explicit per-transfer approval: size/mtime checks cannot pin an atomic snapshot, and concurrent remote or local modifications can still corrupt a result. WebDAV/S3 conditional behavior requires a conforming server, and WebDAV endpoints that omit ETags on conditional GETs are refused; versioned resume is not available for Android granted folders. Resume publication still requires a trusted local destination directory and ancestors; a process with the same account privileges can modify the private stage or destination. An SFTP staged publish resumed onto a found stage is only as trustworthy as that comparison: nothing pins the stage or the local source against changing during the rest of the upload, which is why the explicit approval is required (since audit 49700ea, L4); the acknowledged FTP publish and the SCP/SSH publishes still cannot resume; physical Android devices, Android granted-folder resume, and live third-party server behavior remain unverified; the emulator uses a disposable SFTP fixture.",
+      "gap": "Linux and Windows loopback CI exercise stale FTP/SFTP/WebDAV/S3 prefixes and conditional WebDAV/S3 source changes. FTP/SFTP resume is best-effort only with explicit per-transfer approval: size/mtime checks cannot pin an atomic snapshot, and concurrent remote or local modifications can still corrupt a result. WebDAV/S3 conditional behavior requires a conforming server, and WebDAV endpoints that omit ETags on conditional GETs are refused; versioned resume is not available for Android granted folders. Resume publication still requires a trusted local destination directory and ancestors; a process with the same account privileges can modify the private stage or destination. An SFTP staged publish resumed onto a found stage is only as trustworthy as that comparison: nothing pins the stage or the local source against changing during the rest of the upload, which is why the explicit approval is required (since audit 49700ea, L4); the acknowledged FTP publish and the SCP/SSH publishes still cannot resume; since audit 376d5f5 (O3) an ordinary resume that consumed a checkpoint removes it after publication - the destination holds the whole file, and a full-size partial beside it would refuse the next resume of that path - while the verified resume keeps its checkpoint, which the service suite pins (`test_interrupted_staged_download_resumes_its_partial` asserts the consumed one is gone, `engine-sftp`); physical Android devices, Android granted-folder resume, and live third-party server behavior remain unverified; the emulator uses a disposable SFTP fixture.",
       "acceptance": [
         "Consider stronger protections for concurrent local and remote changes; FTP/SFTP cannot provide atomic snapshots and best-effort resume requires explicit consent.",
         "Implement safe resumable guarded uploads, or document protocol-specific refusals and alternatives.",
@@ -2710,7 +2696,8 @@
       ],
       "checks": {
         "engine-script": [
-          "test_option_resume_values"
+          "test_option_resume_values",
+          "test_option_resume_modes_decide_staging_through_the_interpreter"
         ],
         "live-sftp": [
           "test_option_resume_off_transfers_without_a_staging_file"
@@ -2740,7 +2727,7 @@
           "android-emulator"
         ]
       },
-      "gap": "Linux and Windows host tests exercise option propagation and checkpoint preservation against a mock SFTP server; the packaged emulator additionally exercises the GUI resume safety path against a disposable Paramiko SFTP server, but the internal interpreter modes, physical devices and third-party servers remain unverified. The historical live-sftp suite requires a CLI binary this distribution does not build.",
+      "gap": "Linux and Windows host tests exercise option propagation and checkpoint preservation against a mock SFTP server; the packaged emulator additionally exercises the GUI resume safety path against a disposable Paramiko SFTP server, and physical devices and third-party servers remain unverified. Since audit 376d5f5 (O6) the interpreter's own modes have met a real stage: `test_option_resume_modes_decide_staging_through_the_interpreter` runs `option resume off`, a threshold above the object and `on` through the interpreter against the S3 fixture cutting every GET of one object after 32 KiB - `off` and the high threshold leave neither a partial nor a destination, `on` leaves the partial under the checkpoint name that the next attempt resumes from, an attempt cut again keeps it as it was, and a whole object under `on` leaves no checkpoint (`engine-script`, Linux, Windows and the Android job's host). The historical live-sftp suite requires a CLI binary this distribution does not build.",
       "acceptance": [
         "Validate the supported GUI workflows and safety behavior on Android and against real servers; do not claim the removed CLI interface is shipped."
       ]

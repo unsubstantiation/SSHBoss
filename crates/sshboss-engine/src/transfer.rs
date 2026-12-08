@@ -469,7 +469,9 @@ fn publish_download_stage(
 }
 
 /// Copy an ordinary checkpoint into an isolated stage before verifying it.
-/// The checkpoint is never appended to, renamed, or deleted by this routine.
+/// The checkpoint is never appended to or renamed by this routine, and it
+/// is deleted only once the destination holds the whole file: a resume
+/// that fails, for whatever reason, leaves it as it was.
 async fn download_ordinary_resume(
     session: &dyn RemoteSession, remote_path: &str, info: &FileEntry, local_dest: &Path,
     flags: &TransferFlags, use_stage: bool, logger: &mut SessionLogger, progress: Option<&ProgressCallback>,
@@ -587,6 +589,18 @@ async fn download_ordinary_resume(
     apply_downloaded_attrs(&stage, info, flags);
     std::fs::rename(&stage, local_dest)
         .map_err(|e| format!("Cannot publish resumed file '{}': {e}", local_dest.display()))?;
+    // The checkpoint was only the copy's source: the destination now holds
+    // the whole file, and a full-size partial beside it is clutter that the
+    // next resume of this path would refuse ("Cannot safely resume from
+    // existing staging file") once the finished file is moved or removed.
+    // It goes now, after publication, and only a checkpoint: a resume that
+    // adopted the destination as its partial replaced it, and a resume that
+    // failed kept every byte it had.
+    if let Some((partial_path, _)) = partial {
+        if partial_path.as_os_str() != local_dest.as_os_str() {
+            let _ = std::fs::remove_file(partial_path);
+        }
+    }
     logger.record_transfer(false, remote_path, &local_dest.display().to_string(), Some(info.size), Ok(()));
     if flags.delete_source {
         if let Some(token) = resume_identity.as_deref().filter(|_| is_webdav_scheme(session.scheme()) || session.scheme() == ProtocolScheme::S3) {

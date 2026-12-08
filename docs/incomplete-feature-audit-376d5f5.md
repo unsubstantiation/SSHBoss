@@ -84,3 +84,54 @@ dpkg a terminal, and `-o Acquire::{http,https}::Timeout=30` with
 steps so the next hang names which half. The job runs on master only, so
 its validation is the next master run: a green one shows either that the
 hang was transient or that the retry cured it; a red one names its half.
+
+### O3 - the consumed checkpoint
+
+`download_ordinary_resume` copies the checkpoint into a private stage,
+continues it there and renames the stage over the destination; the
+checkpoint itself was never touched, so after a completed resume a
+full-size `.filepart` stayed beside the finished file. That is not only
+clutter: the routine refuses a checkpoint that is no longer smaller than
+the source, so with the finished file moved or removed, the next
+`get -resume` of the same path was refused - "Cannot safely resume from
+existing staging file" - with nothing wrong. The checkpoint now goes after
+publication, and only then: a resume that failed keeps every byte it had,
+and a resume that adopted the destination as its partial replaced it. The
+verified resume keeps its checkpoint, as before - the service suite pins
+that, and it is the GUI's own partial to show. Pinned twice: the
+interpreter's `-versionid=` case asserts no checkpoint after the completed
+resume and then downloads the same version again from nothing, and the
+engine's interrupted-resume case asserts the consumed checkpoint is gone
+(the assertion used to say it "remains unchanged", which was the copy
+semantics, not a want for the leftover). First run: the pull request lane
+after this record.
+
+### O4 - `etag` and `lock` verified
+
+One case, `test_etag_conditions_and_locks_reach_requests_and_a_server_without_locks_answers_405`
+(`engine-script`), drives what the first case left for a server to answer:
+a stale `-match=` earns the fixture's 412 on an upload and on a delete and
+`-clear` forgets it; the current tag under `-nomatch=` refuses the
+overwrite while a stale one is allowed; a delete and a move under the
+interpreter's own lock go through with the token, a stranger's move under
+it meets 423, and the interpreter's delete and move under the stranger's
+lock meet 423; and a fixture started with `SSHBOSS_TEST_NO_LOCK=1`
+answers 405 to `lock`, `unlock` and `property -set`, each said by the
+command. The fixture's answers were probed from this workspace before the
+case was written (a plain HTTP client against `TestDavServer.py`), so the
+412s, the 405s and the three 423s are known to be the server's. Both
+additions are `verified` - all thirteen are - and cite only suites that
+run: the retired `live-dav`, `live-sftp` and `unit` citations, which were
+pointers, are gone from their rows. First run: the pull request lane.
+
+### O6 - the interpreter's resume modes
+
+`test_option_resume_modes_decide_staging_through_the_interpreter`
+(`engine-script`) runs `option resume off`, a threshold above the object
+(`option resume 1024`) and `on` through the interpreter against the S3
+fixture, which gained `SSHBOSS_TEST_DROP_EVERY`: every GET of one object
+is cut after 32 KiB, resumed ranges included. `off` and the high threshold
+leave neither a partial nor a destination; `on` leaves the partial under
+the checkpoint name, a resumed attempt cut again keeps it as it was (a
+checkpoint is only ever copied), and a whole object under `on` leaves no
+checkpoint. First run: the pull request lane.
