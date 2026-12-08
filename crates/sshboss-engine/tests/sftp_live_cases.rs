@@ -1722,13 +1722,13 @@ async fn test_copyid_installs_public_key_once_with_private_permissions() {
     assert!(ok, "first copyid succeeds: {out}");
     let ssh_dir = sftp.stat("/home/tester/.ssh").await.unwrap().expect(".ssh created");
     assert!(ssh_dir.is_dir);
-    assert_eq!(ssh_dir.mode.unwrap_or(0) & 0o777, 0o700);
+    assert_eq!(mode_from_permissions_str(&ssh_dir.permissions).unwrap_or(0) & 0o777, 0o700);
     let ak_entry = sftp
         .stat("/home/tester/.ssh/authorized_keys")
         .await
         .unwrap()
         .expect("authorized_keys created");
-    assert_eq!(ak_entry.mode.unwrap_or(0) & 0o777, 0o600);
+    assert_eq!(mode_from_permissions_str(&ak_entry.permissions).unwrap_or(0) & 0o777, 0o600);
 
     // Repeating `copyid` with the same key is idempotent (exactly one line).
     let (ok, out) = run_line_captured(&mut interp, &format!("copyid {first_arg}")).await;
@@ -1758,7 +1758,7 @@ async fn test_copyid_installs_public_key_once_with_private_permissions() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(ak_after.mode.unwrap_or(0) & 0o777, 0o600);
+    assert_eq!(mode_from_permissions_str(&ak_after.permissions).unwrap_or(0) & 0o777, 0o600);
 
     // An encrypted PPK key refuses missing/wrong passphrases without altering
     // `authorized_keys`, and installs its public key with `-passphrase=`.
