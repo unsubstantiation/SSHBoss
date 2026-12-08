@@ -172,10 +172,18 @@ class DesktopUriSmokeTests(unittest.TestCase):
         shutil.copy(source, prefix / 'bin' / 'sshboss-gui')
         os.chmod(prefix / 'bin' / 'sshboss-gui', 0o755)
         if entry is None:
-            subprocess.run(
-                ['python3', str(ROOT / 'tools' / 'install_desktop_entry.py'),
-                 '--prefix', str(prefix), '--template', str(ROOT / 'debian' / 'sshboss.desktop')],
-                check=True, capture_output=True, text=True)
+            if shutil.which('cargo'):
+                subprocess.run(
+                    ['cargo', 'run', '--locked', '--quiet', '-p', 'sshboss-xtask', '--',
+                     'install-desktop-entry', '--prefix', str(prefix),
+                     '--template', str(ROOT / 'debian' / 'sshboss.desktop')],
+                    cwd=ROOT, check=True, capture_output=True, text=True)
+            else:
+                executable_path = f'{str(prefix).rstrip("/")}/bin/sshboss-gui'
+                template = (ROOT / 'debian' / 'sshboss.desktop').read_text(encoding='utf-8')
+                rendered = template.replace('\nExec=sshboss-gui %u\n', f'\nExec="{executable_path}" %u\n')
+                rendered = rendered.replace('\nTryExec=sshboss-gui\n', f'\nTryExec={executable_path}\n')
+                (prefix / 'share' / 'applications' / 'sshboss.desktop').write_text(rendered, encoding='utf-8')
         else:
             (prefix / 'share' / 'applications' / 'sshboss.desktop').write_text(entry, encoding='utf-8')
         return prefix

@@ -57,9 +57,9 @@ class InventoryTests(unittest.TestCase):
         self.assertIn('existing experimental X2Go', ' '.join(desktop['acceptance']))
         self.assertIn('no longer advertises an unimplemented embedded RDP fallback', desktop['gap'])
         drop = rows['gui.native-path-drop']
-        self.assertIn('tools/prepare_android_project.py', drop['source'])
+        self.assertIn('crates/sshboss-xtask/src/android_project.rs', drop['source'])
         self.assertIn('existing generated Android', ' '.join(drop['acceptance']))
-        self.assertTrue((ROOT / 'tools/prepare_android_project.py').read_text(encoding='utf-8').find('android.intent.action.SEND_MULTIPLE') >= 0)
+        self.assertTrue((ROOT / 'crates/sshboss-xtask/src/android_project.rs').read_text(encoding='utf-8').find('android.intent.action.SEND_MULTIPLE') >= 0)
 
     def test_literal_and_constant_registrations(self):
         script = 'FCommands->Register(L"get", x); FCommands->Register(EXIT_COMMAND, x);'
@@ -1294,26 +1294,18 @@ class SuiteRegistryTest(unittest.TestCase):
         the check has no early return, finds the two catalog users, and the
         ledger cites the two cases that pin the reading.
         """
-        NL = chr(10)
-        tools = ROOT / "tools"
-        compile_translations = (tools / "compile_translations.py").read_text(encoding="utf-8")
-        check = compile_translations[compile_translations.index("def check_cli_coverage(catalogs):"):]
-        check = check[:check.index("\n\ndef ")]
+        translations_rs = (ROOT / "crates/sshboss-xtask/src/translations.rs").read_text(encoding="utf-8")
+        check = translations_rs[translations_rs.index("pub fn check_cli_coverage("):]
+        check = check[:check.index("\n// ---")]
         self.assertNotIn("skip CLI coverage", check, "the C++-only early return is gone")
-        self.assertEqual(check.count("        return" + NL), 1, "only a tools-only checkout returns early")
-        self.assertIn("if not (ROOT / 'crates').is_dir():" + NL
-                      + "            # A checkout of the tools and catalogs alone (the round-trip test's" + NL
-                      + "            # isolated clone) has no console to read; nothing to check here." + NL
-                      + "            return" + NL, check)
-        self.assertIn("    for message in rust_cli_messages():", check)
-        self.assertIn("    rust_paths = rust_cli_paths()" + NL + "    if not cpp_paths and not rust_paths:", check)
-        self.assertIn("if not (ROOT / 'crates').is_dir():", check, "a tools-only checkout has nothing to check and does not fail")
-        self.assertIn("RUST_TR_CALL = re.compile(r'\\bself\\.trp?\\(", compile_translations)
-        self.assertIn("CatalogDomain::Cli\\s*,\\s*[^,]+", compile_translations)
-        self.assertIn("RUST_TESTS_MODULE = re.compile(r'\\n#\\[cfg\\(test\\)\\]\\s*\\n(?:pub )?mod ')", compile_translations)
-        self.assertIn("source = RUST_TESTS_MODULE.split(source)[0]", compile_translations)
-        update = (tools / "update_translations.py").read_text(encoding="utf-8")
-        self.assertIn("check_cli_coverage(load_catalogs(ROOT / 'source/linux/locales'))", compile_translations)
+        self.assertIn('if !root.join("crates").is_dir() {', check, "a tools-only checkout has nothing to check and does not fail")
+        self.assertIn("for message in rust_cli_messages(root)? {", check)
+        self.assertIn("let rust_paths = rust_cli_paths(root)?;", check)
+        self.assertIn("if cpp_paths.is_empty() && rust_paths.is_empty() {", check)
+        self.assertIn(r'Regex::new(r"\bself\.trp?\(")', translations_rs)
+        self.assertIn(r"CatalogDomain::Cli\s*,\s*[^,]+", translations_rs)
+        self.assertIn(r'Regex::new(r"\n#\[cfg\(test\)\]\s*\n(?:pub )?mod ")', translations_rs)
+        self.assertIn('check_cli_coverage(root, &load_catalogs(&root.join("source/linux/locales"))?)?;', translations_rs)
         ledger = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
         row = next(c for c in ledger["capabilities"] if c["id"] == "locale.translations")
         for name in ["test_rust_cli_messages_are_read_the_way_rustc_reads_them",

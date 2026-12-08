@@ -11,6 +11,7 @@ members = [
     "crates/sshboss-service",
     "crates/sshboss-tauri",
     "crates/sshboss-test-support",
+    "crates/sshboss-xtask",
 ]
 
 [workspace.package]

@@ -8,11 +8,10 @@ if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
 endif()
 find_program(CARGO cargo REQUIRED)
 find_program(NPM npm REQUIRED)
-find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_custom_target(sshboss ALL
   COMMAND ${NPM} --prefix ui ci --no-audit --no-fund
   COMMAND ${NPM} --prefix ui run build
-  COMMAND ${CARGO} build --locked --release -p sshboss-tauri --features native-shell
+  COMMAND ${CARGO} build --locked --release -p sshboss-tauri --features native-shell -p sshboss-xtask
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
   VERBATIM)
 enable_testing()
@@ -24,7 +23,8 @@ install(PROGRAMS ${CMAKE_SOURCE_DIR}/target/release/sshboss-gui DESTINATION bin)
 # Generate at install time so `cmake --install --prefix` also works. DESTDIR
 # stages files only; it must not appear in the runtime desktop launcher.
 install(CODE "
-  execute_process(COMMAND \"${Python3_EXECUTABLE}\" \"${CMAKE_SOURCE_DIR}/tools/install_desktop_entry.py\"
+  execute_process(COMMAND \"${CMAKE_SOURCE_DIR}/target/release/sshboss-xtask\"
+    install-desktop-entry
     --prefix \"\${CMAKE_INSTALL_PREFIX}\" --destdir \"\$ENV{DESTDIR}\"
     --template \"${CMAKE_SOURCE_DIR}/debian/sshboss.desktop\" RESULT_VARIABLE result)
   if(NOT result STREQUAL \"0\")
