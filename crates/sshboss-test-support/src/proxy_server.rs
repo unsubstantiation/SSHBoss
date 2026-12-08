@@ -98,15 +98,17 @@ pub struct ProxyTestServer {
     port: u16,
     shared: Arc<ProxyShared>,
     shutdown_tx: Option<oneshot::Sender<()>>,
-    task: tokio::task::JoinHandle<()>,
+    rt: Option<tokio::runtime::Runtime>,
 }
 
 impl ProxyTestServer {
     pub async fn start(cfg: ProxyServerConfig) -> Self {
-        let listener = TcpListener::bind(("127.0.0.1", cfg.port))
-            .await
-            .expect("bind ProxyTestServer");
-        let port = listener.local_addr().expect("proxy local_addr").port();
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("build ProxyTestServer runtime");
+        let bind_port = cfg.port;
         let shared = Arc::new(ProxyShared {
             kind: cfg.kind,
             credentials: cfg.credentials,
@@ -116,8 +118,14 @@ impl ProxyTestServer {
             notify: Notify::new(),
         });
         let loop_shared = Arc::clone(&shared);
+        let (ready_tx, ready_rx) = oneshot::channel();
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
-        let task = tokio::spawn(async move {
+        rt.spawn(async move {
+            let listener = TcpListener::bind(("127.0.0.1", bind_port))
+                .await
+                .expect("bind ProxyTestServer");
+            let port = listener.local_addr().expect("proxy local_addr").port();
+            let _ = ready_tx.send(port);
             loop {
                 tokio::select! {
                     _ = &mut shutdown_rx => break,
@@ -132,11 +140,12 @@ impl ProxyTestServer {
                 }
             }
         });
+        let port = ready_rx.await.expect("ProxyTestServer ready");
         Self {
             port,
             shared,
             shutdown_tx: Some(shutdown_tx),
-            task,
+            rt: Some(rt),
         }
     }
 
@@ -190,7 +199,9 @@ impl Drop for ProxyTestServer {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
-        self.task.abort();
+        if let Some(rt) = self.rt.take() {
+            rt.shutdown_background();
+        }
     }
 }
 

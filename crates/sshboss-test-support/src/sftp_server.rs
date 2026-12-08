@@ -140,11 +140,16 @@ pub struct SftpTestServer {
     md5_fingerprint: String,
     report_rx: tokio::sync::Mutex<mpsc::UnboundedReceiver<String>>,
     shutdown_tx: Option<oneshot::Sender<()>>,
-    task: tokio::task::JoinHandle<()>,
+    rt: Option<tokio::runtime::Runtime>,
 }
 
 impl SftpTestServer {
     pub async fn start(cfg: SftpServerConfig) -> Self {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("build SftpTestServer runtime");
         std::fs::create_dir_all(&cfg.root).expect("create SftpTestServer root");
         let host_key = generate_ed25519_ssh_key(cfg.host_seed, "sshboss-sftp-test-host");
         let sha256_fingerprint = host_key.sha256_fingerprint.clone();
@@ -157,10 +162,7 @@ impl SftpTestServer {
             ..Default::default()
         });
 
-        let listener = TcpListener::bind(("127.0.0.1", cfg.port))
-            .await
-            .expect("bind SftpTestServer");
-        let port = listener.local_addr().expect("sftp local_addr").port();
+        let bind_port = cfg.port;
         let (report_tx, report_rx) = mpsc::unbounded_channel();
         let shared = Arc::new(SftpShared {
             cfg,
@@ -168,9 +170,15 @@ impl SftpTestServer {
             read_count: AtomicUsize::new(0),
             report_tx,
         });
+        let (ready_tx, ready_rx) = oneshot::channel();
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
 
-        let task = tokio::spawn(async move {
+        rt.spawn(async move {
+            let listener = TcpListener::bind(("127.0.0.1", bind_port))
+                .await
+                .expect("bind SftpTestServer");
+            let port = listener.local_addr().expect("sftp local_addr").port();
+            let _ = ready_tx.send(port);
             loop {
                 tokio::select! {
                     _ = &mut shutdown_rx => break,
@@ -208,6 +216,7 @@ impl SftpTestServer {
                 }
             }
         });
+        let port = ready_rx.await.expect("SftpTestServer ready");
 
         Self {
             port,
@@ -215,7 +224,7 @@ impl SftpTestServer {
             md5_fingerprint,
             report_rx: tokio::sync::Mutex::new(report_rx),
             shutdown_tx: Some(shutdown_tx),
-            task,
+            rt: Some(rt),
         }
     }
 
@@ -269,7 +278,9 @@ impl Drop for SftpTestServer {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
-        self.task.abort();
+        if let Some(rt) = self.rt.take() {
+            rt.shutdown_background();
+        }
     }
 }
 
@@ -469,6 +480,7 @@ async fn serve_test_shell(mut channel: Channel<Msg>, root: PathBuf, drop_notify:
                         }
                     } else if command == "truncated-status" {
                         let _ = channel.exit_status(0).await;
+                        tokio::time::sleep(Duration::from_millis(25)).await;
                         drop_notify.notify_one();
                         return;
                     } else if matches!(command.as_str(), "exit" | "exit 0" | "exit 7") {

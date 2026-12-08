@@ -91,11 +91,16 @@ pub struct FtpTestServer {
     port: u16,
     ca_cert_pem: Vec<u8>,
     shutdown_tx: Option<oneshot::Sender<()>>,
-    task: tokio::task::JoinHandle<()>,
+    rt: Option<tokio::runtime::Runtime>,
 }
 
 impl FtpTestServer {
     pub async fn start(cfg: FtpServerConfig) -> Self {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("build FtpTestServer runtime");
         std::fs::create_dir_all(&cfg.root).expect("create FtpTestServer root");
         let (tls_acceptor, ca_cert_pem) = if cfg.tls {
             let pki = generate_test_tls_pki(0x22);
@@ -106,18 +111,21 @@ impl FtpTestServer {
         } else {
             (None, Vec::new())
         };
-        let listener = TcpListener::bind(("127.0.0.1", cfg.port))
-            .await
-            .expect("bind FtpTestServer");
-        let port = listener.local_addr().expect("ftp local_addr").port();
+        let bind_port = cfg.port;
         let shared = Arc::new(FtpShared {
             cfg,
             tls_acceptor,
             stou_seq: AtomicU64::new(1),
             dele_count: AtomicUsize::new(0),
         });
+        let (ready_tx, ready_rx) = oneshot::channel();
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
-        let task = tokio::spawn(async move {
+        rt.spawn(async move {
+            let listener = TcpListener::bind(("127.0.0.1", bind_port))
+                .await
+                .expect("bind FtpTestServer");
+            let port = listener.local_addr().expect("ftp local_addr").port();
+            let _ = ready_tx.send(port);
             loop {
                 tokio::select! {
                     _ = &mut shutdown_rx => break,
@@ -132,11 +140,12 @@ impl FtpTestServer {
                 }
             }
         });
+        let port = ready_rx.await.expect("FtpTestServer ready");
         Self {
             port,
             ca_cert_pem,
             shutdown_tx: Some(shutdown_tx),
-            task,
+            rt: Some(rt),
         }
     }
 
@@ -160,7 +169,9 @@ impl Drop for FtpTestServer {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
-        self.task.abort();
+        if let Some(rt) = self.rt.take() {
+            rt.shutdown_background();
+        }
     }
 }
 

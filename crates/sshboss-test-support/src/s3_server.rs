@@ -270,24 +270,32 @@ pub struct S3TestServer {
     ca_cert_pem: Vec<u8>,
     shared: Arc<S3Shared>,
     shutdown_tx: Option<oneshot::Sender<()>>,
-    task: tokio::task::JoinHandle<()>,
+    rt: Option<tokio::runtime::Runtime>,
 }
 
 impl S3TestServer {
     pub async fn start(cfg: S3ServerConfig) -> Self {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("build S3TestServer runtime");
         let pki = generate_test_tls_pki(0x11);
         let acceptor = TlsAcceptor::from(Arc::clone(&pki.server_config));
-        let listener = TcpListener::bind(("127.0.0.1", cfg.port))
-            .await
-            .expect("bind S3TestServer");
-        let port = listener.local_addr().expect("s3 local_addr").port();
+        let bind_port = cfg.port;
         let shared = Arc::new(S3Shared {
             store: Mutex::new(S3Store::new(&cfg)),
             cfg,
         });
         let loop_shared = Arc::clone(&shared);
+        let (ready_tx, ready_rx) = oneshot::channel();
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
-        let task = tokio::spawn(async move {
+        rt.spawn(async move {
+            let listener = TcpListener::bind(("127.0.0.1", bind_port))
+                .await
+                .expect("bind S3TestServer");
+            let port = listener.local_addr().expect("s3 local_addr").port();
+            let _ = ready_tx.send(port);
             loop {
                 tokio::select! {
                     _ = &mut shutdown_rx => break,
@@ -305,12 +313,13 @@ impl S3TestServer {
                 }
             }
         });
+        let port = ready_rx.await.expect("S3TestServer ready");
         Self {
             port,
             ca_cert_pem: pki.ca_cert_pem,
             shared,
             shutdown_tx: Some(shutdown_tx),
-            task,
+            rt: Some(rt),
         }
     }
 
@@ -331,6 +340,18 @@ impl S3TestServer {
     pub fn state(&self) -> Value {
         self.shared.store.lock().unwrap().state_json()
     }
+
+    pub fn seed_unrelated_upload(&self) {
+        self.shared.store.lock().unwrap().uploads.insert(
+            "test-unrelated-upload".to_string(),
+            MultipartUpload {
+                bucket: "photos".to_string(),
+                key: "multipart-abort-failure.bin".to_string(),
+                parts: BTreeMap::new(),
+                headers: BTreeMap::new(),
+            },
+        );
+    }
 }
 
 impl Drop for S3TestServer {
@@ -338,7 +359,9 @@ impl Drop for S3TestServer {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
-        self.task.abort();
+        if let Some(rt) = self.rt.take() {
+            rt.shutdown_background();
+        }
     }
 }
 

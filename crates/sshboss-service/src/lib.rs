@@ -19630,7 +19630,6 @@ mod tests {
     #[tokio::test]
     async fn live_s3_gui_download() {
         if std::env::var_os("SSHBOSS_LIVE_S3").is_none() { return; }
-        use std::process::Command;
         use sshboss_test_support::{S3ServerConfig, S3TestServer};
         let tmp = std::env::temp_dir().join(format!("sshboss-live-s3-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
@@ -19797,9 +19796,7 @@ mod tests {
         let replaced = sshboss_engine::transfer::upload_single_file(session.as_ref(), &multipart_path, "/photos/multipart-match.bin", &approved, &mut logger, None).await;
         assert!(replaced.is_ok(), "{replaced:?}");
         assert_eq!(sshboss_proto::download_bytes(session.as_ref(), "/photos/multipart-match.bin", Default::default()).await.unwrap(), multipart_bytes);
-        let output = Command::new("curl").args(["--silent", "--show-error", "--insecure", &format!("https://127.0.0.1:{port}/__test__/state")]).output().unwrap();
-        assert!(output.status.success());
-        let state: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let state = server.state();
         assert_eq!(state["active_uploads"], 0, "multipart upload IDs leaked: {state}");
         let history = state["multipart_history"].as_array().unwrap();
         assert!(history.iter().any(|e| e["action"] == "abort" && e["key"] == "multipart-cancel.bin"));
@@ -19862,8 +19859,7 @@ mod tests {
         }
         // Seed another client's upload for the same destination key. Only our
         // journaled upload ID may be aborted on reconnect.
-        let seeded = Command::new("curl").args(["--silent", "--show-error", "--insecure", &format!("https://127.0.0.1:{port}/__test__/seed-unrelated-upload")]).status().unwrap();
-        assert!(seeded.success());
+        server.seed_unrelated_upload();
         // Reconnecting retries only the recorded upload ID; the fixture now
         // allows the abort. Existing destination objects remain untouched.
         let reopened = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
@@ -19876,8 +19872,7 @@ mod tests {
             !matches!(name.as_ref(), "upload-foreign.json" | "upload-symlink.json" | "upload-hardlink.json") && std::fs::metadata(entry.path()).unwrap().len() != 0
         }).count();
         assert_eq!(nonempty_owned_records, 0, "resolved upload must be marked clean");
-        let output = Command::new("curl").args(["--silent", "--show-error", "--insecure", &format!("https://127.0.0.1:{port}/__test__/state")]).output().unwrap();
-        let state: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let state = server.state();
         assert_eq!(state["active_uploads"], 1, "reconnect must only abort the recorded upload: {state}");
         assert_eq!(state["active_upload_ids"], json!(["test-unrelated-upload"]), "unrelated upload was modified: {state}");
         assert_eq!(sshboss_proto::download_bytes(session.as_ref(), "/photos/multipart-conflict.bin", Default::default()).await.unwrap(), b"other actor");
@@ -21911,7 +21906,6 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     async fn exercise_locked_webdav_upload_cleanup(local: &Path) {
-        use std::process::Command;
         use sshboss_test_support::{DavServerConfig, DavTestServer};
         for replacement in [false, true] {
             let server = DavTestServer::start(DavServerConfig {
@@ -21935,14 +21929,12 @@ mod tests {
                 // An UNLOCK token must never be forwarded through a redirect.
                 let unlocked = session.dav_unlock("/unlock-redirect-source", Some("opaquelocktoken:private-test")).await;
                 assert!(unlocked.is_err(), "UNLOCK redirect must not be followed");
-                let output = Command::new("curl").args(["--silent", "--show-error", &format!("http://127.0.0.1:{port}/__test__/state")]).output().unwrap();
-                let state: Value = serde_json::from_slice(&output.stdout).unwrap();
+                let state = server.state();
                 assert_eq!(state["unlock_redirect_target_count"], 0, "UNLOCK leaked the token through a redirect");
                 // A valid Lock-Token header is usable without waiting for a
                 // stalled optional response body. XML-only servers still work.
                 for (mode, path) in [("slow-body", "/lock-slow-body.bin"), ("xml-only", "/lock-xml-only.bin")] {
-                    let injected = Command::new("curl").args(["--silent", "--show-error", &format!("http://127.0.0.1:{port}/__test__/next-stage-lock?mode={mode}")]).status().unwrap();
-                    assert!(injected.success());
+                    server.set_next_stage_lock(mode);
                     let result = tokio::time::timeout(std::time::Duration::from_secs(4), sshboss_engine::transfer::upload_single_file(session.as_ref(), &input, path, &flags, &mut logger, None)).await.expect("staging LOCK waited for a stalled body");
                     assert!(result.is_ok(), "{result:?}");
                     assert_eq!(sshboss_proto::download_bytes(session.as_ref(), path, Default::default()).await.unwrap().len(), 512 * 1024);
@@ -21992,8 +21984,7 @@ mod tests {
             if !replacement {
                 // A transient failure leaves the lock intact and is retried
                 // when this session next attempts a staged upload.
-                let injected = Command::new("curl").args(["--silent", "--show-error", &format!("http://127.0.0.1:{port}/__test__/reject-next-stage-delete")]).status().unwrap();
-                assert!(injected.success());
+                server.reject_next_stage_delete();
                 let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let callback_flag = Arc::clone(&cancelled);
                 let progress = move |_: u64, _: u64| callback_flag.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -22002,20 +21993,17 @@ mod tests {
                 assert!(error.contains("will be retried"), "{error}");
                 let stages: Vec<_> = session.list_dir("/").await.unwrap().into_iter().filter(|e| e.name.starts_with(".sshboss-lock-")).collect();
                 assert_eq!(stages.len(), 1);
-                let output = Command::new("curl").args(["--silent", "--show-error", &format!("http://127.0.0.1:{port}/__test__/state")]).output().unwrap();
-                let state: Value = serde_json::from_slice(&output.stdout).unwrap();
+                let state = server.state();
                 assert!(state["locks"].as_object().unwrap().contains_key(&format!("/{}", stages[0].name)), "failed cleanup must retain the lock: {state}");
                 flags.cancel_flag = None;
                 let next = sshboss_engine::transfer::upload_single_file(session.as_ref(), &input, "/lock-retry-next.bin", &flags, &mut logger, None).await;
                 assert!(next.is_ok(), "{next:?}");
                 assert!(!session.list_dir("/").await.unwrap().iter().any(|e| e.name.starts_with(".sshboss-lock-")));
-                let output = Command::new("curl").args(["--silent", "--show-error", &format!("http://127.0.0.1:{port}/__test__/state")]).output().unwrap();
-                let state: Value = serde_json::from_slice(&output.stdout).unwrap();
+                let state = server.state();
                 assert!(!state["locks"].as_object().unwrap().contains_key(&format!("/{}", stages[0].name)), "resolved stage should be unlocked: {state}");
                 // The background retry also works without starting another
                 // transfer in the session.
-                let injected = Command::new("curl").args(["--silent", "--show-error", &format!("http://127.0.0.1:{port}/__test__/reject-next-stage-delete")]).status().unwrap();
-                assert!(injected.success());
+                server.reject_next_stage_delete();
                 let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let callback_flag = Arc::clone(&cancelled);
                 let progress = move |_: u64, _: u64| callback_flag.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -22054,8 +22042,7 @@ mod tests {
             if !replacement {
                 // If the server never supplies a usable token, fail within the
                 // body deadline and never attempt path-only cleanup.
-                let injected = Command::new("curl").args(["--silent", "--show-error", &format!("http://127.0.0.1:{port}/__test__/next-stage-lock?mode=slow-no-header")]).status().unwrap();
-                assert!(injected.success());
+                server.set_next_stage_lock("slow-no-header");
                 flags.cancel_flag = None;
                 let result = tokio::time::timeout(std::time::Duration::from_secs(4), sshboss_engine::transfer::upload_single_file(session.as_ref(), &input, "/lock-no-token.bin", &flags, &mut logger, None)).await.expect("missing token response hung").unwrap_err();
                 assert!(result.contains("no usable token"), "{result}");
@@ -22065,8 +22052,7 @@ mod tests {
                 // A server can also create the lock but never send headers.
                 // Honor the connection timeout and leave that unknown stage
                 // untouched rather than guessing ownership from its pathname.
-                let injected = Command::new("curl").args(["--silent", "--show-error", &format!("http://127.0.0.1:{port}/__test__/next-stage-lock?mode=slow-headers")]).status().unwrap();
-                assert!(injected.success());
+                server.set_next_stage_lock("slow-headers");
                 let dav = sshboss_proto::webdav::WebDavSession::connect(sshboss_proto::webdav::WebDavConnectConfig {
                     scheme: sshboss_types::ProtocolScheme::Dav,
                     host: "127.0.0.1".into(), port,

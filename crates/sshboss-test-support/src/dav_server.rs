@@ -428,22 +428,30 @@ pub struct DavTestServer {
     port: u16,
     shared: Arc<DavShared>,
     shutdown_tx: Option<oneshot::Sender<()>>,
-    task: tokio::task::JoinHandle<()>,
+    rt: Option<tokio::runtime::Runtime>,
 }
 
 impl DavTestServer {
     pub async fn start(cfg: DavServerConfig) -> Self {
-        let listener = TcpListener::bind(("127.0.0.1", cfg.port))
-            .await
-            .expect("bind DavTestServer");
-        let port = listener.local_addr().expect("dav local_addr").port();
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("build DavTestServer runtime");
+        let bind_port = cfg.port;
         let shared = Arc::new(DavShared {
             store: Mutex::new(DavStore::new(&cfg)),
             cfg,
         });
         let loop_shared = Arc::clone(&shared);
+        let (ready_tx, ready_rx) = oneshot::channel();
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
-        let task = tokio::spawn(async move {
+        rt.spawn(async move {
+            let listener = TcpListener::bind(("127.0.0.1", bind_port))
+                .await
+                .expect("bind DavTestServer");
+            let port = listener.local_addr().expect("dav local_addr").port();
+            let _ = ready_tx.send(port);
             loop {
                 tokio::select! {
                     _ = &mut shutdown_rx => break,
@@ -458,11 +466,12 @@ impl DavTestServer {
                 }
             }
         });
+        let port = ready_rx.await.expect("DavTestServer ready");
         Self {
             port,
             shared,
             shutdown_tx: Some(shutdown_tx),
-            task,
+            rt: Some(rt),
         }
     }
 
@@ -473,6 +482,21 @@ impl DavTestServer {
     pub fn state(&self) -> Value {
         self.shared.store.lock().unwrap().state_json()
     }
+
+    pub fn set_next_stage_lock(&self, mode: &str) {
+        assert!(
+            matches!(
+                mode,
+                "slow-body" | "slow-no-header" | "slow-headers" | "xml-only"
+            ),
+            "unknown lock mode: {mode}"
+        );
+        self.shared.store.lock().unwrap().next_stage_lock_mode = mode.to_string();
+    }
+
+    pub fn reject_next_stage_delete(&self) {
+        self.shared.store.lock().unwrap().reject_next_stage_delete = true;
+    }
 }
 
 impl Drop for DavTestServer {
@@ -480,7 +504,9 @@ impl Drop for DavTestServer {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
-        self.task.abort();
+        if let Some(rt) = self.rt.take() {
+            rt.shutdown_background();
+        }
     }
 }
 
