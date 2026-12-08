@@ -1547,6 +1547,7 @@
     "Proxy port:": "Proxy port:",
     "Proxy username:": "Proxy username:",
     "Public key file to upload to the server (blank for the key this session uses):": "Public key file to upload to the server (blank for the key this session uses):",
+    "Publishing over SFTP, SCP, SSH or FTP replaces existing files through the server's staged mode; another file may be overwritten. Continue?": "Publishing over SFTP, SCP, SSH or FTP replaces existing files through the server's staged mode; another file may be overwritten. Continue?",
     "Purple": "Purple",
     "Put new transfers at the front of the queue": "Put new transfers at the front of the queue",
     "Queued": "Queued",

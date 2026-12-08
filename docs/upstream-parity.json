@@ -2964,10 +2964,12 @@
       "id": "sync.one-way",
       "area": "Synchronization",
       "status": "partial",
-      "notes": "One-way synchronization can preview and queue recursive uploads and downloads; host tests cover mock SFTP and loopback WebDAV. A packaged Android emulator covers synchronization in both directions through an external-storage DocumentsProvider and WebDAV.",
+      "notes": "One-way synchronization can preview and queue recursive uploads and downloads; host tests cover mock SFTP and loopback WebDAV. A packaged Android emulator covers synchronization in both directions through an external-storage DocumentsProvider and WebDAV. Since audit 376d5f5, O14, a GUI or service synchronize over SFTP, SCP, SSH or FTP(S) is refused with a 409 until the request acknowledges the staged publish, exactly as a 'put' needs 'option sftpriskypublish on' or 'option ftpriskypublish on'; the page asks once per run and posts again, and the accepted run's uploads carry the family's flag through the guard.",
       "source": [
         "crates/sshboss-engine/src/sync_planner.rs",
-        "crates/sshboss-engine/src/script.rs"
+        "crates/sshboss-engine/src/script.rs",
+        "crates/sshboss-service/src/lib.rs",
+        "source/gui/web/index.html"
       ],
       "checks": {
         "engine-sftp": [
@@ -2979,7 +2981,9 @@
           "saf_sync_preview_and_run_moves_bytes_both_ways",
           "search_and_sync_refuse_unsafe_server_entries_and_bound_remote_reads",
           "saf_search_and_sync_reject_provider_path_components",
-          "sync_preview_refuses_windows_case_aliases_before_deletion"
+          "sync_preview_refuses_windows_case_aliases_before_deletion",
+          "a_synchronize_acknowledgement_follows_the_guards_scheme_list",
+          "a_gui_synchronize_over_sftp_is_acknowledged_once_then_publishes_through_the_guard"
         ],
         "android-emulator": [
           "verifyAndroidGrantedSafSync",

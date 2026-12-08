@@ -77,7 +77,7 @@ Named, per-site and rule-selected presets change transfer settings. The queue re
 
 **Area:** Synchronization · **Status:** partial
 
-One-way synchronization can preview and queue recursive uploads and downloads; host tests cover mock SFTP and loopback WebDAV. A packaged Android emulator covers synchronization in both directions through an external-storage DocumentsProvider and WebDAV.
+One-way synchronization can preview and queue recursive uploads and downloads; host tests cover mock SFTP and loopback WebDAV. A packaged Android emulator covers synchronization in both directions through an external-storage DocumentsProvider and WebDAV. Since audit 376d5f5, O14, a GUI or service synchronize over SFTP, SCP, SSH or FTP(S) is refused with a 409 until the request acknowledges the staged publish, exactly as a 'put' needs 'option sftpriskypublish on' or 'option ftpriskypublish on'; the page asks once per run and posts again, and the accepted run's uploads carry the family's flag through the guard.
 
 **Next:** The loopback WebDAV upload and mock SFTP cases do not establish compatibility with production servers, other Android providers, or physical devices. Windows service evidence used the mock provider while the live WebDAV case was Linux-only; since audit 23b3acc (K2) the three self-contained live WebDAV cases (cross-server trees, sync encoding + interrupted delete, the queued-delete drop) are portable - a shared `python3()` helper names `python` where `/usr/bin/python3` is absent, the Linux-only `cfg` is off them, the gate still decides - and the Windows job's workspace test step sets `SSHBOSS_LIVE_WEBDAV=1`, so they run against the stdlib loopback fixture on that runner - first Windows run: the Rust step of Windows job 47743563016 on the merge of #214, green; the first merge's Windows job had failed to compile a helper of the cross-server case that kept its own cfg, which is why the helper is portable and the pin walks every function the cases reach. The GUI upload/download case keeps a Unix symlink arm and stays Linux-only.
 
@@ -618,11 +618,11 @@ A row cites a case through a suite key that names its file. A case in a file no 
 | `sshboss-i18n` | 13 | 13 | 0 (0) |
 | `sshboss-platform` | 98 | 62 | 36 (7) |
 | `sshboss-proto` | 132 | 58 | 74 (14) |
-| `sshboss-service` | 315 | 302 | 13 (2) |
+| `sshboss-service` | 317 | 304 | 13 (2) |
 | `sshboss-tauri` | 14 | 7 | 7 (2) |
 | `sshboss-terminal` | 34 | 34 | 0 (0) |
 | `sshboss-types` | 3 | 0 | 3 (1) |
-| **Total** | 877 | 641 | 236 (49) |
+| **Total** | 879 | 643 | 236 (49) |
 
 ## Cross-cutting release gate
 

@@ -1547,6 +1547,7 @@
     "Proxy port:": "Port du mandataire :",
     "Proxy username:": "Utilisateur du mandataire :",
     "Public key file to upload to the server (blank for the key this session uses):": "Fichier de clé publique à envoyer au serveur (vide pour la clé de cette session) :",
+    "Publishing over SFTP, SCP, SSH or FTP replaces existing files through the server's staged mode; another file may be overwritten. Continue?": "La publication par SFTP, SCP, SSH ou FTP remplace les fichiers existants via le mode temporaire du serveur ; un autre fichier peut être écrasé. Continuer ?",
     "Purple": "Violet",
     "Put new transfers at the front of the queue": "Placer les nouveaux transferts en tête de file",
     "Queued": "En attente",

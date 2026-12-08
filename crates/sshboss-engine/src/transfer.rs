@@ -992,7 +992,7 @@ pub async fn upload_single_file(
     // The legacy unguarded staging path can unlink or replace a pathname
     // another client has substituted. It is not an ownership proof and must
     // not be used for SFTP/FTP cleanup or publication.
-    if matches!(session.scheme(), ProtocolScheme::Sftp | ProtocolScheme::Scp | ProtocolScheme::Ssh | ProtocolScheme::Ftp | ProtocolScheme::Ftps | ProtocolScheme::Ftpes)
+    if staged_publish_for(session.scheme()).is_some()
         && !flags.no_clobber && !flags.ftp_risky_publish && !flags.sftp_risky_publish {
         return Err("Unguarded SFTP/FTP uploads are disabled; use exclusive creation or an explicitly acknowledged staged publish (SFTP: 'option sftpriskypublish on'; FTP: 'option ftpriskypublish on').".to_string());
     }
@@ -1882,6 +1882,28 @@ fn publish_saf_tree(
         }
     }
     Ok(())
+}
+
+/// Which acknowledgement a publish over a scheme needs when the upload
+/// guard covers the scheme: SFTP, SCP and SSH take `sftp_risky_publish`,
+/// FTP(S) takes `ftp_risky_publish`. WebDAV and S3 have their own approved
+/// overwrite preconditions and a local path is not a publish, so those give
+/// `None`. The guard in `upload_single_file` asks this, and so does the
+/// service when a synchronize run has to be acknowledged before it is
+/// queued - one list, so the two cannot drift apart (audit 376d5f5, O14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StagedPublish {
+    Sftp,
+    Ftp,
+}
+
+/// The acknowledgement an upload over `scheme` has to carry, if any.
+pub fn staged_publish_for(scheme: ProtocolScheme) -> Option<StagedPublish> {
+    match scheme {
+        ProtocolScheme::Sftp | ProtocolScheme::Scp | ProtocolScheme::Ssh => Some(StagedPublish::Sftp),
+        ProtocolScheme::Ftp | ProtocolScheme::Ftps | ProtocolScheme::Ftpes => Some(StagedPublish::Ftp),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

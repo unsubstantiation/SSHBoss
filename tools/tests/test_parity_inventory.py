@@ -2078,6 +2078,51 @@ class SuiteRegistryTest(unittest.TestCase):
         self.assertIn("32e1974", row["gap"])
         self.assertNotIn("What remains is isolation observed end to end", row["gap"])
 
+    def test_the_synchronize_acknowledgement_is_pinned(self):
+        """Audit 376d5f5, O14: a synchronize asks for the guard's acknowledgement.
+
+        The guard, the service check and the GUI re-post read one scheme list
+        (`staged_publish_for`), the run carries the family's own flag, the
+        refusal sets `staged_publish_risk` like the granted-folder reply, and
+        the page asks and posts again with `accept_staged_publish_risk`. The
+        ledger cites the service cases through a suite that runs on linux and
+        windows; the GUI string is in all four catalogs.
+        """
+        engine = (ROOT / "crates/sshboss-engine/src/transfer.rs").read_text(encoding="utf-8")
+        service = (ROOT / "crates/sshboss-service/src/lib.rs").read_text(encoding="utf-8")
+        gui = (ROOT / "source/gui/web/index.html").read_text(encoding="utf-8")
+        self.assertIn("pub enum StagedPublish {\n    Sftp,\n    Ftp,\n}", engine)
+        self.assertIn("pub fn staged_publish_for(scheme: ProtocolScheme) -> Option<StagedPublish> {", engine)
+        self.assertIn("ProtocolScheme::Sftp | ProtocolScheme::Scp | ProtocolScheme::Ssh => Some(StagedPublish::Sftp),", engine)
+        self.assertIn("ProtocolScheme::Ftp | ProtocolScheme::Ftps | ProtocolScheme::Ftpes => Some(StagedPublish::Ftp),", engine)
+        guard = engine[engine.index("pub async fn upload_single_file("):engine.index("pub async fn download_directory_recursive(")]
+        self.assertIn("    if staged_publish_for(session.scheme()).is_some()" + chr(10) + "        && !flags.no_clobber && !flags.ftp_risky_publish && !flags.sftp_risky_publish {", guard, "the guard asks the one list")
+        self.assertEqual(guard.count("staged_publish_for("), 1, "the guard asks it once")
+        self.assertIn("match Self::staged_publish_acknowledgement(&body, session.scheme()) {", service)
+        self.assertEqual(service.count("fn staged_publish_acknowledgement("), 1)
+        self.assertIn("let Some(publish) = sshboss_engine::transfer::staged_publish_for(scheme) else {", service)
+        self.assertIn('if !body.get("accept_staged_publish_risk").and_then(Value::as_bool).unwrap_or(false) {', service)
+        self.assertIn('"staged_publish_risk": true,', service)
+        self.assertIn("fn a_synchronize_acknowledgement_follows_the_guards_scheme_list()", service)
+        self.assertIn("fn a_gui_synchronize_over_sftp_is_acknowledged_once_then_publishes_through_the_guard()", service)
+        self.assertIn("if (result && result.staged_publish_risk) {", gui)
+        self.assertIn("settings.accept_staged_publish_risk = true;", gui)
+        self.assertIn("async function runSynchronization() {", gui)
+        run = gui[gui.index("async function runSynchronization() {"):]
+        run = run[:run.index("\n  }\n")]
+        self.assertEqual(run.count("apiPost('/api/sync/run', settings)"), 3, "one post, and a re-post per acknowledgement")
+        for loc in ("en", "es", "fr", "de"):
+            catalog = json.loads((ROOT / f"source/gui/locales/{loc}.json").read_text(encoding="utf-8"))
+            self.assertIn("Publishing over SFTP, SCP, SSH or FTP replaces existing files through the server's staged mode; another file may be overwritten. Continue?", catalog, loc)
+        inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        row = next(c for c in inventory["capabilities"] if c["id"] == "sync.one-way")
+        for name in ("a_synchronize_acknowledgement_follows_the_guards_scheme_list",
+                     "a_gui_synchronize_over_sftp_is_acknowledged_once_then_publishes_through_the_guard"):
+            self.assertIn(name, row["checks"]["service"], name)
+        audit = (ROOT / "docs/incomplete-feature-audit-376d5f5.md").read_text(encoding="utf-8")
+        self.assertIn("| O14 |", audit)
+        self.assertIn("### O14 -", audit)
+
 
 if __name__ == "__main__":
     unittest.main()

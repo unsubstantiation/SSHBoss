@@ -39,6 +39,7 @@ evidence about a feature that is not there is worth nothing.
 | O10 | Chunked SAF append is not implemented by the Android bridge | development | `platform.android-saf-*`: it is what refuses resume and append in a granted folder; host fixtures are the only evidence available here. |
 | O11 | `automation.literal-gui-command`: a case per action against a session-backed route; aliases, abbreviations and argument completion | development | The row's own list; scoped after the vocabulary is read. |
 | O12 | `commands.option`: a transfer preset driving an ASCII upload against a WebDAV server and loading with the site, in a runnable suite | development | Found in O7's second lane: the behaviour exists only in the retired `live-dav` Python suite; the loopback DAV fixture and the interpreter can carry it. |
+| O14 | GUI and service synchronize over SFTP/SCP/SSH/FTP(S) never asked for the upload guard's acknowledgement: every upload in such a run was refused | product | Found in O7's second lane, once `ftp_risky_publish` reached the planner: the queue's plain upload carries the acknowledgement, a synchronize run's options never did, and no case ran a synchronize over a guarded session. |
 | O13 | `locale.translations`: the CLI catalog coverage check parses C++ only and is a no-op in the Rust tree | development | Found in O7's second lane: the `edit` help key drifted out of all four catalogs unnoticed; the check must read the Rust `tr`/`trp` literals and the help table. Taken with O8. |
 
 Not chunks, recorded: physical devices, third-party servers and proxies,
@@ -105,8 +106,10 @@ interpreter's `-versionid=` case asserts no checkpoint after the completed
 resume and then downloads the same version again from nothing, and the
 engine's interrupted-resume case asserts the consumed checkpoint is gone
 (the assertion used to say it "remains unchanged", which was the copy
-semantics, not a want for the leftover). First run: the pull request lane
-after this record.
+semantics, not a want for the leftover). So does the FTP ordinary-resume
+case, whose same stale assertion the fifth pull request lane caught - it
+had asserted the leftover too, and only the Debian job had run it since.
+First run: the pull request lane after this record.
 
 ### O4 - `etag` and `lock` verified
 
@@ -224,6 +227,43 @@ pins that both sources are found and that every es/de/fr catalog carries
 every console key; `update_translations.py --check` runs the check in the
 Debian job and the tools tests run it everywhere they run. First run: the
 pull request lane's tools step and the Debian job.
+
+### O14 - the acknowledgement a synchronize never asked for
+
+The gap was found in O7's second lane, once `ftp_risky_publish` had
+reached the planner: `upload_single_file`'s guard refuses every upload
+over SFTP, SCP, SSH, FTP, FTPS and FTPES that carries neither
+acknowledgement nor exclusive creation nor an approved overwrite
+precondition, the queue's plain upload sets `sftp_risky_publish` for an
+acknowledged overwrite but a synchronize run's `SyncOptions` arrived
+with both flags false - and so every upload in a GUI synchronize over
+such a session was refused with "Unguarded SFTP/FTP uploads are
+disabled". No case noticed: the planner's test session reports `Local`,
+the service suite's `MockSession` defaults to WebDAV, and the queue's
+test double reports FTP but never runs a synchronize. It outranks O9-O12
+because it is a product path that cannot work at all.
+
+One list of guarded schemes now lives beside the guard -
+`staged_publish_for` in `transfer.rs` - and both the guard and the
+service's new check read it. `sync_run_async` asks it after the
+granted-folder risk: outside the list, nothing changes; inside it and
+without the acceptance, a 409 carrying `staged_publish_risk` and a
+message naming the protocol, the shape the granted-folder reply uses;
+with the acceptance, `sftp_risky_publish` for SFTP/SCP/SSH or
+`ftp_risky_publish` for FTP(S) is set on the run's options, and the
+queue's unchanged apply path publishes through the guard. The page's
+`runSynchronization` handles the signal exactly as it handles
+`saf_publication_risk`: confirm, set `accept_staged_publish_risk`, post
+again. The confirm string is in all four catalogs.
+
+Two service cases cover it: the helper's scheme list and reply shape
+(`a_synchronize_acknowledgement_follows_the_guards_scheme_list`), and
+the run itself - SFTP without the acceptance queues nothing and uploads
+nothing, with it a new file lands and an existing one is overwritten,
+and the same run over WebDAV queues without asking
+(`a_gui_synchronize_over_sftp_is_acknowledged_once_then_publishes_through_the_guard`).
+The row `sync.one-way` cites them through `service`; it stays `partial`
+for the reasons it already recorded. First run: the pull request lane.
 
 ### O8 - the plural API
 

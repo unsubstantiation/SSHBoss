@@ -232,6 +232,7 @@
   "Cannot queue the copy.": "No se puede encolar la copia.",
   "Cannot queue the move.": "No se puede añadir el movimiento a la cola.",
   "Cannot queue the synchronization.": "No se puede añadir la sincronización a la cola.",
+  "Publishing over SFTP, SCP, SSH or FTP replaces existing files through the server's staged mode; another file may be overwritten. Continue?": "Publicar por SFTP, SCP, SSH o FTP reemplaza archivos existentes mediante el modo provisional del servidor; otro archivo podría sobrescribirse. ¿Continuar?",
   "Cannot queue the transfer.": "No se puede añadir la transferencia a la cola.",
   "Cannot reach the SSHBoss backend: {error}": "No se puede contactar con el servidor de SSHBoss: {error}",
   "Cannot read WebDAV ETag.": "No se puede leer el ETag de WebDAV.",

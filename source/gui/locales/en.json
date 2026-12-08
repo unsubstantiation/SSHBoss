@@ -232,6 +232,7 @@
   "Cannot queue the copy.": "Cannot queue the copy.",
   "Cannot queue the move.": "Cannot queue the move.",
   "Cannot queue the synchronization.": "Cannot queue the synchronization.",
+  "Publishing over SFTP, SCP, SSH or FTP replaces existing files through the server's staged mode; another file may be overwritten. Continue?": "Publishing over SFTP, SCP, SSH or FTP replaces existing files through the server's staged mode; another file may be overwritten. Continue?",
   "Cannot queue the transfer.": "Cannot queue the transfer.",
   "Cannot reach the SSHBoss backend: {error}": "Cannot reach the SSHBoss backend: {error}",
   "Cannot read WebDAV ETag.": "Cannot read WebDAV ETag.",

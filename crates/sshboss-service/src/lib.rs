@@ -3849,6 +3849,35 @@ impl CommanderService {
         Ok((std::path::PathBuf::from(local_root), remote_root, opts))
     }
 
+    /// The acknowledgements a synchronize run carries for a session of
+    /// `scheme`: none where the upload guard does not apply; for SFTP, SCP,
+    /// SSH and FTP(S), the one the request accepted - or a 409 that names the
+    /// risk and sets `staged_publish_risk`, so the page can ask and post
+    /// again. The scheme list is the guard's own (`staged_publish_for`).
+    fn staged_publish_acknowledgement(body: &Value, scheme: ProtocolScheme) -> Result<(bool, bool), ApiReply> {
+        let Some(publish) = sshboss_engine::transfer::staged_publish_for(scheme) else {
+            return Ok((false, false));
+        };
+        if !body.get("accept_staged_publish_risk").and_then(Value::as_bool).unwrap_or(false) {
+            let protocol = match publish {
+                sshboss_engine::transfer::StagedPublish::Sftp => "SFTP",
+                sshboss_engine::transfer::StagedPublish::Ftp => "FTP",
+            };
+            return Err(ApiReply {
+                status: 409,
+                payload: json!({
+                    "success": false,
+                    "error": format!("Publishing over {protocol} replaces existing files through the server's staged mode; confirm the acknowledgement to synchronize."),
+                    "staged_publish_risk": true,
+                }),
+            });
+        }
+        Ok((
+            publish == sshboss_engine::transfer::StagedPublish::Sftp,
+            publish == sshboss_engine::transfer::StagedPublish::Ftp,
+        ))
+    }
+
     fn parse_sync_permissions(
         body: &Value,
     ) -> Result<sshboss_engine::presets::PresetPermissions, String> {
@@ -4074,6 +4103,19 @@ impl CommanderService {
         let saf_other_target = is_local_tab && is_saf_path(&remote_root_raw) && opts.mode != sshboss_engine::sync_planner::SyncMode::Local;
         if (saf_local_target || saf_other_target) && !body.get("accept_saf_publication_risk").and_then(Value::as_bool).unwrap_or(false) {
             return ApiReply { status: 409, payload: json!({"success": false, "error": "Granted-folder publication requires confirmation of overwrite and partial-file risks", "saf_publication_risk": true}) };
+        }
+        // An upload through the guard needs the acknowledgement a put needs
+        // (audit 376d5f5, O14). The queue's plain upload asks per file; a
+        // synchronize asks once per run, as the console's option does, and
+        // the page posts again with the acceptance - the granted-folder
+        // risk's shape. Before this the run carried neither acknowledgement,
+        // so every upload over SFTP or FTP was refused by the guard.
+        match Self::staged_publish_acknowledgement(&body, session.scheme()) {
+            Ok((sftp, ftp)) => {
+                opts.sftp_risky_publish = sftp;
+                opts.ftp_risky_publish = ftp;
+            }
+            Err(reply) => return reply,
         }
         let mut excluded_paths = std::collections::BTreeSet::new();
         if let Some(raw_ex) = body.get("excluded_paths") {
@@ -25935,6 +25977,98 @@ mod tests {
         let tab = TabRuntime { id: 7, name: "mock".to_string(), site_name: None, is_local: false, connected: true, local_dir: local_dir.to_string(), remote_dir: "/".to_string(), other_local_dir: String::new(), observed_hostkey: String::new(), hostkey_role: "destination".to_string(), hostkey_changed: false, error: String::new(), spec: None, session_json: json!({"protocol": "dav"}), remote: Some(session) };
         service.state.lock().expect("state mutex").tabs.insert(tab.id, tab);
         7
+    }
+
+    /// The acknowledgement follows the guard's scheme list: nothing for a
+    /// scheme the guard does not cover, the family's own flag when the
+    /// request accepts, and a 409 naming the protocol and the risk when it
+    /// does not - the shape the granted-folder risk uses.
+    #[test]
+    fn a_synchronize_acknowledgement_follows_the_guards_scheme_list() {
+        for scheme in [ProtocolScheme::Local, ProtocolScheme::Dav, ProtocolScheme::Webdav, ProtocolScheme::S3] {
+            let (sftp, ftp) = CommanderService::staged_publish_acknowledgement(&json!({}), scheme).expect("no acknowledgement needed");
+            assert!(!sftp && !ftp, "{scheme:?}");
+        }
+        for scheme in [ProtocolScheme::Sftp, ProtocolScheme::Scp, ProtocolScheme::Ssh, ProtocolScheme::Ftp, ProtocolScheme::Ftps, ProtocolScheme::Ftpes] {
+            let refused = match CommanderService::staged_publish_acknowledgement(&json!({}), scheme) {
+                Err(reply) => reply,
+                Ok(_) => panic!("{scheme:?} is refused without the acknowledgement"),
+            };
+            assert_eq!(refused.status, 409, "{scheme:?}");
+            assert_eq!(refused.payload["staged_publish_risk"], true, "{scheme:?}");
+            let error = refused.payload["error"].as_str().unwrap_or_default();
+            if matches!(scheme, ProtocolScheme::Ftp | ProtocolScheme::Ftps | ProtocolScheme::Ftpes) {
+                assert!(error.starts_with("Publishing over FTP "), "{scheme:?}: {error}");
+            } else {
+                assert!(error.starts_with("Publishing over SFTP "), "{scheme:?}: {error}");
+            }
+        }
+        for (scheme, expected) in [
+            (ProtocolScheme::Sftp, (true, false)),
+            (ProtocolScheme::Scp, (true, false)),
+            (ProtocolScheme::Ssh, (true, false)),
+            (ProtocolScheme::Ftp, (false, true)),
+            (ProtocolScheme::Ftps, (false, true)),
+            (ProtocolScheme::Ftpes, (false, true)),
+        ] {
+            let (sftp, ftp) = CommanderService::staged_publish_acknowledgement(&json!({"accept_staged_publish_risk": true}), scheme)
+                .unwrap_or_else(|reply| panic!("{scheme:?}: {} {}", reply.status, reply.payload));
+            assert_eq!((sftp, ftp), expected, "{scheme:?}");
+        }
+    }
+
+    /// Audit 376d5f5, O14: the GUI's synchronize could not upload over SFTP
+    /// or FTP at all. The queue's plain upload carries the acknowledgement a
+    /// guarded publish needs (exclusive creation for a new file, the
+    /// approved overwrite otherwise), but a synchronize run's options never
+    /// did, so the upload guard refused every one of its uploads since it
+    /// landed - and no case ran a synchronize over such a session to see it.
+    /// A run over SFTP now answers 409 with `staged_publish_risk` until the
+    /// request carries the acceptance, exactly as the granted-folder risk
+    /// does, and the accepted run publishes through the staged mode; over
+    /// WebDAV, which the guard does not cover, the same run queues directly.
+    #[tokio::test]
+    async fn a_gui_synchronize_over_sftp_is_acknowledged_once_then_publishes_through_the_guard() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+        let local = tmp.path().join("local");
+        std::fs::create_dir(&local).unwrap();
+        std::fs::write(local.join("new.txt"), b"new").unwrap();
+        std::fs::write(local.join("existing.txt"), b"newer").unwrap();
+
+        let session = Arc::new(MockSession::new());
+        session.set_scheme(ProtocolScheme::Sftp);
+        session.add_dir("/sync");
+        session.add_file("/sync/existing.txt", b"old");
+        let id = insert_remote_tab(&svc, session.clone(), &local.to_string_lossy());
+        let run = |body: Value| ApiEnvelope { method: "POST".into(), path: "/api/sync/run".into(), body };
+        let body = json!({"tab": id, "local_dir": local, "remote_dir": "/sync", "mode": "remote", "conflict": "local"});
+
+        let refused = svc.dispatch_async(run(body.clone())).await;
+        assert_eq!(refused.status, 409, "{}", refused.payload);
+        assert_eq!(refused.payload["staged_publish_risk"], true, "{}", refused.payload);
+        assert!(refused.payload["error"].as_str().unwrap_or_default().starts_with("Publishing over SFTP "), "{}", refused.payload);
+        let (tasks, _) = svc.queue.snapshot();
+        assert!(tasks.is_empty(), "an unacknowledged run queues nothing: {tasks:?}");
+        assert_eq!(session.bytes_of("/sync/new.txt"), None, "nothing was uploaded");
+        assert_eq!(session.bytes_of("/sync/existing.txt").as_deref(), Some(b"old".as_slice()));
+
+        let mut accepted = body.clone();
+        accepted["accept_staged_publish_risk"] = json!(true);
+        let queued = svc.dispatch_async(run(accepted)).await;
+        assert_eq!(queued.status, 200, "{}", queued.payload);
+        svc.queue.resume();
+        wait_for_task(&svc, "Completed").await;
+        assert_eq!(session.bytes_of("/sync/new.txt").as_deref(), Some(b"new".as_slice()), "the new file landed");
+        assert_eq!(session.bytes_of("/sync/existing.txt").as_deref(), Some(b"newer".as_slice()), "the acknowledged overwrite landed");
+
+        // WebDAV is outside the guard: the same run queues without asking.
+        let dav = Arc::new(MockSession::new());
+        dav.add_dir("/sync");
+        let dav_id = insert_remote_tab(&svc, dav.clone(), &local.to_string_lossy());
+        let direct = svc.dispatch_async(run(json!({"tab": dav_id, "local_dir": local, "remote_dir": "/sync", "mode": "remote", "conflict": "local"}))).await;
+        assert_eq!(direct.status, 200, "{}", direct.payload);
+        assert!(direct.payload.get("staged_publish_risk").is_none());
     }
 
     #[tokio::test]

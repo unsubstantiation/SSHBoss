@@ -1547,6 +1547,7 @@
     "Proxy port:": "Proxy-Port:",
     "Proxy username:": "Proxy-Benutzername:",
     "Public key file to upload to the server (blank for the key this session uses):": "Öffentliche Schlüsseldatei, die zum Server hochgeladen werden soll (leer für den Schlüssel dieser Sitzung):",
+    "Publishing over SFTP, SCP, SSH or FTP replaces existing files through the server's staged mode; another file may be overwritten. Continue?": "Das Veröffentlichen über SFTP, SCP, SSH oder FTP ersetzt vorhandene Dateien über den Stufenmodus des Servers; eine andere Datei kann überschrieben werden. Fortfahren?",
     "Purple": "Violett",
     "Put new transfers at the front of the queue": "Neue Übertragungen an die Vorderseite der Warteschlange setzen",
     "Queued": "In Warteschlange",
