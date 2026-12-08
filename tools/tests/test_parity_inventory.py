@@ -506,7 +506,11 @@ class InventoryTests(unittest.TestCase):
                           r"no platform has runnable evidence", str(entry.get("notes", ""))),
                 label + " cites " + ", ".join(cited) + ", which run nowhere, "
                 "without saying so in its own notes")
-        self.assertGreaterEqual(citing, 8, "the retired suites stopped being cited at all")
+        # Five entries still cite one (nine before audit 376d5f5's O4 verified
+        # the etag and lock additions, and seven before O12 replaced the two
+        # live-dav preset pointers with engine-script); the floor leaves room
+        # for the next verifications.
+        self.assertGreaterEqual(citing, 5, "the retired suites stopped being cited at all")
 
     def test_the_kerberos_citation_points_at_a_step_the_job_really_runs(self):
         """A run number is not a citation, and the fixture that earned it exists.
@@ -524,7 +528,8 @@ class InventoryTests(unittest.TestCase):
         row = next(r for r in inventory["capabilities"]
                    if r["id"] == "security.gssapi-and-tunnels")
         self.assertEqual(row["checks"]["engine-kerberos"],
-                         ["live_kerberos_authentication_and_delegation"])
+                         ["live_kerberos_authentication_and_delegation",
+                          "live_kerberos_expired_ticket_and_cross_realm_trust"])
         self.assertIn("engine-kerberos", row["verified_on"]["linux"])
         platforms = inventory["verification"]["platforms"]
         for platform in ("windows", "android"):
@@ -923,7 +928,7 @@ class InventoryTests(unittest.TestCase):
             self.assertNotIn('Command::new("/usr/bin/python3")', body, name + " must spawn its fixture through python3()")
             pending.extend(set(re.findall(r'\b([a-z_0-9]+)\(', body)))
         self.assertIn("exercise_cross_move_destination", reached)
-        self.assertEqual(lib.count("Command::new(python3())"), 4, "the three cases and their helper spawn through python3()")
+        self.assertEqual(lib.count("Command::new(python3())"), 6, "the three cases, their helper and the two proxy cases spawn through python3() (O5)")
         attributes = re.compile(r'((?:#\[[^\n]*\]\s*)+)async fn ')
         for name, gate in [("live_webdav_gui_upload_download", None),
                            ("live_s3_queued_delete_retries_on_the_same_session", 'std::env::var_os("SSHBOSS_LIVE_S3").is_none()')]:
@@ -1195,6 +1200,213 @@ class SuiteRegistryTest(unittest.TestCase):
         self.assertIn("staged_ftp_publish_resume_is_refused_because_the_server_names_the_stage", row["checks"]["engine-ftp-ascii"])
         self.assertIn("since audit 49700ea, L4", row["gap"])
 
+    def test_the_ftp_console_acknowledgement_is_pinned(self):
+        """Audit 376d5f5, O7: the FTP publish has an acknowledgement of its own.
+
+        The FTP edit round trip found that the editor could not save an
+        existing file over FTP: the engine refuses the SFTP acknowledgement
+        by name on an FTP session, and neither the editor nor the console
+        had an FTP switch to give. `ftp_risky_publish` on the editor and
+        keep-up-to-date options, `option ftpriskypublish` threaded to put,
+        edit, synchronize and keepuptodate like its SFTP twin, a guard
+        refusal that names the switch, and the help and catalogs that say
+        so landed together; the console put over the loopback FTP fixture
+        and the option's parse case are cited by the ledger.
+        """
+        BS = chr(92)  # a backslash, as the Rust source spells an escape inside a literal
+        NL = chr(10)  # a real newline, as the catalog keys and the file's own lines hold it
+        root = ROOT
+        read = lambda rel: (root / rel).read_text(encoding="utf-8")  # noqa: E731
+        script = read("crates/sshboss-engine/src/script.rs")
+        editor = read("crates/sshboss-engine/src/editor.rs")
+        keep = read("crates/sshboss-engine/src/keepuptodate.rs")
+        transfer = read("crates/sshboss-engine/src/transfer.rs")
+        ftp_cases = read("crates/sshboss-engine/tests/ftp_staged_ascii.rs")
+        # the interpreter: one option, four consumers, help that names it
+        self.assertEqual(script.count('"ftpriskypublish",'), 1, "the option is in the OPTIONS list")
+        self.assertIn('"ftpriskypublish" => {' + NL + '                self.ftp_risky_publish = parse_option_on_off(val, "ftpriskypublish")', script)
+        self.assertIn('"ftpriskypublish" => (if self.ftp_risky_publish { "on" } else { "off" }).to_string(),', script)
+        self.assertEqual(script.count("ftp_risky_publish: self.ftp_risky_publish,"), 4, "put/synchronize, keepuptodate and the two edit constructions pass it")
+        self.assertEqual(script.count("sftpriskypublish, ftpriskypublish, reconnecttime"), 3, "the option list names it in every help line")
+        self.assertIn("'option sftpriskypublish on' and over FTP 'option" + BS + "n  ftpriskypublish on', as a 'put' does.", script)
+        self.assertIn("fn option_ftpriskypublish_takes_on_and_off_and_reads_back()", script)
+        self.assertIn('refused.contains("must be ' + "'" + 'on' + "'" + ' or ' + "'" + 'off' + "'" + '")', script)
+        # the editor and keep-up-to-date options
+        self.assertIn("    pub ftp_risky_publish: bool," + NL + "}", editor, "EditOptions carries the FTP acknowledgement")
+        self.assertEqual(editor.count("opts.ftp_risky_publish,"), 2, "both saves pass it")
+        self.assertIn("        sftp_risky_publish," + NL + "        ftp_risky_publish," + NL + "        ..TransferFlags::default()", editor)
+        self.assertIn("let refused = edit_remote_file(&ftp, " + '"' + "/notes.txt" + '"' + ", &opts, &mut logger(), |message| messages.push(message.to_string())).await;", ftp_cases + editor)
+        self.assertIn('assert!(error.contains("The acknowledged staged publish is for SFTP/SCP sessions"), "{error}");', editor)
+        self.assertIn("let opts = EditOptions { sftp_risky_publish: false, ftp_risky_publish: true, ..opts };", editor)
+        self.assertIn("    pub ftp_risky_publish: bool,", keep, "KeepUpToDateOptions carries it too")
+        sync = read("crates/sshboss-engine/src/sync_planner.rs")
+        self.assertIn("    pub ftp_risky_publish: bool,", sync, "SyncOptions carries it: a synchronize over FTP publishes through the same guard")
+        self.assertIn("        sftp_risky_publish: opts.sftp_risky_publish," + NL + "        ftp_risky_publish: opts.ftp_risky_publish," + NL
+                      + "        cancel_flag: opts.cancel_flag.clone()," + NL + "        ..TransferFlags::default()", sync, "the plan's uploads carry it")
+        self.assertIn("        ftp_risky_publish: opts.ftp_risky_publish," + NL, keep)
+        # the guard names the switch the way it names the SFTP one
+        self.assertIn("FTP: 'option ftpriskypublish on').", transfer)
+        self.assertNotIn("accept the FTP rename risk", transfer)
+        # the console case: an FTP session adopted into the interpreter
+        case = ftp_cases[ftp_cases.index("async fn console_put_over_ftp_takes_its_acknowledgement_from_option_ftpriskypublish("):]
+        self.assertIn("interp.adopt_session(ParsedSiteSpec::default(), Arc::new(ftp) as Arc<dyn RemoteSession>, ", case)
+        self.assertIn('assert!(out.contains("option ftpriskypublish on"), "the refusal names the FTP switch: {out}");', case)
+        self.assertIn('assert!(out.contains("ftpriskypublish = on"), "the option reads back: {out:?}");', case)
+        self.assertIn('assert!(out.contains("The acknowledged staged publish is for SFTP/SCP sessions"), "{out}");', case)
+        self.assertEqual(case.count('console(&mut interp, "put console.bin /dest.txt")'), 3, "refused, refused by name, published")
+        head = ftp_cases[:ftp_cases.index("async fn console_put_over_ftp_takes_its_acknowledgement_from_option_ftpriskypublish(")][-120:]
+        self.assertIn("#[tokio::test]" + NL, head)
+        self.assertNotIn("cfg(", head, "the case runs on every platform")
+        # the catalogs carry the new help key and the option list
+        for loc in ("en", "es", "de", "fr"):
+            catalog = json.loads(read(f"source/linux/locales/{loc}.json"))
+            keys = [k for k in catalog if k.startswith("edit <file>") and "uploads it back when it changed." in k]
+            self.assertEqual(len(keys), 1, loc)
+            self.assertIn("and over FTP 'option" + NL + "  ftpriskypublish on', as a 'put' does.", keys[0])
+            self.assertEqual(keys[0].count("'option" + NL + "  ftpriskypublish on'"), 1, loc)
+            listed = [k for k in catalog if k.startswith("supported: echo, batch")]
+            self.assertEqual(len(listed), 1, loc)
+            self.assertIn("sftpriskypublish, ftpriskypublish, reconnecttime", listed[0])
+            self.assertIn("sftpriskypublish, ftpriskypublish, reconnecttime", catalog[listed[0]], loc)
+            if loc != "en":
+                self.assertNotEqual(catalog[keys[0]], keys[0], f"the {loc} help is translated")
+                self.assertIn("ftpriskypublish on", catalog[keys[0]], loc)
+        # the suite registry and the ledger
+        self.assertEqual(checker.CASE_SOURCES["engine-script-unit"], "crates/sshboss-engine/src/script.rs")
+        self.assertEqual(checker.CASE_SOURCES["engine-ftp-ascii"], "crates/sshboss-engine/tests/ftp_staged_ascii.rs")
+        ledger = json.loads(read("docs/upstream-parity.json"))
+        row = next(c for c in ledger["capabilities"] if c["id"] == "editing.encoding-policy")
+        self.assertIn("console_put_over_ftp_takes_its_acknowledgement_from_option_ftpriskypublish", row["checks"]["engine-ftp-ascii"])
+        self.assertIn("option_ftpriskypublish_takes_on_and_off_and_reads_back", row["checks"]["engine-script-unit"])
+        self.assertIn("live_edit_round_trips_a_windows_1252_file_through_ftp", row["checks"]["engine-editor"])
+        for platform in ("linux", "windows", "android"):
+            suites = ledger["verification"]["platforms"][platform]["suites"]
+            self.assertIn("console_put_over_ftp_takes_its_acknowledgement_from_option_ftpriskypublish", suites["engine-ftp-ascii"])
+            self.assertIn("option_ftpriskypublish_takes_on_and_off_and_reads_back", suites["engine-script-unit"])
+            self.assertNotIn("engine-script-unit", ledger["verification"]["platforms"][platform].get("not_runnable", {}))
+        option = ledger["commands"]["option"]
+        self.assertIn("ftpriskypublish", option["notes"])
+        self.assertNotIn("no platform has runnable evidence", option["notes"])
+        for platform in ("linux", "windows", "android"):
+            self.assertEqual(option["verified_on"][platform], ["engine-script", "engine-script-unit", "engine-ftp-ascii"])
+        audit = read("docs/incomplete-feature-audit-376d5f5.md")
+        self.assertIn("console_put_over_ftp_takes_its_acknowledgement_from_option_ftpriskypublish", audit)
+        self.assertIn("option_ftpriskypublish_takes_on_and_off_and_reads_back", audit)
+
+    def test_the_rust_cli_coverage_check_is_pinned(self):
+        """Audit 376d5f5, O13: the console's messages are checked against the catalogs.
+
+        The coverage check parsed C++ only and returned early in the Rust
+        tree, so a help text could change without any catalog noticing -
+        which is what happened to `edit`. It now reads the Rust console:
+        the check has no early return, finds the two catalog users, and the
+        ledger cites the two cases that pin the reading.
+        """
+        NL = chr(10)
+        tools = ROOT / "tools"
+        compile_translations = (tools / "compile_translations.py").read_text(encoding="utf-8")
+        check = compile_translations[compile_translations.index("def check_cli_coverage(catalogs):"):]
+        check = check[:check.index("\n\ndef ")]
+        self.assertNotIn("skip CLI coverage", check, "the C++-only early return is gone")
+        self.assertEqual(check.count("        return" + NL), 1, "only a tools-only checkout returns early")
+        self.assertIn("if not (ROOT / 'crates').is_dir():" + NL
+                      + "            # A checkout of the tools and catalogs alone (the round-trip test's" + NL
+                      + "            # isolated clone) has no console to read; nothing to check here." + NL
+                      + "            return" + NL, check)
+        self.assertIn("    for message in rust_cli_messages():", check)
+        self.assertIn("    rust_paths = rust_cli_paths()" + NL + "    if not cpp_paths and not rust_paths:", check)
+        self.assertIn("if not (ROOT / 'crates').is_dir():", check, "a tools-only checkout has nothing to check and does not fail")
+        self.assertIn("RUST_TR_CALL = re.compile(r'\\bself\\.trp?\\(", compile_translations)
+        self.assertIn("CatalogDomain::Cli\\s*,\\s*[^,]+", compile_translations)
+        self.assertIn("RUST_TESTS_MODULE = re.compile(r'\\n#\\[cfg\\(test\\)\\]\\s*\\n(?:pub )?mod ')", compile_translations)
+        self.assertIn("source = RUST_TESTS_MODULE.split(source)[0]", compile_translations)
+        update = (tools / "update_translations.py").read_text(encoding="utf-8")
+        self.assertIn("check_cli_coverage(load_catalogs(ROOT / 'source/linux/locales'))", compile_translations)
+        ledger = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        row = next(c for c in ledger["capabilities"] if c["id"] == "locale.translations")
+        for name in ["test_rust_cli_messages_are_read_the_way_rustc_reads_them",
+                     "test_the_rust_console_sources_are_found_and_all_their_messages_catalogued"]:
+            self.assertIn(name, row["checks"]["translation-tests"])
+        self.assertIn("O13", row["notes"])
+        audit = (ROOT / "docs/incomplete-feature-audit-376d5f5.md").read_text(encoding="utf-8")
+        self.assertIn("### O13 - the CLI coverage check reads the Rust console", audit)
+        for locale in ("en", "es", "de", "fr"):
+            catalog = json.loads((ROOT / f"source/linux/locales/{locale}.json").read_text(encoding="utf-8"))
+            self.assertTrue(any(key.startswith("backup export <file> | import <file>\n  Encrypts portable backups") for key in catalog),
+                            f"the {locale} catalog carries the backup help text")
+            self.assertIn("The panel's session is closed by closing its tab.", catalog, locale)
+
+    def test_the_plural_api_is_pinned(self):
+        """Audit 376d5f5, O8: the six CLDR categories are selectable and expressible.
+
+        The rule table is transcribed from CLDR's plurals.json, the operands
+        follow UTS #35, the form table falls back other-then-one, the two-form
+        shorthand is the same rules seen through `one`, and the ledger cites
+        the cases through the crate's own suite on all three platforms.
+        """
+        lib = (ROOT / "crates/sshboss-i18n/src/lib.rs").read_text(encoding="utf-8")
+        for needle in [
+            "pub enum PluralCategory {",
+            "    Zero,\n    One,\n    Two,\n    Few,\n    Many,\n    Other,\n}",
+            "pub struct PluralOperands {\n    pub n: f64,\n    pub i: u64,\n    pub v: u32,\n    pub w: u32,\n    pub f: u64,\n    pub t: u64,\n}",
+            "pub fn parse(decimal: &str) -> Option<Self> {",
+            "pub fn plural_category(locale: &str, operands: &PluralOperands) -> PluralCategory {",
+            "pub fn translate_plural_forms(",
+            "pub fn is_singular(locale: &str, count: u64) -> bool {\n    plural_category(locale, &PluralOperands::integer(count)) == PluralCategory::One\n}",
+            "fn is_million(o: &PluralOperands) -> bool {\n    o.i != 0 && o.i % 1_000_000 == 0 && o.v == 0\n}",
+            "fn east_slavic(o: &PluralOperands) -> PluralCategory {",
+            "\"ru\" | \"uk\" => east_slavic(operands),",
+            "\"pl\" => polish(operands),",
+            "\"cs\" | \"sk\" => czech(operands),",
+            "\"ar\" => arabic(operands),",
+            "\"he\" | \"iw\" => hebrew(operands),",
+            "\"ro\" => romanian(operands),",
+            "\"sl\" => slovenian(operands),",
+            "\"cy\" => welsh(operands),",
+            "\"lt\" => lithuanian(operands),",
+            "\"ga\" => irish(operands),",
+            "\"fr\" | \"pt\" => if operands.i <= 1 { PluralCategory::One } else if million { PluralCategory::Many } else { PluralCategory::Other },",
+            ".or_else(|| forms.iter().find(|(named, _)| *named == PluralCategory::Other))",
+            ".or_else(|| forms.iter().find(|(named, _)| *named == PluralCategory::One))",
+            ".or_else(|| forms.first())",
+            'assert_eq!(category("cy", 0), PluralCategory::Zero);',
+            'assert_eq!(category("cy", 6), PluralCategory::Many);',
+            'assert_eq!(category("ar", 2), PluralCategory::Two);',
+            'assert_eq!(category("sl", 102), PluralCategory::Two);',
+            'for n in [1u64, 21, 31, 101, 1001] {',
+            'assert_eq!(category(locale, n), PluralCategory::One, "{locale} {n}");',
+            'assert_eq!(forms(111), "111 файлов");',
+            'assert_eq!(decimal("es", "1.0"), PluralCategory::One, "es counts 1.0 as one");',
+            'assert_eq!(decimal(locale, "1.0"), PluralCategory::Other, "{locale}: 1.0 has v = 1");',
+            'assert_eq!(category(locale, 1_000_000), PluralCategory::Many, "{locale}");',
+            'assert_eq!(category("es", 1_000_000), PluralCategory::Many);',
+        ]:
+            self.assertIn(needle, lib, needle)
+        # the four shipped languages keep their two-form behaviour
+        for needle in ['("en", 0u64, false),', '("en", 1, true),', '("de", 1, true),', '("es", 0, false),', '("fr", 0, true),', '("fr", 1, true),', '("fr", 2, false),', '("ja", 1, false),', '("ru", 21, true),', '("ar", 0, false),']:
+            self.assertIn(needle, lib, needle)
+        self.assertEqual(checker.CASE_SOURCES["i18n-plurals"], "crates/sshboss-i18n/src/lib.rs")
+        ledger = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        row = next(c for c in ledger["capabilities"] if c["id"] == "locale.translations")
+        self.assertNotIn("cannot express every CLDR plural category", row["gap"])
+        for name in ["shipped_languages_follow_their_cldr_rules",
+                     "every_category_is_reachable_in_the_languages_that_use_it",
+                     "slavic_forms_differ_on_the_same_numbers",
+                     "operands_are_read_from_a_decimal_the_way_a_program_prints_it",
+                     "category_names_round_trip_through_their_cldr_spelling",
+                     "forms_are_chosen_by_category_with_other_then_one_as_the_fallback",
+                     "is_singular_is_the_two_form_shorthand_of_the_category"]:
+            self.assertIn(name, row["checks"]["i18n-plurals"])
+            self.assertIn("fn " + name + "()", lib, name)
+        for platform in ("linux", "windows", "android"):
+            self.assertIn("i18n-plurals", ledger["verification"]["platforms"][platform]["suites"])
+            self.assertIn("i18n-plurals", row["verified_on"][platform])
+        android = (ROOT / ".github/workflows/android-build.yml").read_text(encoding="utf-8")
+        self.assertEqual(android.count("cargo test -p sshboss-i18n -- --nocapture"), 2, "both host steps run the crate")
+        audit = (ROOT / "docs/incomplete-feature-audit-376d5f5.md").read_text(encoding="utf-8")
+        self.assertIn("### O8 - the plural API", audit)
+        self.assertIn("unicode-org/cldr-json", audit)
+
     def test_the_container_lock_release_measurement_is_pinned(self):
         """Audit 49700ea, L6: the sidecar lock's release is measured, not guessed.
 
@@ -1324,7 +1536,14 @@ class SuiteRegistryTest(unittest.TestCase):
         attributes = re.compile(r'((?:#\[[^\n]*\]\s*)+)(?:async )?fn ')
         head = attributes.search(service[:service.index("async fn " + name + "(")][-400:] + "async fn ")
         self.assertIsNotNone(head, name)
-        self.assertIn('cfg(target_os = "linux")', head.group(1), name + " stays Linux-only")
+        # Portable since audit 376d5f5 (O5): the Windows job sets the gate with
+        # paramiko installed, so no cfg may hold the case back.
+        self.assertNotIn('cfg(', head.group(1), name + " is portable since O5")
+        windows = (ROOT / ".github/workflows/windows-build.yml").read_text(encoding="utf-8")
+        self.assertIn('SSHBOSS_LIVE_PROXY: "1"', windows, "the Windows job sets the proxy gate")
+        self.assertIn("pip install --quiet paramiko", windows, "and installs the SFTP fixture's dependency")
+        body = service[service.index("async fn " + name + "("):][:8000]
+        self.assertIn("Command::new(python3())", body, name + " spawns its fixtures through python3()")
         body = service[service.index("async fn " + name + "("):]
         body = body[:body.index("\n    }\n")]
         self.assertIn('std::env::var_os("SSHBOSS_LIVE_PROXY").is_none()', body[:400], name + " is gated")
@@ -1571,15 +1790,15 @@ class SuiteRegistryTest(unittest.TestCase):
         # upload guard refuses one without the acknowledgement a put needs -
         # which the console edit had no way to give: the option is threaded
         # into the edit's upload flags, and a refused save names the kept copy.
-        self.assertIn("    force: bool,\n    sftp_risky_publish: bool,\n    encode_edited: &E,", editor, "the save helper takes the acknowledgement")
+        self.assertIn("    force: bool,\n    sftp_risky_publish: bool,\n    ftp_risky_publish: bool,\n    encode_edited: &E,", editor, "the save helper takes the acknowledgement")
         self.assertEqual(editor.count("opts.sftp_risky_publish,\n"), 2, "both saves - the first and the monitor's - pass it")
-        self.assertIn("        sftp_risky_publish,\n        ..TransferFlags::default()", editor, "the edit's upload flags carry it")
+        self.assertIn("        sftp_risky_publish,\n        ftp_risky_publish,\n        ..TransferFlags::default()", editor, "the edit's upload flags carry it")
         self.assertIn(".map_err(|e| format!(\"{e}; the edited copy is kept at '{}'.\", temp_path.display()))?;",
                       editor, "a refused save says where the edited copy is")
         script = (ROOT / "crates/sshboss-engine/src/script.rs").read_text(encoding="utf-8")
         cmd_edit = script[script.index("async fn cmd_edit(&mut self"):script.index("async fn cmd_etag(&mut self")]
         self.assertIn("sftp_risky_publish: self.sftp_risky_publish,", cmd_edit, "the console edit passes the option through")
-        self.assertIn("Saving an existing file over\\n  SFTP needs 'option sftpriskypublish on', as a 'put' does.", script)
+        self.assertIn("Saving an existing file over\\n  SFTP needs 'option sftpriskypublish on' and over FTP 'option\\n  ftpriskypublish on', as a 'put' does.", script)
         webdav = editor[editor.index("async fn edit_round_trips_a_windows_1252_file_through_webdav"):
                         editor.index("async fn edit_round_trips_a_windows_1252_file_through_sftp")]
         self.assertIn("assert_eq!(read_back, b\"caf\\xe9\\r\\nn\\xe9w\\r\\n\".to_vec());", webdav, "the WebDAV twin keeps its own read-back")
@@ -1654,13 +1873,56 @@ class SuiteRegistryTest(unittest.TestCase):
             for platform in ("linux", "windows", "android"):
                 self.assertTrue(additions[name]["verified_on"][platform], name)
         for name in ("lock / unlock / property", "etag"):
-            self.assertEqual(additions[name]["status"], "partial", name)
-            self.assertIn("test_lock_unlock_property_and_etag_run_against_a_webdav_server",
-                          additions[name]["checks"]["engine-script"], name)
+            # Verified since audit 376d5f5 (O4): the conditions reach the wire
+            # through the command, locks hold deletes and moves, and a server
+            # without them answers 405.
+            self.assertEqual(additions[name]["status"], "verified", name)
+            for case in ("test_lock_unlock_property_and_etag_run_against_a_webdav_server",
+                         "test_etag_conditions_and_locks_reach_requests_and_a_server_without_locks_answers_405"):
+                self.assertIn(case, additions[name]["checks"]["engine-script"], name)
+            for platform in ("linux", "windows", "android"):
+                for suite in additions[name]["verified_on"][platform]:
+                    self.assertNotIn(suite, ("live-dav", "live-sftp", "unit"), (name, platform, suite))
             self.assertNotIn("What no runnable suite drives", additions[name]["notes"], name)
             self.assertNotIn("no platform has runnable evidence", additions[name]["notes"], name)
         self.assertIn("edit_round_trips_a_windows_1252_file_through_sftp",
                       additions["edit"]["checks"]["engine-editor"])
+        # O3: a completed ordinary resume removes the checkpoint it consumed
+        # only when the pathname still names the opened file, and the versionid
+        # case shows the next resume starting from nothing.
+        transfer = (ROOT / "crates/sshboss-engine/src/transfer.rs").read_text(encoding="utf-8")
+        resume = transfer[transfer.index("async fn download_ordinary_resume("):transfer.index("pub async fn download_single_file(")]
+        self.assertIn("if partial_path.as_os_str() != local_dest.as_os_str() {", resume)
+        self.assertIn("consumed_checkpoint = sshboss_platform::file_identity(&input).map(|id| (partial_path, id));", resume)
+        self.assertIn("sshboss_platform::remove_private_file_if_same(partial_path, id);", resume)
+        self.assertLess(resume.index("Cannot publish resumed file"), resume.index("remove_private_file_if_same(partial_path, id)"))
+        live = (ROOT / "crates/sshboss-engine/tests/sftp_live_cases.rs").read_text(encoding="utf-8")
+        self.assertIn("the consumed checkpoint goes once the destination holds the whole file", live)
+        # O4: the conditions, the locks' verbs and the 405 through the command.
+        conditions = script[script.index("async fn test_etag_conditions_and_locks_reach_requests_and_a_server_without_locks_answers_405"):]
+        for needle in ('command.env("SSHBOSS_TEST_NO_LOCK", "1")', 'etag /cond.txt -match=', 'a stale If-Match earns the server',
+                       '"and on a delete: {out}"', 'Cleared ETag precondition on /cond.txt.',
+                       '-nomatch={tag}', '"a stale If-None-Match allows it: {out}"',
+                       '"mv /move.txt /moved.txt"', 'expect_err("a stranger\'s move under the lock")',
+                       '"rm /theirs.txt"', '"and a move: {out}"',
+                       '["lock /plain.txt", "unlock /plain.txt -token=opaquelocktoken:probe", "property /plain.txt -set=Colour=blue"]',
+                       '"\'{line}\' meets the server\'s 405: {out}"'):
+            self.assertIn(needle, conditions, needle)
+        # O6: the interpreter's resume modes against a server that cuts.
+        modes = script[script.index("async fn test_option_resume_modes_decide_staging_through_the_interpreter"):]
+        for needle in ('.env("SSHBOSS_TEST_DROP_EVERY", "/photos/every.bin")', '"option resume off"', '"option resume 1024"',
+                       '"option resume on"', '"off transfers without a staging file: {:?}", stages()',
+                       '"a threshold above the size stages nothing: {:?}", stages()',
+                       '"on stages under the checkpoint name: {kept:?}"', 'a resumed attempt cut again keeps the checkpoint: {kept:?}'):
+            self.assertIn(needle, modes, needle)
+        s3 = (ROOT / "source/linux/tests/TestS3Server.py").read_text(encoding="utf-8")
+        self.assertIn('os.environ.get("SSHBOSS_TEST_DROP_EVERY", "")', s3)
+        self.assertIn("status in (200, 206) and STORE.drop_every_get", s3)
+        dav = (ROOT / "source/linux/tests/TestDavServer.py").read_text(encoding="utf-8")
+        self.assertEqual(dav.count('os.environ.get("SSHBOSS_TEST_NO_LOCK") == "1"'), 3)
+        resume_modes = next(c for c in inventory["capabilities"] if c["id"] == "transfer.resume-modes")
+        self.assertIn("test_option_resume_modes_decide_staging_through_the_interpreter",
+                      resume_modes["checks"]["engine-script"])
         # The backup command and the versions command had cases written after
         # the first push of this cycle: the backup password is passed to the
         # interpreter rather than through the shared process environment.
@@ -1703,7 +1965,8 @@ class SuiteRegistryTest(unittest.TestCase):
                        'assert_eq!(newest_bytes, vec![b\'b\'; 100 * 1024]',
                        'assert_eq!(stages(), kept,',
                        'assert_eq!(std::fs::read(tmp.path().join("big.bin")).unwrap(), vec![b\'a\'; 100 * 1024]',
-                       'assert_eq!(stages(), kept, "the consumed checkpoint is neither deleted nor changed: {:?}", stages());',
+                       'a completed resume leaves no checkpoint',
+                       'assert!(ok, "the older version downloads again from nothing: {out}");',
                        '"rm /photos/notes.txt -versionid={newest}"',
                        'assert_eq!(left, vec![older.clone()]',
                        'rows[0].starts_with("delete marker") && rows[0].contains("  -  ")'):
@@ -1716,9 +1979,9 @@ class SuiteRegistryTest(unittest.TestCase):
             self.assertEqual(additions["S3 object versions"]["verified_on"][platform], ["engine-script", "proto-dav-s3"])
         self.assertNotIn("What no runnable suite drives", additions["S3 object versions"]["notes"])
         verified = [entry for entry in inventory["sshboss_additions"] if entry["status"] == "verified"]
-        self.assertEqual(len(verified), 11, "eleven additions verified, two partial")
+        self.assertEqual(len(verified), 13, "every addition verified since audit 376d5f5 (O4)")
         partial = sorted(entry["name"] for entry in inventory["sshboss_additions"] if entry["status"] == "partial")
-        self.assertEqual(partial, ["etag", "lock / unlock / property"])
+        self.assertEqual(partial, [])
 
     def test_the_live_scp_case_on_the_android_host_is_pinned(self):
         """Audit 32e1974, N5: the Android job's host runs the live SCP case.
@@ -1818,6 +2081,170 @@ class SuiteRegistryTest(unittest.TestCase):
             self.assertIn("engine-url-raw", row["verified_on"][platform])
         self.assertIn("32e1974", row["gap"])
         self.assertNotIn("What remains is isolation observed end to end", row["gap"])
+
+    def test_the_synchronize_acknowledgement_is_pinned(self):
+        """Audit 376d5f5, O14: a synchronize asks for the guard's acknowledgement.
+
+        The guard, the service check and the GUI re-post read one scheme list
+        (`staged_publish_for`), the run carries the family's own flag, the
+        refusal sets `staged_publish_risk` like the granted-folder reply, and
+        the page asks and posts again with `accept_staged_publish_risk`. The
+        ledger cites the service cases through a suite that runs on linux and
+        windows; the GUI string is in all four catalogs.
+        """
+        engine = (ROOT / "crates/sshboss-engine/src/transfer.rs").read_text(encoding="utf-8")
+        service = (ROOT / "crates/sshboss-service/src/lib.rs").read_text(encoding="utf-8")
+        gui = (ROOT / "source/gui/web/index.html").read_text(encoding="utf-8")
+        self.assertIn("pub enum StagedPublish {\n    Sftp,\n    Ftp,\n}", engine)
+        self.assertIn("pub fn staged_publish_for(scheme: ProtocolScheme) -> Option<StagedPublish> {", engine)
+        self.assertIn("ProtocolScheme::Sftp | ProtocolScheme::Scp | ProtocolScheme::Ssh => Some(StagedPublish::Sftp),", engine)
+        self.assertIn("ProtocolScheme::Ftp | ProtocolScheme::Ftps | ProtocolScheme::Ftpes => Some(StagedPublish::Ftp),", engine)
+        guard = engine[engine.index("pub async fn upload_single_file("):engine.index("pub async fn download_directory_recursive(")]
+        self.assertIn("    if staged_publish_for(session.scheme()).is_some()" + chr(10) + "        && !flags.no_clobber && !flags.ftp_risky_publish && !flags.sftp_risky_publish {", guard, "the guard asks the one list")
+        self.assertEqual(guard.count("staged_publish_for("), 1, "the guard asks it once")
+        self.assertIn("if opts.mode != sshboss_engine::sync_planner::SyncMode::Local {" + chr(10)
+                     + "            match Self::staged_publish_acknowledgement(&body, session.scheme()) {", service,
+                  "a download never uploads, so it is not asked")
+        self.assertEqual(service.count("fn staged_publish_acknowledgement("), 1)
+        self.assertIn("let Some(publish) = sshboss_engine::transfer::staged_publish_for(scheme) else {", service)
+        self.assertIn('if !body.get("accept_staged_publish_risk").and_then(Value::as_bool).unwrap_or(false) {', service)
+        self.assertIn('"staged_publish_risk": true,', service)
+        self.assertIn("fn a_synchronize_acknowledgement_follows_the_guards_scheme_list()", service)
+        self.assertIn("fn a_gui_synchronize_over_sftp_is_acknowledged_once_then_publishes_through_the_guard()", service)
+        self.assertIn('let download = svc.dispatch_async(run(json!({"tab": id, "local_dir": local, "remote_dir": "/sync", "mode": "local"}))).await;', service)
+        self.assertIn("if (result && result.staged_publish_risk) {", gui)
+        self.assertIn("settings.accept_staged_publish_risk = true;", gui)
+        self.assertIn("async function runSynchronization() {", gui)
+        run = gui[gui.index("async function runSynchronization() {"):]
+        run = run[:run.index("\n  }\n")]
+        self.assertEqual(run.count("apiPost('/api/sync/run', settings)"), 3, "one post, and a re-post per acknowledgement")
+        for loc in ("en", "es", "fr", "de"):
+            catalog = json.loads((ROOT / f"source/gui/locales/{loc}.json").read_text(encoding="utf-8"))
+            self.assertIn("Publishing over SFTP, SCP, SSH or FTP replaces existing files through the server's staged mode; another file may be overwritten. Continue?", catalog, loc)
+        inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        row = next(c for c in inventory["capabilities"] if c["id"] == "sync.one-way")
+        for name in ("a_synchronize_acknowledgement_follows_the_guards_scheme_list",
+                     "a_gui_synchronize_over_sftp_is_acknowledged_once_then_publishes_through_the_guard"):
+            self.assertIn(name, row["checks"]["service"], name)
+        audit = (ROOT / "docs/incomplete-feature-audit-376d5f5.md").read_text(encoding="utf-8")
+        self.assertIn("| O14 |", audit)
+        self.assertIn("### O14 -", audit)
+
+    def test_the_kerberos_expired_ticket_and_cross_realm_case_is_pinned(self):
+        """Audit 376d5f5, O9: expired tickets and cross-realm trust in engine-kerberos."""
+        script = (ROOT / "tools/live_kerberos_ci.sh").read_text(encoding="utf-8")
+        for needle in (
+            "partner_realm=PARTNER.TEST",
+            "untrusted_realm=UNTRUSTED.TEST",
+            'kadmin.local -r "$partner_realm" -q "addprinc -pw $xrealm_pw krbtgt/$realm@$partner_realm"',
+            'kadmin.local -r "$realm" -q "addprinc -pw $xrealm_pw krbtgt/$realm@$partner_realm"',
+            'krb5kdc -n -r "$realm" -r "$partner_realm" -r "$untrusted_realm"',
+            'KRB5CCNAME="FILE:$root/expired.ccache" kinit -l 1s -k -t "$root/user.keytab"',
+            'export SSHBOSS_KRB_EXPIRED_CACHE="FILE:$root/expired.ccache"',
+            'export SSHBOSS_KRB_PARTNER_CACHE="FILE:$root/partner.ccache"',
+            'export SSHBOSS_KRB_PARTNER_UNMAPPED_CACHE="FILE:$root/partner-other.ccache"',
+            'export SSHBOSS_KRB_UNTRUSTED_CACHE="FILE:$root/untrusted.ccache"',
+            "--test-threads=1",
+        ):
+            self.assertIn(needle, script, needle)
+        self.assertNotIn("krbtgt/$realm@$untrusted_realm", script)
+        rust = (ROOT / "crates/sshboss-engine/tests/live_kerberos.rs").read_text(encoding="utf-8")
+        for needle in (
+            "async fn live_kerberos_expired_ticket_and_cross_realm_trust()",
+            '"expired credentials must not authenticate"',
+            '"foreign realm without a shared krbtgt trust key must not authenticate"',
+            '"unmapped principal of a trusted realm must not authenticate"',
+            "krbtgt/PARTNER.TEST@PARTNER.TEST",
+            "krbtgt/SSHBOSS.TEST@PARTNER.TEST",
+            "host/sshboss-fixture.invalid@SSHBOSS.TEST",
+        ):
+            self.assertIn(needle, rust, needle)
+        inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        row = next(c for c in inventory["capabilities"] if c["id"] == "security.gssapi-and-tunnels")
+        self.assertIn("live_kerberos_expired_ticket_and_cross_realm_trust", row["checks"]["engine-kerberos"])
+        self.assertNotIn("Expired tickets, cross-realm trust", row["gap"])
+        self.assertNotIn("no cross-realm trust and no expired ticket ran anywhere", row["notes"])
+        audit = (ROOT / "docs/incomplete-feature-audit-376d5f5.md").read_text(encoding="utf-8")
+        self.assertIn("| O9 |", audit)
+        self.assertIn("### O9 -", audit)
+
+    def test_o12_webdav_preset_round_trip_and_option_verified_are_pinned(self):
+        """Audit 376d5f5, O12: WebDAV preset ASCII round trip and fail-closed site presets."""
+        script_rs = (ROOT / "crates/sshboss-engine/src/script.rs").read_text(encoding="utf-8")
+        for needle in (
+            'if spec.preset_name.eq_ignore_ascii_case("off")',
+            'store.match_transfer(',
+            'fn parse_transfer_command_args_for_item(',
+        ):
+            self.assertIn(needle, script_rs, needle)
+        cases = (ROOT / "crates/sshboss-engine/tests/script_engine_cases.rs").read_text(encoding="utf-8")
+        self.assertIn(
+            "async fn test_transfer_preset_drives_ascii_and_loads_with_the_site_over_webdav()",
+            cases,
+        )
+        inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        self.assertEqual(inventory["commands"]["option"]["status"], "verified")
+        for cid in ("transfer.ascii-automatic", "transfer.presets"):
+            row = next(c for c in inventory["capabilities"] if c["id"] == cid)
+            self.assertNotIn("live-dav", row["checks"])
+            self.assertIn(
+                "test_transfer_preset_drives_ascii_and_loads_with_the_site_over_webdav",
+                row["checks"]["engine-script"],
+            )
+            for plat in ("linux", "windows", "android"):
+                self.assertNotIn("live-dav", row["verified_on"][plat])
+        audit = (ROOT / "docs/incomplete-feature-audit-376d5f5.md").read_text(encoding="utf-8")
+        self.assertIn("### O12 -", audit)
+
+    def test_o11_every_named_automation_action_case_is_pinned(self):
+        """Audit 376d5f5, O11: every named action in ACTIONS is dispatched against its fixture."""
+        service_rs = (ROOT / "crates/sshboss-service/src/lib.rs").read_text(encoding="utf-8")
+        for needle in (
+            "async fn every_named_automation_action_runs_against_its_fixture_and_answers_its_route()",
+            "svc.dispatch_automation_async(&wire)",
+            "crate::automation_script::ACTIONS",
+            "seen_actions, expected",
+        ):
+            self.assertIn(needle, service_rs, needle)
+        inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        row = next(c for c in inventory["capabilities"] if c["id"] == "automation.literal-gui-command")
+        self.assertIn(
+            "every_named_automation_action_runs_against_its_fixture_and_answers_its_route",
+            row["checks"]["service"],
+        )
+        self.assertNotIn("what is left is the per-command evidence", row["gap"])
+        audit = (ROOT / "docs/incomplete-feature-audit-376d5f5.md").read_text(encoding="utf-8")
+        self.assertIn("### O11 -", audit)
+
+    def test_o10_saf_chunked_append_and_resume_refusal_are_pinned(self):
+        """Audit 376d5f5, O10: chunked SAF append is wired while verified resume stays refused."""
+        platform_rs = (ROOT / "crates/sshboss-platform/src/lib.rs").read_text(encoding="utf-8")
+        for needle in (
+            "fn supports_saf_append(&self) -> bool",
+            "fn append_from_file(&self, staged_path: &Path, dest: &str) -> Result<u64, PlatformError>",
+            "fn saf_chunked_append_streams_onto_existing_and_creates_missing_without_whole_reads()",
+        ):
+            self.assertIn(needle, platform_rs, needle)
+        transfer_rs = (ROOT / "crates/sshboss-engine/src/transfer.rs").read_text(encoding="utf-8")
+        self.assertIn("pub fn append_staged_file_to_saf(", transfer_rs)
+        service_rs = (ROOT / "crates/sshboss-service/src/lib.rs").read_text(encoding="utf-8")
+        self.assertIn(
+            "async fn saf_session_append_downloads_in_binary_and_ascii_uploads_from_saf_and_enforces_risk_and_caps()",
+            service_rs,
+        )
+        self.assertNotIn("VERIFIED_RESUME_OR_APPEND_UNSUPPORTED_FOR_GRANTED_FOLDERS", service_rs)
+        inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        row = next(c for c in inventory["capabilities"] if c["id"] == "platform.android-saf-session-transfers")
+        self.assertIn(
+            "saf_chunked_append_streams_onto_existing_and_creates_missing_without_whole_reads",
+            row["checks"]["platform-saf"],
+        )
+        self.assertIn(
+            "saf_session_append_downloads_in_binary_and_ascii_uploads_from_saf_and_enforces_risk_and_caps",
+            row["checks"]["service"],
+        )
+        audit = (ROOT / "docs/incomplete-feature-audit-376d5f5.md").read_text(encoding="utf-8")
+        self.assertIn("### O10 -", audit)
 
 
 if __name__ == "__main__":

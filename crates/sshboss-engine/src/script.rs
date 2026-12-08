@@ -181,7 +181,7 @@ const SCRIPT_COMMAND_HELPS: &[(&str, &str)] = &[
     ("echo", "echo <message>\n  Prints the message."),
     (
         "edit",
-        "edit <file>\n  Downloads the file, opens it in the configured editor and\n  uploads it back when it changed. Saving an existing file over\n  SFTP needs 'option sftpriskypublish on', as a 'put' does.",
+        "edit <file>\n  Downloads the file, opens it in the configured editor and\n  uploads it back when it changed. Saving an existing file over\n  SFTP needs 'option sftpriskypublish on' and over FTP 'option\n  ftpriskypublish on', as a 'put' does.",
     ),
     ("exit", "exit\n  Ends the session and exits."),
     (
@@ -236,7 +236,7 @@ const SCRIPT_COMMAND_HELPS: &[(&str, &str)] = &[
     ),
     (
         "option",
-        "option [ <name> [ <value> ] ]\n  Shows or changes a setting: echo, batch, confirm, resume,\n  transfer, include, exclude, failonnomatch, synchdelete,\n  sftpriskypublish, reconnecttime, editor, editmaxsize, preset. Without a name it\n  prints every setting; a name or a value may be abbreviated\n  as long as the abbreviation is unambiguous.",
+        "option [ <name> [ <value> ] ]\n  Shows or changes a setting: echo, batch, confirm, resume,\n  transfer, include, exclude, failonnomatch, synchdelete,\n  sftpriskypublish, ftpriskypublish, reconnecttime, editor, editmaxsize, preset. Without a name it\n  prints every setting; a name or a value may be abbreviated\n  as long as the abbreviation is unambiguous.",
     ),
     (
         "presets",
@@ -436,6 +436,9 @@ pub struct ScriptInterpreter {
     fail_on_nomatch: bool,
     synch_delete: bool,
     sftp_risky_publish: bool,
+    /// The acknowledgement an FTP(S) publish of an existing file needs,
+    /// `option ftpriskypublish`, as `put`, `edit` and `keepuptodate` ask for it.
+    ftp_risky_publish: bool,
     reconnect_time_secs: u64,
     editor_cmd: String,
     edit_max_size: u64,
@@ -466,6 +469,7 @@ impl ScriptInterpreter {
             fail_on_nomatch: false,
             synch_delete: false,
             sftp_risky_publish: false,
+            ftp_risky_publish: false,
             reconnect_time_secs: 120,
             editor_cmd: String::new(),
             edit_max_size: 16 * 1024 * 1024,
@@ -813,8 +817,25 @@ impl ScriptInterpreter {
             }
         }
         if !spec.preset_name.is_empty() {
-            self.active_preset_name = Some(spec.preset_name.clone());
-            self.presets_disabled = false;
+            if spec.preset_name.eq_ignore_ascii_case("off") {
+                self.active_preset_name = None;
+                self.presets_disabled = true;
+            } else {
+                let preset_store = TransferPresetStore::load_with_vault(
+                    &self.cfg.config_dir,
+                    self.secret_vault.as_deref().unwrap_or(&DefaultOsVault),
+                )?;
+                let Some(found) = preset_store.find(&spec.preset_name) else {
+                    let p = TransferPresetStore::presets_path(&self.cfg.config_dir);
+                    let p_str = p.display().to_string();
+                    return Err(self.trp(
+                        "There is no transfer preset named '{name}' in '{path}'.",
+                        &[("name", &spec.preset_name), ("path", &p_str)],
+                    ));
+                };
+                self.active_preset_name = Some(found.name.clone());
+                self.presets_disabled = false;
+            }
         }
 
         // Remote desktop schemes do not open a file tree — they produce a viewer
@@ -1677,6 +1698,7 @@ impl ScriptInterpreter {
             "failonnomatch" => (if self.fail_on_nomatch { "on" } else { "off" }).to_string(),
             "synchdelete" => (if self.synch_delete { "on" } else { "off" }).to_string(),
             "sftpriskypublish" => (if self.sftp_risky_publish { "on" } else { "off" }).to_string(),
+            "ftpriskypublish" => (if self.ftp_risky_publish { "on" } else { "off" }).to_string(),
             "reconnecttime" => {
                 if self.reconnect_time_secs > 0 {
                     self.reconnect_time_secs.to_string()
@@ -1710,6 +1732,7 @@ impl ScriptInterpreter {
             "failonnomatch",
             "synchdelete",
             "sftpriskypublish",
+            "ftpriskypublish",
             "reconnecttime",
             "editor",
             "editmaxsize",
@@ -1723,7 +1746,7 @@ impl ScriptInterpreter {
         }
 
         if args[0].starts_with('-') {
-            let supported = self.tr("supported: echo, batch, confirm, resume, transfer, include, exclude, failonnomatch, synchdelete, sftpriskypublish, reconnecttime, editor, editmaxsize, preset");
+            let supported = self.tr("supported: echo, batch, confirm, resume, transfer, include, exclude, failonnomatch, synchdelete, sftpriskypublish, ftpriskypublish, reconnecttime, editor, editmaxsize, preset");
             let hint = self.trp(
                 "Syntax: option [<name> [<value>]] ({options})",
                 &[("options", supported)],
@@ -1750,7 +1773,7 @@ impl ScriptInterpreter {
             return Ok(());
         }
         if args.len() > 2 && opt_name != "editor" {
-            let supported = self.tr("supported: echo, batch, confirm, resume, transfer, include, exclude, failonnomatch, synchdelete, sftpriskypublish, reconnecttime, editor, editmaxsize, preset");
+            let supported = self.tr("supported: echo, batch, confirm, resume, transfer, include, exclude, failonnomatch, synchdelete, sftpriskypublish, ftpriskypublish, reconnecttime, editor, editmaxsize, preset");
             let hint = self.trp(
                 "Syntax: option [<name> [<value>]] ({options})",
                 &[("options", supported)],
@@ -1855,6 +1878,10 @@ impl ScriptInterpreter {
             }
             "synchdelete" => {
                 self.synch_delete = parse_option_on_off(val, "synchdelete")
+                    .map_err(|h| self.wrong_args("option", &h))?;
+            }
+            "ftpriskypublish" => {
+                self.ftp_risky_publish = parse_option_on_off(val, "ftpriskypublish")
                     .map_err(|h| self.wrong_args("option", &h))?;
             }
             "sftpriskypublish" => {
@@ -4317,30 +4344,45 @@ impl ScriptInterpreter {
             resume: resume_forced,
             resume_support: self.resume_support,
             sftp_risky_publish: self.sftp_risky_publish,
+            ftp_risky_publish: self.ftp_risky_publish,
             ..TransferFlags::default()
         };
 
         if !self.presets_disabled {
-            if let Ok(store) = TransferPresetStore::load_with_vault(&self.cfg.config_dir, self.secret_vault.as_deref().unwrap_or(&DefaultOsVault)) {
-                if let Some(ref explicit_name) = self.active_preset_name {
-                    if let Some(p) = store.find(explicit_name) {
-                        flags.apply_preset(p);
-                    }
-                } else if let Ok(slot) = self.active_slot() {
-                    let hostport = format!("{}:{}", slot.spec.session.host, slot.spec.session.port);
-                    if let Some(p) = store.match_session(
+            let store = TransferPresetStore::load_with_vault(
+                &self.cfg.config_dir,
+                self.secret_vault.as_deref().unwrap_or(&DefaultOsVault),
+            )?;
+            if let Some(ref explicit_name) = self.active_preset_name {
+                let Some(p) = store.find(explicit_name) else {
+                    let p = TransferPresetStore::presets_path(&self.cfg.config_dir);
+                    let p_str = p.display().to_string();
+                    return Err(self.trp(
+                        "There is no transfer preset named '{name}' in '{path}'.",
+                        &[("name", explicit_name), ("path", &p_str)],
+                    ));
+                };
+                flags.apply_preset(p);
+            } else if let Ok(slot) = self.active_slot() {
+                let hostport = format!("{}:{}", slot.spec.session.host, slot.spec.session.port);
+                let local_dir = self.local_cwd.display().to_string();
+                let matched = match sample_filename {
+                    Some(fname) => store.match_transfer(
                         &hostport,
                         &slot.spec.session.username,
                         &slot.remote_cwd,
-                        &self.local_cwd.display().to_string(),
-                    ) {
-                        flags.apply_preset(p);
-                    }
-                    if let Some(fname) = sample_filename {
-                        if let Some(mp) = store.match_mask(fname) {
-                            flags.apply_preset(mp);
-                        }
-                    }
+                        &local_dir,
+                        fname,
+                    ),
+                    None => store.match_session(
+                        &hostport,
+                        &slot.spec.session.username,
+                        &slot.remote_cwd,
+                        &local_dir,
+                    ),
+                };
+                if let Some(p) = matched {
+                    flags.apply_preset(p);
                 }
             }
         }
@@ -4353,7 +4395,7 @@ impl ScriptInterpreter {
 
     async fn cmd_get(&mut self, args: &[String]) -> Result<(), String> {
         // Parse & validate switches BEFORE RequireConnection so syntax/switch errors report even offline
-        let (mut flags, paths) = self.parse_transfer_command_args("get", args, false)?;
+        let (flags, paths) = self.parse_transfer_command_args("get", args, false)?;
         if paths.is_empty() {
             return Err(self.wrong_args(
                 "get",
@@ -4427,7 +4469,9 @@ impl ScriptInterpreter {
             && std::io::stdout().is_terminal();
 
         for (rpath, rentry) in matched_items {
-            if !flags.file_mask.accepts(
+            let (item_flags, _) =
+                self.parse_transfer_command_args_for_item("get", args, false, Some(&rentry.name))?;
+            if !item_flags.file_mask.accepts(
                 &rentry.name,
                 rentry.is_dir,
                 rentry.size,
@@ -4435,13 +4479,6 @@ impl ScriptInterpreter {
                 &rentry.name,
             ) {
                 continue;
-            }
-            if !self.presets_disabled && self.active_preset_name.is_none() {
-                if let Ok(store) = TransferPresetStore::load_with_vault(&self.cfg.config_dir, self.secret_vault.as_deref().unwrap_or(&DefaultOsVault)) {
-                    if let Some(mp) = store.match_mask(&rentry.name) {
-                        flags.apply_preset(mp);
-                    }
-                }
             }
             // A matched listing name is the server's own text. When it decides the
             // local destination it must be a single file name, or `../escape` and
@@ -4471,7 +4508,7 @@ impl ScriptInterpreter {
                     &rpath,
                     &local_dest,
                     "",
-                    &flags,
+                    &item_flags,
                     &mut self.logger,
                     None,
                 )
@@ -4518,7 +4555,7 @@ impl ScriptInterpreter {
                     &rpath,
                     entry_ref,
                     &local_dest,
-                    &flags,
+                    &item_flags,
                     &mut self.logger,
                     prog_ref,
                 )
@@ -4544,7 +4581,7 @@ impl ScriptInterpreter {
     }
 
     async fn cmd_put(&mut self, args: &[String]) -> Result<(), String> {
-        let (mut flags, paths) = self.parse_transfer_command_args("put", args, true)?;
+        let (flags, paths) = self.parse_transfer_command_args("put", args, true)?;
         if paths.is_empty() {
             return Err(self.wrong_args(
                 "put",
@@ -4636,15 +4673,11 @@ impl ScriptInterpreter {
             && std::io::stdout().is_terminal();
 
         for (lpath, lname, _, is_dir, sz) in local_items {
-            if lpath != Path::new("-") && !flags.file_mask.accepts(&lname, is_dir, sz, 0, &lname) {
+            let sample = if lpath == Path::new("-") { None } else { Some(lname.as_str()) };
+            let (item_flags, _) =
+                self.parse_transfer_command_args_for_item("put", args, true, sample)?;
+            if lpath != Path::new("-") && !item_flags.file_mask.accepts(&lname, is_dir, sz, 0, &lname) {
                 continue;
-            }
-            if !self.presets_disabled && self.active_preset_name.is_none() {
-                if let Ok(store) = TransferPresetStore::load_with_vault(&self.cfg.config_dir, self.secret_vault.as_deref().unwrap_or(&DefaultOsVault)) {
-                    if let Some(mp) = store.match_mask(&lname) {
-                        flags.apply_preset(mp);
-                    }
-                }
             }
             let item_target_is_dir = existing_remote_is_dir
                 || multi_source
@@ -4661,7 +4694,7 @@ impl ScriptInterpreter {
                     &lpath,
                     &rdest,
                     "",
-                    &flags,
+                    &item_flags,
                     &mut self.logger,
                     None,
                 )
@@ -4701,7 +4734,7 @@ impl ScriptInterpreter {
                     self.slots[self.active_slot].session.as_ref(),
                     &lpath,
                     &rdest,
-                    &flags,
+                    &item_flags,
                     &mut self.logger,
                     prog_ref,
                 )
@@ -4730,8 +4763,18 @@ impl ScriptInterpreter {
         args: &[String],
         is_upload: bool,
     ) -> Result<(TransferFlags, Vec<String>), String> {
+        self.parse_transfer_command_args_for_item(cmd_name, args, is_upload, None)
+    }
+
+    fn parse_transfer_command_args_for_item(
+        &self,
+        cmd_name: &str,
+        args: &[String],
+        is_upload: bool,
+        sample_filename: Option<&str>,
+    ) -> Result<(TransferFlags, Vec<String>), String> {
         let mut flags = self
-            .base_transfer_flags(None)
+            .base_transfer_flags(sample_filename)
             .map_err(|e| self.wrong_args(cmd_name, &e))?;
         let mut resume_forced = flags.resume;
         let mut explicit_resume = false;
@@ -5002,6 +5045,7 @@ impl ScriptInterpreter {
             speed_kbytes_per_sec: base_tflags.speed_kbytes_per_sec,
             file_mask: base_tflags.file_mask,
             sftp_risky_publish: self.sftp_risky_publish,
+            ftp_risky_publish: self.ftp_risky_publish,
             ..SyncOptions::default()
         };
 
@@ -5252,6 +5296,7 @@ impl ScriptInterpreter {
             speed_kbytes_per_sec: base_tflags.speed_kbytes_per_sec,
             file_mask: base_tflags.file_mask,
             sftp_risky_publish: self.sftp_risky_publish,
+            ftp_risky_publish: self.ftp_risky_publish,
             ..KeepUpToDateOptions::default()
         };
         let mut positional = Vec::new();
@@ -5365,6 +5410,7 @@ impl ScriptInterpreter {
             // same acknowledgement a `put` does, and without it the upload
             // guard refuses with the line that says so.
             sftp_risky_publish: self.sftp_risky_publish,
+            ftp_risky_publish: self.ftp_risky_publish,
             ..EditOptions::default()
         };
         let mut paths = Vec::new();
@@ -6796,5 +6842,33 @@ mod console_sink_tests {
             slot.local_dir()
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `option ftpriskypublish` is the FTP twin of `option sftpriskypublish`
+    /// (audit 376d5f5, O7): it takes `on`/`off`, reads back like the other
+    /// options, leaves the SFTP switch alone, and a value that is neither
+    /// keeps the previous setting.
+    #[test]
+    fn option_ftpriskypublish_takes_on_and_off_and_reads_back() {
+        let (seen, mut slot) = collector();
+        assert!(!slot.ftp_risky_publish, "off by default");
+        assert!(slot.cmd_option(&["ftpriskypublish".to_string(), "on".to_string()]).is_ok());
+        assert!(slot.ftp_risky_publish, "on sets it");
+        assert!(!slot.sftp_risky_publish, "the SFTP switch is untouched");
+        assert!(slot.cmd_option(&["ftpriskypublish".to_string()]).is_ok());
+        let text: String = seen
+            .lock()
+            .expect("collector mutex")
+            .iter()
+            .map(|(line, _)| line.clone())
+            .collect();
+        assert!(text.contains("ftpriskypublish = on"), "reads back, got {text:?}");
+        let refused = slot
+            .cmd_option(&["ftpriskypublish".to_string(), "maybe".to_string()])
+            .expect_err("only on or off");
+        assert!(refused.contains("must be 'on' or 'off'"), "{refused}");
+        assert!(slot.ftp_risky_publish, "a refused value keeps the setting");
+        assert!(slot.cmd_option(&["ftpriskypublish".to_string(), "off".to_string()]).is_ok());
+        assert!(!slot.ftp_risky_publish, "off clears it");
     }
 }

@@ -232,6 +232,7 @@
   "Cannot queue the copy.": "Die Kopie kann nicht in die Warteschlange gestellt werden.",
   "Cannot queue the move.": "Der Verschiebevorgang kann nicht in die Warteschlange gestellt werden.",
   "Cannot queue the synchronization.": "Die Synchronisation kann nicht in die Warteschlange gestellt werden.",
+  "Publishing over SFTP, SCP, SSH or FTP replaces existing files through the server's staged mode; another file may be overwritten. Continue?": "Das Veröffentlichen über SFTP, SCP, SSH oder FTP ersetzt vorhandene Dateien über den Stufenmodus des Servers; eine andere Datei kann überschrieben werden. Fortfahren?",
   "Cannot queue the transfer.": "Die Übertragung kann nicht in die Warteschlange gestellt werden.",
   "Cannot reach the SSHBoss backend: {error}": "Das SSHBoss-Backend ist nicht erreichbar: {error}",
   "Cannot read WebDAV ETag.": "Das WebDAV-ETag kann nicht gelesen werden.",

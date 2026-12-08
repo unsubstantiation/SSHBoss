@@ -1182,6 +1182,20 @@ impl CommanderService {
     }
 
     pub async fn dispatch_async(&self, req: ApiEnvelope) -> ApiReply {
+        let (method, raw_path) = {
+            let m = req.method.to_ascii_uppercase();
+            let p = req.path.split('?').next().unwrap_or(&req.path).to_string();
+            (m, p)
+        };
+        // The script runner parses lines without touching config or session
+        // state and dispatches each line back through `dispatch_async`, where
+        // each step acquires its own shared or exclusive `config_activity`
+        // permit. Holding a shared permit across the outer runner would
+        // deadlock on `vault-unlock`, `vault-lock` and `close-tab`, which need
+        // the exclusive permit.
+        if let ("POST", "/api/automation/run") = (method.as_str(), raw_path.as_str()) {
+            return Box::pin(self.handle_automation_run(req.body)).await;
+        }
         // A close must not queue behind the dial it is closing: the dial's
         // dispatch holds a shared config-activity permit until it answers and a
         // close needs the exclusive one, so the wait would last as long as the
@@ -1190,9 +1204,7 @@ impl CommanderService {
         // what deadlocks it - and the close still runs its full teardown under
         // the permit afterwards, so nothing about what a close is exclusive
         // against changes.
-        if req.method.eq_ignore_ascii_case("POST")
-            && req.path.split('?').next() == Some("/api/tabs/close")
-        {
+        if method == "POST" && raw_path == "/api/tabs/close" {
             if let Some(tab_id) = tabs::parse_tab_id_value(req.body.get("tab")) {
                 self.cancel_dial(tab_id);
             }
@@ -1214,11 +1226,6 @@ impl CommanderService {
         self.report_unapplied_attributes();
         self.report_unrecorded_key_metadata();
         self.report_lost_records();
-        let (method, raw_path) = {
-            let m = req.method.to_ascii_uppercase();
-            let p = req.path.split('?').next().unwrap_or(&req.path).to_string();
-            (m, p)
-        };
         match (method.as_str(), raw_path.as_str()) {
             ("POST", "/api/custom-commands") => self.handle_custom_commands_async(req.body).await,
             ("POST", "/api/tabs/open") => self.open_tab_async(req.body).await,
@@ -1266,10 +1273,6 @@ impl CommanderService {
             ("POST", "/api/uploads/recovery/retire") => self.upload_recovery_async(req.body, "retire").await,
             ("POST", "/api/transfer/upload") => self.queue_transfer_async(req.body, true, false).await,
             ("POST", "/api/transfer/conflict-decision") => self.handle_conflict_decision(req.body).await,
-            // The runner dispatches each line through this same table, so the
-            // recursion has to be boxed: an unboxed call would need a future
-            // whose size contains itself.
-            ("POST", "/api/automation/run") => Box::pin(self.handle_automation_run(req.body)).await,
             ("POST", "/api/transfer/download") => self.queue_transfer_async(req.body, false, false).await,
             ("POST", "/api/transfer/move") => {
                 let upload = match req.body.get("direction").and_then(Value::as_str) {
@@ -3849,6 +3852,35 @@ impl CommanderService {
         Ok((std::path::PathBuf::from(local_root), remote_root, opts))
     }
 
+    /// The acknowledgements a synchronize run carries for a session of
+    /// `scheme`: none where the upload guard does not apply; for SFTP, SCP,
+    /// SSH and FTP(S), the one the request accepted - or a 409 that names the
+    /// risk and sets `staged_publish_risk`, so the page can ask and post
+    /// again. The scheme list is the guard's own (`staged_publish_for`).
+    fn staged_publish_acknowledgement(body: &Value, scheme: sshboss_types::ProtocolScheme) -> Result<(bool, bool), ApiReply> {
+        let Some(publish) = sshboss_engine::transfer::staged_publish_for(scheme) else {
+            return Ok((false, false));
+        };
+        if !body.get("accept_staged_publish_risk").and_then(Value::as_bool).unwrap_or(false) {
+            let protocol = match publish {
+                sshboss_engine::transfer::StagedPublish::Sftp => "SFTP",
+                sshboss_engine::transfer::StagedPublish::Ftp => "FTP",
+            };
+            return Err(ApiReply {
+                status: 409,
+                payload: json!({
+                    "success": false,
+                    "error": format!("Publishing over {protocol} replaces existing files through the server's staged mode; confirm the acknowledgement to synchronize."),
+                    "staged_publish_risk": true,
+                }),
+            });
+        }
+        Ok((
+            publish == sshboss_engine::transfer::StagedPublish::Sftp,
+            publish == sshboss_engine::transfer::StagedPublish::Ftp,
+        ))
+    }
+
     fn parse_sync_permissions(
         body: &Value,
     ) -> Result<sshboss_engine::presets::PresetPermissions, String> {
@@ -4074,6 +4106,22 @@ impl CommanderService {
         let saf_other_target = is_local_tab && is_saf_path(&remote_root_raw) && opts.mode != sshboss_engine::sync_planner::SyncMode::Local;
         if (saf_local_target || saf_other_target) && !body.get("accept_saf_publication_risk").and_then(Value::as_bool).unwrap_or(false) {
             return ApiReply { status: 409, payload: json!({"success": false, "error": "Granted-folder publication requires confirmation of overwrite and partial-file risks", "saf_publication_risk": true}) };
+        }
+        // An upload through the guard needs the acknowledgement a put needs
+        // (audit 376d5f5, O14). The queue's plain upload asks per file; a
+        // synchronize asks once per run, as the console's option does, and
+        // the page posts again with the acceptance - the granted-folder
+        // risk's shape. Before this the run carried neither acknowledgement,
+        // so every upload over SFTP or FTP was refused by the guard.
+        // A download (`local`) never uploads, so it is not asked.
+        if opts.mode != sshboss_engine::sync_planner::SyncMode::Local {
+            match Self::staged_publish_acknowledgement(&body, session.scheme()) {
+                Ok((sftp, ftp)) => {
+                    opts.sftp_risky_publish = sftp;
+                    opts.ftp_risky_publish = ftp;
+                }
+                Err(reply) => return reply,
+            }
         }
         let mut excluded_paths = std::collections::BTreeSet::new();
         if let Some(raw_ex) = body.get("excluded_paths") {
@@ -6054,8 +6102,11 @@ impl CommanderService {
             if !parsed_mask.is_empty() && !parsed_mask.accepts(name, is_dir, size, src_mtime.max(0) as u64, name) {
                 continue;
             }
-            if (resume || append) && is_dir { return api_error(400, "Resume and append are supported only for individual files."); }
-            if (resume || append) && is_saf_path(&local.to_string_lossy()) { return api_error(400, VERIFIED_RESUME_OR_APPEND_UNSUPPORTED_FOR_GRANTED_FOLDERS); }
+            if (resume || append) && is_dir { return api_error(400, RESUME_OR_APPEND_FILES_ONLY); }
+            if resume && is_saf_path(&local.to_string_lossy()) { return api_error(400, VERIFIED_RESUME_UNSUPPORTED_FOR_GRANTED_FOLDERS); }
+            if append && !upload && is_saf_path(&local.to_string_lossy()) && !self.local_fs.supports_saf_append() {
+                return api_error(400, GRANTED_FOLDER_APPEND_UNSUPPORTED);
+            }
             if move_item && !tab.is_local && is_dir { return api_error(400, "Remote directory moves are not supported."); }
             if is_dir && !move_item {
                 let scheme = session.as_ref().map(|s| s.scheme());
@@ -6079,6 +6130,17 @@ impl CommanderService {
             }
             if !is_dir && (is_saf_path(&source) || is_saf_path(&destination)) && size > sshboss_platform::MAX_SAF_DOCUMENT_BYTES {
                 return api_error(400, sshboss_platform::saf_document_too_large(name, size));
+            }
+            if append && !upload && !is_dir && is_saf_path(&destination) {
+                if let Ok(existing_dest) = self.local_fs.stat(&destination) {
+                    if !existing_dest.is_dir {
+                        let combined = existing_dest.size.saturating_add(size);
+                        if combined > sshboss_platform::MAX_SAF_DOCUMENT_BYTES {
+                            let label = sshboss_platform::saf_display_name(&existing_dest.name, &destination);
+                            return api_error(400, sshboss_platform::saf_document_too_large(&label, combined));
+                        }
+                    }
+                }
             }
             let is_dav_upload = !tab.is_local && upload && matches!(session.as_ref().unwrap().scheme(), sshboss_types::ProtocolScheme::Dav | sshboss_types::ProtocolScheme::Davs | sshboss_types::ProtocolScheme::Webdav | sshboss_types::ProtocolScheme::Webdavs);
             let is_s3_upload = !tab.is_local && upload && session.as_ref().unwrap().scheme() == sshboss_types::ProtocolScheme::S3;
@@ -12815,10 +12877,12 @@ pub(crate) const FILE_MASKS_UNSUPPORTED_FOR_MOVES: &str =
     "File masks are not supported for moves.";
 pub(crate) const GUI_UPLOAD_RESUME_UNSUPPORTED: &str =
     "Upload resume is not supported in the GUI; restart as a fresh upload. Existing remote partial files are not reused or removed.";
+pub(crate) const RESUME_OR_APPEND_FILES_ONLY: &str =
+    "Resume and append are supported only for individual files.";
 pub(crate) const VERIFIED_RESUME_UNSUPPORTED_FOR_GRANTED_FOLDERS: &str =
     "Verified resume is not supported for granted folders.";
-pub(crate) const VERIFIED_RESUME_OR_APPEND_UNSUPPORTED_FOR_GRANTED_FOLDERS: &str =
-    "Verified resume is not supported for granted folders; append is also unsupported.";
+pub(crate) const GRANTED_FOLDER_APPEND_UNSUPPORTED: &str =
+    "Granted-folder append requires chunked SAF write support.";
 pub(crate) const DROPPED_NAMES_WITH_WHITESPACE_UNSUPPORTED: &str =
     "Dropped names with leading or trailing whitespace are not supported.";
 
@@ -18745,6 +18809,254 @@ mod tests {
         assert_eq!(reply.status, 400, "{}", reply.payload);
     }
 
+    /// Audit 376d5f5, O11: every named action in `automation_script::ACTIONS`
+    /// runs through `dispatch_automation_async` -> `POST /api/automation/run`
+    /// against its real backing state (including a live loopback WebDAV server
+    /// for `open-tab`, `list-remote`, queued transfer control and `close-tab`)
+    /// and asserts the route's own answer.
+    #[tokio::test]
+    async fn every_named_automation_action_runs_against_its_fixture_and_answers_its_route() {
+        use std::collections::BTreeSet;
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        struct Server(std::process::Child);
+        impl Drop for Server {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests");
+        let python = if Path::new("/usr/bin/python3").exists() {
+            "/usr/bin/python3"
+        } else {
+            "python"
+        };
+        let mut child = Command::new(python)
+            .arg(tests.join("TestDavServer.py"))
+            .env("SSHBOSS_TEST_PORT", "0")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the WebDAV fixture starts");
+        let mut ready = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        let port: u16 = ready
+            .trim()
+            .strip_prefix("READY ")
+            .expect("the fixture names its port")
+            .parse()
+            .unwrap();
+        let _server = Server(child);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tmp.path().join("config");
+        let local_dir = tmp.path().join("local");
+        std::fs::create_dir_all(&local_dir).unwrap();
+        let staged_file = local_dir.join("staged-share.txt");
+        std::fs::write(&staged_file, b"automation upload bytes").unwrap();
+        let manifest = ops::record_shell_upload_manifest(&config_dir, std::slice::from_ref(&staged_file))
+            .expect("pending shell manifest");
+        let manifest_id = manifest["id"].as_str().expect("manifest id").to_string();
+
+        let svc = CommanderService::new(config_dir.clone(), Arc::new(NativeLocalFs::new()));
+        let mut seen_actions: BTreeSet<String> = BTreeSet::new();
+        let run_lines = |svc: CommanderService, lines: Vec<String>| async move {
+            let wire = serde_json::to_string(&ApiEnvelope {
+                method: "POST".into(),
+                path: "/api/automation/run".into(),
+                body: json!({ "lines": lines }),
+            })
+            .unwrap();
+            let (status, raw) = svc.dispatch_automation_async(&wire).await;
+            assert_eq!(status, 200, "{raw}");
+            let outer: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(outer["status"], 200, "{outer}");
+            assert_eq!(outer["payload"]["success"], true, "{outer}");
+            outer["payload"]["results"].as_array().unwrap().clone()
+        };
+
+        // 1. vault-status, vault-unlock, status, pending-shares.
+        let batch1 = run_lines(
+            svc.clone(),
+            vec![
+                "vault-status".into(),
+                "vault-unlock password='correct horse battery staple'".into(),
+                "vault-status".into(),
+                "status".into(),
+                "pending-shares".into(),
+            ],
+        )
+        .await;
+        for r in &batch1 {
+            seen_actions.insert(r["action"].as_str().unwrap().to_string());
+        }
+        assert_eq!(batch1[0]["payload"]["vault"], "setup_required", "{batch1:?}");
+        assert_eq!(batch1[1]["payload"]["success"], true, "{batch1:?}");
+        assert_eq!(batch1[2]["payload"]["vault"], "unlocked", "{batch1:?}");
+        assert_eq!(batch1[3]["payload"]["binary"], "sshboss", "{batch1:?}");
+        assert_eq!(batch1[3]["payload"]["connected"], false, "{batch1:?}");
+        assert_eq!(batch1[4]["payload"]["pending"][0]["id"], manifest_id, "{batch1:?}");
+
+        // Seed one saved site and one cached SSH host key so `sessions` and
+        // `hostkeys` return populated records rather than empty arrays.
+        let saved = svc.dispatch(ApiEnvelope {
+            method: "POST".into(),
+            path: "/api/sessions/save".into(),
+            body: json!({
+                "name": "dav-fixture",
+                "session": {
+                    "protocol": "dav",
+                    "host": "127.0.0.1",
+                    "port": port,
+                    "username": "testuser"
+                }
+            }),
+        });
+        assert_eq!(saved.status, 200, "{}", saved.payload);
+        let added_key = svc.dispatch(ApiEnvelope {
+            method: "POST".into(),
+            path: "/api/hostkeys".into(),
+            body: json!({
+                "action": "add",
+                "host": "ssh.example.test",
+                "port": 2222,
+                "key_type": "ssh-ed25519",
+                "fingerprint": "SHA256:0123456789abcdef0123456789abcdef0123456789a"
+            }),
+        });
+        assert_eq!(added_key.status, 200, "{}", added_key.payload);
+
+        // 2. sessions, hostkeys, list-local, open-tab (live WebDAV), queue-pause.
+        let batch2 = run_lines(
+            svc.clone(),
+            vec![
+                "sessions".into(),
+                "hostkeys".into(),
+                format!("list-local path='{}'", local_dir.to_string_lossy()),
+                format!(
+                    "open-tab session='{{\"protocol\":\"dav\",\"host\":\"127.0.0.1\",\"port\":{port},\"username\":\"testuser\",\"password\":\"testpass\"}}'"
+                ),
+                "queue-pause".into(),
+            ],
+        )
+        .await;
+        for r in &batch2 {
+            seen_actions.insert(r["action"].as_str().unwrap().to_string());
+        }
+        assert!(
+            batch2[0]["payload"]["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["name"] == "dav-fixture"),
+            "{batch2:?}"
+        );
+        assert!(
+            batch2[1]["payload"]["entries"]
+                .to_string()
+                .contains("ssh.example.test@2222"),
+            "{batch2:?}"
+        );
+        assert!(
+            batch2[2]["payload"]["entries"]
+                .to_string()
+                .contains("staged-share.txt"),
+            "{batch2:?}"
+        );
+        assert_eq!(batch2[3]["payload"]["tab"]["connected"], true, "{batch2:?}");
+        let tab_id = batch2[3]["payload"]["tab"]["id"].as_u64().expect("open tab id");
+        assert_eq!(batch2[4]["payload"]["success"], true, "{batch2:?}");
+
+        // Queue a real upload to the live WebDAV server while the queue is paused.
+        let queued = svc
+            .dispatch_async(ApiEnvelope {
+                method: "POST".into(),
+                path: "/api/transfer/upload".into(),
+                body: json!({
+                    "tab": tab_id,
+                    "local_dir": local_dir,
+                    "remote_dir": "/",
+                    "names": ["staged-share.txt"]
+                }),
+            })
+            .await;
+        assert_eq!(queued.status, 200, "{}", queued.payload);
+
+        // 3. transfers (observing the paused queued task), then queue-resume.
+        let batch3 = run_lines(
+            svc.clone(),
+            vec!["transfers".into(), "queue-resume".into()],
+        )
+        .await;
+        for r in &batch3 {
+            seen_actions.insert(r["action"].as_str().unwrap().to_string());
+        }
+        assert_eq!(batch3[0]["payload"]["paused"], true, "{batch3:?}");
+        assert_eq!(batch3[0]["payload"]["transfers"].as_array().unwrap().len(), 1, "{batch3:?}");
+        assert_eq!(batch3[0]["payload"]["transfers"][0]["status"], "Queued", "{batch3:?}");
+        assert_eq!(batch3[1]["payload"]["success"], true, "{batch3:?}");
+
+        wait_for_task(&svc, "Completed").await;
+        for _ in 0..200 {
+            if !svc.queue.has_unfinished_work() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        // 4. list-remote (reading back the uploaded file over live WebDAV),
+        // queue-clear, transfers, logs, close-tab, status, vault-lock, vault-status.
+        let batch4 = run_lines(
+            svc.clone(),
+            vec![
+                format!("list-remote tab={tab_id} path=/"),
+                "queue-clear".into(),
+                "transfers".into(),
+                "logs".into(),
+                format!("close-tab tab={tab_id}"),
+                "status".into(),
+                "vault-lock".into(),
+                "vault-status".into(),
+            ],
+        )
+        .await;
+        for r in &batch4 {
+            seen_actions.insert(r["action"].as_str().unwrap().to_string());
+        }
+        assert!(
+            batch4[0]["payload"]["entries"]
+                .to_string()
+                .contains("staged-share.txt"),
+            "live WebDAV listing holds the uploaded file: {batch4:?}"
+        );
+        assert_eq!(batch4[1]["payload"]["success"], true, "{batch4:?}");
+        assert_eq!(batch4[2]["payload"]["paused"], false, "{batch3:?}");
+        assert!(batch4[2]["payload"]["transfers"].as_array().unwrap().is_empty(), "{batch4:?}");
+        assert!(
+            batch4[3]["payload"]["logs"]
+                .to_string()
+                .contains("Connection completed successfully."),
+            "{batch4:?}"
+        );
+        assert_eq!(batch4[4]["status"], 200, "{batch4:?}");
+        assert_eq!(batch4[5]["payload"]["connected"], false, "{batch4:?}");
+        assert!(batch4[5]["payload"]["tabs"].as_array().unwrap().is_empty(), "{batch4:?}");
+        assert_eq!(batch4[6]["payload"]["success"], true, "{batch4:?}");
+        assert_eq!(batch4[7]["payload"]["vault"], "locked", "{batch4:?}");
+
+        let expected: BTreeSet<String> = crate::automation_script::ACTIONS
+            .iter()
+            .map(|a| a.name.to_string())
+            .collect();
+        assert_eq!(
+            seen_actions, expected,
+            "every named action in automation_script::ACTIONS must be exercised"
+        );
+    }
+
     /// The page's reorder controls post to `/api/queue/priority`, and nothing
     /// drove that route against a real queue: `Queue::prioritize` existed with no
     /// case of its own. This queues three moves, holds the queue paused, and asks
@@ -22730,8 +23042,11 @@ mod tests {
     /// credential, exits 97 and 56 on the wrong one). The dialler's own cases
     /// prove the handshake, the no-downgrade rule and that a failed proxy
     /// never falls back to a direct connection; this is the half they cannot
-    /// produce - a server that refuses (audit b09a993, H1).
-    #[cfg(target_os = "linux")]
+    /// produce - a server that refuses (audit b09a993, H1). Since audit
+    /// 376d5f5 (O5) the case is portable - the fixtures run under the
+    /// interpreter `python3()` names and no `cfg` holds it back - and the
+    /// Windows job sets the gate with paramiko installed; its first Windows
+    /// run is master's Windows job on that merge.
     #[tokio::test]
     async fn live_proxy_sessions_are_carried_through_socks5_and_http_connect() {
         if std::env::var_os("SSHBOSS_LIVE_PROXY").is_none() { return; }
@@ -22769,7 +23084,7 @@ mod tests {
         let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests");
         // One process per listener; each prints `READY <port>` once bound.
         let spawn = |script: &str, envs: &[(&str, &str)]| -> (Server, BufReader<ChildStdout>, u16) {
-            let mut command = Command::new("/usr/bin/python3");
+            let mut command = Command::new(python3());
             command.arg(tests.join(script)).env("SSHBOSS_TEST_PORT", "0");
             for (key, value) in envs { command.env(key, value); }
             let child = command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
@@ -22829,8 +23144,8 @@ mod tests {
     /// report tells the two apart (`localhost` against `127.0.0.1`). The
     /// dialer's own cases cover the handshake and the no-fallback rule; this
     /// is the half they cannot produce - a server that refuses (audit
-    /// 49700ea, L2).
-    #[cfg(target_os = "linux")]
+    /// 49700ea, L2). Portable since audit 376d5f5 (O5), like its SOCKS5
+    /// and HTTP twin: the Windows job sets the gate with paramiko installed.
     #[tokio::test]
     async fn live_proxy_sessions_are_carried_through_socks4_and_socks4a() {
         if std::env::var_os("SSHBOSS_LIVE_PROXY").is_none() { return; }
@@ -22856,7 +23171,7 @@ mod tests {
         std::fs::create_dir_all(&remote).unwrap();
         let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests");
         let spawn = |script: &str, envs: &[(&str, &str)]| -> (Server, BufReader<ChildStdout>, u16) {
-            let mut command = Command::new("/usr/bin/python3");
+            let mut command = Command::new(python3());
             command.arg(tests.join(script)).env("SSHBOSS_TEST_PORT", "0");
             for (key, value) in envs { command.env(key, value); }
             let child = command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
@@ -25594,7 +25909,19 @@ mod tests {
             if let Some(mode) = opts.permissions {
                 self.modes.lock().expect("m").insert(path.to_string(), mode);
             }
-            self.docs.lock().expect("m").insert(path.to_string(), MockRemoteDoc { bytes, is_dir: false, mtime });
+            {
+                let mut docs = self.docs.lock().expect("m");
+                if opts.append {
+                    if let Some(existing) = docs.get_mut(path).filter(|doc| !doc.is_dir) {
+                        existing.bytes.extend_from_slice(&bytes);
+                        existing.mtime = mtime;
+                    } else {
+                        docs.insert(path.to_string(), MockRemoteDoc { bytes, is_dir: false, mtime });
+                    }
+                } else {
+                    docs.insert(path.to_string(), MockRemoteDoc { bytes, is_dir: false, mtime });
+                }
+            }
             if let Some(local) = self.mutate_local_after_upload.lock().expect("m").take() {
                 std::fs::write(local, b"changed while uploading").expect("mutate local fixture");
             }
@@ -25929,9 +26256,114 @@ mod tests {
     /// tab row is inserted directly, so session transfers run the real
     /// preflight and worker against the mock.
     fn insert_remote_tab(service: &CommanderService, session: Arc<MockSession>, local_dir: &str) -> u64 {
-        let tab = TabRuntime { id: 7, name: "mock".to_string(), site_name: None, is_local: false, connected: true, local_dir: local_dir.to_string(), remote_dir: "/".to_string(), other_local_dir: String::new(), observed_hostkey: String::new(), hostkey_role: "destination".to_string(), hostkey_changed: false, error: String::new(), spec: None, session_json: json!({"protocol": "dav"}), remote: Some(session) };
-        service.state.lock().expect("state mutex").tabs.insert(tab.id, tab);
-        7
+        let mut state = service.state.lock().expect("state mutex");
+        let id = state.tabs.keys().max().copied().unwrap_or(6).max(6) + 1;
+        let tab = TabRuntime { id, name: "mock".to_string(), site_name: None, is_local: false, connected: true, local_dir: local_dir.to_string(), remote_dir: "/".to_string(), other_local_dir: String::new(), observed_hostkey: String::new(), hostkey_role: "destination".to_string(), hostkey_changed: false, error: String::new(), spec: None, session_json: json!({"protocol": "dav"}), remote: Some(session) };
+        state.tabs.insert(id, tab);
+        id
+    }
+
+    /// The acknowledgement follows the guard's scheme list: nothing for a
+    /// scheme the guard does not cover, the family's own flag when the
+    /// request accepts, and a 409 naming the protocol and the risk when it
+    /// does not - the shape the granted-folder risk uses.
+    #[test]
+    fn a_synchronize_acknowledgement_follows_the_guards_scheme_list() {
+        for scheme in [ProtocolScheme::Local, ProtocolScheme::Dav, ProtocolScheme::Webdav, ProtocolScheme::S3] {
+            let (sftp, ftp) = CommanderService::staged_publish_acknowledgement(&json!({}), scheme).expect("no acknowledgement needed");
+            assert!(!sftp && !ftp, "{scheme:?}");
+        }
+        for scheme in [ProtocolScheme::Sftp, ProtocolScheme::Scp, ProtocolScheme::Ssh, ProtocolScheme::Ftp, ProtocolScheme::Ftps, ProtocolScheme::Ftpes] {
+            let refused = match CommanderService::staged_publish_acknowledgement(&json!({}), scheme) {
+                Err(reply) => reply,
+                Ok(_) => panic!("{scheme:?} is refused without the acknowledgement"),
+            };
+            assert_eq!(refused.status, 409, "{scheme:?}");
+            assert_eq!(refused.payload["staged_publish_risk"], true, "{scheme:?}");
+            let error = refused.payload["error"].as_str().unwrap_or_default();
+            if matches!(scheme, ProtocolScheme::Ftp | ProtocolScheme::Ftps | ProtocolScheme::Ftpes) {
+                assert!(error.starts_with("Publishing over FTP "), "{scheme:?}: {error}");
+            } else {
+                assert!(error.starts_with("Publishing over SFTP "), "{scheme:?}: {error}");
+            }
+        }
+        for (scheme, expected) in [
+            (ProtocolScheme::Sftp, (true, false)),
+            (ProtocolScheme::Scp, (true, false)),
+            (ProtocolScheme::Ssh, (true, false)),
+            (ProtocolScheme::Ftp, (false, true)),
+            (ProtocolScheme::Ftps, (false, true)),
+            (ProtocolScheme::Ftpes, (false, true)),
+        ] {
+            let (sftp, ftp) = CommanderService::staged_publish_acknowledgement(&json!({"accept_staged_publish_risk": true}), scheme)
+                .unwrap_or_else(|reply| panic!("{scheme:?}: {} {}", reply.status, reply.payload));
+            assert_eq!((sftp, ftp), expected, "{scheme:?}");
+        }
+    }
+
+    /// Audit 376d5f5, O14: the GUI's synchronize could not upload over SFTP
+    /// or FTP at all. The queue's plain upload carries the acknowledgement a
+    /// guarded publish needs (exclusive creation for a new file, the
+    /// approved overwrite otherwise), but a synchronize run's options never
+    /// did, so the upload guard refused every one of its uploads since it
+    /// landed - and no case ran a synchronize over such a session to see it.
+    /// A run over SFTP now answers 409 with `staged_publish_risk` until the
+    /// request carries the acceptance, exactly as the granted-folder risk
+    /// does, and the accepted run publishes through the staged mode; over
+    /// WebDAV, which the guard does not cover, the same run queues directly.
+    #[tokio::test]
+    async fn a_gui_synchronize_over_sftp_is_acknowledged_once_then_publishes_through_the_guard() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+        let local = tmp.path().join("local");
+        std::fs::create_dir(&local).unwrap();
+        std::fs::write(local.join("new.txt"), b"new").unwrap();
+        std::fs::write(local.join("existing.txt"), b"newer").unwrap();
+
+        let session = Arc::new(MockSession::new());
+        session.set_scheme(ProtocolScheme::Sftp);
+        session.add_dir("/sync");
+        session.add_file("/sync/existing.txt", b"old");
+        session.set_mtime("/sync/existing.txt", 1).await.unwrap();
+        let id = insert_remote_tab(&svc, session.clone(), &local.to_string_lossy());
+        let run = |body: Value| ApiEnvelope { method: "POST".into(), path: "/api/sync/run".into(), body };
+        let body = json!({"tab": id, "local_dir": local, "remote_dir": "/sync", "mode": "remote", "conflict": "local"});
+
+        let refused = svc.dispatch_async(run(body.clone())).await;
+        assert_eq!(refused.status, 409, "{}", refused.payload);
+        assert_eq!(refused.payload["staged_publish_risk"], true, "{}", refused.payload);
+        assert!(refused.payload["error"].as_str().unwrap_or_default().starts_with("Publishing over SFTP "), "{}", refused.payload);
+        let (tasks, _) = svc.queue.snapshot();
+        assert!(tasks.is_empty(), "an unacknowledged run queues nothing: {tasks:?}");
+        assert_eq!(session.bytes_of("/sync/new.txt"), None, "nothing was uploaded");
+        assert_eq!(session.bytes_of("/sync/existing.txt").as_deref(), Some(b"old".as_slice()));
+
+        let mut accepted = body.clone();
+        accepted["accept_staged_publish_risk"] = json!(true);
+        let queued = svc.dispatch_async(run(accepted)).await;
+        assert_eq!(queued.status, 200, "{}", queued.payload);
+        svc.queue.resume();
+        wait_for_task(&svc, "Completed").await;
+        assert_eq!(session.bytes_of("/sync/new.txt").as_deref(), Some(b"new".as_slice()), "the new file landed");
+        assert_eq!(session.bytes_of("/sync/existing.txt").as_deref(), Some(b"newer".as_slice()), "the acknowledged overwrite landed");
+
+        // WebDAV is outside the guard: the same run queues without asking and completes.
+        let dav = Arc::new(MockSession::new());
+        dav.add_dir("/sync");
+        let dav_id = insert_remote_tab(&svc, dav.clone(), &local.to_string_lossy());
+        let direct = svc.dispatch_async(run(json!({"tab": dav_id, "local_dir": local, "remote_dir": "/sync", "mode": "remote", "conflict": "local"}))).await;
+        assert_eq!(direct.status, 200, "{}", direct.payload);
+        assert!(direct.payload.get("staged_publish_risk").is_none());
+        wait_for_task(&svc, "Completed").await;
+        assert_eq!(dav.bytes_of("/sync/new.txt").as_deref(), Some(b"new".as_slice()), "the WebDAV run uploaded without asking");
+
+        // A download over the same SFTP session never uploads, so it is not asked either.
+        session.add_file("/sync/remote-only.txt", b"from remote");
+        let download = svc.dispatch_async(run(json!({"tab": id, "local_dir": local, "remote_dir": "/sync", "mode": "local"}))).await;
+        assert_eq!(download.status, 200, "{}", download.payload);
+        assert!(download.payload.get("staged_publish_risk").is_none());
+        wait_for_task(&svc, "Completed").await;
+        assert_eq!(std::fs::read(local.join("remote-only.txt")).unwrap(), b"from remote", "the download landed without the acknowledgement");
     }
 
     #[tokio::test]
@@ -26770,6 +27202,217 @@ mod tests {
         assert!(resumed.payload["error"].as_str().unwrap_or("").contains("Verified resume is not supported for granted folders"), "{}", resumed.payload);
         assert!(saf_stage_names().difference(&stages_before).next().is_none(), "a session download leaked its staging directory");
         let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    /// Audit 376d5f5, O10: granted-folder `append` downloads stage privately
+    /// and append across `LocalFs::append_from_file` without truncating
+    /// existing documents (in binary and ASCII modes and when creating a
+    /// missing target), require `accept_saf_publication_risk`, enforce the
+    /// combined `MAX_SAF_DOCUMENT_BYTES` cap, refuse non-chunked bridges with
+    /// `GRANTED_FOLDER_APPEND_UNSUPPORTED`, and keep verified `resume` refused.
+    #[tokio::test]
+    async fn saf_session_append_downloads_in_binary_and_ascii_uploads_from_saf_and_enforces_risk_and_caps() {
+        let _leak_lock = SAF_STAGE_LEAK_LOCK.lock().expect("saf stage lock");
+        let tmp = tempfile::tempdir().unwrap();
+        let bridge = Arc::new(MockBridge::with_file("log.txt", b"seed"));
+        let svc = CommanderService::new(
+            tmp.path().join("config"),
+            Arc::new(NativeLocalFs::with_saf(bridge.clone())),
+        );
+        let session = Arc::new(MockSession::new());
+        session.set_scheme(ProtocolScheme::Sftp);
+        session.add_file("/log.txt", b"-tail");
+        session.add_file("/brand-new.txt", b"created-via-append");
+        session.add_file("/mixed.txt", b"one\r\ntwo\n");
+        let id = insert_remote_tab(&svc, session.clone(), SAF_GRANTED_DIR);
+        let stages_before = saf_stage_names();
+
+        // 1. Download append into a granted folder still requires publication-risk consent.
+        let unapproved = svc
+            .dispatch_async(ApiEnvelope {
+                method: "POST".into(),
+                path: "/api/transfer/download".into(),
+                body: json!({
+                    "tab": id,
+                    "local_dir": SAF_GRANTED_DIR,
+                    "remote_dir": "/",
+                    "names": ["log.txt"],
+                    "append": true
+                }),
+            })
+            .await;
+        assert_eq!(unapproved.status, 409, "{}", unapproved.payload);
+        assert_eq!(unapproved.payload["saf_publication_risk"], true);
+        assert_eq!(bridge.bytes_of("log.txt").as_deref(), Some(b"seed".as_slice()));
+
+        // 2. Approved binary download append extends an existing granted document
+        // without asking for overwrite confirmation or truncating `seed`.
+        let appended = svc
+            .dispatch_async(ApiEnvelope {
+                method: "POST".into(),
+                path: "/api/transfer/download".into(),
+                body: json!({
+                    "tab": id,
+                    "local_dir": SAF_GRANTED_DIR,
+                    "remote_dir": "/",
+                    "names": ["log.txt"],
+                    "append": true,
+                    "accept_saf_publication_risk": true
+                }),
+            })
+            .await;
+        assert_eq!(appended.status, 200, "{}", appended.payload);
+        wait_for_task(&svc, "Completed").await;
+        assert_eq!(
+            bridge.bytes_of("log.txt").as_deref(),
+            Some(b"seed-tail".as_slice()),
+            "granted document keeps its prefix and gains the appended tail"
+        );
+
+        // 3. Download append onto a missing granted document creates it cleanly.
+        let created = svc
+            .dispatch_async(ApiEnvelope {
+                method: "POST".into(),
+                path: "/api/transfer/download".into(),
+                body: json!({
+                    "tab": id,
+                    "local_dir": SAF_GRANTED_DIR,
+                    "remote_dir": "/",
+                    "names": ["brand-new.txt"],
+                    "append": true,
+                    "accept_saf_publication_risk": true
+                }),
+            })
+            .await;
+        assert_eq!(created.status, 200, "{}", created.payload);
+        wait_for_task(&svc, "Completed").await;
+        assert_eq!(
+            bridge.bytes_of("brand-new.txt").as_deref(),
+            Some(b"created-via-append".as_slice())
+        );
+
+        // 4. ASCII download append converts line endings on the staged tail
+        // before appending onto the existing granted document.
+        bridge.add_file(&MockBridge::doc_uri("mixed.txt"), b"header:");
+        let ascii_appended = svc
+            .dispatch_async(ApiEnvelope {
+                method: "POST".into(),
+                path: "/api/transfer/download".into(),
+                body: json!({
+                    "tab": id,
+                    "local_dir": SAF_GRANTED_DIR,
+                    "remote_dir": "/",
+                    "names": ["mixed.txt"],
+                    "append": true,
+                    "transfer": "ascii",
+                    "accept_saf_publication_risk": true
+                }),
+            })
+            .await;
+        assert_eq!(ascii_appended.status, 200, "{}", ascii_appended.payload);
+        wait_for_task(&svc, "Completed").await;
+        let mut expected_mixed = b"header:".to_vec();
+        expected_mixed.extend_from_slice(&sshboss_engine::text_mode::convert_eol_bytes(
+            b"one\r\ntwo\n",
+            sshboss_engine::text_mode::EolStyle::local_native(),
+        ));
+        assert_eq!(bridge.bytes_of("mixed.txt"), Some(expected_mixed));
+
+        // 5. Combined existing + appended size exceeding MAX_SAF_DOCUMENT_BYTES
+        // refuses at enqueue time without mutating the granted document.
+        bridge
+            .reported_sizes
+            .lock()
+            .expect("m")
+            .insert(MockBridge::doc_uri("log.txt"), sshboss_platform::MAX_SAF_DOCUMENT_BYTES - 2);
+        let over_cap = svc
+            .dispatch_async(ApiEnvelope {
+                method: "POST".into(),
+                path: "/api/transfer/download".into(),
+                body: json!({
+                    "tab": id,
+                    "local_dir": SAF_GRANTED_DIR,
+                    "remote_dir": "/",
+                    "names": ["log.txt"],
+                    "append": true,
+                    "accept_saf_publication_risk": true
+                }),
+            })
+            .await;
+        assert_eq!(over_cap.status, 400, "{}", over_cap.payload);
+        assert!(
+            over_cap.payload["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("larger than a granted folder can carry"),
+            "{}",
+            over_cap.payload
+        );
+        assert_eq!(bridge.bytes_of("log.txt").as_deref(), Some(b"seed-tail".as_slice()));
+
+        // 6. A granted-folder bridge without chunked write support refuses
+        // download append with GRANTED_FOLDER_APPEND_UNSUPPORTED.
+        struct NonChunkedServiceSaf;
+        impl sshboss_platform::android::SafBridge for NonChunkedServiceSaf {
+            fn request_tree(&self) -> Result<Option<String>, PlatformError> { Ok(None) }
+            fn granted_trees(&self) -> Result<Vec<LocalRootEntry>, PlatformError> { Ok(Vec::new()) }
+            fn list_tree(&self, _u: &str) -> Result<Vec<FileEntry>, PlatformError> { Ok(Vec::new()) }
+            fn stat_uri(&self, u: &str) -> Result<FileEntry, PlatformError> { Err(PlatformError::UnsupportedUri(u.into())) }
+            fn read_uri_bytes(&self, u: &str) -> Result<Vec<u8>, PlatformError> { Err(PlatformError::UnsupportedUri(u.into())) }
+            fn write_uri_bytes(&self, _p: &str, _n: &str, _d: &[u8]) -> Result<String, PlatformError> { Ok(String::new()) }
+            fn mkdir_uri(&self, _p: &str, _n: &str) -> Result<String, PlatformError> { Ok(String::new()) }
+            fn delete_uri(&self, _u: &str) -> Result<(), PlatformError> { Ok(()) }
+            fn rename_uri(&self, _u: &str, _n: &str) -> Result<String, PlatformError> { Ok(String::new()) }
+        }
+        let non_chunked_svc = CommanderService::new(
+            tmp.path().join("config-non-chunked"),
+            Arc::new(NativeLocalFs::with_saf(Arc::new(NonChunkedServiceSaf))),
+        );
+        let non_chunked_id = insert_remote_tab(&non_chunked_svc, session.clone(), SAF_GRANTED_DIR);
+        let non_chunked_refused = non_chunked_svc
+            .dispatch_async(ApiEnvelope {
+                method: "POST".into(),
+                path: "/api/transfer/download".into(),
+                body: json!({
+                    "tab": non_chunked_id,
+                    "local_dir": SAF_GRANTED_DIR,
+                    "remote_dir": "/",
+                    "names": ["brand-new.txt"],
+                    "append": true,
+                    "accept_saf_publication_risk": true
+                }),
+            })
+            .await;
+        assert_eq!(non_chunked_refused.status, 400, "{}", non_chunked_refused.payload);
+        assert_eq!(
+            non_chunked_refused.payload["error"],
+            GRANTED_FOLDER_APPEND_UNSUPPORTED
+        );
+
+        // 7. Verified resume remains refused for granted folders.
+        let resume_refused = svc
+            .dispatch_async(ApiEnvelope {
+                method: "POST".into(),
+                path: "/api/transfer/download".into(),
+                body: json!({
+                    "tab": id,
+                    "local_dir": SAF_GRANTED_DIR,
+                    "remote_dir": "/",
+                    "names": ["brand-new.txt"],
+                    "resume": true,
+                    "accept_best_effort_resume_risk": true
+                }),
+            })
+            .await;
+        assert_eq!(resume_refused.status, 400, "{}", resume_refused.payload);
+        assert_eq!(
+            resume_refused.payload["error"],
+            VERIFIED_RESUME_UNSUPPORTED_FOR_GRANTED_FOLDERS
+        );
+        assert!(
+            saf_stage_names().difference(&stages_before).next().is_none(),
+            "granted-folder append leaked a staging directory"
+        );
     }
 
     /// A version-specific S3 copy still requires publication-risk consent;

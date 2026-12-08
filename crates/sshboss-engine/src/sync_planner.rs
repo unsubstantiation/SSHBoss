@@ -234,6 +234,9 @@ pub struct SyncOptions {
     pub file_mask: FileMask,
     /// The user acknowledged the staged SFTP publish (see `TransferFlags::sftp_risky_publish`).
     pub sftp_risky_publish: bool,
+    /// The same acknowledgement for FTP(S) sessions (see `TransferFlags::ftp_risky_publish`),
+    /// which a synchronize over FTP needs the way a put does.
+    pub ftp_risky_publish: bool,
     /// Optional per-task cancellation flag for GUI queue / session teardown.
     pub cancel_flag: Option<Arc<AtomicBool>>,
 }
@@ -254,6 +257,7 @@ impl Default for SyncOptions {
             speed_kbytes_per_sec: None,
             file_mask: FileMask::default(),
             sftp_risky_publish: false,
+            ftp_risky_publish: false,
             cancel_flag: None,
         }
     }
@@ -1213,6 +1217,7 @@ pub async fn apply_sync_plan(
         permissions: opts.permissions,
         speed_kbytes_per_sec: opts.speed_kbytes_per_sec,
         sftp_risky_publish: opts.sftp_risky_publish,
+        ftp_risky_publish: opts.ftp_risky_publish,
         cancel_flag: opts.cancel_flag.clone(),
         ..TransferFlags::default()
     };

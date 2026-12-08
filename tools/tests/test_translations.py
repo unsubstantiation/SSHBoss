@@ -9,10 +9,61 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from compile_translations import (generate, ROOT, OUTPUT, load_catalogs,
                                   gui_page, GUI_PAGE, GUI_DIRECTORY, GUI_SCRIPTS,
-                                  check_gui_coverage, check_cli_coverage)
+                                  check_gui_coverage, check_cli_coverage,
+                                  rust_cli_messages, rust_cli_messages_in, rust_cli_paths)
 
 
 class TranslationTests(unittest.TestCase):
+    def test_rust_cli_messages_are_read_the_way_rustc_reads_them(self):
+        """Audit 376d5f5, O13: the console's keys are read from the Rust sources.
+
+        A key may be split over adjacent literals the compiler concatenates,
+        may carry escapes, may come through `tr`, `trp`, `translate` or
+        `translate_with`, and the help table is data that reaches `tr` through
+        a variable; a lookup inside the tests module is not a message.
+        """
+        source = (
+            'const SCRIPT_COMMAND_HELPS: &[(&str, &str)] = &[\n'
+            '    ("cp", "cp <source> [ <source>... ] <target>\\n  Copies files."),\n'
+            '    ("edit", "edit <file>\\n  Downloads the file."\n'
+            '             " Saving needs an acknowledgement."),\n'
+            '];\n'
+            'fn f(&self) {\n'
+            '    self.tr("Plain");\n'
+            '    self.trp("Joined " "with " "{x}", &[("x", "1")]);\n'
+            '    let m = translate(CatalogDomain::Cli, &locale, "Esc\\"aped\\nline");\n'
+            '    let w = translate_with(CatalogDomain::Cli, &locale, "Third", &values);\n'
+            '}\n'
+            '#[cfg(test)]\n'
+            'mod console_sink_tests { fn g(&self) { self.tr("Only a probe"); } }\n'
+        )
+        self.assertEqual(
+            rust_cli_messages_in(source),
+            {'Plain', 'Joined with {x}', 'Esc"aped\nline', 'Third',
+             'cp <source> [ <source>... ] <target>\n  Copies files.',
+             'edit <file>\n  Downloads the file. Saving needs an acknowledgement.'},
+        )
+
+    def test_the_rust_console_sources_are_found_and_all_their_messages_catalogued(self):
+        """The real tree: the two Rust users of the CLI catalog are seen, the
+        scan is not empty, and every key is in the English catalog (the
+        coverage check itself runs in test_checked_in_table_is_current)."""
+        paths = [path.relative_to(ROOT).as_posix() for path in rust_cli_paths()]
+        self.assertIn('crates/sshboss-engine/src/script.rs', paths)
+        self.assertIn('crates/sshboss-engine/src/url_and_raw.rs', paths)
+        self.assertNotIn('crates/sshboss-i18n/src/lib.rs', paths, "the catalog holder is not a user")
+        messages = rust_cli_messages()
+        self.assertGreater(len(messages), 100, "the scan reads the interpreter's messages")
+        self.assertIn("The value of 'transfer' must be binary, ascii or automatic.", messages)
+        self.assertIn('edit <file>\n  Downloads the file, opens it in the configured editor and\n'
+                      '  uploads it back when it changed. Saving an existing file over\n'
+                      "  SFTP needs 'option sftpriskypublish on' and over FTP 'option\n"
+                      "  ftpriskypublish on', as a 'put' does.", messages, "the help table is read")
+        catalogs = load_catalogs(ROOT / 'source/linux/locales')
+        for locale in ('es', 'de', 'fr'):
+            for message in messages:
+                self.assertIn(message, catalogs[locale], f'{locale} carries every console key')
+
     def test_checked_in_table_is_current(self):
         if not OUTPUT.exists():
             self.skipTest('Translations.inc absent in pure-Rust build')

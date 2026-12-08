@@ -95,7 +95,7 @@
           "wayland-compatibility": "tools/tests/test_wayland_compatibility.py - the Wayland compatibility guard and its own regressions: it has to find a display-session decision that reads DISPLAY alone, a terminal candidate that does not say which display server it draws on, an X11-only or Wayland-only helper program, a desktop entry no compositor can complete, and the console and graphical detections disagreeing - and it has to stay quiet about the same constructs when the other half of the answer is in view. The real tree is one of its cases.",
           "platform-linux": "Linux host tests cover private filesystem helpers and configuration directory lookup.",
           "engine-dav-ascii": "Conditional ASCII upload via engine and loopback WebDAV, including stale ETag refusal; exercised in Linux CI.",
-          "engine-ftp-ascii": "Loopback FTP STOU text upload through the engine, including conversion, progress and refusal of conflicting destination guards.",
+          "engine-ftp-ascii": "Loopback FTP STOU text upload through the engine, including conversion, progress and refusal of conflicting destination guards, and the console's acknowledgement: a `put` over FTP adopted into the interpreter is refused until `option ftpriskypublish on`, the SFTP switch is refused by name, and the acknowledged put publishes through the staged mode. The console case is `console_put_over_ftp_takes_its_acknowledgement_from_option_ftpriskypublish`.",
           "engine-conditional-resume": "crates/sshboss-engine/tests/ordinary_conditional_resume.rs - loopback WebDAV and S3 conditional prefix comparison, stale and weak ETag refusal, concurrent source change and direct partial refusal.",
           "engine-watcher": "crates/sshboss-engine/src/keepuptodate.rs - native watcher installation failure injected into the engine and timed fallback synchronization against a local destination.",
           "engine-xml": "crates/sshboss-engine/src/xml_log.rs - XML and text logging unit tests, including multiple credential-bearing URLs in failure messages, and the censor's own cases: secret settings by name in every spelling, the word after a bare secret switch, and a called command's output redacted.",
@@ -117,7 +117,9 @@
           "native-listeners": "tools/tests/test_native_listeners.py - the idle GUI's activation record and process tree: one private loopback listener, unauthenticated HTTP and activation refused, and every descendant held to loopback-only listeners; the cases build a synthetic /proc tree, and the check itself runs against the packaged window.",
           "automation-actions": "tools/tests/test_automation_actions.py - every action the channel document names must match a (method, path) arm the service dispatches, so a renamed route fails instead of leaving the document describing an API that no longer exists.",
           "automation-wrappers": "tools/tests/test_automation_wrappers.py - the Windows step that launches the packaged window and speaks to it through both shipped clients stays wired, the clients keep their guards (API-only path, GET/POST, loopback, 1 MiB cap), the harness retries only the service's own 'busy' answer and reports the reason the service gave. Repo state: it reads the harness, not a Windows run.",
-          "android-manifest": "tools/tests/test_android_application_id.py - the generated Android project as tools/prepare_android_project.py writes it: the application id and its single definition, the native bridge copied and registered, the outgoing share provider private and the prepare step idempotent, the foreground service's data-sync type, timeout and resume intent, the devtools gate, and one ACTION_VIEW intent filter (DEFAULT plus BROWSABLE) for exactly the schemes url_registration::SCHEMES accepts and never http or https - pinned against the Python list by parity with the Rust constant and against the generated manifest after two preparation runs. These cases prove the text the APK is built from; they do not prove a device resolves the filter, which needs a tap on a running system."
+          "android-manifest": "tools/tests/test_android_application_id.py - the generated Android project as tools/prepare_android_project.py writes it: the application id and its single definition, the native bridge copied and registered, the outgoing share provider private and the prepare step idempotent, the foreground service's data-sync type, timeout and resume intent, the devtools gate, and one ACTION_VIEW intent filter (DEFAULT plus BROWSABLE) for exactly the schemes url_registration::SCHEMES accepts and never http or https - pinned against the Python list by parity with the Rust constant and against the generated manifest after two preparation runs. These cases prove the text the APK is built from; they do not prove a device resolves the filter, which needs a tap on a running system.",
+          "engine-script-unit": "crates/sshboss-engine/src/script.rs - the script interpreter's own unit cases (the `console_sink_tests` module): the console sink and the option parsing, including `option ftpriskypublish` taking on/off, reading back and keeping its value on a refused input. No case is platform-gated, so the same cases run in the Windows and Android jobs. The option case is `option_ftpriskypublish_takes_on_and_off_and_reads_back`.",
+          "i18n-plurals": "crates/sshboss-i18n/src/lib.rs - the catalog crate's own cases: locale normalization, the CLI/GUI domain split, placeholder and key parity of the four catalogs, the yes/no letters, and since audit 376d5f5 (O8) the CLDR cardinal plural rules: the shipped languages' rules, every category reachable in the languages that use it (Welsh and Arabic for all six, Russian, Polish, Czech, Hebrew, Romanian, Slovenian, Lithuanian, Irish), the operands read from a printed decimal, the category names, a per-category form table with other-then-one fallback, and the two-form shorthand."
         },
         "not_runnable": {
           "live-curl": "argv-driven: needs a `sshboss` binary, but crates/sshboss-cli does not exist and test_gui_distribution.py forbids it",
@@ -185,7 +187,7 @@
           "wayland-compatibility": "tools/tests/test_wayland_compatibility.py - the Wayland compatibility guard and its own regressions: it has to find a display-session decision that reads DISPLAY alone, a terminal candidate that does not say which display server it draws on, an X11-only or Wayland-only helper program, a desktop entry no compositor can complete, and the console and graphical detections disagreeing - and it has to stay quiet about the same constructs when the other half of the answer is in view. The real tree is one of its cases.",
           "platform-linux": "crates/sshboss-platform/src/linux.rs - the POSIX platform layer. A Windows build compiles none of these cases: the file is Linux-only.",
           "engine-dav-ascii": "Conditional ASCII upload via engine and loopback WebDAV, including stale ETag refusal; exercised in Windows CI.",
-          "engine-ftp-ascii": "Loopback FTP STOU text upload through the engine, including conversion, progress and refusal of conflicting destination guards.",
+          "engine-ftp-ascii": "Loopback FTP STOU text upload through the engine, including conversion, progress and refusal of conflicting destination guards, and the console's acknowledgement: a `put` over FTP adopted into the interpreter is refused until `option ftpriskypublish on`, the SFTP switch is refused by name, and the acknowledged put publishes through the staged mode. The console case is `console_put_over_ftp_takes_its_acknowledgement_from_option_ftpriskypublish`.",
           "engine-conditional-resume": "crates/sshboss-engine/tests/ordinary_conditional_resume.rs - loopback WebDAV and S3 conditional prefix comparison, stale and weak ETag refusal, concurrent source change and direct partial refusal.",
           "engine-watcher": "crates/sshboss-engine/src/keepuptodate.rs - native watcher installation failure injected into the engine and timed fallback synchronization against a local destination.",
           "engine-xml": "crates/sshboss-engine/src/xml_log.rs - XML and text logging unit tests, including multiple credential-bearing URLs in failure messages, and the censor's own cases: secret settings by name in every spelling, the word after a bare secret switch, and a called command's output redacted.",
@@ -208,7 +210,9 @@
           "automation-actions": "tools/tests/test_automation_actions.py - every action the channel document names must match a (method, path) arm the service dispatches, so a renamed route fails instead of leaving the document describing an API that no longer exists.",
           "android-manifest": "tools/tests/test_android_application_id.py - the generated Android project as tools/prepare_android_project.py writes it: the application id and its single definition, the native bridge copied and registered, the outgoing share provider private and the prepare step idempotent, the foreground service's data-sync type, timeout and resume intent, the devtools gate, and one ACTION_VIEW intent filter (DEFAULT plus BROWSABLE) for exactly the schemes url_registration::SCHEMES accepts and never http or https - pinned against the Python list by parity with the Rust constant and against the generated manifest after two preparation runs. These cases prove the text the APK is built from; they do not prove a device resolves the filter, which needs a tap on a running system.",
           "windows-native-listeners": "tools/check_windows_native_listeners.ps1 - the Windows listener check that tools/windows_container_gui_smoke.ps1 invokes three times against the running window in the Windows job's vault smoke step: the activation record's owner-only DACL, 127.0.0.1 endpoint and 64-hex token, the window owning exactly one listener on that port, every process in the GUI tree (walked through Win32_Process parent links, WebView2 helpers included) listening on loopback only, and the unauthenticated HTTP and wrong-token ACTIVATE probes meeting silence. Its cases are its refusals. Green in master run 47619120481 at 8d1cbc6; it has no live-child case and no single-call sampling window.",
-          "platform-console": "crates/sshboss-platform/tests/console_handling.rs - the Windows console half of the watch loops' interrupt handling: `install_cli_signal_handlers` is called on the runner itself and must report no handler it could not install; a refusal would be the product's own sentence. Windows-only (the file is cfg(windows)); audit b09a993, H5."
+          "platform-console": "crates/sshboss-platform/tests/console_handling.rs - the Windows console half of the watch loops' interrupt handling: `install_cli_signal_handlers` is called on the runner itself and must report no handler it could not install; a refusal would be the product's own sentence. Windows-only (the file is cfg(windows)); audit b09a993, H5.",
+          "engine-script-unit": "crates/sshboss-engine/src/script.rs - the script interpreter's own unit cases (the `console_sink_tests` module): the console sink and the option parsing, including `option ftpriskypublish` taking on/off, reading back and keeping its value on a refused input. No case is platform-gated, so the same cases run in the Windows and Android jobs. The option case is `option_ftpriskypublish_takes_on_and_off_and_reads_back`.",
+          "i18n-plurals": "crates/sshboss-i18n/src/lib.rs - the catalog crate's own cases: locale normalization, the CLI/GUI domain split, placeholder and key parity of the four catalogs, the yes/no letters, and since audit 376d5f5 (O8) the CLDR cardinal plural rules: the shipped languages' rules, every category reachable in the languages that use it (Welsh and Arabic for all six, Russian, Polish, Czech, Hebrew, Romanian, Slovenian, Lithuanian, Irish), the operands read from a printed decimal, the category names, a per-category form table with other-then-one fallback, and the two-form shorthand."
         },
         "not_runnable": {
           "engine-kerberos": "Linux-only: the test file is `#![cfg(target_os = \"linux\")]`, so it compiles to zero tests in the Windows job's `cargo test --workspace`, and no Windows step builds the KDC and privileged sshd fixture the case needs",
@@ -297,12 +301,14 @@
           "platform-signals": "crates/sshboss-platform/tests/signal_handling.rs - process-isolated Unix signal tests for interrupted and resize flags and restored SIGINT/SIGTERM default dispositions.",
           "engine-xml": "crates/sshboss-engine/src/xml_log.rs - XML and text logging unit tests, including multiple credential-bearing URLs in failure messages, and the censor's own cases: secret settings by name in every spelling, the word after a bare secret switch, and a called command's output redacted.",
           "engine-dav-ascii": "Conditional ASCII upload via engine and loopback WebDAV, including stale ETag refusal; exercised in Linux CI.",
-          "engine-ftp-ascii": "Loopback FTP STOU text upload through the engine, including conversion, progress and refusal of conflicting destination guards.",
+          "engine-ftp-ascii": "Loopback FTP STOU text upload through the engine, including conversion, progress and refusal of conflicting destination guards, and the console's acknowledgement: a `put` over FTP adopted into the interpreter is refused until `option ftpriskypublish on`, the SFTP switch is refused by name, and the acknowledged put publishes through the staged mode. The console case is `console_put_over_ftp_takes_its_acknowledgement_from_option_ftpriskypublish`.",
           "engine-conditional-resume": "crates/sshboss-engine/tests/ordinary_conditional_resume.rs - loopback WebDAV and S3 conditional prefix comparison, stale and weak ETag refusal, concurrent source change and direct partial refusal.",
           "engine-vault-staging": "crates/sshboss-engine/src/vault_staging.rs - a staged private key whose public half cannot be read is recorded with its reason and drained, and TLS material is committed atomically with the session that will use it.",
           "engine-vault-material": "crates/sshboss-engine/src/vault_material.rs - decrypted material that cannot be removed is kept for the service to report, recovery removes only abandoned stages, a stage dropped without a coordinator still removes its own material, and recovery leaves a live other process alone.",
           "android-manifest": "tools/tests/test_android_application_id.py - the generated Android project as tools/prepare_android_project.py writes it: the application id and its single definition, the native bridge copied and registered, the outgoing share provider private and the prepare step idempotent, the foreground service's data-sync type, timeout and resume intent, the devtools gate, and one ACTION_VIEW intent filter (DEFAULT plus BROWSABLE) for exactly the schemes url_registration::SCHEMES accepts and never http or https - pinned against the Python list by parity with the Rust constant and against the generated manifest after two preparation runs. These cases prove the text the APK is built from; they do not prove a device resolves the filter, which needs a tap on a running system.",
-          "android-listeners": "tools/tests/test_android_listeners.py - the Android listener check's own cases: addresses decoded from little-endian words, an idle app with only outbound sockets passing, the reversed fixture port proving the tables were read, a loopback listener still failing an idle app, a routable listener named as routable, IPv6 attributed the same way, the UID from the package manager, a similar package name not matched, the processes holding the UID named in the evidence line, and a table showing none refused. The tool itself (tools/check_android_listeners.py) runs on master's emulator from android_emulator_smoke.sh and android_release_launch_check.sh."
+          "android-listeners": "tools/tests/test_android_listeners.py - the Android listener check's own cases: addresses decoded from little-endian words, an idle app with only outbound sockets passing, the reversed fixture port proving the tables were read, a loopback listener still failing an idle app, a routable listener named as routable, IPv6 attributed the same way, the UID from the package manager, a similar package name not matched, the processes holding the UID named in the evidence line, and a table showing none refused. The tool itself (tools/check_android_listeners.py) runs on master's emulator from android_emulator_smoke.sh and android_release_launch_check.sh.",
+          "engine-script-unit": "crates/sshboss-engine/src/script.rs - the script interpreter's own unit cases (the `console_sink_tests` module): the console sink and the option parsing, including `option ftpriskypublish` taking on/off, reading back and keeping its value on a refused input. No case is platform-gated, so the same cases run in the Windows and Android jobs. The option case is `option_ftpriskypublish_takes_on_and_off_and_reads_back`.",
+          "i18n-plurals": "crates/sshboss-i18n/src/lib.rs - the catalog crate's own cases: locale normalization, the CLI/GUI domain split, placeholder and key parity of the four catalogs, the yes/no letters, and since audit 376d5f5 (O8) the CLDR cardinal plural rules: the shipped languages' rules, every category reachable in the languages that use it (Welsh and Arabic for all six, Russian, Polish, Czech, Hebrew, Romanian, Slovenian, Lithuanian, Irish), the operands read from a printed decimal, the category names, a per-category form table with other-then-one fallback, and the two-form shorthand. Runs in the job's Linux host step alongside the platform crate since audit 376d5f5 (O8); it does not prove the Android runtime behaves like it."
         },
         "not_runnable": {
           "engine-kerberos": "the case is #[ignore]d and only tools/live_kerberos_ci.sh runs it, after building a KDC and a privileged sshd; no Android step does, so the Android job's `cargo test -p sshboss-engine` compiles the file and skips the case, and a device has no realm to talk to",
@@ -807,20 +813,23 @@
       }
     },
     "option": {
-      "status": "partial",
-      "notes": "echo, batch (on/off/abort/continue), confirm, resume, transfer (binary/ascii/automatic), include/exclude (one mask, setting either clears the other, 'clear' resets), synchdelete, sftpriskypublish ('option sftpriskypublish on' acknowledges the staged SFTP publish for overwriting uploads through put/synchronize/keepuptodate; the default stays refused), failonnomatch, reconnecttime (seconds or off, with automatic reconnect), editor, editmaxsize, and a listing when called with no name. Option and value names may be abbreviated when the abbreviation is unambiguous; masks, programs and numbers are never abbreviated. 'option preset <name>' selects a transfer preset for the following transfers, 'option preset off' disables presets for the session and a missing preset name fails loudly; 'savesession -preset=' persists the preset with the site, which loads it when opened, both directions covered by the script suite and the live WebDAV preset roundtrip. (live-dav and script need a `sshboss` binary this repo does not build, so no platform has runnable evidence, and this stays partial until a runnable suite covers it.)",
+      "status": "verified",
+      "notes": "echo, batch (on/off/abort/continue), confirm, resume, transfer (binary/ascii/automatic), include/exclude (one mask, setting either clears the other, 'clear' resets), synchdelete, sftpriskypublish ('option sftpriskypublish on' acknowledges the staged SFTP publish for overwriting uploads through put/synchronize/keepuptodate/edit; the default stays refused), ftpriskypublish ('option ftpriskypublish on' is the same acknowledgement for FTP(S) sessions, whose uploads have their own staged mode: the engine refuses the SFTP switch by name there, the refusal names the FTP switch, and it reaches put/synchronize/keepuptodate/edit the same way; since audit 376d5f5 (O7), when the FTP edit case found the console had no acknowledgement to give an FTP publish; the bare prefix 'f' now matches two options, 'fa' and 'ft' stay unique), failonnomatch, reconnecttime (seconds or off, with automatic reconnect), editor, editmaxsize, and a listing when called with no name. Option and value names may be abbreviated when the abbreviation is unambiguous; masks, programs and numbers are never abbreviated. 'option preset <name>' selects a transfer preset for the following transfers, 'option preset off' disables presets for the session and a missing preset name fails loudly; 'savesession -preset=' persists the preset with the site, which loads it when opened, both directions covered by the script suite and the live WebDAV preset roundtrip. The option handling is covered by engine-script (the resume values and modes, the presets and their switches, the preset store round trip), engine-script-unit (the ftpriskypublish parse) and engine-ftp-ascii (the acknowledged console put) on linux, windows and android; the retired script and live-dav suites, which the row once cited, need a `sshboss` binary this repo does not build and are not runnable on any platform. Since audit 376d5f5 (O12), engine-script's test_transfer_preset_drives_ascii_and_loads_with_the_site_over_webdav drives a named preset's ASCII upload against the loopback WebDAV server, automatic per-item host+mask matching without leaking onto sibling files, a stored site's '-preset=' loading when opened via 'sessions', and fail-closed refusal when a site's stored preset has been deleted or when '-preset=off' disables presets.",
       "verified_on": {
         "linux": [
-          "script",
-          "live-dav"
+          "engine-script",
+          "engine-script-unit",
+          "engine-ftp-ascii"
         ],
         "windows": [
-          "script",
-          "live-dav"
+          "engine-script",
+          "engine-script-unit",
+          "engine-ftp-ascii"
         ],
         "android": [
-          "script",
-          "live-dav"
+          "engine-script",
+          "engine-script-unit",
+          "engine-ftp-ascii"
         ]
       }
     },
@@ -1328,20 +1337,13 @@
   "sshboss_additions": [
     {
       "name": "lock / unlock / property",
-      "status": "partial",
-      "notes": "WebDAV locks and dead properties, covered by LiveDavTest.py against a server that implements LOCK/UNLOCK/PROPPATCH and by the unit suite's XML checks: 'lock <file> [-timeout=SECONDS]' takes an exclusive write lock and remembers its token, every later upload, delete and move of that path carries the token in the If header, 'unlock <file>' releases it, and 'property <file> -get=NAME | -set=NAME=VALUE' reads and writes one dead property in this client's own namespace. Upstream's WebDAV backend has no LOCK, UNLOCK or PROPPATCH at all, so these are SSHBoss commands; a server that does not implement one answers 405 and the command says so. (The retired `live-dav` and `unit` suites need a `sshboss` binary this repo does not build and have no build target, so those two citations stay pointers rather than evidence. The protocol underneath them is not a pointer: `proto-dav-s3` drives LOCK, UNLOCK and dead properties against a mock server that implements them, and `proto-webdav` pins the RFC 4918 If-header and lock-token XML a later request carries the token in, both in every job. Since audit 32e1974 (N4) the command wiring has a runnable suite too: `test_lock_unlock_property_and_etag_run_against_a_webdav_server` runs `lock`, `property` and `unlock` through the interpreter against the stdlib WebDAV fixture, which implements all three - the lock names the path and its token, a second session's tokenless write meets the server's 423 while the interpreter's own upload carries the token it kept, a second lock meets the server's refusal, the dead property is set and read back, and the unlock frees the path for the second session's write (`engine-script`, Linux, Windows and the Android job's host). What remains: the 405 a server that implements none of them gives, and a delete or a move under a lock.)",
+      "status": "verified",
+      "notes": "WebDAV locks and dead properties, covered by LiveDavTest.py against a server that implements LOCK/UNLOCK/PROPPATCH and by the unit suite's XML checks: 'lock <file> [-timeout=SECONDS]' takes an exclusive write lock and remembers its token, every later upload, delete and move of that path carries the token in the If header, 'unlock <file>' releases it, and 'property <file> -get=NAME | -set=NAME=VALUE' reads and writes one dead property in this client's own namespace. Upstream's WebDAV backend has no LOCK, UNLOCK or PROPPATCH at all, so these are SSHBoss commands; a server that does not implement one answers 405 and the command says so. (The retired `live-dav` and `unit` suites need a `sshboss` binary this repo does not build and have no build target, so those two citations stay pointers rather than evidence. The protocol underneath them is not a pointer: `proto-dav-s3` drives LOCK, UNLOCK and dead properties against a mock server that implements them, and `proto-webdav` pins the RFC 4918 If-header and lock-token XML a later request carries the token in, both in every job. Since audit 32e1974 (N4) the command wiring has a runnable suite too: `test_lock_unlock_property_and_etag_run_against_a_webdav_server` runs `lock`, `property` and `unlock` through the interpreter against the stdlib WebDAV fixture, which implements all three - the lock names the path and its token, a second session's tokenless write meets the server's 423 while the interpreter's own upload carries the token it kept, a second lock meets the server's refusal, the dead property is set and read back, and the unlock frees the path for the second session's write (`engine-script`, Linux, Windows and the Android job's host). Since audit 376d5f5 (O4) those are covered too: `test_etag_conditions_and_locks_reach_requests_and_a_server_without_locks_answers_405` deletes and moves under its own lock through the interpreter, meets 423 for a stranger's move under it and for its own delete and move under a lock it holds no token for, and against a second fixture started with `SSHBOSS_TEST_NO_LOCK=1` gets 405 from `lock`, `unlock` and `property -set`, each said by the command (`engine-script`).)",
       "source": [
         "crates/sshboss-proto/src/webdav.rs",
         "crates/sshboss-engine/src/script.rs"
       ],
       "checks": {
-        "live-dav": [
-          "test_webdav_lock_makes_the_other_writer_wait",
-          "test_webdav_dead_property_roundtrip"
-        ],
-        "unit": [
-          "TestDavLockAndPropertyXml"
-        ],
         "proto-dav-s3": [
           "webdavs_spki_pinning_locks_etags_and_properties_round_trip"
         ],
@@ -1349,27 +1351,22 @@
           "dav_if_header_and_xml_helpers_match_rfc4918"
         ],
         "engine-script": [
-          "test_lock_unlock_property_and_etag_run_against_a_webdav_server"
+          "test_lock_unlock_property_and_etag_run_against_a_webdav_server",
+          "test_etag_conditions_and_locks_reach_requests_and_a_server_without_locks_answers_405"
         ]
       },
       "verified_on": {
         "linux": [
-          "live-dav",
-          "unit",
           "proto-dav-s3",
           "proto-webdav",
           "engine-script"
         ],
         "windows": [
-          "live-dav",
-          "unit",
           "proto-dav-s3",
           "proto-webdav",
           "engine-script"
         ],
         "android": [
-          "live-dav",
-          "unit",
           "proto-dav-s3",
           "proto-webdav",
           "engine-script"
@@ -1616,8 +1613,8 @@
     },
     {
       "name": "etag",
-      "status": "partial",
-      "notes": "'etag <file> -match=ETAG | -nomatch=ETAG' records an If-Match or If-None-Match precondition with the session, '-get' asks the server for the path's ETag with a Depth-0 PROPFIND and prints it, and '-clear' forgets a recorded one. A recorded precondition travels in the If header of every later upload, delete and move of that path, in the same condition list as a lock token, and the tag is re-quoted on the way out because the command splitter has already taken the quotes 'etag -get' printed off it. Exactly one action per call is required, '*' is refused rather than sent as a tag nothing matches, and a session whose protocol has no ETags - the SSH engines, FTP, S3 - is refused by name instead of recording a precondition nothing would compare. The If header it produces, the tag it refuses, the 412 a stale one earns and the refusal on a protocol with no entity tags are covered by unit, live-dav and live-sftp; dav.etag-preconditions is the capability row. (The retired `live-dav`, `live-sftp` and `unit` suites need a `sshboss` binary this repo does not build or have no build target. Since audit 32e1974 (N4) the command has a runnable suite: `test_lock_unlock_property_and_etag_run_against_a_webdav_server` runs `etag -get` against the stdlib WebDAV fixture and reads the quoted tag, records it with `-match=`, and reads the answer for a path that is not there (`engine-script`, Linux, Windows and the Android job's host). What remains: `-nomatch=` and `-clear`, and a recorded precondition reaching a real request's If header through the command rather than the proto suite.)",
+      "status": "verified",
+      "notes": "'etag <file> -match=ETAG | -nomatch=ETAG' records an If-Match or If-None-Match precondition with the session, '-get' asks the server for the path's ETag with a Depth-0 PROPFIND and prints it, and '-clear' forgets a recorded one. A recorded precondition travels in the If header of every later upload, delete and move of that path, in the same condition list as a lock token, and the tag is re-quoted on the way out because the command splitter has already taken the quotes 'etag -get' printed off it. Exactly one action per call is required, '*' is refused rather than sent as a tag nothing matches, and a session whose protocol has no ETags - the SSH engines, FTP, S3 - is refused by name instead of recording a precondition nothing would compare. The If header it produces, the tag it refuses, the 412 a stale one earns and the refusal on a protocol with no entity tags are covered by the proto suite's If-header case and, through the command, by `engine-script`; dav.etag-preconditions is the capability row. (The retired `live-dav`, `live-sftp` and `unit` suites need a `sshboss` binary this repo does not build or have no build target. Since audit 32e1974 (N4) the command has a runnable suite: `test_lock_unlock_property_and_etag_run_against_a_webdav_server` runs `etag -get` against the stdlib WebDAV fixture and reads the quoted tag, records it with `-match=`, and reads the answer for a path that is not there (`engine-script`, Linux, Windows and the Android job's host). Since audit 376d5f5 (O4) those are covered too: `test_etag_conditions_and_locks_reach_requests_and_a_server_without_locks_answers_405` records a stale `-match=` through the command and meets the fixture's 412 on an upload and on a delete, clears it and uploads again, records the current tag under `-nomatch=` and is refused the overwrite while a stale one is allowed, and clears that too (`engine-script`, Linux, Windows and the Android job's host).)",
       "source": [
         "crates/sshboss-engine/src/script.rs",
         "crates/sshboss-proto/src/webdav.rs",
@@ -1628,27 +1625,25 @@
       ],
       "verified_on": {
         "linux": [
-          "live-dav",
-          "live-sftp",
-          "unit",
-          "engine-script"
+          "engine-script",
+          "proto-webdav"
         ],
         "windows": [
-          "live-dav",
-          "live-sftp",
-          "unit",
-          "engine-script"
+          "engine-script",
+          "proto-webdav"
         ],
         "android": [
-          "live-dav",
-          "live-sftp",
-          "unit",
-          "engine-script"
+          "engine-script",
+          "proto-webdav"
         ]
       },
       "checks": {
         "engine-script": [
-          "test_lock_unlock_property_and_etag_run_against_a_webdav_server"
+          "test_lock_unlock_property_and_etag_run_against_a_webdav_server",
+          "test_etag_conditions_and_locks_reach_requests_and_a_server_without_locks_answers_405"
+        ],
+        "proto-webdav": [
+          "dav_if_header_and_xml_helpers_match_rfc4918"
         ]
       }
     },
@@ -1955,7 +1950,7 @@
           "service"
         ]
       },
-      "gap": "Since audit 49700ea (L1) recursive SCP D/E wire streams are implemented and verified on Linux end to end: the service case opens an SCP tab against the upstream suite's `TestSftpServer.py`, which execs the real OpenSSH `scp` for both roles, and reads the fixture's exec log to show the GUI download ran one `find` and one `scp -r -f` and the upload one `mkdir` of the destination itself and one `scp -r -t`, the nested directories made by the sink from the stream's records - nested directories, a multi-chunk file and `-p` times landed, a local link refused the upload before anything was made or sent remotely (the tree is inspected first, so a refused tree leaves no empty directory and no exec behind), a remote link kept the download on the walk, a directory record the sink refused made the real source skip that subtree and go on, and an upload into an existing destination was refused. The proto unit cases drive both drivers at each other over a duplex and the record rules on records alone, on every platform. The session dials again for every call, so its idle connection is closed by design; the service's lost-connection poll now reads that as no loss - the live case found the tab marked disconnected before its first transfer. What remains: the live case is Linux-only (the fixture spawns `/usr/bin/python3` and the OpenSSH binary), so Windows cites the unit cases only, and Android's host - a Linux host that runs the proto and engine suites - cited the unit cases only too until audit 32e1974 (N5): the signed Android job now runs the live case as well, with `SSHBOSS_LIVE_SCP=1` and `--require-one-test` after its paramiko install, so Android cites `service` too, and its first run is the next master Android run (recorded in the 32e1974 audit); the stream is offered for binary-mode trees into a fresh destination, so text-mode trees and merges keep the per-file walk; resume stays refused; and no third-party server or device has been tried. Since audit 6908e41 (M2) the sink gives a directory its time through the platform's own `apply_local_file_mtime`, which opens the directory for writing: the first Windows run of these cases (47839026132, after #216's engine failure had hidden them) failed on the fixture setting a time through a read-only handle, which Windows refuses and Unix allows, and the sink's directory time had been dropped the same way there (`File::open` on a directory is refused on Windows), silently. The file time lands through the stage's write handle on both; the platform case `a_modification_time_lands_on_a_file_and_on_a_directory` runs on every host that runs the platform crate.",
+      "gap": "Since audit 49700ea (L1) recursive SCP D/E wire streams are implemented and verified on Linux end to end: the service case opens an SCP tab against the upstream suite's `TestSftpServer.py`, which execs the real OpenSSH `scp` for both roles, and reads the fixture's exec log to show the GUI download ran one `find` and one `scp -r -f` and the upload one `mkdir` of the destination itself and one `scp -r -t`, the nested directories made by the sink from the stream's records - nested directories, a multi-chunk file and `-p` times landed, a local link refused the upload before anything was made or sent remotely (the tree is inspected first, so a refused tree leaves no empty directory and no exec behind), a remote link kept the download on the walk, a directory record the sink refused made the real source skip that subtree and go on, and an upload into an existing destination was refused. The proto unit cases drive both drivers at each other over a duplex and the record rules on records alone, on every platform. The session dials again for every call, so its idle connection is closed by design; the service's lost-connection poll now reads that as no loss - the live case found the tab marked disconnected before its first transfer. What remains: the live case is Linux-only (the fixture spawns `/usr/bin/python3` and the OpenSSH binary), so Windows cites the unit cases only, and Android's host - a Linux host that runs the proto and engine suites - cited the unit cases only too until audit 32e1974 (N5): the signed Android job now runs the live case as well, with `SSHBOSS_LIVE_SCP=1` and `--require-one-test` after its paramiko install, so Android cites `service` too - its first run was the signed job of master run 47884353719 on `376d5f5`, green at the step `Run the live SCP tree case against the real scp on this host`; the stream is offered for binary-mode trees into a fresh destination, so text-mode trees and merges keep the per-file walk; resume stays refused; and no third-party server or device has been tried. Since audit 6908e41 (M2) the sink gives a directory its time through the platform's own `apply_local_file_mtime`, which opens the directory for writing: the first Windows run of these cases (47839026132, after #216's engine failure had hidden them) failed on the fixture setting a time through a read-only handle, which Windows refuses and Unix allows, and the sink's directory time had been dropped the same way there (`File::open` on a directory is refused on Windows), silently. The file time lands through the stage's write handle on both; the platform case `a_modification_time_lands_on_a_file_and_on_a_directory` runs on every host that runs the platform crate.",
       "acceptance": [
         "Met at audit 49700ea (L1): nested D/E streams with malicious-record, containment, cancellation and partial-tree cleanup cases, and live OpenSSH coverage through the upstream fixture's exec of the real binary, with the GUI's refusals kept.",
         "Exercise the stream against third-party SCP servers and on a device, and decide whether a text-mode tree may stream with a conversion pass after publication."
@@ -2555,7 +2550,7 @@
       "id": "transfer.ascii-automatic",
       "area": "Transfers",
       "status": "partial",
-      "notes": "The ASCII mode converts the line endings, the binary mode keeps the bytes, and the automatic mode converts the files its mask names and leaves the others alone. A download is converted to the local native end of line unless '-eol=' names another one; an upload is converted to CRLF unless '-eol=' says otherwise. Fresh ASCII uploads can use server-enforced exclusive creation or an ETag precondition; acknowledged SFTP and FTP staged publication convert before staging; the FTP rename remains explicitly acknowledged as non-atomic and racy. live-dav's test_transfer_preset_drives_ascii_and_loads_with_the_site is cited as a pointer, not as evidence: that suite needs a `sshboss` binary this repository does not build, and every platform record flags it not runnable, so the preset-driven ASCII transfer it describes has not run anywhere. The conversion behaviour this row does claim comes from engine-sftp, engine-dav-ascii and engine-ftp-ascii. Both staged ASCII paths in the queue worker also apply the 'only if newer' filter before they convert, and both used to skip the comparison entirely when either timestamp could not be read, converting and transferring a file the filter was set to leave alone; they now refuse the item naming the file, the side that failed and the operating system's reason. The cases for that are the queue worker's own, and a key now exists that can cite them: `service-queue`. Three decide the filter - an unreadable timestamp refuses the item, a destination that is up to date still skips, a destination with nothing to compare still transfers - and the fourth reaches this row's ASCII upload site end to end through a session double whose upload panics if a byte moves, so it proves the guarded site is reached and refuses rather than that a server converted a file. They ran green at `0f42bca` in the Debian job's offline test step (run 46879969670, step 10), the Android job's workspace step on its Linux host (run 46879969702, step 10) and the Windows workspace run (46879969994); the fourth is new on this branch and has run nowhere. This workspace has no toolchain, so none of them has run here.",
+      "notes": "The ASCII mode converts the line endings, the binary mode keeps the bytes, and the automatic mode converts the files its mask names and leaves the others alone. A download is converted to the local native end of line unless '-eol=' names another one; an upload is converted to CRLF unless '-eol=' says otherwise. Fresh ASCII uploads can use server-enforced exclusive creation or an ETag precondition; acknowledged SFTP and FTP staged publication convert before staging; the FTP rename remains explicitly acknowledged as non-atomic and racy. Since audit 376d5f5 (O12), engine-script's test_transfer_preset_drives_ascii_and_loads_with_the_site_over_webdav replaces the retired live-dav pointer in a runnable suite on Linux, Windows and the Android host, driving named, automatic per-item and stored-site preset ASCII uploads against the loopback WebDAV server alongside engine-sftp, engine-dav-ascii and engine-ftp-ascii. Both staged ASCII paths in the queue worker also apply the 'only if newer' filter before they convert, and both used to skip the comparison entirely when either timestamp could not be read, converting and transferring a file the filter was set to leave alone; they now refuse the item naming the file, the side that failed and the operating system's reason. The cases for that are the queue worker's own, and a key now exists that can cite them: `service-queue`. Three decide the filter - an unreadable timestamp refuses the item, a destination that is up to date still skips, a destination with nothing to compare still transfers - and the fourth reaches this row's ASCII upload site end to end through a session double whose upload panics if a byte moves, so it proves the guarded site is reached and refuses rather than that a server converted a file. They ran green at `0f42bca` in the Debian job's offline test step (run 46879969670, step 10), the Android job's workspace step on its Linux host (run 46879969702, step 10) and the Windows workspace run (46879969994); the fourth is new on this branch and has run nowhere. This workspace has no toolchain, so none of them has run here.",
       "source": [
         "crates/sshboss-engine/src/text_mode.rs",
         "crates/sshboss-engine/src/script.rs",
@@ -2566,9 +2561,6 @@
           "test_ascii_and_automatic_downloads_convert_line_endings",
           "test_exclusive_ascii_and_automatic_uploads",
           "test_staged_ascii_upload_converts_before_publish"
-        ],
-        "live-dav": [
-          "test_transfer_preset_drives_ascii_and_loads_with_the_site"
         ],
         "engine-dav-ascii": [
           "conditional_ascii_upload_converts_before_applying_etag"
@@ -2581,19 +2573,22 @@
           "newer_only_still_skips_a_destination_that_is_up_to_date",
           "newer_only_transfers_when_there_is_nothing_to_compare",
           "ascii_upload_with_newer_only_reaches_the_remote_site"
+        ],
+        "engine-script": [
+          "test_transfer_preset_drives_ascii_and_loads_with_the_site_over_webdav"
         ]
       },
       "verified_on": {
         "linux": [
           "engine-sftp",
-          "live-dav",
+          "engine-script",
           "engine-dav-ascii",
           "engine-ftp-ascii",
           "service-queue"
         ],
         "windows": [
           "engine-sftp",
-          "live-dav",
+          "engine-script",
           "engine-dav-ascii",
           "engine-ftp-ascii",
           "service-queue"
@@ -2602,7 +2597,7 @@
           "engine-dav-ascii",
           "engine-ftp-ascii",
           "engine-sftp",
-          "live-dav",
+          "engine-script",
           "service-queue"
         ]
       },
@@ -2692,7 +2687,7 @@
           "live-sftp"
         ]
       },
-      "gap": "Linux and Windows loopback CI exercise stale FTP/SFTP/WebDAV/S3 prefixes and conditional WebDAV/S3 source changes. FTP/SFTP resume is best-effort only with explicit per-transfer approval: size/mtime checks cannot pin an atomic snapshot, and concurrent remote or local modifications can still corrupt a result. WebDAV/S3 conditional behavior requires a conforming server, and WebDAV endpoints that omit ETags on conditional GETs are refused; versioned resume is not available for Android granted folders. Resume publication still requires a trusted local destination directory and ancestors; a process with the same account privileges can modify the private stage or destination. An SFTP staged publish resumed onto a found stage is only as trustworthy as that comparison: nothing pins the stage or the local source against changing during the rest of the upload, which is why the explicit approval is required (since audit 49700ea, L4); the acknowledged FTP publish and the SCP/SSH publishes still cannot resume; physical Android devices, Android granted-folder resume, and live third-party server behavior remain unverified; the emulator uses a disposable SFTP fixture.",
+      "gap": "Linux and Windows loopback CI exercise stale FTP/SFTP/WebDAV/S3 prefixes and conditional WebDAV/S3 source changes. FTP/SFTP resume is best-effort only with explicit per-transfer approval: size/mtime checks cannot pin an atomic snapshot, and concurrent remote or local modifications can still corrupt a result. WebDAV/S3 conditional behavior requires a conforming server, and WebDAV endpoints that omit ETags on conditional GETs are refused; versioned resume is not available for Android granted folders. Resume publication still requires a trusted local destination directory and ancestors; a process with the same account privileges can modify the private stage or destination. An SFTP staged publish resumed onto a found stage is only as trustworthy as that comparison: nothing pins the stage or the local source against changing during the rest of the upload, which is why the explicit approval is required (since audit 49700ea, L4); the acknowledged FTP publish and the SCP/SSH publishes still cannot resume; since audit 376d5f5 (O3) an ordinary resume that consumed a checkpoint removes it after publication - the destination holds the whole file, and a full-size partial beside it would refuse the next resume of that path - while the verified resume keeps its checkpoint, which the service suite pins (`test_interrupted_staged_download_resumes_its_partial` asserts the consumed one is gone, `engine-sftp`); physical Android devices, Android granted-folder resume, and live third-party server behavior remain unverified; the emulator uses a disposable SFTP fixture.",
       "acceptance": [
         "Consider stronger protections for concurrent local and remote changes; FTP/SFTP cannot provide atomic snapshots and best-effort resume requires explicit consent.",
         "Implement safe resumable guarded uploads, or document protocol-specific refusals and alternatives.",
@@ -2710,7 +2705,8 @@
       ],
       "checks": {
         "engine-script": [
-          "test_option_resume_values"
+          "test_option_resume_values",
+          "test_option_resume_modes_decide_staging_through_the_interpreter"
         ],
         "live-sftp": [
           "test_option_resume_off_transfers_without_a_staging_file"
@@ -2740,7 +2736,7 @@
           "android-emulator"
         ]
       },
-      "gap": "Linux and Windows host tests exercise option propagation and checkpoint preservation against a mock SFTP server; the packaged emulator additionally exercises the GUI resume safety path against a disposable Paramiko SFTP server, but the internal interpreter modes, physical devices and third-party servers remain unverified. The historical live-sftp suite requires a CLI binary this distribution does not build.",
+      "gap": "Linux and Windows host tests exercise option propagation and checkpoint preservation against a mock SFTP server; the packaged emulator additionally exercises the GUI resume safety path against a disposable Paramiko SFTP server, and physical devices and third-party servers remain unverified. Since audit 376d5f5 (O6) the interpreter's own modes have met a real stage: `test_option_resume_modes_decide_staging_through_the_interpreter` runs `option resume off`, a threshold above the object and `on` through the interpreter against the S3 fixture cutting every GET of one object after 32 KiB - `off` and the high threshold leave neither a partial nor a destination, `on` leaves the partial under the checkpoint name that the next attempt resumes from, an attempt cut again keeps it as it was, and a whole object under `on` leaves no checkpoint (`engine-script`, Linux, Windows and the Android job's host). The historical live-sftp suite requires a CLI binary this distribution does not build.",
       "acceptance": [
         "Validate the supported GUI workflows and safety behavior on Android and against real servers; do not claim the removed CLI interface is shipped."
       ]
@@ -2817,7 +2813,7 @@
       "id": "transfer.presets",
       "area": "Transfers",
       "status": "partial",
-      "notes": "Named, per-site and rule-selected presets change transfer settings. The queue refuses an unreadable or malformed preset store and a missing site preset rather than silently using defaults; explicit preset opt-out bypasses the store, and site-level opt-out does not fall through to matching rules. The GUI distinguishes automatic matching from explicit manual opt-out, persists the selection, and keeps a missing saved preset visibly selected instead of silently switching it to automatic. Host service tests exercise filtering and refusals, while a packaged Android emulator verifies an explicitly named mask, deleted preset refusal, and mixed per-file automatic matching against a disposable WebDAV server. Explicit transfer settings override preset fields; untouched GUI defaults inherit them. Automatic matching evaluates each selected top-level item, combines filename and session rules, and prioritizes filename rules over session-only rules. Saved override markers retain explicit default-valued settings; old preferences infer non-default overrides. See docs/transfer-presets.md for precedence and migration. The packaged API 35 x86_64 Android emulator scenarios were rerun successfully with later code in branch run 46124619130; coverage is limited to the specific scripted provider and operations. live-dav's test_transfer_preset_drives_ascii_and_loads_with_the_site is cited as a pointer, not as evidence: that suite needs the retired CLI binary, every platform record flags it not runnable, and no run has executed it. The precedence this row claims comes from engine-script, service and gui, and from the packaged emulator smoke on Android.",
+      "notes": "Named, per-site and rule-selected presets change transfer settings. The queue refuses an unreadable or malformed preset store and a missing site preset rather than silently using defaults; explicit preset opt-out bypasses the store, and site-level opt-out does not fall through to matching rules. The GUI distinguishes automatic matching from explicit manual opt-out, persists the selection, and keeps a missing saved preset visibly selected instead of silently switching it to automatic. Host service tests exercise filtering and refusals, while a packaged Android emulator verifies an explicitly named mask, deleted preset refusal, and mixed per-file automatic matching against a disposable WebDAV server. Explicit transfer settings override preset fields; untouched GUI defaults inherit them. Automatic matching evaluates each selected top-level item, combines filename and session rules, and prioritizes filename rules over session-only rules. Saved override markers retain explicit default-valued settings; old preferences infer non-default overrides. See docs/transfer-presets.md for precedence and migration. The packaged API 35 x86_64 Android emulator scenarios were rerun successfully with later code in branch run 46124619130; coverage is limited to the specific scripted provider and operations. Since audit 376d5f5 (O12), engine-script's test_transfer_preset_drives_ascii_and_loads_with_the_site_over_webdav replaces the retired live-dav pointer in a runnable suite on Linux, Windows and the Android host, verifying named presets, per-item automatic host+mask matching without cross-file leakage, stored-site preset loading via 'sessions' and fail-closed missing-preset refusal against the loopback WebDAV server.",
       "source": [
         "crates/sshboss-engine/src/presets.rs",
         "crates/sshboss-engine/src/script.rs",
@@ -2831,10 +2827,8 @@
           "test_transfer_presets_and_permission_switches",
           "test_preset_matches_a_session_and_a_mask",
           "test_preset_store_round_trips",
-          "test_preset_describes_a_smart_resume"
-        ],
-        "live-dav": [
-          "test_transfer_preset_drives_ascii_and_loads_with_the_site"
+          "test_preset_describes_a_smart_resume",
+          "test_transfer_preset_drives_ascii_and_loads_with_the_site_over_webdav"
         ],
         "service": [
           "transfer_presets_fail_closed_on_corrupt_store_and_missing_site_preset",
@@ -2860,19 +2854,16 @@
       "verified_on": {
         "linux": [
           "engine-script",
-          "live-dav",
           "service",
           "gui"
         ],
         "windows": [
           "engine-script",
-          "live-dav",
           "service",
           "gui"
         ],
         "android": [
           "engine-script",
-          "live-dav",
           "android-emulator"
         ]
       },
@@ -2968,10 +2959,12 @@
       "id": "sync.one-way",
       "area": "Synchronization",
       "status": "partial",
-      "notes": "One-way synchronization can preview and queue recursive uploads and downloads; host tests cover mock SFTP and loopback WebDAV. A packaged Android emulator covers synchronization in both directions through an external-storage DocumentsProvider and WebDAV.",
+      "notes": "One-way synchronization can preview and queue recursive uploads and downloads; host tests cover mock SFTP and loopback WebDAV. A packaged Android emulator covers synchronization in both directions through an external-storage DocumentsProvider and WebDAV. Since audit 376d5f5, O14, a GUI or service synchronize over SFTP, SCP, SSH or FTP(S) is refused with a 409 until the request acknowledges the staged publish, exactly as a 'put' needs 'option sftpriskypublish on' or 'option ftpriskypublish on'; the page asks once per run and posts again, and the accepted run's uploads carry the family's flag through the guard.",
       "source": [
         "crates/sshboss-engine/src/sync_planner.rs",
-        "crates/sshboss-engine/src/script.rs"
+        "crates/sshboss-engine/src/script.rs",
+        "crates/sshboss-service/src/lib.rs",
+        "source/gui/web/index.html"
       ],
       "checks": {
         "engine-sftp": [
@@ -2983,7 +2976,9 @@
           "saf_sync_preview_and_run_moves_bytes_both_ways",
           "search_and_sync_refuse_unsafe_server_entries_and_bound_remote_reads",
           "saf_search_and_sync_reject_provider_path_components",
-          "sync_preview_refuses_windows_case_aliases_before_deletion"
+          "sync_preview_refuses_windows_case_aliases_before_deletion",
+          "a_synchronize_acknowledgement_follows_the_guards_scheme_list",
+          "a_gui_synchronize_over_sftp_is_acknowledged_once_then_publishes_through_the_guard"
         ],
         "android-emulator": [
           "verifyAndroidGrantedSafSync",
@@ -3245,7 +3240,7 @@
           "android-emulator"
         ]
       },
-      "gap": "Android emulator coverage includes rename, connection and site/folder deletion through the packaged app, and since audit 80f5367 (F4) also the site list's filter and sort through the page's own `renderSites()` and an OpenSSH-config site import (the scan, a commit refused against another scan's fingerprint, the commit, the page's listing), in `verifyAndroidSiteManager`. The key/session export read back after deletion is `verifyAndroidKeySessionRoundTrip`, a phase of the backup path in a restarted process: the import is a restore-class route that refuses with 409 while a remote tab is connected, and the first run of that round trip inside the initial phase (master run 47619120453 at 8d1cbc6) returned exactly that 409. The moved phase pins the refusal before the round trip; its first run is the next master Android job. Physical devices remain. Linux and Windows exercise the service and GUI with host tests.",
+      "gap": "Android emulator coverage includes rename, connection and site/folder deletion through the packaged app, and since audit 80f5367 (F4) also the site list's filter and sort through the page's own `renderSites()` and an OpenSSH-config site import (the scan, a commit refused against another scan's fingerprint, the commit, the page's listing), in `verifyAndroidSiteManager`. The key/session export read back after deletion is `verifyAndroidKeySessionRoundTrip`, a phase of the backup path in a restarted process: the import is a restore-class route that refuses with 409 while a remote tab is connected, and the first run of that round trip inside the initial phase (master run 47619120453 at 8d1cbc6) returned exactly that 409. The moved phase pins the refusal before the round trip; it has run in the emulator smoke of every Android job since, master run 47884353719 on `376d5f5` included, green. Physical devices remain. Linux and Windows exercise the service and GUI with host tests.",
       "acceptance": [
         "The packaged Android smoke drives site import (an OpenSSH config handed over as content) and filter and sort in the site list in `verifyAndroidSiteManager`, and the key/session export and import (another password refused, the import refused with 409 while a remote tab is connected, then read back after deletion) in `verifyAndroidKeySessionRoundTrip` on the backup path (audit 80f5367, F4). The first phase ran in master's Android job at 8d1cbc6; the second runs from the next one.",
         "Physical devices remain outstanding - an emulator run is not evidence about a device's own storage or lifecycle (chunk 11)."
@@ -3392,7 +3387,7 @@
           "engine-sftp"
         ]
       },
-      "gap": "The live half runs: since audit b09a993 (H1) `live_proxy_sessions_are_carried_through_socks5_and_http_connect` opens an SFTP session to the paramiko fixture through the upstream suite's own `TestProxyServer.py` - once as a SOCKS5 proxy (RFC 1928 with RFC 1929 credentials) and once as an HTTP CONNECT proxy with Basic auth - and the proxy's own report is the evidence: `AUTH proxyuser` then `CONNECT 127.0.0.1:<ssh port>` for a carried session that reaches the host-key challenge and lists through the tunnel, and `REJECT wrong-password` with no tunnel at all for a wrong credential, the open failing as a connection failure rather than as a challenge. It runs in the pull request lane and the Debian job's live step, on Linux. The dialer-level behaviour behind it - the handshake, the refusal to run unauthenticated or to accept a downgrade, the rule that a failed proxy never falls back to a direct connection, and the policy built from the stored names - is cited from cases that run on all three platforms. The retired live-sftp cases needed a `sshboss` binary this repo does not build. Since audit 49700ea (L2) SOCKS4 has one too: `live_proxy_sessions_are_carried_through_socks4_and_socks4a` carries a session through `TestProxyServer.py` as a SOCKS4 proxy in both forms - plain SOCKS4 for an address host, SOCKS4a (`0.0.0.1` plus the domain after the userid) for a name host, which the proxy's report tells apart by the name it was given - with `AUTH proxyuser` before the tunnel and `REJECT wrong-userid` (CD 91) with no tunnel for a wrong userid; the fixture was checked against curl's own `--socks4`/`--socks4a` first. Since audit 32e1974 (N2) the two kinds that had no server have one. `a_telnet_proxy_is_sent_the_connect_line_and_relays_both_ways` drives the `Telnet` dialer's stream through a relay that reads the one line the dialer writes - `connect 127.0.0.1 <port>` for the default template, the given template with the target filled in otherwise - connects to the target and copies both ways, so the echo back is the dialer's own stream in both directions. `a_local_command_proxy_carries_the_stream_through_the_command_it_spawns` runs the `LocalCommand` kind, which cannot meet a server in-process because the platform runs the template through a shell and uses the command's stdio as the tunnel, through a relay written for the case that the dialer spawns with `%host`/`%port` substituted, and a destination with shell syntax in it (`127.0.0.1;id`) is refused by the platform's substitution before anything is spawned. Both run in every job (`proto-proxy`: Linux, Windows and the Android job's host). `test_an_sftp_session_runs_through_a_local_command_proxy` then opens a whole SFTP session to the mock SSH server through such a spawned command - the handshake, the authentication, the subsystem request and the listing all cross its stdio - makes a directory and a file through it, and has the interpreter's `ls` name the file (`engine-sftp`, every job that runs the engine crate's tests: Linux, Windows and the Android job's host). What remains is a third-party proxy of either kind, a session through a proxy on a device, and the SOCKS and HTTP live cases outside Linux.",
+      "gap": "The live half runs: since audit b09a993 (H1) `live_proxy_sessions_are_carried_through_socks5_and_http_connect` opens an SFTP session to the paramiko fixture through the upstream suite's own `TestProxyServer.py` - once as a SOCKS5 proxy (RFC 1928 with RFC 1929 credentials) and once as an HTTP CONNECT proxy with Basic auth - and the proxy's own report is the evidence: `AUTH proxyuser` then `CONNECT 127.0.0.1:<ssh port>` for a carried session that reaches the host-key challenge and lists through the tunnel, and `REJECT wrong-password` with no tunnel at all for a wrong credential, the open failing as a connection failure rather than as a challenge. It runs in the pull request lane and the Debian job's live step, on Linux. The dialer-level behaviour behind it - the handshake, the refusal to run unauthenticated or to accept a downgrade, the rule that a failed proxy never falls back to a direct connection, and the policy built from the stored names - is cited from cases that run on all three platforms. The retired live-sftp cases needed a `sshboss` binary this repo does not build. Since audit 49700ea (L2) SOCKS4 has one too: `live_proxy_sessions_are_carried_through_socks4_and_socks4a` carries a session through `TestProxyServer.py` as a SOCKS4 proxy in both forms - plain SOCKS4 for an address host, SOCKS4a (`0.0.0.1` plus the domain after the userid) for a name host, which the proxy's report tells apart by the name it was given - with `AUTH proxyuser` before the tunnel and `REJECT wrong-userid` (CD 91) with no tunnel for a wrong userid; the fixture was checked against curl's own `--socks4`/`--socks4a` first. Since audit 32e1974 (N2) the two kinds that had no server have one. `a_telnet_proxy_is_sent_the_connect_line_and_relays_both_ways` drives the `Telnet` dialer's stream through a relay that reads the one line the dialer writes - `connect 127.0.0.1 <port>` for the default template, the given template with the target filled in otherwise - connects to the target and copies both ways, so the echo back is the dialer's own stream in both directions. `a_local_command_proxy_carries_the_stream_through_the_command_it_spawns` runs the `LocalCommand` kind, which cannot meet a server in-process because the platform runs the template through a shell and uses the command's stdio as the tunnel, through a relay written for the case that the dialer spawns with `%host`/`%port` substituted, and a destination with shell syntax in it (`127.0.0.1;id`) is refused by the platform's substitution before anything is spawned. Both run in every job (`proto-proxy`: Linux, Windows and the Android job's host). `test_an_sftp_session_runs_through_a_local_command_proxy` then opens a whole SFTP session to the mock SSH server through such a spawned command - the handshake, the authentication, the subsystem request and the listing all cross its stdio - makes a directory and a file through it, and has the interpreter's `ls` name the file (`engine-sftp`, every job that runs the engine crate's tests: Linux, Windows and the Android job's host). Since audit 376d5f5 (O5) the SOCKS and HTTP live cases are portable - the fixtures run under the interpreter `python3()` names and no `cfg` holds the cases back - and the Windows job installs paramiko and sets `SSHBOSS_LIVE_PROXY`, so its `cargo test --workspace` runs them; their first Windows run is master's Windows job on that merge. What remains is a third-party proxy of either kind and a session through a proxy on a device.",
       "acceptance": [
         "Carry a session through a real SOCKS5 proxy and a real HTTP CONNECT proxy against a third-party server, and refuse a wrong proxy credential end to end (chunk 10).",
         "Observe the same on a physical Android device, where the proxy and its credentials are the device network's (chunk 11)."
@@ -3807,8 +3802,8 @@
       "id": "security.gssapi-and-tunnels",
       "area": "Security/authentication",
       "status": "partial",
-      "notes": "SSH jump-host support is tracked separately under security.ssh-jump-hosts. The current Rust SSH transport uses russh's gssapi-with-mic bridge and a system Kerberos context provider: Linux dynamically loads libgssapi_krb5 and Windows loads SSPI from System32. Android has no system provider here. GSSAPI authentication can be attempted when a provider is available; delegation is opt-in. GSSAPI key exchange is not implemented and explicit requests fail closed. The historical isolated MIT KDC and cross-realm cases in LiveSftpTest.py require the retired sshboss CLI and are not runnable against the shipped GUI-only distribution. Windows SSPI loader/context construction has a platform unit test, but that does not establish successful Kerberos authentication. GUI and service-tabs tests cover settings and capability/refusal policy, not a live KDC exchange. Three of the suites Linux cites here run nowhere and are pointers, not evidence: unit's TestSshJumpSettings and TestSocks5Helpers have no build target at all, and live-sftp's six GSSAPI cases and live-tunnel's eight jump cases need the retired `sshboss` binary, so all three are flagged not runnable on every platform and no run has executed them. The rest of what this row claims comes from engine-script and service-tabs, and from gui's three gap-and-hint checks - which is all Windows cites and all Android cites. The live exchange this row does have is engine-kerberos: the Debian job's isolated-Kerberos step builds a disposable loopback MIT realm and an OpenSSH server that accepts GSSAPI only, then runs the #[ignore]d case that refuses a missing cache and a wrong service principal before authenticating mutually, with delegation off by default and on only when the session asks for a forwarded TGT. That is Linux alone, in one fixture realm: no verified jump, no cross-realm trust and no expired ticket ran anywhere.",
-      "gap": "An isolated Linux MIT KDC and OpenSSH fixture now tests the current russh path with a missing cache, wrong service principal, successful mutually authenticated login, default-off and opt-in delegated credentials, in GitHub Actions run 46108545284, and it still runs: the fixture is cited as engine-kerberos, and the Debian job's `Exercise isolated Kerberos and SSH delegation` step succeeded in master run 46418895501, where the same job later failed at the live-protocol step, and in master run 47552612082 on `287704f` that step and the live-protocol step were both green. Expired tickets, cross-realm trust, production KDC behavior and Windows SSPI end-to-end authentication remain unverified. Android has no provider; GSSAPI key exchange and jump-host GSSAPI are unsupported; independent delegation security review remains open.",
+      "notes": "SSH jump-host support is tracked separately under security.ssh-jump-hosts. The current Rust SSH transport uses russh's gssapi-with-mic bridge and a system Kerberos context provider: Linux dynamically loads libgssapi_krb5 and Windows loads SSPI from System32. Android has no system provider here. GSSAPI authentication can be attempted when a provider is available; delegation is opt-in. GSSAPI key exchange is not implemented and explicit requests fail closed. The historical isolated MIT KDC and cross-realm cases in LiveSftpTest.py require the retired sshboss CLI and are not runnable against the shipped GUI-only distribution. Windows SSPI loader/context construction has a platform unit test, but that does not establish successful Kerberos authentication. GUI and service-tabs tests cover settings and capability/refusal policy, not a live KDC exchange. Three of the suites Linux cites here run nowhere and are pointers, not evidence: unit's TestSshJumpSettings and TestSocks5Helpers have no build target at all, and live-sftp's six GSSAPI cases and live-tunnel's eight jump cases need the retired `sshboss` binary, so all three are flagged not runnable on every platform and no run has executed them. The rest of what this row claims comes from engine-script and service-tabs, and from gui's three gap-and-hint checks - which is all Windows cites and all Android cites. The live exchange this row does have is engine-kerberos: the Debian job's isolated-Kerberos step builds disposable loopback MIT realms (SSHBOSS.TEST, directly trusted PARTNER.TEST and untrusted UNTRUSTED.TEST) and an OpenSSH server that accepts GSSAPI only, then runs the #[ignore]d cases that refuse a missing cache, an expired ticket, a wrong service principal, a foreign realm without a shared krbtgt trust key and an unmapped principal of a trusted realm before authenticating mutually both locally and across the direct realm trust, with delegation off by default and on only when the session asks for a forwarded TGT. That is Linux alone, against loopback MIT KDC fixtures: no verified jump, no production KDC and no Windows SSPI exchange ran anywhere.",
+      "gap": "An isolated Linux MIT KDC and OpenSSH fixture now tests the current russh path with a missing cache, expired ticket, wrong service principal, untrusted foreign realm, unmapped trusted-realm principal, successful mutually authenticated login (local and cross-realm), and default-off versus opt-in delegated credentials (local and cross-realm): the primary-realm case ran in GitHub Actions runs 46108545284, 46418895501 and 47552612082 (`287704f`), and the expired-ticket and cross-realm case (`live_kerberos_expired_ticket_and_cross_realm_trust`, audit 376d5f5 O9) is wired into the Debian job's `Exercise isolated Kerberos and SSH delegation` step. Production KDC behavior and Windows SSPI end-to-end authentication remain unverified. Android has no provider; GSSAPI key exchange and jump-host GSSAPI are unsupported; independent delegation security review remains open.",
       "acceptance": [
         "Port isolated-realm and cross-realm GSSAPI tests to a supported service or Rust harness; exercise Linux principal selection, missing/expired credentials, mutual authentication and default-off versus opt-in delegation with no silent skips.",
         "Exercise the existing Windows SSPI provider end to end against an AD or Samba KDC, including failures and delegation policy; address any implementation gaps before claiming Windows Kerberos interoperability.",
@@ -3850,7 +3845,8 @@
           "gui_session_kerberos_refusal_names_linux"
         ],
         "engine-kerberos": [
-          "live_kerberos_authentication_and_delegation"
+          "live_kerberos_authentication_and_delegation",
+          "live_kerberos_expired_ticket_and_cross_realm_trust"
         ],
         "proto-tunnel": [
           "tunnel_spec_parser_enforces_strict_ports_and_ipv6_brackets",
@@ -4492,31 +4488,44 @@
           "edit_monitor_uploads_a_save_made_while_the_editor_is_open",
           "edit_monitor_refuses_to_overwrite_a_file_that_changed_on_the_server",
           "edit_round_trips_a_windows_1252_file_through_webdav",
-          "edit_round_trips_a_windows_1252_file_through_sftp"
+          "edit_round_trips_a_windows_1252_file_through_sftp",
+          "live_edit_round_trips_a_windows_1252_file_through_ftp"
         ],
         "gui": [
           "editor save forwards encoding, eol and bom metadata",
           "undecodable file offers encoding retry without opening the editor"
+        ],
+        "engine-ftp-ascii": [
+          "console_put_over_ftp_takes_its_acknowledgement_from_option_ftpriskypublish"
+        ],
+        "engine-script-unit": [
+          "option_ftpriskypublish_takes_on_and_off_and_reads_back"
         ]
       },
       "verified_on": {
         "linux": [
           "service-commands",
           "engine-editor",
-          "gui"
+          "gui",
+          "engine-ftp-ascii",
+          "engine-script-unit"
         ],
         "windows": [
           "service-commands",
           "gui",
-          "engine-editor"
+          "engine-editor",
+          "engine-ftp-ascii",
+          "engine-script-unit"
         ],
         "android": [
           "service-commands",
           "engine-editor",
-          "gui"
+          "gui",
+          "engine-ftp-ascii",
+          "engine-script-unit"
         ]
       },
-      "gap": "The pre-upload line-ending policy has a case that needs no editor, no shell and no server, so Windows cites it beside the refusal path and the page's encoding metadata; since audit 8d1cbc6 (G5) the three end-to-end cases run on Windows as well: the Windows spawn has no shell and splits the editor on whitespace, so the double there is `python -c` with code that is one whitespace-free token reading the path from `argv[1]` (an append, a delayed rename-save, and a server change then a save); their first Windows run is master's Windows job on that change's merge, and a failure there names the case. Since audit 49700ea (L5) a download-edit-upload round trip runs against a WebDAV server on loopback with a chosen encoding - the file arrives as Windows-1252 with CRLF, the editor is given UTF-8 with LF and refuses anything else, the upload goes back encoded with its endings preserved, and a second session reads the bytes back - on Linux, Windows and the Android job's host step; what remains is a round trip against a third-party server and the FTP and SCP protocols' real servers: the SFTP round trip no longer uses the local session double - since audit 32e1974 (N3) `edit_round_trips_a_windows_1252_file_through_sftp` runs the same round trip through a `SftpClientSession` to the mock SSH server, so the download, the stat the change check reads, the upload and the second session's read-back all cross the SFTP wire, and the file comes back as Windows-1252 with CRLF through it (`engine-editor`, Linux, Windows and the Android job's host). That case found a regression the local-session cases could not: saving an existing file over SFTP is a publish, and since L4 the upload guard refuses one without the acknowledgement a `put` needs - which the console `edit` had no way to give, so every save over SFTP was refused. The option now reaches the edit's upload (`option sftpriskypublish on ; edit <file>`), the refusal without it leaves the file as it was and says what to do, a refused save names where the edited copy is kept, and the case drives both halves; the other editor cases still serve a scratch directory through the local session, which is what they are for. The retired live-sftp and UnitTest.cpp cases that described one need a `sshboss` binary this repo does not build and have no build target respectively.",
+      "gap": "The pre-upload line-ending policy has a case that needs no editor, no shell and no server, so Windows cites it beside the refusal path and the page's encoding metadata; since audit 8d1cbc6 (G5) the three end-to-end cases run on Windows as well: the Windows spawn has no shell and splits the editor on whitespace, so the double there is `python -c` with code that is one whitespace-free token reading the path from `argv[1]` (an append, a delayed rename-save, and a server change then a save); they have run on Windows since - the engine crate's tests are in the Windows job's `cargo test --workspace`, green in master's Windows jobs 47859375766 on `32e1974` and 47884354281 on `376d5f5` - and a failure there names the case. Since audit 49700ea (L5) a download-edit-upload round trip runs against a WebDAV server on loopback with a chosen encoding - the file arrives as Windows-1252 with CRLF, the editor is given UTF-8 with LF and refuses anything else, the upload goes back encoded with its endings preserved, and a second session reads the bytes back - on Linux, Windows and the Android job's host step; what remains is a round trip against a third-party server and a real SCP server - FTP has one since audit 376d5f5 (O7): `live_edit_round_trips_a_windows_1252_file_through_ftp` runs the same round trip through an `FtpSession` to the pyftpdlib fixture, download, stat, upload and read-back over the FTP wire, the refusal without an acknowledgement, the SFTP switch refused by name, and the round trip with FTP's own, the file back as Windows-1252 with CRLF (`engine-editor`, the pull request lane and the Debian job where `SSHBOSS_LIVE_FTP` is set; the Android job skips `live_` cases). That case found the twin of the SFTP gap below: the editor had no FTP acknowledgement to give either - the engine refuses `sftp_risky_publish` on an FTP session by name, and the console had no FTP switch at all - so `ftp_risky_publish` on the editor options, `option ftpriskypublish on` threaded to put, edit, synchronize and keepuptodate, and a guard refusal that names the switch landed with it; the console put over the loopback FTP fixture drives the refusal, the by-name refusal of the SFTP switch and the acknowledged publish (`engine-ftp-ascii`, linux, windows and android), and the option's parse has its own case (`engine-script-unit`, the same three): the SFTP round trip no longer uses the local session double - since audit 32e1974 (N3) `edit_round_trips_a_windows_1252_file_through_sftp` runs the same round trip through a `SftpClientSession` to the mock SSH server, so the download, the stat the change check reads, the upload and the second session's read-back all cross the SFTP wire, and the file comes back as Windows-1252 with CRLF through it (`engine-editor`, Linux, Windows and the Android job's host). That case found a regression the local-session cases could not: saving an existing file over SFTP is a publish, and since L4 the upload guard refuses one without the acknowledgement a `put` needs - which the console `edit` had no way to give, so every save over SFTP was refused. The option now reaches the edit's upload (`option sftpriskypublish on ; edit <file>`), the refusal without it leaves the file as it was and says what to do, a refused save names where the edited copy is kept, and the case drives both halves; the other editor cases still serve a scratch directory through the local session, which is what they are for. The retired live-sftp and UnitTest.cpp cases that described one need a `sshboss` binary this repo does not build and have no build target respectively.",
       "acceptance": [
         "Met: a normalization case that needs no shell editor double, so the pre-upload line-ending policy is cited on every platform; the end-to-end round trip stays unix-only and says so.",
         "Exercise a real edit round trip - download, edit, upload with a chosen encoding and line ending - against a third-party server (chunk 10).",
@@ -4609,7 +4618,7 @@
       "id": "automation.literal-gui-command",
       "area": "Automation",
       "status": "partial",
-      "notes": "Every action the page can take is an API envelope, and the automation channel dispatches that envelope unchanged (docs/automation-channel.md). A literal name now resolves at run time: `automation_script::ACTIONS` maps sixteen action names to the method and route that perform each, `parse_line` turns `open-tab session='{...}'` into the request, and `POST /api/automation/run` runs the result through the same dispatcher the page uses, so a name is a demand on the API and not a second, privileged path.",
+      "notes": "Every action the page can take is an API envelope, and the automation channel dispatches that envelope unchanged (docs/automation-channel.md). A literal name now resolves at run time: `automation_script::ACTIONS` maps sixteen action names to the method and route that perform each, `parse_line` turns `open-tab session='{...}'` into the request, and `POST /api/automation/run` runs the result through the same dispatcher the page uses, so a name is a demand on the API and not a second, privileged path. Since audit 376d5f5 (O11), `every_named_automation_action_runs_against_its_fixture_and_answers_its_route` dispatches every one of the sixteen actions in `automation_script::ACTIONS` through `dispatch_automation_async` against populated backing state and a live loopback WebDAV server (`open-tab`, `list-remote`, queued transfer pause/resume/clear, `close-tab`, `sessions`, `hostkeys`, `pending-shares`, `logs`, `status` and vault setup/unlock/lock) and asserts each route's own answer plus set equality against `ACTIONS`.",
       "source": [
         "crates/sshboss-platform/src/lib.rs",
         "crates/sshboss-service/src/lib.rs",
@@ -4618,9 +4627,9 @@
         "automation/SSHBoss.Automation.psm1",
         "automation/SshbossAutomationClient.cs"
       ],
-      "gap": "What a name means is still a route, not a GUI gesture: there is no way to express \"press this button\" beyond the route the button posts, and no case per action against a session-backed route on a packaged instance - the vocabulary's own cases prove that a line becomes the request the service dispatches, and the service's cases prove the routes answer. The name list is exercised as a whole (every entry must be a route the service dispatches, and the document and the resolver must be the same list) rather than one case per name, and aliases, abbreviations and argument completion are not implemented. The prior acceptance asked for a name to be resolved only when a script is shown to need it; that was decided in favour of resolving names, and what is left is the per-command evidence.",
+      "gap": "What a name means is still a route, not a GUI gesture: there is no way to express \"press this button\" beyond the route the button posts, no packaged-window smoke drives `/api/automation/run` over the `.instance-ipc` loopback socket end to end, and aliases, abbreviations and argument completion are deliberately not planned.",
       "acceptance": [
-        "One case per action that dispatches it against a fixture and asserts the route's own answer, not only that the name resolves.",
+        "Drive `/api/automation/run` through a packaged desktop window's `.instance-ipc` socket if end-to-end packaged script execution is required.",
         "Aliases, abbreviations and completion are not planned; a caller that needs them can resolve the name itself from the documented list."
       ],
       "checks": {
@@ -4632,7 +4641,8 @@
         ],
         "service": [
           "a_script_line_becomes_the_request_it_names",
-          "a_script_runs_through_the_same_dispatch_as_the_page"
+          "a_script_runs_through_the_same_dispatch_as_the_page",
+          "every_named_automation_action_runs_against_its_fixture_and_answers_its_route"
         ]
       },
       "verified_on": {
@@ -4720,7 +4730,7 @@
         "automation/SSHBoss.Automation.psm1",
         "automation/SshbossAutomationClient.cs"
       ],
-      "gap": "No session-backed automation has been exercised: the harness reads `/api/status`, sets the vault up through one client and reads that state through the other, so a route that needs a live session, a grant or a remote server is still unproven through this channel. The channel itself has three runs: Windows run 47466723414 on master `5aadf51` passed the step; 47480044437 on `add6ce9` reached the module's `/api/status` read and then failed at the vault-setup POST, with an annotation that named only the exit code because the step's log is on a blob host; and 47552612139 on `287704f` - the last master commit whose Windows job loaded before audit 80f5367 - passed the step with the write covered: the .NET client compiled under dotnet, read `/api/status` and saw in `/api/vault/status` the vault state the module had written. The harness reports the service's own status and payload and retries only a `Configuration is busy` answer against a deadline; the cases that pin that wiring are `tools/tests/test_automation_wrappers.py`, which runs on the Linux job only, so this row claims no Windows observation by it. Since audit 6908e41 (M5) the Windows harness drives a route that needs a session through this client: it starts the portable WebDAV fixture the Rust step of the same job starts (`source/linux/tests/TestDavServer.py`, port 0, `READY <port>`), seeds one file into it, and the client opens a `dav` tab to it with the live case's own body, lists the root through the tab - the seeded file's name has to be among the entries - and closes the tab; the .NET half prints `open=`, `list=`, `entries=` and `close=` before it decides. The harness runs in the Windows job only, so its first run is master's Windows run after the merge; the pin is `test_the_harness_drives_a_session_backed_route_through_both_clients`.",
+      "gap": "Session-backed automation through this channel has run on one host only, the Windows runner the harness is a step of (below): a route that needs a grant or a real remote server is still unproven through it. The channel itself has three runs: Windows run 47466723414 on master `5aadf51` passed the step; 47480044437 on `add6ce9` reached the module's `/api/status` read and then failed at the vault-setup POST, with an annotation that named only the exit code because the step's log is on a blob host; and 47552612139 on `287704f` - the last master commit whose Windows job loaded before audit 80f5367 - passed the step with the write covered: the .NET client compiled under dotnet, read `/api/status` and saw in `/api/vault/status` the vault state the module had written. The harness reports the service's own status and payload and retries only a `Configuration is busy` answer against a deadline; the cases that pin that wiring are `tools/tests/test_automation_wrappers.py`, which runs on the Linux job only, so this row claims no Windows observation by it. Since audit 6908e41 (M5) the Windows harness drives a route that needs a session through this client: it starts the portable WebDAV fixture the Rust step of the same job starts (`source/linux/tests/TestDavServer.py`, port 0, `READY <port>`), seeds one file into it, and the client opens a `dav` tab to it with the live case's own body, lists the root through the tab - the seeded file's name has to be among the entries - and closes the tab; the .NET half prints `open=`, `list=`, `entries=` and `close=` before it decides. The harness runs in the Windows job only; that half has run there in master's Windows jobs 47859375766 on `32e1974` (its first) and 47884354281 on `376d5f5`, both green at the step `Run both automation clients against the running window` - the script throws when the fixture does not report READY or a client does not see the session, so a pass is the half having run. The pin is `test_the_harness_drives_a_session_backed_route_through_both_clients`.",
       "acceptance": [
         "Exercise one authenticated, session-backed route through each client and cite the run.",
         "The harness step is re-cited: run 47552612139 on `287704f` covered the vault write as well as the read through both clients. A route that needs a live session, a grant or a remote server is the half still unproven through this channel."
@@ -4753,7 +4763,7 @@
         "automation/SSHBoss.Automation.psm1",
         "automation/SshbossAutomationClient.cs"
       ],
-      "gap": "No session-backed automation has been exercised: the harness reads `/api/status`, sets the vault up through one client and reads that state through the other, so a route that needs a live session, a grant or a remote server is still unproven through this channel. The channel itself has three runs: Windows run 47466723414 on master `5aadf51` passed the step; 47480044437 on `add6ce9` reached the module's `/api/status` read and then failed at the vault-setup POST, with an annotation that named only the exit code because the step's log is on a blob host; and 47552612139 on `287704f` - the last master commit whose Windows job loaded before audit 80f5367 - passed the step with the write covered: the PowerShell module read `/api/status` with a payload, set the vault up by POST, had a path outside `/api/` refused, and the other client then read the vault state the module had written. The harness reports the service's own status and payload and retries only a `Configuration is busy` answer against a deadline; the cases that pin that wiring are `tools/tests/test_automation_wrappers.py`, which runs on the Linux job only, so this row claims no Windows observation by it. Since audit 6908e41 (M5) the Windows harness drives a route that needs a session through this client: it starts the portable WebDAV fixture the Rust step of the same job starts (`source/linux/tests/TestDavServer.py`, port 0, `READY <port>`), seeds one file into it, and the client opens a `dav` tab to it with the live case's own body, lists the root through the tab - the seeded file's name has to be among the entries - and closes the tab; the .NET half prints `open=`, `list=`, `entries=` and `close=` before it decides. The harness runs in the Windows job only, so its first run is master's Windows run after the merge; the pin is `test_the_harness_drives_a_session_backed_route_through_both_clients`.",
+      "gap": "Session-backed automation through this channel has run on one host only, the Windows runner the harness is a step of (below): a route that needs a grant or a real remote server is still unproven through it. The channel itself has three runs: Windows run 47466723414 on master `5aadf51` passed the step; 47480044437 on `add6ce9` reached the module's `/api/status` read and then failed at the vault-setup POST, with an annotation that named only the exit code because the step's log is on a blob host; and 47552612139 on `287704f` - the last master commit whose Windows job loaded before audit 80f5367 - passed the step with the write covered: the PowerShell module read `/api/status` with a payload, set the vault up by POST, had a path outside `/api/` refused, and the other client then read the vault state the module had written. The harness reports the service's own status and payload and retries only a `Configuration is busy` answer against a deadline; the cases that pin that wiring are `tools/tests/test_automation_wrappers.py`, which runs on the Linux job only, so this row claims no Windows observation by it. Since audit 6908e41 (M5) the Windows harness drives a route that needs a session through this client: it starts the portable WebDAV fixture the Rust step of the same job starts (`source/linux/tests/TestDavServer.py`, port 0, `READY <port>`), seeds one file into it, and the client opens a `dav` tab to it with the live case's own body, lists the root through the tab - the seeded file's name has to be among the entries - and closes the tab; the .NET half prints `open=`, `list=`, `entries=` and `close=` before it decides. The harness runs in the Windows job only; that half has run there in master's Windows jobs 47859375766 on `32e1974` (its first) and 47884354281 on `376d5f5`, both green at the step `Run both automation clients against the running window` - the script throws when the fixture does not report READY or a client does not see the session, so a pass is the half having run. The pin is `test_the_harness_drives_a_session_backed_route_through_both_clients`.",
       "acceptance": [
         "Exercise one authenticated, session-backed route through each client and cite the run.",
         "The harness step is re-cited: run 47552612139 on `287704f` covered the vault write as well as the read through both clients. A route that needs a live session, a grant or a remote server is the half still unproven through this channel."
@@ -4984,8 +4994,8 @@
       "id": "locale.translations",
       "area": "Localization/accessibility",
       "status": "partial",
-      "notes": "English, Spanish, German and French catalogs are embedded for the native GUI and internal engine. Automated catalog, placeholder and GUI tests cover selected messages and locale behavior; they do not prove human translation quality or cover every dynamic diagnostic. Server/OS diagnostics and protocol data can remain untranslated. The standalone CLI is not shipped. Additional languages should be prioritized with community demand and human review; adding one requires registering it in Rust and assessing plural rules, RTL and input behavior.",
-      "gap": "Only four catalogs ship. Other upstream languages are not supported; the current singular/other API cannot express every CLDR plural category. User-facing dynamic errors and real-device/assistive-technology behavior require further review.",
+      "notes": "English, Spanish, German and French catalogs are embedded for the native GUI and internal engine. Automated catalog, placeholder and GUI tests cover selected messages and locale behavior; they do not prove human translation quality or cover every dynamic diagnostic. Server/OS diagnostics and protocol data can remain untranslated. The standalone CLI is not shipped. Additional languages should be prioritized with community demand and human review; adding one requires registering it in Rust and assessing plural rules, RTL and input behavior. Since audit 376d5f5 (O13) the CLI coverage check reads the Rust console: every key the interpreter and the URL parser look up through `tr`, `trp`, `translate` or `translate_with`, and every text of the help table, is checked against the English catalog and all four catalogs carry every console key. The check had parsed the C++ script only and returned early in the Rust tree, so 16 console messages - the `edit`, `option` and `backup` help texts among them - had drifted out of every catalog unnoticed; they are cataloged and translated now, and the Debian job's `update_translations.py --check` and the tools tests both refuse a new one (`translation-tests`, linux and windows). Since audit 376d5f5 (O8) the crate carries the CLDR cardinal rules: `PluralCategory` (zero, one, two, few, many, other), `PluralOperands` (n, i, v, w, f, t read from a printed decimal or an integer count), `plural_category` for a locale's language subtag (the four shipped languages by their own rules - `fr` counts 0 and 1 as one and whole millions as many, `es` any spelling of 1 as one, `en` and `de` a whole 1 only - and Russian, Ukrainian, Polish, Czech, Slovak, Arabic, Hebrew, Romanian, Slovenian, Welsh, Lithuanian and Irish so two, few, many and zero are reachable; a language without a rule reads like English), and `translate_plural_forms`, which picks the exact category's form, else other, else one, else the first, and translates it like any message. `is_singular` and `translate_plural` stay as the two-form shorthand of the same rules, unchanged for the shipped languages. The rules are transcribed from CLDR's cldr-core `plurals.json` (cardinal), with `e = 0`. The cases are cited through the `i18n-plurals` suite, which the pull request lane, the Debian job and the Windows job's workspace run exercise; the Android job's host steps gained `-p sshboss-i18n` with it, so its first run there is master's Android job on the merge.",
+      "gap": "Only four catalogs ship and other upstream languages are not supported; user-facing dynamic errors and real-device/assistive-technology behavior require further review. Since audit 376d5f5 (O8) the plural API is no longer a gap: the six CLDR categories are selectable and a per-category form table can express them.",
       "source": [
         "crates/sshboss-i18n/src/lib.rs",
         "crates/sshboss-platform/src/terminal.rs",
@@ -5017,20 +5027,34 @@
           "test_non_english_catalogs_are_not_left_in_english",
           "test_cli_literals_survive_translation",
           "test_cli_help_keeps_every_option_and_command",
-          "test_yes_no_prompts_offer_one_yes_letter"
+          "test_yes_no_prompts_offer_one_yes_letter",
+          "test_rust_cli_messages_are_read_the_way_rustc_reads_them",
+          "test_the_rust_console_sources_are_found_and_all_their_messages_catalogued"
+        ],
+        "i18n-plurals": [
+          "shipped_languages_follow_their_cldr_rules",
+          "every_category_is_reachable_in_the_languages_that_use_it",
+          "slavic_forms_differ_on_the_same_numbers",
+          "operands_are_read_from_a_decimal_the_way_a_program_prints_it",
+          "category_names_round_trip_through_their_cldr_spelling",
+          "forms_are_chosen_by_category_with_other_then_one_as_the_fallback",
+          "is_singular_is_the_two_form_shorthand_of_the_category"
         ]
       },
       "verified_on": {
         "linux": [
           "gui-localization",
-          "translation-tests"
+          "translation-tests",
+          "i18n-plurals"
         ],
         "windows": [
           "gui-localization",
-          "translation-tests"
+          "translation-tests",
+          "i18n-plurals"
         ],
         "android": [
-          "gui-localization"
+          "gui-localization",
+          "i18n-plurals"
         ]
       },
       "acceptance": [
@@ -5310,7 +5334,7 @@
           "ui-terminal-renderer"
         ]
       },
-      "gap": "No case drives a real shell end to end. The terminal crate is the screen model, the bridge cases are the dispatch side, the page cases run in jsdom against a stubbed backend, and the bundle's renderer and input cases paint synthetic frames through the real renderer and encode real keys - so the screen, the key path and the polling are each covered on their own, and and since audit 8d1cbc6 (G6) one case reads a PTY's own output into the rendered screen: util-linux's `script` runs `sh` under a fresh PTY and relays the master's bytes - newlines turned to CR LF by the line discipline, not by the case - through `TerminalScreen::advance`, and the screen shows the line as written and a 200-column line wrapped over three rows with the cursor on the row after; Linux jobs only, the pull request lane included. Since audit b09a993 (H6) an interactive shell is on the screen too: `sh -i` under the same `script` prints its `$ ` prompt and the line discipline echoes the typed command, and the case asserts the two facts that hold whichever comes first - the command's output as a line that is not the echo, and the prompt - since prompt and echo race each other; the cursor is not asserted. A resize's repaint was the page's half until audit 6908e41 (M6): `a resize repaints the last frame at the new size before any new frame arrives` drives the page's own `TerminalSession` in jsdom from a window resize to what is on the screen - the PTY request carries the new grid, the canvas is the new width, and the calls the resize handler made synchronously are the last frame's glyphs drawn again and a clear as wide as the new container and never the old one, so the prompt stays visible while the shell catches up (`ui-terminal-renderer`, Linux, Windows and Android). Since audit a94e9f8 (I2) a real remote shell runs end to end as far as the service: `live_sftp_terminal_relays_a_real_shell_end_to_end` opens an SFTP tab through the host-key flow, opens a terminal on it, writes `hello` and `pwd` through `/api/terminal/input`, and both the relayed bytes and the rendered screen rebuilt from the frame's cells show the fixture's `TEST-SHELL> ` prompts and its answers - the bridge's own `cd` into the tab's directory first, then the two the case typed (the fixture's root for `pwd`) - with the cursor past them; the fixture echoes nothing, so prompt and answer share a row. It runs in the pull request lane and the Debian job's live step, on Linux. Android's citation is host-side - the terminal crate, the service bridge cases (`service-terminal`) and the bundle's suites all run in the Android job, on its Linux host - so it proves the code the APK carries behaves, not the device's own PTY. Mosh is the exception on the same screen: it needs direct UDP reachability, so it refuses SSH jump tunnels and TCP proxies rather than quietly falling back (`crates/sshboss-engine/src/url_and_raw.rs`), and the page states the limit before one is opened (`source/gui/web/index.html`).",
+      "gap": "No case drives a real shell end to end. The terminal crate is the screen model, the bridge cases are the dispatch side, the page cases run in jsdom against a stubbed backend, and the bundle's renderer and input cases paint synthetic frames through the real renderer and encode real keys - so the screen, the key path and the polling are each covered on their own, and since audit 8d1cbc6 (G6) one case reads a PTY's own output into the rendered screen: util-linux's `script` runs `sh` under a fresh PTY and relays the master's bytes - newlines turned to CR LF by the line discipline, not by the case - through `TerminalScreen::advance`, and the screen shows the line as written and a 200-column line wrapped over three rows with the cursor on the row after; Linux jobs only, the pull request lane included. Since audit b09a993 (H6) an interactive shell is on the screen too: `sh -i` under the same `script` prints its `$ ` prompt and the line discipline echoes the typed command, and the case asserts the two facts that hold whichever comes first - the command's output as a line that is not the echo, and the prompt - since prompt and echo race each other; the cursor is not asserted. A resize's repaint was the page's half until audit 6908e41 (M6): `a resize repaints the last frame at the new size before any new frame arrives` drives the page's own `TerminalSession` in jsdom from a window resize to what is on the screen - the PTY request carries the new grid, the canvas is the new width, and the calls the resize handler made synchronously are the last frame's glyphs drawn again and a clear as wide as the new container and never the old one, so the prompt stays visible while the shell catches up (`ui-terminal-renderer`, Linux, Windows and Android). Since audit a94e9f8 (I2) a real remote shell runs end to end as far as the service: `live_sftp_terminal_relays_a_real_shell_end_to_end` opens an SFTP tab through the host-key flow, opens a terminal on it, writes `hello` and `pwd` through `/api/terminal/input`, and both the relayed bytes and the rendered screen rebuilt from the frame's cells show the fixture's `TEST-SHELL> ` prompts and its answers - the bridge's own `cd` into the tab's directory first, then the two the case typed (the fixture's root for `pwd`) - with the cursor past them; the fixture echoes nothing, so prompt and answer share a row. It runs in the pull request lane and the Debian job's live step, on Linux. Android's citation is host-side - the terminal crate, the service bridge cases (`service-terminal`) and the bundle's suites all run in the Android job, on its Linux host - so it proves the code the APK carries behaves, not the device's own PTY. Mosh is the exception on the same screen: it needs direct UDP reachability, so it refuses SSH jump tunnels and TCP proxies rather than quietly falling back (`crates/sshboss-engine/src/url_and_raw.rs`), and the page states the limit before one is opened (`source/gui/web/index.html`).",
       "acceptance": [
         "Open the embedded terminal against a real shell in a desktop session and show that what the shell wrote is what the screen renders, including a prompt the bridge recognizes (chunk 9).",
         "Repeat it on a physical Android device, where the PTY and the foreground service are the device's own (chunk 11).",
@@ -5570,7 +5594,7 @@
       "id": "platform.android-saf-session-transfers",
       "area": "Packaging/platforms",
       "status": "partial",
-      "notes": "Copies stage or stream through LocalFs with existing conflict policies and explicit granted-destination publication-risk consent; an existing destination document is retained as one pending conflict operation that publishes nothing until it is answered, and the emulator smoke cancels it and re-reads the provider document to prove it survived (run 47524417661 failed that case while it still expected a 409); provider publication is not atomic and can overwrite concurrent changes or leave partial documents. All transfer moves involving a granted source or destination now refuse at API and worker boundaries, regardless of consent. No provider implements atomic immutable-version conditional deletion. Explicit manual delete and same-pane rename are unchanged. Historical emulator move successes used copy-then-delete and do not validate the restricted routes.",
+      "notes": "Copies stage or stream through LocalFs with existing conflict policies and explicit granted-destination publication-risk consent; an existing destination document is retained as one pending conflict operation that publishes nothing until it is answered, and the emulator smoke cancels it and re-reads the provider document to prove it survived (run 47524417661 failed that case while it still expected a 409); provider publication is not atomic and can overwrite concurrent changes or leave partial documents. All transfer moves involving a granted source or destination now refuse at API and worker boundaries, regardless of consent. No provider implements atomic immutable-version conditional deletion. Explicit manual delete and same-pane rename are unchanged. Historical emulator move successes used copy-then-delete and do not validate the restricted routes. Since audit 376d5f5 (O10), `LocalFs::append_from_file` and `append_staged_file_to_saf` stream chunked appends onto granted documents through `append_uri_chunk` without calling `begin_write_uri` (`\"wt\"` truncation) when `stat_uri` resolves an existing file, create missing files only after `list_tree` confirms a valid parent grant without that child, enforce `MAX_SAF_DOCUMENT_BYTES` on `existing.size + staged.len()` naming the provider's display name, refuse bridges without chunked SAF write support (`GRANTED_FOLDER_APPEND_UNSUPPORTED`), and keep verified `resume` refused because SAF provides no atomic checkpoint rename or conditional replace.",
       "source": [
         "crates/sshboss-engine/src/transfer.rs",
         "crates/sshboss-service/src/lib.rs",
@@ -5588,7 +5612,8 @@
         "service": [
           "saf_session_upload_stages_through_temp_files",
           "saf_session_download_stages_through_temp_files",
-          "saf_remote_moves_to_granted_folder_refuse_without_deleting_source"
+          "saf_remote_moves_to_granted_folder_refuse_without_deleting_source",
+          "saf_session_append_downloads_in_binary_and_ascii_uploads_from_saf_and_enforces_risk_and_caps"
         ],
         "gui": [
           "a granted folder is offered transfers",
@@ -5601,7 +5626,8 @@
         ],
         "platform-saf": [
           "a_write_that_fails_after_the_destination_is_opened_leaves_it_holding_neither_version",
-          "a_document_that_is_listed_and_then_refused_fails_the_whole_read"
+          "a_document_that_is_listed_and_then_refused_fails_the_whole_read",
+          "saf_chunked_append_streams_onto_existing_and_creates_missing_without_whole_reads"
         ],
         "service-queue": [
           "staging_cleanup_reports_both_file_and_directory_failures",
@@ -5909,7 +5935,7 @@
           "gui"
         ]
       },
-      "gap": "Link creation runs through the product's own path on Windows as well since audit b09a993 (H4): `local_symlink_creation_links_leaves` is `cfg(any(unix, windows))`, and on Windows skips only when the route answers with the product's own privilege sentence - the hosted runner holds the privilege (the probe's annotation said so in runs 47480044437 and 47633993421), so there the two links are created and read back as on Unix; its first Windows run is master's Windows job on this merge. Android runs no Rust tests. Validation and the granted-folder refusal run on every platform. The Windows half is now observed on a runner rather than settled: the probe step in the Windows job ran at `add6ce9` (run 47480044437) and its annotation says that runner created a directory symbolic link in a plain directory and read it back - so link creation on a GitHub Windows runner is a fact, while a runner without the privilege and a user's own machine are not. The product's own path now explains the privilege requirement, and two cases pin that mapping on the hosts that run - they construct the Windows error code rather than provoke it, because the suite cannot grant itself the privilege and Linux has no error 1314 to produce - and those cases run on Windows itself - the Windows job's `cargo test --workspace`, green in run 47552612139 on `287704f` - so both halves have run there; what no run has shown is the explanation on a runner that is actually refused the privilege, since the hosted runner holds it.",
+      "gap": "Link creation runs through the product's own path on Windows as well since audit b09a993 (H4): `local_symlink_creation_links_leaves` is `cfg(any(unix, windows))`, and on Windows skips only when the route answers with the product's own privilege sentence - the hosted runner holds the privilege (the probe's annotation said so in runs 47480044437 and 47633993421), so there the two links are created and read back as on Unix; that has run in every Windows job since, master's 47859375766 on `32e1974` and 47884354281 on `376d5f5` included. Android runs no Rust tests. Validation and the granted-folder refusal run on every platform. The Windows half is now observed on a runner rather than settled: the probe step in the Windows job ran at `add6ce9` (run 47480044437) and its annotation says that runner created a directory symbolic link in a plain directory and read it back - so link creation on a GitHub Windows runner is a fact, while a runner without the privilege and a user's own machine are not. The product's own path now explains the privilege requirement, and two cases pin that mapping on the hosts that run - they construct the Windows error code rather than provoke it, because the suite cannot grant itself the privilege and Linux has no error 1314 to produce - and those cases run on Windows itself - the Windows job's `cargo test --workspace`, green in run 47552612139 on `287704f` - so both halves have run there; what no run has shown is the explanation on a runner that is actually refused the privilege, since the hosted runner holds it.",
       "acceptance": [
         "Link creation in a plain directory is proven on the hosted Windows runner (the probe's annotation at `add6ce9`, the probe green again in run 47552612139 on `287704f`); showing the backend's privilege explanation on a runner that cannot create one remains - the explanation is code, its two cases run on every Windows job, and no run has been refused.",
         "A device or emulator run proving link creation in Android app storage."

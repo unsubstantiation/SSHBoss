@@ -39,6 +39,10 @@ pub struct EditOptions {
     /// would be: the edit's change check reads the time of day, which is
     /// not an ownership proof.
     pub sftp_risky_publish: bool,
+    /// The same acknowledgement for FTP(S) sessions, whose uploads have
+    /// their own staged mode: the engine refuses the SFTP flag there by
+    /// name, so the editor needs one of its own.
+    pub ftp_risky_publish: bool,
 }
 
 impl Default for EditOptions {
@@ -56,6 +60,7 @@ impl Default for EditOptions {
             monitor_interval_ms: 50,
             confirm_upload: false,
             sftp_risky_publish: false,
+            ftp_risky_publish: false,
         }
     }
 }
@@ -278,6 +283,7 @@ where
         &work_dir,
         opts.force,
         opts.sftp_risky_publish,
+        opts.ftp_risky_publish,
         &encode_edited,
         &mut last_uploaded_wire,
         &mut expected_remote_mtime,
@@ -333,6 +339,7 @@ where
             &work_dir,
             opts.force,
             opts.sftp_risky_publish,
+            opts.ftp_risky_publish,
             &encode_edited,
             &mut last_uploaded_wire,
             &mut expected_remote_mtime,
@@ -375,6 +382,7 @@ async fn upload_edited_if_changed<E>(
     work_dir: &Path,
     force: bool,
     sftp_risky_publish: bool,
+    ftp_risky_publish: bool,
     encode_edited: &E,
     last_wire: &mut Vec<u8>,
     exp_mtime: &mut i64,
@@ -413,6 +421,7 @@ where
     let up_flags = TransferFlags {
         preserve_time: false,
         sftp_risky_publish,
+        ftp_risky_publish,
         ..TransferFlags::default()
     };
     upload_single_file(
@@ -1015,6 +1024,95 @@ mod tests {
         let read_back = sshboss_proto::download_bytes(&reader, "/home/tester/notes.txt", sshboss_proto::TransferRequest::default())
             .await
             .expect("read the edited file back over SFTP");
+        assert_eq!(read_back, b"caf\xe9\r\nn\xe9w\r\n".to_vec());
+    }
+
+    /// The same round trip over FTP, to a real server: the pyftpdlib
+    /// fixture (`TestFtpServer.py`) serves the file, and the download, the
+    /// stat the change check reads, the upload and the second session's
+    /// read-back all cross the FTP wire. Saving an existing file over FTP is
+    /// a publish under the same guard as SFTP, with an acknowledgement of
+    /// its own (`ftp_risky_publish`; the SFTP one is refused by name), and
+    /// the file comes back as Windows-1252 with CRLF. A `live_` case: it runs where `SSHBOSS_LIVE_FTP` is set and
+    /// pyftpdlib is installed - the pull request lane and the Debian job -
+    /// and the Android job skips `live_` cases.
+    #[tokio::test]
+    async fn live_edit_round_trips_a_windows_1252_file_through_ftp() {
+        if std::env::var_os("SSHBOSS_LIVE_FTP").is_none() { return; }
+        use sshboss_proto::ftp::{FtpConnectConfig, FtpSession};
+        use sshboss_proto::RemoteSession;
+        use sshboss_types::ProtocolScheme;
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        use zeroize::Zeroizing;
+        struct Server(std::process::Child);
+        impl Drop for Server {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let root = scratch("ftp-round-trip");
+        let python = if Path::new("/usr/bin/python3").exists() { "/usr/bin/python3" } else { "python" };
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestFtpServer.py");
+        let mut child = Command::new(python)
+            .arg(script)
+            .env("SSHBOSS_TEST_ROOT", &root)
+            .env("SSHBOSS_TEST_PORT", "0")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the FTP fixture starts (pyftpdlib is installed where SSHBOSS_LIVE_FTP is set)");
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let port: u16 = line.trim().strip_prefix("READY ").expect("the fixture names its port").parse().unwrap();
+        let _server = Server(child);
+
+        let connect = || FtpConnectConfig {
+            scheme: ProtocolScheme::Ftp,
+            host: "127.0.0.1".into(),
+            port,
+            username: "testuser".into(),
+            password: Some(Zeroizing::new("testpass".into())),
+            ..Default::default()
+        };
+        let ftp = FtpSession::connect(connect(), None, 0).await.expect("first FTP session");
+        sshboss_proto::upload_bytes(&ftp, "/notes.txt", b"caf\xe9\r\n", sshboss_proto::TransferRequest::default())
+            .await
+            .expect("seed the Windows-1252 file over FTP");
+        let opts = EditOptions {
+            editor: utf8_appending_editor(),
+            encoding: "windows-1252".to_string(),
+            eol: "preserve".to_string(),
+            ..EditOptions::default()
+        };
+        let mut messages: Vec<String> = Vec::new();
+        let refused = edit_remote_file(&ftp, "/notes.txt", &opts, &mut logger(), |message| messages.push(message.to_string())).await;
+        let error = refused.expect_err("without the acknowledgement the save is refused by the upload guard");
+        assert!(error.contains("Unguarded SFTP/FTP uploads are disabled"), "{error}");
+        let untouched = sshboss_proto::download_bytes(&ftp, "/notes.txt", sshboss_proto::TransferRequest::default())
+            .await
+            .expect("read the file back after the refusal");
+        assert_eq!(untouched, b"caf\xe9\r\n".to_vec(), "the refusal left the file as it was");
+
+        // The SFTP acknowledgement is refused by name on an FTP session:
+        // FTP has its own staged mode and its own switch. That refusal was
+        // the gap this case found - the editor had no FTP switch to give.
+        let opts = EditOptions { sftp_risky_publish: true, ..opts };
+        let refused = edit_remote_file(&ftp, "/notes.txt", &opts, &mut logger(), |message| messages.push(message.to_string())).await;
+        let error = refused.expect_err("the SFTP acknowledgement does not cover FTP");
+        assert!(error.contains("The acknowledged staged publish is for SFTP/SCP sessions"), "{error}");
+
+        let opts = EditOptions { sftp_risky_publish: false, ftp_risky_publish: true, ..opts };
+        let result = edit_remote_file(&ftp, "/notes.txt", &opts, &mut logger(), |message| messages.push(message.to_string())).await;
+        assert!(result.is_ok(), "{result:?} {messages:?}");
+
+        // What a later session sees is what the server holds, not what the
+        // editor saw: the bytes are the encoded, CRLF form, read over FTP.
+        let reader = FtpSession::connect(connect(), None, 0).await.expect("second FTP session");
+        let read_back = sshboss_proto::download_bytes(&reader, "/notes.txt", sshboss_proto::TransferRequest::default())
+            .await
+            .expect("read the edited file back over FTP");
         assert_eq!(read_back, b"caf\xe9\r\nn\xe9w\r\n".to_vec());
     }
 

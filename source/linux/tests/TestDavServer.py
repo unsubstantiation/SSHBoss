@@ -551,6 +551,9 @@ class DavHandler(BaseHTTPRequestHandler):
         body = self.rfile.read(length).decode("utf-8", "replace") if length else ""
         if not self.authorized():
             return
+        if os.environ.get("SSHBOSS_TEST_NO_LOCK") == "1":
+            self.send_error_text(405, "Method Not Allowed: this server implements no locks or dead properties.")
+            return
         path = self.local_path()
         stage_created = False
         if os.environ.get("SSHBOSS_TEST_LOCK_STAGING") == "1" and self.headers.get("If-None-Match") == "*" and "/.sshboss-lock-" in path:
@@ -612,6 +615,9 @@ class DavHandler(BaseHTTPRequestHandler):
         self.drain_body()
         if not self.authorized():
             return
+        if os.environ.get("SSHBOSS_TEST_NO_LOCK") == "1":
+            self.send_error_text(405, "Method Not Allowed: this server implements no locks or dead properties.")
+            return
         if self.local_path() == "/unlock-redirect-source":
             self.send_response(307)
             self.send_header("Location", "/unlock-redirect-target")
@@ -635,6 +641,9 @@ class DavHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or "0")
         body = self.rfile.read(length).decode("utf-8", "replace") if length else ""
         if not self.authorized():
+            return
+        if os.environ.get("SSHBOSS_TEST_NO_LOCK") == "1":
+            self.send_error_text(405, "Method Not Allowed: this server implements no locks or dead properties.")
             return
         path = self.local_path()
         if self.locked_out(path):

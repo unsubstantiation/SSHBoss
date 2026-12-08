@@ -469,7 +469,9 @@ fn publish_download_stage(
 }
 
 /// Copy an ordinary checkpoint into an isolated stage before verifying it.
-/// The checkpoint is never appended to, renamed, or deleted by this routine.
+/// The checkpoint is never appended to or renamed by this routine, and it
+/// is deleted only once the destination holds the whole file: a resume
+/// that fails, for whatever reason, leaves it as it was.
 async fn download_ordinary_resume(
     session: &dyn RemoteSession, remote_path: &str, info: &FileEntry, local_dest: &Path,
     flags: &TransferFlags, use_stage: bool, logger: &mut SessionLogger, progress: Option<&ProgressCallback>,
@@ -509,11 +511,15 @@ async fn download_ordinary_resume(
     let mut file = tokio::fs::File::from_std(std_file);
     let mut offset = 0u64;
     let mut resume_identity = None;
+    let mut consumed_checkpoint = None;
     if let Some((partial_path, expected_size)) = partial {
         let input = sshboss_platform::open_private_file_no_follow(partial_path)
             .map_err(|e| format!("Cannot safely open resume partial '{}': {e}", partial_path.display()))?;
         if input.metadata().map_err(|e| format!("Cannot inspect resume partial: {e}"))?.len() != expected_size {
             return Err("Resume partial changed before copying; retry the transfer.".to_string());
+        }
+        if partial_path.as_os_str() != local_dest.as_os_str() {
+            consumed_checkpoint = sshboss_platform::file_identity(&input).map(|id| (partial_path, id));
         }
         let input = tokio::fs::File::from_std(input);
         let reader = InterruptibleReader { inner: input, cancel_flag: flags.cancel_flag.clone() };
@@ -565,7 +571,12 @@ async fn download_ordinary_resume(
         Ok(received) => received,
         Err(error) => {
             let cancelled = flags.cancel_flag.as_ref().is_some_and(|flag| flag.load(Ordering::SeqCst));
-            if partial.is_none() && !cancelled && flushed.is_ok()
+            let stage_fresh = match flags.resume_support {
+                ResumeSupportMode::On => true,
+                ResumeSupportMode::Off => false,
+                ResumeSupportMode::Smart(threshold) => info.size >= threshold,
+            };
+            if partial.is_none() && stage_fresh && !cancelled && flushed.is_ok()
                 && std::fs::metadata(&stage).is_ok_and(|m| m.len() > 0 && m.len() < info.size)
             {
                 if let Some(ref path) = checkpoint {
@@ -587,6 +598,17 @@ async fn download_ordinary_resume(
     apply_downloaded_attrs(&stage, info, flags);
     std::fs::rename(&stage, local_dest)
         .map_err(|e| format!("Cannot publish resumed file '{}': {e}", local_dest.display()))?;
+    // The checkpoint was only the copy's source: the destination now holds
+    // the whole file, and a full-size partial beside it is clutter that the
+    // next resume of this path would refuse ("Cannot safely resume from
+    // existing staging file") once the finished file is moved or removed.
+    // It goes now, after publication, and only when the pathname still names
+    // the exact file that was opened above: a replacement created there in
+    // the meantime is spared, a resume that adopted the destination as its
+    // partial replaced it, and a resume that failed kept every byte it had.
+    if let Some((partial_path, id)) = consumed_checkpoint {
+        sshboss_platform::remove_private_file_if_same(partial_path, id);
+    }
     logger.record_transfer(false, remote_path, &local_dest.display().to_string(), Some(info.size), Ok(()));
     if flags.delete_source {
         if let Some(token) = resume_identity.as_deref().filter(|_| is_webdav_scheme(session.scheme()) || session.scheme() == ProtocolScheme::S3) {
@@ -978,9 +1000,9 @@ pub async fn upload_single_file(
     // The legacy unguarded staging path can unlink or replace a pathname
     // another client has substituted. It is not an ownership proof and must
     // not be used for SFTP/FTP cleanup or publication.
-    if matches!(session.scheme(), ProtocolScheme::Sftp | ProtocolScheme::Scp | ProtocolScheme::Ssh | ProtocolScheme::Ftp | ProtocolScheme::Ftps | ProtocolScheme::Ftpes)
+    if staged_publish_for(session.scheme()).is_some()
         && !flags.no_clobber && !flags.ftp_risky_publish && !flags.sftp_risky_publish {
-        return Err("Unguarded SFTP/FTP uploads are disabled; use exclusive creation or an explicitly acknowledged staged publish (SFTP: 'option sftpriskypublish on'; FTP: accept the FTP rename risk).".to_string());
+        return Err("Unguarded SFTP/FTP uploads are disabled; use exclusive creation or an explicitly acknowledged staged publish (SFTP: 'option sftpriskypublish on'; FTP: 'option ftpriskypublish on').".to_string());
     }
     if local_src == Path::new("-") && (flags.no_clobber || flags.ftp_risky_publish || flags.sftp_risky_publish || flags.overwrite_etag.is_some()) {
         return Err("Guarded uploads require a local file with a known length.".to_string());
@@ -1819,6 +1841,45 @@ pub fn publish_staged_file_to_saf(
     fs.publish_from_file(staged, dest_uri).map_err(|e| e.to_string())
 }
 
+/// Appends one staged download across the bridge in bounded chunks without
+/// truncating an existing destination document, enforcing `MAX_SAF_DOCUMENT_BYTES`
+/// on the combined size before writing.
+pub fn append_staged_file_to_saf(
+    fs: &dyn LocalFs,
+    staged: &Path,
+    dest_uri: &str,
+    cancel: &AtomicBool,
+) -> Result<u64, String> {
+    if cancel.load(Ordering::SeqCst) {
+        return Err("Transfer cancelled before publication.".to_string());
+    }
+    let meta = std::fs::symlink_metadata(staged)
+        .map_err(|e| format!("Cannot inspect staged download '{}': {e}", staged.display()))?;
+    if meta.file_type().is_symlink() {
+        return Err("Refusing a staged symlink.".to_string());
+    }
+    if !meta.is_file() {
+        return Err("Refusing a staged non-file.".to_string());
+    }
+    if meta.len() > MAX_SAF_DOCUMENT_BYTES {
+        return Err(saf_document_too_large(&saf_leaf(dest_uri), meta.len()));
+    }
+    if let Ok(existing) = fs.stat(dest_uri) {
+        if existing.is_dir || existing.is_symlink {
+            return Err(format!("Cannot append to non-file '{dest_uri}'."));
+        }
+        let combined = existing.size.saturating_add(meta.len());
+        if combined > MAX_SAF_DOCUMENT_BYTES {
+            let label = sshboss_platform::saf_display_name(&existing.name, dest_uri);
+            return Err(saf_document_too_large(&label, combined));
+        }
+    }
+    if cancel.load(Ordering::SeqCst) {
+        return Err("Transfer cancelled before publication.".to_string());
+    }
+    fs.append_from_file(staged, dest_uri).map_err(|e| e.to_string())
+}
+
 /// Publishes a staged download tree across the bridge. A fresh publish
 /// refuses a destination that appeared after preflight; a merge publishes
 /// into the existing granted tree without replacing any file, and may leave
@@ -1868,6 +1929,28 @@ fn publish_saf_tree(
         }
     }
     Ok(())
+}
+
+/// Which acknowledgement a publish over a scheme needs when the upload
+/// guard covers the scheme: SFTP, SCP and SSH take `sftp_risky_publish`,
+/// FTP(S) takes `ftp_risky_publish`. WebDAV and S3 have their own approved
+/// overwrite preconditions and a local path is not a publish, so those give
+/// `None`. The guard in `upload_single_file` asks this, and so does the
+/// service when a synchronize run has to be acknowledged before it is
+/// queued - one list, so the two cannot drift apart (audit 376d5f5, O14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StagedPublish {
+    Sftp,
+    Ftp,
+}
+
+/// The acknowledgement an upload over `scheme` has to carry, if any.
+pub fn staged_publish_for(scheme: ProtocolScheme) -> Option<StagedPublish> {
+    match scheme {
+        ProtocolScheme::Sftp | ProtocolScheme::Scp | ProtocolScheme::Ssh => Some(StagedPublish::Sftp),
+        ProtocolScheme::Ftp | ProtocolScheme::Ftps | ProtocolScheme::Ftpes => Some(StagedPublish::Ftp),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
