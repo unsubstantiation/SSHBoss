@@ -2380,7 +2380,7 @@ async fn test_option_resume_modes_decide_staging_through_the_interpreter() {
     // it keeps what it had, neither more nor less.
     let (ok, out) = run_line(&mut interp, &get()).await;
     assert!(!ok, "{out}");
-    assert_eq!(stages(), kept, "{:?}");
+    assert_eq!(stages(), kept, "a resumed attempt cut again keeps the checkpoint: {kept:?}");
     assert_eq!(std::fs::metadata(&kept_path).unwrap().len(), kept_len);
 
     // A whole object under on downloads and leaves no checkpoint: the stage

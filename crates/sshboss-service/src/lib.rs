@@ -22730,8 +22730,11 @@ mod tests {
     /// credential, exits 97 and 56 on the wrong one). The dialler's own cases
     /// prove the handshake, the no-downgrade rule and that a failed proxy
     /// never falls back to a direct connection; this is the half they cannot
-    /// produce - a server that refuses (audit b09a993, H1).
-    #[cfg(target_os = "linux")]
+    /// produce - a server that refuses (audit b09a993, H1). Since audit
+    /// 376d5f5 (O5) the case is portable - the fixtures run under the
+    /// interpreter `python3()` names and no `cfg` holds it back - and the
+    /// Windows job sets the gate with paramiko installed; its first Windows
+    /// run is master's Windows job on that merge.
     #[tokio::test]
     async fn live_proxy_sessions_are_carried_through_socks5_and_http_connect() {
         if std::env::var_os("SSHBOSS_LIVE_PROXY").is_none() { return; }
@@ -22769,7 +22772,7 @@ mod tests {
         let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests");
         // One process per listener; each prints `READY <port>` once bound.
         let spawn = |script: &str, envs: &[(&str, &str)]| -> (Server, BufReader<ChildStdout>, u16) {
-            let mut command = Command::new("/usr/bin/python3");
+            let mut command = Command::new(python3());
             command.arg(tests.join(script)).env("SSHBOSS_TEST_PORT", "0");
             for (key, value) in envs { command.env(key, value); }
             let child = command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
@@ -22829,8 +22832,8 @@ mod tests {
     /// report tells the two apart (`localhost` against `127.0.0.1`). The
     /// dialer's own cases cover the handshake and the no-fallback rule; this
     /// is the half they cannot produce - a server that refuses (audit
-    /// 49700ea, L2).
-    #[cfg(target_os = "linux")]
+    /// 49700ea, L2). Portable since audit 376d5f5 (O5), like its SOCKS5
+    /// and HTTP twin: the Windows job sets the gate with paramiko installed.
     #[tokio::test]
     async fn live_proxy_sessions_are_carried_through_socks4_and_socks4a() {
         if std::env::var_os("SSHBOSS_LIVE_PROXY").is_none() { return; }
@@ -22856,7 +22859,7 @@ mod tests {
         std::fs::create_dir_all(&remote).unwrap();
         let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests");
         let spawn = |script: &str, envs: &[(&str, &str)]| -> (Server, BufReader<ChildStdout>, u16) {
-            let mut command = Command::new("/usr/bin/python3");
+            let mut command = Command::new(python3());
             command.arg(tests.join(script)).env("SSHBOSS_TEST_PORT", "0");
             for (key, value) in envs { command.env(key, value); }
             let child = command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();

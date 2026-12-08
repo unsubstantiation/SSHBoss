@@ -926,7 +926,7 @@ class InventoryTests(unittest.TestCase):
             self.assertNotIn('Command::new("/usr/bin/python3")', body, name + " must spawn its fixture through python3()")
             pending.extend(set(re.findall(r'\b([a-z_0-9]+)\(', body)))
         self.assertIn("exercise_cross_move_destination", reached)
-        self.assertEqual(lib.count("Command::new(python3())"), 4, "the three cases and their helper spawn through python3()")
+        self.assertEqual(lib.count("Command::new(python3())"), 6, "the three cases, their helper and the two proxy cases spawn through python3() (O5)")
         attributes = re.compile(r'((?:#\[[^\n]*\]\s*)+)async fn ')
         for name, gate in [("live_webdav_gui_upload_download", None),
                            ("live_s3_queued_delete_retries_on_the_same_session", 'std::env::var_os("SSHBOSS_LIVE_S3").is_none()')]:
@@ -1327,7 +1327,14 @@ class SuiteRegistryTest(unittest.TestCase):
         attributes = re.compile(r'((?:#\[[^\n]*\]\s*)+)(?:async )?fn ')
         head = attributes.search(service[:service.index("async fn " + name + "(")][-400:] + "async fn ")
         self.assertIsNotNone(head, name)
-        self.assertIn('cfg(target_os = "linux")', head.group(1), name + " stays Linux-only")
+        # Portable since audit 376d5f5 (O5): the Windows job sets the gate with
+        # paramiko installed, so no cfg may hold the case back.
+        self.assertNotIn('cfg(', head.group(1), name + " is portable since O5")
+        windows = (ROOT / ".github/workflows/windows-build.yml").read_text(encoding="utf-8")
+        self.assertIn('SSHBOSS_LIVE_PROXY: "1"', windows, "the Windows job sets the proxy gate")
+        self.assertIn("pip install --quiet paramiko", windows, "and installs the SFTP fixture's dependency")
+        body = service[service.index("async fn " + name + "("):][:8000]
+        self.assertIn("Command::new(python3())", body, name + " spawns its fixtures through python3()")
         body = service[service.index("async fn " + name + "("):]
         body = body[:body.index("\n    }\n")]
         self.assertIn('std::env::var_os("SSHBOSS_LIVE_PROXY").is_none()', body[:400], name + " is gated")
@@ -1695,7 +1702,7 @@ class SuiteRegistryTest(unittest.TestCase):
         for needle in ('.env("SSHBOSS_TEST_DROP_EVERY", "/photos/every.bin")', '"option resume off"', '"option resume 1024"',
                        '"option resume on"', '"off transfers without a staging file: {:?}", stages()',
                        '"a threshold above the size stages nothing: {:?}", stages()',
-                       '"on stages under the checkpoint name: {kept:?}"', 'assert_eq!(stages(), kept, "{:?}")'):
+                       '"on stages under the checkpoint name: {kept:?}"', 'a resumed attempt cut again keeps the checkpoint: {kept:?}'):
             self.assertIn(needle, modes, needle)
         s3 = (ROOT / "source/linux/tests/TestS3Server.py").read_text(encoding="utf-8")
         self.assertIn('os.environ.get("SSHBOSS_TEST_DROP_EVERY", "")', s3)

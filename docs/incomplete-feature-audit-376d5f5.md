@@ -135,3 +135,28 @@ leave neither a partial nor a destination; `on` leaves the partial under
 the checkpoint name, a resumed attempt cut again keeps it as it was (a
 checkpoint is only ever copied), and a whole object under `on` leaves no
 checkpoint. First run: the pull request lane.
+
+### O5 - the proxy live cases outside Linux
+
+The two proxy cases were Linux-only for one reason: the Windows runner has
+Python but not paramiko, which the SFTP fixture behind the proxy fixture
+needs. The cases are portable now - the fixtures spawn through the shared
+`python3()` name and no `cfg` holds them back - and the Windows job
+installs paramiko and sets `SSHBOSS_LIVE_PROXY` on its workspace test
+step. The SOCKS4 pin, which asserted the `cfg`, now asserts its absence,
+the gate and the dependency; the Windows portability pin's count of
+`python3()` spawns went from four to six. The Windows job runs on master
+only, so the cases' first Windows run is master's Windows job on this
+merge - the same shape every Windows-only half of this ledger has had.
+
+### O7 - the edit round trip over FTP
+
+`live_edit_round_trips_a_windows_1252_file_through_ftp` (`engine-editor`)
+runs the SFTP case's round trip through an `FtpSession` to the pyftpdlib
+fixture: the seed upload, the refused save without the acknowledgement
+(the guard names SFTP and FTP alike), the untouched read-back, the round
+trip with it, and a second session reading Windows-1252 with CRLF back
+over the FTP wire. A `live_` case because the fixture is pyftpdlib: it
+runs where `SSHBOSS_LIVE_FTP` is set (the pull request lane, the Debian
+job) and the Android job skips `live_` cases. SCP keeps its place in the
+gap: its sessions have no stat to date a change check on.

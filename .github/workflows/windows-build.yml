@@ -94,11 +94,19 @@ jobs:
       # fixture on this runner as well, under the one interpreter name it has
       # (audit 23b3acc, K2); the sync/encoding/ascii rows cited "the live WebDAV
       # case is Linux-only" as their Windows gap.
+      # The proxy live cases spawn the paramiko SFTP fixture behind the
+      # upstream proxy fixture. The runner has Python but not paramiko, and
+      # until audit 376d5f5 (O5) that alone kept those cases Linux-only; the
+      # cases are portable since then (the python3() name, no cfg), so the
+      # dependency and the gate are what the Windows half was missing.
+      - name: Install the SSH fixture dependency (paramiko) for the proxy cases
+        run: python -m pip install --quiet paramiko
       - name: Run the Rust workspace unit tests
         shell: bash
         run: python tools/run_cargo_ci.py cargo test --workspace
         env:
           SSHBOSS_LIVE_WEBDAV: "1"
+          SSHBOSS_LIVE_PROXY: "1"
 
       # The harness asserts the distribution shape, the locale catalogs, the
       # parity ledger and the platform scope of every other suite, so it has to
