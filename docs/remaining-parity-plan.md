@@ -616,13 +616,13 @@ A row cites a case through a suite key that names its file. A case in a file no 
 | `sshboss-crypto` | 14 | 0 | 14 (5) |
 | `sshboss-engine` | 254 | 165 | 89 (18) |
 | `sshboss-i18n` | 13 | 13 | 0 (0) |
-| `sshboss-platform` | 98 | 62 | 36 (7) |
+| `sshboss-platform` | 99 | 63 | 36 (7) |
 | `sshboss-proto` | 132 | 58 | 74 (14) |
 | `sshboss-service` | 317 | 304 | 13 (2) |
 | `sshboss-tauri` | 14 | 7 | 7 (2) |
 | `sshboss-terminal` | 34 | 34 | 0 (0) |
 | `sshboss-types` | 3 | 0 | 3 (1) |
-| **Total** | 879 | 643 | 236 (49) |
+| **Total** | 880 | 644 | 236 (49) |
 
 ## Cross-cutting release gate
 

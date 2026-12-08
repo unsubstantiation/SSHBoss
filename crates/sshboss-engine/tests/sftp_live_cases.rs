@@ -555,8 +555,8 @@ async fn test_staged_resume_continues_the_staging_file_not_the_old_final() {
         "the download continues the staging file and replaces the old destination"
     );
     assert!(
-        fs::read(&stage).unwrap() == b"01234",
-        "the original checkpoint remains unchanged"
+        !stage.exists(),
+        "the consumed checkpoint goes once the destination holds the whole file"
     );
 
     sftp.close().await.unwrap();

@@ -1885,13 +1885,15 @@ class SuiteRegistryTest(unittest.TestCase):
             self.assertNotIn("no platform has runnable evidence", additions[name]["notes"], name)
         self.assertIn("edit_round_trips_a_windows_1252_file_through_sftp",
                       additions["edit"]["checks"]["engine-editor"])
-        # O3: a completed ordinary resume removes the checkpoint it consumed,
-        # and the versionid case shows the next resume starting from nothing.
+        # O3: a completed ordinary resume removes the checkpoint it consumed
+        # only when the pathname still names the opened file, and the versionid
+        # case shows the next resume starting from nothing.
         transfer = (ROOT / "crates/sshboss-engine/src/transfer.rs").read_text(encoding="utf-8")
         resume = transfer[transfer.index("async fn download_ordinary_resume("):transfer.index("pub async fn download_single_file(")]
         self.assertIn("if partial_path.as_os_str() != local_dest.as_os_str() {", resume)
-        self.assertIn("let _ = std::fs::remove_file(partial_path);", resume)
-        self.assertLess(resume.index("Cannot publish resumed file"), resume.index("std::fs::remove_file(partial_path)"))
+        self.assertIn("consumed_checkpoint = sshboss_platform::file_identity(&input).map(|id| (partial_path, id));", resume)
+        self.assertIn("sshboss_platform::remove_private_file_if_same(partial_path, id);", resume)
+        self.assertLess(resume.index("Cannot publish resumed file"), resume.index("remove_private_file_if_same(partial_path, id)"))
         live = (ROOT / "crates/sshboss-engine/tests/sftp_live_cases.rs").read_text(encoding="utf-8")
         self.assertIn("the consumed checkpoint goes once the destination holds the whole file", live)
         # O4: the conditions, the locks' verbs and the 405 through the command.

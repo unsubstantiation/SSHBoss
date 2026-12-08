@@ -110,8 +110,7 @@ async fn exercise(session: &dyn RemoteSession, path: &str, state: Arc<Mutex<Reso
     std::fs::write(&dest, b"old").unwrap();
     download_single_file(session, path, Some(&entry), &dest, &flags, &mut logger, None).await.unwrap();
     assert_eq!(std::fs::read(&dest).unwrap(), b"0123456789");
-    assert_eq!(std::fs::read(&stage).unwrap(), b"01234");
-    std::fs::remove_file(&stage).unwrap();
+    assert!(!stage.exists(), "the consumed checkpoint goes once the destination holds the whole file");
     // A stage created while verifying a destination partial is never touched.
     std::fs::write(&dest, b"01234").unwrap();
     state.lock().unwrap().create_partial = Some(stage.clone());
@@ -187,7 +186,7 @@ async fn fresh_ordinary_resume_saves_interrupted_partial_and_retries_safely() {
     state.lock().unwrap().truncate_full = false;
     download_single_file(&dav, "file.bin", Some(&entry), &dest, &flags, &mut log, None).await.unwrap();
     assert_eq!(std::fs::read(&dest).unwrap(), b"0123456789");
-    assert_eq!(std::fs::read(&stage).unwrap(), b"01234");
+    assert!(!stage.exists(), "the consumed checkpoint goes once the destination holds the whole file");
     server.abort();
 }
 

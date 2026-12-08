@@ -407,6 +407,27 @@ fn handle_is_singly_linked(file: &File) -> bool {
     ok != 0 && info.nNumberOfLinks == 1 && info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0
 }
 
+pub fn file_identity(file: &File, _pin: bool) -> Option<((u64, u64, u64), Option<File>)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    // SAFETY: the handle is valid for `file`'s lifetime and `info` is a local
+    // zeroed struct of the exact size the API expects.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return None;
+    }
+    Some((
+        (
+            u64::from(info.dwVolumeSerialNumber),
+            u64::from(info.nFileIndexHigh),
+            u64::from(info.nFileIndexLow),
+        ),
+        None,
+    ))
+}
+
 /// Windows has no FIFO; a test that needs one cannot run here.
 pub fn create_fifo(_path: &Path) -> Result<(), PlatformError> {
     Err(PlatformError::Unsupported("FIFOs do not exist on Windows".to_string()))

@@ -155,6 +155,12 @@ pub fn open_regular_file_no_follow(path: &Path) -> Option<File> {
     Some(file)
 }
 
+pub fn file_identity(file: &File, pin: bool) -> Option<((u64, u64, u64), Option<File>)> {
+    let kept = if pin { Some(file.try_clone().ok()?) } else { None };
+    let metadata = kept.as_ref().unwrap_or(file).metadata().ok()?;
+    Some(((metadata.dev(), 0, metadata.ino()), kept))
+}
+
 /// Rejects sockets, FIFOs and device nodes. On Linux the mode bits carry the
 /// file kind, so no extra metadata call is needed.
 fn file_type_is_special(metadata: &std::fs::Metadata) -> bool {

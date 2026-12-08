@@ -150,6 +150,19 @@ mod fallback_unix {
         Some(file)
     }
 
+    #[cfg(unix)]
+    pub fn file_identity(file: &File, pin: bool) -> Option<((u64, u64, u64), Option<File>)> {
+        use std::os::unix::fs::MetadataExt;
+        let kept = if pin { Some(file.try_clone().ok()?) } else { None };
+        let metadata = kept.as_ref().unwrap_or(file).metadata().ok()?;
+        Some(((metadata.dev(), 0, metadata.ino()), kept))
+    }
+
+    #[cfg(not(unix))]
+    pub fn file_identity(_file: &File, _pin: bool) -> Option<((u64, u64, u64), Option<File>)> {
+        None
+    }
+
     pub fn create_private_file(path: &Path) -> Result<File, PlatformError> {
         Ok(OpenOptions::new()
             .read(true)
@@ -1260,6 +1273,37 @@ pub fn open_private_file_no_follow(target: &Path) -> Result<std::fs::File, Platf
             "not an ordinary, singly-linked file")))
 }
 
+/// Opaque identity of an opened file on its volume (`dev` + `ino` on Unix,
+/// volume serial + 64-bit file index on Windows), used to verify a pathname
+/// still names the exact file that was opened earlier before unlinking it.
+/// On Unix a cloned descriptor is retained so `st_ino` cannot be recycled
+/// if the pathname is unlinked and recreated while the caller works.
+#[derive(Debug)]
+pub struct FileIdentity {
+    id: (u64, u64, u64),
+    _pin: Option<std::fs::File>,
+}
+
+/// Captures the volume-and-inode identity of an already-opened [`std::fs::File`].
+pub fn file_identity(file: &std::fs::File) -> Option<FileIdentity> {
+    let (id, _pin) = sys::file_identity(file, true)?;
+    Some(FileIdentity { id, _pin })
+}
+
+/// Removes `target` only when it is still an ordinary, singly-linked file
+/// with the same [`FileIdentity`] as `expected` (sparing a symlink or a
+/// replacement created at the pathname after the original handle closed).
+pub fn remove_private_file_if_same(target: &Path, expected: FileIdentity) {
+    let matches = match sys::open_regular_file_no_follow(target) {
+        Some(current) => sys::file_identity(&current, false).map(|(id, _)| id) == Some(expected.id),
+        None => false,
+    };
+    drop(expected);
+    if matches {
+        let _ = std::fs::remove_file(target);
+    }
+}
+
 /// Creates a brand-new owner-only file (`0600` on Unix) for content the caller
 /// writes and locks itself; unlike `write_exclusive_private_file` the handle
 /// stays open, so the caller keeps an exclusive `flock` for its lifetime.
@@ -2116,6 +2160,38 @@ mod tests {
         let error = publish_no_replace(&staged, &target).unwrap_err();
         assert!(matches!(error, PlatformError::AlreadyExists(_)), "{error}");
         assert_eq!(std::fs::read(&target).unwrap(), b"new bytes");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn remove_private_file_if_same_removes_only_the_opened_file_and_spares_a_replacement() {
+        let dir = std::env::temp_dir().join(format!(
+            "sshboss-same-file-test-{}-{}",
+            std::process::id(),
+            TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let checkpoint = dir.join("checkpoint.filepart");
+        std::fs::write(&checkpoint, b"01234").unwrap();
+        let opened = open_private_file_no_follow(&checkpoint).unwrap();
+        let id = file_identity(&opened).expect("file identity");
+        drop(opened);
+
+        // When the pathname still names the opened file, it is removed.
+        remove_private_file_if_same(&checkpoint, id);
+        assert!(!checkpoint.exists());
+
+        // When a replacement took the pathname after the handle closed,
+        // its new identity does not match and the replacement is spared.
+        std::fs::write(&checkpoint, b"01234").unwrap();
+        let first = open_private_file_no_follow(&checkpoint).unwrap();
+        let first_id = file_identity(&first).expect("first identity");
+        drop(first);
+        std::fs::remove_file(&checkpoint).unwrap();
+        std::fs::write(&checkpoint, b"xxxxx").unwrap();
+        remove_private_file_if_same(&checkpoint, first_id);
+        assert_eq!(std::fs::read(&checkpoint).unwrap(), b"xxxxx");
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

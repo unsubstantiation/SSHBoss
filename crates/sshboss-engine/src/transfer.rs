@@ -511,11 +511,15 @@ async fn download_ordinary_resume(
     let mut file = tokio::fs::File::from_std(std_file);
     let mut offset = 0u64;
     let mut resume_identity = None;
+    let mut consumed_checkpoint = None;
     if let Some((partial_path, expected_size)) = partial {
         let input = sshboss_platform::open_private_file_no_follow(partial_path)
             .map_err(|e| format!("Cannot safely open resume partial '{}': {e}", partial_path.display()))?;
         if input.metadata().map_err(|e| format!("Cannot inspect resume partial: {e}"))?.len() != expected_size {
             return Err("Resume partial changed before copying; retry the transfer.".to_string());
+        }
+        if partial_path.as_os_str() != local_dest.as_os_str() {
+            consumed_checkpoint = sshboss_platform::file_identity(&input).map(|id| (partial_path, id));
         }
         let input = tokio::fs::File::from_std(input);
         let reader = InterruptibleReader { inner: input, cancel_flag: flags.cancel_flag.clone() };
@@ -593,13 +597,12 @@ async fn download_ordinary_resume(
     // the whole file, and a full-size partial beside it is clutter that the
     // next resume of this path would refuse ("Cannot safely resume from
     // existing staging file") once the finished file is moved or removed.
-    // It goes now, after publication, and only a checkpoint: a resume that
-    // adopted the destination as its partial replaced it, and a resume that
-    // failed kept every byte it had.
-    if let Some((partial_path, _)) = partial {
-        if partial_path.as_os_str() != local_dest.as_os_str() {
-            let _ = std::fs::remove_file(partial_path);
-        }
+    // It goes now, after publication, and only when the pathname still names
+    // the exact file that was opened above: a replacement created there in
+    // the meantime is spared, a resume that adopted the destination as its
+    // partial replaced it, and a resume that failed kept every byte it had.
+    if let Some((partial_path, id)) = consumed_checkpoint {
+        sshboss_platform::remove_private_file_if_same(partial_path, id);
     }
     logger.record_transfer(false, remote_path, &local_dest.display().to_string(), Some(info.size), Ok(()));
     if flags.delete_source {

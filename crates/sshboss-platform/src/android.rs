@@ -366,6 +366,23 @@ pub fn open_regular_file_no_follow(path: &Path) -> Option<File> {
     Some(file)
 }
 
+#[cfg(unix)]
+pub fn file_identity(file: &File, pin: bool) -> Option<((u64, u64, u64), Option<File>)> {
+    let kept = if pin { Some(file.try_clone().ok()?) } else { None };
+    let metadata = kept.as_ref().unwrap_or(file).metadata().ok()?;
+    Some(((metadata.dev(), 0, metadata.ino()), kept))
+}
+
+#[cfg(target_os = "windows")]
+pub fn file_identity(file: &File, pin: bool) -> Option<((u64, u64, u64), Option<File>)> {
+    crate::windows::file_identity(file, pin)
+}
+
+#[cfg(not(any(unix, target_os = "windows")))]
+pub fn file_identity(_file: &File, _pin: bool) -> Option<((u64, u64, u64), Option<File>)> {
+    None
+}
+
 /// Creates a FIFO (`mkfifo`) so a test can prove a special file is refused.
 #[cfg(unix)]
 pub fn create_fifo(path: &Path) -> Result<(), PlatformError> {

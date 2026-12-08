@@ -97,18 +97,20 @@ full-size `.filepart` stayed beside the finished file. That is not only
 clutter: the routine refuses a checkpoint that is no longer smaller than
 the source, so with the finished file moved or removed, the next
 `get -resume` of the same path was refused - "Cannot safely resume from
-existing staging file" - with nothing wrong. The checkpoint now goes after
-publication, and only then: a resume that failed keeps every byte it had,
-and a resume that adopted the destination as its partial replaced it. The
-verified resume keeps its checkpoint, as before - the service suite pins
-that, and it is the GUI's own partial to show. Pinned twice: the
-interpreter's `-versionid=` case asserts no checkpoint after the completed
-resume and then downloads the same version again from nothing, and the
-engine's interrupted-resume case asserts the consumed checkpoint is gone
-(the assertion used to say it "remains unchanged", which was the copy
-semantics, not a want for the leftover). So does the FTP ordinary-resume
-case, whose same stale assertion the fifth pull request lane caught - it
-had asserted the leftover too, and only the Debian job had run it since.
+existing staging file" - with nothing wrong. The checkpoint now goes after publication, and only when the pathname still
+names the exact file `open_private_file_no_follow` opened (`remove_private_file_if_same`
+in `sshboss-platform` - lane 7's `swap_partial` case in `ordinary_conditional_resume`
+caught that an unconditional unlink by pathname deleted a replacement created
+while the copy was being verified; on Unix a cloned descriptor keeps `st_ino`
+from being recycled until the identity comparison finishes): a replacement is
+spared, a resume that failed keeps every byte it had, and a resume that adopted
+the destination as its partial replaced it. The verified resume keeps its
+checkpoint, as before - the service suite pins that, and it is the GUI's own
+partial to show. Pinned across the suites: the interpreter's `-versionid=` case
+asserts no checkpoint after the completed resume and then downloads the same
+version again from nothing, and the engine's ordinary-resume cases (`ftp_staged_ascii`,
+`ordinary_conditional_resume` and `sftp_live_cases`) assert the consumed
+checkpoint is gone while `swap_partial` keeps its substitute.
 First run: the pull request lane after this record.
 
 ### O4 - `etag` and `lock` verified
