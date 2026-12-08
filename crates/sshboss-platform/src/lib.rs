@@ -3695,7 +3695,10 @@ mod tests {
             .append_from_file(&small_stage, &ProviderSaf::name_uri(OPAQUE_TREE_A, "after-revoke.txt"))
             .unwrap_err()
             .to_string();
-        assert!(revoked_err.contains("no longer granted") || revoked_err.contains("No grant"), "{revoked_err}");
+        assert!(
+            revoked_err.contains("was taken away") || revoked_err.contains("No grant"),
+            "{revoked_err}"
+        );
 
         // 6. A bridge without chunked write support fails closed.
         let non_chunked = NativeLocalFs::with_saf(std::sync::Arc::new(MockSaf::default()));
