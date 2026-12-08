@@ -181,7 +181,7 @@ const SCRIPT_COMMAND_HELPS: &[(&str, &str)] = &[
     ("echo", "echo <message>\n  Prints the message."),
     (
         "edit",
-        "edit <file>\n  Downloads the file, opens it in the configured editor and\n  uploads it back when it changed. Saving an existing file over\n  SFTP needs 'option sftpriskypublish on', as a 'put' does.",
+        "edit <file>\n  Downloads the file, opens it in the configured editor and\n  uploads it back when it changed. Saving an existing file over\n  SFTP needs 'option sftpriskypublish on' and over FTP 'option\n  ftpriskypublish on', as a 'put' does.",
     ),
     ("exit", "exit\n  Ends the session and exits."),
     (
@@ -236,7 +236,7 @@ const SCRIPT_COMMAND_HELPS: &[(&str, &str)] = &[
     ),
     (
         "option",
-        "option [ <name> [ <value> ] ]\n  Shows or changes a setting: echo, batch, confirm, resume,\n  transfer, include, exclude, failonnomatch, synchdelete,\n  sftpriskypublish, reconnecttime, editor, editmaxsize, preset. Without a name it\n  prints every setting; a name or a value may be abbreviated\n  as long as the abbreviation is unambiguous.",
+        "option [ <name> [ <value> ] ]\n  Shows or changes a setting: echo, batch, confirm, resume,\n  transfer, include, exclude, failonnomatch, synchdelete,\n  sftpriskypublish, ftpriskypublish, reconnecttime, editor, editmaxsize, preset. Without a name it\n  prints every setting; a name or a value may be abbreviated\n  as long as the abbreviation is unambiguous.",
     ),
     (
         "presets",
@@ -436,6 +436,9 @@ pub struct ScriptInterpreter {
     fail_on_nomatch: bool,
     synch_delete: bool,
     sftp_risky_publish: bool,
+    /// The acknowledgement an FTP(S) publish of an existing file needs,
+    /// `option ftpriskypublish`, as `put`, `edit` and `keepuptodate` ask for it.
+    ftp_risky_publish: bool,
     reconnect_time_secs: u64,
     editor_cmd: String,
     edit_max_size: u64,
@@ -466,6 +469,7 @@ impl ScriptInterpreter {
             fail_on_nomatch: false,
             synch_delete: false,
             sftp_risky_publish: false,
+            ftp_risky_publish: false,
             reconnect_time_secs: 120,
             editor_cmd: String::new(),
             edit_max_size: 16 * 1024 * 1024,
@@ -1677,6 +1681,7 @@ impl ScriptInterpreter {
             "failonnomatch" => (if self.fail_on_nomatch { "on" } else { "off" }).to_string(),
             "synchdelete" => (if self.synch_delete { "on" } else { "off" }).to_string(),
             "sftpriskypublish" => (if self.sftp_risky_publish { "on" } else { "off" }).to_string(),
+            "ftpriskypublish" => (if self.ftp_risky_publish { "on" } else { "off" }).to_string(),
             "reconnecttime" => {
                 if self.reconnect_time_secs > 0 {
                     self.reconnect_time_secs.to_string()
@@ -1710,6 +1715,7 @@ impl ScriptInterpreter {
             "failonnomatch",
             "synchdelete",
             "sftpriskypublish",
+            "ftpriskypublish",
             "reconnecttime",
             "editor",
             "editmaxsize",
@@ -1723,7 +1729,7 @@ impl ScriptInterpreter {
         }
 
         if args[0].starts_with('-') {
-            let supported = self.tr("supported: echo, batch, confirm, resume, transfer, include, exclude, failonnomatch, synchdelete, sftpriskypublish, reconnecttime, editor, editmaxsize, preset");
+            let supported = self.tr("supported: echo, batch, confirm, resume, transfer, include, exclude, failonnomatch, synchdelete, sftpriskypublish, ftpriskypublish, reconnecttime, editor, editmaxsize, preset");
             let hint = self.trp(
                 "Syntax: option [<name> [<value>]] ({options})",
                 &[("options", supported)],
@@ -1750,7 +1756,7 @@ impl ScriptInterpreter {
             return Ok(());
         }
         if args.len() > 2 && opt_name != "editor" {
-            let supported = self.tr("supported: echo, batch, confirm, resume, transfer, include, exclude, failonnomatch, synchdelete, sftpriskypublish, reconnecttime, editor, editmaxsize, preset");
+            let supported = self.tr("supported: echo, batch, confirm, resume, transfer, include, exclude, failonnomatch, synchdelete, sftpriskypublish, ftpriskypublish, reconnecttime, editor, editmaxsize, preset");
             let hint = self.trp(
                 "Syntax: option [<name> [<value>]] ({options})",
                 &[("options", supported)],
@@ -1855,6 +1861,10 @@ impl ScriptInterpreter {
             }
             "synchdelete" => {
                 self.synch_delete = parse_option_on_off(val, "synchdelete")
+                    .map_err(|h| self.wrong_args("option", &h))?;
+            }
+            "ftpriskypublish" => {
+                self.ftp_risky_publish = parse_option_on_off(val, "ftpriskypublish")
                     .map_err(|h| self.wrong_args("option", &h))?;
             }
             "sftpriskypublish" => {
@@ -4317,6 +4327,7 @@ impl ScriptInterpreter {
             resume: resume_forced,
             resume_support: self.resume_support,
             sftp_risky_publish: self.sftp_risky_publish,
+            ftp_risky_publish: self.ftp_risky_publish,
             ..TransferFlags::default()
         };
 
@@ -5002,6 +5013,7 @@ impl ScriptInterpreter {
             speed_kbytes_per_sec: base_tflags.speed_kbytes_per_sec,
             file_mask: base_tflags.file_mask,
             sftp_risky_publish: self.sftp_risky_publish,
+            ftp_risky_publish: self.ftp_risky_publish,
             ..SyncOptions::default()
         };
 
@@ -5252,6 +5264,7 @@ impl ScriptInterpreter {
             speed_kbytes_per_sec: base_tflags.speed_kbytes_per_sec,
             file_mask: base_tflags.file_mask,
             sftp_risky_publish: self.sftp_risky_publish,
+            ftp_risky_publish: self.ftp_risky_publish,
             ..KeepUpToDateOptions::default()
         };
         let mut positional = Vec::new();
@@ -5365,6 +5378,7 @@ impl ScriptInterpreter {
             // same acknowledgement a `put` does, and without it the upload
             // guard refuses with the line that says so.
             sftp_risky_publish: self.sftp_risky_publish,
+            ftp_risky_publish: self.ftp_risky_publish,
             ..EditOptions::default()
         };
         let mut paths = Vec::new();
@@ -6796,5 +6810,33 @@ mod console_sink_tests {
             slot.local_dir()
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `option ftpriskypublish` is the FTP twin of `option sftpriskypublish`
+    /// (audit 376d5f5, O7): it takes `on`/`off`, reads back like the other
+    /// options, leaves the SFTP switch alone, and a value that is neither
+    /// keeps the previous setting.
+    #[test]
+    fn option_ftpriskypublish_takes_on_and_off_and_reads_back() {
+        let (seen, mut slot) = collector();
+        assert!(!slot.ftp_risky_publish, "off by default");
+        assert!(slot.cmd_option(&["ftpriskypublish".to_string(), "on".to_string()]).is_ok());
+        assert!(slot.ftp_risky_publish, "on sets it");
+        assert!(!slot.sftp_risky_publish, "the SFTP switch is untouched");
+        assert!(slot.cmd_option(&["ftpriskypublish".to_string()]).is_ok());
+        let text: String = seen
+            .lock()
+            .expect("collector mutex")
+            .iter()
+            .map(|(line, _)| line.clone())
+            .collect();
+        assert!(text.contains("ftpriskypublish = on"), "reads back, got {text:?}");
+        let refused = slot
+            .cmd_option(&["ftpriskypublish".to_string(), "maybe".to_string()])
+            .expect_err("only on or off");
+        assert!(refused.contains("must be 'on' or 'off'"), "{refused}");
+        assert!(slot.ftp_risky_publish, "a refused value keeps the setting");
+        assert!(slot.cmd_option(&["ftpriskypublish".to_string(), "off".to_string()]).is_ok());
+        assert!(!slot.ftp_risky_publish, "off clears it");
     }
 }

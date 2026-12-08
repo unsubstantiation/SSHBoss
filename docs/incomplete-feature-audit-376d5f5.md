@@ -38,6 +38,8 @@ evidence about a feature that is not there is worth nothing.
 | O9 | Expired tickets and cross-realm trust against the isolated KDC | tests | `security.gssapi-and-tunnels`; the Debian job has the fixture, so the first run is on master. |
 | O10 | Chunked SAF append is not implemented by the Android bridge | development | `platform.android-saf-*`: it is what refuses resume and append in a granted folder; host fixtures are the only evidence available here. |
 | O11 | `automation.literal-gui-command`: a case per action against a session-backed route; aliases, abbreviations and argument completion | development | The row's own list; scoped after the vocabulary is read. |
+| O12 | `commands.option`: a transfer preset driving an ASCII upload against a WebDAV server and loading with the site, in a runnable suite | development | Found in O7's second lane: the behaviour exists only in the retired `live-dav` Python suite; the loopback DAV fixture and the interpreter can carry it. |
+| O13 | `locale.translations`: the CLI catalog coverage check parses C++ only and is a no-op in the Rust tree | development | Found in O7's second lane: the `edit` help key drifted out of all four catalogs unnoticed; the check must read the Rust `tr`/`trp` literals and the help table. Taken with O8. |
 
 Not chunks, recorded: physical devices, third-party servers and proxies,
 a real KDC in production, RDP/VNC/SPICE/X2Go servers beyond the loopback
@@ -160,3 +162,65 @@ over the FTP wire. A `live_` case because the fixture is pyftpdlib: it
 runs where `SSHBOSS_LIVE_FTP` is set (the pull request lane, the Debian
 job) and the Android job skips `live_` cases. SCP keeps its place in the
 gap: its sessions have no stat to date a change check on.
+
+#### O7, second lane - the acknowledgement the FTP edit case found missing
+
+The case failed in its first run for a reason the case was right about:
+the editor could not save an existing file over FTP at all. The engine
+refuses `sftp_risky_publish` on an FTP session by name ("The acknowledged
+staged publish is for SFTP/SCP sessions"), and neither the editor nor the
+console had an FTP switch to give - `option ftpriskypublish` did not
+exist, so a console `put` over FTP hit the same wall, and the guard's
+refusal said only "FTP: accept the FTP rename risk". The deferred item
+"FTP acknowledgement for console edits" was this, and it is closed:
+`ftp_risky_publish` on the editor and keep-up-to-date options,
+`option ftpriskypublish on` threaded to put, edit, synchronize and
+keepuptodate exactly like its SFTP twin (the shared `base_transfer_flags`
+plus the edit and keep-up-to-date constructions), a guard refusal that
+names the switch, the `edit` help and the option list in the interpreter
+and in all four catalogs. Two things that ride along: the `edit` help
+key in the catalogs had been stale since #221 lengthened the Rust text
+(the CLI coverage check only ever parsed the C++ sources and is a no-op
+in the Rust tree, which is how it drifted - a gap for O8 to close), and
+the bare option prefix `f` now names two options, as `s` already did;
+`fa` and `ft` stay unique.
+
+Two cases cover it and are cited by `editing.encoding-policy` and
+`commands.option`:
+`console_put_over_ftp_takes_its_acknowledgement_from_option_ftpriskypublish`
+(`engine-ftp-ascii`) adopts an `FtpSession` into the interpreter against
+the loopback fixture - the first console case over FTP - and drives the
+refusal naming the switch, the by-name refusal of the SFTP switch, the
+read-back of the option and the acknowledged publish; and
+`option_ftpriskypublish_takes_on_and_off_and_reads_back`
+(`engine-script-unit`, a suite registered in this lane for the
+interpreter's `console_sink_tests` module, which had no citable suite)
+drives the parse. The FTP edit case now asserts the by-name refusal
+before the publish. The `commands.option` row, whose `verified_on` cited
+the retired `script` and `live-dav` suites, cites the three runnable
+suites; what keeps it `partial` is that a preset driving an ASCII upload
+against a real WebDAV server exists only in the retired Python suite -
+listed below as O12. First run: the pull request lane.
+
+### O13 - the CLI coverage check reads the Rust console
+
+Found in O7's second lane: changing the `edit` help text left four stale
+catalog keys behind, and nothing noticed - `check_cli_coverage` parsed
+`source/linux/*.cpp` and returned early when none existed, so since the
+C++ retirement no console message had been checked against the catalogs at
+all. The check now reads the Rust sources that reach the CLI catalog
+(`script.rs` through `tr`/`trp`, `url_and_raw.rs` through `translate`,
+and the `SCRIPT_COMMAND_HELPS` table, whose texts reach `tr` through a
+variable): the key is the first argument's adjacent literals, concatenated
+and unescaped the way rustc does, and anything in the tests module is left
+out. A file is picked up by naming `CatalogDomain::Cli` or defining the
+`tr` shorthand, so a new console source cannot escape it. Run against the
+tree it found 16 uncatalogued messages - the `backup`, `edit` and `option`
+help texts and the remote-desktop, backup-export and panel messages - which
+are now in all four catalogs with translations. The synthetic case in
+`test_translations.py` pins the reading (adjacent literals, escapes, the
+four call shapes, the help table, the tests-module cut), the real-tree case
+pins that both sources are found and that every es/de/fr catalog carries
+every console key; `update_translations.py --check` runs the check in the
+Debian job and the tools tests run it everywhere they run. First run: the
+pull request lane's tools step and the Debian job.

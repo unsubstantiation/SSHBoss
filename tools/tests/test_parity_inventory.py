@@ -1198,6 +1198,138 @@ class SuiteRegistryTest(unittest.TestCase):
         self.assertIn("staged_ftp_publish_resume_is_refused_because_the_server_names_the_stage", row["checks"]["engine-ftp-ascii"])
         self.assertIn("since audit 49700ea, L4", row["gap"])
 
+    def test_the_ftp_console_acknowledgement_is_pinned(self):
+        """Audit 376d5f5, O7: the FTP publish has an acknowledgement of its own.
+
+        The FTP edit round trip found that the editor could not save an
+        existing file over FTP: the engine refuses the SFTP acknowledgement
+        by name on an FTP session, and neither the editor nor the console
+        had an FTP switch to give. `ftp_risky_publish` on the editor and
+        keep-up-to-date options, `option ftpriskypublish` threaded to put,
+        edit, synchronize and keepuptodate like its SFTP twin, a guard
+        refusal that names the switch, and the help and catalogs that say
+        so landed together; the console put over the loopback FTP fixture
+        and the option's parse case are cited by the ledger.
+        """
+        BS = chr(92)  # a backslash, as the Rust source spells an escape inside a literal
+        NL = chr(10)  # a real newline, as the catalog keys and the file's own lines hold it
+        root = ROOT
+        read = lambda rel: (root / rel).read_text(encoding="utf-8")  # noqa: E731
+        script = read("crates/sshboss-engine/src/script.rs")
+        editor = read("crates/sshboss-engine/src/editor.rs")
+        keep = read("crates/sshboss-engine/src/keepuptodate.rs")
+        transfer = read("crates/sshboss-engine/src/transfer.rs")
+        ftp_cases = read("crates/sshboss-engine/tests/ftp_staged_ascii.rs")
+        # the interpreter: one option, four consumers, help that names it
+        self.assertEqual(script.count('"ftpriskypublish",'), 1, "the option is in the OPTIONS list")
+        self.assertIn('"ftpriskypublish" => {' + NL + '                self.ftp_risky_publish = parse_option_on_off(val, "ftpriskypublish")', script)
+        self.assertIn('"ftpriskypublish" => (if self.ftp_risky_publish { "on" } else { "off" }).to_string(),', script)
+        self.assertEqual(script.count("ftp_risky_publish: self.ftp_risky_publish,"), 4, "put/synchronize, keepuptodate and the two edit constructions pass it")
+        self.assertEqual(script.count("sftpriskypublish, ftpriskypublish, reconnecttime"), 3, "the option list names it in every help line")
+        self.assertIn("'option sftpriskypublish on' and over FTP 'option" + BS + "n  ftpriskypublish on', as a 'put' does.", script)
+        self.assertIn("fn option_ftpriskypublish_takes_on_and_off_and_reads_back()", script)
+        self.assertIn('refused.contains("must be ' + "'" + 'on' + "'" + ' or ' + "'" + 'off' + "'" + '")', script)
+        # the editor and keep-up-to-date options
+        self.assertIn("    pub ftp_risky_publish: bool," + NL + "}", editor, "EditOptions carries the FTP acknowledgement")
+        self.assertEqual(editor.count("opts.ftp_risky_publish,"), 2, "both saves pass it")
+        self.assertIn("        sftp_risky_publish," + NL + "        ftp_risky_publish," + NL + "        ..TransferFlags::default()", editor)
+        self.assertIn("let refused = edit_remote_file(&ftp, " + '"' + "/notes.txt" + '"' + ", &opts, &mut logger(), |message| messages.push(message.to_string())).await;", ftp_cases + editor)
+        self.assertIn('assert!(error.contains("The acknowledged staged publish is for SFTP/SCP sessions"), "{error}");', editor)
+        self.assertIn("let opts = EditOptions { sftp_risky_publish: false, ftp_risky_publish: true, ..opts };", editor)
+        self.assertIn("    pub ftp_risky_publish: bool,", keep, "KeepUpToDateOptions carries it too")
+        self.assertIn("        ftp_risky_publish: opts.ftp_risky_publish," + NL, keep)
+        # the guard names the switch the way it names the SFTP one
+        self.assertIn("FTP: 'option ftpriskypublish on').", transfer)
+        self.assertNotIn("accept the FTP rename risk", transfer)
+        # the console case: an FTP session adopted into the interpreter
+        case = ftp_cases[ftp_cases.index("async fn console_put_over_ftp_takes_its_acknowledgement_from_option_ftpriskypublish("):]
+        self.assertIn("interp.adopt_session(ParsedSiteSpec::default(), Arc::new(ftp) as Arc<dyn RemoteSession>, ", case)
+        self.assertIn('assert!(out.contains("option ftpriskypublish on"), "the refusal names the FTP switch: {out}");', case)
+        self.assertIn('assert!(out.contains("ftpriskypublish = on"), "the option reads back: {out:?}");', case)
+        self.assertIn('assert!(out.contains("The acknowledged staged publish is for SFTP/SCP sessions"), "{out}");', case)
+        self.assertEqual(case.count('console(&mut interp, "put console.bin /dest.txt")'), 3, "refused, refused by name, published")
+        head = ftp_cases[:ftp_cases.index("async fn console_put_over_ftp_takes_its_acknowledgement_from_option_ftpriskypublish(")][-120:]
+        self.assertIn("#[tokio::test]" + NL, head)
+        self.assertNotIn("cfg(", head, "the case runs on every platform")
+        # the catalogs carry the new help key and the option list
+        for loc in ("en", "es", "de", "fr"):
+            catalog = json.loads(read(f"source/linux/locales/{loc}.json"))
+            keys = [k for k in catalog if k.startswith("edit <file>") and "uploads it back when it changed." in k]
+            self.assertEqual(len(keys), 1, loc)
+            self.assertIn("and over FTP 'option" + NL + "  ftpriskypublish on', as a 'put' does.", keys[0])
+            self.assertEqual(keys[0].count("'option" + NL + "  ftpriskypublish on'"), 1, loc)
+            listed = [k for k in catalog if k.startswith("supported: echo, batch")]
+            self.assertEqual(len(listed), 1, loc)
+            self.assertIn("sftpriskypublish, ftpriskypublish, reconnecttime", listed[0])
+            self.assertIn("sftpriskypublish, ftpriskypublish, reconnecttime", catalog[listed[0]], loc)
+            if loc != "en":
+                self.assertNotEqual(catalog[keys[0]], keys[0], f"the {loc} help is translated")
+                self.assertIn("ftpriskypublish on", catalog[keys[0]], loc)
+        # the suite registry and the ledger
+        self.assertEqual(checker.CASE_SOURCES["engine-script-unit"], "crates/sshboss-engine/src/script.rs")
+        self.assertEqual(checker.CASE_SOURCES["engine-ftp-ascii"], "crates/sshboss-engine/tests/ftp_staged_ascii.rs")
+        ledger = json.loads(read("docs/upstream-parity.json"))
+        row = next(c for c in ledger["capabilities"] if c["id"] == "editing.encoding-policy")
+        self.assertIn("console_put_over_ftp_takes_its_acknowledgement_from_option_ftpriskypublish", row["checks"]["engine-ftp-ascii"])
+        self.assertIn("option_ftpriskypublish_takes_on_and_off_and_reads_back", row["checks"]["engine-script-unit"])
+        self.assertIn("live_edit_round_trips_a_windows_1252_file_through_ftp", row["checks"]["engine-editor"])
+        for platform in ("linux", "windows", "android"):
+            suites = ledger["verification"]["platforms"][platform]["suites"]
+            self.assertIn("console_put_over_ftp_takes_its_acknowledgement_from_option_ftpriskypublish", suites["engine-ftp-ascii"])
+            self.assertIn("option_ftpriskypublish_takes_on_and_off_and_reads_back", suites["engine-script-unit"])
+            self.assertNotIn("engine-script-unit", ledger["verification"]["platforms"][platform].get("not_runnable", {}))
+        option = ledger["commands"]["option"]
+        self.assertIn("ftpriskypublish", option["notes"])
+        self.assertNotIn("no platform has runnable evidence", option["notes"])
+        for platform in ("linux", "windows", "android"):
+            self.assertEqual(option["verified_on"][platform], ["engine-script", "engine-script-unit", "engine-ftp-ascii"])
+        audit = read("docs/incomplete-feature-audit-376d5f5.md")
+        self.assertIn("console_put_over_ftp_takes_its_acknowledgement_from_option_ftpriskypublish", audit)
+        self.assertIn("option_ftpriskypublish_takes_on_and_off_and_reads_back", audit)
+
+    def test_the_rust_cli_coverage_check_is_pinned(self):
+        """Audit 376d5f5, O13: the console's messages are checked against the catalogs.
+
+        The coverage check parsed C++ only and returned early in the Rust
+        tree, so a help text could change without any catalog noticing -
+        which is what happened to `edit`. It now reads the Rust console:
+        the check has no early return, finds the two catalog users, and the
+        ledger cites the two cases that pin the reading.
+        """
+        NL = chr(10)
+        tools = ROOT / "tools"
+        compile_translations = (tools / "compile_translations.py").read_text(encoding="utf-8")
+        check = compile_translations[compile_translations.index("def check_cli_coverage(catalogs):"):]
+        check = check[:check.index("\n\ndef ")]
+        self.assertNotIn("skip CLI coverage", check, "the C++-only early return is gone")
+        self.assertEqual(check.count("        return" + NL), 1, "only a tools-only checkout returns early")
+        self.assertIn("if not (ROOT / 'crates').is_dir():" + NL
+                      + "            # A checkout of the tools and catalogs alone (the round-trip test's" + NL
+                      + "            # isolated clone) has no console to read; nothing to check here." + NL
+                      + "            return" + NL, check)
+        self.assertIn("    for message in rust_cli_messages():", check)
+        self.assertIn("    rust_paths = rust_cli_paths()" + NL + "    if not cpp_paths and not rust_paths:", check)
+        self.assertIn("if not (ROOT / 'crates').is_dir():", check, "a tools-only checkout has nothing to check and does not fail")
+        self.assertIn("RUST_TR_CALL = re.compile(r'\\bself\\.trp?\\(", compile_translations)
+        self.assertIn("CatalogDomain::Cli\\s*,\\s*[^,]+", compile_translations)
+        self.assertIn("RUST_TESTS_MODULE = re.compile(r'\\n#\\[cfg\\(test\\)\\]\\s*\\n(?:pub )?mod ')", compile_translations)
+        self.assertIn("source = RUST_TESTS_MODULE.split(source)[0]", compile_translations)
+        update = (tools / "update_translations.py").read_text(encoding="utf-8")
+        self.assertIn("check_cli_coverage(load_catalogs(ROOT / 'source/linux/locales'))", compile_translations)
+        ledger = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        row = next(c for c in ledger["capabilities"] if c["id"] == "locale.translations")
+        for name in ["test_rust_cli_messages_are_read_the_way_rustc_reads_them",
+                     "test_the_rust_console_sources_are_found_and_all_their_messages_catalogued"]:
+            self.assertIn(name, row["checks"]["translation-tests"])
+        self.assertIn("O13", row["notes"])
+        audit = (ROOT / "docs/incomplete-feature-audit-376d5f5.md").read_text(encoding="utf-8")
+        self.assertIn("### O13 - the CLI coverage check reads the Rust console", audit)
+        for locale in ("en", "es", "de", "fr"):
+            catalog = json.loads((ROOT / f"source/linux/locales/{locale}.json").read_text(encoding="utf-8"))
+            self.assertTrue(any(key.startswith("backup export <file> | import <file>\n  Encrypts portable backups") for key in catalog),
+                            f"the {locale} catalog carries the backup help text")
+            self.assertIn("The panel's session is closed by closing its tab.", catalog, locale)
+
     def test_the_container_lock_release_measurement_is_pinned(self):
         """Audit 49700ea, L6: the sidecar lock's release is measured, not guessed.
 
@@ -1581,15 +1713,15 @@ class SuiteRegistryTest(unittest.TestCase):
         # upload guard refuses one without the acknowledgement a put needs -
         # which the console edit had no way to give: the option is threaded
         # into the edit's upload flags, and a refused save names the kept copy.
-        self.assertIn("    force: bool,\n    sftp_risky_publish: bool,\n    encode_edited: &E,", editor, "the save helper takes the acknowledgement")
+        self.assertIn("    force: bool,\n    sftp_risky_publish: bool,\n    ftp_risky_publish: bool,\n    encode_edited: &E,", editor, "the save helper takes the acknowledgement")
         self.assertEqual(editor.count("opts.sftp_risky_publish,\n"), 2, "both saves - the first and the monitor's - pass it")
-        self.assertIn("        sftp_risky_publish,\n        ..TransferFlags::default()", editor, "the edit's upload flags carry it")
+        self.assertIn("        sftp_risky_publish,\n        ftp_risky_publish,\n        ..TransferFlags::default()", editor, "the edit's upload flags carry it")
         self.assertIn(".map_err(|e| format!(\"{e}; the edited copy is kept at '{}'.\", temp_path.display()))?;",
                       editor, "a refused save says where the edited copy is")
         script = (ROOT / "crates/sshboss-engine/src/script.rs").read_text(encoding="utf-8")
         cmd_edit = script[script.index("async fn cmd_edit(&mut self"):script.index("async fn cmd_etag(&mut self")]
         self.assertIn("sftp_risky_publish: self.sftp_risky_publish,", cmd_edit, "the console edit passes the option through")
-        self.assertIn("Saving an existing file over\\n  SFTP needs 'option sftpriskypublish on', as a 'put' does.", script)
+        self.assertIn("Saving an existing file over\\n  SFTP needs 'option sftpriskypublish on' and over FTP 'option\\n  ftpriskypublish on', as a 'put' does.", script)
         webdav = editor[editor.index("async fn edit_round_trips_a_windows_1252_file_through_webdav"):
                         editor.index("async fn edit_round_trips_a_windows_1252_file_through_sftp")]
         self.assertIn("assert_eq!(read_back, b\"caf\\xe9\\r\\nn\\xe9w\\r\\n\".to_vec());", webdav, "the WebDAV twin keeps its own read-back")

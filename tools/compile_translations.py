@@ -122,12 +122,105 @@ def check_gui_coverage(catalogs, source, scripts=()):
         raise ValueError('Uncatalogued GUI messages: ' + repr(sorted(missing)))
 
 
+# The Rust console's messages. `self.tr("…")` and `self.trp("…", …)` take
+# the key as their first argument, `translate`/`translate_with` name the
+# domain first; a key may be several adjacent literals, which Rust
+# concatenates, possibly across lines. The per-command helps are data.
+RUST_LITERAL = r'"(?:[^"\\]|\\.)*"'
+RUST_TR_CALL = re.compile(r'\bself\.trp?\(\s*((?:' + RUST_LITERAL + r'\s*)+)', re.S)
+RUST_TRANSLATE_CALL = re.compile(
+    r'\btranslate(?:_with)?\(\s*CatalogDomain::Cli\s*,\s*[^,]+,\s*((?:' + RUST_LITERAL + r'\s*)+)', re.S)
+RUST_HELP_TABLE = re.compile(r'const SCRIPT_COMMAND_HELPS: &\[\(&str, &str\)\] = &\[(.*?)\n\];', re.S)
+RUST_HELP_ENTRY = re.compile(r'\(\s*"(?:[^"\\]|\\.)*"\s*,\s*((?:' + RUST_LITERAL + r'\s*)+),?\s*\)', re.S)
+# A Rust file that reaches the CLI catalog: it names the domain, or it
+# defines the `tr`/`trp` shorthand the interpreter calls.
+RUST_CLI_CATALOG_USE = re.compile(r'CatalogDomain::Cli|\bfn trp?(?:<[^>]*>)?\(')
+RUST_TESTS_MODULE = re.compile(r'\n#\[cfg\(test\)\]\s*\n(?:pub )?mod ')
+
+
+def rust_unescape(text):
+    """Resolve the escapes of a Rust string literal's body the way rustc does."""
+    out = []
+    i = 0
+    simple = {'n': '\n', 'r': '\r', 't': '\t', '\\': '\\', '"': '"', "'": "'", '0': '\0'}
+    while i < len(text):
+        if text[i] != '\\':
+            out.append(text[i])
+            i += 1
+            continue
+        mark = text[i + 1]
+        if mark in simple:
+            out.append(simple[mark])
+            i += 2
+        elif mark == 'x':
+            out.append(chr(int(text[i + 2:i + 4], 16)))
+            i += 4
+        elif mark == 'u':
+            end = text.index('}', i)
+            out.append(chr(int(text[i + 3:end], 16)))
+            i = end + 1
+        elif mark == '\n':
+            # a line continuation skips the newline and the next line's indentation
+            i += 1
+            while i < len(text) and text[i] in ' \t\r\n':
+                i += 1
+        else:
+            raise ValueError('Unknown escape in a Rust literal: \\' + mark)
+    return ''.join(out)
+
+
+def rust_first_literal(arguments):
+    """The key a call passes: its adjacent literals, concatenated and unescaped."""
+    return ''.join(rust_unescape(match.group(0)[1:-1]) for match in re.finditer(RUST_LITERAL, arguments))
+
+
+def rust_cli_messages_in(source):
+    """The CLI messages of one Rust source text: the catalog keys it looks up.
+
+    The tests module is left out: a case may look up a probe that is not a
+    message. The help table is read because its texts reach `tr` through a
+    variable, which no call pattern can see.
+    """
+    source = RUST_TESTS_MODULE.split(source)[0]
+    messages = set()
+    for pattern in (RUST_TR_CALL, RUST_TRANSLATE_CALL):
+        for match in pattern.finditer(source):
+            messages.add(rust_first_literal(match.group(1)))
+    table = RUST_HELP_TABLE.search(source)
+    if table:
+        for match in RUST_HELP_ENTRY.finditer(table.group(1)):
+            messages.add(rust_first_literal(match.group(1)))
+    return messages
+
+
+def rust_cli_paths():
+    """The Rust sources under crates/ that reach the CLI catalog, sorted."""
+    paths = []
+    for path in sorted((ROOT / 'crates').glob('*/src/**/*.rs')):
+        if path.parts[len(ROOT.parts) + 1] == 'sshboss-i18n':
+            continue
+        if RUST_CLI_CATALOG_USE.search(path.read_text(encoding='utf-8')):
+            paths.append(path)
+    return paths
+
+
+def rust_cli_messages():
+    messages = set()
+    for path in rust_cli_paths():
+        messages |= rust_cli_messages_in(path.read_text(encoding='utf-8'))
+    return messages
+
+
 def check_cli_coverage(catalogs):
     missing = set()
     cpp_paths = list((ROOT / 'source/linux').glob('*.cpp'))
-    if not cpp_paths:
-        # Pure-Rust migration: no C++ sources remain; skip CLI coverage.
-        return
+    rust_paths = rust_cli_paths()
+    if not cpp_paths and not rust_paths:
+        if not (ROOT / 'crates').is_dir():
+            # A checkout of the tools and catalogs alone (the round-trip test's
+            # isolated clone) has no console to read; nothing to check here.
+            return
+        raise ValueError('No CLI sources to check: neither a C++ script nor a Rust catalog user')
     for path in cpp_paths:
         source = path.read_text(encoding='utf-8')
         translated = set()
@@ -145,6 +238,14 @@ def check_cli_coverage(catalogs):
             if message not in catalogs['en']:
                 missing.add(message)
     for message in command_help_messages():
+        if message not in catalogs['en']:
+            missing.add(message)
+    # The Rust console: every key the interpreter or the URL parser looks
+    # up, and every help text, in the English catalog or named here. This
+    # half replaced the C++ one when Script.cpp was retired; until audit
+    # 376d5f5 (O13) the check returned early and the `edit` help text
+    # drifted out of every catalog unnoticed.
+    for message in rust_cli_messages():
         if message not in catalogs['en']:
             missing.add(message)
     if missing:

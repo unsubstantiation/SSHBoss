@@ -994,7 +994,7 @@ pub async fn upload_single_file(
     // not be used for SFTP/FTP cleanup or publication.
     if matches!(session.scheme(), ProtocolScheme::Sftp | ProtocolScheme::Scp | ProtocolScheme::Ssh | ProtocolScheme::Ftp | ProtocolScheme::Ftps | ProtocolScheme::Ftpes)
         && !flags.no_clobber && !flags.ftp_risky_publish && !flags.sftp_risky_publish {
-        return Err("Unguarded SFTP/FTP uploads are disabled; use exclusive creation or an explicitly acknowledged staged publish (SFTP: 'option sftpriskypublish on'; FTP: accept the FTP rename risk).".to_string());
+        return Err("Unguarded SFTP/FTP uploads are disabled; use exclusive creation or an explicitly acknowledged staged publish (SFTP: 'option sftpriskypublish on'; FTP: 'option ftpriskypublish on').".to_string());
     }
     if local_src == Path::new("-") && (flags.no_clobber || flags.ftp_risky_publish || flags.sftp_risky_publish || flags.overwrite_etag.is_some()) {
         return Err("Guarded uploads require a local file with a known length.".to_string());

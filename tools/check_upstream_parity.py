@@ -244,6 +244,7 @@ CASE_SOURCES = {
     # repository does not build, so these cases drive the same behaviour
     # through the engine instead.
     "engine-script": "crates/sshboss-engine/tests/script_engine_cases.rs",
+    "engine-script-unit": "crates/sshboss-engine/src/script.rs",
     # The live GSSAPI exchange. tools/live_kerberos_ci.sh builds a disposable
     # loopback MIT KDC and an OpenSSH server that accepts GSSAPI only, then
     # runs the #[ignore]d case with --ignored, so the step decides whether it
@@ -538,7 +539,7 @@ def check_capabilities(inventory, errors, root=ROOT):
                                "gui-shell-definitions", "gui-shell-actions",
                                "platform-windows-acl", "platform-linux", "platform-saf", "platform-signals", "platform-console", "proto-ssh", "proto-ftp",
                                "proto-dav-s3", "proto-webdav", "proto-hostkey", "proto-scp",
-                               "engine-kerberos", "engine-sftp", "engine-watcher", "engine-xml", "engine-dav-ascii", "engine-ftp-ascii", "engine-conditional-resume", "engine-scp", "engine-script", "engine-editor",
+                               "engine-kerberos", "engine-sftp", "engine-watcher", "engine-xml", "engine-script-unit", "engine-dav-ascii", "engine-ftp-ascii", "engine-conditional-resume", "engine-scp", "engine-script", "engine-editor",
                                "engine-sync", "vault-password", "service-tabs",
                                "service-share", "service-monitor", "service-queue",
                                "shell-bridge"):

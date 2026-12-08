@@ -39,6 +39,10 @@ pub struct EditOptions {
     /// would be: the edit's change check reads the time of day, which is
     /// not an ownership proof.
     pub sftp_risky_publish: bool,
+    /// The same acknowledgement for FTP(S) sessions, whose uploads have
+    /// their own staged mode: the engine refuses the SFTP flag there by
+    /// name, so the editor needs one of its own.
+    pub ftp_risky_publish: bool,
 }
 
 impl Default for EditOptions {
@@ -56,6 +60,7 @@ impl Default for EditOptions {
             monitor_interval_ms: 50,
             confirm_upload: false,
             sftp_risky_publish: false,
+            ftp_risky_publish: false,
         }
     }
 }
@@ -278,6 +283,7 @@ where
         &work_dir,
         opts.force,
         opts.sftp_risky_publish,
+        opts.ftp_risky_publish,
         &encode_edited,
         &mut last_uploaded_wire,
         &mut expected_remote_mtime,
@@ -333,6 +339,7 @@ where
             &work_dir,
             opts.force,
             opts.sftp_risky_publish,
+            opts.ftp_risky_publish,
             &encode_edited,
             &mut last_uploaded_wire,
             &mut expected_remote_mtime,
@@ -375,6 +382,7 @@ async fn upload_edited_if_changed<E>(
     work_dir: &Path,
     force: bool,
     sftp_risky_publish: bool,
+    ftp_risky_publish: bool,
     encode_edited: &E,
     last_wire: &mut Vec<u8>,
     exp_mtime: &mut i64,
@@ -413,6 +421,7 @@ where
     let up_flags = TransferFlags {
         preserve_time: false,
         sftp_risky_publish,
+        ftp_risky_publish,
         ..TransferFlags::default()
     };
     upload_single_file(
@@ -1022,9 +1031,9 @@ mod tests {
     /// fixture (`TestFtpServer.py`) serves the file, and the download, the
     /// stat the change check reads, the upload and the second session's
     /// read-back all cross the FTP wire. Saving an existing file over FTP is
-    /// a publish under the same guard as SFTP, so the acknowledgement is
-    /// asked for the same way, and the file comes back as Windows-1252 with
-    /// CRLF. A `live_` case: it runs where `SSHBOSS_LIVE_FTP` is set and
+    /// a publish under the same guard as SFTP, with an acknowledgement of
+    /// its own (`ftp_risky_publish`; the SFTP one is refused by name), and
+    /// the file comes back as Windows-1252 with CRLF. A `live_` case: it runs where `SSHBOSS_LIVE_FTP` is set and
     /// pyftpdlib is installed - the pull request lane and the Debian job -
     /// and the Android job skips `live_` cases.
     #[tokio::test]
@@ -1086,7 +1095,15 @@ mod tests {
             .expect("read the file back after the refusal");
         assert_eq!(untouched, b"caf\xe9\r\n".to_vec(), "the refusal left the file as it was");
 
+        // The SFTP acknowledgement is refused by name on an FTP session:
+        // FTP has its own staged mode and its own switch. That refusal was
+        // the gap this case found - the editor had no FTP switch to give.
         let opts = EditOptions { sftp_risky_publish: true, ..opts };
+        let refused = edit_remote_file(&ftp, "/notes.txt", &opts, &mut logger(), |message| messages.push(message.to_string())).await;
+        let error = refused.expect_err("the SFTP acknowledgement does not cover FTP");
+        assert!(error.contains("The acknowledged staged publish is for SFTP/SCP sessions"), "{error}");
+
+        let opts = EditOptions { sftp_risky_publish: false, ftp_risky_publish: true, ..opts };
         let result = edit_remote_file(&ftp, "/notes.txt", &opts, &mut logger(), |message| messages.push(message.to_string())).await;
         assert!(result.is_ok(), "{result:?} {messages:?}");
 

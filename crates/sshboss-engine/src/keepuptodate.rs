@@ -61,6 +61,8 @@ pub struct KeepUpToDateOptions {
     pub file_mask: FileMask,
     /// The user acknowledged the staged SFTP publish (see `TransferFlags::sftp_risky_publish`).
     pub sftp_risky_publish: bool,
+    /// The same acknowledgement for FTP(S) sessions (see `TransferFlags::ftp_risky_publish`).
+    pub ftp_risky_publish: bool,
     /// Optional per-task cancellation flag for GUI queue / session teardown.
     pub cancel_flag: Option<Arc<AtomicBool>>,
     /// Install process-wide CLI signal handlers (`SIGINT`/`SIGTERM`); `false` inside GUI hosts.
@@ -80,6 +82,7 @@ impl Default for KeepUpToDateOptions {
             speed_kbytes_per_sec: None,
             file_mask: FileMask::default(),
             sftp_risky_publish: false,
+            ftp_risky_publish: false,
             cancel_flag: None,
             install_signal_handlers: true,
         }
@@ -173,6 +176,7 @@ where
         speed_kbytes_per_sec: opts.speed_kbytes_per_sec,
         file_mask: opts.file_mask.clone(),
         sftp_risky_publish: opts.sftp_risky_publish,
+        ftp_risky_publish: opts.ftp_risky_publish,
         cancel_flag: opts.cancel_flag.clone(),
         ..SyncOptions::default()
     };
