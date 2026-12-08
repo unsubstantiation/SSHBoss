@@ -2098,13 +2098,16 @@ class SuiteRegistryTest(unittest.TestCase):
         guard = engine[engine.index("pub async fn upload_single_file("):engine.index("pub async fn download_directory_recursive(")]
         self.assertIn("    if staged_publish_for(session.scheme()).is_some()" + chr(10) + "        && !flags.no_clobber && !flags.ftp_risky_publish && !flags.sftp_risky_publish {", guard, "the guard asks the one list")
         self.assertEqual(guard.count("staged_publish_for("), 1, "the guard asks it once")
-        self.assertIn("match Self::staged_publish_acknowledgement(&body, session.scheme()) {", service)
+        self.assertIn("if opts.mode != sshboss_engine::sync_planner::SyncMode::Local {" + chr(10)
+                     + "            match Self::staged_publish_acknowledgement(&body, session.scheme()) {", service,
+                  "a download never uploads, so it is not asked")
         self.assertEqual(service.count("fn staged_publish_acknowledgement("), 1)
         self.assertIn("let Some(publish) = sshboss_engine::transfer::staged_publish_for(scheme) else {", service)
         self.assertIn('if !body.get("accept_staged_publish_risk").and_then(Value::as_bool).unwrap_or(false) {', service)
         self.assertIn('"staged_publish_risk": true,', service)
         self.assertIn("fn a_synchronize_acknowledgement_follows_the_guards_scheme_list()", service)
         self.assertIn("fn a_gui_synchronize_over_sftp_is_acknowledged_once_then_publishes_through_the_guard()", service)
+        self.assertIn('let download = svc.dispatch_async(run(json!({"tab": id, "local_dir": local, "remote_dir": "/sync", "mode": "local"}))).await;', service)
         self.assertIn("if (result && result.staged_publish_risk) {", gui)
         self.assertIn("settings.accept_staged_publish_risk = true;", gui)
         self.assertIn("async function runSynchronization() {", gui)

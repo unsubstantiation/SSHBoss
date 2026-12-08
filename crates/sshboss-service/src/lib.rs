@@ -3854,7 +3854,7 @@ impl CommanderService {
     /// SSH and FTP(S), the one the request accepted - or a 409 that names the
     /// risk and sets `staged_publish_risk`, so the page can ask and post
     /// again. The scheme list is the guard's own (`staged_publish_for`).
-    fn staged_publish_acknowledgement(body: &Value, scheme: ProtocolScheme) -> Result<(bool, bool), ApiReply> {
+    fn staged_publish_acknowledgement(body: &Value, scheme: sshboss_types::ProtocolScheme) -> Result<(bool, bool), ApiReply> {
         let Some(publish) = sshboss_engine::transfer::staged_publish_for(scheme) else {
             return Ok((false, false));
         };
@@ -4110,12 +4110,15 @@ impl CommanderService {
         // the page posts again with the acceptance - the granted-folder
         // risk's shape. Before this the run carried neither acknowledgement,
         // so every upload over SFTP or FTP was refused by the guard.
-        match Self::staged_publish_acknowledgement(&body, session.scheme()) {
-            Ok((sftp, ftp)) => {
-                opts.sftp_risky_publish = sftp;
-                opts.ftp_risky_publish = ftp;
+        // A download (`local`) never uploads, so it is not asked.
+        if opts.mode != sshboss_engine::sync_planner::SyncMode::Local {
+            match Self::staged_publish_acknowledgement(&body, session.scheme()) {
+                Ok((sftp, ftp)) => {
+                    opts.sftp_risky_publish = sftp;
+                    opts.ftp_risky_publish = ftp;
+                }
+                Err(reply) => return reply,
             }
-            Err(reply) => return reply,
         }
         let mut excluded_paths = std::collections::BTreeSet::new();
         if let Some(raw_ex) = body.get("excluded_paths") {
@@ -26062,13 +26065,23 @@ mod tests {
         assert_eq!(session.bytes_of("/sync/new.txt").as_deref(), Some(b"new".as_slice()), "the new file landed");
         assert_eq!(session.bytes_of("/sync/existing.txt").as_deref(), Some(b"newer".as_slice()), "the acknowledged overwrite landed");
 
-        // WebDAV is outside the guard: the same run queues without asking.
+        // WebDAV is outside the guard: the same run queues without asking and completes.
         let dav = Arc::new(MockSession::new());
         dav.add_dir("/sync");
         let dav_id = insert_remote_tab(&svc, dav.clone(), &local.to_string_lossy());
         let direct = svc.dispatch_async(run(json!({"tab": dav_id, "local_dir": local, "remote_dir": "/sync", "mode": "remote", "conflict": "local"}))).await;
         assert_eq!(direct.status, 200, "{}", direct.payload);
         assert!(direct.payload.get("staged_publish_risk").is_none());
+        wait_for_task(&svc, "Completed").await;
+        assert_eq!(dav.bytes_of("/sync/new.txt").as_deref(), Some(b"new".as_slice()), "the WebDAV run uploaded without asking");
+
+        // A download over the same SFTP session never uploads, so it is not asked either.
+        session.add_file("/sync/remote-only.txt", b"from remote");
+        let download = svc.dispatch_async(run(json!({"tab": id, "local_dir": local, "remote_dir": "/sync", "mode": "local"}))).await;
+        assert_eq!(download.status, 200, "{}", download.payload);
+        assert!(download.payload.get("staged_publish_risk").is_none());
+        wait_for_task(&svc, "Completed").await;
+        assert_eq!(std::fs::read(local.join("remote-only.txt")).unwrap(), b"from remote", "the download landed without the acknowledgement");
     }
 
     #[tokio::test]

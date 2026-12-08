@@ -246,10 +246,12 @@ because it is a product path that cannot work at all.
 One list of guarded schemes now lives beside the guard -
 `staged_publish_for` in `transfer.rs` - and both the guard and the
 service's new check read it. `sync_run_async` asks it after the
-granted-folder risk: outside the list, nothing changes; inside it and
-without the acceptance, a 409 carrying `staged_publish_risk` and a
-message naming the protocol, the shape the granted-folder reply uses;
-with the acceptance, `sftp_risky_publish` for SFTP/SCP/SSH or
+granted-folder risk, and only for a direction that uploads - a
+download (`local`) never produces an `Upload` action, so it is not
+asked: outside the list, nothing changes; inside it and without the
+acceptance, a 409 carrying `staged_publish_risk` and a message naming
+the protocol, the shape the granted-folder reply uses; with the
+acceptance, `sftp_risky_publish` for SFTP/SCP/SSH or
 `ftp_risky_publish` for FTP(S) is set on the run's options, and the
 queue's unchanged apply path publishes through the guard. The page's
 `runSynchronization` handles the signal exactly as it handles
@@ -260,7 +262,8 @@ Two service cases cover it: the helper's scheme list and reply shape
 (`a_synchronize_acknowledgement_follows_the_guards_scheme_list`), and
 the run itself - SFTP without the acceptance queues nothing and uploads
 nothing, with it a new file lands and an existing one is overwritten,
-and the same run over WebDAV queues without asking
+the same run over WebDAV queues without asking and completes, and a
+download over the SFTP session queues without asking and lands
 (`a_gui_synchronize_over_sftp_is_acknowledged_once_then_publishes_through_the_guard`).
 The row `sync.one-way` cites them through `service`; it stays `partial`
 for the reasons it already recorded. First run: the pull request lane.
