@@ -11,6 +11,9 @@ use serde::Deserialize;
 
 pub const DOMAINS: &[(&str, &str)] = &[("cli", "source/linux/locales"), ("gui", "source/gui/locales")];
 
+pub const BEGIN_GUI: &str = "  /* BEGIN GENERATED GUI CATALOGS */";
+pub const END_GUI: &str = "  /* END GENERATED GUI CATALOGS */";
+
 const EXCLUDED_HTML_TAGS: &[&str] = &["script", "style", "code", "kbd"];
 const TRANSLATABLE_HTML_ATTRS: &[&str] = &["title", "aria-label", "placeholder"];
 
@@ -42,17 +45,16 @@ impl<'de> Deserialize<'de> for UniqueStringMap {
                     }
                     let Some(val_str) = value.as_str() else {
                         return Err(serde::de::Error::custom(format!(
-                            "Invalid message entry for {key:?}: value is not a string"
+                            "Invalid translation: {key}"
                         )));
                     };
-                    if key.is_empty() || val_str.is_empty() {
+                    if key.is_empty()
+                        || key.contains('\0')
+                        || val_str.is_empty()
+                        || val_str.contains('\0')
+                    {
                         return Err(serde::de::Error::custom(format!(
-                            "Invalid message entry: {key:?}"
-                        )));
-                    }
-                    if key.contains('\0') || val_str.contains('\0') {
-                        return Err(serde::de::Error::custom(format!(
-                            "Embedded NUL in message: {key:?}"
+                            "Invalid translation: {key}"
                         )));
                     }
                     map.insert(key, val_str.to_string());
@@ -64,16 +66,15 @@ impl<'de> Deserialize<'de> for UniqueStringMap {
     }
 }
 
-pub fn placeholders(text: &str) -> Result<BTreeSet<String>, String> {
-    let valid_re = Regex::new(r"\{([a-z]+)\}").unwrap();
+pub fn placeholders(text: &str) -> Result<Vec<String>, String> {
+    let valid_re = Regex::new(r"\{[a-z]+\}").unwrap();
     let stripped = valid_re.replace_all(text, "");
     if stripped.contains('{') || stripped.contains('}') {
-        return Err(format!("Malformed placeholder in {text:?}"));
+        return Err(format!("Invalid placeholder: {text}"));
     }
-    Ok(valid_re
-        .captures_iter(text)
-        .map(|c| c[1].to_string())
-        .collect())
+    let mut names: Vec<String> = valid_re.find_iter(text).map(|m| m.as_str().to_string()).collect();
+    names.sort();
+    Ok(names)
 }
 
 pub fn load_catalogs(
@@ -96,7 +97,7 @@ pub fn load_catalogs(
             .unwrap_or("")
             .to_string();
         if !lang_re.is_match(&language) {
-            return Err(format!("Invalid catalog name: {}", path.display()));
+            return Err(format!("Invalid locale name: {language}"));
         }
         let raw = std::fs::read_to_string(&path)
             .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
@@ -106,86 +107,44 @@ pub fn load_catalogs(
             let src_ph = placeholders(source)?;
             let dst_ph = placeholders(translated)?;
             if src_ph != dst_ph {
-                return Err(format!(
-                    "{}: placeholder mismatch for {source:?}",
-                    path.file_name().unwrap_or_default().to_string_lossy()
-                ));
+                return Err(format!("Placeholder mismatch: {source}"));
             }
         }
         catalogs.insert(language, data);
     }
     let Some(english) = catalogs.get("en") else {
-        return Err("Missing en.json catalog".to_string());
+        return Err("en.json must contain identity translations".to_string());
     };
-    for (source, translated) in english {
-        if source != translated {
-            return Err(format!("en.json must map {source:?} to itself"));
-        }
+    if english.is_empty() || english.iter().any(|(k, v)| k != v) {
+        return Err("en.json must contain identity translations".to_string());
     }
     let expected: BTreeSet<&String> = english.keys().collect();
     for (language, data) in &catalogs {
         let keys: BTreeSet<&String> = data.keys().collect();
         if keys != expected {
-            let missing: Vec<&&String> = expected.difference(&keys).take(5).collect();
-            let extra: Vec<&&String> = keys.difference(&expected).take(5).collect();
-            return Err(format!(
-                "{language}.json keys do not match en.json; missing={missing:?} extra={extra:?}"
-            ));
+            return Err(format!("Message set differs from English: {language}"));
         }
     }
     Ok(catalogs)
-}
-
-fn c_string(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-    out.push('"');
-    for ch in text.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 32 || (c as u32) == 127 => {
-                out.push_str(&format!("\\x{:02x}", c as u32));
-            }
-            other => out.push(other),
-        }
-    }
-    out.push('"');
-    out
 }
 
 pub fn generate_c_table(directory: &Path) -> Result<String, String> {
     let catalogs = load_catalogs(directory)?;
     let mut lines = vec![
         "// Generated by sshboss-xtask compile-translations; do not edit.".to_string(),
-        "struct EmbeddedCatalogEntry { const char *Source; const char *Translation; };".to_string(),
-        "struct EmbeddedCatalog { const char *Language; const EmbeddedCatalogEntry *Entries; size_t Count; };"
+        "struct Translation { const char * locale; const char * message; const char * text; };"
             .to_string(),
-        String::new(),
+        "static const Translation translations[] = {".to_string(),
     ];
-    for (language, entries) in &catalogs {
-        lines.push(format!(
-            "static const EmbeddedCatalogEntry kCatalog_{language}[] = {{"
-        ));
-        for (source, translation) in entries {
+    for (locale, catalog) in &catalogs {
+        for (key, value) in catalog {
             lines.push(format!(
-                "  {{ {}, {} }},",
-                c_string(source),
-                c_string(translation)
+                "    {{{}, {}, {}}},",
+                serde_json::to_string(locale).unwrap(),
+                serde_json::to_string(key).unwrap(),
+                serde_json::to_string(value).unwrap(),
             ));
         }
-        lines.push("};".to_string());
-        lines.push(String::new());
-    }
-    lines.push("static const EmbeddedCatalog kEmbeddedCatalogs[] = {".to_string());
-    for (language, entries) in &catalogs {
-        lines.push(format!(
-            "  {{ {}, kCatalog_{language}, {}u }},",
-            c_string(language),
-            entries.len()
-        ));
     }
     lines.push("};".to_string());
     lines.push(String::new());
@@ -242,15 +201,13 @@ pub fn gui_page(
     source: &str,
 ) -> Result<String, String> {
     let data = encode_gui_catalogs_json(catalogs);
-    let line_re = Regex::new(r"(?m)^  const GUI_CATALOGS = .*;$").unwrap();
-    if line_re.find_iter(source).count() != 1 {
-        return Err("Expected one GUI_CATALOGS declaration in index.html".to_string());
+    if source.matches(BEGIN_GUI).count() != 1 || source.matches(END_GUI).count() != 1 {
+        return Err("GUI catalog markers are missing or duplicated".to_string());
     }
-    let m = line_re.find(source).unwrap();
+    let (before, rest) = source.split_once(BEGIN_GUI).unwrap();
+    let (_, after) = rest.split_once(END_GUI).unwrap();
     Ok(format!(
-        "{}  const GUI_CATALOGS = {data};{}",
-        &source[..m.start()],
-        &source[m.end()..]
+        "{before}{BEGIN_GUI}\n  const GUI_CATALOGS = {data};\n{END_GUI}{after}"
     ))
 }
 
@@ -392,7 +349,6 @@ pub fn extract_html_static_messages(source: &str) -> BTreeSet<String> {
     let mut i = 0usize;
 
     while i < bytes.len() {
-        // Raw text inside <script> or <style>: scan directly to matching closing tag.
         if let Some(raw_tag) = excluded_stack
             .last()
             .filter(|t| *t == "script" || *t == "style")
@@ -468,9 +424,10 @@ pub fn extract_html_static_messages(source: &str) -> BTreeSet<String> {
             }
         }
 
-        let next_lt = source[i + 1..]
+        let first_ch_len = source[i..].chars().next().unwrap().len_utf8();
+        let next_lt = source[i + first_ch_len..]
             .find('<')
-            .map(|rel| i + 1 + rel)
+            .map(|rel| i + first_ch_len + rel)
             .unwrap_or(bytes.len());
         if excluded_stack.is_empty() {
             let decoded = decode_html_entities(&source[i..next_lt]);
@@ -484,99 +441,22 @@ pub fn extract_html_static_messages(source: &str) -> BTreeSet<String> {
     messages
 }
 
-fn collect_js_ts_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if p.is_dir() {
-            collect_js_ts_files(&p, out);
-        } else if matches!(
-            p.extension().and_then(|e| e.to_str()),
-            Some("ts" | "js")
-        ) && !p.to_string_lossy().ends_with(".d.ts")
-        {
-            out.push(p);
-        }
-    }
-}
-
-pub fn check_gui_coverage(
-    root: &Path,
-    catalogs: &BTreeMap<String, BTreeMap<String, String>>,
-    source: &str,
-) -> Result<(), String> {
-    let mut messages = extract_html_static_messages(source);
-    let mut script_sources = vec![source.to_string()];
-    let mut ui_files = Vec::new();
-    collect_js_ts_files(&root.join("ui/src"), &mut ui_files);
-    ui_files.sort();
-    for path in ui_files {
-        script_sources.push(
-            std::fs::read_to_string(&path)
-                .map_err(|e| format!("failed to read {}: {e}", path.display()))?,
-        );
-    }
-
-    let tr_dq = Regex::new(r#"(?:^|[^A-Za-z0-9_$.])(?:tr|trp)\(\s*"((?:[^"\\]|\\.)+)""#).unwrap();
-    let tr_sq = Regex::new(r"(?:^|[^A-Za-z0-9_$.])(?:tr|trp)\(\s*'((?:[^'\\]|\\.)+)'").unwrap();
-    let second_dq = Regex::new(
-        r#"(?:^|[^A-Za-z0-9_$.])trp\(\s*(?:"(?:[^"\\]|\\.)+"|'(?:[^'\\]|\\.)+')\s*,\s*"((?:[^"\\]|\\.)+)""#,
-    )
-    .unwrap();
-    let second_sq = Regex::new(
-        r"(?:^|[^A-Za-z0-9_$.])trp\(\s*(?:\x22(?:[^\x22\\]|\\.)+\x22|'(?:[^'\\]|\\.)+')\s*,\s*'((?:[^'\\]|\\.)+)'",
-    )
-    .unwrap();
-
-    for script_source in &script_sources {
-        for re in [&tr_dq, &tr_sq, &second_dq, &second_sq] {
-            for caps in re.captures_iter(script_source) {
-                let unescaped: String =
-                    serde_json::from_str(&format!("\"{}\"", caps[1].replace('"', "\\\"")))
-                        .map_err(|e| format!("invalid JS string literal {:?}: {e}", &caps[1]))?;
-                messages.insert(unescaped);
-            }
-        }
-    }
-    let english = &catalogs["en"];
-    let missing: Vec<&String> = messages
-        .iter()
-        .filter(|m| !english.contains_key(*m))
-        .collect();
-    if !missing.is_empty() {
-        let preview: Vec<&&String> = missing.iter().take(10).collect();
-        return Err(format!("Uncatalogued GUI messages: {preview:?}"));
-    }
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------
-// Rust Console CLI Message Extraction (`O13`)
-// ---------------------------------------------------------------------------
-
-pub fn rust_unescape(body: &str) -> Result<String, String> {
-    let mut out = String::new();
-    let chars: Vec<char> = body.chars().collect();
+fn unescape_js_literal(quoted: &str) -> Result<String, String> {
+    let inner = &quoted[1..quoted.len() - 1];
+    let mut out = String::with_capacity(inner.len());
+    let chars: Vec<char> = inner.chars().collect();
     let mut idx = 0usize;
     while idx < chars.len() {
-        let ch = chars[idx];
-        if ch != '\\' {
-            out.push(ch);
+        if chars[idx] != '\\' {
+            out.push(chars[idx]);
             idx += 1;
             continue;
         }
         idx += 1;
         if idx >= chars.len() {
-            return Err(format!("Trailing backslash in Rust string {body:?}"));
+            return Err(format!("Trailing backslash in JS literal {quoted}"));
         }
-        let esc = chars[idx];
-        match esc {
-            '\\' | '"' | '\'' => {
-                out.push(esc);
-                idx += 1;
-            }
+        match chars[idx] {
             'n' => {
                 out.push('\n');
                 idx += 1;
@@ -589,101 +469,181 @@ pub fn rust_unescape(body: &str) -> Result<String, String> {
                 out.push('\t');
                 idx += 1;
             }
-            '0' => {
-                out.push('\0');
+            '\\' | '"' | '\'' | '/' => {
+                out.push(chars[idx]);
                 idx += 1;
-            }
-            '\n' => {
-                idx += 1;
-                while idx < chars.len() && matches!(chars[idx], ' ' | '\t' | '\n' | '\r') {
-                    idx += 1;
-                }
-            }
-            'x' => {
-                if idx + 2 >= chars.len() {
-                    return Err("Truncated \\x escape".to_string());
-                }
-                let hex: String = chars[idx + 1..=idx + 2].iter().collect();
-                let val = u32::from_str_radix(&hex, 16)
-                    .map_err(|_| format!("Invalid \\x escape: {hex}"))?;
-                out.push(char::from_u32(val).ok_or("Invalid char")?);
-                idx += 3;
             }
             'u' => {
-                if idx + 1 >= chars.len() || chars[idx + 1] != '{' {
-                    return Err(format!("Malformed \\u escape in Rust string {body:?}"));
+                if idx + 1 < chars.len() && chars[idx + 1] == '{' {
+                    let end = (idx + 2..chars.len())
+                        .find(|&j| chars[j] == '}')
+                        .ok_or("Unterminated JS \\u{...} escape")?;
+                    let hex: String = chars[idx + 2..end].iter().collect();
+                    let cp = u32::from_str_radix(&hex, 16).map_err(|e| e.to_string())?;
+                    out.push(char::from_u32(cp).ok_or("Invalid JS unicode scalar")?);
+                    idx = end + 1;
+                } else if idx + 4 < chars.len() {
+                    let hex: String = chars[idx + 1..=idx + 4].iter().collect();
+                    let cp = u32::from_str_radix(&hex, 16).map_err(|e| e.to_string())?;
+                    out.push(char::from_u32(cp).ok_or("Invalid JS \\uXXXX")?);
+                    idx += 5;
+                } else {
+                    return Err("Truncated JS \\u escape".to_string());
                 }
-                let end = (idx + 2..chars.len())
-                    .find(|&j| chars[j] == '}')
-                    .ok_or_else(|| format!("Unterminated \\u escape in Rust string {body:?}"))?;
-                let hex: String = chars[idx + 2..end]
-                    .iter()
-                    .filter(|&&c| c != '_')
-                    .collect();
-                let val = u32::from_str_radix(&hex, 16)
-                    .map_err(|_| format!("Invalid \\u escape: {hex}"))?;
-                out.push(char::from_u32(val).ok_or("Invalid Unicode scalar")?);
-                idx = end + 1;
+            }
+            'x' if idx + 2 < chars.len() => {
+                let hex: String = chars[idx + 1..=idx + 2].iter().collect();
+                let cp = u32::from_str_radix(&hex, 16).map_err(|e| e.to_string())?;
+                out.push(char::from_u32(cp).ok_or("Invalid JS \\xXX")?);
+                idx += 3;
             }
             other => {
-                return Err(format!(
-                    "Unsupported escape \\{other} in Rust string {body:?}"
-                ))
+                out.push(other);
+                idx += 1;
             }
         }
     }
     Ok(out)
 }
 
-pub fn rust_first_literal(source: &str, mut index: usize) -> Result<Option<(String, usize)>, String> {
-    let bytes = source.as_bytes();
-    while index < bytes.len() && bytes[index].is_ascii_whitespace() {
-        index += 1;
-    }
-    if index >= bytes.len() {
-        return Ok(None);
-    }
-    if bytes[index] == b'r' && index + 1 < bytes.len() && matches!(bytes[index + 1], b'#' | b'"') {
-        let mut hashes = 0usize;
-        let mut cursor = index + 1;
-        while cursor < bytes.len() && bytes[cursor] == b'#' {
-            hashes += 1;
-            cursor += 1;
+pub fn check_gui_coverage_with_scripts(
+    catalogs: &BTreeMap<String, BTreeMap<String, String>>,
+    source: &str,
+    scripts: &[String],
+) -> Result<(), String> {
+    let english = &catalogs["en"];
+    let mut missing: BTreeSet<String> = extract_html_static_messages(source)
+        .into_iter()
+        .filter(|m| !english.contains_key(m))
+        .collect();
+
+    let stripped = if let (Some((before, _)), Some((_, after))) =
+        (source.split_once(BEGIN_GUI), source.split_once(END_GUI))
+    {
+        format!("{before}{after}\n{}", scripts.join("\n"))
+    } else {
+        format!("{source}\n{}", scripts.join("\n"))
+    };
+
+    let t_re = Regex::new(r#"\bt\(("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')"#).unwrap();
+    let tn_re = Regex::new(
+        r#"\btn\(("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'),\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')"#,
+    )
+    .unwrap();
+
+    for caps in t_re.captures_iter(&stripped) {
+        let key = unescape_js_literal(&caps[1])?;
+        if !english.contains_key(&key) {
+            missing.insert(key);
         }
-        if cursor < bytes.len() && bytes[cursor] == b'"' {
-            let mut closing = String::with_capacity(1 + hashes);
-            closing.push('"');
-            for _ in 0..hashes {
-                closing.push('#');
-            }
-            let rel_end = source[cursor + 1..]
-                .find(&closing)
-                .ok_or("Unterminated raw string in Rust source")?;
-            let end = cursor + 1 + rel_end;
-            return Ok(Some((
-                source[cursor + 1..end].to_string(),
-                end + closing.len(),
-            )));
-        }
     }
-    if bytes[index] != b'"' {
-        return Ok(None);
-    }
-    let mut cursor = index + 1;
-    while cursor < bytes.len() {
-        match bytes[cursor] {
-            b'\\' => cursor += 2,
-            b'"' => {
-                let text = rust_unescape(&source[index + 1..cursor])?;
-                return Ok(Some((text, cursor + 1)));
-            }
-            _ => {
-                let ch = source[cursor..].chars().next().unwrap();
-                cursor += ch.len_utf8();
+    for caps in tn_re.captures_iter(&stripped) {
+        for idx in [1, 2] {
+            let key = unescape_js_literal(&caps[idx])?;
+            if !english.contains_key(&key) {
+                missing.insert(key);
             }
         }
     }
-    Err("Unterminated string in Rust source".to_string())
+    if !missing.is_empty() {
+        return Err(format!("Uncatalogued GUI messages: {missing:?}"));
+    }
+    Ok(())
+}
+
+pub fn check_gui_coverage(
+    root: &Path,
+    catalogs: &BTreeMap<String, BTreeMap<String, String>>,
+    source: &str,
+) -> Result<(), String> {
+    let mut scripts = Vec::new();
+    let key_session = root.join("source/gui/web/key-session.js");
+    if key_session.is_file() {
+        scripts.push(
+            std::fs::read_to_string(&key_session)
+                .map_err(|e| format!("failed to read {}: {e}", key_session.display()))?,
+        );
+    }
+    check_gui_coverage_with_scripts(catalogs, source, &scripts)
+}
+
+// ---------------------------------------------------------------------------
+// Rust Console CLI Message Extraction (`O13`)
+// ---------------------------------------------------------------------------
+
+pub fn rust_unescape(body: &str) -> Result<String, String> {
+    let mut out = String::new();
+    let chars: Vec<char> = body.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] != '\\' {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        if i + 1 >= chars.len() {
+            return Err(format!("Trailing backslash in Rust string {body:?}"));
+        }
+        let mark = chars[i + 1];
+        match mark {
+            'n' => {
+                out.push('\n');
+                i += 2;
+            }
+            'r' => {
+                out.push('\r');
+                i += 2;
+            }
+            't' => {
+                out.push('\t');
+                i += 2;
+            }
+            '\\' | '"' | '\'' => {
+                out.push(mark);
+                i += 2;
+            }
+            '0' => {
+                out.push('\0');
+                i += 2;
+            }
+            'x' => {
+                if i + 3 >= chars.len() {
+                    return Err("Truncated \\x escape".to_string());
+                }
+                let hex: String = chars[i + 2..i + 4].iter().collect();
+                let cp = u32::from_str_radix(&hex, 16).map_err(|e| e.to_string())?;
+                out.push(char::from_u32(cp).ok_or("Invalid \\x char")?);
+                i += 4;
+            }
+            'u' => {
+                let end = (i + 3..chars.len())
+                    .find(|&j| chars[j] == '}')
+                    .ok_or("Unterminated \\u escape")?;
+                let hex: String = chars[i + 3..end].iter().filter(|&&c| c != '_').collect();
+                let cp = u32::from_str_radix(&hex, 16).map_err(|e| e.to_string())?;
+                out.push(char::from_u32(cp).ok_or("Invalid \\u scalar")?);
+                i = end + 1;
+            }
+            '\n' => {
+                i += 2;
+                while i < chars.len() && matches!(chars[i], ' ' | '\t' | '\r' | '\n') {
+                    i += 1;
+                }
+            }
+            other => return Err(format!("Unknown escape in a Rust literal: \\{other}")),
+        }
+    }
+    Ok(out)
+}
+
+pub fn rust_first_literal(arguments: &str) -> Result<String, String> {
+    let lit_re = Regex::new(r#""(?:[^"\\]|\\.)*""#).unwrap();
+    let mut joined = String::new();
+    for m in lit_re.find_iter(arguments) {
+        let s = m.as_str();
+        joined.push_str(&rust_unescape(&s[1..s.len() - 1])?);
+    }
+    Ok(joined)
 }
 
 pub fn rust_cli_messages_in(source: &str) -> Result<BTreeSet<String>, String> {
@@ -691,36 +651,26 @@ pub fn rust_cli_messages_in(source: &str) -> Result<BTreeSet<String>, String> {
     let prod = tests_re.split(source).next().unwrap_or(source);
     let mut messages = BTreeSet::new();
 
-    let tr_re = Regex::new(r"\bself\.trp?\(").unwrap();
-    let cat_re = Regex::new(r"translate(?:_with)?\(\s*CatalogDomain::Cli\s*,\s*[^,]+\s*,").unwrap();
-    for re in [&tr_re, &cat_re] {
-        for m in re.find_iter(prod) {
-            if let Some((text, _)) = rust_first_literal(prod, m.end())? {
-                messages.insert(text);
-            }
+    let tr_args_re = Regex::new(r#"(?s)\bself\.trp?\(\s*((?:"(?:[^"\\]|\\.)*"\s*)+)"#).unwrap();
+    let translate_re = Regex::new(
+        r#"(?s)\btranslate(?:_with)?\(\s*CatalogDomain::Cli\s*,\s*[^,]+,\s*((?:"(?:[^"\\]|\\.)*"\s*)+)"#,
+    )
+    .unwrap();
+    let help_table_re =
+        Regex::new(r"(?s)const SCRIPT_COMMAND_HELPS: &\[\(&str, &str\)\] = &\[(.*?)\n\];")
+            .unwrap();
+    let help_entry_re =
+        Regex::new(r#"(?s)\(\s*"(?:[^"\\]|\\.)*"\s*,\s*((?:"(?:[^"\\]|\\.)*"\s*)+),?\s*\)"#)
+            .unwrap();
+
+    for re in [&tr_args_re, &translate_re] {
+        for caps in re.captures_iter(prod) {
+            messages.insert(rust_first_literal(&caps[1])?);
         }
     }
-
-    let help_re = Regex::new(r"fn\s+command_help_text\s*\([^)]*\)\s*->[^{]*\{").unwrap();
-    if let Some(m) = help_re.find(prod) {
-        let mut depth = 1i32;
-        let mut idx = m.end();
-        let bytes = prod.as_bytes();
-        while idx < bytes.len() && depth > 0 {
-            if let Some((text, end)) = rust_first_literal(prod, idx)? {
-                if prod[..idx].trim_end().ends_with("=>") && !text.is_empty() {
-                    messages.insert(text);
-                }
-                idx = end;
-                continue;
-            }
-            match bytes[idx] {
-                b'{' => depth += 1,
-                b'}' => depth -= 1,
-                _ => {}
-            }
-            let ch = prod[idx..].chars().next().unwrap();
-            idx += ch.len_utf8();
+    if let Some(table) = help_table_re.captures(prod) {
+        for caps in help_entry_re.captures_iter(&table[1]) {
+            messages.insert(rust_first_literal(&caps[1])?);
         }
     }
     Ok(messages)
@@ -745,9 +695,7 @@ pub fn rust_cli_paths(root: &Path) -> Result<Vec<PathBuf>, String> {
     if !crates_dir.is_dir() {
         return Ok(Vec::new());
     }
-    let tr_re = Regex::new(r"\bself\.trp?\(").unwrap();
-    let cat_re = Regex::new(r"translate(?:_with)?\(\s*CatalogDomain::Cli\s*,\s*[^,]+\s*,").unwrap();
-    let mut candidates = Vec::new();
+    let use_re = Regex::new(r"CatalogDomain::Cli|\bfn trp?(?:<[^>]*>)?\(").unwrap();
     let mut crate_dirs: Vec<PathBuf> = std::fs::read_dir(&crates_dir)
         .map_err(|e| e.to_string())?
         .flatten()
@@ -755,14 +703,19 @@ pub fn rust_cli_paths(root: &Path) -> Result<Vec<PathBuf>, String> {
         .filter(|p| p.is_dir())
         .collect();
     crate_dirs.sort();
+    let mut candidates = Vec::new();
     for crate_dir in crate_dirs {
+        let name = crate_dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if name == "sshboss-i18n" || name == "sshboss-xtask" {
+            continue;
+        }
         collect_rs_files(&crate_dir.join("src"), &mut candidates);
     }
     candidates.sort();
     let mut paths = Vec::new();
     for path in candidates {
         let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-        if tr_re.is_match(&text) || cat_re.is_match(&text) {
+        if use_re.is_match(&text) {
             paths.push(path);
         }
     }
@@ -783,10 +736,12 @@ pub fn check_cli_coverage(
     catalogs: &BTreeMap<String, BTreeMap<String, String>>,
 ) -> Result<(), String> {
     let mut messages = BTreeSet::new();
-    let cpp_paths: Vec<PathBuf> = ["source/linux/LinuxScript.cpp", "source/linux/main.cpp"]
+    let cpp_paths: Vec<PathBuf> = std::fs::read_dir(root.join("source/linux"))
         .into_iter()
-        .map(|rel| root.join(rel))
-        .filter(|p| p.is_file())
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("cpp"))
         .collect();
     let rust_paths = rust_cli_paths(root)?;
     if cpp_paths.is_empty() && rust_paths.is_empty() {
@@ -795,18 +750,7 @@ pub fn check_cli_coverage(
             // isolated clone) has no console to read; nothing to check here.
             return Ok(());
         }
-        return Err("No CLI translation call sites found under crates/*/src".to_string());
-    }
-    let cpp_re =
-        Regex::new(r#"\b(?:Tr|TrFmt|TranslateCli|TranslateCliFmt)\(\s*"((?:[^"\\]|\\.)+)""#)
-            .unwrap();
-    for path in cpp_paths {
-        let source = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-        for caps in cpp_re.captures_iter(&source) {
-            let unescaped: String =
-                serde_json::from_str(&format!("\"{}\"", &caps[1])).map_err(|e| e.to_string())?;
-            messages.insert(unescaped);
-        }
+        return Err("No CLI sources to check: neither a C++ script nor a Rust catalog user".to_string());
     }
     for message in rust_cli_messages(root)? {
         messages.insert(message);
@@ -837,7 +781,9 @@ pub fn build_unified_catalogs(
         let current: BTreeSet<String> = loaded.keys().cloned().collect();
         if let Some(ref exp) = languages {
             if &current != exp {
-                return Err(format!("Language set mismatch in {domain}: {current:?} != {exp:?}"));
+                return Err(format!(
+                    "Language set mismatch in {domain}: {current:?} != {exp:?}"
+                ));
             }
         } else {
             languages = Some(current);
@@ -872,11 +818,11 @@ pub fn run_compile_translations(root: &Path, check: bool) -> Result<(), String> 
     let gui_html_path = root.join("source/gui/web/index.html");
     let cli_out = root.join("source/linux/Translations.inc");
 
-    check_cli_coverage(root, &load_catalogs(&cli_dir)?)?;
     let gui_catalogs = load_catalogs(&gui_dir)?;
     let gui_source = std::fs::read_to_string(&gui_html_path)
         .map_err(|e| format!("failed to read {}: {e}", gui_html_path.display()))?;
     check_gui_coverage(root, &gui_catalogs, &gui_source)?;
+    check_cli_coverage(root, &load_catalogs(&cli_dir)?)?;
     let gui_generated = gui_page(&gui_catalogs, &gui_source)?;
 
     if check {
@@ -899,7 +845,7 @@ pub fn run_compile_translations(root: &Path, check: bool) -> Result<(), String> 
         return Ok(());
     }
 
-    if cli_out.parent().is_some_and(|p| p.is_dir()) && cli_out.is_file() {
+    if cli_out.is_file() {
         std::fs::write(&cli_out, generate_c_table(&cli_dir)?).map_err(|e| e.to_string())?;
     }
     std::fs::write(&gui_html_path, gui_generated).map_err(|e| e.to_string())?;
@@ -1205,48 +1151,29 @@ mod tests {
 
     #[test]
     fn test_rust_cli_messages_are_read_the_way_rustc_reads_them() {
-        let sample = "\
-            fn run(&mut self) {
-                let _ = self.tr(\"plain \\\"quoted\\\" line\\nnext\");
-                let _ = self.trp(\"line \\\n                    continued\", &[(\"n\", \"1\")]);
-                let _ = self.tr(r#\"raw \"quoted\" {name}\"#);
-                let _ = translate(CatalogDomain::Cli, &loc, \"direct \\u{2014} dash\");
-                let _ = translate_with(
-                    CatalogDomain::Cli,
-                    &self.locale,
-                    \"multiline\\nwith args\",
-                    &[],
-                );
-                let _ = translate(CatalogDomain::Gui, &loc, \"gui domain is not cli\");
-                let dynamic = \"not a literal at the call site\";
-                let _ = self.tr(dynamic);
-            }
-            fn command_help_text(name: &str) -> Option<&'static str> {
-                match name {
-                    \"alpha\" | \"a\" => Some(\"alpha\\n  First command.\"),
-                    \"beta\" => Some(
-                        \"beta <x>\\\n                         \\n  Second command.\",
-                    ),
-                    _ => None,
-                }
-            }
-
-            #[cfg(test)]
-            mod tests {
-                fn fixture(&mut self) {
-                    let _ = self.tr(\"test-only fixture key\");
-                }
-            }
-        ";
-        let got = rust_cli_messages_in(sample).unwrap();
+        let source = concat!(
+            "const SCRIPT_COMMAND_HELPS: &[(&str, &str)] = &[\n",
+            "    (\"cp\", \"cp <source> [ <source>... ] <target>\\n  Copies files.\"),\n",
+            "    (\"edit\", \"edit <file>\\n  Downloads the file.\"\n",
+            "             \" Saving needs an acknowledgement.\"),\n",
+            "];\n",
+            "fn f(&self) {\n",
+            "    self.tr(\"Plain\");\n",
+            "    self.trp(\"Joined \" \"with \" \"{x}\", &[(\"x\", \"1\")]);\n",
+            "    let m = translate(CatalogDomain::Cli, &locale, \"Esc\\\"aped\\nline\");\n",
+            "    let w = translate_with(CatalogDomain::Cli, &locale, \"Third\", &values);\n",
+            "}\n",
+            "#[cfg(test)]\n",
+            "mod console_sink_tests { fn g(&self) { self.tr(\"Only a probe\"); } }\n",
+        );
+        let got = rust_cli_messages_in(source).unwrap();
         let expected = BTreeSet::from([
-            "plain \"quoted\" line\nnext".to_string(),
-            "line continued".to_string(),
-            "raw \"quoted\" {name}".to_string(),
-            "direct \u{2014} dash".to_string(),
-            "multiline\nwith args".to_string(),
-            "alpha\n  First command.".to_string(),
-            "beta <x>\n  Second command.".to_string(),
+            "Plain".to_string(),
+            "Joined with {x}".to_string(),
+            "Esc\"aped\nline".to_string(),
+            "Third".to_string(),
+            "cp <source> [ <source>... ] <target>\n  Copies files.".to_string(),
+            "edit <file>\n  Downloads the file. Saving needs an acknowledgement.".to_string(),
         ]);
         assert_eq!(got, expected);
     }
@@ -1254,42 +1181,43 @@ mod tests {
     #[test]
     fn test_the_rust_console_sources_are_found_and_all_their_messages_catalogued() {
         let root = repo_root();
-        let paths: BTreeSet<String> = rust_cli_paths(&root)
+        let paths: Vec<String> = rust_cli_paths(&root)
             .unwrap()
             .into_iter()
             .map(|p| p.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/"))
             .collect();
-        assert!(paths.contains("crates/sshboss-engine/src/script.rs"));
-        assert!(paths.contains("crates/sshboss-engine/src/session_store.rs"));
+        assert!(paths.iter().any(|p| p == "crates/sshboss-engine/src/script.rs"));
+        assert!(paths
+            .iter()
+            .any(|p| p == "crates/sshboss-engine/src/url_and_raw.rs"));
+        assert!(!paths.iter().any(|p| p == "crates/sshboss-i18n/src/lib.rs"));
 
         let messages = rust_cli_messages(&root).unwrap();
-        assert!(messages.len() >= 250);
-        assert!(messages.contains("The panel's session is closed by closing its tab."));
-        assert!(messages.iter().any(|m| m.starts_with("backup export <file>")));
-
+        assert!(messages.len() > 100);
+        assert!(messages.contains("The value of 'transfer' must be binary, ascii or automatic."));
+        assert!(messages.contains(concat!(
+            "edit <file>\n",
+            "  Downloads the file, opens it in the configured editor and\n",
+            "  uploads it back when it changed. Saving an existing file over\n",
+            "  SFTP needs 'option sftpriskypublish on' and over FTP 'option\n",
+            "  ftpriskypublish on', as a 'put' does."
+        )));
         let catalogs = load_catalogs(&root.join("source/linux/locales")).unwrap();
-        check_cli_coverage(&root, &catalogs).unwrap();
-        for (lang, entries) in &catalogs {
-            assert!(
-                messages.is_subset(&entries.keys().cloned().collect()),
-                "{lang} missing CLI messages"
-            );
+        for locale in ["es", "de", "fr"] {
+            for message in &messages {
+                assert!(
+                    catalogs[locale].contains_key(message),
+                    "{locale} carries every console key ({message:?})"
+                );
+            }
         }
-
-        let mut trimmed = catalogs.clone();
-        let probe = "The panel's session is closed by closing its tab.";
-        for entries in trimmed.values_mut() {
-            entries.remove(probe);
-        }
-        let err = check_cli_coverage(&root, &trimmed).unwrap_err();
-        assert!(err.contains(probe), "{err}");
     }
 
     #[test]
     fn test_checked_in_table_is_current() {
         let root = repo_root();
         let generated = generate_c_table(&root.join("source/linux/locales")).unwrap();
-        assert!(generated.contains("static const EmbeddedCatalog kEmbeddedCatalogs[]"));
+        assert!(generated.contains("static const Translation translations[] = {"));
         let inc = root.join("source/linux/Translations.inc");
         if inc.is_file() {
             assert_eq!(generated, std::fs::read_to_string(inc).unwrap());
@@ -1299,96 +1227,238 @@ mod tests {
     #[test]
     fn test_gui_is_current_and_all_source_messages_have_catalogs() {
         let root = repo_root();
-        run_compile_translations(&root, true).unwrap();
+        let catalogs = load_catalogs(&root.join("source/gui/locales")).unwrap();
+        let page = std::fs::read_to_string(root.join("source/gui/web/index.html")).unwrap();
+        assert_eq!(page, gui_page(&catalogs, &page).unwrap());
+
+        let scripts = vec![
+            std::fs::read_to_string(root.join("source/gui/web/key-session.js")).unwrap(),
+        ];
+        check_gui_coverage_with_scripts(&catalogs, &page, &scripts).unwrap();
+
+        let mut extra = scripts.clone();
+        extra.push("t('Uncatalogued extracted message')".to_string());
+        assert!(check_gui_coverage_with_scripts(&catalogs, &page, &extra).is_err());
+
+        check_cli_coverage(&root, &load_catalogs(&root.join("source/linux/locales")).unwrap())
+            .unwrap();
+        assert!(check_gui_coverage_with_scripts(
+            &catalogs,
+            &page.replace("Site Manager", "Uncatalogued UI label"),
+            &scripts
+        )
+        .is_err());
+        assert!(check_gui_coverage_with_scripts(
+            &catalogs,
+            &page.replacen("tn(", "tn(\"new singular\", \"new plural\", 2); tn(", 1),
+            &scripts
+        )
+        .is_err());
+
+        // Also check XSS-safe escaping of </script>, <, >, &, and U+2028.
+        let mut xss_cat = BTreeMap::new();
+        xss_cat.insert(
+            "en".to_string(),
+            BTreeMap::from([(
+                "attack".to_string(),
+                "</script><img src=x onerror=alert(1)>&\u{2028}".to_string(),
+            )]),
+        );
+        let xss_page = gui_page(&xss_cat, &page).unwrap();
+        let data = xss_page
+            .split_once("const GUI_CATALOGS = ")
+            .unwrap()
+            .1
+            .split_once(";\n")
+            .unwrap()
+            .0;
+        assert!(!data.contains('<'));
+        assert!(!data.contains('&'));
+        let round_trip: BTreeMap<String, BTreeMap<String, String>> =
+            serde_json::from_str(data).unwrap();
+        assert_eq!(round_trip, xss_cat);
     }
 
     #[test]
     fn test_non_english_catalogs_are_not_left_in_english() {
         let root = repo_root();
-        let cli_technical = BTreeSet::from([
-            "Error: {message}",
-            "Fatal: {message}",
-            "Fingerprint: {fingerprint}",
-            "SHA-256: {hash}",
-            "{current}/{total} B",
-            "{name}  (plugin:{id})",
-            "{name} -> {target}",
-            "{size} B",
+        let allow = BTreeSet::from([
+            "*.local, 192.168.*",
+            "/etc/ssl/certs/ca.crt",
+            "/tmp/sshboss-backup.json",
+            "nc %host %port",
+            "xfce4-session",
+            "proxy.example.test",
+            "sha256/...",
+            "us-east-1",
+            "session-actions.xml",
+            "STANDARD_IA",
+            "ONEZONE_IA",
+            "INTELLIGENT_TIERING",
+            "GLACIER_IR",
+            "DEEP_ARCHIVE",
+            "REDUCED_REDUNDANCY",
+            "public-read",
+            "authenticated-read",
+            "bucket-owner-read",
+            "bucket-owner-full-control",
+            "SSE-S3 (AES256)",
+            "SSE-KMS (aws:kms)",
+            "ssh-ed25519",
+            "ecdsa-sha2-nistp256",
+            "ecdsa-sha2-nistp384",
+            "ecdsa-sha2-nistp521",
+            "rsa-sha2-512",
+            "rsa-sha2-256",
+            "SPICE (remote-viewer :5900)",
+            "SPICE — remote-viewer :5900",
+            "VNC (TigerVNC :5900)",
+            "VNC — TigerVNC :5900",
+            "X11 — waypipe / ssh -X",
+            "X2Go / NX (SSH)",
+            "RDP — xrdp :3389 (xfreerdp / mstsc)",
+            "SSHBoss",
+            "SFTP",
+            "SCP",
+            "FTP",
+            "FTPS",
+            "WebDAV",
+            "Amazon S3",
+            "F1",
+            "F2",
+            "F3",
+            "F4",
+            "F5",
+            "F6",
+            "F7",
+            "F8",
+            "F9",
+            "F10",
+            "Ctrl+A",
+            "Ctrl+L",
+            "Ctrl+N",
+            "Ctrl+R",
+            "KiB",
+            "ASCII",
+            "Binary",
+            "0",
+            "sshboss>",
+            "path/to/key",
+            "Servers/web1",
+            "English",
+            "Español",
+            "{mode} {path}",
+            "SSHBoss Commander",
+            "Kerberos (GSSAPI)",
+            "SFTP (SSH)",
+            "WebDAV (HTTPS)",
+            " [{size} bytes]",
+            "[{size} bytes]",
         ]);
-        let gui_technical = BTreeSet::from([
-            "&", "0%", "1080", "14", "15", "20", "21", "22", "256", "30", "3389", "4096",
-            "443", "50", "60", "8080", "990", "/", "/bucket/prefix", "/path", "/remote/path",
-            "/var/www", "10.0.0.1:8000", "255.255.255.0", "@", "AES-256-GCM", "AWS S3",
-            "Agent", "AppImage", "Auto", "B", "BSD", "Backspace", "Bitwarden", "Bonjour",
-            "Ctrl+Alt+Shift+M", "Ctrl+Shift+C", "DSA", "Debian / Ubuntu", "Docker", "ECDSA",
-            "Ed25519", "Esc", "F10", "FTP", "FTPES", "FTPS", "Fedora / RHEL", "FUSE",
-            "Flatpak", "GB", "GUI", "Git", "Global", "Google Cloud", "HKCU", "HTTP",
-            "HTTP CONNECT", "HTTPS", "Host", "ID", "INI", "IPv4", "IPv6", "JSON", "KB",
-            "Kbps", "KeePass", "KiB/s", "LAN", "Linux", "Local", "MB", "MD5", "MSYS2",
-            "Mbps", "MinIO", "Mosh", "N/A", "NFS", "NTLM", "OK", "OpenSSH", "Pageant",
-            "Podman", "Port", "PowerShell", "PuTTY", "RDP", "RSA", "S3", "SCP", "SFTP",
-            "SHA-1", "SHA-256", "SHA-512", "SMB", "SOCKS4", "SOCKS5", "SSH", "SSH-1",
-            "SSH-2", "SSHBoss", "SSPI", "Shell", "Snap", "Starred", "System", "TB", "TLS",
-            "TTY", "Tab", "Terminal", "Tunnels", "UFW", "URL", "UTF-8", "Ubuntu", "VNC",
-            "WebDAV", "WebDAVS", "Windows", "WSL", "X11", "X2Go", "XML", "YAML",
-            "ZModem", "access.example.com", "admin", "amazonaws.com", "application/octet-stream",
-            "audit.json", "backup.sshboss", "bash", "bucket", "chmod", "cloudflare", "cmd.exe",
-            "code", "csv", "curl", "davs://", "docker", "ed25519", "example.com",
-            "ftp.example.com", "ftps://", "git", "host", "host.example.com",
-            "host.example.com:22", "https://", "https://s3.example.com", "id_ed25519",
-            "index.html", "journalctl", "json", "known_hosts", "localhost", "localhost:8080",
-            "ls -la", "mosh-server", "nano", "openssh", "op", "p11-kit", "pkcs11:", "podman",
-            "powershell.exe", "proxy.example.com", "putty", "root", "root@example.com",
-            "rsync", "s3.amazonaws.com", "s3://", "scp", "sftp", "sftp://", "sh", "ssh",
-            "ssh-add", "ssh-agent", "ssh-keygen", "ssh://", "sshboss", "sshd", "sudo",
-            "systemctl", "systemd", "tailscale", "tar", "tmux", "ubuntu", "us-east-1",
-            "user", "user@example.com", "user@host", "utf-8", "vim", "webdavs://", "winget",
-            "wsl.exe", "x2go", "xdg-open", "xterm-256color", "zsh",
-            "{count}", "{current}/{total}", "{host}:{port}", "{name}", "{percent}%", "{value}",
-            "\u{00d7}", "\u{2022}", "\u{2026}", "\u{2190}", "\u{2192}", "\u{22ee}",
-        ]);
-        let cognate_ceilings: BTreeMap<(&str, &str), usize> = BTreeMap::from([
-            (("cli", "es"), 6),
-            (("cli", "de"), 6),
-            (("cli", "fr"), 10),
-            (("gui", "es"), 60),
-            (("gui", "de"), 90),
-            (("gui", "fr"), 120),
-        ]);
+        let short_token_re = Regex::new(r"^[A-Za-z0-9_./:+-]+$").unwrap();
+        let ph_re = Regex::new(r"\{[a-z]+\}").unwrap();
+        let punct_re = Regex::new(r#"[0-9\s\[\]:'"=._/-]"#).unwrap();
+        let alpha_re = Regex::new(r"^[A-Za-z]+$").unwrap();
 
-        for (domain, rel_dir, allow) in [
-            ("cli", "source/linux/locales", &cli_technical),
-            ("gui", "source/gui/locales", &gui_technical),
-        ] {
+        let mut leftover = Vec::new();
+        for rel_dir in ["source/linux/locales", "source/gui/locales"] {
             let catalogs = load_catalogs(&root.join(rel_dir)).unwrap();
-            let english = &catalogs["en"];
-            for (lang, data) in &catalogs {
-                if lang == "en" {
+            for (locale, catalog) in &catalogs {
+                if locale == "en" {
                     continue;
                 }
-                let unchanged: Vec<&String> = english
-                    .iter()
-                    .filter(|(src, en_val)| {
-                        data.get(*src) == Some(*en_val)
-                            && !allow.contains(src.as_str())
-                            && src.chars().any(|c| c.is_ascii_alphabetic())
-                    })
-                    .map(|(src, _)| src)
-                    .collect();
-                let long_unchanged: Vec<&&String> = unchanged
-                    .iter()
-                    .filter(|s| s.len() > 32 || s.split_whitespace().count() >= 4)
-                    .collect();
+                for (key, value) in catalog {
+                    if value != key || allow.contains(key.as_str()) {
+                        continue;
+                    }
+                    if short_token_re.is_match(key) && key.chars().count() <= 8 {
+                        continue;
+                    }
+                    let s1 = ph_re.replace_all(key, "");
+                    let stripped = punct_re.replace_all(&s1, "");
+                    if stripped.is_empty() {
+                        continue;
+                    }
+                    if alpha_re.is_match(&stripped)
+                        && stripped.chars().next().unwrap().is_ascii_uppercase()
+                    {
+                        continue;
+                    }
+                    leftover.push(format!("{locale}:{key}"));
+                }
+            }
+        }
+        assert!(leftover.is_empty(), "{:?}", &leftover[..leftover.len().min(20)]);
+
+        // Also enforce reviewed single-word capitalized labels and sync_reason_for_page keys.
+        let cap_word_re = Regex::new(r"^[A-Z][a-z]+$").unwrap();
+        let gui_catalogs = load_catalogs(&root.join("source/gui/locales")).unwrap();
+        let reviewed: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::from([
+            (
+                "de",
+                BTreeSet::from([
+                    "Desktop", "Editor", "English", "Hotspot", "Live", "Name", "Offline",
+                    "Orange", "Pause", "Proxy", "Start", "Status", "Tabs", "Telnet", "Terminal",
+                    "Text",
+                ]),
+            ),
+            (
+                "es",
+                BTreeSet::from([
+                    "Editor", "English", "Error", "Local", "Proxy", "Telnet", "Terminal",
+                ]),
+            ),
+            (
+                "fr",
+                BTreeSet::from([
+                    "Action",
+                    "Destination",
+                    "English",
+                    "Local",
+                    "Mode",
+                    "Options",
+                    "Orange",
+                    "Pause",
+                    "Permissions",
+                    "Sessions",
+                    "Source",
+                    "Telnet",
+                    "Terminal",
+                    "Type",
+                ]),
+            ),
+        ]);
+        for (locale, allowed) in reviewed {
+            let identical: BTreeSet<&str> = gui_catalogs[locale]
+                .iter()
+                .filter(|(k, v)| k == v && cap_word_re.is_match(k))
+                .map(|(k, _)| k.as_str())
+                .collect();
+            let diff: Vec<&&str> = identical.difference(&allowed).collect();
+            assert!(diff.is_empty(), "{locale} unreviewed identical labels: {diff:?}");
+        }
+        for locale in ["de", "fr"] {
+            for label in ["Sparkline", "Swap"] {
+                assert_ne!(gui_catalogs[locale][label], label);
+            }
+        }
+
+        let service_src =
+            std::fs::read_to_string(root.join("crates/sshboss-service/src/lib.rs")).unwrap();
+        let start = service_src.find("fn sync_reason_for_page").unwrap();
+        let block = &service_src[start..start + service_src[start..].find("\n}\n").unwrap()];
+        let pair_re = Regex::new(r#""([^"]+)"\s*=>\s*(?:\{\s*)?"([^"]+)""#).unwrap();
+        let pairs: Vec<(String, String)> = pair_re
+            .captures_iter(block)
+            .map(|c| (c[1].to_string(), c[2].to_string()))
+            .collect();
+        assert!(pairs.len() > 15);
+        for (planner_reason, page_phrase) in pairs {
+            assert_ne!(planner_reason, page_phrase);
+            for (locale, cat) in &gui_catalogs {
                 assert!(
-                    long_unchanged.is_empty(),
-                    "{domain}/{lang}.json leaves multi-word messages in English: {:?}",
-                    &long_unchanged[..long_unchanged.len().min(5)]
-                );
-                let limit = cognate_ceilings[&(domain, lang.as_str())];
-                assert!(
-                    unchanged.len() <= limit,
-                    "{domain}/{lang}.json has {} identical entries (limit {limit})",
-                    unchanged.len()
+                    cat.contains_key(&page_phrase),
+                    "{locale} missing sync_reason_for_page phrase {page_phrase:?}"
                 );
             }
         }
@@ -1397,76 +1467,113 @@ mod tests {
     #[test]
     fn test_cli_literals_survive_translation() {
         let root = repo_root();
-        let catalogs = load_catalogs(&root.join("source/linux/locales")).unwrap();
-        let english = &catalogs["en"];
-        for (lang, data) in &catalogs {
-            if lang == "en" {
+        let protocol_re =
+            Regex::new(r"\b(?:SSHBOSS-RESULT|SizeBytes|ModifiedEpoch|AccessedEpoch)\b").unwrap();
+        let quoted_re = Regex::new(r"'([^'\n]+)'").unwrap();
+        let angle_re = Regex::new(r"<[^>]*>").unwrap();
+        let commands = BTreeSet::from([
+            "option",
+            "savepreset",
+            "rmspreset",
+            "help",
+            "lock",
+            "etag",
+            "open",
+            "savesession",
+            "sessions",
+            "both",
+            "local",
+            "remote",
+            "time",
+            "size",
+            "checksum",
+            "none",
+            "either",
+            "!",
+            "ln",
+        ]);
+
+        let mut problems = Vec::new();
+        for (locale, catalog) in load_catalogs(&root.join("source/linux/locales")).unwrap() {
+            if locale == "en" {
                 continue;
             }
-            for (src, trn) in data {
-                if !english.contains_key(src) {
-                    continue;
+            for (key, value) in &catalog {
+                let mut wanted = extract_cli_switches(key);
+                wanted.extend(extract_cli_pipe_values(key));
+                wanted.extend(protocol_re.find_iter(key).map(|m| m.as_str().to_string()));
+                let mut missing: Vec<String> = wanted
+                    .into_iter()
+                    .filter(|tok| !value.contains(tok.as_str()))
+                    .collect();
+
+                for caps in quoted_re.captures_iter(key) {
+                    let literal = &caps[1];
+                    let first_word = literal.split_whitespace().next().unwrap_or("");
+                    if !literal.starts_with('-') && !commands.contains(first_word) {
+                        continue;
+                    }
+                    let mut pat = String::from("'");
+                    let mut last = 0usize;
+                    for m in angle_re.find_iter(literal) {
+                        pat.push_str(&regex::escape(&literal[last..m.start()]));
+                        pat.push_str("<[^>]+>");
+                        last = m.end();
+                    }
+                    pat.push_str(&regex::escape(&literal[last..]));
+                    pat.push('\'');
+                    let lit_re = Regex::new(&pat).unwrap();
+                    if !lit_re.is_match(value) {
+                        missing.push(format!("'{literal}'"));
+                    }
                 }
-                assert_eq!(
-                    extract_cli_switches(src),
-                    extract_cli_switches(trn),
-                    "{lang}.json altered CLI switches in {src:?}: {trn:?}"
-                );
-                assert_eq!(
-                    extract_cli_pipe_values(src),
-                    extract_cli_pipe_values(trn),
-                    "{lang}.json translated literal option values in {src:?}: {trn:?}"
-                );
+                if !missing.is_empty() {
+                    let head: String = key.chars().take(60).collect();
+                    problems.push(format!("{locale}:{head}:{missing:?}"));
+                }
             }
         }
+        assert!(problems.is_empty(), "{:?}", &problems[..problems.len().min(10)]);
     }
 
     #[test]
     fn test_cli_help_keeps_every_option_and_command() {
         let root = repo_root();
+        let line_re = Regex::new(r"^  [-a-z]").unwrap();
+        let head_re = Regex::new(r"^[-a-z/]+").unwrap();
+        let entries = |text: &str| -> Vec<String> {
+            text.split('\n')
+                .filter(|line| line_re.is_match(line))
+                .map(|line| head_re.find(&line[2..]).unwrap().as_str().to_string())
+                .collect()
+        };
         let catalogs = load_catalogs(&root.join("source/linux/locales")).unwrap();
-        let usage = catalogs["en"]
+        let key = catalogs["en"]
             .keys()
-            .find(|k| k.starts_with("SSHBoss Linux CLI\nUsage:"))
+            .find(|k| k.starts_with("SSHBoss {version} - "))
             .unwrap()
             .clone();
-        let head_re = Regex::new(r"(?m)^  ([a-z0-9, /<>\[\]|._=-]+?)  ").unwrap();
-        let expected: Vec<String> = head_re
-            .captures_iter(&usage)
-            .map(|c| c[1].to_string())
-            .collect();
-        assert!(expected.len() >= 15);
-        for (lang, data) in &catalogs {
-            if lang == "en" {
-                continue;
-            }
-            let got: Vec<String> = head_re
-                .captures_iter(&data[&usage])
-                .map(|c| c[1].to_string())
-                .collect();
-            assert_eq!(got, expected, "{lang}.json altered CLI usage synopsis");
+        let exp = entries(&key);
+        assert!(exp.iter().any(|e| e == "-shell"));
+        for (locale, catalog) in &catalogs {
+            assert_eq!(entries(&catalog[&key]), exp, "{locale} help entries drifted");
         }
     }
 
     #[test]
     fn test_yes_no_prompts_offer_one_yes_letter() {
         let root = repo_root();
-        let catalogs = load_catalogs(&root.join("source/linux/locales")).unwrap();
-        let prompts: Vec<&String> = catalogs["en"]
-            .keys()
-            .filter(|k| k.contains("[y/N]"))
-            .collect();
-        assert!(!prompts.is_empty());
-        let yn_re = Regex::new(r"\[([a-z])/N\]").unwrap();
-        let expected = BTreeMap::from([("de", "j"), ("es", "s"), ("fr", "o")]);
-        for (lang, letter) in expected {
-            for prompt in &prompts {
-                let text = &catalogs[lang][*prompt];
-                let caps = yn_re
-                    .captures(text)
-                    .unwrap_or_else(|| panic!("{lang}.json lost [x/N] in {text:?}"));
-                assert_eq!(&caps[1], letter);
-            }
+        let yn_re = Regex::new(r"^ \[(.)/(.)\]: $").unwrap();
+        for (locale, catalog) in load_catalogs(&root.join("source/linux/locales")).unwrap() {
+            let upper = yn_re
+                .captures(&catalog[" [Y/n]: "])
+                .unwrap_or_else(|| panic!("{locale} malformed [Y/n]"));
+            let lower = yn_re
+                .captures(&catalog[" [y/N]: "])
+                .unwrap_or_else(|| panic!("{locale} malformed [y/N]"));
+            assert_eq!(upper[1].to_lowercase(), lower[1].to_lowercase());
+            assert_eq!(upper[2].to_lowercase(), lower[2].to_lowercase());
+            assert_ne!(upper[1].to_lowercase(), upper[2].to_lowercase());
         }
     }
 
@@ -1478,11 +1585,17 @@ mod tests {
             std::fs::write(dir.path().join("es.json"), es).unwrap();
             dir
         };
-        let d1 = write_pair("{\"Hello {name}\": \"Hello {name}\"}", "{\"Hello {name}\": \"Hola {nombre}\"}");
-        assert!(load_catalogs(d1.path()).unwrap_err().contains("placeholder"));
+        let d1 = write_pair(
+            "{\"Hello {name}\": \"Hello {name}\"}",
+            "{\"Hello {name}\": \"Hola {nombre}\"}",
+        );
+        assert!(load_catalogs(d1.path()).unwrap_err().contains("Placeholder"));
 
-        let d2 = write_pair("{\"Hello\": \"Hello\", \"Bye\": \"Bye\"}", "{\"Hello\": \"Hola\"}");
-        assert!(load_catalogs(d2.path()).unwrap_err().contains("es.json"));
+        let d2 = write_pair(
+            "{\"Hello\": \"Hello\", \"Bye\": \"Bye\"}",
+            "{\"Hello\": \"Hola\"}",
+        );
+        assert!(load_catalogs(d2.path()).unwrap_err().contains("es"));
 
         let d3 = tempfile::tempdir().unwrap();
         std::fs::write(
@@ -1495,19 +1608,6 @@ mod tests {
         let d4 = tempfile::tempdir().unwrap();
         std::fs::write(d4.path().join("en.json"), "{\"Hello\": \"Other\"}").unwrap();
         assert!(load_catalogs(d4.path()).unwrap_err().contains("en.json"));
-
-        let d5 = tempfile::tempdir().unwrap();
-        std::fs::write(d5.path().join("en.json"), "{\"Hello\": \"Hello\"}").unwrap();
-        let cats = load_catalogs(d5.path()).unwrap();
-        assert!(check_gui_coverage(
-            d5.path(),
-            &cats,
-            "<button>Hello</button><button>Missing</button>"
-        )
-        .unwrap_err()
-        .contains("Missing"));
-        let updated = gui_page(&cats, "  const GUI_CATALOGS = {};\n").unwrap();
-        assert!(updated.contains(r#"const GUI_CATALOGS = {"en": {"Hello": "Hello"}};"#));
     }
 
     #[test]

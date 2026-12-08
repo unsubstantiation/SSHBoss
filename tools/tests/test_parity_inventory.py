@@ -1302,7 +1302,7 @@ class SuiteRegistryTest(unittest.TestCase):
         self.assertIn("for message in rust_cli_messages(root)? {", check)
         self.assertIn("let rust_paths = rust_cli_paths(root)?;", check)
         self.assertIn("if cpp_paths.is_empty() && rust_paths.is_empty() {", check)
-        self.assertIn(r'Regex::new(r"\bself\.trp?\(")', translations_rs)
+        self.assertIn(r"\bself\.trp?\(", translations_rs)
         self.assertIn(r"CatalogDomain::Cli\s*,\s*[^,]+", translations_rs)
         self.assertIn(r'Regex::new(r"\n#\[cfg\(test\)\]\s*\n(?:pub )?mod ")', translations_rs)
         self.assertIn('check_cli_coverage(root, &load_catalogs(&root.join("source/linux/locales"))?)?;', translations_rs)
