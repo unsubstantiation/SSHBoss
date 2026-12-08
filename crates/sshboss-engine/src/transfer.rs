@@ -571,7 +571,12 @@ async fn download_ordinary_resume(
         Ok(received) => received,
         Err(error) => {
             let cancelled = flags.cancel_flag.as_ref().is_some_and(|flag| flag.load(Ordering::SeqCst));
-            if partial.is_none() && !cancelled && flushed.is_ok()
+            let stage_fresh = match flags.resume_support {
+                ResumeSupportMode::On => true,
+                ResumeSupportMode::Off => false,
+                ResumeSupportMode::Smart(threshold) => info.size >= threshold,
+            };
+            if partial.is_none() && stage_fresh && !cancelled && flushed.is_ok()
                 && std::fs::metadata(&stage).is_ok_and(|m| m.len() > 0 && m.len() < info.size)
             {
                 if let Some(ref path) = checkpoint {

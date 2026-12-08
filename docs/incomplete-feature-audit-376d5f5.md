@@ -111,25 +111,30 @@ asserts no checkpoint after the completed resume and then downloads the same
 version again from nothing, and the engine's ordinary-resume cases (`ftp_staged_ascii`,
 `ordinary_conditional_resume` and `sftp_live_cases`) assert the consumed
 checkpoint is gone while `swap_partial` keeps its substitute.
-First run: the pull request lane after this record.
+Lane 8 (`47987540250`) ran `ordinary_conditional_resume` green and compiled
+the Android target cleanly.
 
 ### O4 - `etag` and `lock` verified
 
 One case, `test_etag_conditions_and_locks_reach_requests_and_a_server_without_locks_answers_405`
 (`engine-script`), drives what the first case left for a server to answer:
 a stale `-match=` earns the fixture's 412 on an upload and on a delete and
-`-clear` forgets it; the current tag under `-nomatch=` refuses the
+`-clear` forgets it; the current tag (re-read after the unconditioned
+upload bumps `write_seq`) under `-nomatch=` refuses the
 overwrite while a stale one is allowed; a delete and a move under the
 interpreter's own lock go through with the token, a stranger's move under
 it meets 423, and the interpreter's delete and move under the stranger's
 lock meet 423; and a fixture started with `SSHBOSS_TEST_NO_LOCK=1`
-answers 405 to `lock`, `unlock` and `property -set`, each said by the
+answers 405 to `lock`, `unlock -token=...` (supplying an explicit token so
+the client sends `UNLOCK` to the server rather than stopping locally on no
+held token) and `property -set`, each said by the
 command. The fixture's answers were probed from this workspace before the
 case was written (a plain HTTP client against `TestDavServer.py`), so the
 412s, the 405s and the three 423s are known to be the server's. Both
 additions are `verified` - all thirteen are - and cite only suites that
 run: the retired `live-dav`, `live-sftp` and `unit` citations, which were
-pointers, are gone from their rows. First run: the pull request lane.
+pointers, are gone from their rows. First run after the lane-8 ETag/token
+fix: the next pull request lane.
 
 ### O6 - the interpreter's resume modes
 
@@ -138,10 +143,15 @@ pointers, are gone from their rows. First run: the pull request lane.
 (`option resume 1024`) and `on` through the interpreter against the S3
 fixture, which gained `SSHBOSS_TEST_DROP_EVERY`: every GET of one object
 is cut after 32 KiB, resumed ranges included. `off` and the high threshold
-leave neither a partial nor a destination; `on` leaves the partial under
+leave neither a partial nor a destination (lane 8 `47987540250` caught that
+`download_ordinary_resume` saved a fresh checkpoint under `-resume` without
+checking `ResumeSupportMode::Smart(threshold)` against `info.size`; fresh
+partial publication now respects `stage_fresh` while existing `.filepart`
+adoption remains enabled); `on` leaves the partial under
 the checkpoint name, a resumed attempt cut again keeps it as it was (a
 checkpoint is only ever copied), and a whole object under `on` leaves no
-checkpoint. First run: the pull request lane.
+checkpoint. First run after the `stage_fresh` fix: the next pull request
+lane.
 
 ### O5 - the proxy live cases outside Linux
 

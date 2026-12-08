@@ -2222,6 +2222,14 @@ async fn test_etag_conditions_and_locks_reach_requests_and_a_server_without_lock
     assert!(ok && out.contains("Cleared ETag precondition on /cond.txt."), "{out}");
     let (ok, out) = run_line(&mut interp, &put("cond.txt")).await;
     assert!(ok, "with nothing recorded the upload goes through: {out}");
+    let (ok, out) = run_line(&mut interp, "etag /cond.txt -get").await;
+    assert!(ok, "etag get after upload: {out}");
+    let tag = out
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with('"') && l.ends_with('"') && l.len() > 2)
+        .expect("the updated quoted tag")
+        .to_string();
     let (ok, out) = run_line(&mut interp, &format!("etag /cond.txt -nomatch={tag}")).await;
     assert!(ok && out.contains("If-None-Match:") && out.contains("on /cond.txt."), "{out}");
     let (ok, out) = run_line(&mut interp, &put("cond.txt")).await;
@@ -2277,7 +2285,7 @@ async fn test_etag_conditions_and_locks_reach_requests_and_a_server_without_lock
     assert!(ok, "open the server without locks: {out}");
     let (ok, out) = run_line(&mut bare, &put("plain.txt")).await;
     assert!(ok, "the upload needs no lock support: {out}");
-    for line in ["lock /plain.txt", "unlock /plain.txt", "property /plain.txt -set=Colour=blue"] {
+    for line in ["lock /plain.txt", "unlock /plain.txt -token=opaquelocktoken:probe", "property /plain.txt -set=Colour=blue"] {
         let (ok, out) = run_line(&mut bare, line).await;
         assert!(!ok && out.contains("405"), "'{line}' meets the server's 405: {out}");
     }

@@ -1904,7 +1904,7 @@ class SuiteRegistryTest(unittest.TestCase):
                        '-nomatch={tag}', '"a stale If-None-Match allows it: {out}"',
                        '"mv /move.txt /moved.txt"', 'expect_err("a stranger\'s move under the lock")',
                        '"rm /theirs.txt"', '"and a move: {out}"',
-                       '["lock /plain.txt", "unlock /plain.txt", "property /plain.txt -set=Colour=blue"]',
+                       '["lock /plain.txt", "unlock /plain.txt -token=opaquelocktoken:probe", "property /plain.txt -set=Colour=blue"]',
                        '"\'{line}\' meets the server\'s 405: {out}"'):
             self.assertIn(needle, conditions, needle)
         # O6: the interpreter's resume modes against a server that cuts.
