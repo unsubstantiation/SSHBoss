@@ -26043,6 +26043,7 @@ mod tests {
         session.set_scheme(ProtocolScheme::Sftp);
         session.add_dir("/sync");
         session.add_file("/sync/existing.txt", b"old");
+        session.set_mtime("/sync/existing.txt", 1).await.unwrap();
         let id = insert_remote_tab(&svc, session.clone(), &local.to_string_lossy());
         let run = |body: Value| ApiEnvelope { method: "POST".into(), path: "/api/sync/run".into(), body };
         let body = json!({"tab": id, "local_dir": local, "remote_dir": "/sync", "mode": "remote", "conflict": "local"});
