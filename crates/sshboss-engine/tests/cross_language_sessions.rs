@@ -1,9 +1,11 @@
-//! Cross-language integration tests proving `sessions.ini` + `sessions.key`
-//! written by C++ `SessionStore.cpp` / Python `sshboss_crypto.py` open and
-//! round-trip cleanly in Rust on Linux and Windows.
+//! Cross-language integration tests proving legacy `sessions.ini` +
+//! `sessions.key` vectors written by earlier C++/Python builds open, verify
+//! deterministic `sshboss1$` nonces/MACs, and round-trip cleanly in Rust on
+//! Linux and Windows.
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
+use sshboss_crypto::{decrypt_password, encrypt_password_with_nonce, SessionMasterKey};
 use sshboss_engine::SessionStore;
 use sshboss_platform::{NativeSecretVault, SecretVault};
 use sshboss_types::ProtocolScheme;
@@ -52,6 +54,25 @@ fn python_and_cpp_sessions_ini_opens_and_round_trips_in_rust() {
     let vault = NativeSecretVault::new();
     let loaded_key = vault.load_master_key(&dir).unwrap().unwrap();
     assert_eq!(*loaded_key, raw_key);
+
+    // Deterministic forward + reverse vector parity against pinned `SHARED_SESSIONS_INI`
+    let master = SessionMasterKey::from_bytes(&*loaded_key).unwrap();
+    let app_nonce: [u8; 16] = core::array::from_fn(|i| (16 + i) as u8);
+    let tun_nonce: [u8; 16] = core::array::from_fn(|i| (32 + i) as u8);
+    let expected_app =
+        encrypt_password_with_nonce("Pr0d$Pass\t2026!", &master, &app_nonce).unwrap();
+    let expected_tun =
+        encrypt_password_with_nonce("Bastion#Key99", &master, &tun_nonce).unwrap();
+    assert!(SHARED_SESSIONS_INI.contains(&format!("password={expected_app}")));
+    assert!(SHARED_SESSIONS_INI.contains(&format!("tunnel_password={expected_tun}")));
+    assert_eq!(
+        decrypt_password(&expected_app, &master).unwrap(),
+        "Pr0d$Pass\t2026!"
+    );
+    assert_eq!(
+        decrypt_password(&expected_tun, &master).unwrap(),
+        "Bastion#Key99"
+    );
 
     let store = SessionStore::load_from_dir(&dir, &vault).expect("load shared sessions.ini");
     assert_eq!(store.folders(), vec!["prod", "staging"]);

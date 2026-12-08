@@ -7,5 +7,5 @@ key**: never use them for authentication or trust them in any real system.
 Passphrase of the encrypted two: `test-only-passphrase`; v3 derives it with
 Argon2id at `Argon2-Memory: 64`, `Argon2-Passes: 2`, `Argon2-Parallelism: 1` —
 deliberately low for fast tests; real keys need much stronger. Read by ppk and
-tunnel tests in `crates/sshboss-crypto`/`-proto` and by
-`tools/tests/test_ppk_fixture_format.py`. The key material and the encrypted private blobs are PuTTYgen's; the comment line and the `Private-MAC` line were rewritten when the program was renamed, because the MAC covers the comment. Each MAC was recomputed from the same passphrase and checked by reproducing the original four values first.
+tunnel tests in `crates/sshboss-crypto`/`-proto` (including independent header
+and MAC format verification in `crates/sshboss-crypto/src/ppk.rs`). The key material and the encrypted private blobs are PuTTYgen's; the comment line and the `Private-MAC` line were rewritten when the program was renamed, because the MAC covers the comment. Each MAC was recomputed from the same passphrase and checked by reproducing the original four values first.

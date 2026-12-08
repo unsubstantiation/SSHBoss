@@ -1416,4 +1416,68 @@ Private-MAC: 1459a716b2ebdea871aa101e3a6fe0801798df2f
             Err(PpkError::IntegrityCheckFailed)
         );
     }
+
+    #[test]
+    fn unencrypted_v2_and_v3_fixture_mac_and_headers() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ppk");
+        for version in [2u8, 3u8] {
+            let text = std::fs::read_to_string(fixtures.join(format!("v{version}-none.ppk")))
+                .expect("read unencrypted ppk fixture");
+            let mut lines = text.lines();
+            let expected_header = format!("PuTTY-User-Key-File-{version}: ssh-ed25519");
+            assert_eq!(lines.next(), Some(expected_header.as_str()));
+            assert_eq!(lines.next(), Some("Encryption: none"));
+            let comment = lines
+                .next()
+                .and_then(|l| l.strip_prefix("Comment: "))
+                .expect("Comment header")
+                .as_bytes();
+            let pub_count: usize = lines
+                .next()
+                .and_then(|l| l.strip_prefix("Public-Lines: "))
+                .expect("Public-Lines header")
+                .parse()
+                .expect("Public-Lines count");
+            let mut pub_b64 = String::new();
+            for _ in 0..pub_count {
+                pub_b64.push_str(lines.next().expect("public line"));
+            }
+            let public = BASE64.decode(pub_b64).expect("valid public base64");
+            // PuTTY v3 unencrypted keys omit all Key-Derivation headers.
+            let priv_count: usize = lines
+                .next()
+                .and_then(|l| l.strip_prefix("Private-Lines: "))
+                .expect("Private-Lines header")
+                .parse()
+                .expect("Private-Lines count");
+            let mut priv_b64 = String::new();
+            for _ in 0..priv_count {
+                priv_b64.push_str(lines.next().expect("private line"));
+            }
+            let private = BASE64.decode(priv_b64).expect("valid private base64");
+            let expected_mac = lines
+                .next()
+                .and_then(|l| l.strip_prefix("Private-MAC: "))
+                .expect("Private-MAC header");
+            assert_eq!(lines.next(), None, "unexpected trailing lines in v{version}-none.ppk");
+
+            let fields: [&[u8]; 5] = [b"ssh-ed25519", b"none", comment, &public, &private];
+            let mut data = Vec::new();
+            for field in fields {
+                data.extend_from_slice(&(field.len() as u32).to_be_bytes());
+                data.extend_from_slice(field);
+            }
+            let computed_hex = if version == 2 {
+                let mac_key = Sha1::digest(b"putty-private-key-file-mac-key");
+                let mut mac = <HmacSha1 as Mac>::new_from_slice(&mac_key).unwrap();
+                mac.update(&data);
+                hex_encode(&mac.finalize().into_bytes())
+            } else {
+                let mut mac = <HmacSha256 as Mac>::new_from_slice(b"").unwrap();
+                mac.update(&data);
+                hex_encode(&mac.finalize().into_bytes())
+            };
+            assert_eq!(computed_hex, expected_mac, "v{version}-none.ppk MAC mismatch");
+        }
+    }
 }

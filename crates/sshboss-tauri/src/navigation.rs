@@ -136,4 +136,147 @@ mod tests {
         assert!(!allow_webview_navigation("http://localhost.evil.example.test:1420/"));
         assert!(!allow_webview_navigation("http://evil.example.test/#http://localhost:1420"));
     }
+
+    fn repo_root() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("workspace root")
+            .to_path_buf()
+    }
+
+    #[test]
+    fn capability_does_not_grant_remote_web_origins() {
+        let capabilities = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+        let mut count = 0usize;
+        for entry in std::fs::read_dir(&capabilities).expect("read capabilities dir") {
+            let path = entry.expect("dir entry").path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            count += 1;
+            let raw = std::fs::read_to_string(&path).expect("read capability json");
+            let policy: serde_json::Value =
+                serde_json::from_str(&raw).expect("parse capability json");
+            let obj = policy.as_object().expect("capability object");
+            assert!(
+                !obj.contains_key("remote"),
+                "{}: remote origins require security review",
+                path.display()
+            );
+            let windows: std::collections::BTreeSet<&str> = obj["windows"]
+                .as_array()
+                .expect("windows array")
+                .iter()
+                .map(|v| v.as_str().expect("window label string"))
+                .collect();
+            let expected: std::collections::BTreeSet<&str> =
+                ["main", "terminal-*"].into_iter().collect();
+            assert_eq!(windows, expected, "{}", path.display());
+        }
+        assert!(count > 0, "expected at least one capability json");
+    }
+
+    #[test]
+    fn no_configuration_window_allows_new_windows() {
+        let conf_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tauri.conf.json");
+        let raw = std::fs::read_to_string(&conf_path).expect("read tauri.conf.json");
+        let config: serde_json::Value = serde_json::from_str(&raw).expect("parse tauri.conf.json");
+        for window in config["app"]["windows"].as_array().expect("app.windows array") {
+            let obj = window.as_object().expect("window object");
+            let label = obj.get("label").and_then(|v| v.as_str()).unwrap_or("<unnamed>");
+            assert!(
+                !obj.contains_key("onNewWindow"),
+                "{label}: new windows must stay denied"
+            );
+            assert!(
+                !obj.contains_key("on_new_window"),
+                "{label}: new windows must stay denied"
+            );
+        }
+    }
+
+    #[test]
+    fn navigation_policy_is_registered_for_every_webview() {
+        let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let shell = std::fs::read_to_string(crate_dir.join("src/lib.rs")).expect("read src/lib.rs");
+        let name = shell
+            .find("\"sshboss-navigation\"")
+            .expect("sshboss-navigation plugin name");
+        let plugin_start = shell[..name]
+            .rfind(".plugin(")
+            .expect(".plugin( before sshboss-navigation");
+        let registration = &shell[plugin_start..name];
+        assert!(
+            registration.contains("tauri::plugin::Builder"),
+            "the guard must be a plugin, not a builder hook: a builder hook never sees the configured window"
+        );
+        let build_end = name
+            + shell[name..]
+                .find(".build()")
+                .expect(".build() after sshboss-navigation");
+        let handler = format!("{registration}{}", &shell[name..build_end]);
+        assert!(handler.contains(".on_navigation("));
+        assert!(
+            handler.contains("navigation::allow_webview_navigation(url.as_str())"),
+            "the navigation handler must be the reviewed predicate"
+        );
+        let policy = std::fs::read_to_string(crate_dir.join("src/navigation.rs"))
+            .expect("read src/navigation.rs");
+        assert!(policy.contains("url::Url::parse"));
+        assert!(policy.contains("fn is_application_origin"));
+    }
+
+    #[test]
+    fn shipped_pages_do_not_open_windows_or_navigate_from_data() {
+        let root = repo_root();
+        for rel in ["source/gui/web/index.html", "ui/dist/index.html"] {
+            let path = root.join(rel);
+            if !path.exists() {
+                continue;
+            }
+            let page = std::fs::read_to_string(&path).expect("read shipped page");
+            assert!(
+                !page.contains("window.open("),
+                "{}: a data-driven window.open is a navigation sink",
+                path.display()
+            );
+            for sink in ["location.href =", "location.assign(", "location.replace("] {
+                assert!(
+                    !page.contains(sink),
+                    "{}: {sink} is a navigation sink",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn packaged_webview_connect_policy_is_limited_to_ipc() {
+        let conf_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tauri.conf.json");
+        let raw = std::fs::read_to_string(&conf_path).expect("read tauri.conf.json");
+        let config: serde_json::Value = serde_json::from_str(&raw).expect("parse tauri.conf.json");
+        let csp = config["app"]["security"]["csp"]
+            .as_str()
+            .expect("app.security.csp string");
+        let mut directives = std::collections::BTreeMap::new();
+        for part in csp.split(';') {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let (k, v) = trimmed
+                .split_once(char::is_whitespace)
+                .expect("CSP directive name and value");
+            directives.insert(k.trim(), v.trim());
+        }
+        let connect_src: std::collections::BTreeSet<&str> = directives["connect-src"]
+            .split_whitespace()
+            .collect();
+        let expected_connect: std::collections::BTreeSet<&str> =
+            ["ipc:", "http://ipc.localhost"].into_iter().collect();
+        assert_eq!(connect_src, expected_connect);
+        assert_eq!(directives["default-src"], "'self'");
+        assert!(directives["script-src"].contains("'unsafe-inline'"));
+    }
 }

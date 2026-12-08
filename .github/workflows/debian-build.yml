@@ -65,11 +65,7 @@ jobs:
           python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_gui_inline_handlers.py
           python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_android_listeners.py
           python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_android_pause_during_restore.py
-          python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_native_ipc_policy.py
           python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_workflow_triggers.py
-          python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_x2go_installer.py
-          python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_mosh_installer.py
-          python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_ppk_fixture_format.py
           
       - name: Install and test the shared frontend
         run: |
@@ -101,7 +97,6 @@ jobs:
           python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_unified_locales.py
           python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_shared_frontend.py
           python3 tools/run_cargo_ci.py python3 tools/check_ci_test_execution.py
-          python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_rust_cross_lang_parity.py
           python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_repo_hygiene.py
           python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_ci_test_execution.py
           python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_run_cargo_ci.py

@@ -1976,4 +1976,219 @@ mod tests {
         handle.close();
         srv_task.await.unwrap();
     }
+
+    fn write_mosh_fake_cmd(dir: &std::path::Path, name: &str, body: &str) {
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        sshboss_platform::terminal::set_local_permissions(&path, 0o755).unwrap();
+    }
+
+    fn find_host_util(name: &str) -> Option<String> {
+        for prefix in ["/usr/bin", "/bin", "/usr/local/bin"] {
+            let candidate = std::path::Path::new(prefix).join(name);
+            if candidate.exists() {
+                return Some(candidate.to_string_lossy().into_owned());
+            }
+        }
+        None
+    }
+
+    fn run_mosh_installer_sandbox(
+        distro_id: Option<&str>,
+        uid: u32,
+        already_installed: bool,
+        install_creates_binary: bool,
+        fail_update: bool,
+        dnf_fails: bool,
+    ) -> (std::process::Output, Vec<String>) {
+        let raw_script = mosh_install_script();
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path();
+        let bin_dir = base.join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let log = base.join("calls");
+
+        let release_target = if let Some(id) = distro_id {
+            let rel = base.join("os-release");
+            std::fs::write(&rel, format!("ID={id}\n")).unwrap();
+            rel
+        } else {
+            base.join("no-os-release")
+        };
+
+        let script = raw_script
+            .replace("/etc/os-release", &release_target.to_string_lossy())
+            .replace(
+                "PATH=\"$PATH:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin\"",
+                &format!("PATH=\"{}\"", bin_dir.display()),
+            )
+            .replace(
+                "/usr/bin/mosh-server",
+                &base.join("usr-bin-mosh-server").to_string_lossy(),
+            )
+            .replace(
+                "/usr/local/bin/mosh-server",
+                &base.join("usr-local-mosh-server").to_string_lossy(),
+            );
+
+        for util in ["env", "uname", "tr", "cat", "chmod", "sh"] {
+            if let Some(real) = find_host_util(util) {
+                sshboss_platform::gui_os::create_local_symlink(&real, &bin_dir.join(util)).unwrap();
+            }
+        }
+
+        write_mosh_fake_cmd(&bin_dir, "id", &format!("echo {uid}"));
+        write_mosh_fake_cmd(&bin_dir, "sudo", "echo \"sudo:$*\" >> \"$LOG\"\nexec \"$@\"");
+
+        let mosh_bin = bin_dir.join("mosh-server");
+        let create_bin_snippet = if install_creates_binary {
+            format!(
+                "printf \"#!/bin/sh\\nexit 0\\n\" > \"{}\" && chmod 755 \"{}\"",
+                mosh_bin.display(),
+                mosh_bin.display()
+            )
+        } else {
+            "true".to_string()
+        };
+
+        if already_installed {
+            write_mosh_fake_cmd(&bin_dir, "mosh-server", "exit 0");
+        }
+
+        write_mosh_fake_cmd(
+            &bin_dir,
+            "apt-get",
+            &format!(
+                "echo \"apt-get:$*\" >> \"$LOG\"\nif [ \"$1\" = update ] && [ \"$FAIL_UPDATE\" = 1 ]; then exit 1; fi\nif [ \"$1\" = install ]; then {create_bin_snippet}; fi"
+            ),
+        );
+        write_mosh_fake_cmd(
+            &bin_dir,
+            "dnf",
+            &format!(
+                "echo \"dnf:$*\" >> \"$LOG\"\nif [ \"$DNF_FAILS\" = 1 ]; then exit 1; fi\n{create_bin_snippet}"
+            ),
+        );
+        for mgr in ["yum", "pacman", "zypper", "apk", "pkg"] {
+            write_mosh_fake_cmd(
+                &bin_dir,
+                mgr,
+                &format!("echo \"{mgr}:$*\" >> \"$LOG\"\n{create_bin_snippet}"),
+            );
+        }
+
+        let output = std::process::Command::new("/bin/bash")
+            .args(["-c", &script])
+            .env("PATH", &bin_dir)
+            .env("LOG", &log)
+            .env("FAIL_UPDATE", if fail_update { "1" } else { "0" })
+            .env("DNF_FAILS", if dnf_fails { "1" } else { "0" })
+            .output()
+            .unwrap();
+        let calls = if log.exists() {
+            std::fs::read_to_string(&log)
+                .unwrap()
+                .lines()
+                .map(String::from)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        (output, calls)
+    }
+
+    #[test]
+    fn mosh_installer_static_security_invariants() {
+        let script = mosh_install_script();
+        for forbidden in [
+            "curl ",
+            "wget ",
+            "add-apt-repository",
+            "ppa:",
+            "epel-release",
+            "rpm --import",
+            "ufw ",
+            "firewall-cmd",
+            "iptables",
+        ] {
+            assert!(
+                !script.contains(forbidden),
+                "mosh_install_script must not contain {forbidden:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn mosh_installer_sandbox_distros_sudo_and_fail_closed_cases() {
+        if !cfg!(unix) || !std::path::Path::new("/bin/bash").exists() {
+            return;
+        }
+        // 1. Already installed exits cleanly without invoking sudo or package manager
+        let (out, calls) = run_mosh_installer_sandbox(Some("debian"), 1000, true, true, false, false);
+        assert!(out.status.success());
+        assert!(calls.is_empty());
+        assert!(String::from_utf8_lossy(&out.stdout).contains("already installed"));
+
+        // 2. Debian/Ubuntu non-root uses sudo and verifies mosh-server
+        let (out, calls) = run_mosh_installer_sandbox(Some("ubuntu"), 1000, false, true, false, false);
+        assert!(
+            out.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(calls.contains(&"sudo:apt-get update -qq".to_string()));
+        assert!(calls.contains(&"apt-get:install -y mosh".to_string()));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("Mosh server installation completed"));
+
+        // 3. Root skips sudo across supported distros
+        for (distro, expected) in [
+            ("fedora", "dnf:install -y mosh"),
+            ("arch", "pacman:-S --needed --noconfirm mosh"),
+            ("opensuse-leap", "zypper:--non-interactive install mosh"),
+            ("alpine", "apk:add mosh"),
+            ("freebsd", "pkg:install mosh"),
+        ] {
+            let (out, calls) =
+                run_mosh_installer_sandbox(Some(distro), 0, false, true, false, false);
+            assert!(
+                out.status.success(),
+                "{distro} stderr: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(
+                !calls.iter().any(|c| c.starts_with("sudo:")),
+                "{distro} calls: {calls:?}"
+            );
+            assert!(
+                calls.contains(&expected.to_string()),
+                "{distro} calls: {calls:?}"
+            );
+        }
+
+        // 4. RHEL/Rocky falls back from dnf to yum
+        let (out, calls) = run_mosh_installer_sandbox(Some("rocky"), 0, false, true, false, true);
+        assert!(out.status.success());
+        assert_eq!(
+            calls,
+            vec!["dnf:install -y mosh".to_string(), "yum:install -y mosh".to_string()]
+        );
+
+        // 5. Failed apt-get update stops before install
+        let (out, calls) = run_mosh_installer_sandbox(Some("debian"), 0, false, true, true, false);
+        assert!(!out.status.success());
+        assert_eq!(calls, vec!["apt-get:update -qq".to_string()]);
+
+        // 6. Missing mosh-server after install fails closed
+        let (out, _) = run_mosh_installer_sandbox(Some("debian"), 0, false, false, false, false);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("could not be verified"));
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("installation completed"));
+
+        // 7. Unknown distro fails closed with manual guidance
+        let (out, calls) = run_mosh_installer_sandbox(Some("gentoo"), 0, false, true, false, false);
+        assert!(!out.status.success());
+        assert!(calls.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr)
+            .contains("Automatic Mosh package selection is unavailable"));
+    }
 }
