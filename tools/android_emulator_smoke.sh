@@ -19,7 +19,11 @@ cleanup() {
   rm -f "${oversize_download_fixture:-}" "$log" "$ssh_log" "$smoke_log" "$smoke_log.import" "${app_root_file:-}" "${key_file:-}" "${sessions_file:-}" "${tampered:-}" "${observed:-}" "${portable_file:-}" "${source_key:-}" "${source_ssh_key:-}"
   rm -rf -- "$ssh_root" "$ssh_key_dir"
 }
-SSHBOSS_TEST_PORT=0 SSHBOSS_TEST_DROP_DELETE=/android-partial/b.txt python3 source/linux/tests/TestDavServer.py >"$log" 2>&1 &
+test_server="${CARGO_TARGET_DIR:-target}/debug/sshboss-test-server"
+if [[ ! -x "$test_server" ]]; then
+  PATH="$HOME/.cargo/bin:$PATH" cargo build -q -p sshboss-test-support --bin sshboss-test-server
+fi
+SSHBOSS_TEST_PORT=0 SSHBOSS_TEST_DROP_DELETE=/android-partial/b.txt "$test_server" dav >"$log" 2>&1 &
 server=$!
 trap cleanup EXIT
 for _ in $(seq 1 60); do
@@ -39,7 +43,7 @@ SSHBOSS_ANDROID_SSH_KEY_B64=$(base64 -w0 "$ssh_key_dir/backup-fixture")
 export SSHBOSS_ANDROID_SSH_KEY_B64
 # A throwaway SSH fixture makes the Android agent refusal traverse the real
 # handshake, host-key challenge and authentication path inside the APK.
-SSHBOSS_TEST_PORT=0 SSHBOSS_TEST_ROOT="$ssh_root" python3 source/linux/tests/TestSftpServer.py >"$ssh_log" 2>&1 &
+SSHBOSS_TEST_PORT=0 SSHBOSS_TEST_ROOT="$ssh_root" "$test_server" sftp >"$ssh_log" 2>&1 &
 ssh_server=$!
 for _ in $(seq 1 60); do
   grep -q '^READY ' "$ssh_log" && break

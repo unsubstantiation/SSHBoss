@@ -1027,46 +1027,28 @@ mod tests {
         assert_eq!(read_back, b"caf\xe9\r\nn\xe9w\r\n".to_vec());
     }
 
-    /// The same round trip over FTP, to a real server: the pyftpdlib
-    /// fixture (`TestFtpServer.py`) serves the file, and the download, the
-    /// stat the change check reads, the upload and the second session's
-    /// read-back all cross the FTP wire. Saving an existing file over FTP is
-    /// a publish under the same guard as SFTP, with an acknowledgement of
-    /// its own (`ftp_risky_publish`; the SFTP one is refused by name), and
-    /// the file comes back as Windows-1252 with CRLF. A `live_` case: it runs where `SSHBOSS_LIVE_FTP` is set and
-    /// pyftpdlib is installed - the pull request lane and the Debian job -
-    /// and the Android job skips `live_` cases.
+    /// The same round trip over FTP, to a real loopback server: `FtpTestServer`
+    /// serves the file, and the download, the stat the change check reads,
+    /// the upload and the second session's read-back all cross the FTP wire.
+    /// Saving an existing file over FTP is a publish under the same guard as
+    /// SFTP, with an acknowledgement of its own (`ftp_risky_publish`; the
+    /// SFTP one is refused by name), and the file comes back as Windows-1252
+    /// with CRLF.
     #[tokio::test]
     async fn live_edit_round_trips_a_windows_1252_file_through_ftp() {
         if std::env::var_os("SSHBOSS_LIVE_FTP").is_none() { return; }
         use sshboss_proto::ftp::{FtpConnectConfig, FtpSession};
-        use sshboss_proto::RemoteSession;
+        use sshboss_test_support::{FtpServerConfig, FtpTestServer};
         use sshboss_types::ProtocolScheme;
-        use std::io::{BufRead, BufReader};
-        use std::process::{Command, Stdio};
         use zeroize::Zeroizing;
-        struct Server(std::process::Child);
-        impl Drop for Server {
-            fn drop(&mut self) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
-            }
-        }
+
         let root = scratch("ftp-round-trip");
-        let python = if Path::new("/usr/bin/python3").exists() { "/usr/bin/python3" } else { "python" };
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestFtpServer.py");
-        let mut child = Command::new(python)
-            .arg(script)
-            .env("SSHBOSS_TEST_ROOT", &root)
-            .env("SSHBOSS_TEST_PORT", "0")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("the FTP fixture starts (pyftpdlib is installed where SSHBOSS_LIVE_FTP is set)");
-        let mut line = String::new();
-        BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        let port: u16 = line.trim().strip_prefix("READY ").expect("the fixture names its port").parse().unwrap();
-        let _server = Server(child);
+        let server = FtpTestServer::start(FtpServerConfig {
+            root: root.clone(),
+            ..Default::default()
+        })
+        .await;
+        let port = server.port();
 
         let connect = || FtpConnectConfig {
             scheme: ProtocolScheme::Ftp,

@@ -143,8 +143,8 @@ jobs:
       - name: Verify debug APK contents and package
         run: python3 tools/run_cargo_ci.py python3 tools/verify_android_apk.py --build-type debug
 
-      - name: Install SSH fixture dependency
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends python3-paramiko
+      - name: Build loopback test server for emulator smoke
+        run: python3 tools/run_cargo_ci.py cargo build -p sshboss-test-support --bin sshboss-test-server
 
       - name: Enable emulator acceleration
         run: |
@@ -443,15 +443,14 @@ jobs:
       - name: Verify debug APK contents and package
         run: python3 tools/run_cargo_ci.py python3 tools/verify_android_apk.py --build-type debug --abi x86_64
 
-      - name: Install SSH fixture dependency
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends python3-paramiko
+      - name: Build loopback test server for emulator smoke
+        run: python3 tools/run_cargo_ci.py cargo build -p sshboss-test-support --bin sshboss-test-server
 
       # The one live case this host can run for the SCP row: the host step
       # above skips every live_ case, so the row cited no Android evidence
-      # for the recursive tree streams (audit 32e1974, N5). The fixture is
-      # the upstream suite's paramiko server execing the real OpenSSH scp,
-      # which this host has beside python3. --require-one-test fails the
-      # step when the filter names nothing.
+      # for the recursive tree streams (audit 32e1974, N5). `SftpTestServer`
+      # in `sshboss-test-support` execs the real OpenSSH scp on this host.
+      # --require-one-test fails the step when the filter names nothing.
       - name: Run the live SCP tree case against the real scp on this host
         env:
           SSHBOSS_LIVE_SCP: "1"

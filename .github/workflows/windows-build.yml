@@ -89,18 +89,9 @@ jobs:
           python tools/run_cargo_ci.py --require-one-test cargo test -p sshboss-service --lib tests::retained_upload_retirement_keeps_tombstone_but_frees_capture_and_index -- --exact --nocapture
           python tools/run_cargo_ci.py --require-one-test cargo test -p sshboss-service --lib tests::captured_upload_queue_reports_publication_and_refuses_unknown_retry -- --exact --nocapture
 
-      # The three self-contained live WebDAV cases (cross-server trees, encoding
-      # + interrupted delete, the queued-delete drop) run their stdlib loopback
-      # fixture on this runner as well, under the one interpreter name it has
-      # (audit 23b3acc, K2); the sync/encoding/ascii rows cited "the live WebDAV
-      # case is Linux-only" as their Windows gap.
-      # The proxy live cases spawn the paramiko SFTP fixture behind the
-      # upstream proxy fixture. The runner has Python but not paramiko, and
-      # until audit 376d5f5 (O5) that alone kept those cases Linux-only; the
-      # cases are portable since then (the python3() name, no cfg), so the
-      # dependency and the gate are what the Windows half was missing.
-      - name: Install the SSH fixture dependency (paramiko) for the proxy cases
-        run: python -m pip install --quiet paramiko
+      # The self-contained live WebDAV and proxy cases run against the pure-Rust
+      # loopback fixtures in `sshboss-test-support` (`DavTestServer`,
+      # `SftpTestServer`, and `ProxyTestServer`) on Windows as well as Linux.
       - name: Run the Rust workspace unit tests
         shell: bash
         run: python tools/run_cargo_ci.py cargo test --workspace

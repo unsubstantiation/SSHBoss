@@ -496,7 +496,12 @@ class InventoryTests(unittest.TestCase):
                     "source/linux/tests/LiveDavTest.py",
                     "source/linux/tests/LiveS3Test.py",
                     "source/linux/tests/LiveCurlTest.py",
-                    "source/linux/tests/LiveTunnelTest.py"):
+                    "source/linux/tests/LiveTunnelTest.py",
+                    "source/linux/tests/TestDavServer.py",
+                    "source/linux/tests/TestS3Server.py",
+                    "source/linux/tests/TestFtpServer.py",
+                    "source/linux/tests/TestSftpServer.py",
+                    "source/linux/tests/TestProxyServer.py"):
             self.assertFalse((ROOT / rel).exists(), rel + " should be retired")
 
     def test_the_kerberos_citation_points_at_a_step_the_job_really_runs(self):
@@ -901,7 +906,7 @@ class InventoryTests(unittest.TestCase):
         definitions = {}
         for match in re.finditer(r'(?m)^((?:    #\[[^\n]*\]\n)*)    (?:async )?fn ([a-z_0-9]+)\(', lib[lib.index("\nmod tests {"):]):
             definitions[match.group(2)] = match.group(1)
-        self.assertIn("python3", definitions)
+        self.assertNotIn("python3", definitions)
         reached, pending = set(), ["live_webdav_cross_server_trees", "live_webdav_sync_encoding_and_interrupted_delete",
                                    "live_webdav_queued_delete_retries_on_the_same_session"]
         while pending:
@@ -912,10 +917,10 @@ class InventoryTests(unittest.TestCase):
             self.assertNotIn("cfg(", definitions[name], name + " is reachable from a portable case and must not carry a cfg")
             start = lib.index("fn " + name + "(")
             body = lib[start:lib.index("\n    }\n", start)]
-            self.assertNotIn('Command::new("/usr/bin/python3")', body, name + " must spawn its fixture through python3()")
+            self.assertNotIn('Command::new("/usr/bin/python3")', body, name + " must not spawn a Python fixture")
             pending.extend(set(re.findall(r'\b([a-z_0-9]+)\(', body)))
         self.assertIn("exercise_cross_move_destination", reached)
-        self.assertEqual(lib.count("Command::new(python3())"), 6, "the three cases, their helper and the two proxy cases spawn through python3() (O5)")
+        self.assertEqual(lib.count("Command::new(python3())"), 0, "all loopback fixtures run in-process in Rust")
         attributes = re.compile(r'((?:#\[[^\n]*\]\s*)+)async fn ')
         for name, gate in [("live_webdav_gui_upload_download", None),
                            ("live_s3_queued_delete_retries_on_the_same_session", 'std::env::var_os("SSHBOSS_LIVE_S3").is_none()')]:
@@ -936,7 +941,7 @@ class InventoryTests(unittest.TestCase):
                          "one copy of the checks, inside the sampling loop")
         smoke = (ROOT / "tools/windows_container_gui_smoke.ps1").read_text(encoding="utf-8")
         self.assertEqual(smoke.count("-ConfigDir $configDir -Watch 3"), 3, "the three call sites pass the window")
-        self.assertIn("SSHBOSS_TEST_DROP_DELETE", (ROOT / "source/linux/tests/TestS3Server.py").read_text(encoding="utf-8"))
+        self.assertIn("SSHBOSS_TEST_DROP_DELETE", (ROOT / "crates/sshboss-test-support/src/s3_server.rs").read_text(encoding="utf-8"))
         inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
         rows = {row["id"]: row for row in inventory["capabilities"]}
         for row_id in ("sync.one-way", "editing.non-utf8-encodings"):
@@ -1492,7 +1497,7 @@ class SuiteRegistryTest(unittest.TestCase):
         self.assertIsNotNone(head, name)
         self.assertIn('cfg(target_os = "linux")', head.group(1), name + " stays Linux-only")
         self.assertIn('std::env::var_os("SSHBOSS_LIVE_SCP").is_none()', service[service.index("async fn " + name + "("):][:400], name + " is gated")
-        self.assertIn("SSHBOSS_TEST_EXEC_LOG", (ROOT / "source/linux/tests/TestSftpServer.py").read_text(encoding="utf-8"))
+        self.assertIn("SSHBOSS_TEST_EXEC_LOG", (ROOT / "crates/sshboss-test-support/src/sftp_server.rs").read_text(encoding="utf-8"))
         inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
         row = next(r for r in inventory["capabilities"] if r["id"] == "scp.curl-file-transfer")
         self.assertIn(name, row["checks"]["service"])
@@ -1512,29 +1517,27 @@ class SuiteRegistryTest(unittest.TestCase):
         Debian job), and drives a session through both forms; the ledger row
         names it.
         """
-        fixture = (ROOT / "source/linux/tests/TestProxyServer.py").read_text(encoding="utf-8")
-        for needle in ['elif self.kind == "socks4":', "def handle_socks4(self, client):",
-                       "def read_until_nul(self, client", 'address == b"\\x00\\x00\\x00\\x01"',
-                       'b"\\x00\\x5a"', 'b"\\x00\\x5b"', '"REJECT wrong-userid"', '"REJECT unsupported-command"']:
+        fixture = (ROOT / "crates/sshboss-test-support/src/proxy_server.rs").read_text(encoding="utf-8")
+        for needle in ['ProxyFixtureKind::Socks4 => handle_socks4', 'async fn handle_socks4(',
+                       'async fn read_until_nul(', '[0, 0, 0, 1]',
+                       '\\x5a', '\\x5b', '"REJECT wrong-userid"', '"REJECT unsupported-command"']:
             self.assertIn(needle, fixture, needle)
-        self.assertEqual(fixture.count("def handle_socks4("), 1)
+        self.assertEqual(fixture.count("async fn handle_socks4("), 1)
         service = (ROOT / "crates/sshboss-service/src/lib.rs").read_text(encoding="utf-8")
         name = "live_proxy_sessions_are_carried_through_socks4_and_socks4a"
         attributes = re.compile(r'((?:#\[[^\n]*\]\s*)+)(?:async )?fn ')
         head = attributes.search(service[:service.index("async fn " + name + "(")][-400:] + "async fn ")
         self.assertIsNotNone(head, name)
-        # Portable since audit 376d5f5 (O5): the Windows job sets the gate with
-        # paramiko installed, so no cfg may hold the case back.
+        # Portable since audit 376d5f5 (O5): the Windows job sets the gate,
+        # and the Rust fixtures need no Python or paramiko.
         self.assertNotIn('cfg(', head.group(1), name + " is portable since O5")
         windows = (ROOT / ".github/workflows/windows-build.yml").read_text(encoding="utf-8")
         self.assertIn('SSHBOSS_LIVE_PROXY: "1"', windows, "the Windows job sets the proxy gate")
-        self.assertIn("pip install --quiet paramiko", windows, "and installs the SFTP fixture's dependency")
-        body = service[service.index("async fn " + name + "("):][:8000]
-        self.assertIn("Command::new(python3())", body, name + " spawns its fixtures through python3()")
+        self.assertNotIn("paramiko", windows, "no Python paramiko dependency remains")
         body = service[service.index("async fn " + name + "("):]
         body = body[:body.index("\n    }\n")]
         self.assertIn('std::env::var_os("SSHBOSS_LIVE_PROXY").is_none()', body[:400], name + " is gated")
-        for needle in ['("SSHBOSS_TEST_PROXY_KIND", "socks4")', '"proxy_method": "socks4"', '"REJECT wrong-userid"',
+        for needle in ['ProxyKind::Socks4', '"proxy_method": "socks4"', '"REJECT wrong-userid"',
                        '[("localhost", "localhost"), ("127.0.0.1", "127.0.0.1")]']:
             self.assertIn(needle, body, needle)
         for workflow in ["pull-request-checks.yml", "debian-build.yml"]:
@@ -1820,7 +1823,7 @@ class SuiteRegistryTest(unittest.TestCase):
                        "assert!(out.contains(\"SFTP subsystem\")"):
             self.assertIn(needle, aliases, needle)
         locks = script[script.index("async fn test_lock_unlock_property_and_etag_run_against_a_webdav_server"):]
-        for needle in ("TestDavServer.py", "strip_prefix(\"READY \")",
+        for needle in ("DavTestServer::start(",
                        "open dav://testuser:testpass@127.0.0.1:{port}/",
                        "lock /notes.txt -timeout=60", "assert!(out.contains(\"Locked /notes.txt with token\")",
                        ".expect_err(\"a tokenless write meets the lock\");", "assert!(refused.to_string().contains(\"423\")",
@@ -1887,7 +1890,7 @@ class SuiteRegistryTest(unittest.TestCase):
         self.assertIn("the consumed checkpoint goes once the destination holds the whole file", live)
         # O4: the conditions, the locks' verbs and the 405 through the command.
         conditions = script[script.index("async fn test_etag_conditions_and_locks_reach_requests_and_a_server_without_locks_answers_405"):]
-        for needle in ('command.env("SSHBOSS_TEST_NO_LOCK", "1")', 'etag /cond.txt -match=', 'a stale If-Match earns the server',
+        for needle in ('no_lock: true', 'etag /cond.txt -match=', 'a stale If-Match earns the server',
                        '"and on a delete: {out}"', 'Cleared ETag precondition on /cond.txt.',
                        '-nomatch={tag}', '"a stale If-None-Match allows it: {out}"',
                        '"mv /move.txt /moved.txt"', 'expect_err("a stranger\'s move under the lock")',
@@ -1897,16 +1900,17 @@ class SuiteRegistryTest(unittest.TestCase):
             self.assertIn(needle, conditions, needle)
         # O6: the interpreter's resume modes against a server that cuts.
         modes = script[script.index("async fn test_option_resume_modes_decide_staging_through_the_interpreter"):]
-        for needle in ('.env("SSHBOSS_TEST_DROP_EVERY", "/photos/every.bin")', '"option resume off"', '"option resume 1024"',
+        for needle in ('drop_every_get: "/photos/every.bin".to_string()', '"option resume off"', '"option resume 1024"',
                        '"option resume on"', '"off transfers without a staging file: {:?}", stages()',
                        '"a threshold above the size stages nothing: {:?}", stages()',
                        '"on stages under the checkpoint name: {kept:?}"', 'a resumed attempt cut again keeps the checkpoint: {kept:?}'):
             self.assertIn(needle, modes, needle)
-        s3 = (ROOT / "source/linux/tests/TestS3Server.py").read_text(encoding="utf-8")
-        self.assertIn('os.environ.get("SSHBOSS_TEST_DROP_EVERY", "")', s3)
-        self.assertIn("status in (200, 206) and STORE.drop_every_get", s3)
-        dav = (ROOT / "source/linux/tests/TestDavServer.py").read_text(encoding="utf-8")
-        self.assertEqual(dav.count('os.environ.get("SSHBOSS_TEST_NO_LOCK") == "1"'), 3)
+        s3 = (ROOT / "crates/sshboss-test-support/src/s3_server.rs").read_text(encoding="utf-8")
+        self.assertIn('std::env::var("SSHBOSS_TEST_DROP_EVERY")', s3)
+        self.assertIn("drop_every_get", s3)
+        dav = (ROOT / "crates/sshboss-test-support/src/dav_server.rs").read_text(encoding="utf-8")
+        self.assertIn('std::env::var("SSHBOSS_TEST_NO_LOCK").as_deref() == Ok("1")', dav)
+        self.assertGreaterEqual(dav.count("no_lock"), 3)
         resume_modes = next(c for c in inventory["capabilities"] if c["id"] == "transfer.resume-modes")
         self.assertIn("test_option_resume_modes_decide_staging_through_the_interpreter",
                       resume_modes["checks"]["engine-script"])
@@ -1924,7 +1928,7 @@ class SuiteRegistryTest(unittest.TestCase):
             self.assertIn(needle, backup, needle)
         self.assertNotIn("set_var(", script[-6000:], "the backup case does not touch the process environment")
         versions = script[script.index("async fn versions_lists_an_s3_objects_versions_through_the_interpreter"):]
-        for needle in ('arg(tests.join("TestS3Server.py"))', '.env("SSHBOSS_TEST_SEED", "1")',
+        for needle in ('S3TestServer::start(S3ServerConfig {', 'seed_photos: true',
                        '"open s3://AKIDTEST:testsecret42@127.0.0.1:{port}/photos -hostkey=*"',
                        '"Syntax: versions [<object-or-prefix>]"',
                        "No S3 object versions found for '/photos/absent.bin'.",
@@ -1942,7 +1946,7 @@ class SuiteRegistryTest(unittest.TestCase):
         # download once, and the second version's download to the same
         # destination neither continues nor consumes that partial.
         staged = script[script.index("async fn get_and_rm_honour_versionid_and_two_versions_keep_separate_resume_stages"):]
-        for needle in ('.env("SSHBOSS_TEST_DROP_ONCE", "/photos/big.bin")',
+        for needle in ('drop_next_get: "/photos/big.bin".to_string()',
                        '"get /photos/notes.txt -versionid={older} {tmp_text}/old.txt"',
                        'assert_eq!(std::fs::read(tmp.path().join("old.txt")).unwrap(), b"first", "as it was")',
                        'assert_eq!(std::fs::read(tmp.path().join("new.txt")).unwrap(), b"second, longer"',
@@ -1987,8 +1991,7 @@ class SuiteRegistryTest(unittest.TestCase):
         self.assertIn("--require-one-test cargo test -p sshboss-service --lib tests::live_scp_recursive_streams_carry_trees_between_the_real_openssh_scp -- --exact",
                       step)
         signed = workflow[workflow.index("name: Signed Android release APK"):]
-        self.assertLess(signed.index("Install SSH fixture dependency"), signed.index("Run the live SCP tree case"),
-                        "paramiko is installed before the case that needs it")
+        self.assertNotIn("python3-paramiko", signed, "no Python paramiko dependency remains")
         inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
         row = next(r for r in inventory["capabilities"] if r["id"] == "scp.curl-file-transfer")
         self.assertIn("service", row["verified_on"]["android"])
@@ -2048,18 +2051,19 @@ class SuiteRegistryTest(unittest.TestCase):
         case = source[source.index("async fn a_proxied_sites_traffic_is_seen_by_the_relay_and_a_bypassed_spelling_is_not"):
                       source.index("fn invalid_proxy_policy_does_not_silently_choose_bypass_or_default_port")]
         for needle in ('start_mock_ssh_server_with(\n            0x82,',
-                       '[("SSHBOSS_TEST_PROXY_KIND", kind), ("SSHBOSS_TEST_PROXY_AUTH", "proxyuser:proxypass")]',
-                       'for (kind, method) in [("socks5", ProxyKind::Socks5), ("http", ProxyKind::HttpConnect)]',
+                       'credentials: "proxyuser:proxypass".to_string()',
+                       '("socks5", TestProxyKind::Socks5, ProxyKind::Socks5)',
+                       '("http", TestProxyKind::Http, ProxyKind::HttpConnect)',
                        'build_proxy_config(&policy("127.0.0.1")).expect("a valid policy").expect("the policy names the relay")',
                        'SftpClientSession::connect(ProtocolScheme::Sftp, &ssh_cfg("127.0.0.1", Some(through)), None, 0)',
-                       'assert_eq!(line, format!("CONNECT 127.0.0.1:{ssh_port}"), "{kind}");',
-                       'assert!(before.iter().any(|seen| seen == "AUTH proxyuser")',
+                       'assert_eq!(line, format!("CONNECT 127.0.0.1:{ssh_port}"), "{kind}: {seen:?}");',
+                       'assert!(seen.iter().any(|s| s == "AUTH proxyuser")',
                        'excluded.raw_fields.insert("proxy_exclude".into(), "localhost".into());',
                        'assert!(bypassed.is_none(), "{kind}: the exclude list names this spelling");',
                        'assert!(stray.is_empty(), "{kind}: nothing reached the relay for the bypassed spelling: {stray:?}");',
                        'assert_eq!(line, format!("CONNECT localhost:{ssh_port}"), "{kind}");'):
             self.assertIn(needle, case, needle)
-        self.assertNotIn("TestDavServer.py", case, "the HTTP relay answers CONNECT only; a plain-http WebDAV target would not pass it")
+        self.assertNotIn("DavTestServer", case, "the HTTP relay answers CONNECT only; a plain-http WebDAV target would not pass it")
         inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
         row = next(r for r in inventory["capabilities"] if r["id"] == "security.proxy-isolation")
         self.assertIn("a_proxied_sites_traffic_is_seen_by_the_relay_and_a_bypassed_spelling_is_not",
@@ -2236,3 +2240,4 @@ class SuiteRegistryTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

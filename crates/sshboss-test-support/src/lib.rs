@@ -1,12 +1,26 @@
 #![allow(dead_code)]
-//! Shared in-memory fixtures for SSHBoss's integration tests: a mock SSH server
-//! speaking SFTP v3 (plus the OpenSSH `posix-rename`, `copy-data` and
-//! `check-file-name` extensions), an SCP sink/source and shell-command handler,
-//! and the TLS/SSH key material the WebDAV and SFTP suites need.
+//! Shared in-memory and loopback fixtures for SSHBoss's integration tests:
+//! `DavTestServer`, `S3TestServer`, `FtpTestServer`, `SftpTestServer`,
+//! `ProxyTestServer`, an in-memory mock SSH/SFTP/SCP server, and the TLS/SSH
+//! key material the suites need.
 //!
 //! This crate exists so integration tests in different crates can drive the
-//! same mock instead of growing private copies. It is never linked into a
-//! shipped build: only `[dev-dependencies]` reference it.
+//! same fixtures instead of growing private copies or shelling out to Python.
+//! It is never linked into a shipped build: only `[dev-dependencies]` and CI
+//! smoke harnesses reference it.
+
+pub mod dav_server;
+pub mod ftp_server;
+pub mod http1;
+pub mod proxy_server;
+pub mod s3_server;
+pub mod sftp_server;
+
+pub use dav_server::{DavServerConfig, DavTestServer};
+pub use ftp_server::{FtpServerConfig, FtpTestServer};
+pub use proxy_server::{ProxyKind, ProxyServerConfig, ProxyTestServer};
+pub use s3_server::{S3ServerConfig, S3TestServer};
+pub use sftp_server::{SftpServerConfig, SftpTestServer};
 
 use std::collections::HashMap;
 use std::net::SocketAddr;

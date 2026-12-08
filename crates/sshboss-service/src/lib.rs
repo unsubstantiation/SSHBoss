@@ -18817,39 +18817,10 @@ mod tests {
     #[tokio::test]
     async fn every_named_automation_action_runs_against_its_fixture_and_answers_its_route() {
         use std::collections::BTreeSet;
-        use std::io::{BufRead, BufReader};
-        use std::process::{Command, Stdio};
-        struct Server(std::process::Child);
-        impl Drop for Server {
-            fn drop(&mut self) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
-            }
-        }
-        let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests");
-        let python = if Path::new("/usr/bin/python3").exists() {
-            "/usr/bin/python3"
-        } else {
-            "python"
-        };
-        let mut child = Command::new(python)
-            .arg(tests.join("TestDavServer.py"))
-            .env("SSHBOSS_TEST_PORT", "0")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("the WebDAV fixture starts");
-        let mut ready = String::new();
-        BufReader::new(child.stdout.take().unwrap())
-            .read_line(&mut ready)
-            .unwrap();
-        let port: u16 = ready
-            .trim()
-            .strip_prefix("READY ")
-            .expect("the fixture names its port")
-            .parse()
-            .unwrap();
-        let _server = Server(child);
+        use sshboss_test_support::{DavServerConfig, DavTestServer};
+
+        let _server = DavTestServer::start(DavServerConfig::default()).await;
+        let port = _server.port();
 
         let tmp = tempfile::tempdir().unwrap();
         let config_dir = tmp.path().join("config");
@@ -19308,21 +19279,18 @@ mod tests {
     #[tokio::test]
     async fn live_s3_editor_conditional_save_rejects_changed_object() {
         if std::env::var_os("SSHBOSS_LIVE_S3").is_none() { return; }
-        use std::io::{BufRead, BufReader};
-        use std::process::{Command, Stdio};
-        struct Server(std::process::Child);
-        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        use sshboss_test_support::{S3ServerConfig, S3TestServer};
         let tmp = tempfile::tempdir().unwrap();
-        let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests");
-        let child = Command::new("/usr/bin/python3").arg(tests.join("TestS3Server.py"))
-            .env("SSHBOSS_TEST_PORT", "0").env("SSHBOSS_TEST_SEED", "1")
-            .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-        let mut server = Server(child); let mut line = String::new();
-        BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        let port: u16 = line.trim().strip_prefix("READY ").unwrap().parse().unwrap();
+        let server = S3TestServer::start(S3ServerConfig {
+            seed_photos: true,
+            ..Default::default()
+        })
+        .await;
+        let port = server.port();
+        let ca_file = server.write_ca_cert(tmp.path());
         let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
         let post = |path: &str, body: Value| ApiEnvelope { method:"POST".into(), path:path.into(), body };
-        let open = svc.dispatch_async(post("/api/tabs/open", json!({"session":{"protocol":"s3", "host":"127.0.0.1", "port":port, "s3_access_key":"AKIDTEST", "s3_secret_key":"testsecret42", "s3_region":"us-east-1", "tls_ca_file":tests.join("fixtures/s3-server-cert.pem"), "local_dir":tmp.path(), "initial_dir":"/photos"}}))).await;
+        let open = svc.dispatch_async(post("/api/tabs/open", json!({"session":{"protocol":"s3", "host":"127.0.0.1", "port":port, "s3_access_key":"AKIDTEST", "s3_secret_key":"testsecret42", "s3_region":"us-east-1", "tls_ca_file":ca_file, "local_dir":tmp.path(), "initial_dir":"/photos"}}))).await;
         assert_eq!(open.status, 200, "{}", open.payload);
         let id = open.payload["tab"]["id"].as_u64().unwrap();
         let session = svc.state.lock().unwrap().tabs[&id].remote.as_ref().unwrap().clone();
@@ -19345,22 +19313,21 @@ mod tests {
     #[tokio::test]
     async fn live_s3_resume_recovery() {
         if std::env::var_os("SSHBOSS_LIVE_S3").is_none() { return; }
-        use std::io::{BufRead, BufReader};
-        use std::process::{Command, Stdio};
-        struct Server(std::process::Child);
-        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        use sshboss_test_support::{S3ServerConfig, S3TestServer};
         let tmp = std::env::temp_dir().join(format!("sshboss-s3-resume-recovery-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp); std::fs::create_dir_all(&tmp).unwrap();
-        let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests");
-        let child = Command::new("/usr/bin/python3").arg(tests.join("TestS3Server.py"))
-            .env("SSHBOSS_TEST_PORT", "0").env("SSHBOSS_TEST_SEED", "1").env("SSHBOSS_TEST_DROP_ONCE", "/photos/resume-drop.bin")
-            .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-        let mut server = Server(child); let mut line = String::new();
-        BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        let port: u16 = line.trim().strip_prefix("READY ").unwrap().parse().unwrap();
+        let local = tmp.join("local"); std::fs::create_dir_all(&local).unwrap();
+        let server = S3TestServer::start(S3ServerConfig {
+            seed_photos: true,
+            drop_next_get: "/photos/resume-drop.bin".to_string(),
+            ..Default::default()
+        })
+        .await;
+        let port = server.port();
+        let ca_file = server.write_ca_cert(&tmp);
         let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
         let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-        let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": tests.join("fixtures/s3-server-cert.pem"), "local_dir": tmp, "initial_dir": "/photos"}}))).await;
+        let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": ca_file, "local_dir": local, "initial_dir": "/photos"}}))).await;
         assert_eq!(open.status, 200, "{}", open.payload);
         let id = open.payload["tab"]["id"].as_u64().unwrap();
         let session = svc.state.lock().unwrap().tabs.get(&id).unwrap().remote.as_ref().unwrap().clone();
@@ -19368,7 +19335,7 @@ mod tests {
         sshboss_proto::upload_bytes(session.as_ref(), "/photos/resume-drop.bin", &data, Default::default()).await.unwrap();
         for retry in [false, true] {
             let idx = svc.queue.snapshot().0.len();
-            let queued = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": tmp, "remote_dir": "/photos", "names": ["resume-drop.bin"], "resume": true}))).await;
+            let queued = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": local, "remote_dir": "/photos", "names": ["resume-drop.bin"], "resume": true}))).await;
             assert_eq!(queued.status, 200, "{}", queued.payload);
             let mut terminal = false;
             for _ in 0..1000 {
@@ -19382,11 +19349,11 @@ mod tests {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
             assert!(terminal);
-            let checkpoint = std::fs::read(tmp.join("resume-drop.bin.filepart")).unwrap();
+            let checkpoint = std::fs::read(local.join("resume-drop.bin.filepart")).unwrap();
             assert!(!checkpoint.is_empty() && checkpoint.len() < data.len());
             assert_eq!(checkpoint.as_slice(), &data[..checkpoint.len()]);
-            if retry { assert_eq!(std::fs::read(tmp.join("resume-drop.bin")).unwrap(), data); }
-            else { assert!(!tmp.join("resume-drop.bin").exists()); }
+            if retry { assert_eq!(std::fs::read(local.join("resume-drop.bin")).unwrap(), data); }
+            else { assert!(!local.join("resume-drop.bin").exists()); }
         }
         drop(server); let _ = std::fs::remove_dir_all(tmp);
     }
@@ -19395,26 +19362,21 @@ mod tests {
     #[tokio::test]
     async fn live_s3_remote_copy() {
         if std::env::var_os("SSHBOSS_LIVE_S3").is_none() { return; }
-        use std::io::{BufRead, BufReader};
-        use std::process::{Command, Stdio};
-        struct Server(std::process::Child);
-        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        use sshboss_test_support::{DavServerConfig, DavTestServer, S3ServerConfig, S3TestServer};
         let tmp = std::env::temp_dir().join(format!("sshboss-s3-copy-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp); std::fs::create_dir_all(&tmp).unwrap();
-        let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests");
-        let s3 = Command::new("/usr/bin/python3").arg(tests.join("TestS3Server.py"))
-            .env("SSHBOSS_TEST_PORT", "0").env("SSHBOSS_TEST_SEED", "1").stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-        let mut s3 = Server(s3); let mut line = String::new();
-        BufReader::new(s3.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        let s3_port: u16 = line.trim().strip_prefix("READY ").unwrap().parse().unwrap();
-        let dav = Command::new("/usr/bin/python3").arg(tests.join("TestDavServer.py"))
-            .env("SSHBOSS_TEST_PORT", "0").stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-        let mut dav = Server(dav); let mut line = String::new();
-        BufReader::new(dav.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        let dav_port: u16 = line.trim().strip_prefix("READY ").unwrap().parse().unwrap();
+        let s3 = S3TestServer::start(S3ServerConfig {
+            seed_photos: true,
+            ..Default::default()
+        })
+        .await;
+        let s3_port = s3.port();
+        let ca_file = s3.write_ca_cert(&tmp);
+        let dav = DavTestServer::start(DavServerConfig::default()).await;
+        let dav_port = dav.port();
         let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
         let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-        let source_tab = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": s3_port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": tests.join("fixtures/s3-server-cert.pem"), "local_dir": tmp, "initial_dir": "/photos"}}))).await;
+        let source_tab = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": s3_port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": ca_file, "local_dir": tmp, "initial_dir": "/photos"}}))).await;
         assert_eq!(source_tab.status, 200, "{}", source_tab.payload);
         let source_id = source_tab.payload["tab"]["id"].as_u64().unwrap();
         let dest_tab = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "dav", "host": "127.0.0.1", "port": dav_port, "username": "testuser", "password": "testpass", "local_dir": tmp, "initial_dir": "/"}}))).await;
@@ -19509,23 +19471,21 @@ mod tests {
     #[tokio::test]
     async fn live_s3_verified_resume() {
         if std::env::var_os("SSHBOSS_LIVE_S3").is_none() { return; }
-        use std::io::{BufRead, BufReader};
-        use std::process::{Command, Stdio};
-        struct Server(std::process::Child);
-        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        use sshboss_test_support::{S3ServerConfig, S3TestServer};
         let tmp = std::env::temp_dir().join(format!("sshboss-s3-resume-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let local = tmp.join("local"); std::fs::create_dir_all(&local).unwrap();
-        let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests");
-        let child = Command::new("/usr/bin/python3").arg(tests.join("TestS3Server.py"))
-            .env("SSHBOSS_TEST_PORT", "0").env("SSHBOSS_TEST_SEED", "1").env("SSHBOSS_TEST_GET_DELAY", "0.005")
-            .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-        let mut server = Server(child); let mut line = String::new();
-        BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        let port: u16 = line.trim().strip_prefix("READY ").expect("S3 fixture failed to start").parse().unwrap();
+        let server = S3TestServer::start(S3ServerConfig {
+            seed_photos: true,
+            get_delay: std::time::Duration::from_millis(5),
+            ..Default::default()
+        })
+        .await;
+        let port = server.port();
+        let ca_file = server.write_ca_cert(&tmp);
         let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
         let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-        let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": tests.join("fixtures/s3-server-cert.pem"), "local_dir": local, "initial_dir": "/"}}))).await;
+        let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
         assert_eq!(open.status, 200, "{}", open.payload);
         let id = open.payload["tab"]["id"].as_u64().unwrap();
         let session = svc.state.lock().unwrap().tabs.get(&id).unwrap().remote.as_ref().unwrap().clone();
@@ -19670,23 +19630,23 @@ mod tests {
     #[tokio::test]
     async fn live_s3_gui_download() {
         if std::env::var_os("SSHBOSS_LIVE_S3").is_none() { return; }
-        use std::io::{BufRead, BufReader};
-        use std::process::{Command, Stdio};
-        struct Server(std::process::Child);
-        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        use std::process::Command;
+        use sshboss_test_support::{S3ServerConfig, S3TestServer};
         let tmp = std::env::temp_dir().join(format!("sshboss-live-s3-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let local = tmp.join("local"); std::fs::create_dir_all(&local).unwrap();
-        let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests");
-        let child = Command::new("/usr/bin/python3").arg(tests.join("TestS3Server.py"))
-            .env("SSHBOSS_TEST_PORT", "0").env("SSHBOSS_TEST_SEED", "1").env("SSHBOSS_TEST_GET_DELAY", "0.005").env("SSHBOSS_TEST_PART_DELAY", "0.1")
-            .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-        let mut server = Server(child); let mut line = String::new();
-        BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        let port: u16 = line.trim().strip_prefix("READY ").expect("S3 server failed to start").parse().unwrap();
+        let server = S3TestServer::start(S3ServerConfig {
+            seed_photos: true,
+            get_delay: std::time::Duration::from_millis(5),
+            part_delay: std::time::Duration::from_millis(100),
+            ..Default::default()
+        })
+        .await;
+        let port = server.port();
+        let ca_file = server.write_ca_cert(&tmp);
         let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
         let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-        let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": tests.join("fixtures/s3-server-cert.pem"), "local_dir": local, "initial_dir": "/"}}))).await;
+        let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
         assert_eq!(open.status, 200, "{}", open.payload);
         assert!(open.payload["tab"]["session"].get("password").is_none());
         assert!(open.payload["tab"]["session"].get("s3_secret_key").is_none());
@@ -19808,7 +19768,7 @@ mod tests {
         }
         // A second app session sharing the journal must not abort an upload
         // while its originating instance still holds the OS file lock.
-        let second = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": tests.join("fixtures/s3-server-cert.pem"), "local_dir": local, "initial_dir": "/"}}))).await;
+        let second = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
         assert_eq!(second.status, 200, "{}", second.payload);
         let cancelled = svc.dispatch_async(request("/api/queue/cancel", json!({"task_id": task_id.expect("multipart upload did not start")}))).await;
         assert_eq!(cancelled.status, 200, "{}", cancelled.payload);
@@ -19858,7 +19818,7 @@ mod tests {
         assert!(session.stat("/photos/multipart-abort-stall.bin").await.unwrap().is_none());
         let journal_dir = tmp.join("config/s3-conditional-cleanup");
         assert!(std::fs::read_dir(&journal_dir).unwrap().any(|entry| std::fs::metadata(entry.unwrap().path()).unwrap().len() > 0), "unconfirmed abort must remain journaled");
-        let retried = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": tests.join("fixtures/s3-server-cert.pem"), "local_dir": local, "initial_dir": "/"}}))).await;
+        let retried = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
         assert_eq!(retried.status, 200, "{}", retried.payload);
         assert!(std::fs::read_dir(&journal_dir).unwrap().all(|entry| std::fs::metadata(entry.unwrap().path()).unwrap().len() == 0), "reconnection should resolve the timed-out abort");
         // If abort fails, report the upload ID for later inspection instead of
@@ -19906,7 +19866,7 @@ mod tests {
         assert!(seeded.success());
         // Reconnecting retries only the recorded upload ID; the fixture now
         // allows the abort. Existing destination objects remain untouched.
-        let reopened = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": tests.join("fixtures/s3-server-cert.pem"), "local_dir": local, "initial_dir": "/"}}))).await;
+        let reopened = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
         assert_eq!(reopened.status, 200, "{}", reopened.payload);
         assert_eq!(std::fs::read(&foreign_path).unwrap(), foreign_bytes, "other endpoints must not be touched");
         assert_eq!(std::fs::read(tmp.join("unrelated-journal-content")).unwrap(), records[0], "linked paths must not be modified");
@@ -19930,7 +19890,7 @@ mod tests {
         let other_bytes = serde_json::to_vec(&other_error).unwrap();
         let other_path = journal_dir.join("upload-other-error.json");
         std::fs::write(&other_path, &other_bytes).unwrap();
-        let reopened = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": tests.join("fixtures/s3-server-cert.pem"), "local_dir": local, "initial_dir": "/"}}))).await;
+        let reopened = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
         assert_eq!(reopened.status, 200, "{}", reopened.payload);
         assert_eq!(std::fs::metadata(&expired_path).unwrap().len(), 0, "NoSuchUpload should resolve the journal");
         assert_eq!(std::fs::read(&other_path).unwrap(), other_bytes, "unrelated 404 must remain unresolved");
@@ -19983,16 +19943,13 @@ mod tests {
     /// stdlib fixture itself, and its S3 branch is chosen by the destination
     /// directory at run time, not by the platform.
     async fn exercise_cross_move_destination(svc: &CommanderService, dest_id: u64, dest_dir: &str, local: &Path) {
-        use std::io::{BufRead, BufReader};
-        use std::process::{Command, Stdio};
-        struct Server(std::process::Child);
-        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
-        let server_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestDavServer.py");
-        let child = Command::new(python3()).arg(server_path).env("SSHBOSS_TEST_PORT", "0").env("SSHBOSS_TEST_GET_DELAY", "0.005")
-            .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-        let mut server = Server(child); let mut line = String::new();
-        BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        let port: u16 = line.trim().strip_prefix("READY ").expect("DAV source failed to start").parse().unwrap();
+        use sshboss_test_support::{DavServerConfig, DavTestServer};
+        let server = DavTestServer::start(DavServerConfig {
+            get_delay: std::time::Duration::from_millis(5),
+            ..Default::default()
+        })
+        .await;
+        let port = server.port();
         let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
         let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "dav", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": local, "initial_dir": "/"}}))).await;
         assert_eq!(open.status, 200, "{}", open.payload);
@@ -20324,25 +20281,23 @@ mod tests {
     #[tokio::test]
     async fn live_ftpes_gui_download() {
         if std::env::var_os("SSHBOSS_LIVE_FTPES").is_none() { return; }
-        use std::io::{BufRead, BufReader};
-        use std::process::{Command, Stdio};
-        struct Server(std::process::Child);
-        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        use sshboss_test_support::{FtpServerConfig, FtpTestServer};
         let tmp = std::env::temp_dir().join(format!("sshboss-live-ftpes-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let remote = tmp.join("remote"); let local = tmp.join("local");
         std::fs::create_dir_all(&remote).unwrap(); std::fs::create_dir_all(&local).unwrap();
         std::fs::write(remote.join("download.txt"), b"explicit FTPS download").unwrap();
-        let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests");
-        let child = Command::new("/usr/bin/python3").arg(tests.join("TestFtpServer.py"))
-            .env("SSHBOSS_TEST_ROOT", &remote).env("SSHBOSS_TEST_FTP_TLS", "1")
-            .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-        let mut server = Server(child); let mut line = String::new();
-        BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        let port: u16 = line.trim().strip_prefix("READY ").expect("FTPS server failed to start").parse().unwrap();
+        let server = FtpTestServer::start(FtpServerConfig {
+            root: remote.clone(),
+            tls: true,
+            ..Default::default()
+        })
+        .await;
+        let port = server.port();
+        let ca_file = server.write_ca_cert(&tmp);
         let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
         let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-        let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "ftpes", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "tls_ca_file": tests.join("fixtures/s3-server-cert.pem"), "local_dir": local, "initial_dir": "/"}}))).await;
+        let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "ftpes", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "tls_ca_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
         assert_eq!(open.status, 200, "{}", open.payload);
         let id = open.payload["tab"]["id"].as_u64().unwrap();
         let list = svc.dispatch_async(ApiEnvelope { method: "GET".into(), path: format!("/api/remote/list?tab={id}&path=%2F"), body: json!({}) }).await;
@@ -20377,7 +20332,7 @@ mod tests {
         assert!(!std::fs::read_dir(&local).unwrap().any(|entry| entry.unwrap().file_name().to_string_lossy().starts_with(".sshboss-download-")));
         let err = session.stat("/download.txt").await.expect_err("interrupted FTPS control channel must not be reused");
         assert!(err.to_string().contains("reconnect"), "{err}");
-        let reopened = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "ftpes", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "tls_ca_file": tests.join("fixtures/s3-server-cert.pem"), "local_dir": local, "initial_dir": "/"}}))).await;
+        let reopened = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "ftpes", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "tls_ca_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
         assert_eq!(reopened.status, 200, "{}", reopened.payload);
         let new_id = reopened.payload["tab"]["id"].as_u64().unwrap();
         exercise_ftp_upload_cancellation(&svc, new_id, &local, &remote).await;
@@ -20388,25 +20343,24 @@ mod tests {
     #[tokio::test]
     async fn live_ftps_implicit_gui_upload() {
         if std::env::var_os("SSHBOSS_LIVE_FTPS_IMPLICIT").is_none() { return; }
-        use std::io::{BufRead, BufReader};
-        use std::process::{Command, Stdio};
-        struct Server(std::process::Child);
-        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        use sshboss_test_support::{FtpServerConfig, FtpTestServer};
         let tmp = std::env::temp_dir().join(format!("sshboss-live-implicit-ftps-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let remote = tmp.join("remote"); let local = tmp.join("local");
         std::fs::create_dir_all(&remote).unwrap(); std::fs::create_dir_all(&local).unwrap();
         std::fs::write(remote.join("download.txt"), b"implicit FTPS").unwrap();
-        let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests");
-        let child = Command::new("/usr/bin/python3").arg(tests.join("TestFtpServer.py"))
-            .env("SSHBOSS_TEST_ROOT", &remote).env("SSHBOSS_TEST_FTP_TLS", "1").env("SSHBOSS_TEST_FTP_IMPLICIT", "1")
-            .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-        let mut server = Server(child); let mut line = String::new();
-        BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        let port: u16 = line.trim().strip_prefix("READY ").expect("implicit FTPS server failed to start").parse().unwrap();
+        let server = FtpTestServer::start(FtpServerConfig {
+            root: remote.clone(),
+            tls: true,
+            implicit_tls: true,
+            ..Default::default()
+        })
+        .await;
+        let port = server.port();
+        let ca_file = server.write_ca_cert(&tmp);
         let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
         let request = |body: Value| ApiEnvelope { method: "POST".into(), path: "/api/tabs/open".into(), body };
-        let open = svc.dispatch_async(request(json!({"session": {"protocol": "ftps", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "tls_ca_file": tests.join("fixtures/s3-server-cert.pem"), "local_dir": local, "initial_dir": "/"}}))).await;
+        let open = svc.dispatch_async(request(json!({"session": {"protocol": "ftps", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "tls_ca_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
         assert_eq!(open.status, 200, "{}", open.payload);
         let id = open.payload["tab"]["id"].as_u64().unwrap();
         exercise_ftp_uploads(&svc, id, &local, &remote).await;
@@ -20452,13 +20406,10 @@ mod tests {
     #[tokio::test]
     async fn live_ftp_reconnect_close_race() {
         if std::env::var_os("SSHBOSS_LIVE_FTP").is_none() { return; }
-        use std::io::{BufRead, BufReader};
-        use std::process::{Command, Stdio};
-        struct Server(std::process::Child);
-        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        use sshboss_test_support::{FtpServerConfig, FtpTestServer};
         let tmp = std::env::temp_dir().join(format!("sshboss-ftp-reconnect-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp); std::fs::create_dir_all(&tmp).unwrap();
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestFtpServer.py");
+        let remote = tmp.join("remote"); std::fs::create_dir_all(&remote).unwrap();
         // The server holds a login until this file exists, so the order these
         // assertions need - a close that lands while the dial is in flight - is
         // the test's to choose instead of the runner's. The first connection is
@@ -20468,12 +20419,13 @@ mod tests {
         // the job until its timeout.
         let gate = tmp.join("login-gate");
         std::fs::write(&gate, b"let the first login through").unwrap();
-        let child = Command::new("/usr/bin/python3").arg(path).env("SSHBOSS_TEST_ROOT", &tmp)
-            .env("SSHBOSS_TEST_FTP_LOGIN_GATE", &gate)
-            .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-        let mut server = Server(child); let mut line = String::new();
-        BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        let port: u16 = line.trim().strip_prefix("READY ").unwrap().parse().unwrap();
+        let server = FtpTestServer::start(FtpServerConfig {
+            root: remote,
+            login_gate: Some(gate.clone()),
+            ..Default::default()
+        })
+        .await;
+        let port = server.port();
         let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
         let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
         let opened = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "ftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": tmp, "initial_dir": "/"}}))).await;
@@ -20802,23 +20754,20 @@ mod tests {
     #[tokio::test]
     async fn live_ftp_gui_download() {
         if std::env::var_os("SSHBOSS_LIVE_FTP").is_none() { return; }
-        use std::io::{BufRead, BufReader};
-        use std::process::{Command, Stdio};
-        struct Server(std::process::Child);
-        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        use sshboss_test_support::{FtpServerConfig, FtpTestServer};
         let tmp = std::env::temp_dir().join(format!("sshboss-live-ftp-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let remote = tmp.join("remote"); let local = tmp.join("local");
         std::fs::create_dir_all(&remote).unwrap(); std::fs::create_dir_all(&local).unwrap();
         std::fs::write(remote.join("download.txt"), b"FTP roundtrip").unwrap();
         std::fs::write(remote.join("slow.bin"), vec![17u8; 4 * 1024 * 1024]).unwrap();
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestFtpServer.py");
-        let child = Command::new("/usr/bin/python3").arg(path).env("SSHBOSS_TEST_ROOT", &remote).env("SSHBOSS_TEST_FTP_THROTTLE", "1")
-            .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-        let mut server = Server(child);
-        let mut line = String::new();
-        BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        let port: u16 = line.trim().strip_prefix("READY ").expect("FTP server failed to start").parse().unwrap();
+        let server = FtpTestServer::start(FtpServerConfig {
+            root: remote.clone(),
+            throttle: true,
+            ..Default::default()
+        })
+        .await;
+        let port = server.port();
         let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
         let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
         let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "ftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": local, "initial_dir": "/"}}))).await;
@@ -21126,20 +21075,12 @@ mod tests {
     #[tokio::test]
     async fn live_webdav_cross_server_trees() {
         if std::env::var_os("SSHBOSS_LIVE_WEBDAV").is_none() { return; }
-        use std::io::{BufRead, BufReader};
-        use std::process::{Command, Stdio};
-        struct Server(std::process::Child);
-        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        use sshboss_test_support::{DavServerConfig, DavTestServer};
         let tmp = std::env::temp_dir().join(format!("sshboss-live-webdav-cross-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestDavServer.py");
-        let child = Command::new(python3()).arg(path).env("SSHBOSS_TEST_PORT", "0")
-            .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-        let mut server = Server(child);
-        let mut line = String::new();
-        BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        let port: u16 = line.trim().strip_prefix("READY ").expect("WebDAV destination failed to start").parse().unwrap();
+        let server = DavTestServer::start(DavServerConfig::default()).await;
+        let port = server.port();
         let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
         let open = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/tabs/open".into(), body: json!({"session": {"protocol": "dav", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": tmp, "initial_dir": "/"}}) }).await;
         assert_eq!(open.status, 200, "{}", open.payload);
@@ -21153,22 +21094,17 @@ mod tests {
     #[tokio::test]
     async fn live_webdav_sync_encoding_and_interrupted_delete() {
         if std::env::var_os("SSHBOSS_LIVE_WEBDAV").is_none() { return; }
-        use std::io::{BufRead, BufReader};
-        use std::process::{Command, Stdio};
-        struct Server(std::process::Child);
-        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        use sshboss_test_support::{DavServerConfig, DavTestServer};
         let tmp = tempfile::tempdir().unwrap();
         let local = tmp.path().join("local");
         std::fs::create_dir_all(local.join("nested")).unwrap();
         std::fs::write(local.join("nested/file.txt"), b"sync contents").unwrap();
-        let server_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestDavServer.py");
-        let child = Command::new(python3()).arg(server_path)
-            .env("SSHBOSS_TEST_PORT", "0").env("SSHBOSS_TEST_DROP_DELETE", "/partial/b.txt")
-            .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-        let mut server = Server(child);
-        let mut line = String::new();
-        BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        let port: u16 = line.trim().strip_prefix("READY ").expect("WebDAV server did not start").parse().unwrap();
+        let _server = DavTestServer::start(DavServerConfig {
+            drop_delete: "/partial/b.txt".to_string(),
+            ..Default::default()
+        })
+        .await;
+        let port = _server.port();
         let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
         let post = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
         let open = svc.dispatch_async(post("/api/tabs/open", json!({"session": {"protocol": "dav", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": local, "initial_dir": "/"}}))).await;
@@ -21273,21 +21209,22 @@ mod tests {
     #[tokio::test]
     async fn live_webdav_gui_upload_download() {
         if std::env::var_os("SSHBOSS_LIVE_WEBDAV").is_none() { return; }
-        use std::io::{BufRead, BufReader};
-        use std::process::{Command, Stdio};
-        struct Server(std::process::Child);
-        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        use sshboss_test_support::{DavServerConfig, DavTestServer};
         let tmp = std::env::temp_dir().join(format!("sshboss-live-webdav-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let local = tmp.join("local"); let downloaded = tmp.join("downloaded");
         std::fs::create_dir_all(&local).unwrap(); std::fs::create_dir_all(&downloaded).unwrap();
-        let server_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestDavServer.py");
-        let child = Command::new("/usr/bin/python3").arg(server_path).env("SSHBOSS_TEST_PORT", "0").env("SSHBOSS_TEST_GET_DELAY", "0.005").env("SSHBOSS_TEST_DELETE_RACE", "1").env("SSHBOSS_TEST_DROP_ONCE", "/resume-drop.bin").env("SSHBOSS_TEST_BAD_RANGE", "1").env("SSHBOSS_TEST_MKCOL_RESPONSES", "1").env("SSHBOSS_TEST_IGNORE_IF_MATCH", "1")
-            .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-        let mut server = Server(child);
-        let mut line = String::new();
-        BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        let port: u16 = line.trim().strip_prefix("READY ").expect("WebDAV server failed to start").parse().unwrap();
+        let server = DavTestServer::start(DavServerConfig {
+            get_delay: std::time::Duration::from_millis(5),
+            delete_race: true,
+            drop_next_get: "/resume-drop.bin".to_string(),
+            bad_range: true,
+            mkcol_responses: true,
+            ignore_if_match: true,
+            ..Default::default()
+        })
+        .await;
+        let port = server.port();
         let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
         let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
         // Export a real GUI action log for independent XSD validation when
@@ -21416,12 +21353,12 @@ mod tests {
             assert_eq!(session.stat(&path).await.unwrap().unwrap().size, b"complete source".len() as u64);
         }
         // Exercise cross-server moves against a second independent WebDAV server.
-        let server_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestDavServer.py");
-        let child = Command::new("/usr/bin/python3").arg(server_path).env("SSHBOSS_TEST_PORT", "0").env("SSHBOSS_TEST_ACCEPTED_PUT", "1")
-            .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-        let mut dest_server = Server(child); let mut line = String::new();
-        BufReader::new(dest_server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        let dest_port: u16 = line.trim().strip_prefix("READY ").expect("destination DAV server failed to start").parse().unwrap();
+        let dest_server = DavTestServer::start(DavServerConfig {
+            accepted_put: true,
+            ..Default::default()
+        })
+        .await;
+        let dest_port = dest_server.port();
         let dest_open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "dav", "host": "127.0.0.1", "port": dest_port, "username": "testuser", "password": "testpass", "local_dir": local, "initial_dir": "/"}}))).await;
         assert_eq!(dest_open.status, 200, "{}", dest_open.payload);
         let dest_id = dest_open.payload["tab"]["id"].as_u64().unwrap();
@@ -21974,19 +21911,16 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     async fn exercise_locked_webdav_upload_cleanup(local: &Path) {
-        use std::io::{BufRead, BufReader};
-        use std::process::{Command, Stdio};
-        struct Server(std::process::Child);
-        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
-        let server_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestDavServer.py");
+        use std::process::Command;
+        use sshboss_test_support::{DavServerConfig, DavTestServer};
         for replacement in [false, true] {
-            let mut command = Command::new("/usr/bin/python3");
-            command.arg(&server_path).env("SSHBOSS_TEST_PORT", "0").env("SSHBOSS_TEST_LOCK_STAGING", "1");
-            if replacement { command.env("SSHBOSS_TEST_LOCK_REPLACEMENT", "1"); }
-            let child = command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-            let mut server = Server(child); let mut line = String::new();
-            BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
-            let port: u16 = line.trim().strip_prefix("READY ").expect("lock-capable DAV server did not start").parse().unwrap();
+            let server = DavTestServer::start(DavServerConfig {
+                lock_staging: true,
+                lock_replacement: replacement,
+                ..Default::default()
+            })
+            .await;
+            let port = server.port();
             let svc = CommanderService::new(local.join(format!("lock-config-{replacement}")), Arc::new(NativeLocalFs::new()));
             let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
             let opened = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "dav", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": local, "initial_dir": "/"}}))).await;
@@ -22193,10 +22127,7 @@ mod tests {
     #[tokio::test]
     async fn cross_os_interchange_import_authenticates_after_restart() {
         let Some(input) = std::env::var_os("SSHBOSS_CROSS_IMPORT_DIR") else { return; };
-        use std::io::{BufRead, BufReader};
-        use std::process::{Command, Stdio};
-        struct Server(std::process::Child);
-        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        use sshboss_test_support::{SftpServerConfig, SftpTestServer};
         let input = PathBuf::from(input);
         let source_os = std::fs::read_to_string(input.join("source-os.txt")).unwrap();
         assert_ne!(source_os, std::env::consts::OS, "fixture must originate on the other OS");
@@ -22204,14 +22135,12 @@ mod tests {
         let remote = temp.path().join("remote");
         std::fs::create_dir_all(remote.join(".ssh")).unwrap();
         std::fs::copy(input.join("authorized_keys"), remote.join(".ssh/authorized_keys")).unwrap();
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestSftpServer.py");
-        let python = std::env::var_os("SSHBOSS_TEST_PYTHON").unwrap_or_else(|| "python3".into());
-        let child = Command::new(python).arg(script).env("SSHBOSS_TEST_PORT", "0").env("SSHBOSS_TEST_ROOT", &remote)
-            .stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().unwrap();
-        let mut server = Server(child);
-        let mut line = String::new();
-        BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        let port: u16 = line.trim().strip_prefix("READY ").expect("SFTP server failed to start").parse().unwrap();
+        let _server = SftpTestServer::start(SftpServerConfig {
+            root: remote.clone(),
+            ..Default::default()
+        })
+        .await;
+        let port = _server.port();
         for full in [false, true] {
             let cfg = tempfile::tempdir().unwrap();
             let app = tempfile::tempdir().unwrap();
@@ -22264,10 +22193,8 @@ mod tests {
     #[tokio::test]
     async fn live_sftp_restored_interchange_authenticates_across_backends() {
         if std::env::var_os("SSHBOSS_LIVE_SFTP_BACKUP").is_none() { return; }
-        use std::io::{BufRead, BufReader};
-        use std::process::{Command, Stdio};
-        struct Server(std::process::Child);
-        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        use std::process::Command;
+        use sshboss_test_support::{SftpServerConfig, SftpTestServer};
         let temp = tempfile::tempdir().unwrap();
         let remote = temp.path().join("remote");
         std::fs::create_dir_all(remote.join(".ssh")).unwrap();
@@ -22275,13 +22202,12 @@ mod tests {
         assert!(Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-f"]).arg(&key_path).status().unwrap().success());
         std::fs::copy(temp.path().join("key.pub"), remote.join(".ssh/authorized_keys")).unwrap();
         let private = std::fs::read_to_string(&key_path).unwrap();
-        let server_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestSftpServer.py");
-        let child = Command::new("/usr/bin/python3").arg(server_path).env("SSHBOSS_TEST_PORT", "0").env("SSHBOSS_TEST_ROOT", &remote)
-            .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-        let mut server = Server(child);
-        let mut line = String::new();
-        BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        let port: u16 = line.trim().strip_prefix("READY ").expect("SFTP server failed to start").parse().unwrap();
+        let _server = SftpTestServer::start(SftpServerConfig {
+            root: remote.clone(),
+            ..Default::default()
+        })
+        .await;
+        let port = _server.port();
         let request = |method: &str, path: &str, body: Value| ApiEnvelope { method: method.into(), path: path.into(), body };
         for desktop_source in [true, false] {
             let source_cfg = tempfile::tempdir().unwrap();
@@ -22331,21 +22257,20 @@ mod tests {
     #[tokio::test]
     async fn live_sftp_monitor_reads_this_machine_through_the_exec_channel() {
         if std::env::var_os("SSHBOSS_LIVE_SFTP").is_none() { return; }
-        use std::io::{BufRead, BufReader};
-        use std::process::{Command, Stdio};
-        struct Server(std::process::Child);
-        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        use std::process::Command;
+        use sshboss_test_support::{SftpServerConfig, SftpTestServer};
         let tmp = std::env::temp_dir().join(format!("sshboss-live-monitor-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let remote = tmp.join("remote"); let local = tmp.join("local");
         for p in [&remote, &local] { std::fs::create_dir_all(p).unwrap(); }
-        let server_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestSftpServer.py");
-        let child = Command::new("/usr/bin/python3").arg(server_path).env("SSHBOSS_TEST_PORT", "0").env("SSHBOSS_TEST_ROOT", &remote).env("SSHBOSS_TEST_WRITE_DELAY", "0.01").env("SSHBOSS_TEST_READ_DELAY", "0.005")
-            .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-        let mut server = Server(child);
-        let mut line = String::new();
-        BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        let port: u16 = line.trim().strip_prefix("READY ").expect("SFTP server failed to start").parse().unwrap();
+        let _server = SftpTestServer::start(SftpServerConfig {
+            root: remote.clone(),
+            write_delay: std::time::Duration::from_millis(10),
+            read_delay: std::time::Duration::from_millis(5),
+            ..Default::default()
+        })
+        .await;
+        let port = _server.port();
         let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
         let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
         let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "sftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": local, "initial_dir": "/"}}))).await;
@@ -22400,21 +22325,19 @@ mod tests {
     #[tokio::test]
     async fn live_sftp_connection_hostkey_upload_download() {
         if std::env::var_os("SSHBOSS_LIVE_SFTP").is_none() { return; }
-        use std::io::{BufRead, BufReader};
-        use std::process::{Command, Stdio};
-        struct Server(std::process::Child);
-        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        use sshboss_test_support::{SftpServerConfig, SftpTestServer};
         let tmp = std::env::temp_dir().join(format!("sshboss-live-native-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let remote = tmp.join("remote"); let local = tmp.join("local"); let downloaded = tmp.join("downloaded");
         for p in [&remote, &local, &downloaded] { std::fs::create_dir_all(p).unwrap(); }
-        let server_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestSftpServer.py");
-        let child = Command::new("/usr/bin/python3").arg(server_path).env("SSHBOSS_TEST_PORT", "0").env("SSHBOSS_TEST_ROOT", &remote).env("SSHBOSS_TEST_WRITE_DELAY", "0.01").env("SSHBOSS_TEST_READ_DELAY", "0.005")
-            .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-        let mut server = Server(child);
-        let mut line = String::new();
-        BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        let port: u16 = line.trim().strip_prefix("READY ").expect("SFTP server failed to start").parse().unwrap();
+        let server = SftpTestServer::start(SftpServerConfig {
+            root: remote.clone(),
+            write_delay: std::time::Duration::from_millis(10),
+            read_delay: std::time::Duration::from_millis(5),
+            ..Default::default()
+        })
+        .await;
+        let port = server.port();
         let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
         let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
         let open = svc.dispatch_async(request("/api/tabs/open", json!({"name": "live", "session": {"protocol": "sftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": local, "initial_dir": "/"}}))).await;
@@ -22915,12 +22838,12 @@ mod tests {
         // directories on one connection.
         let remote2 = tmp.join("remote2");
         std::fs::create_dir_all(&remote2).unwrap();
-        let child = Command::new("/usr/bin/python3").arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestSftpServer.py"))
-            .env("SSHBOSS_TEST_PORT", "0").env("SSHBOSS_TEST_ROOT", &remote2)
-            .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-        let mut second = Server(child); let mut line = String::new();
-        BufReader::new(second.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        let port2: u16 = line.trim().strip_prefix("READY ").expect("second SFTP server did not start").parse().unwrap();
+        let second = SftpTestServer::start(SftpServerConfig {
+            root: remote2.clone(),
+            ..Default::default()
+        })
+        .await;
+        let port2 = second.port();
         let opened = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "sftp", "host": "127.0.0.1", "port": port2, "username": "testuser", "password": "testpass", "local_dir": local, "initial_dir": "/"}}))).await;
         assert_eq!(opened.status, 409, "{}", opened.payload);
         let target_id = opened.payload["challenge"]["tab"].as_u64().unwrap();
@@ -23050,23 +22973,9 @@ mod tests {
     #[tokio::test]
     async fn live_proxy_sessions_are_carried_through_socks5_and_http_connect() {
         if std::env::var_os("SSHBOSS_LIVE_PROXY").is_none() { return; }
-        use std::io::{BufRead, BufReader};
-        use std::process::{ChildStdout, Command, Stdio};
-        struct Server(std::process::Child);
-        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
-        /// The proxy's lines up to and including the first that holds `needle`.
-        fn reports(out: &mut BufReader<ChildStdout>, needle: &str) -> Vec<String> {
-            let mut seen = Vec::new();
-            for _ in 0..40 {
-                let mut line = String::new();
-                if out.read_line(&mut line).unwrap() == 0 { break; }
-                let line = line.trim().to_string();
-                let hit = line.contains(needle);
-                seen.push(line);
-                if hit { break; }
-            }
-            seen
-        }
+        use sshboss_test_support::{
+            ProxyKind, ProxyServerConfig, ProxyTestServer, SftpServerConfig, SftpTestServer,
+        };
         async fn open_through(svc: &CommanderService, method: &str, proxy_port: u16, ssh_port: u16, password: &str) -> ApiReply {
             svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/tabs/open".into(), body: json!({
                 "name": format!("proxied-{method}"),
@@ -23081,32 +22990,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
         let remote = tmp.join("remote");
         std::fs::create_dir_all(&remote).unwrap();
-        let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests");
-        // One process per listener; each prints `READY <port>` once bound.
-        let spawn = |script: &str, envs: &[(&str, &str)]| -> (Server, BufReader<ChildStdout>, u16) {
-            let mut command = Command::new(python3());
-            command.arg(tests.join(script)).env("SSHBOSS_TEST_PORT", "0");
-            for (key, value) in envs { command.env(key, value); }
-            let child = command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-            let mut server = Server(child);
-            let mut out = BufReader::new(server.0.stdout.take().unwrap());
-            let mut line = String::new();
-            out.read_line(&mut line).unwrap();
-            let port: u16 = line.trim().strip_prefix("READY ").unwrap_or_else(|| panic!("{script} failed to start: {line}")).parse().unwrap();
-            (server, out, port)
-        };
-        let (_sftp, _, ssh_port) = spawn("TestSftpServer.py", &[("SSHBOSS_TEST_ROOT", remote.to_str().unwrap())]);
-        let (_socks, mut socks, socks_port) = spawn("TestProxyServer.py", &[("SSHBOSS_TEST_PROXY_KIND", "socks5"), ("SSHBOSS_TEST_PROXY_AUTH", "proxyuser:proxypass")]);
-        let (_http, mut http, http_port) = spawn("TestProxyServer.py", &[("SSHBOSS_TEST_PROXY_KIND", "http"), ("SSHBOSS_TEST_PROXY_AUTH", "proxyuser:proxypass")]);
+        let _sftp = SftpTestServer::start(SftpServerConfig {
+            root: remote.clone(),
+            ..Default::default()
+        })
+        .await;
+        let ssh_port = _sftp.port();
+        let socks = ProxyTestServer::start(ProxyServerConfig {
+            kind: ProxyKind::Socks5,
+            credentials: "proxyuser:proxypass".to_string(),
+            ..Default::default()
+        })
+        .await;
+        let socks_port = socks.port();
+        let http = ProxyTestServer::start(ProxyServerConfig {
+            kind: ProxyKind::Http,
+            credentials: "proxyuser:proxypass".to_string(),
+            ..Default::default()
+        })
+        .await;
+        let http_port = http.port();
         let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
         let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-        for (method, proxy_port, out) in [("socks5", socks_port, &mut socks), ("http", http_port, &mut http)] {
+        for (method, proxy_port, proxy) in [("socks5", socks_port, &socks), ("http", http_port, &http)] {
             // A wrong proxy credential is refused by the proxy itself: no
             // tunnel is ever opened, so the SSH host key is never seen and
             // the open fails as a connection failure, not as a challenge.
             let refused = open_through(&svc, method, proxy_port, ssh_port, "wrongpass").await;
             assert_eq!(refused.status, 400, "{method}: {}", refused.payload);
-            let lines = reports(out, "REJECT wrong-password");
+            let lines = proxy.wait_for_report("REJECT wrong-password", std::time::Duration::from_secs(15)).await;
             assert!(lines.iter().any(|l| l == "REJECT wrong-password"), "{method}: no rejection reported: {lines:?}");
             assert!(!lines.iter().any(|l| l.starts_with("CONNECT ")), "{method}: a wrong credential still opened a tunnel: {lines:?}");
             // The right credential: the proxy authenticates, opens its tunnel
@@ -23116,7 +23028,7 @@ mod tests {
             assert_eq!(open.status, 409, "{method}: {}", open.payload);
             let id = open.payload["challenge"]["tab"].as_u64().unwrap();
             let fingerprint = open.payload["challenge"]["fingerprint"].as_str().unwrap().to_string();
-            let lines = reports(out, "CONNECT ");
+            let lines = proxy.wait_for_report("CONNECT ", std::time::Duration::from_secs(15)).await;
             assert!(lines.iter().any(|l| l == "AUTH proxyuser"), "{method}: {lines:?}");
             let target = format!("CONNECT 127.0.0.1:{ssh_port}");
             assert_eq!(lines.last().map(String::as_str), Some(target.as_str()), "{method}: {lines:?}");
@@ -23149,41 +23061,26 @@ mod tests {
     #[tokio::test]
     async fn live_proxy_sessions_are_carried_through_socks4_and_socks4a() {
         if std::env::var_os("SSHBOSS_LIVE_PROXY").is_none() { return; }
-        use std::io::{BufRead, BufReader};
-        use std::process::{ChildStdout, Command, Stdio};
-        struct Server(std::process::Child);
-        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
-        fn reports(out: &mut BufReader<ChildStdout>, needle: &str) -> Vec<String> {
-            let mut seen = Vec::new();
-            for _ in 0..40 {
-                let mut line = String::new();
-                if out.read_line(&mut line).unwrap() == 0 { break; }
-                let line = line.trim().to_string();
-                let hit = line.contains(needle);
-                seen.push(line);
-                if hit { break; }
-            }
-            seen
-        }
+        use sshboss_test_support::{
+            ProxyKind, ProxyServerConfig, ProxyTestServer, SftpServerConfig, SftpTestServer,
+        };
         let tmp = std::env::temp_dir().join(format!("sshboss-live-proxy4-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let remote = tmp.join("remote");
         std::fs::create_dir_all(&remote).unwrap();
-        let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests");
-        let spawn = |script: &str, envs: &[(&str, &str)]| -> (Server, BufReader<ChildStdout>, u16) {
-            let mut command = Command::new(python3());
-            command.arg(tests.join(script)).env("SSHBOSS_TEST_PORT", "0");
-            for (key, value) in envs { command.env(key, value); }
-            let child = command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-            let mut server = Server(child);
-            let mut out = BufReader::new(server.0.stdout.take().unwrap());
-            let mut line = String::new();
-            out.read_line(&mut line).unwrap();
-            let port: u16 = line.trim().strip_prefix("READY ").unwrap_or_else(|| panic!("{script} failed to start: {line}")).parse().unwrap();
-            (server, out, port)
-        };
-        let (_sftp, _, ssh_port) = spawn("TestSftpServer.py", &[("SSHBOSS_TEST_ROOT", remote.to_str().unwrap())]);
-        let (_socks, mut socks, socks_port) = spawn("TestProxyServer.py", &[("SSHBOSS_TEST_PROXY_KIND", "socks4"), ("SSHBOSS_TEST_PROXY_AUTH", "proxyuser")]);
+        let _sftp = SftpTestServer::start(SftpServerConfig {
+            root: remote.clone(),
+            ..Default::default()
+        })
+        .await;
+        let ssh_port = _sftp.port();
+        let socks = ProxyTestServer::start(ProxyServerConfig {
+            kind: ProxyKind::Socks4,
+            credentials: "proxyuser".to_string(),
+            ..Default::default()
+        })
+        .await;
+        let socks_port = socks.port();
         let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
         let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
         // (the tab's host, the name the proxy's report must show)
@@ -23201,7 +23098,7 @@ mod tests {
             // fails as a connection failure, not as a challenge.
             let refused = svc.dispatch_async(open_through(host, "intruder")).await;
             assert_eq!(refused.status, 400, "{host}: {}", refused.payload);
-            let lines = reports(&mut socks, "REJECT wrong-userid");
+            let lines = socks.wait_for_report("REJECT wrong-userid", std::time::Duration::from_secs(15)).await;
             assert!(lines.iter().any(|l| l == "REJECT wrong-userid"), "{host}: no rejection reported: {lines:?}");
             // A tunnel for the wrong userid would show as the proxy
             // authenticating it; a tab opened earlier may dial again on its
@@ -23217,7 +23114,7 @@ mod tests {
             assert_eq!(open.status, 409, "{host}: {}", open.payload);
             let id = open.payload["challenge"]["tab"].as_u64().unwrap();
             let fingerprint = open.payload["challenge"]["fingerprint"].as_str().unwrap().to_string();
-            let lines = reports(&mut socks, "CONNECT ");
+            let lines = socks.wait_for_report("CONNECT ", std::time::Duration::from_secs(15)).await;
             assert!(lines.iter().any(|l| l == "AUTH proxyuser"), "{host}: {lines:?}");
             let target = format!("CONNECT {reported}:{ssh_port}");
             assert_eq!(lines.last().map(String::as_str), Some(target.as_str()), "{host}: {lines:?}");
@@ -23251,57 +23148,15 @@ mod tests {
     #[tokio::test]
     async fn live_scp_recursive_streams_carry_trees_between_the_real_openssh_scp() {
         if std::env::var_os("SSHBOSS_LIVE_SCP").is_none() { return; }
-        use std::io::{BufRead, BufReader};
-        use std::process::{ChildStdout, Command, Stdio};
         use sshboss_proto::scp::{ScpExisting, ScpSession, ScpTreeBounds, ScpTreeOptions, ScpTreeStats};
         use sshboss_proto::ssh::SshConnectConfig;
+        use sshboss_test_support::{SftpServerConfig, SftpTestServer};
         use zeroize::Zeroizing;
-        struct Server(std::process::Child);
-        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
-        // Every line the fixture reports, read as it arrives by a thread of
-        // its own, so a transfer that does not settle can say what the tab
-        // had exec'd up to then - and a report that never comes fails in 60 s
-        // instead of blocking the case for good. `read` is how many of the
-        // lines the case has consumed.
-        type Reported = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
-        fn reported(stdout: ChildStdout) -> Reported {
-            let lines = Reported::default();
-            let sink = std::sync::Arc::clone(&lines);
-            std::thread::spawn(move || {
-                let mut out = BufReader::new(stdout);
-                let mut line = String::new();
-                while out.read_line(&mut line).unwrap_or(0) != 0 {
-                    sink.lock().unwrap().push(line.trim().to_string());
-                    line.clear();
-                }
-            });
-            lines
-        }
-        /// The fixture's lines from the first unread one up to and including
-        /// the first that holds `needle`; the unread count moves past them.
-        fn reports(reported: &Reported, read: &mut usize, needle: &str) -> Vec<String> {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-            loop {
-                {
-                    let seen = reported.lock().unwrap();
-                    if let Some(at) = seen[*read..].iter().position(|l| l.contains(needle)) {
-                        let end = *read + at + 1;
-                        let lines = seen[*read..end].to_vec();
-                        *read = end;
-                        return lines;
-                    }
-                }
-                if std::time::Instant::now() > deadline {
-                    panic!("the fixture did not report '{needle}' within 60 s; it reported: {:#?}", reported.lock().unwrap());
-                }
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-        }
         /// The queue's size now, so `settle` can tell the task a request is
         /// about to queue from the finished ones the queue keeps.
         fn queued(svc: &CommanderService) -> usize { svc.queue.snapshot().0.len() }
         /// Waits for the task queued after `before` to settle; `(status, the task)`.
-        async fn settle(svc: &CommanderService, reported: &Reported, before: usize) -> (String, Value) {
+        async fn settle(svc: &CommanderService, server: &SftpTestServer, before: usize) -> (String, Value) {
             for _ in 0..3000 {
                 let (tasks, _) = svc.queue.snapshot();
                 if let Some(task) = tasks.get(before) {
@@ -23315,7 +23170,8 @@ mod tests {
             let status = field("status");
             let error = field("error");
             let detail = field("detail");
-            panic!("the transfer task did not settle within 60 s; status={status} detail={detail} error={error}; the fixture reported: {:#?}", reported.lock().unwrap());
+            let drained = server.drain_reports().await;
+            panic!("the transfer task did not settle within 60 s; status={status} detail={detail} error={error}; the fixture reported: {drained:#?}");
         }
         let tmp = std::env::temp_dir().join(format!("sshboss-live-scp-tree-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
@@ -23328,19 +23184,12 @@ mod tests {
         std::fs::write(remote.join("pkg/sub/deeper/leaf.txt"), b"leaf").unwrap();
         let stamp = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
         std::fs::File::open(remote.join("pkg/top.txt")).unwrap().set_modified(stamp).unwrap();
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestSftpServer.py");
-        let mut command = Command::new("/usr/bin/python3");
-        command.arg(&script)
-            .env("SSHBOSS_TEST_PORT", "0")
-            .env("SSHBOSS_TEST_ROOT", remote.to_str().unwrap())
-            .env("SSHBOSS_TEST_EXEC_LOG", "1")
-            .stdout(Stdio::piped()).stderr(Stdio::null());
-        let child = command.spawn().unwrap();
-        let mut server = Server(child);
-        let execed = reported(server.0.stdout.take().unwrap());
-        let mut read = 0usize;
-        let lines = reports(&execed, &mut read, "READY ");
-        let port: u16 = lines.last().and_then(|l| l.strip_prefix("READY ")).unwrap_or_else(|| panic!("fixture failed to start: {lines:?}")).parse().unwrap();
+        let server = SftpTestServer::start(SftpServerConfig {
+            root: remote.clone(),
+            ..Default::default()
+        })
+        .await;
+        let port = server.port();
         let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
         let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
         let root = remote.to_string_lossy().into_owned();
@@ -23359,7 +23208,7 @@ mod tests {
         let download = svc.dispatch_async(request("/api/transfer/download", json!({
             "tab": id, "local_dir": local, "remote_dir": root, "names": ["pkg"], "transfer": "binary"}))).await;
         assert_eq!(download.status, 200, "{}", download.payload);
-        let (status, task) = settle(&svc, &execed, before).await;
+        let (status, task) = settle(&svc, &server, before).await;
         assert_eq!(status, "Completed", "{task}");
         assert_eq!(std::fs::read(local.join("pkg/top.txt")).unwrap(), b"top");
         assert_eq!(std::fs::read(local.join("pkg/sub/mid.bin")).unwrap().len(), 64 * 1024 + 5);
@@ -23367,7 +23216,7 @@ mod tests {
         assert!(!local.join("pkg/sub/mid.bin.filepart").exists(), "no stage is left behind");
         let landed = std::fs::metadata(local.join("pkg/top.txt")).unwrap().modified().unwrap();
         assert_eq!(landed.duration_since(std::time::SystemTime::UNIX_EPOCH).unwrap().as_secs(), 1_700_000_000);
-        let lines = reports(&execed, &mut read, "-r -f -- ");
+        let lines = server.wait_for_report("-r -f -- ", std::time::Duration::from_secs(60)).await;
         let streamed = lines.last().map(String::as_str).unwrap_or("");
         assert!(streamed.starts_with("EXEC scp ") && streamed.contains("/pkg"), "{lines:?}");
         assert!(lines.iter().any(|l| l.starts_with("EXEC find ") && l.contains("/pkg") && l.contains("-type l")), "no link check: {lines:?}");
@@ -23384,11 +23233,11 @@ mod tests {
         let upload = svc.dispatch_async(request("/api/transfer/upload", json!({
             "tab": id, "local_dir": outgoing, "remote_dir": root, "names": ["tree"], "transfer": "binary"}))).await;
         assert_eq!(upload.status, 200, "{}", upload.payload);
-        let (status, task) = settle(&svc, &execed, before).await;
+        let (status, task) = settle(&svc, &server, before).await;
         assert_eq!(status, "Completed", "{task}");
         assert_eq!(std::fs::read(remote.join("tree/a.txt")).unwrap(), b"alpha");
         assert_eq!(std::fs::read(remote.join("tree/nested/b.bin")).unwrap().len(), 70_000);
-        let lines = reports(&execed, &mut read, "-r -t -- ");
+        let lines = server.wait_for_report("-r -t -- ", std::time::Duration::from_secs(60)).await;
         let streamed = lines.last().map(String::as_str).unwrap_or("");
         assert!(streamed.starts_with("EXEC scp ") && streamed.contains("/tree"), "{lines:?}");
         let made: Vec<&String> = lines.iter().filter(|l| l.contains("EXEC mkdir ")).collect();
@@ -23404,7 +23253,7 @@ mod tests {
         let upload = svc.dispatch_async(request("/api/transfer/upload", json!({
             "tab": id, "local_dir": outgoing, "remote_dir": root, "names": ["linked"], "transfer": "binary"}))).await;
         assert_eq!(upload.status, 200, "{}", upload.payload);
-        let (status, task) = settle(&svc, &execed, before).await;
+        let (status, task) = settle(&svc, &server, before).await;
         assert_eq!(status, "Failed", "{task}");
         assert!(task.to_string().contains("symbolic link"), "{task}");
         assert!(!remote.join("linked/keep.txt").exists());
@@ -23418,14 +23267,14 @@ mod tests {
         let download = svc.dispatch_async(request("/api/transfer/download", json!({
             "tab": id, "local_dir": refused_dir, "remote_dir": root, "names": ["pkg"], "transfer": "binary"}))).await;
         assert_eq!(download.status, 200, "{}", download.payload);
-        let (status, task) = settle(&svc, &execed, before).await;
+        let (status, task) = settle(&svc, &server, before).await;
         assert_eq!(status, "Failed", "{task}");
         assert!(task.to_string().contains("remote symlink"), "{task}");
         // Everything the fixture reported since the upload before it: the
         // linked tree reached neither a mkdir nor a stream (its `stat` is
         // the destination check, and the only exec naming it), and the link
         // check is all the refused download ran beyond the listing.
-        let lines = reports(&execed, &mut read, "find ");
+        let lines = server.wait_for_report("find ", std::time::Duration::from_secs(60)).await;
         assert!(!lines.iter().any(|l| l.contains("/linked") && (l.contains("mkdir ") || l.contains(" -t -- "))),
             "the linked tree was streamed or its directory made: {lines:?}");
         let checked = lines.last().map(String::as_str).unwrap_or("");
@@ -23491,10 +23340,8 @@ mod tests {
     #[tokio::test]
     async fn live_sftp_session_connects_with_the_client_key_raw_setting_in_force() {
         if std::env::var_os("SSHBOSS_LIVE_SFTP").is_none() { return; }
-        use std::io::{BufRead, BufReader};
         use std::process::{Command, Stdio};
-        struct Server(std::process::Child);
-        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        use sshboss_test_support::{SftpServerConfig, SftpTestServer};
         let tmp = std::env::temp_dir().join(format!("sshboss-live-keyfile-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let remote = tmp.join("remote");
@@ -23504,12 +23351,12 @@ mod tests {
         assert!(generated.success(), "ssh-keygen could not make the client key");
         let public = std::fs::read_to_string(key.with_extension("pub")).unwrap();
         std::fs::write(remote.join(".ssh").join("authorized_keys"), format!("{}\n", public.trim())).unwrap();
-        let server_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestSftpServer.py");
-        let child = Command::new("/usr/bin/python3").arg(server_path).env("SSHBOSS_TEST_PORT", "0").env("SSHBOSS_TEST_ROOT", &remote).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-        let mut server = Server(child);
-        let mut line = String::new();
-        BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        let port: u16 = line.trim().strip_prefix("READY ").expect("SFTP server failed to start").parse().unwrap();
+        let _server = SftpTestServer::start(SftpServerConfig {
+            root: remote.clone(),
+            ..Default::default()
+        })
+        .await;
+        let port = _server.port();
         let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
         // The wrong password is the control. The host-key challenge comes
         // before any authentication, so the keyless open answers 409 like any
@@ -23558,20 +23405,17 @@ mod tests {
     #[tokio::test]
     async fn live_sftp_terminal_relays_a_real_shell_end_to_end() {
         if std::env::var_os("SSHBOSS_LIVE_SFTP").is_none() { return; }
-        use std::io::{BufRead, BufReader};
-        use std::process::{Command, Stdio};
-        struct Server(std::process::Child);
-        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        use sshboss_test_support::{SftpServerConfig, SftpTestServer};
         let tmp = std::env::temp_dir().join(format!("sshboss-live-terminal-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let remote = tmp.join("remote");
         std::fs::create_dir_all(&remote).unwrap();
-        let server_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestSftpServer.py");
-        let child = Command::new("/usr/bin/python3").arg(server_path).env("SSHBOSS_TEST_PORT", "0").env("SSHBOSS_TEST_ROOT", &remote).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-        let mut server = Server(child);
-        let mut line = String::new();
-        BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        let port: u16 = line.trim().strip_prefix("READY ").expect("SFTP server failed to start").parse().unwrap();
+        let _server = SftpTestServer::start(SftpServerConfig {
+            root: remote.clone(),
+            ..Default::default()
+        })
+        .await;
+        let port = _server.port();
         let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
         let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
         let open = svc.dispatch_async(request("/api/tabs/open", json!({"name": "shell", "session": {"protocol": "sftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "initial_dir": "/"}}))).await;
@@ -23637,10 +23481,7 @@ mod tests {
     #[tokio::test]
     async fn live_sftp_queued_delete_survives_a_server_dropping_mid_delete() {
         if std::env::var_os("SSHBOSS_LIVE_SFTP").is_none() { return; }
-        use std::io::{BufRead, BufReader};
-        use std::process::{Command, Stdio};
-        struct Server(std::process::Child);
-        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        use sshboss_test_support::{SftpServerConfig, SftpTestServer};
         let tmp = std::env::temp_dir().join(format!("sshboss-live-drop-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let remote = tmp.join("remote");
@@ -23649,12 +23490,13 @@ mod tests {
         for (name, body) in [("a.txt", "a"), ("b.txt", "b"), ("c.txt", "c"), ("sub/d.txt", "d")] {
             std::fs::write(tree.join(name), body).unwrap();
         }
-        let server_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestSftpServer.py");
-        let child = Command::new("/usr/bin/python3").arg(server_path).env("SSHBOSS_TEST_PORT", "0").env("SSHBOSS_TEST_ROOT", &remote).env("SSHBOSS_TEST_DROP_AFTER_REMOVE", "2").stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-        let mut server = Server(child);
-        let mut line = String::new();
-        BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        let port: u16 = line.trim().strip_prefix("READY ").expect("SFTP server failed to start").parse().unwrap();
+        let _server = SftpTestServer::start(SftpServerConfig {
+            root: remote.clone(),
+            drop_after_remove: 2,
+            ..Default::default()
+        })
+        .await;
+        let port = _server.port();
         let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
         let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
         let open = svc.dispatch_async(request("/api/tabs/open", json!({"name": "drop", "session": {"protocol": "sftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "initial_dir": "/"}}))).await;
@@ -23710,10 +23552,7 @@ mod tests {
     #[tokio::test]
     async fn live_sftp_queued_download_retries_on_the_reconnected_session() {
         if std::env::var_os("SSHBOSS_LIVE_SFTP").is_none() { return; }
-        use std::io::{BufRead, BufReader};
-        use std::process::{Command, Stdio};
-        struct Server(std::process::Child);
-        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        use sshboss_test_support::{SftpServerConfig, SftpTestServer};
         let tmp = std::env::temp_dir().join(format!("sshboss-live-drop-read-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let remote = tmp.join("remote");
@@ -23724,12 +23563,13 @@ mod tests {
         // or skipped a chunk could not match by accident.
         let body: Vec<u8> = (0..200 * 1024).map(|i| (i % 251) as u8).collect();
         std::fs::write(remote.join("blob.bin"), &body).unwrap();
-        let server_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestSftpServer.py");
-        let child = Command::new("/usr/bin/python3").arg(server_path).env("SSHBOSS_TEST_PORT", "0").env("SSHBOSS_TEST_ROOT", &remote).env("SSHBOSS_TEST_DROP_AFTER_READ", "2").stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-        let mut server = Server(child);
-        let mut line = String::new();
-        BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        let port: u16 = line.trim().strip_prefix("READY ").expect("SFTP server failed to start").parse().unwrap();
+        let _server = SftpTestServer::start(SftpServerConfig {
+            root: remote.clone(),
+            drop_after_read: 2,
+            ..Default::default()
+        })
+        .await;
+        let port = _server.port();
         let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
         let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
         let open = svc.dispatch_async(request("/api/tabs/open", json!({"name": "drop-read", "session": {"protocol": "sftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass"}}))).await;
@@ -23777,10 +23617,7 @@ mod tests {
     #[tokio::test]
     async fn live_ftp_queued_delete_survives_a_server_dropping_mid_delete() {
         if std::env::var_os("SSHBOSS_LIVE_FTP").is_none() { return; }
-        use std::io::{BufRead, BufReader};
-        use std::process::{Command, Stdio};
-        struct Server(std::process::Child);
-        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        use sshboss_test_support::{FtpServerConfig, FtpTestServer};
         let tmp = std::env::temp_dir().join(format!("sshboss-live-ftp-drop-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let remote = tmp.join("remote");
@@ -23789,12 +23626,13 @@ mod tests {
         for (name, body) in [("a.txt", "a"), ("b.txt", "b"), ("c.txt", "c"), ("sub/d.txt", "d")] {
             std::fs::write(tree.join(name), body).unwrap();
         }
-        let server_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestFtpServer.py");
-        let child = Command::new("/usr/bin/python3").arg(server_path).env("SSHBOSS_TEST_ROOT", &remote).env("SSHBOSS_TEST_FTP_DROP_AFTER_DELE", "2").stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-        let mut server = Server(child);
-        let mut line = String::new();
-        BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        let port: u16 = line.trim().strip_prefix("READY ").expect("FTP server failed to start").parse().unwrap();
+        let _server = FtpTestServer::start(FtpServerConfig {
+            root: remote.clone(),
+            drop_after_dele: 2,
+            ..Default::default()
+        })
+        .await;
+        let port = _server.port();
         let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
         let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
         let local = tmp.join("local");
@@ -23845,21 +23683,16 @@ mod tests {
     #[tokio::test]
     async fn live_webdav_queued_delete_retries_on_the_same_session() {
         if std::env::var_os("SSHBOSS_LIVE_WEBDAV").is_none() { return; }
-        use std::io::{BufRead, BufReader};
-        use std::process::{Command, Stdio};
-        struct Server(std::process::Child);
-        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        use sshboss_test_support::{DavServerConfig, DavTestServer};
         let tmp = tempfile::tempdir().unwrap();
         let local = tmp.path().join("local");
         std::fs::create_dir_all(&local).unwrap();
-        let server_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestDavServer.py");
-        let child = Command::new(python3()).arg(server_path)
-            .env("SSHBOSS_TEST_PORT", "0").env("SSHBOSS_TEST_DROP_DELETE", "/partial/b.txt")
-            .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-        let mut server = Server(child);
-        let mut line = String::new();
-        BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        let port: u16 = line.trim().strip_prefix("READY ").expect("WebDAV server did not start").parse().unwrap();
+        let _server = DavTestServer::start(DavServerConfig {
+            drop_delete: "/partial/b.txt".to_string(),
+            ..Default::default()
+        })
+        .await;
+        let port = _server.port();
         let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
         let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
         let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "dav", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": local, "initial_dir": "/"}}))).await;
@@ -23906,24 +23739,21 @@ mod tests {
     #[tokio::test]
     async fn live_s3_queued_delete_retries_on_the_same_session() {
         if std::env::var_os("SSHBOSS_LIVE_S3").is_none() { return; }
-        use std::io::{BufRead, BufReader};
-        use std::process::{Command, Stdio};
-        struct Server(std::process::Child);
-        impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        use sshboss_test_support::{S3ServerConfig, S3TestServer};
         let tmp = tempfile::tempdir().unwrap();
         let local = tmp.path().join("local");
         std::fs::create_dir_all(&local).unwrap();
-        let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests");
-        let child = Command::new("/usr/bin/python3").arg(tests.join("TestS3Server.py"))
-            .env("SSHBOSS_TEST_PORT", "0").env("SSHBOSS_TEST_SEED", "1").env("SSHBOSS_TEST_DROP_DELETE", "/photos/partial/b.txt")
-            .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-        let mut server = Server(child);
-        let mut line = String::new();
-        BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        let port: u16 = line.trim().strip_prefix("READY ").expect("S3 server failed to start").parse().unwrap();
+        let _server = S3TestServer::start(S3ServerConfig {
+            seed_photos: true,
+            drop_delete: "/photos/partial/b.txt".to_string(),
+            ..Default::default()
+        })
+        .await;
+        let port = _server.port();
+        let ca_file = _server.write_ca_cert(tmp.path());
         let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
         let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-        let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": tests.join("fixtures/s3-server-cert.pem"), "local_dir": local.to_string_lossy(), "initial_dir": "/photos"}}))).await;
+        let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": ca_file, "local_dir": local.to_string_lossy(), "initial_dir": "/photos"}}))).await;
         assert_eq!(open.status, 200, "{}", open.payload);
         let id = open.payload["tab"]["id"].as_u64().unwrap();
         let session = svc.state.lock().unwrap().tabs.get(&id).unwrap().remote.as_ref().unwrap().clone();
@@ -25593,13 +25423,6 @@ mod tests {
     /// Waits for the newest queue task to land on `want` (`Completed` or
     /// `Failed`) and returns its row; the other terminal state panics with
     /// the task's own error, so a failure never reads as a timeout.
-    /// The interpreter the stdlib loopback fixtures run under: `/usr/bin/python3`
-    /// where there is one, `python` on a Windows runner that has only that
-    /// name (audit 23b3acc, K2).
-    fn python3() -> &'static str {
-        if Path::new("/usr/bin/python3").exists() { "/usr/bin/python3" } else { "python" }
-    }
-
     async fn wait_for_task(service: &CommanderService, want: &str) -> Value {
         for _ in 0..500 {
             let (tasks, _) = service.queue.snapshot();

@@ -216,6 +216,64 @@ fn explained_symlink_refusal(error: &std::io::Error) -> Option<PlatformError> {
     None
 }
 
+/// Returns `(uid, gid, st_mode)` for `meta` on Unix, or portable synthetic
+/// POSIX file-type + permission bits `(1000, 1000, mode)` on non-Unix hosts.
+pub fn metadata_posix_ids_and_mode(meta: &std::fs::Metadata) -> (u32, u32, u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        (meta.uid(), meta.gid(), meta.mode())
+    }
+    #[cfg(not(unix))]
+    {
+        let perm = if meta.permissions().readonly() {
+            if meta.is_dir() { 0o555 } else { 0o444 }
+        } else if meta.is_dir() {
+            0o755
+        } else {
+            0o644
+        };
+        let ftype = if meta.file_type().is_symlink() {
+            0o120000 | 0o777
+        } else if meta.is_dir() {
+            0o040000 | perm
+        } else {
+            0o100000 | perm
+        };
+        (1000, 1000, ftype)
+    }
+}
+
+/// Applies POSIX mode bits to an open `File` handle on Unix, or updates the
+/// read-only attribute on non-Unix hosts.
+pub fn set_file_handle_mode(file: &std::fs::File, mode: u32) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        file.set_permissions(std::fs::Permissions::from_mode(mode & 0o7777))
+    }
+    #[cfg(not(unix))]
+    {
+        let mut perms = file.metadata()?.permissions();
+        perms.set_readonly((mode & 0o200) == 0);
+        file.set_permissions(perms)
+    }
+}
+
+/// Configures initial POSIX creation mode bits on `OpenOptions` on Unix
+/// (no-op on non-Unix hosts).
+pub fn set_open_options_mode(opts: &mut std::fs::OpenOptions, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(mode & 0o7777);
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (opts, mode);
+    }
+}
+
 /// Returns the current OS login name, falling back to `"user"`.
 pub fn default_os_username() -> String {
     for key in ["USER", "LOGNAME", "USERNAME"] {

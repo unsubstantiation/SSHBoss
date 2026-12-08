@@ -3115,67 +3115,13 @@ mod tests {
     /// report is the witness. A third-party server stays out of reach.
     #[tokio::test]
     async fn a_proxied_sites_traffic_is_seen_by_the_relay_and_a_bypassed_spelling_is_not() {
-        use std::io::{BufRead, BufReader};
-        use std::process::{Command, Stdio};
-        use std::sync::mpsc;
         use sshboss_proto::sftp::SftpClientSession;
         use sshboss_proto::ssh::SshConnectConfig;
-        use sshboss_test_support::{generate_ed25519_ssh_key, start_mock_ssh_server_with};
-        struct Server(std::process::Child);
-        impl Drop for Server {
-            fn drop(&mut self) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
-            }
-        }
-        let python = if std::path::Path::new("/usr/bin/python3").exists() { "/usr/bin/python3" } else { "python" };
-        let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests");
-        // Starts a fixture, reads its READY line and returns the port with a
-        // channel of every line it prints afterwards.
-        let start = |script: &str, envs: &[(&str, &str)]| {
-            let mut command = Command::new(python);
-            command
-                .arg(tests.join(script))
-                .env("SSHBOSS_TEST_PORT", "0")
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null());
-            for (key, value) in envs {
-                command.env(key, value);
-            }
-            let mut child = command.spawn().expect("a fixture starts");
-            let mut reader = BufReader::new(child.stdout.take().expect("the fixture's stdout"));
-            let mut line = String::new();
-            reader.read_line(&mut line).expect("the fixture's first line");
-            let port: u16 = line.trim().strip_prefix("READY ").expect("the fixture names its port").parse().unwrap();
-            let (tx, rx) = mpsc::channel::<String>();
-            std::thread::spawn(move || {
-                let mut line = String::new();
-                loop {
-                    line.clear();
-                    match reader.read_line(&mut line) {
-                        Ok(0) | Err(_) => break,
-                        Ok(_) => {
-                            let _ = tx.send(line.trim_end().to_string());
-                        }
-                    }
-                }
-            });
-            (port, rx, Server(child))
+        use sshboss_test_support::{
+            generate_ed25519_ssh_key, start_mock_ssh_server_with, ProxyKind as TestProxyKind,
+            ProxyServerConfig, ProxyTestServer,
         };
-        // Reads the relay's report until a line starts with `matches`, and
-        // returns it with every line read before it.
-        let until = |report: &mpsc::Receiver<String>, matches: &'static str| {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-            let mut seen = Vec::new();
-            loop {
-                match report.try_recv() {
-                    Ok(line) if line.starts_with(matches) => return (line, seen),
-                    Ok(line) => seen.push(line),
-                    Err(_) if std::time::Instant::now() > deadline => panic!("the relay never reported '{matches}'; saw {seen:?}"),
-                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
-                }
-            }
-        };
+
         let user_key = generate_ed25519_ssh_key(0x81, "tester@sshboss");
         let (ssh_port, host_sha256, _md5, _fs) = start_mock_ssh_server_with(
             0x82,
@@ -3197,11 +3143,18 @@ mod tests {
             ..Default::default()
         };
 
-        for (kind, method) in [("socks5", ProxyKind::Socks5), ("http", ProxyKind::HttpConnect)] {
-            let (proxy_port, report, _relay) = start(
-                "TestProxyServer.py",
-                &[("SSHBOSS_TEST_PROXY_KIND", kind), ("SSHBOSS_TEST_PROXY_AUTH", "proxyuser:proxypass")],
-            );
+        for (kind, test_kind, method) in [
+            ("socks5", TestProxyKind::Socks5, ProxyKind::Socks5),
+            ("http", TestProxyKind::Http, ProxyKind::HttpConnect),
+        ] {
+            let relay = ProxyTestServer::start(ProxyServerConfig {
+                port: 0,
+                kind: test_kind,
+                credentials: "proxyuser:proxypass".to_string(),
+                echo_stdout: false,
+            })
+            .await;
+            let proxy_port = relay.port();
             let port_text = proxy_port.to_string();
             let policy = |host: &str| {
                 let mut spec = parse_site_url(&format!("sftp://tester@{host}:{ssh_port}/")).expect("an sftp site");
@@ -3228,9 +3181,10 @@ mod tests {
                 .unwrap_or_else(|error| panic!("the session through the {kind} relay: {error}"));
             session.list_dir("/home/tester").await.unwrap_or_else(|error| panic!("list through the {kind} relay: {error}"));
             session.close().await.expect("the session closes");
-            let (line, before) = until(&report, "CONNECT ");
-            assert_eq!(line, format!("CONNECT 127.0.0.1:{ssh_port}"), "{kind}");
-            assert!(before.iter().any(|seen| seen == "AUTH proxyuser"), "{kind}: the credentials reached the relay first: {before:?}");
+            let seen = relay.wait_for_report("CONNECT ", std::time::Duration::from_secs(15)).await;
+            let line = seen.last().cloned().unwrap_or_default();
+            assert_eq!(line, format!("CONNECT 127.0.0.1:{ssh_port}"), "{kind}: {seen:?}");
+            assert!(seen.iter().any(|s| s == "AUTH proxyuser"), "{kind}: the credentials reached the relay first: {seen:?}");
 
             // The same server under its other spelling, excluded by name: the
             // session comes up directly and the relay hears nothing.
@@ -3243,8 +3197,8 @@ mod tests {
                 .unwrap_or_else(|error| panic!("the direct session ({kind}): {error}"));
             session.list_dir("/home/tester").await.expect("list directly");
             session.close().await.expect("the session closes");
-            std::thread::sleep(std::time::Duration::from_millis(400));
-            let stray: Vec<String> = report.try_iter().collect();
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+            let stray = relay.drain_reports();
             assert!(stray.is_empty(), "{kind}: nothing reached the relay for the bypassed spelling: {stray:?}");
 
             // Not excluded: that spelling goes through the relay, by the
@@ -3259,7 +3213,8 @@ mod tests {
             .unwrap_or_else(|error| panic!("the session through the {kind} relay by name: {error}"));
             session.list_dir("/home/tester").await.expect("list through the relay by name");
             session.close().await.expect("the session closes");
-            let (line, _) = until(&report, "CONNECT ");
+            let seen = relay.wait_for_report("CONNECT ", std::time::Duration::from_secs(15)).await;
+            let line = seen.last().cloned().unwrap_or_default();
             assert_eq!(line, format!("CONNECT localhost:{ssh_port}"), "{kind}");
         }
     }
