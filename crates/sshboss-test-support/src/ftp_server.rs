@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use filetime::FileTime;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
@@ -757,8 +756,7 @@ async fn serve_ftp_conn(tcp: TcpStream, shared: Arc<FtpShared>) -> std::io::Resu
                 };
                 let target_v = normalize_virtual(&cwd, path_part.trim());
                 let target_fs = map_to_fs(&shared.cfg.root, &target_v);
-                let ft = FileTime::from_unix_time(epoch, 0);
-                if filetime::set_file_mtime(&target_fs, ft).is_ok() {
+                if sshboss_platform::terminal::set_local_file_mtime(&target_fs, epoch).is_ok() {
                     ctrl.write_reply(
                         format!("213 Modify={}; {target_v}\r\n", stamp.trim()).as_bytes(),
                     )
@@ -780,7 +778,9 @@ async fn serve_ftp_conn(tcp: TcpStream, shared: Arc<FtpShared>) -> std::io::Resu
                     };
                     let target_v = normalize_virtual(&cwd, path_part.trim());
                     let target_fs = map_to_fs(&shared.cfg.root, &target_v);
-                    if sshboss_platform::set_local_permissions(&target_fs, mode & 0o7777).is_ok() {
+                    if sshboss_platform::terminal::set_local_permissions(&target_fs, mode & 0o7777)
+                        .is_ok()
+                    {
                         ctrl.write_reply(b"200 SITE CHMOD command successful.\r\n")
                             .await?;
                     } else {
@@ -794,8 +794,9 @@ async fn serve_ftp_conn(tcp: TcpStream, shared: Arc<FtpShared>) -> std::io::Resu
                     if let Some(epoch) = parse_compact_utc(stamp.trim()) {
                         let target_v = normalize_virtual(&cwd, path_part.trim());
                         let target_fs = map_to_fs(&shared.cfg.root, &target_v);
-                        let ft = FileTime::from_unix_time(epoch, 0);
-                        if filetime::set_file_mtime(&target_fs, ft).is_ok() {
+                        if sshboss_platform::terminal::set_local_file_mtime(&target_fs, epoch)
+                            .is_ok()
+                        {
                             ctrl.write_reply(b"200 SITE UTIME ok.\r\n").await?;
                             continue;
                         }

@@ -11,7 +11,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
-use filetime::FileTime;
 use russh::keys::PublicKey;
 use russh::server::{Auth, ChannelOpenHandle, Msg, Session, VerifiedPublicKey};
 use russh::{Channel, ChannelId, ChannelStream, Pty};
@@ -674,13 +673,16 @@ fn apply_attrs_to_path(path: &Path, attrs: &SftpWireAttrs) -> std::io::Result<()
         f.set_len(attrs.size)?;
     }
     if (attrs.flags & SSH_FILEXFER_ATTR_PERMISSIONS) != 0 {
-        sshboss_platform::set_local_permissions(path, attrs.permissions & 0o7777)
+        sshboss_platform::terminal::set_local_permissions(path, attrs.permissions & 0o7777)
             .map_err(std::io::Error::other)?;
     }
     if (attrs.flags & SSH_FILEXFER_ATTR_ACMODTIME) != 0 {
-        let at = FileTime::from_unix_time(attrs.atime as i64, 0);
-        let mt = FileTime::from_unix_time(attrs.mtime as i64, 0);
-        filetime::set_file_times(path, at, mt)?;
+        sshboss_platform::terminal::set_local_file_times(
+            path,
+            attrs.atime as i64,
+            attrs.mtime as i64,
+        )
+        .map_err(std::io::Error::other)?;
     }
     Ok(())
 }
@@ -693,10 +695,16 @@ fn apply_attrs_to_file(file: &File, path_fallback: &Path, attrs: &SftpWireAttrs)
         sshboss_platform::gui_os::set_file_handle_mode(file, attrs.permissions & 0o7777)?;
     }
     if (attrs.flags & SSH_FILEXFER_ATTR_ACMODTIME) != 0 {
-        let at = FileTime::from_unix_time(attrs.atime as i64, 0);
-        let mt = FileTime::from_unix_time(attrs.mtime as i64, 0);
-        if filetime::set_file_handle_times(file, Some(at), Some(mt)).is_err() {
-            filetime::set_file_times(path_fallback, at, mt)?;
+        let times = std::fs::FileTimes::new()
+            .set_accessed(UNIX_EPOCH + Duration::from_secs(attrs.atime as u64))
+            .set_modified(UNIX_EPOCH + Duration::from_secs(attrs.mtime as u64));
+        if file.set_times(times).is_err() {
+            sshboss_platform::terminal::set_local_file_times(
+                path_fallback,
+                attrs.atime as i64,
+                attrs.mtime as i64,
+            )
+            .map_err(std::io::Error::other)?;
         }
     }
     Ok(())
@@ -1022,7 +1030,7 @@ async fn serve_fs_sftp(
                 match std::fs::create_dir(&fs_path) {
                     Ok(()) => {
                         if (attrs.flags & SSH_FILEXFER_ATTR_PERMISSIONS) != 0 {
-                            let _ = sshboss_platform::set_local_permissions(
+                            let _ = sshboss_platform::terminal::set_local_permissions(
                                 &fs_path,
                                 attrs.permissions & 0o7777,
                             );
