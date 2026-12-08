@@ -248,13 +248,13 @@ A running instance publishes an authenticated loopback channel (`<config dir>/.i
 
 **Area:** Automation · **Status:** partial
 
-Every action the page can take is an API envelope, and the automation channel dispatches that envelope unchanged (docs/automation-channel.md). A literal name now resolves at run time: `automation_script::ACTIONS` maps sixteen action names to the method and route that perform each, `parse_line` turns `open-tab session='{...}'` into the request, and `POST /api/automation/run` runs the result through the same dispatcher the page uses, so a name is a demand on the API and not a second, privileged path.
+Every action the page can take is an API envelope, and the automation channel dispatches that envelope unchanged (docs/automation-channel.md). A literal name now resolves at run time: `automation_script::ACTIONS` maps sixteen action names to the method and route that perform each, `parse_line` turns `open-tab session='{...}'` into the request, and `POST /api/automation/run` runs the result through the same dispatcher the page uses, so a name is a demand on the API and not a second, privileged path. Since audit 376d5f5 (O11), `every_named_automation_action_runs_against_its_fixture_and_answers_its_route` dispatches every one of the sixteen actions in `automation_script::ACTIONS` through `dispatch_automation_async` against populated backing state and a live loopback WebDAV server (`open-tab`, `list-remote`, queued transfer pause/resume/clear, `close-tab`, `sessions`, `hostkeys`, `pending-shares`, `logs`, `status` and vault setup/unlock/lock) and asserts each route's own answer plus set equality against `ACTIONS`.
 
-**Next:** What a name means is still a route, not a GUI gesture: there is no way to express "press this button" beyond the route the button posts, and no case per action against a session-backed route on a packaged instance - the vocabulary's own cases prove that a line becomes the request the service dispatches, and the service's cases prove the routes answer. The name list is exercised as a whole (every entry must be a route the service dispatches, and the document and the resolver must be the same list) rather than one case per name, and aliases, abbreviations and argument completion are not implemented. The prior acceptance asked for a name to be resolved only when a script is shown to need it; that was decided in favour of resolving names, and what is left is the per-command evidence.
+**Next:** What a name means is still a route, not a GUI gesture: there is no way to express "press this button" beyond the route the button posts, no packaged-window smoke drives `/api/automation/run` over the `.instance-ipc` loopback socket end to end, and aliases, abbreviations and argument completion are deliberately not planned.
 
 **Acceptance criteria:**
 
-- [ ] One case per action that dispatches it against a fixture and asserts the route's own answer, not only that the name resolves.
+- [ ] Drive `/api/automation/run` through a packaged desktop window's `.instance-ipc` socket if end-to-end packaged script execution is required.
 - [ ] Aliases, abbreviations and completion are not planned; a caller that needs them can resolve the name itself from the documented list.
 
 ## automation.xml-action-log
@@ -618,11 +618,11 @@ A row cites a case through a suite key that names its file. A case in a file no 
 | `sshboss-i18n` | 13 | 13 | 0 (0) |
 | `sshboss-platform` | 99 | 63 | 36 (7) |
 | `sshboss-proto` | 132 | 58 | 74 (14) |
-| `sshboss-service` | 317 | 304 | 13 (2) |
+| `sshboss-service` | 318 | 305 | 13 (2) |
 | `sshboss-tauri` | 14 | 7 | 7 (2) |
 | `sshboss-terminal` | 34 | 34 | 0 (0) |
 | `sshboss-types` | 3 | 0 | 3 (1) |
-| **Total** | 882 | 646 | 236 (49) |
+| **Total** | 883 | 647 | 236 (49) |
 
 ## Cross-cutting release gate
 

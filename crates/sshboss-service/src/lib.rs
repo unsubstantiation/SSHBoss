@@ -18790,6 +18790,254 @@ mod tests {
         assert_eq!(reply.status, 400, "{}", reply.payload);
     }
 
+    /// Audit 376d5f5, O11: every named action in `automation_script::ACTIONS`
+    /// runs through `dispatch_automation_async` -> `POST /api/automation/run`
+    /// against its real backing state (including a live loopback WebDAV server
+    /// for `open-tab`, `list-remote`, queued transfer control and `close-tab`)
+    /// and asserts the route's own answer.
+    #[tokio::test]
+    async fn every_named_automation_action_runs_against_its_fixture_and_answers_its_route() {
+        use std::collections::BTreeSet;
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        struct Server(std::process::Child);
+        impl Drop for Server {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests");
+        let python = if Path::new("/usr/bin/python3").exists() {
+            "/usr/bin/python3"
+        } else {
+            "python"
+        };
+        let mut child = Command::new(python)
+            .arg(tests.join("TestDavServer.py"))
+            .env("SSHBOSS_TEST_PORT", "0")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the WebDAV fixture starts");
+        let mut ready = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        let port: u16 = ready
+            .trim()
+            .strip_prefix("READY ")
+            .expect("the fixture names its port")
+            .parse()
+            .unwrap();
+        let _server = Server(child);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tmp.path().join("config");
+        let local_dir = tmp.path().join("local");
+        std::fs::create_dir_all(&local_dir).unwrap();
+        let staged_file = local_dir.join("staged-share.txt");
+        std::fs::write(&staged_file, b"automation upload bytes").unwrap();
+        let manifest = ops::record_shell_upload_manifest(&config_dir, std::slice::from_ref(&staged_file))
+            .expect("pending shell manifest");
+        let manifest_id = manifest["id"].as_str().expect("manifest id").to_string();
+
+        let svc = CommanderService::new(config_dir.clone(), Arc::new(NativeLocalFs::new()));
+        let mut seen_actions: BTreeSet<String> = BTreeSet::new();
+        let run_lines = |svc: CommanderService, lines: Vec<String>| async move {
+            let wire = serde_json::to_string(&ApiEnvelope {
+                method: "POST".into(),
+                path: "/api/automation/run".into(),
+                body: json!({ "lines": lines }),
+            })
+            .unwrap();
+            let (status, raw) = svc.dispatch_automation_async(&wire).await;
+            assert_eq!(status, 200, "{raw}");
+            let outer: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(outer["status"], 200, "{outer}");
+            assert_eq!(outer["payload"]["success"], true, "{outer}");
+            outer["payload"]["results"].as_array().unwrap().clone()
+        };
+
+        // 1. vault-status, vault-unlock, status, pending-shares.
+        let batch1 = run_lines(
+            svc.clone(),
+            vec![
+                "vault-status".into(),
+                "vault-unlock password='correct horse battery staple'".into(),
+                "vault-status".into(),
+                "status".into(),
+                "pending-shares".into(),
+            ],
+        )
+        .await;
+        for r in &batch1 {
+            seen_actions.insert(r["action"].as_str().unwrap().to_string());
+        }
+        assert_eq!(batch1[0]["payload"]["vault"], "setup_required", "{batch1:?}");
+        assert_eq!(batch1[1]["payload"]["success"], true, "{batch1:?}");
+        assert_eq!(batch1[2]["payload"]["vault"], "unlocked", "{batch1:?}");
+        assert_eq!(batch1[3]["payload"]["binary"], "sshboss", "{batch1:?}");
+        assert_eq!(batch1[3]["payload"]["connected"], false, "{batch1:?}");
+        assert_eq!(batch1[4]["payload"]["pending"][0]["id"], manifest_id, "{batch1:?}");
+
+        // Seed one saved site and one cached SSH host key so `sessions` and
+        // `hostkeys` return populated records rather than empty arrays.
+        let saved = svc.dispatch(ApiEnvelope {
+            method: "POST".into(),
+            path: "/api/sessions/save".into(),
+            body: json!({
+                "name": "dav-fixture",
+                "session": {
+                    "protocol": "dav",
+                    "host": "127.0.0.1",
+                    "port": port,
+                    "username": "testuser"
+                }
+            }),
+        });
+        assert_eq!(saved.status, 200, "{}", saved.payload);
+        let added_key = svc.dispatch(ApiEnvelope {
+            method: "POST".into(),
+            path: "/api/hostkeys".into(),
+            body: json!({
+                "action": "add",
+                "host": "ssh.example.test",
+                "port": 2222,
+                "key_type": "ssh-ed25519",
+                "fingerprint": "SHA256:0123456789abcdef0123456789abcdef0123456789a"
+            }),
+        });
+        assert_eq!(added_key.status, 200, "{}", added_key.payload);
+
+        // 2. sessions, hostkeys, list-local, open-tab (live WebDAV), queue-pause.
+        let batch2 = run_lines(
+            svc.clone(),
+            vec![
+                "sessions".into(),
+                "hostkeys".into(),
+                format!("list-local path='{}'", local_dir.to_string_lossy()),
+                format!(
+                    "open-tab session='{{\"protocol\":\"dav\",\"host\":\"127.0.0.1\",\"port\":{port},\"username\":\"testuser\",\"password\":\"testpass\"}}'"
+                ),
+                "queue-pause".into(),
+            ],
+        )
+        .await;
+        for r in &batch2 {
+            seen_actions.insert(r["action"].as_str().unwrap().to_string());
+        }
+        assert!(
+            batch2[0]["payload"]["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["name"] == "dav-fixture"),
+            "{batch2:?}"
+        );
+        assert!(
+            batch2[1]["payload"]["entries"]
+                .to_string()
+                .contains("ssh.example.test:2222"),
+            "{batch2:?}"
+        );
+        assert!(
+            batch2[2]["payload"]["entries"]
+                .to_string()
+                .contains("staged-share.txt"),
+            "{batch2:?}"
+        );
+        assert_eq!(batch2[3]["payload"]["tab"]["connected"], true, "{batch2:?}");
+        let tab_id = batch2[3]["payload"]["tab"]["id"].as_u64().expect("open tab id");
+        assert_eq!(batch2[4]["payload"]["success"], true, "{batch2:?}");
+
+        // Queue a real upload to the live WebDAV server while the queue is paused.
+        let queued = svc
+            .dispatch_async(ApiEnvelope {
+                method: "POST".into(),
+                path: "/api/transfer/upload".into(),
+                body: json!({
+                    "tab": tab_id,
+                    "local_dir": local_dir,
+                    "remote_dir": "/",
+                    "names": ["staged-share.txt"]
+                }),
+            })
+            .await;
+        assert_eq!(queued.status, 200, "{}", queued.payload);
+
+        // 3. transfers (observing the paused queued task), then queue-resume.
+        let batch3 = run_lines(
+            svc.clone(),
+            vec!["transfers".into(), "queue-resume".into()],
+        )
+        .await;
+        for r in &batch3 {
+            seen_actions.insert(r["action"].as_str().unwrap().to_string());
+        }
+        assert_eq!(batch3[0]["payload"]["paused"], true, "{batch3:?}");
+        assert_eq!(batch3[0]["payload"]["transfers"].as_array().unwrap().len(), 1, "{batch3:?}");
+        assert_eq!(batch3[0]["payload"]["transfers"][0]["status"], "Queued", "{batch3:?}");
+        assert_eq!(batch3[1]["payload"]["success"], true, "{batch3:?}");
+
+        wait_for_task(&svc, "Completed").await;
+        for _ in 0..200 {
+            if !svc.queue.has_unfinished_work() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        // 4. list-remote (reading back the uploaded file over live WebDAV),
+        // queue-clear, transfers, logs, close-tab, status, vault-lock, vault-status.
+        let batch4 = run_lines(
+            svc.clone(),
+            vec![
+                format!("list-remote tab={tab_id} path=/"),
+                "queue-clear".into(),
+                "transfers".into(),
+                "logs".into(),
+                format!("close-tab tab={tab_id}"),
+                "status".into(),
+                "vault-lock".into(),
+                "vault-status".into(),
+            ],
+        )
+        .await;
+        for r in &batch4 {
+            seen_actions.insert(r["action"].as_str().unwrap().to_string());
+        }
+        assert!(
+            batch4[0]["payload"]["entries"]
+                .to_string()
+                .contains("staged-share.txt"),
+            "live WebDAV listing holds the uploaded file: {batch4:?}"
+        );
+        assert_eq!(batch4[1]["payload"]["success"], true, "{batch4:?}");
+        assert_eq!(batch4[2]["payload"]["paused"], false, "{batch3:?}");
+        assert!(batch4[2]["payload"]["transfers"].as_array().unwrap().is_empty(), "{batch4:?}");
+        assert!(
+            batch4[3]["payload"]["logs"]
+                .to_string()
+                .contains("Connection completed successfully."),
+            "{batch4:?}"
+        );
+        assert_eq!(batch4[4]["status"], 200, "{batch4:?}");
+        assert_eq!(batch4[5]["payload"]["connected"], false, "{batch4:?}");
+        assert!(batch4[5]["payload"]["tabs"].as_array().unwrap().is_empty(), "{batch4:?}");
+        assert_eq!(batch4[6]["payload"]["success"], true, "{batch4:?}");
+        assert_eq!(batch4[7]["payload"]["vault"], "locked", "{batch4:?}");
+
+        let expected: BTreeSet<String> = crate::automation_script::ACTIONS
+            .iter()
+            .map(|a| a.name.to_string())
+            .collect();
+        assert_eq!(
+            seen_actions, expected,
+            "every named action in automation_script::ACTIONS must be exercised"
+        );
+    }
+
     /// The page's reorder controls post to `/api/queue/priority`, and nothing
     /// drove that route against a real queue: `Queue::prioritize` existed with no
     /// case of its own. This queues three moves, holds the queue paused, and asks

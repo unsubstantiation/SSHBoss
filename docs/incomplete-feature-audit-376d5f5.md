@@ -369,3 +369,30 @@ ASCII/binary presets, automatic per-item host+mask matching, stored-site
 `transfer.ascii-automatic` and `transfer.presets`. Validation: the pull
 request lane (`engine-script`), Debian, Windows and Android host jobs.
 
+### O11 - per-action automation script execution against session-backed state
+
+Reading `crates/sshboss-service/src/automation_script.rs`,
+`docs/automation-channel.md` and `automation.literal-gui-command`'s own
+`acceptance` confirms that aliases, abbreviations and argument completion
+are deliberately excluded by design (`lookup` resolves exact case-insensitive
+names in `ACTIONS` so script tokens never collide as new actions are added,
+and callers wanting completion read the documented 16-action vocabulary).
+What remained open was per-action runtime evidence through the automation
+runner rather than parser-only resolution.
+
+`every_named_automation_action_runs_against_its_fixture_and_answers_its_route`
+in `crates/sshboss-service/src/lib.rs` starts loopback `TestDavServer.py`,
+seeds a pending shell-upload manifest, a saved session and an SSH host-key
+record, and drives all sixteen actions in `automation_script::ACTIONS`
+(`vault-status`, `vault-unlock`, `status`, `pending-shares`, `sessions`,
+`hostkeys`, `list-local`, `open-tab`, `queue-pause`, `transfers`,
+`queue-resume`, `list-remote`, `queue-clear`, `logs`, `close-tab` and
+`vault-lock`) through `CommanderService::dispatch_automation_async` ->
+`POST /api/automation/run`, asserting each route's own answer and checking
+set equality between the executed actions and `automation_script::ACTIONS`.
+`automation.literal-gui-command` stays `partial` because names still address
+API routes rather than GUI gestures and no packaged-window smoke drives
+`/api/automation/run` over `.instance-ipc`. Validation: the pull request
+lane (`service`), Debian, Windows and Android host jobs.
+
+

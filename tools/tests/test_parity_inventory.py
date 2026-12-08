@@ -2196,6 +2196,26 @@ class SuiteRegistryTest(unittest.TestCase):
         audit = (ROOT / "docs/incomplete-feature-audit-376d5f5.md").read_text(encoding="utf-8")
         self.assertIn("### O12 -", audit)
 
+    def test_o11_every_named_automation_action_case_is_pinned(self):
+        """Audit 376d5f5, O11: every named action in ACTIONS is dispatched against its fixture."""
+        service_rs = (ROOT / "crates/sshboss-service/src/lib.rs").read_text(encoding="utf-8")
+        for needle in (
+            "async fn every_named_automation_action_runs_against_its_fixture_and_answers_its_route()",
+            "svc.dispatch_automation_async(&wire)",
+            "crate::automation_script::ACTIONS",
+            "seen_actions, expected",
+        ):
+            self.assertIn(needle, service_rs, needle)
+        inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        row = next(c for c in inventory["capabilities"] if c["id"] == "automation.literal-gui-command")
+        self.assertIn(
+            "every_named_automation_action_runs_against_its_fixture_and_answers_its_route",
+            row["checks"]["service"],
+        )
+        self.assertNotIn("what is left is the per-command evidence", row["gap"])
+        audit = (ROOT / "docs/incomplete-feature-audit-376d5f5.md").read_text(encoding="utf-8")
+        self.assertIn("### O11 -", audit)
+
 
 if __name__ == "__main__":
     unittest.main()
