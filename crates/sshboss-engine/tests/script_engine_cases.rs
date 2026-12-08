@@ -2632,7 +2632,7 @@ async fn test_literal_and_server_mode_preserve_percent_signs_and_pre_connect_swi
     std::fs::create_dir_all(&config_dir).unwrap();
 
     let mut cfg = test_config(&config_dir);
-    cfg.script_params = vec!["EXPANDED".to_string()];
+    cfg.parameters = vec!["EXPANDED".to_string()];
     let mut interp = ScriptInterpreter::new(cfg, in_memory_logger());
 
     let (ok, expanded_out) = run_line(&mut interp, "echo report-%1%.txt").await;
@@ -2653,7 +2653,7 @@ async fn test_literal_and_server_mode_preserve_percent_signs_and_pre_connect_swi
 
     let mut server_cfg = test_config(&config_dir);
     server_cfg.server_mode = true;
-    server_cfg.script_params = vec!["EXPANDED".to_string()];
+    server_cfg.parameters = vec!["EXPANDED".to_string()];
     let mut server_interp = ScriptInterpreter::new(server_cfg, in_memory_logger());
     let (ok, srv_out) = run_line(&mut server_interp, "echo report-%1%.txt").await;
     assert!(
