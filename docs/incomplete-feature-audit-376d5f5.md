@@ -429,8 +429,9 @@ while genuinely missing documents are created via `begin_write_uri` +
 `crates/sshboss-engine/src/transfer.rs` and the queue/service handlers in
 `crates/sshboss-service/src/{lib,queue}.rs` wire download append (requiring
 `accept_saf_publication_risk`, staging fresh bytes with `sf.append = false`
-before optional EOL conversion and SAF chunked append), allow upload append
-from staged granted files to SFTP/FTP, and keep verified `resume` refused
+before optional EOL conversion and SAF chunked append), refuse bridges whose
+`supports_chunked_write()` is `false` (`GRANTED_FOLDER_APPEND_UNSUPPORTED`),
+and keep verified `resume` refused
 (`VERIFIED_RESUME_UNSUPPORTED_FOR_GRANTED_FOLDERS`) because SAF offers no
 atomic checkpoint rename or conditional replace. Covered by
 `saf_chunked_append_streams_onto_existing_and_creates_missing_without_whole_reads`

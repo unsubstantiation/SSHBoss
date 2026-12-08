@@ -18957,7 +18957,7 @@ mod tests {
         assert!(
             batch2[1]["payload"]["entries"]
                 .to_string()
-                .contains("ssh.example.test:2222"),
+                .contains("ssh.example.test@2222"),
             "{batch2:?}"
         );
         assert!(
@@ -27208,14 +27208,13 @@ mod tests {
     /// and append across `LocalFs::append_from_file` without truncating
     /// existing documents (in binary and ASCII modes and when creating a
     /// missing target), require `accept_saf_publication_risk`, enforce the
-    /// combined `MAX_SAF_DOCUMENT_BYTES` cap, stage upload appends from a
-    /// granted folder to SFTP, and keep verified `resume` refused.
+    /// combined `MAX_SAF_DOCUMENT_BYTES` cap, refuse non-chunked bridges with
+    /// `GRANTED_FOLDER_APPEND_UNSUPPORTED`, and keep verified `resume` refused.
     #[tokio::test]
     async fn saf_session_append_downloads_in_binary_and_ascii_uploads_from_saf_and_enforces_risk_and_caps() {
         let _leak_lock = SAF_STAGE_LEAK_LOCK.lock().expect("saf stage lock");
         let tmp = tempfile::tempdir().unwrap();
         let bridge = Arc::new(MockBridge::with_file("log.txt", b"seed"));
-        bridge.add_file(&MockBridge::doc_uri("saf-tail.txt"), b"-from-saf");
         let svc = CommanderService::new(
             tmp.path().join("config"),
             Arc::new(NativeLocalFs::with_saf(bridge.clone())),
@@ -27225,7 +27224,6 @@ mod tests {
         session.add_file("/log.txt", b"-tail");
         session.add_file("/brand-new.txt", b"created-via-append");
         session.add_file("/mixed.txt", b"one\r\ntwo\n");
-        session.add_file("/saf-tail.txt", b"remote-head");
         let id = insert_remote_tab(&svc, session.clone(), SAF_GRANTED_DIR);
         let stages_before = saf_stage_names();
 
@@ -27352,26 +27350,43 @@ mod tests {
         );
         assert_eq!(bridge.bytes_of("log.txt").as_deref(), Some(b"seed-tail".as_slice()));
 
-        // 6. Upload append from a granted folder stages the granted file and
-        // appends onto the remote SFTP destination.
-        let uploaded = svc
+        // 6. A granted-folder bridge without chunked write support refuses
+        // download append with GRANTED_FOLDER_APPEND_UNSUPPORTED.
+        struct NonChunkedServiceSaf;
+        impl sshboss_platform::android::SafBridge for NonChunkedServiceSaf {
+            fn request_tree(&self) -> Result<Option<String>, PlatformError> { Ok(None) }
+            fn granted_trees(&self) -> Result<Vec<LocalRootEntry>, PlatformError> { Ok(Vec::new()) }
+            fn list_tree(&self, _u: &str) -> Result<Vec<FileEntry>, PlatformError> { Ok(Vec::new()) }
+            fn stat_uri(&self, u: &str) -> Result<FileEntry, PlatformError> { Err(PlatformError::UnsupportedUri(u.into())) }
+            fn read_uri_bytes(&self, u: &str) -> Result<Vec<u8>, PlatformError> { Err(PlatformError::UnsupportedUri(u.into())) }
+            fn write_uri_bytes(&self, _p: &str, _n: &str, _d: &[u8]) -> Result<String, PlatformError> { Ok(String::new()) }
+            fn mkdir_uri(&self, _p: &str, _n: &str) -> Result<String, PlatformError> { Ok(String::new()) }
+            fn delete_uri(&self, _u: &str) -> Result<(), PlatformError> { Ok(()) }
+            fn rename_uri(&self, _u: &str, _n: &str) -> Result<String, PlatformError> { Ok(String::new()) }
+        }
+        let non_chunked_svc = CommanderService::new(
+            tmp.path().join("config-non-chunked"),
+            Arc::new(NativeLocalFs::with_saf(Arc::new(NonChunkedServiceSaf))),
+        );
+        let non_chunked_id = insert_remote_tab(&non_chunked_svc, session.clone(), SAF_GRANTED_DIR);
+        let non_chunked_refused = non_chunked_svc
             .dispatch_async(ApiEnvelope {
                 method: "POST".into(),
-                path: "/api/transfer/upload".into(),
+                path: "/api/transfer/download".into(),
                 body: json!({
-                    "tab": id,
+                    "tab": non_chunked_id,
                     "local_dir": SAF_GRANTED_DIR,
                     "remote_dir": "/",
-                    "names": ["saf-tail.txt"],
-                    "append": true
+                    "names": ["brand-new.txt"],
+                    "append": true,
+                    "accept_saf_publication_risk": true
                 }),
             })
             .await;
-        assert_eq!(uploaded.status, 200, "{}", uploaded.payload);
-        wait_for_task(&svc, "Completed").await;
+        assert_eq!(non_chunked_refused.status, 400, "{}", non_chunked_refused.payload);
         assert_eq!(
-            session.bytes_of("/saf-tail.txt").as_deref(),
-            Some(b"remote-head-from-saf".as_slice())
+            non_chunked_refused.payload["error"],
+            GRANTED_FOLDER_APPEND_UNSUPPORTED
         );
 
         // 7. Verified resume remains refused for granted folders.
