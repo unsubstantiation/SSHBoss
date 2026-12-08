@@ -45,14 +45,6 @@ REQUIRED_GAP_IDS = {
 }
 
 CASE_SOURCES = {
-    "unit": "source/linux/tests/UnitTest.cpp",
-    "script": "source/linux/tests/ScriptTest.py",
-    "live-sftp": "source/linux/tests/LiveSftpTest.py",
-    "live-tunnel": "source/linux/tests/LiveTunnelTest.py",
-    "live-s3": "source/linux/tests/LiveS3Test.py",
-    "live-dav": "source/linux/tests/LiveDavTest.py",
-    "live-curl": "source/linux/tests/LiveCurlTest.py",
-    "live-scp": "source/linux/tests/LiveScpTest.py",
     "gui": "source/gui/tests/ClientTest.js",
     "gui-localization": "source/gui/tests/LocalizationTest.js",
     "translation-tests": "tools/tests/test_translations.py",
@@ -228,6 +220,7 @@ CASE_SOURCES = {
     # while the cases that pin them ran three times per merge.
     "engine-vault-staging": "crates/sshboss-engine/src/vault_staging.rs",
     "engine-vault-material": "crates/sshboss-engine/src/vault_material.rs",
+    "engine-cross-language": "crates/sshboss-engine/tests/cross_language_sessions.rs",
     "engine-xml": "crates/sshboss-engine/src/xml_log.rs",
     # Conditional text uploads exercised through the WebDAV protocol.
     "engine-dav-ascii": "crates/sshboss-engine/tests/conditional_ascii_upload.rs",
@@ -541,7 +534,7 @@ def check_capabilities(inventory, errors, root=ROOT):
                                "platform-windows-acl", "platform-linux", "platform-saf", "platform-signals", "platform-console", "proto-ssh", "proto-ftp",
                                "proto-dav-s3", "proto-webdav", "proto-hostkey", "proto-scp",
                                "engine-kerberos", "engine-sftp", "engine-watcher", "engine-xml", "engine-script-unit", "i18n-plurals", "engine-dav-ascii", "engine-ftp-ascii", "engine-conditional-resume", "engine-scp", "engine-script", "engine-editor",
-                               "engine-sync", "vault-password", "service-tabs",
+                               "engine-sync", "engine-cross-language", "engine-vault-staging", "engine-vault-material", "backup", "vault-password", "service-tabs",
                                "service-share", "service-monitor", "service-queue",
                                "shell-bridge"):
                     # A cited case must be a #[test]/#[tokio::test] function,

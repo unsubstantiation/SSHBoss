@@ -218,14 +218,14 @@ class InventoryTests(unittest.TestCase):
         base = {"id": "sftp.example", "area": "SFTP", "status": "verified",
                 "notes": "A narrowly checked behavior",
                 "source": ["crates/sshboss-proto/src/sftp.rs"],
-                "checks": {"live-sftp": ["test_open_with_a_wrong_password_is_refused"]},
-                "verified_on": {"linux": ["live-sftp"]}}
+                "checks": {"engine-sftp": ["test_chmod_symbolic_mode_recurses_over_directories_and_files"]},
+                "verified_on": {"linux": ["engine-sftp"]}}
         errors = []
         check_capabilities({"features": [{"name": "SFTP"}],
                             "capabilities": [base]}, errors)
         self.assertEqual(errors, [])
-        row = dict(base, verified_on={"linux": ["live-sftp"],
-                                      "windows": ["live-sftp", "unit"]})
+        row = dict(base, verified_on={"linux": ["engine-sftp"],
+                                      "windows": ["engine-sftp", "engine-script"]})
         errors = []
         check_capabilities({"features": [{"name": "SFTP"}],
                             "capabilities": [row]}, errors)
@@ -233,16 +233,16 @@ class InventoryTests(unittest.TestCase):
                             "cases" in error for error in errors), errors)
         row = dict(
             base,
-            checks={"live-sftp": ["test_open_with_a_wrong_password_is_refused"],
-                    "unit": ["TestScpHeaderNamesCannotTraverse"]},
-            verified_on={"linux": ["live-sftp", "unit"],
-                         "windows": ["live-sftp"]})
+            checks={"engine-sftp": ["test_chmod_symbolic_mode_recurses_over_directories_and_files"],
+                    "engine-script": ["test_script_parameters"]},
+            verified_on={"linux": ["engine-sftp", "engine-script"],
+                         "windows": ["engine-sftp"]})
         errors = []
         check_capabilities({"features": [{"name": "SFTP"}],
                             "capabilities": [row]}, errors)
         self.assertEqual(errors, [])
-        row = dict(row, verified_on={"linux": ["live-sftp"],
-                                     "windows": ["live-sftp"]})
+        row = dict(row, verified_on={"linux": ["engine-sftp"],
+                                     "windows": ["engine-sftp"]})
         errors = []
         check_capabilities({"features": [{"name": "SFTP"}],
                             "capabilities": [row]}, errors)
@@ -252,8 +252,8 @@ class InventoryTests(unittest.TestCase):
     def test_capability_matrix_cannot_lose_areas_or_invent_evidence(self):
         valid = {"id": "sftp.example", "area": "SFTP", "status": "verified",
                  "notes": "A narrowly checked behavior", "source": ["crates/sshboss-proto/src/sftp.rs"],
-                 "checks": {"live-sftp": ["test_open_with_a_wrong_password_is_refused"]},
-                 "verified_on": {"linux": ["live-sftp"]}}
+                 "checks": {"engine-sftp": ["test_chmod_symbolic_mode_recurses_over_directories_and_files"]},
+                 "verified_on": {"linux": ["engine-sftp"]}}
         inventory = {"features": [{"name": "SFTP"}],
                      "capabilities": [valid]}
         errors = []
@@ -263,9 +263,9 @@ class InventoryTests(unittest.TestCase):
                 ({"id": "oops"}, "Invalid capability id"),
                 ({"area": "made-up"}, "unknown feature area"),
                 ({"source": ["../../etc/passwd"]}, "implementation source does not exist"),
-                ({"checks": {"live-sftp": ["test_a_made_up_test"]}},
+                ({"checks": {"engine-sftp": ["test_a_made_up_test"]}},
                  "has no test case"),
-                ({"checks": {"script": ["test_batch_modes"]}},
+                ({"checks": {"engine-script": ["test_script_parameters"]}},
                  "names suites without named cases"),
                 ({"checks": {}}, "verified without a test case"),
                 ({"status": "partial", "checks": {}, "verified_on": {}},
@@ -385,8 +385,8 @@ class InventoryTests(unittest.TestCase):
             self.assertIn('| `' + row['id'] + '` |', report)
             for path in row.get('source', []):
                 self.assertIn('(../' + path + ')', report)
-        self.assertIn('UnitTest.cpp#L', report)
-        self.assertIn('LiveSftpTest.py#L', report)
+        self.assertIn('sftp_live_cases.rs#L', report)
+        self.assertIn('cross_language_sessions.rs#L', report)
         self.assertIn('Evidence suite registry', report)
 
     def test_gap_plan_drift_fails_the_default_check(self):
@@ -461,56 +461,43 @@ class InventoryTests(unittest.TestCase):
                       for record in platforms.values())
         self.assertGreater(flagged, 0)
         self.assertEqual(report.count("Not runnable on"), flagged)
-        # The suites the audit found unrunnable are flagged on every platform.
-        # The Python GUI suites and `live-desktop` are absent: they drove the
-        # retired HTTP host and its `sshboss_gui` shim, so they no longer exist
-        # to be runnable or not.
+        # Platform-gated suites remain flagged where they do not run, while
+        # the retired C++ and Python CLI suites (`unit`, `script`, `live-*`,
+        # `live-desktop` and the Python GUI suites) have been removed from
+        # CASE_SOURCES, the suite registry and disk.
         for suite in ("unit", "script", "live-sftp", "live-scp", "live-s3",
                       "live-dav", "live-curl", "live-tunnel"):
+            self.assertNotIn(suite, checker.CASE_SOURCES)
             for platform, record in platforms.items():
-                self.assertIn(suite, record.get("not_runnable", {}),
-                              suite + " reads as runnable on " + platform)
+                self.assertNotIn(suite, record.get("suites", {}),
+                                 suite + " still registered on " + platform)
+                self.assertNotIn(suite, record.get("not_runnable", {}),
+                                 suite + " still flagged on " + platform)
 
-    def test_a_suite_that_runs_nowhere_can_only_be_a_pointer(self):
-        """A citation is a claim that a suite ran somewhere.
+    def test_no_registered_suite_runs_nowhere(self):
+        """Every registered suite runs on at least one shipped platform.
 
-        Eight registered suites are flagged not runnable on every platform the
-        ledger ships on: the retired C++ and Python-CLI harnesses and the seven
-        argv-driven `live-*` suites, which all need a `sshboss` binary this
-        GUI-only distribution does not build. A row may still name their cases -
-        that is how the ledger records what would cover it once a suite runs
-        again - but its own text has to say the case never ran, because the
-        generated plan prints the citation next to the notes and a reader cannot
-        tell a pointer from evidence any other way.
+        The retired C++ (`UnitTest.cpp`) and Python CLI (`ScriptTest.py`,
+        `Live*Test.py`) harnesses ran nowhere and have been removed along with
+        their last five pointer citations. Every suite still registered in the
+        ledger executes on at least one platform job.
         """
-        import re
         inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding='utf-8'))
         platforms = inventory["verification"]["platforms"]
         registered = set().union(*(set(record["suites"]) for record in platforms.values()))
         dead = {suite for suite in registered
                 if all(suite in record.get("not_runnable", {}) or suite not in record["suites"]
                        for record in platforms.values())}
-        self.assertEqual(sorted(dead), ["live-curl", "live-dav", "live-s3", "live-scp",
-                                        "live-sftp", "live-tunnel", "script", "unit"])
-        entries = (list(inventory["commands"].values()) + inventory["features"] +
-                   inventory.get("sshboss_additions", []) + inventory["capabilities"])
-        citing = 0
-        for entry in entries:
-            label = entry.get("name") or entry.get("id") or "?"
-            cited = sorted(set(entry.get("checks", {})) & dead)
-            if not cited:
-                continue
-            citing += 1
-            self.assertTrue(
-                re.search(r"pointer|not evidence|no runnable evidence|"
-                          r"no platform has runnable evidence", str(entry.get("notes", ""))),
-                label + " cites " + ", ".join(cited) + ", which run nowhere, "
-                "without saying so in its own notes")
-        # Five entries still cite one (nine before audit 376d5f5's O4 verified
-        # the etag and lock additions, and seven before O12 replaced the two
-        # live-dav preset pointers with engine-script); the floor leaves room
-        # for the next verifications.
-        self.assertGreaterEqual(citing, 5, "the retired suites stopped being cited at all")
+        self.assertEqual(sorted(dead), [])
+        for rel in ("source/linux/tests/UnitTest.cpp",
+                    "source/linux/tests/ScriptTest.py",
+                    "source/linux/tests/LiveSftpTest.py",
+                    "source/linux/tests/LiveScpTest.py",
+                    "source/linux/tests/LiveDavTest.py",
+                    "source/linux/tests/LiveS3Test.py",
+                    "source/linux/tests/LiveCurlTest.py",
+                    "source/linux/tests/LiveTunnelTest.py"):
+            self.assertFalse((ROOT / rel).exists(), rel + " should be retired")
 
     def test_the_kerberos_citation_points_at_a_step_the_job_really_runs(self):
         """A run number is not a citation, and the fixture that earned it exists.
@@ -1021,7 +1008,7 @@ class InventoryTests(unittest.TestCase):
                                               "synthetic frames", "device-only"),
             "platform.linux-file-events": ("What ran, and where:", "inotify",
                                            "watch budget", "device-only"),
-            "platform.posix-runtime-services": ("as a pointer, not as evidence",
+            "platform.posix-runtime-services": ("what ran is the Rust side",
                                                 "no compositor involved", "device-only"),
         }
         for row_id, fragments in surfaces.items():
