@@ -2470,7 +2470,7 @@ async fn s3_copy_object_http_200_embedded_error_and_broken_version_pagination_fa
     ] {
         *mode.lock().await = scenario;
         let err = session
-            .list_object_versions("/alpha-bucket/doc.txt")
+            .list_versions("/alpha-bucket/doc.txt")
             .await
             .expect_err("broken version pagination must fail closed")
             .to_string();
