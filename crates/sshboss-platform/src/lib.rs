@@ -3701,7 +3701,19 @@ mod tests {
         );
 
         // 6. A bridge without chunked write support fails closed.
-        let non_chunked = NativeLocalFs::with_saf(std::sync::Arc::new(MockSaf::default()));
+        struct NonChunkedSaf;
+        impl android::SafBridge for NonChunkedSaf {
+            fn request_tree(&self) -> Result<Option<String>, PlatformError> { Ok(None) }
+            fn granted_trees(&self) -> Result<Vec<LocalRootEntry>, PlatformError> { Ok(Vec::new()) }
+            fn list_tree(&self, _u: &str) -> Result<Vec<FileEntry>, PlatformError> { Ok(Vec::new()) }
+            fn stat_uri(&self, u: &str) -> Result<FileEntry, PlatformError> { Err(PlatformError::UnsupportedUri(u.into())) }
+            fn read_uri_bytes(&self, u: &str) -> Result<Vec<u8>, PlatformError> { Err(PlatformError::UnsupportedUri(u.into())) }
+            fn write_uri_bytes(&self, _p: &str, _n: &str, _d: &[u8]) -> Result<String, PlatformError> { Ok(String::new()) }
+            fn mkdir_uri(&self, _p: &str, _n: &str) -> Result<String, PlatformError> { Ok(String::new()) }
+            fn delete_uri(&self, _u: &str) -> Result<(), PlatformError> { Ok(()) }
+            fn rename_uri(&self, _u: &str, _n: &str) -> Result<String, PlatformError> { Ok(String::new()) }
+        }
+        let non_chunked = NativeLocalFs::with_saf(std::sync::Arc::new(NonChunkedSaf));
         assert!(!non_chunked.supports_saf_append());
         let unsupported = non_chunked
             .append_from_file(
