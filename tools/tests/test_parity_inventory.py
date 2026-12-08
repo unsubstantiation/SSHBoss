@@ -2216,6 +2216,36 @@ class SuiteRegistryTest(unittest.TestCase):
         audit = (ROOT / "docs/incomplete-feature-audit-376d5f5.md").read_text(encoding="utf-8")
         self.assertIn("### O11 -", audit)
 
+    def test_o10_saf_chunked_append_and_resume_refusal_are_pinned(self):
+        """Audit 376d5f5, O10: chunked SAF append is wired while verified resume stays refused."""
+        platform_rs = (ROOT / "crates/sshboss-platform/src/lib.rs").read_text(encoding="utf-8")
+        for needle in (
+            "fn supports_saf_append(&self) -> bool",
+            "fn append_from_file(&self, staged_path: &Path, dest: &str) -> Result<u64, PlatformError>",
+            "fn saf_chunked_append_streams_onto_existing_and_creates_missing_without_whole_reads()",
+        ):
+            self.assertIn(needle, platform_rs, needle)
+        transfer_rs = (ROOT / "crates/sshboss-engine/src/transfer.rs").read_text(encoding="utf-8")
+        self.assertIn("pub fn append_staged_file_to_saf(", transfer_rs)
+        service_rs = (ROOT / "crates/sshboss-service/src/lib.rs").read_text(encoding="utf-8")
+        self.assertIn(
+            "async fn saf_session_append_downloads_in_binary_and_ascii_uploads_from_saf_and_enforces_risk_and_caps()",
+            service_rs,
+        )
+        self.assertNotIn("VERIFIED_RESUME_OR_APPEND_UNSUPPORTED_FOR_GRANTED_FOLDERS", service_rs)
+        inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        row = next(c for c in inventory["capabilities"] if c["id"] == "platform.android-saf-session-transfers")
+        self.assertIn(
+            "saf_chunked_append_streams_onto_existing_and_creates_missing_without_whole_reads",
+            row["checks"]["platform-saf"],
+        )
+        self.assertIn(
+            "saf_session_append_downloads_in_binary_and_ascii_uploads_from_saf_and_enforces_risk_and_caps",
+            row["checks"]["service"],
+        )
+        audit = (ROOT / "docs/incomplete-feature-audit-376d5f5.md").read_text(encoding="utf-8")
+        self.assertIn("### O10 -", audit)
+
 
 if __name__ == "__main__":
     unittest.main()

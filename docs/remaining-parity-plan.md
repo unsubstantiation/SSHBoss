@@ -481,7 +481,7 @@ Copies stage or stream through LocalFs with existing conflict policies and expli
 
 **Area:** Packaging/platforms · **Status:** partial
 
-Copies stage or stream through LocalFs with existing conflict policies and explicit granted-destination publication-risk consent; an existing destination document is retained as one pending conflict operation that publishes nothing until it is answered, and the emulator smoke cancels it and re-reads the provider document to prove it survived (run 47524417661 failed that case while it still expected a 409); provider publication is not atomic and can overwrite concurrent changes or leave partial documents. All transfer moves involving a granted source or destination now refuse at API and worker boundaries, regardless of consent. No provider implements atomic immutable-version conditional deletion. Explicit manual delete and same-pane rename are unchanged. Historical emulator move successes used copy-then-delete and do not validate the restricted routes.
+Copies stage or stream through LocalFs with existing conflict policies and explicit granted-destination publication-risk consent; an existing destination document is retained as one pending conflict operation that publishes nothing until it is answered, and the emulator smoke cancels it and re-reads the provider document to prove it survived (run 47524417661 failed that case while it still expected a 409); provider publication is not atomic and can overwrite concurrent changes or leave partial documents. All transfer moves involving a granted source or destination now refuse at API and worker boundaries, regardless of consent. No provider implements atomic immutable-version conditional deletion. Explicit manual delete and same-pane rename are unchanged. Historical emulator move successes used copy-then-delete and do not validate the restricted routes. Since audit 376d5f5 (O10), `LocalFs::append_from_file` and `append_staged_file_to_saf` stream chunked appends onto granted documents through `append_uri_chunk` without calling `begin_write_uri` (`"wt"` truncation) when `stat_uri` resolves an existing file, create missing files only after `list_tree` confirms a valid parent grant without that child, enforce `MAX_SAF_DOCUMENT_BYTES` on `existing.size + staged.len()` naming the provider's display name, allow upload append from granted folders through staging, and keep verified `resume` refused because SAF provides no atomic checkpoint rename or conditional replace.
 
 **Next:** The move refusal and retention regressions run in the service suite on the Linux and Windows hosts; the updated Android emulator scenarios ran once the workspace suite that precedes the smoke was green again. At `add6ce9` that suite was red for a named reason: `test_a_commit_that_races_the_pause_is_not_reported_as_a_pause` failed on run 47480044404 because the restore watcher read its key baseline inside the first stopped look, so a commit landing in the lookup that stops the app was reported as a window that never opened; the baseline is read before the first lookup now, a genuinely dirty directory is `WATCHER_STALE`, and the cases drive the watcher by lookup count rather than by 0.1 s timers. The emulator step that runs these scenarios (`verifyAndroidGrantedSafTransfers`, `verifyAndroidGrantedSafEditing`) was green in master run 47552612091 on `287704f`. Two granted trees, third-party DocumentsProvider implementations, concurrent replacement and physical-device safety acceptance remain blocked; no provider-safe move capability is enabled.
 
@@ -616,13 +616,13 @@ A row cites a case through a suite key that names its file. A case in a file no 
 | `sshboss-crypto` | 14 | 0 | 14 (5) |
 | `sshboss-engine` | 256 | 167 | 89 (18) |
 | `sshboss-i18n` | 13 | 13 | 0 (0) |
-| `sshboss-platform` | 99 | 63 | 36 (7) |
+| `sshboss-platform` | 100 | 64 | 36 (7) |
 | `sshboss-proto` | 132 | 58 | 74 (14) |
-| `sshboss-service` | 318 | 305 | 13 (2) |
+| `sshboss-service` | 319 | 306 | 13 (2) |
 | `sshboss-tauri` | 14 | 7 | 7 (2) |
 | `sshboss-terminal` | 34 | 34 | 0 (0) |
 | `sshboss-types` | 3 | 0 | 3 (1) |
-| **Total** | 883 | 647 | 236 (49) |
+| **Total** | 885 | 649 | 236 (49) |
 
 ## Cross-cutting release gate
 

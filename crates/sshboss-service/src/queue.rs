@@ -19,7 +19,8 @@ use sshboss_engine::sync_planner::{
 };
 use sshboss_engine::text_mode::{convert_eol_bytes, wants_ascii_conversion, EolStyle};
 use sshboss_engine::transfer::{
-    download_directory_recursive, download_single_file, publish_staged_file_to_saf,
+    append_staged_file_to_saf, download_directory_recursive, download_single_file,
+    publish_staged_file_to_saf,
     publish_staged_tree_to_saf, safe_tree_name, stage_saf_upload_source,
     upload_directory_recursive, upload_single_file, TransferFlags,
 };
@@ -1555,7 +1556,12 @@ impl QueueManager {
                     let leaf = remote_path.rsplit('/').next().unwrap_or(remote_path);
                     let ascii_conv = wants_ascii_conversion(f.transfer_mode, leaf);
                     let transferred = if saf_dest {
-                        if f.resume || f.append { return Err(crate::VERIFIED_RESUME_OR_APPEND_UNSUPPORTED_FOR_GRANTED_FOLDERS.to_string()); }
+                        if f.resume {
+                            return Err(crate::VERIFIED_RESUME_UNSUPPORTED_FOR_GRANTED_FOLDERS.to_string());
+                        }
+                        if f.append && !self.local_fs.supports_saf_append() {
+                            return Err(crate::GRANTED_FOLDER_APPEND_UNSUPPORTED.to_string());
+                        }
                         if f.newer_only {
                             // Permissive on a refused read, and it stays that way
                             // for the reason `destination_state`'s granted-folder
@@ -1576,6 +1582,9 @@ impl QueueManager {
                         let staged_file = stage.path().join("contents");
                         let mut sf = f.clone();
                         sf.transfer_mode = TransferMode::Binary;
+                        sf.append = false;
+                        sf.no_clobber = true;
+                        sf.cleanup_download_stage = true;
                         let transferred = download_single_file(session.as_ref(), remote_path, Some(&entry), &staged_file, &sf, &mut logger, Some(&*progress)).await?;
                         if transferred {
                             if ascii_conv {
@@ -1586,9 +1595,14 @@ impl QueueManager {
                             let fs = self.local_fs.clone();
                             let dest = local_dest.to_string_lossy().into_owned();
                             let no_replace = !*allow_overwrite;
+                            let append = f.append;
                             let cancel = Arc::clone(&task.cancel_flag);
                             let published = tokio::task::spawn_blocking(move || {
-                                publish_staged_file_to_saf(fs.as_ref(), &staged_file, &dest, no_replace, &cancel)
+                                if append {
+                                    append_staged_file_to_saf(fs.as_ref(), &staged_file, &dest, &cancel)
+                                } else {
+                                    publish_staged_file_to_saf(fs.as_ref(), &staged_file, &dest, no_replace, &cancel)
+                                }
                             })
                             .await
                             .map_err(|e| format!("Local worker panicked: {e}"))?;
@@ -1781,7 +1795,7 @@ impl QueueManager {
                     let src = source.to_string_lossy().into_owned();
                     let dst = target.to_string_lossy().into_owned();
                     tokio::task::spawn_blocking(move || {
-                        execute_local_item_fs(fs.as_ref(), &src, &dst, mv, pol, &cancel, &*prog)
+                        execute_local_item_fs_with_flags(fs.as_ref(), &src, &dst, mv, pol, &local_flags, &cancel, &*prog)
                     })
                     .await
                     .map_err(|e| format!("Local worker panicked: {e}"))?
@@ -2656,6 +2670,28 @@ fn execute_local_item_fs(
     cancel: &AtomicBool,
     progress: &ProgressCallback,
 ) -> Result<(), String> {
+    execute_local_item_fs_with_flags(
+        fs,
+        source,
+        target,
+        move_item,
+        policy,
+        &TransferFlags::default(),
+        cancel,
+        progress,
+    )
+}
+
+fn execute_local_item_fs_with_flags(
+    fs: &dyn LocalFs,
+    source: &str,
+    target: &str,
+    move_item: bool,
+    policy: ConflictPolicy,
+    flags: &TransferFlags,
+    cancel: &AtomicBool,
+    progress: &ProgressCallback,
+) -> Result<(), String> {
     if cancel.load(Ordering::SeqCst) {
         return Err("Cancelled by user.".to_string());
     }
@@ -2666,6 +2702,41 @@ fn execute_local_item_fs(
     if src.is_symlink {
         let verb = if move_item { "move" } else { "copy" };
         return Err(format!("Cannot {verb} a symbolic link into or out of a granted folder."));
+    }
+    if flags.append {
+        if move_item || src.is_dir {
+            return Err(crate::RESUME_OR_APPEND_FILES_ONLY.to_string());
+        }
+        if crate::is_saf_path(target) && !fs.supports_saf_append() {
+            return Err(crate::GRANTED_FOLDER_APPEND_UNSUPPORTED.to_string());
+        }
+        if src.size > MAX_SAF_DOCUMENT_BYTES {
+            let name = sshboss_platform::saf_display_name(&src.name, source);
+            return Err(saf_document_too_large(&name, src.size));
+        }
+        let written = if crate::is_saf_path(source) {
+            let stage = tempfile::Builder::new()
+                .prefix("sshboss-saf-append-")
+                .rand_bytes(16)
+                .tempdir()
+                .map_err(|e| format!("Cannot create staging directory: {e}"))?;
+            let staged_file = stage.path().join("contents");
+            fs.stage_to_file(source, &staged_file)
+                .map_err(|e| e.to_string())?;
+            if crate::is_saf_path(target) {
+                append_staged_file_to_saf(fs, &staged_file, target, cancel)?
+            } else {
+                fs.append_from_file(&staged_file, target)
+                    .map_err(|e| e.to_string())?
+            }
+        } else if crate::is_saf_path(target) {
+            append_staged_file_to_saf(fs, Path::new(source), target, cancel)?
+        } else {
+            fs.append_from_file(Path::new(source), target)
+                .map_err(|e| e.to_string())?
+        };
+        progress(written, written);
+        return Ok(());
     }
     if move_item {
         if policy != ConflictPolicy::Ask {

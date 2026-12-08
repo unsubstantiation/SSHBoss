@@ -395,4 +395,40 @@ API routes rather than GUI gestures and no packaged-window smoke drives
 `/api/automation/run` over `.instance-ipc`. Validation: the pull request
 lane (`service`), Debian, Windows and Android host jobs.
 
+### O10 - chunked SAF append in granted folders
+
+`SSHBossAndroidPlugin.kt` (`appendUriChunk` opening `"wa"`, falling back to
+`openFileDescriptor(..., "rw")` positioned at `channel.size()`) and
+`MobileBridge` (`supports_chunked_write() -> true`) already implemented the
+Kotlin/JNI chunk-append primitive, while `LocalFs` exposed only
+`publish_from_file` (which unconditionally called `begin_write_uri`,
+truncating existing documents via `"wt"`) and the service refused `append`
+whenever the local path was `content://` — blocking both remote-to-SAF
+download append and SAF-to-remote upload append.
+
+`LocalFs` in `crates/sshboss-platform/src/lib.rs` now adds
+`supports_saf_append` and `append_from_file`: on `content://` destinations
+it requires `bridge.supports_chunked_write()`, opens and validates the
+staged regular file before touching the provider, streams `SAF_CHUNK_BYTES`
+chunks straight into `append_uri_chunk` without `begin_write_uri` when
+`stat_uri` finds an existing file (preserving existing bytes and enforcing
+`existing.size + staged.len() <= MAX_SAF_DOCUMENT_BYTES` with
+`saf_display_name`), and when `stat_uri` fails calls `list_tree` on the
+parent first so revoked grants and unreadable existing children fail closed
+while genuinely missing documents are created via `begin_write_uri` +
+`append_uri_chunk`. `append_staged_file_to_saf` in
+`crates/sshboss-engine/src/transfer.rs` and the queue/service handlers in
+`crates/sshboss-service/src/{lib,queue}.rs` wire download append (requiring
+`accept_saf_publication_risk`, staging fresh bytes with `sf.append = false`
+before optional EOL conversion and SAF chunked append), allow upload append
+from staged granted files to SFTP/FTP, and keep verified `resume` refused
+(`VERIFIED_RESUME_UNSUPPORTED_FOR_GRANTED_FOLDERS`) because SAF offers no
+atomic checkpoint rename or conditional replace. Covered by
+`saf_chunked_append_streams_onto_existing_and_creates_missing_without_whole_reads`
+(`platform-saf`) and
+`saf_session_append_downloads_in_binary_and_ascii_uploads_from_saf_and_enforces_risk_and_caps`
+(`service`). Validation: the pull request lane, Debian, Windows and Android
+host jobs.
+
+
 

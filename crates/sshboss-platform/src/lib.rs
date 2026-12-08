@@ -306,6 +306,41 @@ pub trait LocalFs: Send + Sync {
         Ok(bytes.len() as u64)
     }
 
+    /// Whether this filesystem can stream chunked appends into a granted
+    /// `content://` document (`begin_write_uri` + `append_uri_chunk`).
+    fn supports_saf_append(&self) -> bool {
+        false
+    }
+
+    /// Appends `staged_path` onto `dest` (`content://` or OS path) in bounded
+    /// chunks without truncating an existing destination or buffering the file
+    /// in memory. Creates `dest` if it does not exist yet.
+    fn append_from_file(&self, staged_path: &Path, dest: &str) -> Result<u64, PlatformError> {
+        if dest.starts_with("content://") {
+            return Err(PlatformError::Unsupported(format!(
+                "Chunked SAF append is not implemented by this bridge for '{dest}'"
+            )));
+        }
+        let mut src = std::fs::File::open(staged_path)?;
+        let target = Path::new(dest);
+        if let Ok(meta) = std::fs::symlink_metadata(target) {
+            if meta.file_type().is_symlink() || meta.is_dir() {
+                return Err(PlatformError::Unsupported(format!(
+                    "Cannot append to non-file '{dest}'"
+                )));
+            }
+        } else if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut out = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(target)?;
+        let written = std::io::copy(&mut src, &mut out)?;
+        out.sync_all()?;
+        Ok(written)
+    }
+
     /// Copies a single regular file between any two `LocalFs` paths (`content://` or OS)
     /// in bounded chunks.
     fn copy_streamed(&self, source: &str, dest: &str) -> Result<u64, PlatformError> {
@@ -1040,6 +1075,122 @@ impl LocalFs for NativeLocalFs {
             let _ = std::fs::remove_file(resolve_os_path(&temp_path.to_string_lossy()));
             return Err(err);
         }
+        Ok(written)
+    }
+
+    fn supports_saf_append(&self) -> bool {
+        self.saf
+            .as_deref()
+            .is_some_and(|bridge| bridge.supports_chunked_write())
+    }
+
+    fn append_from_file(&self, staged_path: &Path, dest: &str) -> Result<u64, PlatformError> {
+        if dest.starts_with("content://") {
+            let Some(bridge) = self.saf.as_deref() else {
+                return Err(PlatformError::UnsupportedUri(dest.to_string()));
+            };
+            if !bridge.supports_chunked_write() {
+                return Err(PlatformError::Unsupported(format!(
+                    "Chunked SAF append is not implemented by this bridge for '{dest}'"
+                )));
+            }
+            let parsed = parse_saf_document_uri(dest)?;
+            if parsed.documents.is_empty() {
+                return Err(PlatformError::UnsupportedUri(dest.to_string()));
+            }
+            let name = parsed.leaf_name();
+            if name.is_empty() || name == "." || name == ".." || name.contains('/') {
+                return Err(PlatformError::UnsupportedUri(dest.to_string()));
+            }
+            // Open and inspect the stage before touching the provider so a
+            // missing or non-regular stage never creates an empty document.
+            let resolved_stage = resolve_os_path(&staged_path.to_string_lossy());
+            let stage_meta = std::fs::symlink_metadata(&resolved_stage)?;
+            if stage_meta.file_type().is_symlink() || !stage_meta.is_file() {
+                return Err(PlatformError::Unsupported(format!(
+                    "Cannot append non-regular staged file '{}'",
+                    staged_path.display()
+                )));
+            }
+            let src_len = stage_meta.len();
+            let mut src = std::fs::File::open(&resolved_stage)?;
+
+            let target_uri = match bridge.stat_uri(dest) {
+                Ok(existing) => {
+                    if existing.is_dir || existing.is_symlink {
+                        return Err(PlatformError::Unsupported(format!(
+                            "Cannot append to non-file '{dest}'"
+                        )));
+                    }
+                    let combined = existing.size.saturating_add(src_len);
+                    if combined > MAX_SAF_DOCUMENT_BYTES {
+                        let label = saf_display_name(&existing.name, dest);
+                        return Err(PlatformError::Unsupported(saf_document_too_large(
+                            &label, combined,
+                        )));
+                    }
+                    dest.to_string()
+                }
+                Err(stat_err) => {
+                    // Distinguish a genuinely missing child from a revoked
+                    // grant or an unreadable existing child by listing the
+                    // parent first; never call `begin_write_uri` (`"wt"`) when
+                    // the parent already lists `name`.
+                    let children = bridge.list_tree(&parsed.parent_uri())?;
+                    if children.iter().any(|entry| entry.name == name) {
+                        return Err(stat_err);
+                    }
+                    if src_len > MAX_SAF_DOCUMENT_BYTES {
+                        return Err(PlatformError::Unsupported(saf_document_too_large(
+                            &name, src_len,
+                        )));
+                    }
+                    bridge.begin_write_uri(&parsed.parent_uri(), &name)?
+                }
+            };
+
+            let mut buf = vec![0u8; android::SAF_CHUNK_BYTES];
+            let mut total = 0u64;
+            loop {
+                use std::io::Read as _;
+                let n = src.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                bridge.append_uri_chunk(&target_uri, &buf[..n])?;
+                total = total.saturating_add(n as u64);
+            }
+            return Ok(total);
+        }
+
+        let resolved_stage = resolve_os_path(&staged_path.to_string_lossy());
+        let stage_meta = std::fs::symlink_metadata(&resolved_stage)?;
+        if stage_meta.file_type().is_symlink() || !stage_meta.is_file() {
+            return Err(PlatformError::Unsupported(format!(
+                "Cannot append non-regular staged file '{}'",
+                staged_path.display()
+            )));
+        }
+        let mut src = std::fs::File::open(&resolved_stage)?;
+        let resolved_dest = resolve_os_path(dest);
+        if let Ok(meta) = std::fs::symlink_metadata(&resolved_dest) {
+            if meta.file_type().is_symlink() || meta.is_dir() {
+                return Err(PlatformError::Unsupported(format!(
+                    "Cannot append to non-file '{dest}'"
+                )));
+            }
+        } else if let Some(parent) = Path::new(&resolved_dest)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut out = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&resolved_dest)?;
+        let written = std::io::copy(&mut src, &mut out)?;
+        out.sync_all()?;
         Ok(written)
     }
 
@@ -3450,5 +3601,114 @@ mod tests {
         );
         assert_eq!(names(&fs, OPAQUE_TREE_A), vec!["keep.pdf".to_string()]);
         assert_eq!(bridge.child_count(OPAQUE_TREE_A), 1);
+    }
+
+    /// Audit 376d5f5, O10: `LocalFs::append_from_file` streams multi-chunk
+    /// appends onto an existing granted document (by name or opaque provider
+    /// id) without truncating or whole-file reading, creates a missing
+    /// document via `begin_write_uri` + `append_uri_chunk`, enforces the
+    /// combined `MAX_SAF_DOCUMENT_BYTES` cap naming the display name, and
+    /// fails closed on folders, unreadable documents, revoked grants and
+    /// non-chunked bridges.
+    #[test]
+    fn saf_chunked_append_streams_onto_existing_and_creates_missing_without_whole_reads() {
+        use std::sync::atomic::Ordering;
+
+        let tmp = std::env::temp_dir().join(format!("sshboss-saf-append-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let bridge = std::sync::Arc::new(ProviderSaf::new());
+        let fs = NativeLocalFs::with_saf(bridge.clone());
+        assert!(fs.supports_saf_append());
+
+        // 1. Multi-chunk append (> SAF_CHUNK_BYTES) onto an existing opaque-id
+        // document preserves the prefix and performs zero whole-document reads.
+        let seeded_id = bridge.seed_file(OPAQUE_TREE_A, "log.bin", b"HEAD:");
+        let opaque_uri = bridge.id_uri(&seeded_id);
+        let tail_len = android::SAF_CHUNK_BYTES + 1024;
+        let tail: Vec<u8> = (0..tail_len).map(|i| (i % 251) as u8).collect();
+        let stage = tmp.join("tail.stage");
+        std::fs::write(&stage, &tail).unwrap();
+
+        let written = fs.append_from_file(&stage, &opaque_uri).unwrap();
+        assert_eq!(written, tail_len as u64);
+        assert_eq!(bridge.whole_reads.load(Ordering::Relaxed), 0);
+        let stored = bridge.stored("log.bin").expect("stored log.bin");
+        assert_eq!(stored.len(), 5 + tail_len);
+        assert_eq!(&stored[..5], b"HEAD:");
+        assert_eq!(&stored[5..], tail.as_slice());
+
+        // 2. Appending to a document name that does not exist yet creates it
+        // cleanly when the parent grant is valid.
+        let small_stage = tmp.join("created.stage");
+        std::fs::write(&small_stage, b"first-chunk").unwrap();
+        let fresh_uri = ProviderSaf::name_uri(OPAQUE_TREE_A, "created.txt");
+        assert_eq!(fs.append_from_file(&small_stage, &fresh_uri).unwrap(), 11);
+        assert_eq!(
+            bridge.stored("created.txt").as_deref(),
+            Some(b"first-chunk".as_slice())
+        );
+
+        // 3. Combined size exceeding MAX_SAF_DOCUMENT_BYTES refuses naming the
+        // provider's display name (not the opaque id) and keeps existing bytes.
+        let near_cap_id = bridge.seed_file(OPAQUE_TREE_A, "journal.log", b"keep-me");
+        let near_cap_uri = bridge.id_uri(&near_cap_id);
+        bridge.set_reported_size(&near_cap_uri, MAX_SAF_DOCUMENT_BYTES - 4);
+        let err = fs
+            .append_from_file(&small_stage, &near_cap_uri)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("journal.log"), "refusal must name display_name: {err}");
+        assert!(!err.contains(&near_cap_id), "refusal must not expose opaque id: {err}");
+        assert!(err.contains("larger than a granted folder can carry"), "{err}");
+        assert_eq!(
+            bridge.stored("journal.log").as_deref(),
+            Some(b"keep-me".as_slice()),
+            "an over-cap append leaves the existing document untouched"
+        );
+
+        // 4. Appending to a folder or an unreadable document fails closed
+        // without truncating existing bytes.
+        let folder_uri = fs.mkdir_all(&ProviderSaf::name_uri(OPAQUE_TREE_A, "subdir"));
+        assert!(folder_uri.is_ok());
+        assert!(fs
+            .append_from_file(&small_stage, &ProviderSaf::name_uri(OPAQUE_TREE_A, "subdir"))
+            .is_err());
+
+        bridge.mark_unreadable(&fresh_uri);
+        let unreadable_err = fs
+            .append_from_file(&small_stage, &fresh_uri)
+            .unwrap_err()
+            .to_string();
+        assert!(unreadable_err.contains("refused to write"), "{unreadable_err}");
+        assert_eq!(
+            bridge.stored("created.txt").as_deref(),
+            Some(b"first-chunk".as_slice()),
+            "a refused append never truncates the existing document"
+        );
+
+        // 5. A revoked grant fails closed rather than treating the parent as
+        // empty and attempting creation.
+        bridge.revoke();
+        let revoked_err = fs
+            .append_from_file(&small_stage, &ProviderSaf::name_uri(OPAQUE_TREE_A, "after-revoke.txt"))
+            .unwrap_err()
+            .to_string();
+        assert!(revoked_err.contains("no longer granted") || revoked_err.contains("No grant"), "{revoked_err}");
+
+        // 6. A bridge without chunked write support fails closed.
+        let non_chunked = NativeLocalFs::with_saf(std::sync::Arc::new(MockSaf::default()));
+        assert!(!non_chunked.supports_saf_append());
+        let unsupported = non_chunked
+            .append_from_file(
+                &small_stage,
+                "content://com.android.externalstorage.documents/tree/primary%3ADocuments/document/a.txt",
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(unsupported.contains("Chunked SAF append is not implemented"), "{unsupported}");
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -6099,8 +6099,11 @@ impl CommanderService {
             if !parsed_mask.is_empty() && !parsed_mask.accepts(name, is_dir, size, src_mtime.max(0) as u64, name) {
                 continue;
             }
-            if (resume || append) && is_dir { return api_error(400, "Resume and append are supported only for individual files."); }
-            if (resume || append) && is_saf_path(&local.to_string_lossy()) { return api_error(400, VERIFIED_RESUME_OR_APPEND_UNSUPPORTED_FOR_GRANTED_FOLDERS); }
+            if (resume || append) && is_dir { return api_error(400, RESUME_OR_APPEND_FILES_ONLY); }
+            if resume && is_saf_path(&local.to_string_lossy()) { return api_error(400, VERIFIED_RESUME_UNSUPPORTED_FOR_GRANTED_FOLDERS); }
+            if append && !upload && is_saf_path(&local.to_string_lossy()) && !self.local_fs.supports_saf_append() {
+                return api_error(400, GRANTED_FOLDER_APPEND_UNSUPPORTED);
+            }
             if move_item && !tab.is_local && is_dir { return api_error(400, "Remote directory moves are not supported."); }
             if is_dir && !move_item {
                 let scheme = session.as_ref().map(|s| s.scheme());
@@ -6124,6 +6127,17 @@ impl CommanderService {
             }
             if !is_dir && (is_saf_path(&source) || is_saf_path(&destination)) && size > sshboss_platform::MAX_SAF_DOCUMENT_BYTES {
                 return api_error(400, sshboss_platform::saf_document_too_large(name, size));
+            }
+            if append && !upload && !is_dir && is_saf_path(&destination) {
+                if let Ok(existing_dest) = self.local_fs.stat(&destination) {
+                    if !existing_dest.is_dir {
+                        let combined = existing_dest.size.saturating_add(size);
+                        if combined > sshboss_platform::MAX_SAF_DOCUMENT_BYTES {
+                            let label = sshboss_platform::saf_display_name(&existing_dest.name, &destination);
+                            return api_error(400, sshboss_platform::saf_document_too_large(&label, combined));
+                        }
+                    }
+                }
             }
             let is_dav_upload = !tab.is_local && upload && matches!(session.as_ref().unwrap().scheme(), sshboss_types::ProtocolScheme::Dav | sshboss_types::ProtocolScheme::Davs | sshboss_types::ProtocolScheme::Webdav | sshboss_types::ProtocolScheme::Webdavs);
             let is_s3_upload = !tab.is_local && upload && session.as_ref().unwrap().scheme() == sshboss_types::ProtocolScheme::S3;
@@ -12860,10 +12874,12 @@ pub(crate) const FILE_MASKS_UNSUPPORTED_FOR_MOVES: &str =
     "File masks are not supported for moves.";
 pub(crate) const GUI_UPLOAD_RESUME_UNSUPPORTED: &str =
     "Upload resume is not supported in the GUI; restart as a fresh upload. Existing remote partial files are not reused or removed.";
+pub(crate) const RESUME_OR_APPEND_FILES_ONLY: &str =
+    "Resume and append are supported only for individual files.";
 pub(crate) const VERIFIED_RESUME_UNSUPPORTED_FOR_GRANTED_FOLDERS: &str =
     "Verified resume is not supported for granted folders.";
-pub(crate) const VERIFIED_RESUME_OR_APPEND_UNSUPPORTED_FOR_GRANTED_FOLDERS: &str =
-    "Verified resume is not supported for granted folders; append is also unsupported.";
+pub(crate) const GRANTED_FOLDER_APPEND_UNSUPPORTED: &str =
+    "Granted-folder append requires chunked SAF write support.";
 pub(crate) const DROPPED_NAMES_WITH_WHITESPACE_UNSUPPORTED: &str =
     "Dropped names with leading or trailing whitespace are not supported.";
 
@@ -25890,7 +25906,19 @@ mod tests {
             if let Some(mode) = opts.permissions {
                 self.modes.lock().expect("m").insert(path.to_string(), mode);
             }
-            self.docs.lock().expect("m").insert(path.to_string(), MockRemoteDoc { bytes, is_dir: false, mtime });
+            {
+                let mut docs = self.docs.lock().expect("m");
+                if opts.append {
+                    if let Some(existing) = docs.get_mut(path).filter(|doc| !doc.is_dir) {
+                        existing.bytes.extend_from_slice(&bytes);
+                        existing.mtime = mtime;
+                    } else {
+                        docs.insert(path.to_string(), MockRemoteDoc { bytes, is_dir: false, mtime });
+                    }
+                } else {
+                    docs.insert(path.to_string(), MockRemoteDoc { bytes, is_dir: false, mtime });
+                }
+            }
             if let Some(local) = self.mutate_local_after_upload.lock().expect("m").take() {
                 std::fs::write(local, b"changed while uploading").expect("mutate local fixture");
             }
@@ -27171,6 +27199,202 @@ mod tests {
         assert!(resumed.payload["error"].as_str().unwrap_or("").contains("Verified resume is not supported for granted folders"), "{}", resumed.payload);
         assert!(saf_stage_names().difference(&stages_before).next().is_none(), "a session download leaked its staging directory");
         let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    /// Audit 376d5f5, O10: granted-folder `append` downloads stage privately
+    /// and append across `LocalFs::append_from_file` without truncating
+    /// existing documents (in binary and ASCII modes and when creating a
+    /// missing target), require `accept_saf_publication_risk`, enforce the
+    /// combined `MAX_SAF_DOCUMENT_BYTES` cap, stage upload appends from a
+    /// granted folder to SFTP, and keep verified `resume` refused.
+    #[tokio::test]
+    async fn saf_session_append_downloads_in_binary_and_ascii_uploads_from_saf_and_enforces_risk_and_caps() {
+        let _leak_lock = SAF_STAGE_LEAK_LOCK.lock().expect("saf stage lock");
+        let tmp = tempfile::tempdir().unwrap();
+        let bridge = Arc::new(MockBridge::with_file("log.txt", b"seed"));
+        bridge.add_file(&MockBridge::doc_uri("saf-tail.txt"), b"-from-saf");
+        let svc = CommanderService::new(
+            tmp.path().join("config"),
+            Arc::new(NativeLocalFs::with_saf(bridge.clone())),
+        );
+        let session = Arc::new(MockSession::new());
+        session.set_scheme(ProtocolScheme::Sftp);
+        session.add_file("/log.txt", b"-tail");
+        session.add_file("/brand-new.txt", b"created-via-append");
+        session.add_file("/mixed.txt", b"one\r\ntwo\n");
+        session.add_file("/saf-tail.txt", b"remote-head");
+        let id = insert_remote_tab(&svc, session.clone(), SAF_GRANTED_DIR);
+        let stages_before = saf_stage_names();
+
+        // 1. Download append into a granted folder still requires publication-risk consent.
+        let unapproved = svc
+            .dispatch_async(ApiEnvelope {
+                method: "POST".into(),
+                path: "/api/transfer/download".into(),
+                body: json!({
+                    "tab": id,
+                    "local_dir": SAF_GRANTED_DIR,
+                    "remote_dir": "/",
+                    "names": ["log.txt"],
+                    "append": true
+                }),
+            })
+            .await;
+        assert_eq!(unapproved.status, 409, "{}", unapproved.payload);
+        assert_eq!(unapproved.payload["saf_publication_risk"], true);
+        assert_eq!(bridge.bytes_of("log.txt").as_deref(), Some(b"seed".as_slice()));
+
+        // 2. Approved binary download append extends an existing granted document
+        // without asking for overwrite confirmation or truncating `seed`.
+        let appended = svc
+            .dispatch_async(ApiEnvelope {
+                method: "POST".into(),
+                path: "/api/transfer/download".into(),
+                body: json!({
+                    "tab": id,
+                    "local_dir": SAF_GRANTED_DIR,
+                    "remote_dir": "/",
+                    "names": ["log.txt"],
+                    "append": true,
+                    "accept_saf_publication_risk": true
+                }),
+            })
+            .await;
+        assert_eq!(appended.status, 200, "{}", appended.payload);
+        wait_for_task(&svc, "Completed").await;
+        assert_eq!(
+            bridge.bytes_of("log.txt").as_deref(),
+            Some(b"seed-tail".as_slice()),
+            "granted document keeps its prefix and gains the appended tail"
+        );
+
+        // 3. Download append onto a missing granted document creates it cleanly.
+        let created = svc
+            .dispatch_async(ApiEnvelope {
+                method: "POST".into(),
+                path: "/api/transfer/download".into(),
+                body: json!({
+                    "tab": id,
+                    "local_dir": SAF_GRANTED_DIR,
+                    "remote_dir": "/",
+                    "names": ["brand-new.txt"],
+                    "append": true,
+                    "accept_saf_publication_risk": true
+                }),
+            })
+            .await;
+        assert_eq!(created.status, 200, "{}", created.payload);
+        wait_for_task(&svc, "Completed").await;
+        assert_eq!(
+            bridge.bytes_of("brand-new.txt").as_deref(),
+            Some(b"created-via-append".as_slice())
+        );
+
+        // 4. ASCII download append converts line endings on the staged tail
+        // before appending onto the existing granted document.
+        bridge.add_file(&MockBridge::doc_uri("mixed.txt"), b"header:");
+        let ascii_appended = svc
+            .dispatch_async(ApiEnvelope {
+                method: "POST".into(),
+                path: "/api/transfer/download".into(),
+                body: json!({
+                    "tab": id,
+                    "local_dir": SAF_GRANTED_DIR,
+                    "remote_dir": "/",
+                    "names": ["mixed.txt"],
+                    "append": true,
+                    "transfer": "ascii",
+                    "accept_saf_publication_risk": true
+                }),
+            })
+            .await;
+        assert_eq!(ascii_appended.status, 200, "{}", ascii_appended.payload);
+        wait_for_task(&svc, "Completed").await;
+        let mut expected_mixed = b"header:".to_vec();
+        expected_mixed.extend_from_slice(&sshboss_engine::text_mode::convert_eol_bytes(
+            b"one\r\ntwo\n",
+            sshboss_engine::text_mode::EolStyle::local_native(),
+        ));
+        assert_eq!(bridge.bytes_of("mixed.txt"), Some(expected_mixed));
+
+        // 5. Combined existing + appended size exceeding MAX_SAF_DOCUMENT_BYTES
+        // refuses at enqueue time without mutating the granted document.
+        bridge
+            .reported_sizes
+            .lock()
+            .expect("m")
+            .insert(MockBridge::doc_uri("log.txt"), sshboss_platform::MAX_SAF_DOCUMENT_BYTES - 2);
+        let over_cap = svc
+            .dispatch_async(ApiEnvelope {
+                method: "POST".into(),
+                path: "/api/transfer/download".into(),
+                body: json!({
+                    "tab": id,
+                    "local_dir": SAF_GRANTED_DIR,
+                    "remote_dir": "/",
+                    "names": ["log.txt"],
+                    "append": true,
+                    "accept_saf_publication_risk": true
+                }),
+            })
+            .await;
+        assert_eq!(over_cap.status, 400, "{}", over_cap.payload);
+        assert!(
+            over_cap.payload["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("larger than a granted folder can carry"),
+            "{}",
+            over_cap.payload
+        );
+        assert_eq!(bridge.bytes_of("log.txt").as_deref(), Some(b"seed-tail".as_slice()));
+
+        // 6. Upload append from a granted folder stages the granted file and
+        // appends onto the remote SFTP destination.
+        let uploaded = svc
+            .dispatch_async(ApiEnvelope {
+                method: "POST".into(),
+                path: "/api/transfer/upload".into(),
+                body: json!({
+                    "tab": id,
+                    "local_dir": SAF_GRANTED_DIR,
+                    "remote_dir": "/",
+                    "names": ["saf-tail.txt"],
+                    "append": true
+                }),
+            })
+            .await;
+        assert_eq!(uploaded.status, 200, "{}", uploaded.payload);
+        wait_for_task(&svc, "Completed").await;
+        assert_eq!(
+            session.bytes_of("/saf-tail.txt").as_deref(),
+            Some(b"remote-head-from-saf".as_slice())
+        );
+
+        // 7. Verified resume remains refused for granted folders.
+        let resume_refused = svc
+            .dispatch_async(ApiEnvelope {
+                method: "POST".into(),
+                path: "/api/transfer/download".into(),
+                body: json!({
+                    "tab": id,
+                    "local_dir": SAF_GRANTED_DIR,
+                    "remote_dir": "/",
+                    "names": ["brand-new.txt"],
+                    "resume": true,
+                    "accept_best_effort_resume_risk": true
+                }),
+            })
+            .await;
+        assert_eq!(resume_refused.status, 400, "{}", resume_refused.payload);
+        assert_eq!(
+            resume_refused.payload["error"],
+            VERIFIED_RESUME_UNSUPPORTED_FOR_GRANTED_FOLDERS
+        );
+        assert!(
+            saf_stage_names().difference(&stages_before).next().is_none(),
+            "granted-folder append leaked a staging directory"
+        );
     }
 
     /// A version-specific S3 copy still requires publication-risk consent;

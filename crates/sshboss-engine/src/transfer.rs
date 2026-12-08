@@ -1841,6 +1841,45 @@ pub fn publish_staged_file_to_saf(
     fs.publish_from_file(staged, dest_uri).map_err(|e| e.to_string())
 }
 
+/// Appends one staged download across the bridge in bounded chunks without
+/// truncating an existing destination document, enforcing `MAX_SAF_DOCUMENT_BYTES`
+/// on the combined size before writing.
+pub fn append_staged_file_to_saf(
+    fs: &dyn LocalFs,
+    staged: &Path,
+    dest_uri: &str,
+    cancel: &AtomicBool,
+) -> Result<u64, String> {
+    if cancel.load(Ordering::SeqCst) {
+        return Err("Transfer cancelled before publication.".to_string());
+    }
+    let meta = std::fs::symlink_metadata(staged)
+        .map_err(|e| format!("Cannot inspect staged download '{}': {e}", staged.display()))?;
+    if meta.file_type().is_symlink() {
+        return Err("Refusing a staged symlink.".to_string());
+    }
+    if !meta.is_file() {
+        return Err("Refusing a staged non-file.".to_string());
+    }
+    if meta.len() > MAX_SAF_DOCUMENT_BYTES {
+        return Err(saf_document_too_large(&saf_leaf(dest_uri), meta.len()));
+    }
+    if let Ok(existing) = fs.stat(dest_uri) {
+        if existing.is_dir || existing.is_symlink {
+            return Err(format!("Cannot append to non-file '{dest_uri}'."));
+        }
+        let combined = existing.size.saturating_add(meta.len());
+        if combined > MAX_SAF_DOCUMENT_BYTES {
+            let label = sshboss_platform::saf_display_name(&existing.name, dest_uri);
+            return Err(saf_document_too_large(&label, combined));
+        }
+    }
+    if cancel.load(Ordering::SeqCst) {
+        return Err("Transfer cancelled before publication.".to_string());
+    }
+    fs.append_from_file(staged, dest_uri).map_err(|e| e.to_string())
+}
+
 /// Publishes a staged download tree across the bridge. A fresh publish
 /// refuses a destination that appeared after preflight; a merge publishes
 /// into the existing granted tree without replacing any file, and may leave
