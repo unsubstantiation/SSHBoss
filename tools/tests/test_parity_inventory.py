@@ -527,7 +527,8 @@ class InventoryTests(unittest.TestCase):
         row = next(r for r in inventory["capabilities"]
                    if r["id"] == "security.gssapi-and-tunnels")
         self.assertEqual(row["checks"]["engine-kerberos"],
-                         ["live_kerberos_authentication_and_delegation"])
+                         ["live_kerberos_authentication_and_delegation",
+                          "live_kerberos_expired_ticket_and_cross_realm_trust"])
         self.assertIn("engine-kerberos", row["verified_on"]["linux"])
         platforms = inventory["verification"]["platforms"]
         for platform in ("windows", "android"):
@@ -2127,6 +2128,44 @@ class SuiteRegistryTest(unittest.TestCase):
         audit = (ROOT / "docs/incomplete-feature-audit-376d5f5.md").read_text(encoding="utf-8")
         self.assertIn("| O14 |", audit)
         self.assertIn("### O14 -", audit)
+
+    def test_the_kerberos_expired_ticket_and_cross_realm_case_is_pinned(self):
+        """Audit 376d5f5, O9: expired tickets and cross-realm trust in engine-kerberos."""
+        script = (ROOT / "tools/live_kerberos_ci.sh").read_text(encoding="utf-8")
+        for needle in (
+            "partner_realm=PARTNER.TEST",
+            "untrusted_realm=UNTRUSTED.TEST",
+            'kadmin.local -r "$partner_realm" -q "addprinc -pw $xrealm_pw krbtgt/$realm@$partner_realm"',
+            'kadmin.local -r "$realm" -q "addprinc -pw $xrealm_pw krbtgt/$realm@$partner_realm"',
+            'krb5kdc -n -r "$realm" -r "$partner_realm" -r "$untrusted_realm"',
+            'KRB5CCNAME="FILE:$root/expired.ccache" kinit -l 1s -k -t "$root/user.keytab"',
+            'export SSHBOSS_KRB_EXPIRED_CACHE="FILE:$root/expired.ccache"',
+            'export SSHBOSS_KRB_PARTNER_CACHE="FILE:$root/partner.ccache"',
+            'export SSHBOSS_KRB_PARTNER_UNMAPPED_CACHE="FILE:$root/partner-other.ccache"',
+            'export SSHBOSS_KRB_UNTRUSTED_CACHE="FILE:$root/untrusted.ccache"',
+            "--test-threads=1",
+        ):
+            self.assertIn(needle, script, needle)
+        self.assertNotIn("krbtgt/$realm@$untrusted_realm", script)
+        rust = (ROOT / "crates/sshboss-engine/tests/live_kerberos.rs").read_text(encoding="utf-8")
+        for needle in (
+            "async fn live_kerberos_expired_ticket_and_cross_realm_trust()",
+            '"expired credentials must not authenticate"',
+            '"foreign realm without a shared krbtgt trust key must not authenticate"',
+            '"unmapped principal of a trusted realm must not authenticate"',
+            "krbtgt/PARTNER.TEST@PARTNER.TEST",
+            "krbtgt/SSHBOSS.TEST@PARTNER.TEST",
+            "host/sshboss-fixture.invalid@SSHBOSS.TEST",
+        ):
+            self.assertIn(needle, rust, needle)
+        inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        row = next(c for c in inventory["capabilities"] if c["id"] == "security.gssapi-and-tunnels")
+        self.assertIn("live_kerberos_expired_ticket_and_cross_realm_trust", row["checks"]["engine-kerberos"])
+        self.assertNotIn("Expired tickets, cross-realm trust", row["gap"])
+        self.assertNotIn("no cross-realm trust and no expired ticket ran anywhere", row["notes"])
+        audit = (ROOT / "docs/incomplete-feature-audit-376d5f5.md").read_text(encoding="utf-8")
+        self.assertIn("| O9 |", audit)
+        self.assertIn("### O9 -", audit)
 
 
 if __name__ == "__main__":

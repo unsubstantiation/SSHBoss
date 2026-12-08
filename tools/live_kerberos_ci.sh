@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Disposable loopback-only MIT KDC + OpenSSH. Intended for an isolated CI VM.
+# Disposable loopback-only MIT KDC (primary + trusted partner + untrusted
+# foreign realms) + OpenSSH. Intended for an isolated CI VM.
 set -euo pipefail
 # The SSH login has a different uid; all parent directories of its Kerberos
 # configuration must be traversable. Individual keytabs remain mode 0600.
@@ -17,6 +18,8 @@ port() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));pri
 kdcport=$(port)
 sshport=$(port)
 realm=SSHBOSS.TEST
+partner_realm=PARTNER.TEST
+untrusted_realm=UNTRUSTED.TEST
 # A disposable unlocked account is needed because GitHub's runner account is
 # locked. sshd below disables password and public-key authentication.
 fixture_user="sshbosskrb${RANDOM}"
@@ -35,6 +38,26 @@ cat > "$KRB5_CONFIG" <<CONF
 [realms]
  $realm = {
   kdc = 127.0.0.1:$kdcport
+  auth_to_local = RULE:[1:\$1@\$0](^${fixture_user}@PARTNER\\.TEST\$)s/@PARTNER\\.TEST\$//
+  auth_to_local = RULE:[1:\$1@\$0](^${fixture_user}@UNTRUSTED\\.TEST\$)s/@UNTRUSTED\\.TEST\$//
+  auth_to_local = DEFAULT
+ }
+ $partner_realm = {
+  kdc = 127.0.0.1:$kdcport
+ }
+ $untrusted_realm = {
+  kdc = 127.0.0.1:$kdcport
+ }
+[capaths]
+ $partner_realm = {
+  $realm = .
+ }
+ $untrusted_realm = {
+  $realm = .
+ }
+ $realm = {
+  $partner_realm = .
+  $untrusted_realm = .
  }
 [domain_realm]
  sshboss-fixture.invalid = $realm
@@ -51,14 +74,42 @@ cat > "$KRB5_KDC_PROFILE" <<CONF
   max_life = 10h
   max_renewable_life = 7d
  }
+ $partner_realm = {
+  database_name = $root/partner-principal
+  key_stash_file = $root/partner-stash
+  acl_file = $root/acl
+  max_life = 10h
+  max_renewable_life = 7d
+ }
+ $untrusted_realm = {
+  database_name = $root/untrusted-principal
+  key_stash_file = $root/untrusted-stash
+  acl_file = $root/acl
+  max_life = 10h
+  max_renewable_life = 7d
+ }
 CONF
 kdb5_util create -s -P fixture-master -r "$realm"
+kdb5_util create -s -P fixture-master -r "$partner_realm"
+kdb5_util create -s -P fixture-master -r "$untrusted_realm"
 kadmin.local -r "$realm" -q "addprinc -randkey host/sshboss-fixture.invalid@$realm"
 kadmin.local -r "$realm" -q "modprinc +ok_as_delegate +allow_forwardable host/sshboss-fixture.invalid@$realm"
 kadmin.local -r "$realm" -q "ktadd -k $root/host.keytab host/sshboss-fixture.invalid@$realm"
 kadmin.local -r "$realm" -q "addprinc -randkey $fixture_user@$realm"
 kadmin.local -r "$realm" -q "ktadd -k $root/user.keytab $fixture_user@$realm"
-krb5kdc -n -r "$realm" >"$root/kdc.log" 2>&1 & kdc_pid=$!
+# Direct cross-realm trust from PARTNER.TEST to SSHBOSS.TEST: identical
+# principal name (so identical salt) and password in both KDC databases.
+# UNTRUSTED.TEST deliberately gets no krbtgt/SSHBOSS.TEST@UNTRUSTED.TEST key.
+xrealm_pw="$(openssl rand -hex 20)"
+kadmin.local -r "$partner_realm" -q "addprinc -pw $xrealm_pw krbtgt/$realm@$partner_realm"
+kadmin.local -r "$realm" -q "addprinc -pw $xrealm_pw krbtgt/$realm@$partner_realm"
+kadmin.local -r "$partner_realm" -q "addprinc -randkey $fixture_user@$partner_realm"
+kadmin.local -r "$partner_realm" -q "ktadd -k $root/partner.keytab $fixture_user@$partner_realm"
+kadmin.local -r "$partner_realm" -q "addprinc -randkey otherprincipal@$partner_realm"
+kadmin.local -r "$partner_realm" -q "ktadd -k $root/partner-other.keytab otherprincipal@$partner_realm"
+kadmin.local -r "$untrusted_realm" -q "addprinc -randkey $fixture_user@$untrusted_realm"
+kadmin.local -r "$untrusted_realm" -q "ktadd -k $root/untrusted.keytab $fixture_user@$untrusted_realm"
+krb5kdc -n -r "$realm" -r "$partner_realm" -r "$untrusted_realm" >"$root/kdc.log" 2>&1 & kdc_pid=$!
 export KRB5CCNAME="FILE:$root/client.ccache"
 ready=0
 for _ in {1..30}; do
@@ -67,6 +118,18 @@ for _ in {1..30}; do
 done
 if [[ "$ready" != 1 ]]; then cat "$root/kdc.log"; echo 'KDC failed to issue credentials' >&2; exit 1; fi
 klist -f
+KRB5CCNAME="FILE:$root/expired.ccache" kinit -l 1s -k -t "$root/user.keytab" "$fixture_user@$realm"
+for _ in {1..6}; do
+  if ! KRB5CCNAME="FILE:$root/expired.ccache" klist -s 2>/dev/null; then break; fi
+  sleep 1
+done
+if KRB5CCNAME="FILE:$root/expired.ccache" klist -s 2>/dev/null; then
+  echo 'short-lived ticket did not expire' >&2
+  exit 1
+fi
+KRB5CCNAME="FILE:$root/partner.ccache" kinit -f -k -t "$root/partner.keytab" "$fixture_user@$partner_realm"
+KRB5CCNAME="FILE:$root/partner-other.ccache" kinit -f -k -t "$root/partner-other.keytab" "otherprincipal@$partner_realm"
+KRB5CCNAME="FILE:$root/untrusted.ccache" kinit -f -k -t "$root/untrusted.keytab" "$fixture_user@$untrusted_realm"
 ssh-keygen -q -t ed25519 -N '' -f "$root/ssh_host_key"
 cat > "$root/sshd_config" <<CONF
 ListenAddress 127.0.0.1
@@ -88,6 +151,10 @@ CONF
 sudo mkdir -p /run/sshd
 sudo env -u KRB5CCNAME KRB5_CONFIG="$KRB5_CONFIG" KRB5_KTNAME="FILE:$root/host.keytab" /usr/sbin/sshd -D -e -f "$root/sshd_config" >"$root/sshd.log" 2>&1 & sshd_pid=$!
 export SSHBOSS_KRB_PORT="$sshport" SSHBOSS_KRB_USER="$fixture_user" SSHBOSS_KRB_CACHE="$KRB5CCNAME"
+export SSHBOSS_KRB_EXPIRED_CACHE="FILE:$root/expired.ccache"
+export SSHBOSS_KRB_PARTNER_CACHE="FILE:$root/partner.ccache"
+export SSHBOSS_KRB_PARTNER_UNMAPPED_CACHE="FILE:$root/partner-other.ccache"
+export SSHBOSS_KRB_UNTRUSTED_CACHE="FILE:$root/untrusted.ccache"
 export SSHBOSS_KRB_HOSTKEY="$(ssh-keygen -lf "$root/ssh_host_key.pub" | awk '{print $2}')"
 # A single readiness check retries the TCP connection; failure is a test failure.
 python3 - "$sshport" <<'PY'
@@ -98,7 +165,7 @@ for _ in range(100):
     except OSError: time.sleep(.1)
 else: raise SystemExit('sshd fixture did not start')
 PY
-if ! cargo test -q -p sshboss-engine --test live_kerberos -- --ignored --nocapture >"$root/test.log" 2>&1; then
+if ! cargo test -q -p sshboss-engine --test live_kerberos -- --ignored --nocapture --test-threads=1 >"$root/test.log" 2>&1; then
   echo '--- test log ---'; tail -80 "$root/test.log"
   echo '--- sshd GSSAPI diagnostics ---'; grep -Ei 'gss|krb|delegat|credential|error|failed|accept' "$root/sshd.log" | tail -100 || true
   echo '--- sshd log ---'; tail -50 "$root/sshd.log"

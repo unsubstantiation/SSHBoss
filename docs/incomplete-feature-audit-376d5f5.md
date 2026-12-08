@@ -299,3 +299,34 @@ was added to both - its first Android run is master's job on the merge.
 What keeps the row `partial` is unchanged: four catalogs, and the
 review of dynamic errors and assistive technology a person has to do.
 First run: the pull request lane.
+
+### O9 - expired tickets and cross-realm trust
+
+`tools/live_kerberos_ci.sh` now provisions three loopback MIT realms
+served by one `krb5kdc` (`-r SSHBOSS.TEST -r PARTNER.TEST -r UNTRUSTED.TEST`):
+`PARTNER.TEST` shares `krbtgt/SSHBOSS.TEST@PARTNER.TEST` with `SSHBOSS.TEST`
+under the same principal name, salt and password and `[capaths]` marks the
+direct trust, while `UNTRUSTED.TEST` has the same `[realms]`, `[capaths]`
+and `auth_to_local` rule without any `krbtgt/SSHBOSS.TEST@UNTRUSTED.TEST`
+principal. `sshd`'s `auth_to_local` rule in `SSHBOSS.TEST` maps only
+`${fixture_user}@PARTNER.TEST` (and `${fixture_user}@UNTRUSTED.TEST`) to
+the disposable account so `otherprincipal@PARTNER.TEST` stays unmapped,
+and `expired.ccache` holds a `kinit -l 1s` TGT verified expired via
+`! klist -s` before the test binary starts.
+
+`live_kerberos_expired_ticket_and_cross_realm_trust` in
+`crates/sshboss-engine/tests/live_kerberos.rs` (serialized with the
+primary-realm case under `env_lock()` and `--test-threads=1`) proves:
+an expired ticket cache on disk is refused while the valid primary cache
+still logs in; a live TGT in `UNTRUSTED.TEST` is refused for lack of the
+cross-realm `krbtgt` key; a live TGT for `otherprincipal@PARTNER.TEST`
+is refused by `auth_to_local`; and `${fixture_user}@PARTNER.TEST`
+authenticates across the trust, leaves `krbtgt/SSHBOSS.TEST@PARTNER.TEST`
+and `host/sshboss-fixture.invalid@SSHBOSS.TEST` in its cache, delegates
+no TGT by default, and delegates `krbtgt/PARTNER.TEST@PARTNER.TEST` when
+`gssapi_fwd_tgt=1` is set. `security.gssapi-and-tunnels` cites both cases
+under `engine-kerberos` and stays `partial` for production KDCs, Windows
+SSPI end-to-end authentication, Android's absent provider, unsupported
+GSSAPI key exchange and jump-host GSSAPI, and delegation review.
+Validation: `debian-build.yml` (`Exercise isolated Kerberos and SSH delegation`)
+plus the pull request lane compiling the test binary.
