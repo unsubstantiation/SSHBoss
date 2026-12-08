@@ -47,6 +47,10 @@ struct MockFtpServerState {
     /// When `true`, rejects `EPSV` and answers `PASV` with unroutable `10.99.88.77`
     /// so `FtpForcePasvIp` must rewrite the data host to `127.0.0.1`!
     simulate_unroutable_pasv: bool,
+    /// When `true`, advertises `MLST` in `FEAT` (if `dialect == ListDialect::Mlsd`)
+    /// but answers `502` on `MLSD` so fallback/required modes can be tested.
+    refuse_mlsd: bool,
+    seen_commands: Vec<String>,
 }
 
 impl MockFtpServerState {
@@ -64,6 +68,8 @@ impl MockFtpServerState {
             nodes,
             dialect,
             simulate_unroutable_pasv,
+            refuse_mlsd: false,
+            seen_commands: Vec::new(),
         }
     }
 }
@@ -359,6 +365,15 @@ async fn run_mock_ftp_client(
                 }
             }
             "MLSD" | "LIST" => {
+                {
+                    let mut guard = state.lock().await;
+                    guard.seen_commands.push(verb.clone());
+                    if verb == "MLSD" && guard.refuse_mlsd {
+                        let _ = pending_data.take();
+                        ctrl.send("502 MLSD disabled by policy\r\n").await?;
+                        continue;
+                    }
+                }
                 let dir = norm_ftp(arg);
                 let Some(pd) = pending_data.take() else {
                     ctrl.send("425 Use PASV or PORT first\r\n").await?;
@@ -881,4 +896,139 @@ async fn ftp_tls_version_bounds_are_enforced_on_the_control_connection() {
         unbounded.is_ok(),
         "a client without version bounds must still reach the server"
     );
+}
+
+/// `FtpUseMlsd=0` (`use_mlsd = false`) skips `MLSD` and sends `LIST` even when
+/// `MLST` is advertised; `FtpUseMlsd=1` (`use_mlsd = true, mlsd_required = false`)
+/// falls back cleanly to `LIST` when `MLSD` is refused; and `FtpUseMlsd=2`
+/// (`mlsd_required = true`) fails closed when the server omits `MLST` from
+/// `FEAT` or refuses `MLSD`.
+#[tokio::test]
+async fn ftp_mlsd_policy_off_fallback_and_required_modes_are_enforced() {
+    async fn start_with_state(
+        dialect: ListDialect,
+        refuse_mlsd: bool,
+    ) -> (u16, Arc<Mutex<MockFtpServerState>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut st = MockFtpServerState::new(dialect, false);
+        st.refuse_mlsd = refuse_mlsd;
+        st.nodes.insert(
+            "/hello.txt".to_string(),
+            MockFtpNode {
+                is_dir: false,
+                data: b"mlsd-policy".to_vec(),
+                mode: 0o644,
+            },
+        );
+        let state = Arc::new(Mutex::new(st));
+        let server_state = Arc::clone(&state);
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let st_clone = Arc::clone(&server_state);
+                tokio::spawn(async move {
+                    let _ = run_mock_ftp_client(tcp, false, None, st_clone).await;
+                });
+            }
+        });
+        (port, state)
+    }
+
+    // 1. FtpUseMlsd=0: server advertises MLST, client sends LIST directly.
+    let (port_off, state_off) = start_with_state(ListDialect::Mlsd, false).await;
+    let sess_off = FtpSession::connect(
+        FtpConnectConfig {
+            scheme: ProtocolScheme::Ftp,
+            host: "127.0.0.1".into(),
+            port: port_off,
+            username: "ftpuser".into(),
+            password: Some(Zeroizing::new("secret".into())),
+            use_mlsd: false,
+            mlsd_required: false,
+            ..Default::default()
+        },
+        None,
+        0,
+    )
+    .await
+    .unwrap();
+    let entries_off = sess_off.list_dir("/").await.unwrap();
+    assert_eq!(entries_off.len(), 1);
+    assert_eq!(entries_off[0].name, "hello.txt");
+    assert_eq!(state_off.lock().await.seen_commands, vec!["LIST"]);
+    sess_off.close().await.unwrap();
+
+    // 2. FtpUseMlsd=1/auto: server advertises MLST, refuses MLSD with 502,
+    //    client falls back to LIST.
+    let (port_fb, state_fb) = start_with_state(ListDialect::Mlsd, true).await;
+    let sess_fb = FtpSession::connect(
+        FtpConnectConfig {
+            scheme: ProtocolScheme::Ftp,
+            host: "127.0.0.1".into(),
+            port: port_fb,
+            username: "ftpuser".into(),
+            password: Some(Zeroizing::new("secret".into())),
+            use_mlsd: true,
+            mlsd_required: false,
+            ..Default::default()
+        },
+        None,
+        0,
+    )
+    .await
+    .unwrap();
+    let entries_fb = sess_fb.list_dir("/").await.unwrap();
+    assert_eq!(entries_fb.len(), 1);
+    assert_eq!(entries_fb[0].name, "hello.txt");
+    assert_eq!(state_fb.lock().await.seen_commands, vec!["MLSD", "LIST"]);
+    sess_fb.close().await.unwrap();
+
+    // 3. FtpUseMlsd=2 without MLST advertised in FEAT: fails closed before LIST.
+    let (port_no_feat, state_no_feat) = start_with_state(ListDialect::Dos, false).await;
+    let sess_req1 = FtpSession::connect(
+        FtpConnectConfig {
+            scheme: ProtocolScheme::Ftp,
+            host: "127.0.0.1".into(),
+            port: port_no_feat,
+            username: "ftpuser".into(),
+            password: Some(Zeroizing::new("secret".into())),
+            use_mlsd: true,
+            mlsd_required: true,
+            ..Default::default()
+        },
+        None,
+        0,
+    )
+    .await
+    .unwrap();
+    let err1 = sess_req1.list_dir("/").await.unwrap_err().to_string();
+    assert!(
+        err1.contains("does not advertise MLSD support (FtpUseMlsd=2)"),
+        "{err1}"
+    );
+    assert!(state_no_feat.lock().await.seen_commands.is_empty());
+    sess_req1.close().await.unwrap();
+
+    // 4. FtpUseMlsd=2 with MLSD refused by server: fails closed without LIST fallback.
+    let (port_refused, state_refused) = start_with_state(ListDialect::Mlsd, true).await;
+    let sess_req2 = FtpSession::connect(
+        FtpConnectConfig {
+            scheme: ProtocolScheme::Ftp,
+            host: "127.0.0.1".into(),
+            port: port_refused,
+            username: "ftpuser".into(),
+            password: Some(Zeroizing::new("secret".into())),
+            use_mlsd: true,
+            mlsd_required: true,
+            ..Default::default()
+        },
+        None,
+        0,
+    )
+    .await
+    .unwrap();
+    let err2 = sess_req2.list_dir("/").await.unwrap_err().to_string();
+    assert!(err2.contains("FTP MLSD refused by server (FtpUseMlsd=2)"), "{err2}");
+    assert_eq!(state_refused.lock().await.seen_commands, vec!["MLSD"]);
+    sess_req2.close().await.unwrap();
 }

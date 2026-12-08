@@ -360,6 +360,10 @@ pub struct MemFs {
     /// remaining bytes) from one that wrote the whole file again.
     pub write_requests: u64,
     pub write_bytes: u64,
+    /// Optional loopback target host override for `direct-tcpip` forwards so
+    /// tests can dial an unresolvable logical hostname (`destination.internal.invalid`)
+    /// through the jump host and have the mock jump server connect to `127.0.0.1`.
+    pub forward_target_override: Option<String>,
 }
 
 impl MemFs {
@@ -417,6 +421,7 @@ impl MemFs {
             posix_rename_requests: 0,
             write_requests: 0,
             write_bytes: 0,
+            forward_target_override: None,
         }
     }
 
@@ -617,8 +622,16 @@ impl russh::server::Handler for MockSshSession {
         if !self.server.allow_forwarding {
             return Ok(());
         }
+        let connect_host = self
+            .server
+            .fs
+            .lock()
+            .await
+            .forward_target_override
+            .clone()
+            .unwrap_or_else(|| host_to_connect.to_string());
         if let Ok(mut target_tcp) =
-            TcpStream::connect((host_to_connect, port_to_connect as u16)).await
+            TcpStream::connect((connect_host.as_str(), port_to_connect as u16)).await
         {
             let _ = target_tcp.set_nodelay(true);
             reply.accept().await;

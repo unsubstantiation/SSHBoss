@@ -970,7 +970,7 @@ class DavHandler(BaseHTTPRequestHandler):
     def do_COPY(self):
         if not self.authorized():
             return
-        if SERVER_STORE.reject_next_copy:
+        if SERVER_STORE.reject_next_copy or os.environ.get("SSHBOSS_TEST_NO_COPY") == "1":
             SERVER_STORE.reject_next_copy = False
             self.send_error_text(405, "COPY is disabled for this request.")
             return

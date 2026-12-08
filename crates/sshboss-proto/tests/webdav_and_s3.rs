@@ -2393,3 +2393,88 @@ async fn s3_mkdir_denials_and_conditional_conflicts_fail_closed() {
         assert!(state.marker.is_none(), "{scenario}");
     }
 }
+
+/// S3 `CopyObject` returning HTTP 200 with an embedded `<Error>` XML body must
+/// fail closed instead of succeeding, and truncated `ListObjectVersions`
+/// responses missing `NextKeyMarker`/`NextVersionIdMarker` or repeating the
+/// same pagination marker must fail closed instead of looping or truncating.
+#[tokio::test]
+async fn s3_copy_object_http_200_embedded_error_and_broken_version_pagination_fail_closed() {
+    let pki = common::generate_test_tls_pki(3);
+    let mode = Arc::new(Mutex::new("copy-200-error"));
+
+    let handler_mode = Arc::clone(&mode);
+    let app = Router::new().fallback(move |method: Method, uri: Uri, headers: HeaderMap| {
+        let handler_mode = Arc::clone(&handler_mode);
+        async move {
+            let current = *handler_mode.lock().await;
+            if method == Method::PUT && headers.contains_key("x-amz-copy-source") {
+                return (
+                    StatusCode::OK,
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>InternalError</Code><Message>We encountered an internal error during CopyObject.</Message></Error>",
+                )
+                    .into_response();
+            }
+            if method == Method::GET && uri.query().unwrap_or("").contains("versions") {
+                let xml = match current {
+                    "missing-key-marker" => {
+                        "<ListVersionsResult><IsTruncated>true</IsTruncated></ListVersionsResult>"
+                    }
+                    "missing-ver-marker" => {
+                        "<ListVersionsResult><IsTruncated>true</IsTruncated><NextKeyMarker>doc.txt</NextKeyMarker></ListVersionsResult>"
+                    }
+                    _ => {
+                        "<ListVersionsResult><IsTruncated>true</IsTruncated><NextKeyMarker>doc.txt</NextKeyMarker><NextVersionIdMarker>v1</NextVersionIdMarker></ListVersionsResult>"
+                    }
+                };
+                return (StatusCode::OK, xml).into_response();
+            }
+            StatusCode::NOT_FOUND.into_response()
+        }
+    });
+
+    let port = spawn_https_router(app, &pki).await;
+    let session = S3Session::connect(
+        S3ConnectConfig {
+            host: "localhost".into(),
+            port,
+            use_https: true,
+            path_style: true,
+            region: Some("us-east-1".into()),
+            access_key_id: "fixture".into(),
+            secret_access_key: Zeroizing::new("fixture-secret".into()),
+            tls: TlsSettings {
+                ca_cert_pem: Some(pki.ca_cert_pem.clone()),
+                pinned_public_key: Some(pki.server_spki_pin.clone()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        None,
+        0,
+    )
+    .await
+    .unwrap();
+
+    let copy_err = session
+        .copy_file("/alpha-bucket/src.txt", "/alpha-bucket/dst.txt")
+        .await
+        .expect_err("HTTP 200 CopyObject <Error> must fail closed")
+        .to_string();
+    assert!(copy_err.contains("InternalError"), "{copy_err}");
+
+    for (scenario, expected) in [
+        ("missing-key-marker", "no next key marker"),
+        ("missing-ver-marker", "no next version ID marker"),
+        ("repeat-marker", "repeated its pagination marker"),
+    ] {
+        *mode.lock().await = scenario;
+        let err = session
+            .list_object_versions("/alpha-bucket/doc.txt")
+            .await
+            .expect_err("broken version pagination must fail closed")
+            .to_string();
+        assert!(err.contains(expected), "{scenario}: {err}");
+    }
+    session.close().await.unwrap();
+}
