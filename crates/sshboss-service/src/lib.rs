@@ -1182,6 +1182,20 @@ impl CommanderService {
     }
 
     pub async fn dispatch_async(&self, req: ApiEnvelope) -> ApiReply {
+        let (method, raw_path) = {
+            let m = req.method.to_ascii_uppercase();
+            let p = req.path.split('?').next().unwrap_or(&req.path).to_string();
+            (m, p)
+        };
+        // The script runner parses lines without touching config or session
+        // state and dispatches each line back through `dispatch_async`, where
+        // each step acquires its own shared or exclusive `config_activity`
+        // permit. Holding a shared permit across the outer runner would
+        // deadlock on `vault-unlock`, `vault-lock` and `close-tab`, which need
+        // the exclusive permit.
+        if let ("POST", "/api/automation/run") = (method.as_str(), raw_path.as_str()) {
+            return Box::pin(self.handle_automation_run(req.body)).await;
+        }
         // A close must not queue behind the dial it is closing: the dial's
         // dispatch holds a shared config-activity permit until it answers and a
         // close needs the exclusive one, so the wait would last as long as the
@@ -1190,9 +1204,7 @@ impl CommanderService {
         // what deadlocks it - and the close still runs its full teardown under
         // the permit afterwards, so nothing about what a close is exclusive
         // against changes.
-        if req.method.eq_ignore_ascii_case("POST")
-            && req.path.split('?').next() == Some("/api/tabs/close")
-        {
+        if method == "POST" && raw_path == "/api/tabs/close" {
             if let Some(tab_id) = tabs::parse_tab_id_value(req.body.get("tab")) {
                 self.cancel_dial(tab_id);
             }
@@ -1214,11 +1226,6 @@ impl CommanderService {
         self.report_unapplied_attributes();
         self.report_unrecorded_key_metadata();
         self.report_lost_records();
-        let (method, raw_path) = {
-            let m = req.method.to_ascii_uppercase();
-            let p = req.path.split('?').next().unwrap_or(&req.path).to_string();
-            (m, p)
-        };
         match (method.as_str(), raw_path.as_str()) {
             ("POST", "/api/custom-commands") => self.handle_custom_commands_async(req.body).await,
             ("POST", "/api/tabs/open") => self.open_tab_async(req.body).await,
@@ -1266,10 +1273,6 @@ impl CommanderService {
             ("POST", "/api/uploads/recovery/retire") => self.upload_recovery_async(req.body, "retire").await,
             ("POST", "/api/transfer/upload") => self.queue_transfer_async(req.body, true, false).await,
             ("POST", "/api/transfer/conflict-decision") => self.handle_conflict_decision(req.body).await,
-            // The runner dispatches each line through this same table, so the
-            // recursion has to be boxed: an unboxed call would need a future
-            // whose size contains itself.
-            ("POST", "/api/automation/run") => Box::pin(self.handle_automation_run(req.body)).await,
             ("POST", "/api/transfer/download") => self.queue_transfer_async(req.body, false, false).await,
             ("POST", "/api/transfer/move") => {
                 let upload = match req.body.get("direction").and_then(Value::as_str) {

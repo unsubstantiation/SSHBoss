@@ -390,6 +390,15 @@ record, and drives all sixteen actions in `automation_script::ACTIONS`
 `vault-lock`) through `CommanderService::dispatch_automation_async` ->
 `POST /api/automation/run`, asserting each route's own answer and checking
 set equality between the executed actions and `automation_script::ACTIONS`.
+Driving all sixteen actions through `POST /api/automation/run` also exposed a
+reentrant `config_activity` deadlock in `CommanderService::dispatch_async`:
+`/api/automation/run` previously held a shared `config_activity.read()`
+permit across `handle_automation_run`, so every script step in
+`needs_exclusive_config_activity` (`vault-unlock`, `vault-lock`, `close-tab`)
+deadlocked waiting for `config_activity.write()` against the outer runner's
+own read guard. `dispatch_async` now dispatches
+`("POST", "/api/automation/run")` before acquiring `config_activity` so each
+step acquires and releases its own shared or exclusive permit.
 `automation.literal-gui-command` stays `partial` because names still address
 API routes rather than GUI gestures and no packaged-window smoke drives
 `/api/automation/run` over `.instance-ipc`. Validation: the pull request
