@@ -25977,9 +25977,11 @@ mod tests {
     /// tab row is inserted directly, so session transfers run the real
     /// preflight and worker against the mock.
     fn insert_remote_tab(service: &CommanderService, session: Arc<MockSession>, local_dir: &str) -> u64 {
-        let tab = TabRuntime { id: 7, name: "mock".to_string(), site_name: None, is_local: false, connected: true, local_dir: local_dir.to_string(), remote_dir: "/".to_string(), other_local_dir: String::new(), observed_hostkey: String::new(), hostkey_role: "destination".to_string(), hostkey_changed: false, error: String::new(), spec: None, session_json: json!({"protocol": "dav"}), remote: Some(session) };
-        service.state.lock().expect("state mutex").tabs.insert(tab.id, tab);
-        7
+        let mut state = service.state.lock().expect("state mutex");
+        let id = state.tabs.keys().max().copied().unwrap_or(6).max(6) + 1;
+        let tab = TabRuntime { id, name: "mock".to_string(), site_name: None, is_local: false, connected: true, local_dir: local_dir.to_string(), remote_dir: "/".to_string(), other_local_dir: String::new(), observed_hostkey: String::new(), hostkey_role: "destination".to_string(), hostkey_changed: false, error: String::new(), spec: None, session_json: json!({"protocol": "dav"}), remote: Some(session) };
+        state.tabs.insert(id, tab);
+        id
     }
 
     /// The acknowledgement follows the guard's scheme list: nothing for a
