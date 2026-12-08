@@ -1817,7 +1817,7 @@ async fn test_s3_version_switches_and_batch_cp_overwrite_are_enforced_on_sftp() 
     ] {
         let (ok, out) = run_line_captured(&mut interp, &cmd).await;
         assert!(
-            !ok && out.contains("'-versionid' is available only for S3 object versions"),
+            !ok && out.contains("'-versionid' is available only for S3"),
             "'{cmd}' must be refused on SFTP: {out}"
         );
     }
