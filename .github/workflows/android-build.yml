@@ -91,6 +91,7 @@ jobs:
 
       - name: Exercise the Rust workspace test suites
         run: |
+          python3 tools/run_cargo_ci.py cargo test -p sshboss-i18n -- --nocapture
           python3 tools/run_cargo_ci.py cargo test -p sshboss-platform -- --nocapture
           python3 tools/run_cargo_ci.py cargo test -p sshboss-proto -- --nocapture
           python3 tools/run_cargo_ci.py cargo test -p sshboss-engine -- --nocapture
@@ -246,6 +247,7 @@ jobs:
 
       - name: Exercise the Rust workspace test suites
         run: |
+          python3 tools/run_cargo_ci.py cargo test -p sshboss-i18n -- --nocapture
           python3 tools/run_cargo_ci.py cargo test -p sshboss-platform -- --nocapture
           python3 tools/run_cargo_ci.py cargo test -p sshboss-proto -- --nocapture
           python3 tools/run_cargo_ci.py cargo test -p sshboss-engine -- --nocapture

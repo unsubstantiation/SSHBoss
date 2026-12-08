@@ -224,3 +224,33 @@ pins that both sources are found and that every es/de/fr catalog carries
 every console key; `update_translations.py --check` runs the check in the
 Debian job and the tools tests run it everywhere they run. First run: the
 pull request lane's tools step and the Debian job.
+
+### O8 - the plural API
+
+The gap said the singular/other API cannot express every CLDR plural
+category. It can now: `PluralCategory` names the six categories,
+`PluralOperands` carries what a CLDR rule reads (`n`, `i`, `v`, `w`, `f`,
+`t`) from an integer count or a printed decimal, `plural_category` selects
+by the locale's language subtag, and `translate_plural_forms` picks the
+form for the category - the exact one, else `other`, else `one`, else the
+first - and translates it like any message. `is_singular` and
+`translate_plural` are the two-form shorthand of the same rules and behave
+as before for the four shipped languages (`fr` 0 and 1, `es` 1 in any
+spelling, `en`/`de` a whole 1), which the cases check count by count
+against a one/other table.
+
+The rules were transcribed from CLDR's own data - `cldr-core`'s
+`supplemental/plurals.json` in `unicode-org/cldr-json`, cardinal type -
+not from memory, with `e = 0` since a count is never read in compact
+notation. The shipped four are there, plus Russian, Ukrainian, Polish,
+Czech, Slovak, Arabic, Hebrew, Romanian, Slovenian, Welsh, Lithuanian and
+Irish, so that `two`, `few`, `many` and `zero` are each reachable by a
+case, and the "other only" languages (Japanese among them) by one. A
+language without a rule reads like English. The suite `i18n-plurals` is
+registered for the crate's unit cases, which the pull request lane, the
+Debian job and the Windows job's workspace run already exercise; the
+Android job's host steps name the crates they run, so `-p sshboss-i18n`
+was added to both - its first Android run is master's job on the merge.
+What keeps the row `partial` is unchanged: four catalogs, and the
+review of dynamic errors and assistive technology a person has to do.
+First run: the pull request lane.
