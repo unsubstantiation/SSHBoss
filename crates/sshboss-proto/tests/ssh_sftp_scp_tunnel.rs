@@ -1454,8 +1454,9 @@ async fn webdav_and_s3_sessions_traverse_ssh_jump_tunnel_and_refuse_direct_fallb
 #[tokio::test]
 async fn gssapi_advertised_offer_falls_back_to_password_in_order() {
     let user = common::generate_ed25519_ssh_key(0x96, "gss-fallback");
-    let (port, host_sha256, _, _) =
+    let (port, host_sha256, _, fs) =
         start_mock_ssh_server(0x97, user.private_key.public_key().clone(), false).await;
+    fs.lock().await.advertise_gssapi = true;
 
     // 1. Opportunistic `try_gssapi = true` without a KDC/provider logs GSSAPI
     //    consideration before completing password authentication.

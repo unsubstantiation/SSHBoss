@@ -364,6 +364,9 @@ pub struct MemFs {
     /// tests can dial an unresolvable logical hostname (`destination.internal.invalid`)
     /// through the jump host and have the mock jump server connect to `127.0.0.1`.
     pub forward_target_override: Option<String>,
+    /// When `true`, `auth_none` includes `gssapi-with-mic` in `proceed_with_methods`
+    /// so `SshConnection::authenticate` can exercise `try_gssapi` / `AuthGSSAPI` policy.
+    pub advertise_gssapi: bool,
 }
 
 impl MemFs {
@@ -422,6 +425,7 @@ impl MemFs {
             write_requests: 0,
             write_bytes: 0,
             forward_target_override: None,
+            advertise_gssapi: false,
         }
     }
 
@@ -575,6 +579,24 @@ pub struct MockSshSession {
 
 impl russh::server::Handler for MockSshSession {
     type Error = russh::Error;
+
+    async fn auth_none(&mut self, _user: &str) -> Result<Auth, Self::Error> {
+        if self.server.fs.lock().await.advertise_gssapi {
+            let methods = russh::MethodSet::from(
+                &[
+                    russh::MethodKind::GssapiWithMic,
+                    russh::MethodKind::Password,
+                    russh::MethodKind::PublicKey,
+                ][..],
+            );
+            Ok(Auth::Reject {
+                proceed_with_methods: Some(methods),
+                partial_success: false,
+            })
+        } else {
+            Ok(Auth::reject())
+        }
+    }
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
         if user == self.server.allowed_user && password == self.server.allowed_password {
