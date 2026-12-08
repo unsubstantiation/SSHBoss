@@ -10,6 +10,7 @@ use sshboss_xtask::android_project::{
 };
 use sshboss_xtask::repo_root;
 
+const EXPECTED: &str = "com.fairuniversal.sshboss";
 const ANDROID_NS: &str = "http://schemas.android.com/apk/res/android";
 
 const MANIFEST_FIXTURE: &str = "\
@@ -80,14 +81,14 @@ fn write_project(
 }
 
 fn kotlin_command_body<'a>(kotlin: &'a str, name: &str) -> &'a str {
-    let header = format!("fun {name}(invoke: Invoke)");
+    let header = format!("fun {name}(invoke: Invoke) {{");
     let pos = kotlin
         .find(&header)
         .unwrap_or_else(|| panic!("missing @Command fun {name}"));
-    let rest = &kotlin[pos..];
+    let rest = &kotlin[pos + header.len()..];
     let end = ["\n  @Command", "\n  private fun"]
         .into_iter()
-        .filter_map(|sep| rest[header.len()..].find(sep).map(|i| header.len() + i))
+        .filter_map(|sep| rest.find(sep))
         .min()
         .unwrap_or(rest.len());
     &rest[..end]
@@ -98,18 +99,40 @@ fn application_id_matches_checked_in_tauri_config_and_rejects_invalid_identifier
     let root = repo_root();
     let conf_path = root.join("crates/sshboss-tauri/tauri.conf.json");
     let id = application_id(&conf_path).unwrap();
-    assert_eq!(id, "com.sshboss.app");
+    assert_eq!(id, EXPECTED);
+
+    for reader in [
+        "tools/android_emulator_smoke.sh",
+        "tools/android_emulator_smoke.mjs",
+        "crates/sshboss-xtask/src/android_project.rs",
+        "crates/sshboss-xtask/src/android_signing.rs",
+    ] {
+        let text = std::fs::read_to_string(root.join(reader)).unwrap();
+        assert!(!text.contains(EXPECTED), "{reader} repeats {EXPECTED}");
+    }
 
     let raw_conf: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&conf_path).unwrap()).unwrap();
+    assert!(raw_conf["app"].get("appDirectoriesOverride").is_none());
     assert!(raw_conf["bundle"]["android"]
         .get("debugApplicationIdSuffix")
         .is_none());
 
+    let docs = std::fs::read_to_string(root.join("docs/android.md")).unwrap();
+    assert!(docs.contains(&format!("/data/user/0/{EXPECTED}")));
+    assert!(docs.contains("app_data_dir"));
+
+    let harness = std::fs::read_to_string(root.join("tools/android_emulator_smoke.sh")).unwrap();
+    assert!(harness.contains("android-application-id"));
+    assert!(harness.contains("am start -n"));
+    assert!(harness.contains("pidof"));
+    assert!(harness.matches("$application").count() >= 3);
+    assert!(harness.contains("/data/user/0/$application"));
+
     let plugin =
         std::fs::read_to_string(root.join("crates/sshboss-tauri/android/SSHBossAndroidPlugin.kt"))
             .unwrap();
-    assert!(plugin.contains(&format!("package {id}")));
+    assert!(plugin.contains(&format!("package {EXPECTED}")));
 
     for bad in [
         serde_json::json!({}),
@@ -130,11 +153,11 @@ fn application_id_matches_checked_in_tauri_config_and_rejects_invalid_identifier
 fn test_android_native_bridge_is_copied_and_registered() {
     let root = repo_root();
     let tmp = tempfile::tempdir().unwrap();
-    write_project(tmp.path(), "com.sshboss.app", None, "", None, None, None);
+    write_project(tmp.path(), EXPECTED, None, "", None, None, None);
     prepare_android_project(tmp.path()).unwrap();
 
     let copied = tmp.path().join(
-        "crates/sshboss-tauri/gen/android/app/src/main/java/com/sshboss/app/SSHBossAndroidPlugin.kt",
+        "crates/sshboss-tauri/gen/android/app/src/main/java/com/fairuniversal/sshboss/SSHBossAndroidPlugin.kt",
     );
     assert!(copied.is_file());
 
@@ -170,14 +193,20 @@ fn test_android_native_bridge_is_copied_and_registered() {
                 && n.attribute((ANDROID_NS, "name")) == Some(".MainActivity")
         })
         .unwrap();
-    assert_eq!(main_act.attribute((ANDROID_NS, "launchMode")), Some("singleTask"));
+    assert_eq!(
+        main_act.attribute((ANDROID_NS, "launchMode")),
+        Some("singleTask")
+    );
     let cfg_changes: BTreeSet<&str> = main_act
         .attribute((ANDROID_NS, "configChanges"))
         .unwrap()
         .split('|')
         .collect();
     for req in REQUIRED_ACTIVITY_CONFIG_CHANGES {
-        assert!(cfg_changes.contains(req), "missing configChanges token {req}");
+        assert!(
+            cfg_changes.contains(req),
+            "missing configChanges token {req}"
+        );
     }
 
     let view_schemes: BTreeSet<&str> = main_act
@@ -222,7 +251,7 @@ fn test_android_native_bridge_is_copied_and_registered() {
 
     let activity = std::fs::read_to_string(
         tmp.path().join(
-            "crates/sshboss-tauri/gen/android/app/src/main/java/com/sshboss/app/MainActivity.kt",
+            "crates/sshboss-tauri/gen/android/app/src/main/java/com/fairuniversal/sshboss/MainActivity.kt",
         ),
     )
     .unwrap();
@@ -240,52 +269,72 @@ fn test_android_native_bridge_is_copied_and_registered() {
     assert!(!share_paths.contains("files-path"));
     assert!(!share_paths.contains("root-path"));
 
-    let rust_lib =
-        std::fs::read_to_string(root.join("crates/sshboss-tauri/src/lib.rs")).unwrap();
-    assert!(rust_lib.contains("register_android_plugin(\"com.sshboss.app\", \"SSHBossAndroidPlugin\")"));
-    assert!(rust_lib.contains("PluginHandle<R>"));
+    let rust_lib = std::fs::read_to_string(root.join("crates/sshboss-tauri/src/lib.rs")).unwrap();
+    assert!(rust_lib.contains("commands::sshboss_open_external_uri"));
+    let rust_android =
+        std::fs::read_to_string(root.join("crates/sshboss-tauri/src/android.rs")).unwrap();
+    assert!(rust_android.contains("use super::AndroidState;"));
+    assert!(rust_android.contains("set_external_uri(bridge.clone())"));
 
     let kotlin = std::fs::read_to_string(&copied).unwrap();
-    let rust_cmds: BTreeSet<String> = Regex::new(r#"run_mobile_plugin::<[^>]+>\(\s*"([A-Za-z0-9_]+)""#)
-        .unwrap()
-        .captures_iter(&rust_lib)
-        .map(|c| c[1].to_string())
-        .collect();
-    let kt_cmds: BTreeSet<String> = Regex::new(r"@Command\s+fun\s+([A-Za-z0-9_]+)\s*\(")
-        .unwrap()
-        .captures_iter(&kotlin)
-        .map(|c| c[1].to_string())
-        .collect();
-    assert_eq!(rust_cmds, kt_cmds);
-    assert!(rust_cmds.contains("exportSharePaths"));
-    assert!(rust_cmds.contains("drainLaunchUrl"));
+    for cmd in [
+        "pickTree",
+        "grantedTrees",
+        "listTree",
+        "statUri",
+        "readUri",
+        "readUriChunk",
+        "writeUri",
+        "beginWriteUri",
+        "appendUriChunk",
+        "mkdirUri",
+        "deleteUri",
+        "renameUri",
+        "stageUris",
+        "pendingShares",
+        "acknowledgeShares",
+        "pendingLinks",
+        "acknowledgeLinks",
+        "openExternalUri",
+        "foregroundStart",
+        "foregroundUpdate",
+        "foregroundStop",
+    ] {
+        assert!(kotlin.contains(&format!("fun {cmd}(")), "missing {cmd}");
+    }
+    assert!(kotlin.contains("\"rdp\", \"vnc\", \"spice\""));
 
     for cmd in [
-        "pickDocumentRead",
-        "pickDocumentWrite",
-        "pickTree",
-        "biometricUnlock",
-        "biometricEnrollSecret",
+        "grantedTrees",
+        "listTree",
+        "statUri",
+        "readUri",
+        "readUriChunk",
+        "writeUri",
+        "beginWriteUri",
+        "appendUriChunk",
+        "mkdirUri",
+        "deleteUri",
+        "renameUri",
+        "stageUris",
     ] {
         let body = kotlin_command_body(&kotlin, cmd);
-        assert!(
-            body.contains("startActivityForResult(invoke,"),
-            "{cmd} must launch via startActivityForResult"
-        );
-        assert!(!body.contains("pendingInvoke = invoke"));
+        assert!(body.contains("runIo(invoke,"), "{cmd} missing runIo(invoke,");
     }
-    let share_body = kotlin_command_body(&kotlin, "exportSharePaths");
-    assert!(share_body.contains("outgoingShareRoot"));
-    assert!(share_body.contains("canonicalPath"));
-    assert!(share_body.contains("SSHBossExportProvider"));
-    assert!(share_body.contains("FLAG_GRANT_READ_URI_PERMISSION"));
-    assert!(!share_body.contains("FLAG_GRANT_WRITE_URI_PERMISSION"));
+    for cmd in ["readUri", "readUriChunk"] {
+        let body = kotlin_command_body(&kotlin, cmd);
+        assert!(body.find("runIo(invoke,").unwrap() < body.find("resolveDocument(").unwrap());
+    }
+    assert!(kotlin.contains("activity.runOnUiThread"));
+    assert!(kotlin.contains("synchronized(stageLock)"));
+    let stage_intent_pos = kotlin.find("private fun stageShareIntent").unwrap();
+    assert!(kotlin[stage_intent_pos..].contains("Thread({"));
 }
 
 #[test]
 fn test_outgoing_share_provider_is_private_and_prepare_is_idempotent() {
     let tmp = tempfile::tempdir().unwrap();
-    write_project(tmp.path(), "com.sshboss.app", None, "", None, None, None);
+    write_project(tmp.path(), EXPECTED, None, "", None, None, None);
     prepare_android_project(tmp.path()).unwrap();
 
     let manifest_path = tmp
@@ -297,7 +346,6 @@ fn test_outgoing_share_provider_is_private_and_prepare_is_idempotent() {
     assert_eq!(first, second);
     assert_eq!(second.matches("SSHBossExportProvider").count(), 1);
 
-    // Reject an exported outgoing provider on a subsequent run.
     let tampered = second.replace(
         "android:authorities=\"${applicationId}.outgoing\" android:exported=\"false\"",
         "android:authorities=\"${applicationId}.outgoing\" android:exported=\"true\"",
@@ -305,12 +353,11 @@ fn test_outgoing_share_provider_is_private_and_prepare_is_idempotent() {
     std::fs::write(&manifest_path, tampered).unwrap();
     assert!(prepare_android_project(tmp.path()).is_err());
 
-    // Also verify drift, suffix, backup=true, and unguarded WebView debugging rejections.
     let t_drift = tempfile::tempdir().unwrap();
     write_project(
         t_drift.path(),
-        "com.sshboss.app",
-        Some("com.sshboss.stale"),
+        EXPECTED,
+        Some("com.fairuniversal.stale"),
         "",
         None,
         None,
@@ -318,12 +365,12 @@ fn test_outgoing_share_provider_is_private_and_prepare_is_idempotent() {
     );
     assert!(prepare_android_project(t_drift.path())
         .unwrap_err()
-        .contains("com.sshboss.app"));
+        .contains(EXPECTED));
 
     let t_suffix = tempfile::tempdir().unwrap();
     write_project(
         t_suffix.path(),
-        "com.sshboss.app",
+        EXPECTED,
         None,
         "            applicationIdSuffix = \".debug\"\n",
         None,
@@ -335,15 +382,17 @@ fn test_outgoing_share_provider_is_private_and_prepare_is_idempotent() {
         .contains("suffixed application ID"));
 
     let t_debug = tempfile::tempdir().unwrap();
-    let unguarded = "package com.sshboss.app\nclass MainActivity : TauriActivity() {\n  override fun onCreate(savedInstanceState: android.os.Bundle?) {\n    android.webkit.WebView.setWebContentsDebuggingEnabled(true)\n    super.onCreate(savedInstanceState)\n  }\n}\n";
+    let unguarded = format!(
+        "package {EXPECTED}\nclass MainActivity : TauriActivity() {{\n  override fun onCreate(savedInstanceState: android.os.Bundle?) {{\n    android.webkit.WebView.setWebContentsDebuggingEnabled(true)\n    super.onCreate(savedInstanceState)\n  }}\n}}\n"
+    );
     write_project(
         t_debug.path(),
-        "com.sshboss.app",
+        EXPECTED,
         None,
         "",
         None,
         None,
-        Some(unguarded),
+        Some(&unguarded),
     );
     assert!(prepare_android_project(t_debug.path())
         .unwrap_err()
