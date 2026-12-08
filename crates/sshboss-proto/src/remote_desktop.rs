@@ -1318,4 +1318,204 @@ mod tests {
         assert!(!x11_anon.argv.iter().any(|a| a.starts_with('@')), "{:?}", x11_anon.argv);
         assert_eq!(x11_anon.argv.last().map(String::as_str), Some("x11.example.test"));
     }
+
+    fn write_fake_posix_cmd(dir: &std::path::Path, name: &str, body: &str) {
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        sshboss_platform::terminal::set_local_permissions(&path, 0o755).unwrap();
+    }
+
+    fn run_x2go_installer_sandbox(
+        fail_update: bool,
+        desktop: bool,
+        kdrive: bool,
+    ) -> (String, std::process::Output, Vec<String>) {
+        let raw_script = if desktop {
+            x2go_xfce_install_script().to_string()
+        } else {
+            install_script_for_kind(RemoteDesktopKind::X2Go)
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path();
+        let bin_dir = base.join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let release = base.join("os-release");
+        std::fs::write(&release, "ID=debian\n").unwrap();
+        let marker = base.join("VERSION.x2goserver-x2gokdrive");
+        if kdrive {
+            std::fs::write(&marker, "test version\n").unwrap();
+        }
+        let script = raw_script
+            .replace("/etc/os-release", &release.to_string_lossy())
+            .replace(
+                "/usr/share/x2go/versions/VERSION.x2goserver-x2gokdrive",
+                &marker.to_string_lossy(),
+            )
+            .replace(
+                "/usr/bin/x2gostartagent",
+                &base.join("system-agent").to_string_lossy(),
+            )
+            .replace(
+                "/usr/bin/x2gokdrive",
+                &base.join("system-kdrive").to_string_lossy(),
+            );
+        let log = base.join("calls");
+        write_fake_posix_cmd(&bin_dir, "id", "echo 1000");
+        write_fake_posix_cmd(&bin_dir, "sudo", "exec \"$@\"");
+        write_fake_posix_cmd(
+            &bin_dir,
+            "apt-get",
+            "echo \"$*\" >> \"$LOG\"\nif [ \"$1\" = update ] && [ \"$FAIL_UPDATE\" = 1 ]; then exit 1; fi",
+        );
+        write_fake_posix_cmd(&bin_dir, "x2gostartagent", "exit 0");
+        if kdrive {
+            write_fake_posix_cmd(&bin_dir, "x2gokdrive", "exit 0");
+        }
+        write_fake_posix_cmd(&bin_dir, "startxfce4", "exit 0");
+
+        let output = std::process::Command::new("/bin/bash")
+            .args(["-c", &script])
+            .env("PATH", format!("{}:/usr/bin:/bin", bin_dir.display()))
+            .env("LOG", &log)
+            .env("FAIL_UPDATE", if fail_update { "1" } else { "0" })
+            .output()
+            .unwrap();
+        let calls = if log.exists() {
+            std::fs::read_to_string(&log)
+                .unwrap()
+                .lines()
+                .map(String::from)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        (raw_script, output, calls)
+    }
+
+    #[test]
+    fn x2go_installer_debian_installs_only_from_existing_repositories() {
+        if !cfg!(unix) || !std::path::Path::new("/bin/bash").exists() {
+            return;
+        }
+        let (script, out, calls) = run_x2go_installer_sandbox(false, false, true);
+        assert!(
+            out.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            calls,
+            vec![
+                "update -qq".to_string(),
+                "install -y x2goserver x2goserver-xsession x2goserver-x2gokdrive xserver-x2gokdrive"
+                    .to_string()
+            ]
+        );
+        assert!(!script.contains("add-apt-repository"));
+        assert!(!script.contains("ppa:"));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("X2Go server installation completed"));
+    }
+
+    #[test]
+    fn x2go_installer_missing_kdrive_does_not_claim_success() {
+        if !cfg!(unix) || !std::path::Path::new("/bin/bash").exists() {
+            return;
+        }
+        let (_, out, calls) = run_x2go_installer_sandbox(false, false, false);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr)
+            .contains("KDrive components could not be verified"));
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("installation completed"));
+        assert_eq!(calls.len(), 2);
+    }
+
+    #[test]
+    fn x2go_installer_xfce_is_separate_and_failed_update_aborts() {
+        if !cfg!(unix) || !std::path::Path::new("/bin/bash").exists() {
+            return;
+        }
+        let (_, xfce_out, xfce_calls) = run_x2go_installer_sandbox(false, true, true);
+        assert!(
+            xfce_out.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&xfce_out.stderr)
+        );
+        assert_eq!(
+            xfce_calls,
+            vec!["update -qq".to_string(), "install -y xfce4".to_string()]
+        );
+        assert!(String::from_utf8_lossy(&xfce_out.stdout).contains("XFCE installation completed"));
+
+        let (_, fail_out, fail_calls) = run_x2go_installer_sandbox(true, false, true);
+        assert!(!fail_out.status.success());
+        assert_eq!(fail_calls, vec!["update -qq".to_string()]);
+        assert!(!String::from_utf8_lossy(&fail_out.stdout)
+            .contains("X2Go server installation completed"));
+    }
+
+    #[test]
+    fn x2go_kdrive_and_desktop_probes_verify_wrappers_and_sessions() {
+        if !cfg!(unix) || !std::path::Path::new("/bin/sh").exists() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path();
+        let bindir = base.join("bin");
+        std::fs::create_dir_all(&bindir).unwrap();
+        let marker = base.join("VERSION.x2goserver-x2gokdrive");
+        let probe = probe_command_for_kind(RemoteDesktopKind::X2Go)
+            .replace(
+                "/usr/share/x2go/versions/VERSION.x2goserver-x2gokdrive",
+                &marker.to_string_lossy(),
+            )
+            .replace(
+                "/usr/bin/x2gostartagent",
+                &base.join("system-agent").to_string_lossy(),
+            )
+            .replace(
+                "/usr/bin/x2gokdrive",
+                &base.join("system-kdrive").to_string_lossy(),
+            );
+        let run_probe = || {
+            std::process::Command::new("/bin/sh")
+                .args(["-c", &probe])
+                .env_clear()
+                .env("PATH", &bindir)
+                .status()
+                .unwrap()
+                .success()
+        };
+        write_fake_posix_cmd(&bindir, "x2gostartagent", "exit 0");
+        assert!(!run_probe(), "NX-only installation must fail KDrive probe");
+        write_fake_posix_cmd(&bindir, "x2gokdrive", "exit 0");
+        assert!(!run_probe(), "missing VERSION wrapper must fail KDrive probe");
+        std::fs::write(&marker, "test version\n").unwrap();
+        assert!(run_probe(), "complete KDrive setup must pass probe");
+        std::fs::remove_file(bindir.join("x2gostartagent")).unwrap();
+        assert!(!run_probe(), "missing x2gostartagent must fail KDrive probe");
+
+        let desk_tmp = tempfile::tempdir().unwrap();
+        let desk_bin = desk_tmp.path();
+        for (binaries, expected) in [
+            (&[][..], "NONE"),
+            (&["mate-session"][..], "MATE"),
+            (&["startlxde"][..], "LXDE"),
+            (&["startxfce4"][..], "XFCE"),
+        ] {
+            for entry in std::fs::read_dir(desk_bin).unwrap() {
+                std::fs::remove_file(entry.unwrap().path()).unwrap();
+            }
+            for name in binaries {
+                write_fake_posix_cmd(desk_bin, name, "exit 0");
+            }
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", X2GO_DESKTOP_PROBE])
+                .env_clear()
+                .env("PATH", desk_bin)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected);
+        }
+    }
 }

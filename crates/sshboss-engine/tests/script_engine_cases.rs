@@ -1751,30 +1751,12 @@ async fn test_the_help_exit_and_delsession_aliases_and_the_show_answer() {
 /// frees the path for the second session's write.
 #[tokio::test]
 async fn test_lock_unlock_property_and_etag_run_against_a_webdav_server() {
-    use std::io::{BufRead, BufReader};
-    use std::process::{Command, Stdio};
     use sshboss_proto::webdav::{WebDavConnectConfig, WebDavSession};
+    use sshboss_test_support::{DavServerConfig, DavTestServer};
     use zeroize::Zeroizing;
-    struct Server(std::process::Child);
-    impl Drop for Server {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-    let python = if Path::new("/usr/bin/python3").exists() { "/usr/bin/python3" } else { "python" };
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestDavServer.py");
-    let child = Command::new(python)
-        .arg(script)
-        .env("SSHBOSS_TEST_PORT", "0")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("the WebDAV fixture starts");
-    let mut server = Server(child);
-    let mut line = String::new();
-    BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
-    let port: u16 = line.trim().strip_prefix("READY ").expect("the fixture names its port").parse().unwrap();
+
+    let server = DavTestServer::start(DavServerConfig::default()).await;
+    let port = server.port();
 
     let tmp = tempfile::tempdir().expect("temp dir");
     let config_dir = tmp.path().join("config");
@@ -1926,34 +1908,17 @@ async fn backup_export_then_import_restores_the_stored_sites_under_the_backup_pa
 /// with its own size.
 #[tokio::test]
 async fn versions_lists_an_s3_objects_versions_through_the_interpreter() {
-    use std::io::{BufRead, BufReader};
-    use std::process::{Command, Stdio};
-    struct Server(std::process::Child);
-    impl Drop for Server {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
+    use sshboss_test_support::{S3ServerConfig, S3TestServer};
+
     let tmp = tempfile::tempdir().expect("temp dir");
     let config_dir = tmp.path().join("config");
     std::fs::create_dir_all(&config_dir).unwrap();
-    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests");
-    let python = if Path::new("/usr/bin/python3").exists() { "/usr/bin/python3" } else { "python" };
-    let mut child = Command::new(python)
-        .arg(tests.join("TestS3Server.py"))
-        .env("SSHBOSS_TEST_PORT", "0")
-        // The seed creates the 'photos' bucket the site's directory names,
-        // so 'open' finds it there before the first upload.
-        .env("SSHBOSS_TEST_SEED", "1")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("the S3 fixture starts");
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
-    let port: u16 = line.trim().strip_prefix("READY ").expect("the fixture names its port").parse().unwrap();
-    let server = Server(child);
+    let server = S3TestServer::start(S3ServerConfig {
+        seed_photos: true,
+        ..Default::default()
+    })
+    .await;
+    let port = server.port();
 
     let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
     let (ok, out) = run_line(&mut interp, "versions").await;
@@ -2004,34 +1969,19 @@ async fn versions_lists_an_s3_objects_versions_through_the_interpreter() {
 /// shows the other as the latest.
 #[tokio::test]
 async fn get_and_rm_honour_versionid_and_two_versions_keep_separate_resume_stages() {
-    use std::io::{BufRead, BufReader};
-    use std::process::{Command, Stdio};
-    struct Server(std::process::Child);
-    impl Drop for Server {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
+    use sshboss_test_support::{S3ServerConfig, S3TestServer};
+
     let tmp = tempfile::tempdir().expect("temp dir");
     let config_dir = tmp.path().join("config");
     std::fs::create_dir_all(&config_dir).unwrap();
-    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests");
-    let python = if Path::new("/usr/bin/python3").exists() { "/usr/bin/python3" } else { "python" };
-    let mut child = Command::new(python)
-        .arg(tests.join("TestS3Server.py"))
-        .env("SSHBOSS_TEST_PORT", "0")
-        .env("SSHBOSS_TEST_SEED", "1")
+    let server = S3TestServer::start(S3ServerConfig {
+        seed_photos: true,
         // The first GET of this object is dropped after 32 KiB, once.
-        .env("SSHBOSS_TEST_DROP_ONCE", "/photos/big.bin")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("the S3 fixture starts");
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
-    let port: u16 = line.trim().strip_prefix("READY ").expect("the fixture names its port").parse().unwrap();
-    let server = Server(child);
+        drop_next_get: "/photos/big.bin".to_string(),
+        ..Default::default()
+    })
+    .await;
+    let port = server.port();
     let tmp_text = tmp.path().display().to_string().replace('\\', "/");
 
     let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
@@ -2160,33 +2110,13 @@ async fn get_and_rm_honour_versionid_and_two_versions_keep_separate_resume_stage
 /// (`SSHBOSS_TEST_NO_LOCK=1`) answers 405 to each, and the command says so.
 #[tokio::test]
 async fn test_etag_conditions_and_locks_reach_requests_and_a_server_without_locks_answers_405() {
-    use std::io::{BufRead, BufReader};
-    use std::process::{Command, Stdio};
     use sshboss_proto::webdav::{WebDavConnectConfig, WebDavSession};
     use sshboss_proto::RemoteSession;
+    use sshboss_test_support::{DavServerConfig, DavTestServer};
     use zeroize::Zeroizing;
-    struct Server(std::process::Child);
-    impl Drop for Server {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-    fn start(python: &str, script: &Path, no_lock: bool) -> (Server, u16) {
-        let mut command = Command::new(python);
-        command.arg(script).env("SSHBOSS_TEST_PORT", "0").stdout(Stdio::piped()).stderr(Stdio::null());
-        if no_lock {
-            command.env("SSHBOSS_TEST_NO_LOCK", "1");
-        }
-        let mut child = command.spawn().expect("the WebDAV fixture starts");
-        let mut line = String::new();
-        BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        let port: u16 = line.trim().strip_prefix("READY ").expect("the fixture names its port").parse().unwrap();
-        (Server(child), port)
-    }
-    let python = if Path::new("/usr/bin/python3").exists() { "/usr/bin/python3" } else { "python" };
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests/TestDavServer.py");
-    let (_server, port) = start(python, &script, false);
+
+    let _server = DavTestServer::start(DavServerConfig::default()).await;
+    let port = _server.port();
 
     let tmp = tempfile::tempdir().expect("temp dir");
     let config_dir = tmp.path().join("config");
@@ -2279,7 +2209,12 @@ async fn test_etag_conditions_and_locks_reach_requests_and_a_server_without_lock
 
     // A server that implements none of them answers 405, and the command
     // says so rather than pretending.
-    let (_bare, bare_port) = start(python, &script, true);
+    let _bare = DavTestServer::start(DavServerConfig {
+        no_lock: true,
+        ..Default::default()
+    })
+    .await;
+    let bare_port = _bare.port();
     let mut bare = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
     let (ok, out) = run_line(&mut bare, &format!("open dav://testuser:testpass@127.0.0.1:{bare_port}/")).await;
     assert!(ok, "open the server without locks: {out}");
@@ -2307,34 +2242,19 @@ async fn test_etag_conditions_and_locks_reach_requests_and_a_server_without_lock
 /// checkpoint behind.
 #[tokio::test]
 async fn test_option_resume_modes_decide_staging_through_the_interpreter() {
-    use std::io::{BufRead, BufReader};
-    use std::process::{Command, Stdio};
-    struct Server(std::process::Child);
-    impl Drop for Server {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
+    use sshboss_test_support::{S3ServerConfig, S3TestServer};
+
     let tmp = tempfile::tempdir().expect("temp dir");
     let config_dir = tmp.path().join("config");
     std::fs::create_dir_all(&config_dir).unwrap();
-    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests");
-    let python = if Path::new("/usr/bin/python3").exists() { "/usr/bin/python3" } else { "python" };
-    let mut child = Command::new(python)
-        .arg(tests.join("TestS3Server.py"))
-        .env("SSHBOSS_TEST_PORT", "0")
-        .env("SSHBOSS_TEST_SEED", "1")
+    let _server = S3TestServer::start(S3ServerConfig {
+        seed_photos: true,
         // Every GET of this object is cut after 32 KiB, resumed ones included.
-        .env("SSHBOSS_TEST_DROP_EVERY", "/photos/every.bin")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("the S3 fixture starts");
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
-    let port: u16 = line.trim().strip_prefix("READY ").expect("the fixture names its port").parse().unwrap();
-    let _server = Server(child);
+        drop_every_get: "/photos/every.bin".to_string(),
+        ..Default::default()
+    })
+    .await;
+    let port = _server.port();
     let tmp_text = tmp.path().display().to_string().replace('\\', "/");
 
     let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
@@ -2409,15 +2329,8 @@ async fn test_option_resume_modes_decide_staging_through_the_interpreter() {
 /// removed - replacing the retired `live-dav` CLI case in a runnable suite.
 #[tokio::test]
 async fn test_transfer_preset_drives_ascii_and_loads_with_the_site_over_webdav() {
-    use std::io::{BufRead, BufReader};
-    use std::process::{Command, Stdio};
-    struct Server(std::process::Child);
-    impl Drop for Server {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
+    use sshboss_test_support::{DavServerConfig, DavTestServer};
+
     let tmp = tempfile::tempdir().expect("temp dir");
     let config_dir = tmp.path().join("config");
     std::fs::create_dir_all(&config_dir).unwrap();
@@ -2430,30 +2343,8 @@ async fn test_transfer_preset_drives_ascii_and_loads_with_the_site_over_webdav()
         )
         .expect("the password vault unlocks in the configuration directory");
 
-    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests");
-    let python = if Path::new("/usr/bin/python3").exists() {
-        "/usr/bin/python3"
-    } else {
-        "python"
-    };
-    let mut child = Command::new(python)
-        .arg(tests.join("TestDavServer.py"))
-        .env("SSHBOSS_TEST_PORT", "0")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("the WebDAV fixture starts");
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    let port: u16 = line
-        .trim()
-        .strip_prefix("READY ")
-        .expect("the fixture names its port")
-        .parse()
-        .unwrap();
-    let _server = Server(child);
+    let _server = DavTestServer::start(DavServerConfig::default()).await;
+    let port = _server.port();
     let tmp_text = tmp.path().display().to_string().replace('\\', "/");
 
     let source = tmp.path().join("preset-lf.txt");
@@ -2572,4 +2463,185 @@ async fn test_transfer_preset_drives_ascii_and_loads_with_the_site_over_webdav()
     let (ok, out) = run_line(&mut missing_interp, "rmsession davsite ; presets").await;
     assert!(ok && !out.contains("sitepreset"), "{out}");
 }
+
+/// A corrupt `tunnel=`, `tunnel_port=` or `tunnel_local_port=` field in
+/// `sessions.ini` must fail closed on `open` rather than silently defaulting
+/// `tunnel.enabled` to `false` and connecting directly to the destination.
+#[tokio::test]
+async fn test_corrupt_stored_tunnel_toggle_cannot_become_a_direct_connection() {
+    use sshboss_test_support::{generate_ed25519_ssh_key, start_mock_ssh_server_with};
+
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let config_dir = tmp.path().join("config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    let user_key = generate_ed25519_ssh_key(0xa1, "tester@sshboss");
+    let (dest_port, host_sha256, _md5, _fs) = start_mock_ssh_server_with(
+        0xa2,
+        user_key.private_key.public_key().clone(),
+        false,
+        true,
+        true,
+    )
+    .await;
+
+    for (section, extra, expected_fragment) in [
+        ("corrupt-toggle", "tunnel=corrupt\ntunnel_host=127.0.0.1\ntunnel_port=1\n", "Invalid stored setting 'tunnel'"),
+        ("corrupt-port", "tunnel=1\ntunnel_host=127.0.0.1\ntunnel_port=0\n", "Invalid stored setting 'tunnel_port'"),
+        ("corrupt-local-port", "tunnel=1\ntunnel_host=127.0.0.1\ntunnel_port=22\ntunnel_local_port=notanumber\n", "Invalid stored setting 'tunnel_local_port'"),
+    ] {
+        let ini = format!(
+            "[{section}]\nprotocol=sftp\nhost=127.0.0.1\nport={dest_port}\nusername=tester\npassword=correct-horse-battery\nhostkey={host_sha256}\n{extra}"
+        );
+        std::fs::write(config_dir.join("sessions.ini"), ini).unwrap();
+        let store = SessionStore::load_from_dir(&config_dir, &DefaultOsVault)
+            .expect("store loads site with recorded setting_error");
+        let site = store.find(section).expect("stored site exists");
+        assert!(
+            site.setting_error.as_deref().unwrap_or("").contains(expected_fragment),
+            "{section}: {:?}",
+            site.setting_error
+        );
+        assert!(site_spec_from_stored(site).is_err(), "{section} must refuse conversion");
+
+        let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+        let (ok, out) = run_line(&mut interp, &format!("open {section}")).await;
+        assert!(
+            !ok && out.contains(expected_fragment),
+            "{section} must refuse open instead of connecting directly: {out}"
+        );
+    }
+}
+
+/// Literal command execution (`run_command_string(..., true)`) and `server_mode`
+/// preserve `%1%` and `%TIMESTAMP%` in file names without parameter expansion,
+/// and conflicting transfer switches (`-latest` + `-versionid=`, `-ascii` +
+/// `-resume`) are rejected before any transfer begins.
+#[tokio::test]
+async fn test_literal_and_server_mode_preserve_percent_signs_and_pre_connect_switch_guards() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let config_dir = tmp.path().join("config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+
+    let mut cfg = test_config(&config_dir);
+    cfg.parameters = vec!["EXPANDED".to_string()];
+    let mut interp = ScriptInterpreter::new(cfg, in_memory_logger());
+
+    let (ok, expanded_out) = run_line(&mut interp, "echo report-%1%.txt").await;
+    assert!(ok && expanded_out.contains("report-EXPANDED.txt"), "{expanded_out}");
+
+    let captured = interp.capture_console();
+    let literal_rc = interp
+        .run_command_string("echo report-%1%-%TIMESTAMP%.txt", true)
+        .await;
+    let (literal_stdout, literal_stderr) = ScriptInterpreter::collected_console(&captured);
+    let literal_combined = format!("{literal_stdout}{literal_stderr}");
+    assert_eq!(literal_rc, 0);
+    assert!(
+        literal_combined.contains("report-%1%-%TIMESTAMP%.txt")
+            && !literal_combined.contains("EXPANDED"),
+        "literal mode must preserve percent signs: {literal_combined}"
+    );
+
+    let mut server_cfg = test_config(&config_dir);
+    server_cfg.server_mode = true;
+    server_cfg.parameters = vec!["EXPANDED".to_string()];
+    let mut server_interp = ScriptInterpreter::new(server_cfg, in_memory_logger());
+    let (ok, srv_out) = run_line(&mut server_interp, "echo report-%1%.txt").await;
+    assert!(
+        ok && srv_out.contains("report-%1%.txt") && !srv_out.contains("EXPANDED"),
+        "server_mode must not expand script parameters: {srv_out}"
+    );
+
+    // Pre-connect conflicting switch guards: `-latest` + `-versionid=` and
+    // `-transfer=ascii` + `-resume` fail before a session is even needed.
+    for (cmd, expected) in [
+        ("get -latest -versionid=v1 /remote.txt", "cannot be combined"),
+        ("get -transfer=ascii -resume /remote.txt", "ASCII"),
+        ("put -transfer=ascii -resume local.txt", "ASCII"),
+    ] {
+        let (ok, out) = run_line(&mut interp, cmd).await;
+        assert!(!ok && out.contains(expected), "'{cmd}' must fail closed with '{expected}': {out}");
+    }
+}
+
+/// WebDAV `etag` refuses `*` (`-match=*`, `-nomatch=*`) rather than sending a
+/// wildcard precondition, keeps recorded preconditions scoped strictly to the
+/// path they were registered for, and falls back to client-streamed `cp` when
+/// the server refuses `COPY` with HTTP 405 (`SSHBOSS_TEST_NO_COPY=1`).
+#[tokio::test]
+async fn test_webdav_etag_asterisk_refusal_path_scoping_and_cp_streaming_fallback() {
+    use sshboss_test_support::{DavServerConfig, DavTestServer};
+
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let config_dir = tmp.path().join("config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    let _server = DavTestServer::start(DavServerConfig {
+        no_copy: true,
+        ..Default::default()
+    })
+    .await;
+    let port = _server.port();
+
+    let payload = b"webdav streamed fallback payload\n";
+    std::fs::write(tmp.path().join("src.bin"), payload).unwrap();
+    let tmp_text = tmp.path().display().to_string().replace('\\', "/");
+
+    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    let (ok, out) = run_line(
+        &mut interp,
+        &format!("open dav://testuser:testpass@127.0.0.1:{port}/"),
+    )
+    .await;
+    assert!(ok, "open dav fixture: {out}");
+
+    for star_cmd in [
+        "etag /docs/a.txt -match=*",
+        "etag /docs/a.txt -nomatch=*",
+        "etag /docs/a.txt -match=W/*",
+    ] {
+        let (ok, out) = run_line(&mut interp, star_cmd).await;
+        assert!(
+            !ok && out.contains("'*' is not an entity tag"),
+            "'{star_cmd}' must be refused: {out}"
+        );
+    }
+
+    let (ok, out) = run_line(
+        &mut interp,
+        &format!(
+            "mkdir /docs ; \
+             put {tmp_text}/src.bin /docs/scoped-a.bin ; \
+             put {tmp_text}/src.bin /docs/scoped-b.bin"
+        ),
+    )
+    .await;
+    assert!(ok, "upload scoped files: {out}");
+
+    // Stale precondition recorded on `/docs/scoped-a.bin` must NOT block `/docs/scoped-b.bin`.
+    let (ok, out) = run_line(&mut interp, "etag /docs/scoped-a.bin -match=\"stale-tag\"").await;
+    assert!(ok, "record precondition on scoped-a: {out}");
+    let (ok, out) = run_line(&mut interp, "rm /docs/scoped-b.bin").await;
+    assert!(ok, "other path is unaffected by scoped-a's precondition: {out}");
+    let (ok, out) = run_line(&mut interp, "rm /docs/scoped-a.bin").await;
+    assert!(!ok && out.contains("412"), "scoped-a enforces its stale precondition: {out}");
+    let (ok, out) = run_line(&mut interp, "etag /docs/scoped-a.bin -clear").await;
+    assert!(ok, "clear precondition: {out}");
+
+    // With SSHBOSS_TEST_NO_COPY=1, `COPY` answers 405 and `cp` streams through the client.
+    let (ok, out) = run_line(
+        &mut interp,
+        &format!(
+            "cp /docs/scoped-a.bin /docs/copied-stream.bin ; \
+             get /docs/copied-stream.bin {tmp_text}/copied.out"
+        ),
+    )
+    .await;
+    assert!(
+        ok && out.contains("copying through this client"),
+        "cp falls back to client streaming when COPY returns 405: {out}"
+    );
+    assert_eq!(std::fs::read(tmp.path().join("copied.out")).unwrap(), payload);
+    let _ = run_line(&mut interp, "exit").await;
+}
+
 

@@ -25,6 +25,7 @@ zeroize.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true
+sshboss-test-support.workspace = true
 
 [lints]
 workspace = true

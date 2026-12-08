@@ -137,15 +137,20 @@ try {
     # --- a route that needs a session, through each client ---------------------
     # Nothing above needed a session, a grant or a server, which is what the
     # ledger rows for both clients said was unproven through this channel. The
-    # portable WebDAV fixture the Rust step of this same job starts under
-    # SSHBOSS_LIVE_WEBDAV=1 is a server this step can start too: port 0, a
-    # `READY <port>` line on stdout, Basic auth testuser/testpass, its files in
-    # memory. One file is seeded straight into it so the listing has a name to
-    # show; what is under test is the service's own session to it, through the
-    # channel, not the fixture.
+    # portable Rust WebDAV fixture (`sshboss-test-server dav`) starts on port 0,
+    # prints `READY <port>` on stdout, speaks Basic auth testuser/testpass, and
+    # keeps its files in memory. One file is seeded straight into it so the
+    # listing has a name to show; what is under test is the service's own
+    # session to it, through the channel, not the fixture.
+    & cargo build -q -p sshboss-test-support --bin sshboss-test-server
+    if ($LASTEXITCODE -ne 0) {
+        throw "cargo build -p sshboss-test-support --bin sshboss-test-server exited $LASTEXITCODE"
+    }
+    $targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $repo 'target' }
+    $fixtureBin = Join-Path $targetDir 'debug/sshboss-test-server.exe'
     $fixtureOut = Join-Path $root 'webdav fixture stdout.txt'
     $env:SSHBOSS_TEST_PORT = '0'
-    $fixture = Start-Process -FilePath 'python' -ArgumentList (Join-Path $repo 'source/linux/tests/TestDavServer.py') `
+    $fixture = Start-Process -FilePath $fixtureBin -ArgumentList 'dav' `
         -PassThru -NoNewWindow -RedirectStandardOutput $fixtureOut
     Remove-Item Env:SSHBOSS_TEST_PORT -ErrorAction SilentlyContinue
     $fixturePort = $null

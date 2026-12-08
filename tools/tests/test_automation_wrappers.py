@@ -140,7 +140,7 @@ class AutomationWrapperHarnessTest(unittest.TestCase):
         """
         smoke = SMOKE.read_text(encoding="utf-8")
         for needle in [
-            "source/linux/tests/TestDavServer.py",
+            "sshboss-test-server",
             "$env:SSHBOSS_TEST_PORT = '0'",
             "-match 'READY (\\d+)'",
             "-Method Put -Uri \"http://127.0.0.1:$fixturePort/automation-smoke.txt\"",

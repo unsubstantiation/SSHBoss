@@ -141,13 +141,14 @@ desktop launch answer that carries a `url` or `gateway` field is reported as tex
 instead of `window.open`, so a service answer cannot become a navigation.
 
 Three layers back the guard, because no single one of them reaches an engine
-callback: the predicate's unit tests need no WebView toolkit installed;
-`tools/tests/test_native_ipc_policy.py` asserts that the guard is a plugin, that
-no configured window enables `onNewWindow` (Tauri denies new windows by default,
-and an allowance would put remote content in a SSHBoss-labelled window that
-capability globs such as `main*` already cover), and that the shipped pages hold
-no `window.open`, `location.href =`, `location.assign(` or `location.replace(`
-sink; and `source/gui/tests/ClientTest.js` drives a launch answer carrying both
+callback: the predicate's unit tests in `crates/sshboss-tauri/src/navigation.rs`
+need no WebView toolkit installed and also assert that the guard is registered
+as a plugin, that no configured window enables `onNewWindow` (Tauri denies new
+windows by default, and an allowance would put remote content in a
+SSHBoss-labelled window that capability globs such as `main*` already cover),
+that packaged CSP `connect-src` stays limited to IPC, and that the shipped pages
+hold no `window.open`, `location.href =`, `location.assign(` or
+`location.replace(` sink; and `source/gui/tests/ClientTest.js` drives a launch answer carrying both
 fields through the built page and requires text, no opened window and an unmoved
 document. The packaged Android smoke then drives a real `location.href`
 assignment and a real `window.open` through the installed APK's WebView and

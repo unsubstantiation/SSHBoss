@@ -1201,3 +1201,382 @@ async fn jump_socks_relay_requires_secret_and_supports_reqwest() {
     relay.stop().await;
     jump.close().await.unwrap();
 }
+
+/// Occupying `TunnelLocalPortNumber` on `127.0.0.1` must make both
+/// `open_destination_stream(..., occupied)` and `start_socks5_relay(occupied)`
+/// fail closed instead of sharing or silently choosing another port.
+#[tokio::test]
+async fn tunnel_local_port_collision_fails_closed_for_stream_and_socks5() {
+    let user = common::generate_ed25519_ssh_key(0x91, "collision-user");
+    let (port, fingerprint, _, _) =
+        start_mock_ssh_server(0x92, user.private_key.public_key().clone(), true).await;
+    let config = SshConnectConfig {
+        host: "127.0.0.1".into(),
+        port,
+        username: "tester".into(),
+        private_key_pem: Some(Zeroizing::new(user.openssh_pem.clone())),
+        pinned_host_key: Some(fingerprint),
+        ..Default::default()
+    };
+    let jump = sshboss_proto::tunnel::SshJumpTunnel::connect(config)
+        .await
+        .unwrap();
+
+    let holder = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let occupied = holder.local_addr().unwrap().port();
+
+    let stream_err = match jump
+        .open_destination_stream("127.0.0.1", 22, occupied)
+        .await
+    {
+        Ok(_) => panic!("occupied TunnelLocalPortNumber must fail closed"),
+        Err(e) => e.to_string(),
+    };
+    assert!(
+        stream_err.contains("Cannot listen on the tunnel local port"),
+        "{stream_err}"
+    );
+
+    let socks_err = match jump.start_socks5_relay(occupied).await {
+        Ok(_) => panic!("occupied SOCKS5 TunnelLocalPortNumber must fail closed"),
+        Err(e) => e.to_string(),
+    };
+    assert!(
+        socks_err.contains("Cannot listen on the tunnel local port"),
+        "{socks_err}"
+    );
+    drop(holder);
+    jump.close().await.unwrap();
+}
+
+/// WebDAV and S3 sessions configured with an SSH jump tunnel traverse the
+/// jump host's SOCKS5h relay while preserving the logical destination `Host`
+/// header, and never fall back to a direct connection when the jump refuses
+/// forwarding.
+#[tokio::test]
+async fn webdav_and_s3_sessions_traverse_ssh_jump_tunnel_and_refuse_direct_fallback() {
+    use axum::body::Bytes;
+    use axum::extract::State;
+    use axum::http::{HeaderMap, Method, StatusCode, Uri};
+    use axum::response::IntoResponse;
+    use axum::Router;
+    use sshboss_proto::s3::{S3ConnectConfig, S3Session};
+    use sshboss_proto::webdav::{WebDavConnectConfig, WebDavSession};
+
+    #[derive(Default)]
+    struct HttpCapture {
+        hosts: Vec<String>,
+        files: std::collections::HashMap<String, Vec<u8>>,
+    }
+
+    async fn handle_tunneled_http(
+        method: Method,
+        uri: Uri,
+        headers: HeaderMap,
+        State(state): State<Arc<tokio::sync::Mutex<HttpCapture>>>,
+        body: Bytes,
+    ) -> impl IntoResponse {
+        let host = headers
+            .get("host")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        let path = uri.path().to_string();
+        let mut guard = state.lock().await;
+        guard.hosts.push(host);
+        if method.as_str() == "PROPFIND" {
+            let xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>";
+            return (StatusCode::MULTI_STATUS, xml.as_bytes().to_vec()).into_response();
+        }
+        match method {
+            Method::PUT => {
+                guard.files.insert(path, body.to_vec());
+                StatusCode::CREATED.into_response()
+            }
+            Method::HEAD => {
+                if let Some(bytes) = guard.files.get(&path) {
+                    (
+                        StatusCode::OK,
+                        [("content-length", bytes.len().to_string())],
+                        Vec::<u8>::new(),
+                    )
+                        .into_response()
+                } else {
+                    StatusCode::NOT_FOUND.into_response()
+                }
+            }
+            Method::GET => {
+                if let Some(bytes) = guard.files.get(&path) {
+                    (StatusCode::OK, bytes.clone()).into_response()
+                } else {
+                    StatusCode::NOT_FOUND.into_response()
+                }
+            }
+            _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+        }
+    }
+
+    let state = Arc::new(tokio::sync::Mutex::new(HttpCapture::default()));
+    let http_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let http_port = http_listener.local_addr().unwrap().port();
+    let app = Router::new()
+        .fallback(handle_tunneled_http)
+        .with_state(Arc::clone(&state));
+    tokio::spawn(async move {
+        let _ = axum::serve(http_listener, app).await;
+    });
+
+    let user = common::generate_ed25519_ssh_key(0x93, "jump-http-user");
+    let (jump_port, jump_fp, _, jump_fs) =
+        start_mock_ssh_server(0x94, user.private_key.public_key().clone(), true).await;
+    jump_fs.lock().await.forward_target_override = Some("127.0.0.1".to_string());
+    let jump_cfg = SshConnectConfig {
+        host: "127.0.0.1".into(),
+        port: jump_port,
+        username: "tester".into(),
+        private_key_pem: Some(Zeroizing::new(user.openssh_pem.clone())),
+        pinned_host_key: Some(jump_fp),
+        ..Default::default()
+    };
+
+    let expected_host = format!("destination.internal.invalid:{http_port}");
+    let dav = WebDavSession::connect(
+        WebDavConnectConfig {
+            scheme: ProtocolScheme::Dav,
+            host: "destination.internal.invalid".into(),
+            port: http_port,
+            base_path: "/dav".into(),
+            ..Default::default()
+        },
+        Some(&jump_cfg),
+        0,
+    )
+    .await
+    .unwrap();
+    upload_bytes(&dav, "/note.txt", b"dav-over-jump", TransferRequest::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        download_bytes(&dav, "/note.txt", TransferRequest::default())
+            .await
+            .unwrap(),
+        b"dav-over-jump"
+    );
+    dav.close().await.unwrap();
+
+    let s3 = S3Session::connect(
+        S3ConnectConfig {
+            host: "destination.internal.invalid".into(),
+            port: http_port,
+            use_https: false,
+            path_style: true,
+            region: Some("us-east-1".into()),
+            access_key_id: "AKIDTEST".into(),
+            secret_access_key: Zeroizing::new("testsecret42".into()),
+            ..Default::default()
+        },
+        Some(&jump_cfg),
+        0,
+    )
+    .await
+    .unwrap();
+    upload_bytes(
+        &s3,
+        "/bucket/item.bin",
+        b"s3-over-jump",
+        TransferRequest::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        download_bytes(&s3, "/bucket/item.bin", TransferRequest::default())
+            .await
+            .unwrap(),
+        b"s3-over-jump"
+    );
+    s3.close().await.unwrap();
+
+    {
+        let guard = state.lock().await;
+        assert!(!guard.hosts.is_empty());
+        assert!(
+            guard.hosts.iter().all(|h| h == &expected_host),
+            "every tunneled HTTP request must keep the logical Host header: {:?}",
+            guard.hosts
+        );
+    }
+
+    // When the jump host refuses forwarding, even a `127.0.0.1` target must
+    // fail closed without connecting directly to the local HTTP listener.
+    let (deny_port, deny_fp, _, _) =
+        start_mock_ssh_server(0x95, user.private_key.public_key().clone(), false).await;
+    let deny_cfg = SshConnectConfig {
+        host: "127.0.0.1".into(),
+        port: deny_port,
+        username: "tester".into(),
+        private_key_pem: Some(Zeroizing::new(user.openssh_pem.clone())),
+        pinned_host_key: Some(deny_fp),
+        ..Default::default()
+    };
+    let before_count = state.lock().await.hosts.len();
+    let denied_dav = WebDavSession::connect(
+        WebDavConnectConfig {
+            scheme: ProtocolScheme::Dav,
+            host: "127.0.0.1".into(),
+            port: http_port,
+            base_path: "/dav".into(),
+            timeout: Duration::from_secs(3),
+            ..Default::default()
+        },
+        Some(&deny_cfg),
+        0,
+    )
+    .await
+    .unwrap();
+    assert!(
+        upload_bytes(&denied_dav, "/forbidden.txt", b"no", TransferRequest::default())
+            .await
+            .is_err(),
+        "refused jump forwarding must never connect directly"
+    );
+    denied_dav.close().await.unwrap();
+    assert_eq!(
+        state.lock().await.hosts.len(),
+        before_count,
+        "HTTP endpoint must observe zero direct connections when jump refuses forwarding"
+    );
+}
+
+/// When the SSH server advertises `gssapi-with-mic` alongside `password`,
+/// `try_gssapi = true` (`AuthGSSAPI=1` opportunistic default) attempts or
+/// reports GSSAPI first and then falls back in order to password auth, while
+/// `try_gssapi = false` (`AuthGSSAPI=0`) skips GSSAPI completely.
+#[tokio::test]
+async fn gssapi_advertised_offer_falls_back_to_password_in_order() {
+    let user = common::generate_ed25519_ssh_key(0x96, "gss-fallback");
+    let (port, host_sha256, _, fs) =
+        start_mock_ssh_server(0x97, user.private_key.public_key().clone(), false).await;
+    fs.lock().await.advertise_gssapi = true;
+
+    // 1. Opportunistic `try_gssapi = true` without a KDC/provider logs GSSAPI
+    //    consideration before completing password authentication.
+    let events_try = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let events_sink = Arc::clone(&events_try);
+    let sftp = SftpClientSession::connect(
+        ProtocolScheme::Sftp,
+        &SshConnectConfig {
+            host: "127.0.0.1".into(),
+            port,
+            username: "tester".into(),
+            password: Some(Zeroizing::new("correct-horse-battery".into())),
+            pinned_host_key: Some(host_sha256.clone()),
+            try_gssapi: true,
+            event_logger: Some(Arc::new(move |msg| {
+                events_sink.lock().unwrap().push(msg.to_string());
+            })),
+            ..Default::default()
+        },
+        None,
+        0,
+    )
+    .await
+    .expect("password fallback succeeds after opportunistic GSSAPI offer");
+    sftp.close().await.unwrap();
+    {
+        let log = events_try.lock().unwrap().clone();
+        let gss_idx = log
+            .iter()
+            .position(|l| l.contains("GSSAPI"))
+            .expect("GSSAPI offer must be logged before fallback");
+        let pw_idx = log
+            .iter()
+            .position(|l| l.contains("password authentication"))
+            .expect("password authentication must follow");
+        assert!(gss_idx < pw_idx, "GSSAPI must precede password auth: {log:?}");
+    }
+
+    // 2. When `feature = "gssapi"` is active and a provider's token exchange
+    //    fails, `try_gssapi = true` attempts `gssapi-with-mic` and falls back
+    //    to password, whereas `request_gssapi = true` without valid fallback
+    //    fails closed with the GSSAPI error.
+    #[cfg(feature = "gssapi")]
+    {
+        struct FailingGssProvider;
+        #[async_trait]
+        impl sshboss_proto::gssapi::GssapiTokenProvider for FailingGssProvider {
+            async fn step(
+                &mut self,
+                _selected_mechanism: Option<Vec<u8>>,
+                _input_token: Option<Vec<u8>>,
+                _mic_data: Vec<u8>,
+            ) -> Result<sshboss_proto::gssapi::GssapiExchangeStep, ProtoError> {
+                Err(ProtoError::Transport("no Kerberos credentials in cache".into()))
+            }
+        }
+
+        let events_prov = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let sink2 = Arc::clone(&events_prov);
+        let sftp2 = SftpClientSession::connect(
+            ProtocolScheme::Sftp,
+            &SshConnectConfig {
+                host: "127.0.0.1".into(),
+                port,
+                username: "tester".into(),
+                password: Some(Zeroizing::new("correct-horse-battery".into())),
+                pinned_host_key: Some(host_sha256.clone()),
+                try_gssapi: true,
+                gssapi_provider: Some(Arc::new(tokio::sync::Mutex::new(Box::new(
+                    FailingGssProvider,
+                )))),
+                event_logger: Some(Arc::new(move |msg| {
+                    sink2.lock().unwrap().push(msg.to_string());
+                })),
+                ..Default::default()
+            },
+            None,
+            0,
+        )
+        .await
+        .expect("password fallback succeeds after GSSAPI exchange error");
+        sftp2.close().await.unwrap();
+        let log2 = events_prov.lock().unwrap().clone();
+        let gss_idx = log2
+            .iter()
+            .position(|l| l == "Attempting GSSAPI authentication")
+            .expect("must log GSSAPI attempt");
+        let pw_idx = log2
+            .iter()
+            .position(|l| l.contains("Server accepted password authentication."))
+            .expect("must log password acceptance");
+        assert!(gss_idx < pw_idx, "{log2:?}");
+    }
+
+    // 3. `try_gssapi = false` (`AuthGSSAPI=0`) does not consider GSSAPI at all.
+    let events_off = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sink_off = Arc::clone(&events_off);
+    let sftp_off = SftpClientSession::connect(
+        ProtocolScheme::Sftp,
+        &SshConnectConfig {
+            host: "127.0.0.1".into(),
+            port,
+            username: "tester".into(),
+            password: Some(Zeroizing::new("correct-horse-battery".into())),
+            pinned_host_key: Some(host_sha256),
+            try_gssapi: false,
+            event_logger: Some(Arc::new(move |msg| {
+                sink_off.lock().unwrap().push(msg.to_string());
+            })),
+            ..Default::default()
+        },
+        None,
+        0,
+    )
+    .await
+    .unwrap();
+    sftp_off.close().await.unwrap();
+    let log_off = events_off.lock().unwrap().clone();
+    assert!(
+        !log_off.iter().any(|l| l.contains("GSSAPI")),
+        "AuthGSSAPI=0 must skip GSSAPI completely: {log_off:?}"
+    );
+}

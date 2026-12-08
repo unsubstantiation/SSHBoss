@@ -1683,3 +1683,178 @@ async fn test_open_by_name_resolves_a_stored_site_to_the_mock_server() {
     let (ok, out) = run_line_captured(&mut interp, "exit").await;
     assert!(ok, "exit: {out}");
 }
+
+/// `copyid` installs the public half of a private key into `~/.ssh/authorized_keys`
+/// once with private permissions (`0700` on `.ssh`, `0600` on `authorized_keys`),
+/// preserves existing authorized keys when adding a second key, and refuses
+/// unknown switches or missing key files without altering `authorized_keys`.
+#[tokio::test]
+async fn test_copyid_installs_public_key_once_with_private_permissions() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let (sftp, _fp, _fs) = connect_mock_fs_with(0x81, 0x82, true).await;
+    let first_key = generate_ed25519_ssh_key(0x83, "first@sshboss");
+    let second_key = generate_ed25519_ssh_key(0x84, "second@sshboss");
+    let first_path = tmp.path().join("id_first");
+    let second_path = tmp.path().join("id_second");
+    fs::write(&first_path, &first_key.openssh_pem).unwrap();
+    fs::write(&second_path, &second_key.openssh_pem).unwrap();
+    let first_arg = first_path.display().to_string().replace('\\', "/");
+    let second_arg = second_path.display().to_string().replace('\\', "/");
+    let missing_arg = tmp.path().join("missing_key").display().to_string().replace('\\', "/");
+
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    adopt(&mut interp, Arc::clone(&sftp), tmp.path());
+
+    // Without a session key or explicit path, and with unknown switches or a
+    // missing file, `copyid` fails closed before creating `.ssh`.
+    for bad in [
+        "copyid".to_string(),
+        format!("copyid -unknown=1 {first_arg}"),
+        format!("copyid {missing_arg}"),
+    ] {
+        let (ok, out) = run_line_captured(&mut interp, &bad).await;
+        assert!(!ok, "'{bad}' must be refused: {out}");
+    }
+    assert!(sftp.stat("/home/tester/.ssh").await.unwrap().is_none());
+
+    // First install creates `.ssh` (0700) and `authorized_keys` (0600).
+    let (ok, out) = run_line_captured(&mut interp, &format!("copyid {first_arg}")).await;
+    assert!(ok, "first copyid succeeds: {out}");
+    let ssh_dir = sftp.stat("/home/tester/.ssh").await.unwrap().expect(".ssh created");
+    assert!(ssh_dir.is_dir);
+    assert_eq!(mode_from_permissions_str(&ssh_dir.permissions) & 0o777, 0o700);
+    let ak_entry = sftp
+        .stat("/home/tester/.ssh/authorized_keys")
+        .await
+        .unwrap()
+        .expect("authorized_keys created");
+    assert_eq!(mode_from_permissions_str(&ak_entry.permissions) & 0o777, 0o600);
+
+    // Repeating `copyid` with the same key is idempotent (exactly one line).
+    let (ok, out) = run_line_captured(&mut interp, &format!("copyid {first_arg}")).await;
+    assert!(ok && out.contains("already installed"), "idempotent second copyid: {out}");
+    let content_once = String::from_utf8(
+        download_bytes(&*sftp, "/home/tester/.ssh/authorized_keys", TransferRequest::default())
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(content_once.lines().count(), 1, "{content_once}");
+    assert!(content_once.contains("first@sshboss"), "{content_once}");
+
+    // Installing a second distinct key preserves the first and keeps 0600 mode.
+    let (ok, out) = run_line_captured(&mut interp, &format!("copyid {second_arg}")).await;
+    assert!(ok, "second key install succeeds: {out}");
+    let content_both = String::from_utf8(
+        download_bytes(&*sftp, "/home/tester/.ssh/authorized_keys", TransferRequest::default())
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(content_both.lines().count(), 2, "{content_both}");
+    assert!(content_both.contains("first@sshboss") && content_both.contains("second@sshboss"));
+    let ak_after = sftp
+        .stat("/home/tester/.ssh/authorized_keys")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(mode_from_permissions_str(&ak_after.permissions) & 0o777, 0o600);
+
+    // An encrypted PPK key refuses missing/wrong passphrases without altering
+    // `authorized_keys`, and installs its public key with `-passphrase=`.
+    let enc_ppk_path = tmp.path().join("encrypted.ppk");
+    fs::write(
+        &enc_ppk_path,
+        include_str!("../../sshboss-crypto/tests/fixtures/ppk/v3-encrypted.ppk"),
+    )
+    .unwrap();
+    let enc_arg = enc_ppk_path.display().to_string().replace('\\', "/");
+    for bad_enc in [
+        format!("copyid {enc_arg}"),
+        format!("copyid -passphrase=wrong-passphrase {enc_arg}"),
+    ] {
+        let (ok, out) = run_line_captured(&mut interp, &bad_enc).await;
+        assert!(!ok, "encrypted key without valid passphrase must fail: {out}");
+    }
+    let (ok, out) = run_line_captured(
+        &mut interp,
+        &format!("copyid -passphrase=test-only-passphrase {enc_arg}"),
+    )
+    .await;
+    assert!(ok, "encrypted key with -passphrase= succeeds: {out}");
+    let content_three = String::from_utf8(
+        download_bytes(&*sftp, "/home/tester/.ssh/authorized_keys", TransferRequest::default())
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(content_three.lines().count(), 3, "{content_three}");
+    sftp.close().await.unwrap();
+}
+
+/// S3 `-versionid=` switches on `get` and `rm` are refused on native SFTP
+/// instead of being silently ignored, and `cp` in non-interactive batch mode
+/// refuses to overwrite an existing destination unless `option confirm off`
+/// is explicitly enabled.
+#[tokio::test]
+async fn test_s3_version_switches_and_batch_cp_overwrite_are_enforced_on_sftp() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let (sftp, _fp) = connect_mock(0x85, 0x86).await;
+    seed_remote(&sftp, "/home/tester/versioned.bin", b"keep-me", None).await;
+    seed_remote(&sftp, "/home/tester/copy-src.bin", b"new-bytes", None).await;
+    seed_remote(&sftp, "/home/tester/copy-dst.bin", b"old", None).await;
+
+    let mut cfg = test_config(tmp.path());
+    cfg.confirm = true;
+    let mut interp = ScriptInterpreter::new(cfg, in_memory_logger());
+    adopt(&mut interp, Arc::clone(&sftp), tmp.path());
+
+    let local_out = tmp.path().join("must-not-exist.bin");
+    let local_arg = local_out.display().to_string().replace('\\', "/");
+    for cmd in [
+        format!("get -versionid=opaque /home/tester/versioned.bin {local_arg}"),
+        "rm -versionid=opaque /home/tester/versioned.bin".to_string(),
+    ] {
+        let (ok, out) = run_line_captured(&mut interp, &cmd).await;
+        assert!(
+            !ok && out.contains("'-versionid' is available only for S3"),
+            "'{cmd}' must be refused on SFTP: {out}"
+        );
+    }
+    assert!(!local_out.exists(), "refused versioned get must write nothing");
+    assert_eq!(
+        download_bytes(&*sftp, "/home/tester/versioned.bin", TransferRequest::default())
+            .await
+            .unwrap(),
+        b"keep-me"
+    );
+
+    // Default confirm=true in non-interactive batch mode refuses overwriting
+    // an existing remote target on `cp`.
+    let (ok, out) =
+        run_line_captured(&mut interp, "cp /home/tester/copy-src.bin /home/tester/copy-dst.bin")
+            .await;
+    assert!(!ok && out.contains("option confirm off"), "unconfirmed cp overwrite must fail: {out}");
+    assert_eq!(
+        download_bytes(&*sftp, "/home/tester/copy-dst.bin", TransferRequest::default())
+            .await
+            .unwrap(),
+        b"old"
+    );
+
+    // Explicit `option confirm off` permits the overwrite.
+    let (ok, out) = run_line_captured(
+        &mut interp,
+        "option confirm off ; cp /home/tester/copy-src.bin /home/tester/copy-dst.bin",
+    )
+    .await;
+    assert!(ok, "confirmed-off cp overwrite succeeds: {out}");
+    assert_eq!(
+        download_bytes(&*sftp, "/home/tester/copy-dst.bin", TransferRequest::default())
+            .await
+            .unwrap(),
+        b"new-bytes"
+    );
+    sftp.close().await.unwrap();
+}
+

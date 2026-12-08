@@ -1,12 +1,26 @@
 #![allow(dead_code)]
-//! Shared in-memory fixtures for SSHBoss's integration tests: a mock SSH server
-//! speaking SFTP v3 (plus the OpenSSH `posix-rename`, `copy-data` and
-//! `check-file-name` extensions), an SCP sink/source and shell-command handler,
-//! and the TLS/SSH key material the WebDAV and SFTP suites need.
+//! Shared in-memory and loopback fixtures for SSHBoss's integration tests:
+//! `DavTestServer`, `S3TestServer`, `FtpTestServer`, `SftpTestServer`,
+//! `ProxyTestServer`, an in-memory mock SSH/SFTP/SCP server, and the TLS/SSH
+//! key material the suites need.
 //!
 //! This crate exists so integration tests in different crates can drive the
-//! same mock instead of growing private copies. It is never linked into a
-//! shipped build: only `[dev-dependencies]` reference it.
+//! same fixtures instead of growing private copies or shelling out to Python.
+//! It is never linked into a shipped build: only `[dev-dependencies]` and CI
+//! smoke harnesses reference it.
+
+pub mod dav_server;
+pub mod ftp_server;
+pub mod http1;
+pub mod proxy_server;
+pub mod s3_server;
+pub mod sftp_server;
+
+pub use dav_server::{DavServerConfig, DavTestServer};
+pub use ftp_server::{FtpServerConfig, FtpTestServer};
+pub use proxy_server::{ProxyKind, ProxyServerConfig, ProxyTestServer};
+pub use s3_server::{S3ServerConfig, S3TestServer};
+pub use sftp_server::{SftpServerConfig, SftpTestServer};
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -360,6 +374,13 @@ pub struct MemFs {
     /// remaining bytes) from one that wrote the whole file again.
     pub write_requests: u64,
     pub write_bytes: u64,
+    /// Optional loopback target host override for `direct-tcpip` forwards so
+    /// tests can dial an unresolvable logical hostname (`destination.internal.invalid`)
+    /// through the jump host and have the mock jump server connect to `127.0.0.1`.
+    pub forward_target_override: Option<String>,
+    /// When `true`, `auth_none` includes `gssapi-with-mic` in `proceed_with_methods`
+    /// so `SshConnection::authenticate` can exercise `try_gssapi` / `AuthGSSAPI` policy.
+    pub advertise_gssapi: bool,
 }
 
 impl MemFs {
@@ -417,6 +438,8 @@ impl MemFs {
             posix_rename_requests: 0,
             write_requests: 0,
             write_bytes: 0,
+            forward_target_override: None,
+            advertise_gssapi: false,
         }
     }
 
@@ -571,6 +594,24 @@ pub struct MockSshSession {
 impl russh::server::Handler for MockSshSession {
     type Error = russh::Error;
 
+    async fn auth_none(&mut self, _user: &str) -> Result<Auth, Self::Error> {
+        if self.server.fs.lock().await.advertise_gssapi {
+            let methods = russh::MethodSet::from(
+                &[
+                    russh::MethodKind::GssapiWithMic,
+                    russh::MethodKind::Password,
+                    russh::MethodKind::PublicKey,
+                ][..],
+            );
+            Ok(Auth::Reject {
+                proceed_with_methods: Some(methods),
+                partial_success: false,
+            })
+        } else {
+            Ok(Auth::reject())
+        }
+    }
+
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
         if user == self.server.allowed_user && password == self.server.allowed_password {
             Ok(Auth::Accept)
@@ -617,8 +658,16 @@ impl russh::server::Handler for MockSshSession {
         if !self.server.allow_forwarding {
             return Ok(());
         }
+        let connect_host = self
+            .server
+            .fs
+            .lock()
+            .await
+            .forward_target_override
+            .clone()
+            .unwrap_or_else(|| host_to_connect.to_string());
         if let Ok(mut target_tcp) =
-            TcpStream::connect((host_to_connect, port_to_connect as u16)).await
+            TcpStream::connect((connect_host.as_str(), port_to_connect as u16)).await
         {
             let _ = target_tcp.set_nodelay(true);
             reply.accept().await;
