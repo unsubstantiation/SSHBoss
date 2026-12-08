@@ -2401,3 +2401,175 @@ async fn test_option_resume_modes_decide_staging_through_the_interpreter() {
     let (ok, out) = run_line(&mut interp, "exit").await;
     assert!(ok, "exit: {out}");
 }
+
+/// Audit 376d5f5, O12: a transfer preset driving an ASCII upload against the
+/// loopback WebDAV server, per-item automatic mask matching that keeps binary
+/// siblings untouched, a preset stored with a site loading when `sessions`
+/// opens that site, and failing closed when a site's stored preset has been
+/// removed - replacing the retired `live-dav` CLI case in a runnable suite.
+#[tokio::test]
+async fn test_transfer_preset_drives_ascii_and_loads_with_the_site_over_webdav() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    struct Server(std::process::Child);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let config_dir = tmp.path().join("config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    let vault = std::sync::Arc::new(sshboss_platform::password_vault::PasswordSecretVault::new());
+    vault
+        .unlock_or_setup(
+            &config_dir,
+            "the console vault passphrase",
+            &sshboss_platform::NativeSecretVault::new(),
+        )
+        .expect("the password vault unlocks in the configuration directory");
+
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../source/linux/tests");
+    let python = if Path::new("/usr/bin/python3").exists() {
+        "/usr/bin/python3"
+    } else {
+        "python"
+    };
+    let mut child = Command::new(python)
+        .arg(tests.join("TestDavServer.py"))
+        .env("SSHBOSS_TEST_PORT", "0")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the WebDAV fixture starts");
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let port: u16 = line
+        .trim()
+        .strip_prefix("READY ")
+        .expect("the fixture names its port")
+        .parse()
+        .unwrap();
+    let _server = Server(child);
+    let tmp_text = tmp.path().display().to_string().replace('\\', "/");
+
+    let source = tmp.path().join("preset-lf.txt");
+    std::fs::write(&source, b"a\nb\n").unwrap();
+    let raw_bin = tmp.path().join("preset-lf.bin");
+    std::fs::write(&raw_bin, b"a\nb\n").unwrap();
+
+    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    interp.set_secret_vault(vault.clone());
+    let (ok, out) = run_line(
+        &mut interp,
+        &format!("open dav://testuser:testpass@127.0.0.1:{port}/"),
+    )
+    .await;
+    assert!(ok, "the WebDAV site opens: {out}");
+    let (ok, out) = run_line(&mut interp, "mkdir /docs").await;
+    assert!(ok, "mkdir /docs: {out}");
+
+    // Active named presets convert LF -> CRLF under ascii and keep LF under
+    // binary; 'option preset off' hands downloads back to binary defaults.
+    let (ok, out) = run_line(
+        &mut interp,
+        &format!(
+            "savepreset presetascii -transfer=ascii -host=127.0.0.1 ; \
+             presets ; option preset presetascii ; \
+             put {tmp_text}/preset-lf.txt /docs/preset-ascii.txt ; \
+             savepreset presetbinary -transfer=binary -host=127.0.0.1 ; \
+             option preset presetbinary ; \
+             put {tmp_text}/preset-lf.txt /docs/preset-binary.txt ; \
+             option preset off ; \
+             get /docs/preset-ascii.txt {tmp_text}/out-active.txt ; \
+             get /docs/preset-binary.txt {tmp_text}/out-off.txt"
+        ),
+    )
+    .await;
+    assert!(ok, "named presets drive WebDAV uploads: {out}");
+    assert!(out.contains("presetascii"), "{out}");
+    assert_eq!(
+        std::fs::read(tmp.path().join("out-active.txt")).unwrap(),
+        b"a\r\nb\r\n"
+    );
+    assert_eq!(
+        std::fs::read(tmp.path().join("out-off.txt")).unwrap(),
+        b"a\nb\n"
+    );
+
+    // Automatic matching combines host and mask per item without leaking the
+    // matched preset onto the next file in the same command.
+    let (ok, out) = run_line(
+        &mut interp,
+        &format!(
+            "rmspreset presetascii ; rmspreset presetbinary ; \
+             savepreset hosttxt -transfer=ascii -host=127.0.0.1 -mask=*.txt ; \
+             option preset auto ; \
+             put {tmp_text}/preset-lf.txt {tmp_text}/preset-lf.bin /docs/ ; \
+             option preset off ; \
+             get /docs/preset-lf.txt {tmp_text}/auto-txt.out ; \
+             get /docs/preset-lf.bin {tmp_text}/auto-bin.out ; \
+             rmspreset hosttxt"
+        ),
+    )
+    .await;
+    assert!(ok, "automatic per-item preset matching: {out}");
+    assert_eq!(
+        std::fs::read(tmp.path().join("auto-txt.out")).unwrap(),
+        b"a\r\nb\r\n"
+    );
+    assert_eq!(
+        std::fs::read(tmp.path().join("auto-bin.out")).unwrap(),
+        b"a\nb\n"
+    );
+
+    // A preset stored with a site loads when a fresh interpreter opens that
+    // site via `sessions <name>`, converting without any switch on `put`.
+    let (ok, out) = run_line(
+        &mut interp,
+        &format!(
+            "savepreset sitepreset -transfer=ascii -host=127.0.0.1 ; \
+             savesession davsite -protocol=dav -host=127.0.0.1 -port={port} \
+             -username=testuser -password=testpass -preset=sitepreset ; \
+             exit"
+        ),
+    )
+    .await;
+    assert!(ok, "save site with preset: {out}");
+
+    let mut site_interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    site_interp.set_secret_vault(vault.clone());
+    let (ok, out) = run_line(
+        &mut site_interp,
+        &format!(
+            "sessions davsite ; \
+             put {tmp_text}/preset-lf.txt /docs/site-ascii.txt ; \
+             option preset off ; \
+             get /docs/site-ascii.txt {tmp_text}/out-site.txt ; \
+             rmspreset sitepreset ; \
+             exit"
+        ),
+    )
+    .await;
+    assert!(ok, "stored site loads its preset and converts: {out}");
+    assert_eq!(
+        std::fs::read(tmp.path().join("out-site.txt")).unwrap(),
+        b"a\r\nb\r\n"
+    );
+
+    // Removing the preset makes opening the site fail closed rather than
+    // silently uploading in binary mode, and cleaning up leaves presets empty.
+    let mut missing_interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    missing_interp.set_secret_vault(vault.clone());
+    let (ok, out) = run_line(&mut missing_interp, "sessions davsite").await;
+    assert!(
+        !ok && out.contains("There is no transfer preset named 'sitepreset'"),
+        "a removed site preset fails closed: {out}"
+    );
+    let (ok, out) = run_line(&mut missing_interp, "rmsession davsite ; presets").await;
+    assert!(ok && !out.contains("sitepreset"), "{out}");
+}
+

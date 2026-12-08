@@ -506,10 +506,11 @@ class InventoryTests(unittest.TestCase):
                           r"no platform has runnable evidence", str(entry.get("notes", ""))),
                 label + " cites " + ", ".join(cited) + ", which run nowhere, "
                 "without saying so in its own notes")
-        # Seven entries still cite one (nine before audit 376d5f5's O4 verified
-        # the etag and lock additions, which dropped their pointers); the
-        # floor leaves room for the next verifications.
-        self.assertGreaterEqual(citing, 6, "the retired suites stopped being cited at all")
+        # Five entries still cite one (nine before audit 376d5f5's O4 verified
+        # the etag and lock additions, and seven before O12 replaced the two
+        # live-dav preset pointers with engine-script); the floor leaves room
+        # for the next verifications.
+        self.assertGreaterEqual(citing, 5, "the retired suites stopped being cited at all")
 
     def test_the_kerberos_citation_points_at_a_step_the_job_really_runs(self):
         """A run number is not a citation, and the fixture that earned it exists.
@@ -2166,6 +2167,34 @@ class SuiteRegistryTest(unittest.TestCase):
         audit = (ROOT / "docs/incomplete-feature-audit-376d5f5.md").read_text(encoding="utf-8")
         self.assertIn("| O9 |", audit)
         self.assertIn("### O9 -", audit)
+
+    def test_o12_webdav_preset_round_trip_and_option_verified_are_pinned(self):
+        """Audit 376d5f5, O12: WebDAV preset ASCII round trip and fail-closed site presets."""
+        script_rs = (ROOT / "crates/sshboss-engine/src/script.rs").read_text(encoding="utf-8")
+        for needle in (
+            'if spec.preset_name.eq_ignore_ascii_case("off")',
+            'store.match_transfer(',
+            'fn parse_transfer_command_args_for_item(',
+        ):
+            self.assertIn(needle, script_rs, needle)
+        cases = (ROOT / "crates/sshboss-engine/tests/script_engine_cases.rs").read_text(encoding="utf-8")
+        self.assertIn(
+            "async fn test_transfer_preset_drives_ascii_and_loads_with_the_site_over_webdav()",
+            cases,
+        )
+        inventory = json.loads((ROOT / "docs/upstream-parity.json").read_text(encoding="utf-8"))
+        self.assertEqual(inventory["commands"]["option"]["status"], "verified")
+        for cid in ("transfer.ascii-automatic", "transfer.presets"):
+            row = next(c for c in inventory["capabilities"] if c["id"] == cid)
+            self.assertNotIn("live-dav", row["checks"])
+            self.assertIn(
+                "test_transfer_preset_drives_ascii_and_loads_with_the_site_over_webdav",
+                row["checks"]["engine-script"],
+            )
+            for plat in ("linux", "windows", "android"):
+                self.assertNotIn("live-dav", row["verified_on"][plat])
+        audit = (ROOT / "docs/incomplete-feature-audit-376d5f5.md").read_text(encoding="utf-8")
+        self.assertIn("### O12 -", audit)
 
 
 if __name__ == "__main__":

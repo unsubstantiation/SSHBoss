@@ -817,8 +817,25 @@ impl ScriptInterpreter {
             }
         }
         if !spec.preset_name.is_empty() {
-            self.active_preset_name = Some(spec.preset_name.clone());
-            self.presets_disabled = false;
+            if spec.preset_name.eq_ignore_ascii_case("off") {
+                self.active_preset_name = None;
+                self.presets_disabled = true;
+            } else {
+                let preset_store = TransferPresetStore::load_with_vault(
+                    &self.cfg.config_dir,
+                    self.secret_vault.as_deref().unwrap_or(&DefaultOsVault),
+                )?;
+                let Some(found) = preset_store.find(&spec.preset_name) else {
+                    let p = TransferPresetStore::presets_path(&self.cfg.config_dir);
+                    let p_str = p.display().to_string();
+                    return Err(self.trp(
+                        "There is no transfer preset named '{name}' in '{path}'.",
+                        &[("name", &spec.preset_name), ("path", &p_str)],
+                    ));
+                };
+                self.active_preset_name = Some(found.name.clone());
+                self.presets_disabled = false;
+            }
         }
 
         // Remote desktop schemes do not open a file tree — they produce a viewer
@@ -4332,26 +4349,40 @@ impl ScriptInterpreter {
         };
 
         if !self.presets_disabled {
-            if let Ok(store) = TransferPresetStore::load_with_vault(&self.cfg.config_dir, self.secret_vault.as_deref().unwrap_or(&DefaultOsVault)) {
-                if let Some(ref explicit_name) = self.active_preset_name {
-                    if let Some(p) = store.find(explicit_name) {
-                        flags.apply_preset(p);
-                    }
-                } else if let Ok(slot) = self.active_slot() {
-                    let hostport = format!("{}:{}", slot.spec.session.host, slot.spec.session.port);
-                    if let Some(p) = store.match_session(
+            let store = TransferPresetStore::load_with_vault(
+                &self.cfg.config_dir,
+                self.secret_vault.as_deref().unwrap_or(&DefaultOsVault),
+            )?;
+            if let Some(ref explicit_name) = self.active_preset_name {
+                let Some(p) = store.find(explicit_name) else {
+                    let p = TransferPresetStore::presets_path(&self.cfg.config_dir);
+                    let p_str = p.display().to_string();
+                    return Err(self.trp(
+                        "There is no transfer preset named '{name}' in '{path}'.",
+                        &[("name", explicit_name), ("path", &p_str)],
+                    ));
+                };
+                flags.apply_preset(p);
+            } else if let Ok(slot) = self.active_slot() {
+                let hostport = format!("{}:{}", slot.spec.session.host, slot.spec.session.port);
+                let local_dir = self.local_cwd.display().to_string();
+                let matched = match sample_filename {
+                    Some(fname) => store.match_transfer(
                         &hostport,
                         &slot.spec.session.username,
                         &slot.remote_cwd,
-                        &self.local_cwd.display().to_string(),
-                    ) {
-                        flags.apply_preset(p);
-                    }
-                    if let Some(fname) = sample_filename {
-                        if let Some(mp) = store.match_mask(fname) {
-                            flags.apply_preset(mp);
-                        }
-                    }
+                        &local_dir,
+                        fname,
+                    ),
+                    None => store.match_session(
+                        &hostport,
+                        &slot.spec.session.username,
+                        &slot.remote_cwd,
+                        &local_dir,
+                    ),
+                };
+                if let Some(p) = matched {
+                    flags.apply_preset(p);
                 }
             }
         }
@@ -4364,7 +4395,7 @@ impl ScriptInterpreter {
 
     async fn cmd_get(&mut self, args: &[String]) -> Result<(), String> {
         // Parse & validate switches BEFORE RequireConnection so syntax/switch errors report even offline
-        let (mut flags, paths) = self.parse_transfer_command_args("get", args, false)?;
+        let (flags, paths) = self.parse_transfer_command_args("get", args, false)?;
         if paths.is_empty() {
             return Err(self.wrong_args(
                 "get",
@@ -4438,7 +4469,9 @@ impl ScriptInterpreter {
             && std::io::stdout().is_terminal();
 
         for (rpath, rentry) in matched_items {
-            if !flags.file_mask.accepts(
+            let (item_flags, _) =
+                self.parse_transfer_command_args_for_item("get", args, false, Some(&rentry.name))?;
+            if !item_flags.file_mask.accepts(
                 &rentry.name,
                 rentry.is_dir,
                 rentry.size,
@@ -4446,13 +4479,6 @@ impl ScriptInterpreter {
                 &rentry.name,
             ) {
                 continue;
-            }
-            if !self.presets_disabled && self.active_preset_name.is_none() {
-                if let Ok(store) = TransferPresetStore::load_with_vault(&self.cfg.config_dir, self.secret_vault.as_deref().unwrap_or(&DefaultOsVault)) {
-                    if let Some(mp) = store.match_mask(&rentry.name) {
-                        flags.apply_preset(mp);
-                    }
-                }
             }
             // A matched listing name is the server's own text. When it decides the
             // local destination it must be a single file name, or `../escape` and
@@ -4482,7 +4508,7 @@ impl ScriptInterpreter {
                     &rpath,
                     &local_dest,
                     "",
-                    &flags,
+                    &item_flags,
                     &mut self.logger,
                     None,
                 )
@@ -4529,7 +4555,7 @@ impl ScriptInterpreter {
                     &rpath,
                     entry_ref,
                     &local_dest,
-                    &flags,
+                    &item_flags,
                     &mut self.logger,
                     prog_ref,
                 )
@@ -4555,7 +4581,7 @@ impl ScriptInterpreter {
     }
 
     async fn cmd_put(&mut self, args: &[String]) -> Result<(), String> {
-        let (mut flags, paths) = self.parse_transfer_command_args("put", args, true)?;
+        let (flags, paths) = self.parse_transfer_command_args("put", args, true)?;
         if paths.is_empty() {
             return Err(self.wrong_args(
                 "put",
@@ -4647,15 +4673,11 @@ impl ScriptInterpreter {
             && std::io::stdout().is_terminal();
 
         for (lpath, lname, _, is_dir, sz) in local_items {
-            if lpath != Path::new("-") && !flags.file_mask.accepts(&lname, is_dir, sz, 0, &lname) {
+            let sample = if lpath == Path::new("-") { None } else { Some(lname.as_str()) };
+            let (item_flags, _) =
+                self.parse_transfer_command_args_for_item("put", args, true, sample)?;
+            if lpath != Path::new("-") && !item_flags.file_mask.accepts(&lname, is_dir, sz, 0, &lname) {
                 continue;
-            }
-            if !self.presets_disabled && self.active_preset_name.is_none() {
-                if let Ok(store) = TransferPresetStore::load_with_vault(&self.cfg.config_dir, self.secret_vault.as_deref().unwrap_or(&DefaultOsVault)) {
-                    if let Some(mp) = store.match_mask(&lname) {
-                        flags.apply_preset(mp);
-                    }
-                }
             }
             let item_target_is_dir = existing_remote_is_dir
                 || multi_source
@@ -4672,7 +4694,7 @@ impl ScriptInterpreter {
                     &lpath,
                     &rdest,
                     "",
-                    &flags,
+                    &item_flags,
                     &mut self.logger,
                     None,
                 )
@@ -4712,7 +4734,7 @@ impl ScriptInterpreter {
                     self.slots[self.active_slot].session.as_ref(),
                     &lpath,
                     &rdest,
-                    &flags,
+                    &item_flags,
                     &mut self.logger,
                     prog_ref,
                 )
@@ -4741,8 +4763,18 @@ impl ScriptInterpreter {
         args: &[String],
         is_upload: bool,
     ) -> Result<(TransferFlags, Vec<String>), String> {
+        self.parse_transfer_command_args_for_item(cmd_name, args, is_upload, None)
+    }
+
+    fn parse_transfer_command_args_for_item(
+        &self,
+        cmd_name: &str,
+        args: &[String],
+        is_upload: bool,
+        sample_filename: Option<&str>,
+    ) -> Result<(TransferFlags, Vec<String>), String> {
         let mut flags = self
-            .base_transfer_flags(None)
+            .base_transfer_flags(sample_filename)
             .map_err(|e| self.wrong_args(cmd_name, &e))?;
         let mut resume_forced = flags.resume;
         let mut explicit_resume = false;

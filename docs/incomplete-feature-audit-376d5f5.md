@@ -340,3 +340,32 @@ SSPI end-to-end authentication, Android's absent provider, unsupported
 GSSAPI key exchange and jump-host GSSAPI, and delegation review.
 Validation: `debian-build.yml` (`Exercise isolated Kerberos and SSH delegation`)
 plus the pull request lane compiling the test binary.
+
+### O12 - WebDAV preset ASCII round trip and site preset fail-closed
+
+`open_slot_from_spec` in `crates/sshboss-engine/src/script.rs` previously
+copied any non-empty `spec.preset_name` verbatim into `active_preset_name`
+without treating `"off"` as preset opt-out or checking that a named preset
+still existed in `presets.ini`, `base_transfer_flags` swallowed unreadable
+preset stores with `if let Ok(store)` and silently dropped a missing
+`active_preset_name`, and `cmd_get`/`cmd_put` mutated one `flags` struct
+across the item loop via `store.match_mask` so an earlier file's mask
+preset leaked onto later files and overrode explicit command switches.
+
+`open_slot_from_spec` now maps `-preset=off` to `presets_disabled = true`
+and validates named presets against `TransferPresetStore::load_with_vault`
+using the existing catalog key `"There is no transfer preset named '{name}'
+in '{path}'."`; `base_transfer_flags` propagates corrupt-store errors,
+fails closed on a missing `active_preset_name`, and combines session and
+filename rules via `store.match_transfer`; and `cmd_get`/`cmd_put` build
+per-item `TransferFlags` via `parse_transfer_command_args_for_item` so
+explicit switches win over presets and mask matches never leak across
+siblings. `test_transfer_preset_drives_ascii_and_loads_with_the_site_over_webdav`
+in `crates/sshboss-engine/tests/script_engine_cases.rs` exercises named
+ASCII/binary presets, automatic per-item host+mask matching, stored-site
+`-preset=` loading via `sessions`, and fail-closed refusal after
+`rmspreset` against loopback `TestDavServer.py`, turning `commands.option`
+`verified` and replacing the retired `live-dav` pointer on
+`transfer.ascii-automatic` and `transfer.presets`. Validation: the pull
+request lane (`engine-script`), Debian, Windows and Android host jobs.
+

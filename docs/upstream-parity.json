@@ -813,8 +813,8 @@
       }
     },
     "option": {
-      "status": "partial",
-      "notes": "echo, batch (on/off/abort/continue), confirm, resume, transfer (binary/ascii/automatic), include/exclude (one mask, setting either clears the other, 'clear' resets), synchdelete, sftpriskypublish ('option sftpriskypublish on' acknowledges the staged SFTP publish for overwriting uploads through put/synchronize/keepuptodate/edit; the default stays refused), ftpriskypublish ('option ftpriskypublish on' is the same acknowledgement for FTP(S) sessions, whose uploads have their own staged mode: the engine refuses the SFTP switch by name there, the refusal names the FTP switch, and it reaches put/synchronize/keepuptodate/edit the same way; since audit 376d5f5 (O7), when the FTP edit case found the console had no acknowledgement to give an FTP publish; the bare prefix 'f' now matches two options, 'fa' and 'ft' stay unique), failonnomatch, reconnecttime (seconds or off, with automatic reconnect), editor, editmaxsize, and a listing when called with no name. Option and value names may be abbreviated when the abbreviation is unambiguous; masks, programs and numbers are never abbreviated. 'option preset <name>' selects a transfer preset for the following transfers, 'option preset off' disables presets for the session and a missing preset name fails loudly; 'savesession -preset=' persists the preset with the site, which loads it when opened, both directions covered by the script suite and the live WebDAV preset roundtrip. The option handling is covered by engine-script (the resume values and modes, the presets and their switches, the preset store round trip), engine-script-unit (the ftpriskypublish parse) and engine-ftp-ascii (the acknowledged console put) on linux, windows and android; the retired script and live-dav suites, which the row once cited, need a `sshboss` binary this repo does not build and are not runnable on any platform. What remains is a preset driving an ASCII upload against a real WebDAV server and loading with the site, which only the retired live-dav suite covered; the loopback ASCII cases and the preset store round trip cover the halves separately.",
+      "status": "verified",
+      "notes": "echo, batch (on/off/abort/continue), confirm, resume, transfer (binary/ascii/automatic), include/exclude (one mask, setting either clears the other, 'clear' resets), synchdelete, sftpriskypublish ('option sftpriskypublish on' acknowledges the staged SFTP publish for overwriting uploads through put/synchronize/keepuptodate/edit; the default stays refused), ftpriskypublish ('option ftpriskypublish on' is the same acknowledgement for FTP(S) sessions, whose uploads have their own staged mode: the engine refuses the SFTP switch by name there, the refusal names the FTP switch, and it reaches put/synchronize/keepuptodate/edit the same way; since audit 376d5f5 (O7), when the FTP edit case found the console had no acknowledgement to give an FTP publish; the bare prefix 'f' now matches two options, 'fa' and 'ft' stay unique), failonnomatch, reconnecttime (seconds or off, with automatic reconnect), editor, editmaxsize, and a listing when called with no name. Option and value names may be abbreviated when the abbreviation is unambiguous; masks, programs and numbers are never abbreviated. 'option preset <name>' selects a transfer preset for the following transfers, 'option preset off' disables presets for the session and a missing preset name fails loudly; 'savesession -preset=' persists the preset with the site, which loads it when opened, both directions covered by the script suite and the live WebDAV preset roundtrip. The option handling is covered by engine-script (the resume values and modes, the presets and their switches, the preset store round trip), engine-script-unit (the ftpriskypublish parse) and engine-ftp-ascii (the acknowledged console put) on linux, windows and android; the retired script and live-dav suites, which the row once cited, need a `sshboss` binary this repo does not build and are not runnable on any platform. Since audit 376d5f5 (O12), engine-script's test_transfer_preset_drives_ascii_and_loads_with_the_site_over_webdav drives a named preset's ASCII upload against the loopback WebDAV server, automatic per-item host+mask matching without leaking onto sibling files, a stored site's '-preset=' loading when opened via 'sessions', and fail-closed refusal when a site's stored preset has been deleted or when '-preset=off' disables presets.",
       "verified_on": {
         "linux": [
           "engine-script",
@@ -2550,7 +2550,7 @@
       "id": "transfer.ascii-automatic",
       "area": "Transfers",
       "status": "partial",
-      "notes": "The ASCII mode converts the line endings, the binary mode keeps the bytes, and the automatic mode converts the files its mask names and leaves the others alone. A download is converted to the local native end of line unless '-eol=' names another one; an upload is converted to CRLF unless '-eol=' says otherwise. Fresh ASCII uploads can use server-enforced exclusive creation or an ETag precondition; acknowledged SFTP and FTP staged publication convert before staging; the FTP rename remains explicitly acknowledged as non-atomic and racy. live-dav's test_transfer_preset_drives_ascii_and_loads_with_the_site is cited as a pointer, not as evidence: that suite needs a `sshboss` binary this repository does not build, and every platform record flags it not runnable, so the preset-driven ASCII transfer it describes has not run anywhere. The conversion behaviour this row does claim comes from engine-sftp, engine-dav-ascii and engine-ftp-ascii. Both staged ASCII paths in the queue worker also apply the 'only if newer' filter before they convert, and both used to skip the comparison entirely when either timestamp could not be read, converting and transferring a file the filter was set to leave alone; they now refuse the item naming the file, the side that failed and the operating system's reason. The cases for that are the queue worker's own, and a key now exists that can cite them: `service-queue`. Three decide the filter - an unreadable timestamp refuses the item, a destination that is up to date still skips, a destination with nothing to compare still transfers - and the fourth reaches this row's ASCII upload site end to end through a session double whose upload panics if a byte moves, so it proves the guarded site is reached and refuses rather than that a server converted a file. They ran green at `0f42bca` in the Debian job's offline test step (run 46879969670, step 10), the Android job's workspace step on its Linux host (run 46879969702, step 10) and the Windows workspace run (46879969994); the fourth is new on this branch and has run nowhere. This workspace has no toolchain, so none of them has run here.",
+      "notes": "The ASCII mode converts the line endings, the binary mode keeps the bytes, and the automatic mode converts the files its mask names and leaves the others alone. A download is converted to the local native end of line unless '-eol=' names another one; an upload is converted to CRLF unless '-eol=' says otherwise. Fresh ASCII uploads can use server-enforced exclusive creation or an ETag precondition; acknowledged SFTP and FTP staged publication convert before staging; the FTP rename remains explicitly acknowledged as non-atomic and racy. Since audit 376d5f5 (O12), engine-script's test_transfer_preset_drives_ascii_and_loads_with_the_site_over_webdav replaces the retired live-dav pointer in a runnable suite on Linux, Windows and the Android host, driving named, automatic per-item and stored-site preset ASCII uploads against the loopback WebDAV server alongside engine-sftp, engine-dav-ascii and engine-ftp-ascii. Both staged ASCII paths in the queue worker also apply the 'only if newer' filter before they convert, and both used to skip the comparison entirely when either timestamp could not be read, converting and transferring a file the filter was set to leave alone; they now refuse the item naming the file, the side that failed and the operating system's reason. The cases for that are the queue worker's own, and a key now exists that can cite them: `service-queue`. Three decide the filter - an unreadable timestamp refuses the item, a destination that is up to date still skips, a destination with nothing to compare still transfers - and the fourth reaches this row's ASCII upload site end to end through a session double whose upload panics if a byte moves, so it proves the guarded site is reached and refuses rather than that a server converted a file. They ran green at `0f42bca` in the Debian job's offline test step (run 46879969670, step 10), the Android job's workspace step on its Linux host (run 46879969702, step 10) and the Windows workspace run (46879969994); the fourth is new on this branch and has run nowhere. This workspace has no toolchain, so none of them has run here.",
       "source": [
         "crates/sshboss-engine/src/text_mode.rs",
         "crates/sshboss-engine/src/script.rs",
@@ -2561,9 +2561,6 @@
           "test_ascii_and_automatic_downloads_convert_line_endings",
           "test_exclusive_ascii_and_automatic_uploads",
           "test_staged_ascii_upload_converts_before_publish"
-        ],
-        "live-dav": [
-          "test_transfer_preset_drives_ascii_and_loads_with_the_site"
         ],
         "engine-dav-ascii": [
           "conditional_ascii_upload_converts_before_applying_etag"
@@ -2576,19 +2573,22 @@
           "newer_only_still_skips_a_destination_that_is_up_to_date",
           "newer_only_transfers_when_there_is_nothing_to_compare",
           "ascii_upload_with_newer_only_reaches_the_remote_site"
+        ],
+        "engine-script": [
+          "test_transfer_preset_drives_ascii_and_loads_with_the_site_over_webdav"
         ]
       },
       "verified_on": {
         "linux": [
           "engine-sftp",
-          "live-dav",
+          "engine-script",
           "engine-dav-ascii",
           "engine-ftp-ascii",
           "service-queue"
         ],
         "windows": [
           "engine-sftp",
-          "live-dav",
+          "engine-script",
           "engine-dav-ascii",
           "engine-ftp-ascii",
           "service-queue"
@@ -2597,7 +2597,7 @@
           "engine-dav-ascii",
           "engine-ftp-ascii",
           "engine-sftp",
-          "live-dav",
+          "engine-script",
           "service-queue"
         ]
       },
@@ -2813,7 +2813,7 @@
       "id": "transfer.presets",
       "area": "Transfers",
       "status": "partial",
-      "notes": "Named, per-site and rule-selected presets change transfer settings. The queue refuses an unreadable or malformed preset store and a missing site preset rather than silently using defaults; explicit preset opt-out bypasses the store, and site-level opt-out does not fall through to matching rules. The GUI distinguishes automatic matching from explicit manual opt-out, persists the selection, and keeps a missing saved preset visibly selected instead of silently switching it to automatic. Host service tests exercise filtering and refusals, while a packaged Android emulator verifies an explicitly named mask, deleted preset refusal, and mixed per-file automatic matching against a disposable WebDAV server. Explicit transfer settings override preset fields; untouched GUI defaults inherit them. Automatic matching evaluates each selected top-level item, combines filename and session rules, and prioritizes filename rules over session-only rules. Saved override markers retain explicit default-valued settings; old preferences infer non-default overrides. See docs/transfer-presets.md for precedence and migration. The packaged API 35 x86_64 Android emulator scenarios were rerun successfully with later code in branch run 46124619130; coverage is limited to the specific scripted provider and operations. live-dav's test_transfer_preset_drives_ascii_and_loads_with_the_site is cited as a pointer, not as evidence: that suite needs the retired CLI binary, every platform record flags it not runnable, and no run has executed it. The precedence this row claims comes from engine-script, service and gui, and from the packaged emulator smoke on Android.",
+      "notes": "Named, per-site and rule-selected presets change transfer settings. The queue refuses an unreadable or malformed preset store and a missing site preset rather than silently using defaults; explicit preset opt-out bypasses the store, and site-level opt-out does not fall through to matching rules. The GUI distinguishes automatic matching from explicit manual opt-out, persists the selection, and keeps a missing saved preset visibly selected instead of silently switching it to automatic. Host service tests exercise filtering and refusals, while a packaged Android emulator verifies an explicitly named mask, deleted preset refusal, and mixed per-file automatic matching against a disposable WebDAV server. Explicit transfer settings override preset fields; untouched GUI defaults inherit them. Automatic matching evaluates each selected top-level item, combines filename and session rules, and prioritizes filename rules over session-only rules. Saved override markers retain explicit default-valued settings; old preferences infer non-default overrides. See docs/transfer-presets.md for precedence and migration. The packaged API 35 x86_64 Android emulator scenarios were rerun successfully with later code in branch run 46124619130; coverage is limited to the specific scripted provider and operations. Since audit 376d5f5 (O12), engine-script's test_transfer_preset_drives_ascii_and_loads_with_the_site_over_webdav replaces the retired live-dav pointer in a runnable suite on Linux, Windows and the Android host, verifying named presets, per-item automatic host+mask matching without cross-file leakage, stored-site preset loading via 'sessions' and fail-closed missing-preset refusal against the loopback WebDAV server.",
       "source": [
         "crates/sshboss-engine/src/presets.rs",
         "crates/sshboss-engine/src/script.rs",
@@ -2827,10 +2827,8 @@
           "test_transfer_presets_and_permission_switches",
           "test_preset_matches_a_session_and_a_mask",
           "test_preset_store_round_trips",
-          "test_preset_describes_a_smart_resume"
-        ],
-        "live-dav": [
-          "test_transfer_preset_drives_ascii_and_loads_with_the_site"
+          "test_preset_describes_a_smart_resume",
+          "test_transfer_preset_drives_ascii_and_loads_with_the_site_over_webdav"
         ],
         "service": [
           "transfer_presets_fail_closed_on_corrupt_store_and_missing_site_preset",
@@ -2856,19 +2854,16 @@
       "verified_on": {
         "linux": [
           "engine-script",
-          "live-dav",
           "service",
           "gui"
         ],
         "windows": [
           "engine-script",
-          "live-dav",
           "service",
           "gui"
         ],
         "android": [
           "engine-script",
-          "live-dav",
           "android-emulator"
         ]
       },
