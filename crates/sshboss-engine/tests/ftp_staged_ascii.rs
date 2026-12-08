@@ -176,7 +176,11 @@ async fn ordinary_ftp_resume_checks_prefix_and_keeps_control_connection_usable()
     std::fs::write(&stage, &payload[..100_000]).unwrap();
     assert!(download_single_file(&ftp, "/dest.txt", None, &destination, &flags, &mut logger, None).await.unwrap());
     assert_eq!(std::fs::read(&destination).unwrap(), payload);
-    assert_eq!(std::fs::read(&stage).unwrap(), payload[..100_000]);
+    // The consumed checkpoint goes once the destination holds the whole
+    // file (audit 376d5f5, O3) - the same fact the SFTP interrupted-resume
+    // case asserts. It used to be asserted to remain, which was the copy
+    // semantics, not a want for the leftover.
+    assert!(!stage.exists(), "the consumed checkpoint goes once the destination holds the whole file");
     ftp.close().await.unwrap();
     server.await.unwrap();
 }
