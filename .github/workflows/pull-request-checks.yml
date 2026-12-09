@@ -154,13 +154,6 @@ jobs:
         run: |
           set -euo pipefail
           npm ci --prefix ui --no-audit --no-fund
-          if ! out=$(cargo build -q --locked --message-format=short --color=never -p sshboss-xtask 2>&1); then
-            printf '%s\n' "$out"
-            printf '%s\n' "$out" | tail -n 9 | while IFS= read -r line; do
-              [ -n "$line" ] && printf '::error::%s\n' "$line"
-            done
-            exit 1
-          fi
           cargo xtask run-cargo-ci npm --prefix ui test
 
       - name: Check the GUI crate for the Android target
