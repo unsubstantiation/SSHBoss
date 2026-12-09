@@ -1151,3 +1151,45 @@ fn test_the_retry_still_resets_the_app_between_the_two_passes() {
         sshboss_xtask::read_text_lf(repo_root().join("tools/android_emulator_smoke.sh")).unwrap();
     assert!(driver.contains("adb uninstall"));
 }
+
+#[test]
+fn test_no_python_files_or_pyatspi_remain_in_the_repository() {
+    fn walk_py(dir: &Path, found: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if matches!(
+                name,
+                ".git" | "target" | "node_modules" | "dist" | ".cargo" | "__pycache__"
+            ) {
+                continue;
+            }
+            if path.is_dir() {
+                walk_py(&path, found);
+            } else if path.extension().and_then(|s| s.to_str()) == Some("py") {
+                found.push(path);
+            }
+        }
+    }
+
+    let root = repo_root();
+    let mut py_files = Vec::new();
+    walk_py(&root, &mut py_files);
+    assert!(
+        py_files.is_empty(),
+        "Python files must not remain in the repository: {py_files:?}"
+    );
+
+    let debian_wf =
+        sshboss_xtask::read_text_lf(root.join(".github/workflows/debian-build.yml")).unwrap();
+    assert!(!debian_wf.contains("python3-pyatspi"));
+    assert!(!debian_wf.contains("desktop_vault_lifecycle_smoke.py"));
+    assert!(!debian_wf.contains("test_native_chooser.py"));
+    assert!(debian_wf.contains("desktop-vault-lifecycle-smoke"));
+}
+
