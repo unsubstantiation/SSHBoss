@@ -54,24 +54,6 @@ jobs:
         with:
           key: pr-workspace
 
-      - name: Bootstrap sshboss-xtask
-        run: |
-          set -uo pipefail
-          out_log=$(mktemp)
-          trap 'rm -f "$out_log"' EXIT
-          if ! CARGO_TERM_COLOR=never cargo build --locked -p sshboss-xtask --all-targets >"$out_log" 2>&1; then
-            cat "$out_log"
-            encoded=$(grep -v -E '^ *(Updating|Downloading|Downloaded|Compiling|Finished) ' "$out_log" | tail -c 30000 | sed -e 's/%/%25/g' -e 's/\r/%0D/g' | awk '{printf "%s%%0A", $0}')
-            echo "::error title=cargo build --locked -p sshboss-xtask::${encoded:0:3800}"
-            if [ "${#encoded}" -gt 3800 ]; then
-              echo "::error title=cargo build --locked -p sshboss-xtask (2)::${encoded:3800:3800}"
-            fi
-            if [ "${#encoded}" -gt 7600 ]; then
-              echo "::error title=cargo build --locked -p sshboss-xtask (3)::${encoded:7600:3800}"
-            fi
-            exit 101
-          fi
-
       - name: Install build dependencies
         timeout-minutes: 10
         run: |
@@ -118,7 +100,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo xtask run-cargo-ci cargo test -p sshboss-platform -p sshboss-types -p sshboss-i18n -p sshboss-crypto -p sshboss-proto -p sshboss-engine -p sshboss-terminal -p sshboss-tauri -p sshboss-test-support -p sshboss-xtask -- --nocapture
-          cargo xtask run-cargo-ci cargo test -p sshboss-service -- --nocapture
+          cargo xtask run-cargo-ci cargo test -p sshboss-service -- --nocapture --test-threads=1
 
       - name: Check the parity ledger and repository gates
         run: |
