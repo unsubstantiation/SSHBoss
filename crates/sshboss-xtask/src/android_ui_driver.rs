@@ -334,6 +334,13 @@ pub fn run_select_saf_folder() -> i32 {
     select_saf_folder_with(&mut driver, &mut out, &mut err)
 }
 
+fn find_enabled<'a>(nodes: &'a [UiNode], words: &[&str]) -> Option<&'a UiNode> {
+    nodes.iter().find(|n| {
+        let up = n.label().to_ascii_uppercase();
+        n.enabled == "true" && words.contains(&up.as_str())
+    })
+}
+
 pub fn enroll_emulator_fingerprint_with<D: AdbDriver, W: Write>(
     driver: &mut D,
     additional: bool,
@@ -367,13 +374,6 @@ pub fn enroll_emulator_fingerprint_with<D: AdbDriver, W: Write>(
             .collect();
         history.push(labels.clone());
 
-        let find = |words: &[&str]| -> Option<&UiNode> {
-            nodes.iter().find(|n| {
-                let up = n.label().to_ascii_uppercase();
-                n.enabled == "true" && words.contains(&up.as_str())
-            })
-        };
-
         if labels.iter().any(|l| {
             l.contains("Re-enter your PIN") || l.contains("Enter your PIN") || l == "Enter PIN"
         }) {
@@ -381,21 +381,24 @@ pub fn enroll_emulator_fingerprint_with<D: AdbDriver, W: Write>(
             driver.adb(&["shell", "input", "keyevent", "66"])?;
             continue;
         }
-        if let Some(done) = find(&["DONE"]) {
+        if let Some(done) = find_enabled(&nodes, &["DONE"]) {
             driver.click(done)?;
             let _ = writeln!(stdout, "Enrolled emulator fingerprint");
             return Ok(());
         }
-        if let Some(button) = find(&[
-            "MORE",
-            "I AGREE",
-            "AGREE",
-            "CONTINUE",
-            "NEXT",
-            "GOT IT",
-            "ADD FINGERPRINT",
-            "ADD ANOTHER",
-        ]) {
+        if let Some(button) = find_enabled(
+            &nodes,
+            &[
+                "MORE",
+                "I AGREE",
+                "AGREE",
+                "CONTINUE",
+                "NEXT",
+                "GOT IT",
+                "ADD FINGERPRINT",
+                "ADD ANOTHER",
+            ],
+        ) {
             driver.click(button)?;
             continue;
         }
