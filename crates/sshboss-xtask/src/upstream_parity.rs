@@ -70,7 +70,10 @@ pub fn case_sources() -> BTreeMap<String, String> {
         ("wayland-compatibility", "crates/sshboss-xtask/src/wayland_compatibility.rs"),
         ("native-listeners", "crates/sshboss-xtask/tests/native_listeners.rs"),
         ("android-listeners", "crates/sshboss-xtask/src/android_listeners.rs"),
-        ("windows-native-listeners", "tools/check_windows_native_listeners.ps1"),
+        (
+            "windows-native-listeners",
+            "crates/sshboss-xtask/src/windows_native_listeners.rs",
+        ),
         ("automation-actions", "crates/sshboss-xtask/tests/automation_actions.rs"),
         ("automation-wrappers", "crates/sshboss-xtask/tests/automation_wrappers.rs"),
         ("backup", "crates/sshboss-engine/src/backup.rs"),
@@ -623,8 +626,6 @@ pub fn check_capabilities(inventory: &Value, errors: &mut Vec<String>, root: &Pa
                     format!(r#"\btest\(\s*['"]{esc}['"]"#)
                 } else if suite == "android-emulator" {
                     format!(r"\basync\s+function\s+{esc}\s*\(")
-                } else if suite == "windows-native-listeners" {
-                    format!(r#"throw\s+["\x27][^"\x27\n]*{esc}"#)
                 } else if file_rel.starts_with("crates/") {
                     format!(
                         r"#\[(?:tokio::)?test[^\]]*\](?:\s*(?://[^\n]*|#\[[^\]]*\]))*\s*(?:async\s+)?fn\s+{esc}\s*\("

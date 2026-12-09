@@ -102,7 +102,7 @@ fn application_id_matches_checked_in_tauri_config_and_rejects_invalid_identifier
     assert_eq!(id, EXPECTED);
 
     for reader in [
-        "tools/android_emulator_smoke.sh",
+        "crates/sshboss-xtask/src/android_smoke.rs",
         "tools/android_emulator_smoke.mjs",
         "crates/sshboss-xtask/src/android_project.rs",
         "crates/sshboss-xtask/src/android_signing.rs",
@@ -122,12 +122,14 @@ fn application_id_matches_checked_in_tauri_config_and_rejects_invalid_identifier
     assert!(docs.contains(&format!("/data/user/0/{EXPECTED}")));
     assert!(docs.contains("app_data_dir"));
 
-    let harness = sshboss_xtask::read_text_lf(root.join("tools/android_emulator_smoke.sh")).unwrap();
-    assert!(harness.contains("android-application-id"));
-    assert!(harness.contains("am start -n"));
-    assert!(harness.contains("pidof"));
-    assert!(harness.matches("$application").count() >= 3);
-    assert!(harness.contains("/data/user/0/$application"));
+    let harness =
+        sshboss_xtask::read_text_lf(root.join("crates/sshboss-xtask/src/android_smoke.rs"))
+            .unwrap();
+    assert!(harness.contains("resolve_application_id"));
+    assert!(harness.contains("\"start\""));
+    assert!(harness.contains("\"pidof\""));
+    assert!(harness.matches("application").count() >= 3);
+    assert!(harness.contains("/data/user/0/{application}"));
 
     let plugin =
         sshboss_xtask::read_text_lf(root.join("crates/sshboss-tauri/android/SSHBossAndroidPlugin.kt"))

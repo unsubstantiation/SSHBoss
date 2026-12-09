@@ -53,8 +53,8 @@
 
 **Packaged desktop IPC.** `cargo xtask check-native-listeners` (Linux, run against
 the installed GUI under X11 and again under headless Weston) and
-`tools/check_windows_native_listeners.ps1` (Windows, run against the packaged
-`sshboss-gui.exe` from `tools/windows_container_gui_smoke.ps1`) assert one
+`cargo xtask check-windows-native-listeners` (Windows, run against the packaged
+`sshboss-gui.exe` from `cargo xtask windows-container-gui-smoke`) assert one
 contract on both platforms: the activation record is owner-only, the GUI process
 listens on exactly that loopback port, no process in its tree - WebView helpers
 included - binds a routable address, and unauthenticated HTTP plus wrong-token
@@ -95,7 +95,7 @@ transfer, and tunnels and port forwards bind loopback, both by user choice.
 Because an attribution filter that matched nothing would pass for the wrong
 reason, the harness hands the check the port it reversed through adb, and the
 check fails unless adbd appears listening on it as somebody else. The artifact
-that actually ships is checked the same way by `tools/android_release_launch_check.sh`,
+that actually ships is checked the same way by `cargo xtask android-release-launch-check`,
 which already refused a debuggable package and now also refuses a
 `webview_devtools_remote_<pid>` socket - the inspection channel the smoke test
 drives, enabled only under `BuildConfig.DEBUG`, whose absence in a release build
@@ -103,7 +103,7 @@ is what keeps the vault window unscriptable by whoever can reach the device - an
 then runs the listener check against a control port it reverses itself. Those
 release assertions run where a signed APK is built rather than on every branch
 push, so branch CI proves the debug build's surface and the static tests in
-`tools/tests/test_android_release_signing.py` keep the release script honest.
+`crates/sshboss-xtask/src/android_signing.rs` keep the release check honest.
 
 **Private file permissions.** On Windows every atomically written private file
 now receives its own protected owner-only DACL at creation instead of inheriting

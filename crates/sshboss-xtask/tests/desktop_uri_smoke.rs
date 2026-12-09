@@ -185,10 +185,9 @@ impl UriFixture {
         extra_env: &[(&str, &str)],
         budget: u32,
     ) -> (i32, String, String) {
-        let script = repo_root().join("tools/desktop_uri_smoke.sh");
         let orig_path = std::env::var("PATH").unwrap_or_default();
-        let mut cmd = Command::new("bash");
-        cmd.arg(&script)
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_sshboss-xtask"));
+        cmd.arg("desktop-uri-smoke")
             .arg(prefix)
             .arg(label)
             .current_dir(&self.root)
@@ -387,13 +386,20 @@ fn test_a_resolver_that_answers_nothing_is_not_the_claim() {
 
 #[test]
 fn test_gio_is_required_before_anything_is_asserted_on_it() {
-    let script = read_text_lf(repo_root().join("tools/desktop_uri_smoke.sh")).unwrap();
-    let need_pos = script.find("need gio").expect("missing need gio");
-    let mime_pos = script.find("gio mime").expect("missing gio mime");
+    let src =
+        read_text_lf(repo_root().join("crates/sshboss-xtask/src/desktop_uri_smoke.rs")).unwrap();
+    let outer = &src[src.find("pub fn run_desktop_uri_smoke").unwrap()..];
+    let need_pos = outer
+        .find("require_tool(&label, tool)")
+        .expect("missing require_tool loop");
+    let mime_pos = outer
+        .find("\"mime\", \"x-scheme-handler/sftp\"")
+        .expect("missing gio mime");
     assert!(
         need_pos < mime_pos,
         "gio must be required before the claim rests on it"
     );
+    assert!(sshboss_xtask::desktop_uri_smoke::REQUIRED_TOOLS.contains(&"gio"));
 }
 
 #[cfg(target_os = "linux")]
@@ -488,17 +494,12 @@ fn test_a_missing_desktop_tool_is_a_refusal_not_a_silent_pass() {
 
 #[test]
 fn test_every_tool_the_smoke_requires_has_a_stub_of_its_own() {
-    let script = read_text_lf(repo_root().join("tools/desktop_uri_smoke.sh")).unwrap();
-    let need_re = Regex::new(r"(?m)^need (\S+)$").unwrap();
-    let needed: Vec<String> = need_re
-        .captures_iter(&script)
-        .map(|c| c[1].to_string())
-        .collect();
-    assert!(needed.contains(&"gio".to_string()));
+    let needed = sshboss_xtask::desktop_uri_smoke::REQUIRED_TOOLS;
+    assert!(needed.contains(&"gio"));
     let stub_map = stubs();
-    for tool in needed {
+    for &tool in needed {
         assert!(
-            stub_map.contains_key(tool.as_str()),
+            stub_map.contains_key(tool),
             "{tool} is required but has no stub"
         );
     }
@@ -544,7 +545,7 @@ fn test_the_debian_smokes_report_which_of_their_causes_happened() {
     assert!(workflow.contains("cargo xtask run-cargo-ci xvfb-run -a bash -euo pipefail -c '"));
     assert_eq!(
         workflow
-            .matches("tools/desktop_uri_smoke.sh \"$PREFIX_DIR\"")
+            .matches("cargo xtask desktop-uri-smoke \"$PREFIX_DIR\"")
             .count(),
         2
     );
@@ -569,13 +570,13 @@ fn test_the_window_claim_asks_whose_window_it_is_and_whether_it_is_viewable() {
 
 #[test]
 fn test_the_wayland_smoke_is_a_script_that_names_its_own_cause() {
-    let script = repo_root().join("tools/desktop_wayland_smoke.sh");
-    assert!(script.exists());
-    let text = read_text_lf(&script).unwrap();
+    let src_path = repo_root().join("crates/sshboss-xtask/src/desktop_smokes.rs");
+    assert!(src_path.exists());
+    let text = read_text_lf(&src_path).unwrap();
     for cause in [
         "::error::headless Weston exited before opening",
         "::error::headless Weston never opened",
-        "exited with status $status before a Wayland toplevel was configured",
+        "exited with status {code} before a Wayland toplevel was configured",
         "::error::no configured and committed SSHBoss toplevel",
     ] {
         assert!(text.contains(cause), "{cause} never reaches an annotation");
@@ -585,18 +586,13 @@ fn test_the_wayland_smoke_is_a_script_that_names_its_own_cause() {
         assert!(text.contains(request), "missing {request}");
     }
     assert!(text.contains(
-        "wayland requests seen: set_title=$title ack_configure=$ack commit=$commit"
+        "wayland requests seen: set_title={title} ack_configure={ack} commit={commit}"
     ));
     let workflow =
         read_text_lf(repo_root().join(".github/workflows/debian-build.yml")).unwrap();
     assert!(workflow.contains(
-        "cargo xtask run-cargo-ci bash -euo pipefail tools/desktop_wayland_smoke.sh"
+        "cargo xtask run-cargo-ci cargo xtask desktop-wayland-smoke"
     ));
-    #[cfg(unix)]
-    {
-        let status = Command::new("bash").arg("-n").arg(&script).status().unwrap();
-        assert!(status.success());
-    }
 }
 
 #[test]

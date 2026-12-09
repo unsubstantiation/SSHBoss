@@ -5,14 +5,19 @@ use std::path::{Path, PathBuf};
 
 pub mod android_listeners;
 pub mod android_project;
+pub mod android_sdk;
 pub mod android_signing;
+pub mod android_smoke;
 pub mod android_ui_driver;
 pub mod atspi;
 pub mod build_version;
 pub mod cargo_resolution;
 pub mod ci_test_execution;
 pub mod desktop_entry;
+pub mod desktop_smokes;
+pub mod desktop_uri_smoke;
 pub mod desktop_vault_smoke;
+pub mod live_kerberos_ci;
 pub mod native_chooser;
 pub mod native_listeners;
 pub mod platform_conversion;
@@ -22,6 +27,9 @@ pub mod shared_frontend;
 pub mod translations;
 pub mod upstream_parity;
 pub mod wayland_compatibility;
+pub mod windows_automation_smoke;
+pub mod windows_container_gui_smoke;
+pub mod windows_native_listeners;
 pub mod xml_schema;
 
 /// Default repository root resolved from `CARGO_MANIFEST_DIR`.

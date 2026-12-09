@@ -564,7 +564,7 @@ fn find_sdk_build_tool(name: &str) -> Result<PathBuf, String> {
     let sdk = std::env::var("ANDROID_HOME").unwrap_or_default();
     if sdk.is_empty() {
         return Err(
-            "ANDROID_HOME is not set; the APK is checked with the SDK's own aapt2 and apksigner (tools/prepare_android_sdk.sh exports it)"
+            "ANDROID_HOME is not set; the APK is checked with the SDK's own aapt2 and apksigner (cargo xtask prepare-android-sdk installs the SDK under ANDROID_HOME)"
                 .to_string(),
         );
     }
@@ -1035,13 +1035,13 @@ android {
 
         let build_step = &workflow[workflow.find("- name: Build signed release APK").unwrap()
             ..workflow.find("- name: Verify release APK contents").unwrap()];
-        assert!(build_step.contains("sha256"));
-        assert!(build_step.contains("jniLibs"));
-        assert!(build_step.contains("entry.filename.endswith('libsshboss_tauri.so')"));
-        assert!(build_step.contains("CALL = b'setWebContentsDebuggingEnabled'"));
-        assert!(build_step.contains("::error::a release library can turn WebView debugging on"));
-        assert!(!build_step.contains("<<'PROBE' || true"));
-        assert!(build_step.matches("::notice::").count() <= 4);
+        assert!(build_step.contains("probe-android-webview-debugging"));
+        let probe_src = crate::read_text_lf(root.join("crates/sshboss-xtask/src/android_sdk.rs")).unwrap();
+        assert!(probe_src.contains("sha256"));
+        assert!(probe_src.contains("jniLibs"));
+        assert!(probe_src.contains("libsshboss_tauri.so"));
+        assert!(probe_src.contains("setWebContentsDebuggingEnabled"));
+        assert!(probe_src.contains("::error::a release library can turn WebView debugging on"));
 
         let gitignore = crate::read_text_lf(root.join(".gitignore")).unwrap();
         for pat in ["*.jks", "*.keystore", "keystore.properties"] {
@@ -1058,17 +1058,16 @@ android {
             assert!(docs.contains(tok), "docs/android.md missing {tok}");
         }
 
-        let launch_script =
-            crate::read_text_lf(root.join("tools/android_release_launch_check.sh")).unwrap();
-        assert!(launch_script.contains("run-as \"$application\" pwd"));
-        assert!(launch_script.contains("/proc/net/unix"));
-        assert!(launch_script.contains("webview_devtools_remote_${pid}\\b"));
-        assert!(launch_script.contains("am force-stop \"$application\""));
-        assert!(launch_script.contains("if [[ $ro_debuggable == 1 ]]; then"));
-        assert!(!launch_script.contains("foreign_sockets -gt 0 && $ro_debuggable == 1"));
-        let match_pos = launch_script.find("webview_devtools_remote_${pid}\\b").unwrap();
-        let listen_pos = launch_script.find("check-android-listeners \"$application\"").unwrap();
-        let stop_pos = launch_script.find("am force-stop \"$application\"").unwrap();
+        let launch_src =
+            crate::read_text_lf(root.join("crates/sshboss-xtask/src/android_smoke.rs")).unwrap();
+        assert!(launch_src.contains("\"run-as\", &application, \"pwd\""));
+        assert!(launch_src.contains("/proc/net/unix"));
+        assert!(launch_src.contains("webview_devtools_remote_{}\\b"));
+        assert!(launch_src.contains("\"force-stop\", &application"));
+        assert!(launch_src.contains("if ro_debuggable == \"1\""));
+        let match_pos = launch_src.find("webview_devtools_remote_{}\\b").unwrap();
+        let listen_pos = launch_src.find("android_listeners::run_cli").unwrap();
+        let stop_pos = launch_src.find("\"force-stop\", &application").unwrap();
         assert!(match_pos < listen_pos && listen_pos < stop_pos);
     }
 

@@ -282,7 +282,8 @@ pub fn build_emulator_ci_plan(
         "cargo".to_string(),
         "xtask".to_string(),
         "run-cargo-ci".to_string(),
-        "bash".to_string(),
+        "cargo".to_string(),
+        "xtask".to_string(),
     ];
     if mode == "smoke" {
         let conf_path = root.join("crates/sshboss-tauri/tauri.conf.json");
@@ -297,7 +298,7 @@ pub fn build_emulator_ci_plan(
             .ok_or_else(|| format!("{}: missing identifier", conf_path.display()))?
             .to_string();
         let mut first = prefix.clone();
-        first.push("tools/android_emulator_smoke.sh".to_string());
+        first.push("android-emulator-smoke".to_string());
         let second = vec![
             "adb".to_string(),
             "shell".to_string(),
@@ -307,7 +308,7 @@ pub fn build_emulator_ci_plan(
         ];
         let mut third = vec!["env".to_string(), "SSHBOSS_BACKUP_ONLY=1".to_string()];
         third.extend(prefix);
-        third.push("tools/android_emulator_smoke.sh".to_string());
+        third.push("android-emulator-smoke".to_string());
         return Ok((
             "Android emulator smoke".to_string(),
             vec![first, second, third],
@@ -323,7 +324,7 @@ pub fn build_emulator_ci_plan(
         "release launch check".to_string()
     };
     let mut cmd = prefix;
-    cmd.push("tools/android_release_launch_check.sh".to_string());
+    cmd.push("android-release-launch-check".to_string());
     Ok((label, vec![cmd], env))
 }
 
@@ -585,7 +586,7 @@ mod tests {
             } else {
                 assert_eq!(
                     commands[0].last().map(String::as_str),
-                    Some("tools/android_release_launch_check.sh")
+                    Some("android-release-launch-check")
                 );
             }
             assert_eq!(

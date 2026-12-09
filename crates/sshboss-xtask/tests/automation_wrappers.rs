@@ -6,14 +6,16 @@ fn test_the_windows_workflow_launches_the_window_and_both_clients() {
     let root = repo_root();
     let workflow =
         sshboss_xtask::read_text_lf(root.join(".github/workflows/windows-build.yml")).unwrap();
-    assert!(workflow.contains("windows_automation_smoke.ps1"));
+    assert!(workflow.contains("cargo xtask windows-automation-smoke --binary"));
     assert!(workflow.contains("target/release/sshboss-gui.exe"));
 
-    let smoke = sshboss_xtask::read_text_lf(root.join("tools/windows_automation_smoke.ps1")).unwrap();
+    let smoke = sshboss_xtask::read_text_lf(
+        root.join("crates/sshboss-xtask/src/windows_automation_smoke.rs"),
+    )
+    .unwrap();
     assert!(smoke.contains("automation/SSHBoss.Automation.psm1"));
     assert!(smoke.contains("automation/SshbossAutomationClient.cs"));
-    let param_re = Regex::new(r"param\(\s*\n\s*\[Parameter\(Mandatory = \$true\)\]").unwrap();
-    assert!(param_re.is_match(&smoke));
+    assert!(smoke.contains("\"--binary\""));
     assert!(smoke.contains(".instance-ipc"));
     assert!(smoke.contains("'/api/vault/unlock'"));
     assert!(smoke.contains("api/vault/status"));
@@ -21,8 +23,10 @@ fn test_the_windows_workflow_launches_the_window_and_both_clients() {
 
 #[test]
 fn test_the_harness_stays_inside_the_api() {
-    let smoke =
-        sshboss_xtask::read_text_lf(repo_root().join("tools/windows_automation_smoke.ps1")).unwrap();
+    let smoke = sshboss_xtask::read_text_lf(
+        repo_root().join("crates/sshboss-xtask/src/windows_automation_smoke.rs"),
+    )
+    .unwrap();
     assert!(smoke.contains("'/api/status'"));
     assert!(smoke.contains("'/etc/passwd'"));
     assert!(smoke.contains("refused"));
@@ -48,8 +52,10 @@ fn test_the_clients_keep_the_guards_the_ledger_claims() {
 
 #[test]
 fn test_the_harness_says_why_it_failed_and_retries_only_the_service_invitation() {
-    let smoke =
-        sshboss_xtask::read_text_lf(repo_root().join("tools/windows_automation_smoke.ps1")).unwrap();
+    let smoke = sshboss_xtask::read_text_lf(
+        repo_root().join("crates/sshboss-xtask/src/windows_automation_smoke.rs"),
+    )
+    .unwrap();
     assert!(smoke.contains("function Format-Reply"));
     assert!(smoke.contains("return \"status $($Reply.Status): $text\""));
     assert!(smoke.contains("function Invoke-WhenReady"));
@@ -63,8 +69,10 @@ fn test_the_harness_says_why_it_failed_and_retries_only_the_service_invitation()
 
 #[test]
 fn test_the_harness_reads_the_documented_envelope() {
-    let smoke =
-        sshboss_xtask::read_text_lf(repo_root().join("tools/windows_automation_smoke.ps1")).unwrap();
+    let smoke = sshboss_xtask::read_text_lf(
+        repo_root().join("crates/sshboss-xtask/src/windows_automation_smoke.rs"),
+    )
+    .unwrap();
     assert!(smoke.contains("function Get-ServicePayload"));
     assert!(smoke.contains("$Reply.Payload.PSObject.Properties['payload']"));
     assert!(smoke.contains("(Get-ServicePayload $setup).success"));
@@ -76,12 +84,15 @@ fn test_the_harness_reads_the_documented_envelope() {
 #[test]
 fn test_the_harness_drives_a_session_backed_route_through_both_clients() {
     let root = repo_root();
-    let smoke = sshboss_xtask::read_text_lf(root.join("tools/windows_automation_smoke.ps1")).unwrap();
+    let smoke = sshboss_xtask::read_text_lf(
+        root.join("crates/sshboss-xtask/src/windows_automation_smoke.rs"),
+    )
+    .unwrap();
     for needle in [
         "sshboss-test-server",
-        "$env:SSHBOSS_TEST_PORT = '0'",
-        "-match 'READY (\\d+)'",
-        "-Method Put -Uri \"http://127.0.0.1:$fixturePort/automation-smoke.txt\"",
+        "\"SSHBOSS_TEST_PORT\", \"0\"",
+        "strip_prefix(\"READY \")",
+        "\"/automation-smoke.txt\"",
         "-Path '/api/tabs/open' -Body $sessionBody",
         "protocol = 'dav'; host = '127.0.0.1'; port = $fixturePort",
         "local_dir = $workingDir; initial_dir = '/'",
@@ -92,8 +103,7 @@ fn test_the_harness_drives_a_session_backed_route_through_both_clients() {
         "\"/api/remote/list?tab=\" + tabId + \"&path=%2F\"",
         "names.Contains(\"automation-smoke.txt\")",
         "{\\\"tab\\\":\" + tabId + \"}\"",
-        "-- $configDir $fixturePort $workingDir",
-        "$fixture.Kill()",
+        "fix.kill()",
     ] {
         assert!(smoke.contains(needle), "missing needle: {needle}");
     }
@@ -107,6 +117,7 @@ fn test_the_harness_drives_a_session_backed_route_through_both_clients() {
 #[test]
 fn test_the_harness_is_not_hidden_behind_a_pull_request() {
     let workflow =
-        sshboss_xtask::read_text_lf(repo_root().join(".github/workflows/windows-build.yml")).unwrap();
+        sshboss_xtask::read_text_lf(repo_root().join(".github/workflows/windows-build.yml"))
+            .unwrap();
     assert!(!workflow.contains("pull_request"));
 }
