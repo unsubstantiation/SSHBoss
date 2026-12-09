@@ -58,9 +58,9 @@ jobs:
         timeout-minutes: 10
         run: |
           set -euo pipefail
-          if ! out=$(cargo build --locked --message-format=github -p sshboss-xtask 2>&1); then
+          if ! out=$(cargo build --locked --message-format=short --color=never -p sshboss-xtask 2>&1); then
             printf '%s\n' "$out"
-            { printf '%s\n' "$out" | grep -v '^::' || true; } | tail -n 20 | while IFS= read -r line; do
+            { printf '%s\n' "$out" | grep -v '^   Compiling ' || true; } | tail -n 20 | while IFS= read -r line; do
               [ -n "$line" ] && printf '::error::%s\n' "$line"
             done
             exit 1
@@ -154,9 +154,9 @@ jobs:
         run: |
           set -euo pipefail
           npm ci --prefix ui --no-audit --no-fund
-          if ! out=$(cargo build --locked --message-format=github -p sshboss-xtask 2>&1); then
+          if ! out=$(cargo build --locked --message-format=short --color=never -p sshboss-xtask 2>&1); then
             printf '%s\n' "$out"
-            { printf '%s\n' "$out" | grep -v '^::' || true; } | tail -n 20 | while IFS= read -r line; do
+            { printf '%s\n' "$out" | grep -v '^   Compiling ' || true; } | tail -n 20 | while IFS= read -r line; do
               [ -n "$line" ] && printf '::error::%s\n' "$line"
             done
             exit 1
