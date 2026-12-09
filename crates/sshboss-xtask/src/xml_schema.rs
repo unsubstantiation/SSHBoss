@@ -167,7 +167,7 @@ fn validate_failure(node: Node<'_, '_>) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_file(node: Node<'_, '_>) -> Result<(), String> {
+fn validate_file_elem(node: Node<'_, '_>) -> Result<(), String> {
     if node.tag_name().name() != "file" {
         return Err(format!("expected <file>, got <{}>", node.tag_name().name()));
     }
@@ -204,7 +204,7 @@ fn validate_file(node: Node<'_, '_>) -> Result<(), String> {
 fn validate_files(node: Node<'_, '_>) -> Result<(), String> {
     check_allowed_attrs(node, &[], &[])?;
     for child in element_children(node)? {
-        validate_file(child)?;
+        validate_file_elem(child)?;
     }
     Ok(())
 }
@@ -339,7 +339,7 @@ fn validate_operation(node: Node<'_, '_>) -> Result<(), String> {
                 idx += 1;
             }
             if idx < kids.len() && kids[idx].tag_name().name() == "file" {
-                validate_file(kids[idx])?;
+                validate_file_elem(kids[idx])?;
                 idx += 1;
             }
             if idx + 1 != kids.len() {
