@@ -58,6 +58,13 @@ jobs:
         timeout-minutes: 10
         run: |
           set -euo pipefail
+          if ! out=$(cargo build --locked --message-format=github -p sshboss-xtask 2>&1); then
+            printf '%s\n' "$out"
+            { printf '%s\n' "$out" | grep -v '^::' || true; } | tail -n 20 | while IFS= read -r line; do
+              [ -n "$line" ] && printf '::error::%s\n' "$line"
+            done
+            exit 1
+          fi
           cargo xtask run-cargo-ci bash -exc '
             sudo systemctl stop --no-block apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
             sudo rm -f /var/lib/man-db/auto-update
@@ -147,6 +154,13 @@ jobs:
         run: |
           set -euo pipefail
           npm ci --prefix ui --no-audit --no-fund
+          if ! out=$(cargo build --locked --message-format=github -p sshboss-xtask 2>&1); then
+            printf '%s\n' "$out"
+            { printf '%s\n' "$out" | grep -v '^::' || true; } | tail -n 20 | while IFS= read -r line; do
+              [ -n "$line" ] && printf '::error::%s\n' "$line"
+            done
+            exit 1
+          fi
           cargo xtask run-cargo-ci npm --prefix ui test
 
       - name: Check the GUI crate for the Android target
