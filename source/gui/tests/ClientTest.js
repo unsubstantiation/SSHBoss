@@ -177,9 +177,102 @@ const responses = {
 /* The persisted command templates the custom-commands dialog lists, saves
  * and runs. Both fetch stubs below answer it: the browsing tests replace
  * the first stub, and the dialog tests run after that replacement. */
+function inspectCmdMock(cmd) {
+  const text = String(cmd || '');
+  const prompts = [];
+  let needsSelection = text.includes('{file}') || text.includes('{files}') || text.includes('{stem}');
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '!') {
+      const next = text[i + 1];
+      if (next === '?') {
+        const closeRel = text.slice(i + 2).indexOf('!');
+        if (closeRel >= 0) {
+          const inner = text.slice(i + 2, i + 2 + closeRel);
+          const qPos = inner.indexOf('?');
+          if (qPos >= 0) {
+            prompts.push({ label: inner.slice(0, qPos), defaultValue: inner.slice(qPos + 1) });
+          } else {
+            prompts.push({ label: inner, defaultValue: '' });
+          }
+          i += 2 + closeRel;
+          continue;
+        }
+        needsSelection = true;
+      } else if (['!', '/', '@', '#', 'U', 'S'].includes(next)) {
+        i += 1;
+        continue;
+      } else {
+        needsSelection = true;
+        if (next === '*' || next === '.') i += 1;
+      }
+    }
+  }
+  return { needs_selection: needsSelection, prompts };
+}
+
+function previewCmdMock(cmd, chosenNames, promptValues) {
+  const text = String(cmd || '');
+  let out = '';
+  let promptIdx = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '!' && text[i + 1] === '?') {
+      const closeRel = text.slice(i + 2).indexOf('!');
+      if (closeRel >= 0) {
+        const val = promptIdx < promptValues.length ? promptValues[promptIdx] : '';
+        promptIdx += 1;
+        out += JSON.stringify(val);
+        i += 2 + closeRel;
+        continue;
+      }
+    }
+    if (text[i] === '!' && text[i + 1] === '!') {
+      out += '!!';
+      i += 1;
+      continue;
+    }
+    out += text[i];
+  }
+  if (chosenNames && chosenNames.length) {
+    out = out.split('{file}').join(chosenNames.length === 1 ? chosenNames[0] : '\u2026');
+  }
+  return out;
+}
+
 function customCommandsBody(options) {
   let request = {};
   try { request = JSON.parse((options && options.body) || '{}'); } catch (error) {}
+  if (request.action === 'inspect') {
+    const info = inspectCmdMock(request.command);
+    return { success: true, needs_selection: info.needs_selection, prompts: info.prompts };
+  }
+  if (request.action === 'prepare') {
+    const info = inspectCmdMock(request.command);
+    const selected = Array.isArray(request.selected_names) ? request.selected_names.slice() : [];
+    const entries = Array.isArray(request.entries) ? request.entries : [];
+    let filesOnlyEmpty = false;
+    let chosen = [];
+    if (info.needs_selection) {
+      if (request.apply_to_directories === false && selected.length) {
+        chosen = selected.filter(name => {
+          const ent = entries.find(e => e.name === name);
+          const isSym = ent && (ent.is_symlink || String(ent.permissions || '').startsWith('l'));
+          return !(ent && ent.is_dir && !isSym);
+        });
+        if (!chosen.length) filesOnlyEmpty = true;
+      } else {
+        chosen = selected;
+      }
+    }
+    const pvals = Array.isArray(request.prompt_values) ? request.prompt_values : [];
+    return {
+      success: true,
+      needs_selection: info.needs_selection,
+      prompts: info.prompts,
+      chosen_names: chosen,
+      files_only_empty: filesOnlyEmpty,
+      preview: previewCmdMock(request.command, chosen, pvals),
+    };
+  }
   const stored = [
     { name: 'Checksum', command: 'checksum sha-256 {file}', scope: 'remote' },
     { name: 'Local word count', command: 'wc {file}', scope: 'local' }
@@ -235,11 +328,141 @@ function propertiesBody(options) {
     owner: '1000', group: '1000' })) };
 }
 
+function mockSiteSubline(site) {
+  const proto = site.protocol || 'sftp';
+  if (proto === 'local') {
+    const left = site.local_dir || '';
+    const right = site.other_local_dir || '';
+    return left && right ? 'local · ' + left + ' ↔ ' + right : (left ? 'local · ' + left : 'local');
+  }
+  const host = site.host || '';
+  const port = site.port ? ':' + site.port : '';
+  const user = site.username ? site.username + '@' : '';
+  return host ? proto + '://' + user + host + port : proto;
+}
+
+function commanderLogicBody(path, options) {
+  let request = {};
+  try { request = JSON.parse((options && options.body) || '{}'); } catch (error) {}
+  if (path === '/api/checksum/manifest') {
+    const results = Array.isArray(request.results) ? request.results : [];
+    const lines = results
+      .filter(r => r && r.checksum && r.name)
+      .map(r => String(r.checksum).toLowerCase() + '  ' + r.name);
+    const manifest = lines.join('\n') + (lines.length ? '\n' : '');
+    const alg = String(request.algorithm || 'sha-256').toLowerCase().replace(/[^a-z0-9]/g, '') || 'sha256';
+    const names = Array.isArray(request.names) && request.names.length
+      ? request.names
+      : results.map(r => r && r.name).filter(Boolean);
+    const defaultFilename = names.length === 1 ? (names[0] + '.' + alg) : (alg.toUpperCase() + 'SUMS');
+    return { success: true, manifest, default_filename: defaultFilename };
+  }
+  if (path === '/api/checksum/verify') {
+    const raw = String(request.expected || '').trim();
+    const results = Array.isArray(request.results) ? request.results : [];
+    const lines = raw ? raw.split(/\r?\n/).map(l => l.trim()).filter(Boolean) : [];
+    let bare = null;
+    const byLeaf = Object.create(null);
+    if (lines.length === 1 && /^[0-9a-fA-F]{8,128}$/.test(lines[0]) && results.length === 1) {
+      bare = lines[0].toLowerCase();
+    } else {
+      for (const line of lines) {
+        const bsd = line.match(/^[A-Za-z0-9-]+\s*\((.+)\)\s*=\s*([0-9a-fA-F]{8,128})$/);
+        if (bsd) {
+          const leaf = bsd[1].trim().split(/[\\/]/).pop();
+          if (leaf) byLeaf[leaf] = bsd[2].toLowerCase();
+          continue;
+        }
+        const gnu = line.match(/^([0-9a-fA-F]{8,128})\s+[* ]?(.+)$/);
+        if (gnu) {
+          const leaf = gnu[2].trim().split(/[\\/]/).pop();
+          if (leaf) byLeaf[leaf] = gnu[1].toLowerCase();
+        }
+      }
+    }
+    if (!bare && !Object.keys(byLeaf).length) {
+      return { success: true, valid_input: false, compared: 0, matched: 0, mismatched: 0, items: [] };
+    }
+    let compared = 0, matched = 0, mismatched = 0;
+    const items = results.map(r => {
+      const actual = String((r && r.checksum) || '').trim().toLowerCase();
+      const exp = bare || byLeaf[r.name];
+      if (!exp || !actual) return { name: r.name || '', status: 'skipped' };
+      compared += 1;
+      if (actual === exp) { matched += 1; return { name: r.name || '', status: 'matched' }; }
+      mismatched += 1;
+      return { name: r.name || '', status: 'mismatched' };
+    });
+    return { success: true, valid_input: true, compared, matched, mismatched, items };
+  }
+  if (path === '/api/compare-directories') {
+    const mode = request.criteria || 'time_or_size';
+    const includeDirs = request.include_dirs !== false;
+    const local = Array.isArray(request.local_entries) ? request.local_entries : [];
+    const remote = Array.isArray(request.remote_entries) ? request.remote_entries : [];
+    const lMap = new Map(local.map(e => [e.name, e]));
+    const rMap = new Map(remote.map(e => [e.name, e]));
+    const differs = (entry, other) => {
+      const eDir = !!(entry.is_dir && !(entry.is_symlink || String(entry.permissions || '').startsWith('l')));
+      if (!other) return !(eDir && !includeDirs);
+      const oDir = !!(other.is_dir && !(other.is_symlink || String(other.permissions || '').startsWith('l')));
+      if (eDir || oDir) return false;
+      const em = Number(entry.mtime || 0);
+      const om = Number(other.mtime || 0);
+      if (mode === 'missing') return false;
+      if (mode === 'size') return entry.size !== other.size;
+      if (mode === 'time') return em > 0 && om > 0 && em > om;
+      if (mode === 'both' || mode === 'newer_or_size') return (em > 0 && om > 0 && em > om) || entry.size !== other.size;
+      return (em > 0 && om > 0 && em > om) || ((em === 0 || om === 0 || em === om) && entry.size !== other.size);
+    };
+    return {
+      success: true,
+      criteria: mode,
+      include_dirs: includeDirs,
+      local_selected: local.filter(e => differs(e, rMap.get(e.name))).map(e => e.name),
+      remote_selected: remote.filter(e => differs(e, lMap.get(e.name))).map(e => e.name),
+    };
+  }
+  if (path === '/api/session/prepare-key-install') {
+    const sess = Object.assign({}, request.session || {});
+    delete sess.password;
+    delete sess.key_passphrase;
+    delete sess.proxy_password;
+    delete sess.tunnel_password;
+    delete sess.tunnel_passphrase;
+    sess.keyfile = request.reference;
+    return { success: true, session: sess };
+  }
+  return undefined;
+}
+
 /* Key/Session backups: one answer shape for every phase of the page, so both
  * invoke stubs below can speak it. */
 function vaultBackupBody(path, options) {
   let request = {};
   try { request = JSON.parse((options && options.body) || '{}'); } catch (error) {}
+  if (path === '/api/vault/inspect-backup') {
+    const raw = Buffer.from(String(request.data_base64 || ''), 'base64');
+    const magic = Buffer.from('SSHBVLT2', 'ascii');
+    const encrypted = raw.length >= magic.length && raw.subarray(0, magic.length).equals(magic);
+    return { success: true, encrypted };
+  }
+  if (path === '/api/vault/summarize-sessions') {
+    const sessions = (request.sessions || []).map(site => Object.assign({}, site, {
+      subline: mockSiteSubline(site),
+      export_has_password: !!(site.has_password || site.has_proxy_password || site.has_tunnel_password),
+      export_has_key_passphrase: !!(site.has_key_passphrase || site.has_tunnel_passphrase),
+      export_has_ssh_key: !!(
+        site.private_key ||
+        site.keyfile ||
+        site.tunnel_private_key ||
+        site.sshboss_public_key_file ||
+        site.sshboss_tunnel_public_key_file ||
+        (site.tunnel && site.tunnel.keyfile)
+      ),
+    }));
+    return { success: true, sessions };
+  }
   if (path === '/api/backup/export') {
     const out = { success: true, filename: 'backup.sshbossbak', data_base64: 'U1NIQkJBSzE=' };
     if (request.save_dir) out.saved_path = request.save_dir.replace(/\/+$/, '') + '/backup.sshbossbak';
@@ -264,10 +487,12 @@ function vaultBackupBody(path, options) {
       entry_count: 2,
       entries: [
         { name: 'GUI/test', protocol: 'sftp', host: '127.0.0.1', port: 2222,
-          username: 'user', has_password: true, has_key_passphrase: true,
+          username: 'user', subline: 'sftp://user@127.0.0.1:2222',
+          has_password: true, has_key_passphrase: true,
           has_ssh_key: false, exists_in_store: true },
         { name: 'backup/restored', protocol: 'webdavs', host: 'dav.example.test', port: 443,
-          username: 'build', has_password: false, has_key_passphrase: false,
+          username: 'build', subline: 'webdavs://build@dav.example.test:443',
+          has_password: false, has_key_passphrase: false,
           has_ssh_key: true, exists_in_store: false }
       ] };
   }
@@ -422,6 +647,8 @@ const dom = new JSDOM(html, {
       }
       const vaultBody = vaultBackupBody(path, options);
       if (vaultBody !== undefined) { body = vaultBody; }
+      const logicBody = commanderLogicBody(path, options);
+      if (logicBody !== undefined) { body = logicBody; }
       if (path === '/api/remote/search') {
         let request = {};
         try { request = JSON.parse(options.body || '{}'); } catch (error) {}
@@ -1664,6 +1891,10 @@ function options(id) {
     const vaultBody = vaultBackupBody(path, options);
     if (vaultBody !== undefined) {
       return Promise.resolve({ status: 200, payload: vaultBody });
+    }
+    const logicBody = commanderLogicBody(path, options);
+    if (logicBody !== undefined) {
+      return Promise.resolve({ status: 200, payload: logicBody });
     }
     const body = responses[path];
     if (body === undefined) {
@@ -5970,7 +6201,7 @@ function options(id) {
     window.selectByMaskPrompt(false);
     check('selectByMaskPrompt(false) unselects matching entries',
       window.eval('state.local.selection.size === 0'));
-    window.compareDirectories();
+    await window.compareDirectories();
     check('compareDirectories selects missing and newer entries on both panes',
       window.eval('state.local.selection.has("app.log") && state.local.selection.has("debug.log") && !state.local.selection.has("same.txt")') &&
       window.eval('state.remote.selection.has("remote-only.conf") && !state.remote.selection.has("same.txt") && !state.remote.selection.has("app.log")'));
@@ -6626,7 +6857,9 @@ function options(id) {
     window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
       if (cmd === 'sshboss_invoke' && args && args.envelope && args.envelope.path === '/api/custom-commands') {
         const b = typeof args.envelope.body === 'string' ? JSON.parse(args.envelope.body) : (args.envelope.body || {});
-        calls.push({ path: args.envelope.path, options: { method: 'POST', body: JSON.stringify(b) } });
+        if (b.action === 'list' || b.action === 'save' || b.action === 'run') {
+          calls.push({ path: args.envelope.path, options: { method: 'POST', body: JSON.stringify(b) } });
+        }
         if (b.action === 'list') {
           return { status: 200, payload: { success: true, commands: savedCmdList } };
         }
@@ -7138,11 +7371,11 @@ function options(id) {
     };
     await window.openChecksum('sha-256');
     doc.getElementById('checksumVerifyInput').value = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  release.tar.gz';
-    window.verifyChecksumsInModal();
+    await window.verifyChecksumsInModal();
     check('verifyChecksumsInModal verifies matching sha256sum manifest line',
       doc.getElementById('checksumVerifyStatus').textContent.includes('1/1'));
     doc.getElementById('checksumVerifyInput').value = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
-    window.verifyChecksumsInModal();
+    await window.verifyChecksumsInModal();
     check('verifyChecksumsInModal flags digest mismatch',
       doc.getElementById('checksumVerifyStatus').textContent.toLowerCase().includes('mismatch'));
     responses['/api/local/save'] = { success: true };
@@ -7359,9 +7592,9 @@ function options(id) {
 
     // 33. Custom Commands interactive `!?prompt?default!` parameters, `!*`, `!.`, and token insertion.
     check('customTemplateNamesFile distinguishes interactive prompts from !* and !. file tokens',
-      window.customTemplateNamesFile('mkdir !?Folder name?work!') === false &&
-      window.customTemplateNamesFile('chmod 600 !*') === true &&
-      window.customTemplateNamesFile('call mv ! !.') === true);
+      (await window.customTemplateNamesFile('mkdir !?Folder name?work!')) === false &&
+      (await window.customTemplateNamesFile('chmod 600 !*')) === true &&
+      (await window.customTemplateNamesFile('call mv ! !.')) === true);
     doc.getElementById('customCmdCommand').value = 'chmod 600';
     window.insertCustomCommandToken('!*');
     check('insertCustomCommandToken appends placeholder with spacing into #customCmdCommand',
@@ -7439,12 +7672,12 @@ function options(id) {
     window.openCompareDirectoriesModal();
     doc.getElementById('compareCriteriaSelect').value = 'size';
     doc.getElementById('compareIncludeDirs').checked = false;
-    window.applyCompareDirectoriesModal();
+    await window.applyCompareDirectoriesModal();
     check('Compare directories size-only mode with includeDirs=false selects size differences and skips missing folders',
       wfState.local.selection.has('older_diff_size.txt') &&
       !wfState.local.selection.has('newer_same_size.txt') &&
       !wfState.local.selection.has('only_local_dir'));
-    window.compareDirectories('time_or_size', true);
+    await window.compareDirectories('time_or_size', true);
     wfState.compareCriteria = 'time_or_size';
     wfState.compareIncludeDirs = true;
 

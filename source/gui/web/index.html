@@ -2950,6 +2950,7 @@
    * has no channel to run the command through. */
   function canInstallVaultKey(tab) {
     if (!tab || !tab.connected || tab.is_local) return false;
+    if (typeof tab.can_install_ssh_key === 'boolean') return tab.can_install_ssh_key;
     const protocol = String((tab.session && tab.session.protocol) || tab.protocol || '').toLowerCase();
     return ['sftp', 'scp', 'ssh'].includes(protocol);
   }
@@ -4643,7 +4644,7 @@
     openModal('compareDirsModal');
   }
 
-  function applyCompareDirectoriesModal() {
+  async function applyCompareDirectoriesModal() {
     const mode = ($('compareCriteriaSelect') && $('compareCriteriaSelect').value) || 'time_or_size';
     const includeDirs = $('compareIncludeDirs') ? $('compareIncludeDirs').checked : true;
     state.compareCriteria = mode;
@@ -4653,33 +4654,10 @@
       localStorage.setItem('sshboss-compare-include-dirs', includeDirs ? '1' : '0');
     } catch (_) {}
     closeModal('compareDirsModal');
-    compareDirectories(mode, includeDirs);
+    await compareDirectories(mode, includeDirs);
   }
 
-  function entryDiffersForCompare(entry, other, mode, includeDirs) {
-    if (!other) {
-      if (entry.is_dir && !includeDirs) return false;
-      return true;
-    }
-    if (entry.is_dir || other.is_dir) return false;
-    const em = Number(entry.mtime || 0);
-    const om = Number(other.mtime || 0);
-    switch (mode) {
-      case 'missing':
-        return false;
-      case 'time':
-        return em > 0 && om > 0 && em > om;
-      case 'size':
-        return entry.size !== other.size;
-      case 'both':
-        return (em > 0 && om > 0 && em > om) || entry.size !== other.size;
-      case 'time_or_size':
-      default:
-        return (em > 0 && om > 0 && em > om) || ((em === 0 || om === 0 || em === om) && entry.size !== other.size);
-    }
-  }
-
-  function compareDirectories(criteriaOverride, includeDirsOverride) {
+  async function compareDirectories(criteriaOverride, includeDirsOverride) {
     const tab = activeTab();
     if (!tab || (!tab.connected && !tab.is_local)) {
       toast(t('Not connected.'), true);
@@ -4691,22 +4669,20 @@
     const includeDirs = typeof includeDirsOverride === 'boolean'
       ? includeDirsOverride
       : (state.compareIncludeDirs !== false);
-    const localMap = new Map(state.local.entries.map(e => [e.name, e]));
-    const remoteMap = new Map(state.remote.entries.map(e => [e.name, e]));
+    const compared = await apiPost('/api/compare-directories', {
+      criteria: mode,
+      include_dirs: includeDirs,
+      local_entries: state.local.entries || [],
+      remote_entries: state.remote.entries || [],
+    });
+    if (!compared || !compared.success) {
+      toast(errorMessage(compared && compared.error, t('Not connected.')), true);
+      return;
+    }
     state.local.selection.clear();
     state.remote.selection.clear();
-    for (const entry of state.local.entries) {
-      const other = remoteMap.get(entry.name);
-      if (entryDiffersForCompare(entry, other, mode, includeDirs)) {
-        state.local.selection.add(entry.name);
-      }
-    }
-    for (const entry of state.remote.entries) {
-      const other = localMap.get(entry.name);
-      if (entryDiffersForCompare(entry, other, mode, includeDirs)) {
-        state.remote.selection.add(entry.name);
-      }
-    }
+    for (const name of compared.local_selected || []) state.local.selection.add(name);
+    for (const name of compared.remote_selected || []) state.remote.selection.add(name);
     if (appShell) appShell.setSelection(state.focusPane, state[state.focusPane].selection);
     renderPane('local');
     renderPane('remote');
@@ -5243,10 +5219,14 @@
     const answer = prompt(t('Save this connection as a session that uses "{name}"?', {name: label}), tab.name || '');
     const name = (answer === null ? '' : String(answer)).trim();
     if (!name) { toast(t('The public key was uploaded.')); return; }
-    /* tab.session is the backend's own redacted copy of this connection, so a
-     * password typed into a quick-connect bar for one connection does not
-     * become a stored secret nobody asked to keep. */
-    const session = Object.assign({}, tab.session, {keyfile: reference});
+    const prepared = await apiPost('/api/session/prepare-key-install', {
+      tab: tab.id,
+      reference,
+      session: tab.session || {},
+    });
+    const session = (prepared && prepared.success && prepared.session)
+      ? prepared.session
+      : Object.assign({}, tab.session, {keyfile: reference});
     const saved = await apiPost('/api/sessions/save', {name, session});
     if (!saved || !saved.success) {
       toast(errorMessage(saved && saved.error,
@@ -9917,87 +9897,12 @@
     try { input.setSelectionRange(cursor, cursor); } catch (_) {}
   }
 
-  function extractCustomCommandPrompts(cmd) {
-    const text = String(cmd || '');
-    const prompts = [];
-    for (let i = 0; i < text.length; i++) {
-      if (text[i] === '!') {
-        const next = text[i + 1];
-        if (next === '?') {
-          const closeRel = text.slice(i + 2).indexOf('!');
-          if (closeRel >= 0) {
-            const inner = text.slice(i + 2, i + 2 + closeRel);
-            const qPos = inner.indexOf('?');
-            if (qPos >= 0) {
-              prompts.push({ label: inner.slice(0, qPos), defaultValue: inner.slice(qPos + 1) });
-            } else {
-              prompts.push({ label: inner, defaultValue: '' });
-            }
-            i += 2 + closeRel;
-            continue;
-          }
-        } else if (next === '!' || next === '/' || next === '@' || next === '#' ||
-                   next === 'U' || next === 'S' || next === '*' || next === '.') {
-          i += 1;
-          continue;
-        }
-      }
-    }
-    return prompts;
-  }
-
-  function customTemplateNamesFile(cmd) {
-    const text = String(cmd || '');
-    if (text.indexOf('{file}') >= 0 || text.indexOf('{files}') >= 0 || text.indexOf('{stem}') >= 0) {
-      return true;
-    }
-    for (let i = 0; i < text.length; i++) {
-      if (text[i] === '!') {
-        const next = text[i + 1];
-        if (next === '?') {
-          const closeRel = text.slice(i + 2).indexOf('!');
-          if (closeRel >= 0) {
-            i += 2 + closeRel;
-            continue;
-          }
-          return true;
-        }
-        if (next === '!' || next === '/' || next === '@' || next === '#' || next === 'U' || next === 'S') {
-          i += 1;
-          continue;
-        }
-        return true;
-      }
-    }
-    return false;
-  }
-
-  function previewCustomCommandText(cmd, chosenNames, promptValues) {
-    let text = String(cmd || '');
-    let out = '';
-    let promptIdx = 0;
-    for (let i = 0; i < text.length; i++) {
-      if (text[i] === '!' && text[i + 1] === '?') {
-        const closeRel = text.slice(i + 2).indexOf('!');
-        if (closeRel >= 0) {
-          const val = promptIdx < promptValues.length ? promptValues[promptIdx] : '';
-          promptIdx += 1;
-          out += JSON.stringify(val);
-          i += 2 + closeRel;
-          continue;
-        }
-      }
-      if (text[i] === '!' && text[i + 1] === '!') {
-        out += '!!';
-        i += 1;
-        continue;
-      }
-      out += text[i];
-    }
-    if (chosenNames && chosenNames.length) {
-      out = out.split('{file}').join(chosenNames.length === 1 ? chosenNames[0] : '\u2026');
-    }
-    return out;
+  async function customTemplateNamesFile(cmd) {
+    const inspected = await apiPost('/api/custom-commands', {
+      action: 'inspect',
+      command: String(cmd || ''),
+    });
+    return !!(inspected && inspected.needs_selection);
   }
 
   /* The names a run applies to: the selection of the panel in focus, read
@@ -10028,36 +9933,51 @@
         { command: form.name, saved: sideLabel(runsOn), pane: sideLabel(targets.side) }), true);
       return;
     }
-    const needsSelection = customTemplateNamesFile(template.command);
-    let chosenNames = targets.names.slice();
-    if (needsSelection && !chosenNames.length) {
+    const entries = (state[targets.side] && state[targets.side].entries) || [];
+    const initialPlan = await apiPost('/api/custom-commands', {
+      action: 'prepare',
+      command: template.command,
+      apply_to_directories: template.apply_to_directories !== false,
+      selected_names: targets.names.slice(),
+      entries: entries,
+    });
+    const needsSelection = !!(initialPlan && initialPlan.needs_selection);
+    if (needsSelection && !targets.names.length) {
       toast(t('Select one or more files in the {side} panel first.',
         { side: sideLabel(targets.side) }), true);
       return;
     }
-    if (needsSelection && template.apply_to_directories === false) {
-      const entries = (state[targets.side] && state[targets.side].entries) || [];
-      chosenNames = chosenNames.filter(name => {
-        const ent = entries.find(e => e.name === name);
-        return !(ent && ent.is_dir && !isSymlinkEntry(ent));
-      });
-      if (!chosenNames.length) {
-        toast(t('"{command}" applies to files only. Enable "Apply to directories" to run it on folders.',
-          { command: form.name }), true);
-        return;
-      }
+    if (needsSelection && initialPlan && initialPlan.files_only_empty) {
+      toast(t('"{command}" applies to files only. Enable "Apply to directories" to run it on folders.',
+        { command: form.name }), true);
+      return;
     }
-    const promptDefs = extractCustomCommandPrompts(template.command);
+    let chosenNames = Array.isArray(initialPlan && initialPlan.chosen_names)
+      ? initialPlan.chosen_names
+      : targets.names.slice();
+    const promptDefs = Array.isArray(initialPlan && initialPlan.prompts) ? initialPlan.prompts : [];
     const promptValues = [];
     for (const def of promptDefs) {
       const answer = prompt(def.label || t('Command parameter:'), def.defaultValue || '');
       if (answer === null) return;
       promptValues.push(answer);
     }
+    const finalPlan = promptValues.length
+      ? await apiPost('/api/custom-commands', {
+          action: 'prepare',
+          command: template.command,
+          apply_to_directories: template.apply_to_directories !== false,
+          selected_names: chosenNames,
+          entries: entries,
+          prompt_values: promptValues,
+        })
+      : initialPlan;
+    const preview = (finalPlan && typeof finalPlan.preview === 'string')
+      ? finalPlan.preview
+      : String(template.command || '');
     // A template is an arbitrary command line, and this is the moment it
     // runs, so the command and the names it will get are shown first.
     if (needsSelection) {
-      const preview = previewCustomCommandText(template.command, chosenNames, promptValues);
       if (!confirm(t('Run this command on {count} item(s) of the {side} panel?\n\n{command}\n\n{names}',
         { count: chosenNames.length, side: sideLabel(targets.side),
           command: preview, names: chosenNames.join('\n') }))) {
@@ -10065,7 +9985,6 @@
       }
     } else {
       chosenNames = [];
-      const preview = previewCustomCommandText(template.command, [], promptValues);
       if (!confirm(t('Run this command in the {side} panel?\n\n{command}',
         { side: sideLabel(targets.side), command: preview }))) {
         return;
@@ -12833,38 +12752,24 @@
 
   let checksumModalState = null;
 
-  function formatChecksumManifestLines(items) {
-    const lines = [];
-    for (const item of items || []) {
-      if (item && item.checksum && item.name) {
-        lines.push(String(item.checksum).toLowerCase() + '  ' + item.name);
-      }
+  async function resolveChecksumManifest() {
+    if (!checksumModalState) return { manifest: '', defaultFilename: 'SHA256SUMS' };
+    if (typeof checksumModalState.manifest === 'string' && checksumModalState.defaultFilename) {
+      return {
+        manifest: checksumModalState.manifest,
+        defaultFilename: checksumModalState.defaultFilename,
+      };
     }
-    return lines.join('\n') + (lines.length ? '\n' : '');
-  }
-
-  function parseExpectedChecksums(rawInput, items) {
-    const trimmed = String(rawInput || '').trim();
-    if (!trimmed) return { map: null, bare: null };
-    const lines = trimmed.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-    if (lines.length === 1 && /^[0-9a-fA-F]{8,128}$/.test(lines[0]) && (items || []).length === 1) {
-      return { map: null, bare: lines[0].toLowerCase() };
-    }
-    const map = Object.create(null);
-    for (const line of lines) {
-      const bsd = line.match(/^[A-Za-z0-9-]+\s*\((.+)\)\s*=\s*([0-9a-fA-F]{8,128})$/);
-      if (bsd) {
-        const leaf = bsd[1].trim().split(/[\\/]/).pop();
-        if (leaf) map[leaf] = bsd[2].toLowerCase();
-        continue;
-      }
-      const gnu = line.match(/^([0-9a-fA-F]{8,128})\s+[* ]?(.+)$/);
-      if (gnu) {
-        const leaf = gnu[2].trim().split(/[\\/]/).pop();
-        if (leaf) map[leaf] = gnu[1].toLowerCase();
-      }
-    }
-    return { map: Object.keys(map).length ? map : null, bare: null };
+    const built = await apiPost('/api/checksum/manifest', {
+      algorithm: checksumModalState.algorithm || 'sha-256',
+      names: checksumModalState.names || [],
+      results: checksumModalState.results || [],
+    });
+    const manifest = (built && typeof built.manifest === 'string') ? built.manifest : '';
+    const defaultFilename = (built && built.default_filename) || 'SHA256SUMS';
+    checksumModalState.manifest = manifest;
+    checksumModalState.defaultFilename = defaultFilename;
+    return { manifest, defaultFilename };
   }
 
   function renderChecksumModalBody() {
@@ -12984,39 +12889,38 @@
     }
     checksumModalState.algorithm = result.algorithm || alg;
     checksumModalState.results = result.results || [];
+    checksumModalState.manifest = typeof result.manifest === 'string' ? result.manifest : undefined;
+    checksumModalState.defaultFilename = result.default_filename || undefined;
     renderChecksumModalBody();
   }
 
-  function verifyChecksumsInModal() {
+  async function verifyChecksumsInModal() {
     if (!checksumModalState) return;
     const raw = ($('checksumVerifyInput') && $('checksumVerifyInput').value) || '';
-    const parsed = parseExpectedChecksums(raw, checksumModalState.results);
     const statusEl = $('checksumVerifyStatus');
-    if (!parsed.bare && !parsed.map) {
+    const report = await apiPost('/api/checksum/verify', {
+      expected: raw,
+      results: checksumModalState.results || [],
+    });
+    if (!report || !report.valid_input) {
       if (statusEl) statusEl.textContent = t('Enter a valid hex digest or checksum manifest line.');
       return;
     }
-    let matched = 0;
-    let mismatched = 0;
-    let compared = 0;
     const badges = Array.from(document.querySelectorAll('#propertiesBody .checksum-verify-badge'));
-    for (const item of checksumModalState.results || []) {
-      const actual = String(item.checksum || '').trim().toLowerCase();
-      const expected = parsed.bare || (parsed.map ? parsed.map[item.name] : null);
+    for (const item of report.items || []) {
       const badge = badges.find(el => el.dataset && el.dataset.file === item.name);
-      if (!expected || !actual) {
-        if (badge) badge.textContent = '';
-        continue;
-      }
-      compared += 1;
-      if (actual === expected) {
-        matched += 1;
-        if (badge) badge.textContent = '✓ ' + t('Matched');
+      if (!badge) continue;
+      if (item.status === 'matched') {
+        badge.textContent = '✓ ' + t('Matched');
+      } else if (item.status === 'mismatched') {
+        badge.textContent = '✗ ' + t('Mismatch');
       } else {
-        mismatched += 1;
-        if (badge) badge.textContent = '✗ ' + t('Mismatch');
+        badge.textContent = '';
       }
     }
+    const compared = report.compared || 0;
+    const matched = report.matched || 0;
+    const mismatched = report.mismatched || 0;
     if (!compared) {
       if (statusEl) statusEl.textContent = t('No matching filenames found in the pasted checksum text.');
       return;
@@ -13030,7 +12934,7 @@
 
   async function copyChecksumManifest() {
     if (!checksumModalState) return;
-    const manifest = formatChecksumManifestLines(checksumModalState.results);
+    const { manifest } = await resolveChecksumManifest();
     if (!manifest) return;
     try {
       if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
@@ -13047,13 +12951,9 @@
 
   async function saveChecksumManifestFile() {
     if (!checksumModalState) return;
-    const manifest = formatChecksumManifestLines(checksumModalState.results);
+    const { manifest, defaultFilename } = await resolveChecksumManifest();
     if (!manifest) return;
-    const algRaw = String(checksumModalState.algorithm || 'sha-256').toLowerCase().replace(/[^a-z0-9]/g, '');
-    const defaultName = checksumModalState.names.length === 1
-      ? (checksumModalState.names[0] + '.' + algRaw)
-      : (algRaw.toUpperCase() + 'SUMS');
-    const chosen = prompt(t('Save checksum file as:'), defaultName);
+    const chosen = prompt(t('Save checksum file as:'), defaultFilename);
     if (!chosen || !chosen.trim()) return;
     const leaf = chosen.trim();
     if (leaf.includes('/') || leaf.includes('\\') || leaf === '.' || leaf === '..') {
@@ -13115,7 +13015,9 @@
       dirPath: dirPath,
       names: names.slice(),
       algorithm: result.algorithm || algorithm.trim(),
-      results: result.results || []
+      results: result.results || [],
+      manifest: typeof result.manifest === 'string' ? result.manifest : undefined,
+      defaultFilename: result.default_filename || undefined,
     };
     renderChecksumModalBody();
     openModal('propertiesModal');

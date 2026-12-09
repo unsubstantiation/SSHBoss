@@ -242,7 +242,8 @@ impl Monitors {
             tab: request.tab, key: request.key.to_string(), name: request.name.to_string(),
             host: request.host.to_string(), port: request.port, protocol: request.protocol.to_string(),
             status: "ok".into(), sampled_at, latency_ms: 0, error: String::new(), snapshot: None,
-            consecutive_failures: 0, outage_since_ms: None, outage: false, outage_started: false, recovered: false,
+            consecutive_failures: 0, outage_since_ms: None, outage_duration_text: None,
+            outage: false, outage_started: false, recovered: false,
         };
         let state = self.inner.lock().expect("monitor registry").hosts.entry(request.tab).or_default().clone();
         let Ok(mut state) = state.try_lock() else {
@@ -312,6 +313,7 @@ fn record_failure(state: &mut MonitorState, sample: &mut MonitorSample, threshol
     let since = *state.outage_since_ms.get_or_insert(at_ms);
     sample.consecutive_failures = state.consecutive_failures;
     sample.outage_since_ms = Some(since);
+    sample.outage_duration_text = Some(format_duration_ms(at_ms.saturating_sub(since)));
     sample.outage = state.consecutive_failures >= threshold;
     sample.outage_started = previous < threshold && state.consecutive_failures >= threshold;
 }
@@ -432,6 +434,7 @@ fn parse_snapshot_with_customs(output: &str, state: &mut MonitorState, customs: 
     if snapshot.gpus.is_empty() { snapshot.gpus = amd; }
     else { snapshot.gpus.extend(amd); }
     snapshot.custom = parse_custom_metrics(customs, &custom_blocks);
+    populate_snapshot_derived_metrics(&mut snapshot);
     if snapshot.memory.is_none() { snapshot.warnings.push("RAM telemetry is unavailable.".into()); }
     if snapshot.disks.is_empty() { snapshot.warnings.push("Disk telemetry is unavailable.".into()); }
     if snapshot.gpus.is_empty() { snapshot.warnings.push("No GPU telemetry: install/vendor-enable nvidia-smi, amd-smi or rocm-smi, or this server has no supported GPU.".into()); }
@@ -531,10 +534,14 @@ fn parse_network(text: &str, state: &mut MonitorState, sampled_at: u64) -> Optio
         if new < old { return None; }
         Some((new - old) as f64 * 1000.0 / ms as f64)
     };
+    let rx_bps = previous.and_then(|old| rate(old.rx, counters.rx));
+    let tx_bps = previous.and_then(|old| rate(old.tx, counters.tx));
     let network = MonitorNetwork {
         rx_bytes_total: counters.rx, tx_bytes_total: counters.tx,
-        rx_bytes_per_sec: previous.and_then(|old| rate(old.rx, counters.rx)),
-        tx_bytes_per_sec: previous.and_then(|old| rate(old.tx, counters.tx)),
+        rx_bytes_per_sec: rx_bps,
+        tx_bytes_per_sec: tx_bps,
+        rx_rate_text: format_bits_per_sec(rx_bps),
+        tx_rate_text: format_bits_per_sec(tx_bps),
     };
     state.network = Some(counters);
     Some(network)
@@ -663,14 +670,17 @@ fn parse_nvidia(text: &str) -> Vec<MonitorGpu> {
         if fields.len() != 11 && fields.len() != 12 { continue; }
         let extended = fields.len() == 12;
         let Some(index) = uint(fields[0]) else { continue };
-        gpus.push(MonitorGpu {
+        gpus.push(enrich_gpu(MonitorGpu {
             index, vendor: "NVIDIA".into(), name: fields[1].chars().take(256).collect(),
             percent: percent(fields[4]), memory_used_bytes: mib(fields[3]), memory_total_bytes: mib(fields[2]),
+            vram_percent: None,
             power_watts: number(fields[5]), power_limit_watts: number(fields[6]),
             temperature_c: number(fields[7]), temperature_limit_c: extended.then(|| number(fields[8])).flatten(),
+            thermal_fill_percent: None,
             temperature_sensor: "GPU".into(), driver: fields[if extended { 9 } else { 8 }].to_string(),
             pcie_generation: uint(fields[if extended { 10 } else { 9 }]), pcie_width: uint(fields[if extended { 11 } else { 10 }]),
-        });
+            pcie_quality_percent: None,
+        }));
         if gpus.len() >= MAX_DEVICES { break; }
     }
     gpus
@@ -714,20 +724,23 @@ fn parse_amd(static_text: &str, metric_text: &str) -> Vec<MonitorGpu> {
             let temp = metric.and_then(|v| v.get("temperature"));
             let hotspot = json_number(temp.and_then(|v| v.get("hotspot")));
             let limit = stat.and_then(|v| v.get("limit"));
-            MonitorGpu {
+            enrich_gpu(MonitorGpu {
                 index: id, vendor: "AMD".into(), name: json_text(json_field(stat, "asic", "market_name")),
                 percent: json_percent(json_field(metric, "usage", "gfx_activity")),
                 memory_used_bytes: json_memory(json_field(metric, "mem_usage", "used_vram")),
                 memory_total_bytes: json_memory(json_field(metric, "mem_usage", "total_vram")).or_else(|| json_memory(json_field(stat, "vram", "size"))),
+                vram_percent: None,
                 power_watts: json_number(json_field(metric, "power", "socket_power")),
                 power_limit_watts: json_number(limit.and_then(|v| v.get("ppt0")).and_then(|v| v.get("socket_power_limit"))),
                 temperature_c: hotspot.or_else(|| json_number(temp.and_then(|v| v.get("edge")))),
                 temperature_limit_c: json_number(limit.and_then(|v| v.get(if hotspot.is_some() { "slowdown_hotspot_temperature" } else { "slowdown_edge_temperature" }))),
+                thermal_fill_percent: None,
                 temperature_sensor: if hotspot.is_some() { "Hotspot" } else { "Edge" }.into(),
                 driver: json_text(json_field(stat, "driver", "version")),
                 pcie_generation: pcie_generation(json_number(json_field(metric, "pcie", "speed"))),
                 pcie_width: uint(&json_number(json_field(metric, "pcie", "width")).map(|n| n.to_string()).unwrap_or_default()),
-            }
+                pcie_quality_percent: None,
+            })
         }).collect();
     }
     parse_rocm(metric_text)
@@ -742,19 +755,114 @@ fn parse_rocm(text: &str) -> Vec<MonitorGpu> {
         let hotspot = field("Temperature (Sensor hotspot)");
         let bytes = |prefix: &str| record.as_object().and_then(|obj| obj.iter().find(|(k, _)| k.starts_with(prefix))).and_then(|(_, v)| v.as_str()).and_then(|s| s.parse::<u64>().ok());
         let text_field = |prefix: &str| record.as_object().and_then(|obj| obj.iter().find(|(k, _)| k.starts_with(prefix))).and_then(|(_, v)| v.as_str()).unwrap_or("").chars().take(256).collect();
-        result.push(MonitorGpu {
+        result.push(enrich_gpu(MonitorGpu {
             index, vendor: "AMD".into(), name: text_field("Card series"),
             percent: field("GPU use (%)").map(|n| n.clamp(0.0, 100.0)),
             memory_used_bytes: bytes("VRAM Total Used Memory (B)"), memory_total_bytes: bytes("VRAM Total Memory (B)"),
+            vram_percent: None,
             power_watts: field("Average Graphics Package Power (W)").or_else(|| field("Current Graphics Package Power (W)")),
             power_limit_watts: field("Max Graphics Package Power (W)"),
             temperature_c: hotspot.or_else(|| field("Temperature (Sensor edge)")), temperature_limit_c: None,
+            thermal_fill_percent: None,
             temperature_sensor: if hotspot.is_some() { "Hotspot" } else { "Edge" }.into(),
             driver: text_field("Driver version"), pcie_generation: None, pcie_width: None,
-        });
+            pcie_quality_percent: None,
+        }));
     }
     result.sort_by_key(|gpu| gpu.index);
     result
+}
+
+pub fn compute_thermal_fill_percent(temperature: Option<f64>, limit: Option<f64>) -> Option<f64> {
+    let temp = temperature.filter(|t| t.is_finite() && *t >= 0.0)?;
+    let ceiling = limit.filter(|l| l.is_finite() && *l > 0.0).unwrap_or(100.0);
+    let ratio = (temp / ceiling).min(1.0);
+    Some(if ratio <= 0.75 {
+        ratio / 0.75 * 20.0
+    } else {
+        20.0 + (ratio - 0.75) / 0.25 * 80.0
+    })
+}
+
+pub fn compute_pcie_quality_percent(generation: Option<u32>, width: Option<u32>) -> Option<f64> {
+    let gen_val = generation.filter(|&g| g > 0)?;
+    let width_val = width.filter(|&w| w > 0)?;
+    Some((f64::from(gen_val.min(5)) / 5.0 * 60.0 + f64::from(width_val.min(16)) / 16.0 * 40.0).min(100.0))
+}
+
+pub fn compute_memory_percent(used: Option<u64>, total: Option<u64>) -> Option<f64> {
+    let used_val = used?;
+    let total_val = total.filter(|&t| t > 0)?;
+    Some(((used_val as f64 / total_val as f64) * 100.0).min(100.0))
+}
+
+pub fn format_bits_per_sec(bytes_per_sec: Option<f64>) -> String {
+    let Some(bps) = bytes_per_sec.filter(|n| n.is_finite() && *n >= 0.0) else {
+        return "N/A".to_string();
+    };
+    let bits = bps * 8.0;
+    if bits >= 1e9 {
+        format!("{:.2} Gbps", bits / 1e9)
+    } else if bits >= 1e6 {
+        format!("{:.2} Mbps", bits / 1e6)
+    } else if bits >= 1e3 {
+        format!("{:.1} Kbps", bits / 1e3)
+    } else {
+        format!("{:.0} bps", bits.round())
+    }
+}
+
+pub fn format_duration_ms(ms: u64) -> String {
+    let seconds = ms / 1000;
+    if seconds < 60 {
+        format!("{seconds}s")
+    } else if seconds < 3600 {
+        format!("{}m {}s", seconds / 60, seconds % 60)
+    } else {
+        format!("{}h {}m", seconds / 3600, (seconds % 3600) / 60)
+    }
+}
+
+fn enrich_gpu(mut gpu: MonitorGpu) -> MonitorGpu {
+    gpu.vram_percent = compute_memory_percent(gpu.memory_used_bytes, gpu.memory_total_bytes);
+    gpu.thermal_fill_percent = compute_thermal_fill_percent(gpu.temperature_c, gpu.temperature_limit_c);
+    gpu.pcie_quality_percent = compute_pcie_quality_percent(gpu.pcie_generation, gpu.pcie_width);
+    gpu
+}
+
+fn populate_snapshot_derived_metrics(snapshot: &mut MonitorSnapshot) {
+    snapshot.disk_max_percent = snapshot
+        .disks
+        .iter()
+        .map(|d| d.percent)
+        .filter(|n| n.is_finite())
+        .reduce(f64::max);
+
+    let mut gpu_sum = 0.0;
+    let mut gpu_count = 0usize;
+    let mut power_sum = 0.0;
+    let mut power_count = 0usize;
+    for gpu in &mut snapshot.gpus {
+        if gpu.vram_percent.is_none() {
+            gpu.vram_percent = compute_memory_percent(gpu.memory_used_bytes, gpu.memory_total_bytes);
+        }
+        if gpu.thermal_fill_percent.is_none() {
+            gpu.thermal_fill_percent = compute_thermal_fill_percent(gpu.temperature_c, gpu.temperature_limit_c);
+        }
+        if gpu.pcie_quality_percent.is_none() {
+            gpu.pcie_quality_percent = compute_pcie_quality_percent(gpu.pcie_generation, gpu.pcie_width);
+        }
+        if let Some(p) = gpu.percent.filter(|n| n.is_finite()) {
+            gpu_sum += p;
+            gpu_count += 1;
+        }
+        if let Some(w) = gpu.power_watts.filter(|n| n.is_finite()) {
+            power_sum += w;
+            power_count += 1;
+        }
+    }
+    snapshot.gpu_mean_percent = (gpu_count > 0).then(|| gpu_sum / gpu_count as f64);
+    snapshot.gpu_total_power_watts = (power_count > 0).then_some(power_sum);
 }
 
 #[cfg(test)]
@@ -892,19 +1000,36 @@ mod tests {
             tab: 1, key: String::new(), name: String::new(), host: String::new(), port: 22,
             protocol: "ssh".into(), status: "error".into(), sampled_at: 0, latency_ms: 0,
             error: String::new(), snapshot: None, consecutive_failures: 0, outage_since_ms: None,
-            outage: false, outage_started: false, recovered: false,
+            outage_duration_text: None, outage: false, outage_started: false, recovered: false,
         };
         for i in 1..=3u32 {
             sample.outage_started = false;
-            record_failure(&mut state, &mut sample, 3, 100 + u64::from(i));
+            record_failure(&mut state, &mut sample, 3, 100 + u64::from(i) * 1000);
             assert_eq!(sample.consecutive_failures, i);
             assert_eq!(sample.outage_started, i == 3);
             assert_eq!(sample.outage, i == 3);
         }
+        assert_eq!(sample.outage_duration_text.as_deref(), Some("2s"));
         record_recovery(&mut state, &mut sample, 3);
         assert!(sample.recovered);
         assert_eq!(state.consecutive_failures, 0);
         assert_eq!(state.outage_since_ms, None);
+    }
+
+    #[test]
+    fn derived_scales_aggregates_rates_and_outage_durations() {
+        assert_eq!(compute_thermal_fill_percent(None, Some(90.0)), None);
+        assert_eq!(compute_thermal_fill_percent(Some(45.0), Some(90.0)).map(|v| v.round()), Some(13.0));
+        assert_eq!(compute_thermal_fill_percent(Some(90.0), Some(90.0)), Some(100.0));
+        assert_eq!(compute_pcie_quality_percent(None, Some(16)), None);
+        assert_eq!(compute_pcie_quality_percent(Some(4), Some(16)), Some(88.0));
+        assert_eq!(compute_memory_percent(Some(512), Some(1024)), Some(50.0));
+        assert_eq!(format_bits_per_sec(None), "N/A");
+        assert_eq!(format_bits_per_sec(Some(0.0)), "0 bps");
+        assert_eq!(format_bits_per_sec(Some(125.0)), "1.0 Kbps");
+        assert_eq!(format_bits_per_sec(Some(12_500_000.0)), "100.00 Mbps");
+        assert_eq!(format_duration_ms(9_000), "9s");
+        assert_eq!(format_duration_ms(125_000), "2m 5s");
     }
 
     #[test]

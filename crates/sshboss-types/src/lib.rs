@@ -510,14 +510,20 @@ pub struct MonitorGpu {
     pub percent: Option<f64>,
     pub memory_used_bytes: Option<u64>,
     pub memory_total_bytes: Option<u64>,
+    #[serde(default)]
+    pub vram_percent: Option<f64>,
     pub power_watts: Option<f64>,
     pub power_limit_watts: Option<f64>,
     pub temperature_c: Option<f64>,
     pub temperature_limit_c: Option<f64>,
+    #[serde(default)]
+    pub thermal_fill_percent: Option<f64>,
     pub temperature_sensor: String,
     pub driver: String,
     pub pcie_generation: Option<u32>,
     pub pcie_width: Option<u32>,
+    #[serde(default)]
+    pub pcie_quality_percent: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -536,6 +542,10 @@ pub struct MonitorNetwork {
     /// Null until two samples exist, or when counters reset/wrap.
     pub rx_bytes_per_sec: Option<f64>,
     pub tx_bytes_per_sec: Option<f64>,
+    #[serde(default)]
+    pub rx_rate_text: String,
+    #[serde(default)]
+    pub tx_rate_text: String,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -597,7 +607,13 @@ pub struct MonitorSnapshot {
     #[serde(default)]
     pub network: Option<MonitorNetwork>,
     pub disks: Vec<MonitorDisk>,
+    #[serde(default)]
+    pub disk_max_percent: Option<f64>,
     pub gpus: Vec<MonitorGpu>,
+    #[serde(default)]
+    pub gpu_mean_percent: Option<f64>,
+    #[serde(default)]
+    pub gpu_total_power_watts: Option<f64>,
     pub cuda_version: String,
     #[serde(default)]
     pub custom: Vec<MonitorCustomReading>,
@@ -625,6 +641,8 @@ pub struct MonitorSample {
     pub consecutive_failures: u32,
     #[serde(default)]
     pub outage_since_ms: Option<u64>,
+    #[serde(default)]
+    pub outage_duration_text: Option<String>,
     #[serde(default)]
     pub outage: bool,
     #[serde(default)]

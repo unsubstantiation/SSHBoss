@@ -32,6 +32,7 @@ use serde_json::{json, Value};
 pub mod auto_reconnect;
 pub mod automation_script;
 pub mod cli_actions;
+pub mod commander_logic;
 pub mod monitor;
 pub mod ops;
 pub mod queue;
@@ -1077,6 +1078,8 @@ impl CommanderService {
             ("GET", "/api/monitor/settings") => self.monitor_settings_get(),
             ("POST", "/api/monitor/settings") => self.monitor_settings_post(req.body),
             ("POST", "/api/vault/scan") => self.handle_scan_key_session_backup(req.body),
+            ("POST", "/api/vault/inspect-backup") => self.handle_inspect_key_session_backup(req.body),
+            ("POST", "/api/vault/summarize-sessions") => self.handle_summarize_vault_sessions(req.body),
             ("POST", "/api/vault/export") => self.handle_export_offlineotp_vault(req.body),
             ("POST", "/api/vault/import") => self.handle_import_offlineotp_vault(req.body),
             ("POST", "/api/backup/export") => self.handle_full_backup_export(req.body),
@@ -1114,6 +1117,10 @@ impl CommanderService {
             ("POST", "/api/local/touch") => self.handle_local_touch(req.body),
             ("POST", "/api/local/properties") => self.handle_local_properties(req.body),
             ("POST", "/api/local/checksum") => self.handle_local_checksum(req.body),
+            ("POST", "/api/checksum/manifest") => self.handle_checksum_manifest(req.body),
+            ("POST", "/api/checksum/verify") => self.handle_checksum_verify(req.body),
+            ("POST", "/api/compare-directories") => self.handle_compare_directories(req.body),
+            ("POST", "/api/session/prepare-key-install") => self.handle_prepare_key_install(req.body),
             ("POST", "/api/local/search") => self.handle_local_search(req.body),
             ("POST", "/api/local/link") => self.handle_local_link(req.body),
             ("POST", "/api/local/save") => self.handle_local_save(req.body),
@@ -3418,7 +3425,22 @@ impl CommanderService {
             };
             results.push(item);
         }
-        ApiReply { status: 200, payload: json!({"success": true, "algorithm": algorithm, "results": results}) }
+        let manifest = commander_logic::format_checksum_manifest(&results);
+        let all_names: Vec<String> = results
+            .iter()
+            .filter_map(|r| r.get("name").and_then(Value::as_str).map(str::to_string))
+            .collect();
+        let default_filename = commander_logic::default_checksum_filename(&algorithm, &all_names);
+        ApiReply {
+            status: 200,
+            payload: json!({
+                "success": true,
+                "algorithm": algorithm,
+                "results": results,
+                "manifest": manifest,
+                "default_filename": default_filename,
+            }),
+        }
     }
 
     fn parse_optional_search_u64(body: &Value, key: &str) -> Result<Option<u64>, String> {
@@ -8987,12 +9009,99 @@ impl CommanderService {
             };
             results.push(item);
         }
+        let manifest = commander_logic::format_checksum_manifest(&results);
+        let all_names: Vec<String> = results
+            .iter()
+            .filter_map(|r| r.get("name").and_then(Value::as_str).map(str::to_string))
+            .collect();
+        let default_filename = commander_logic::default_checksum_filename(&algorithm, &all_names);
         ApiReply {
             status: 200,
             payload: json!({
                 "success": true,
                 "algorithm": algorithm,
                 "results": results,
+                "manifest": manifest,
+                "default_filename": default_filename,
+            }),
+        }
+    }
+
+    fn handle_checksum_manifest(&self, body: Value) -> ApiReply {
+        ApiReply {
+            status: 200,
+            payload: commander_logic::build_checksum_manifest_reply(&body),
+        }
+    }
+
+    fn handle_checksum_verify(&self, body: Value) -> ApiReply {
+        let raw_input = body
+            .get("expected")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let results = body
+            .get("results")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        ApiReply {
+            status: 200,
+            payload: commander_logic::verify_checksum_results(raw_input, results),
+        }
+    }
+
+    fn handle_compare_directories(&self, body: Value) -> ApiReply {
+        let criteria = body
+            .get("criteria")
+            .and_then(Value::as_str)
+            .unwrap_or("time_or_size");
+        let include_dirs = body
+            .get("include_dirs")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let local = body
+            .get("local_entries")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let remote = body
+            .get("remote_entries")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        ApiReply {
+            status: 200,
+            payload: commander_logic::compare_directory_entries(local, remote, criteria, include_dirs),
+        }
+    }
+
+    fn handle_prepare_key_install(&self, body: Value) -> ApiReply {
+        let reference = body
+            .get("reference")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if reference.is_empty() {
+            return api_error(400, "A vault key reference is required.");
+        }
+        let tab_session = body.get("session").cloned().unwrap_or_else(|| {
+            tabs::parse_tab_id_value(body.get("tab"))
+                .and_then(|id| {
+                    self.state
+                        .lock()
+                        .expect("state mutex")
+                        .tabs
+                        .get(&id)
+                        .map(|t| t.describe().get("session").cloned().unwrap_or_else(|| json!({})))
+                })
+                .unwrap_or_else(|| json!({}))
+        });
+        let session = commander_logic::build_adhoc_key_session(&tab_session, reference);
+        ApiReply {
+            status: 200,
+            payload: json!({
+                "success": true,
+                "session": session,
             }),
         }
     }
@@ -11421,13 +11530,31 @@ impl CommanderService {
         if self.queue.prioritize(id, body.get("position").and_then(Value::as_str).unwrap_or("top")) { ApiReply{ status:200, payload: json!({"success": true})} } else { api_error(400, "Task cannot be prioritized") }
     }
     fn handle_custom_commands(&self, body: Value) -> ApiReply {
+        let action = body.get("action").and_then(|v| v.as_str()).unwrap_or("list");
+        if action == "inspect" {
+            let cmd = body.get("command").and_then(Value::as_str).unwrap_or("");
+            return ApiReply {
+                status: 200,
+                payload: json!({
+                    "success": true,
+                    "needs_selection": commander_logic::custom_template_names_file(cmd),
+                    "prompts": commander_logic::extract_custom_command_prompts(cmd),
+                }),
+            };
+        }
+        if action == "prepare" {
+            return ApiReply {
+                status: 200,
+                payload: commander_logic::prepare_custom_command_execution(&body),
+            };
+        }
         let _guard = self.session_key_lock.lock().expect("session key lock");
         let cfg = self.state.lock().expect("m").config_root.clone();
-        let action = body.get("action").and_then(|v| v.as_str()).unwrap_or("list");
         match action {
             "list" => {
                 let cmds = match ops::read_custom_commands_with_vault(&cfg, self.secret_vault.as_ref()) { Ok(value) => value, Err(error) => return api_error(500, error) };
-                ApiReply{ status:200, payload: json!({"success": true, "commands": cmds})}
+                let enriched = commander_logic::enrich_custom_commands_list(cmds);
+                ApiReply{ status:200, payload: json!({"success": true, "commands": enriched})}
             },
             "save" => {
                 let tmpl = ops::normalize_custom_command(&body);
@@ -11439,7 +11566,8 @@ impl CommanderService {
                 if let Err(e) = ops::write_custom_commands_with_vault(&cfg, self.secret_vault.as_ref(), &cmds) {
                     return ApiReply{ status:500, payload: json!({"success": false, "error": e})};
                 }
-                ApiReply{ status:200, payload: json!({"success": true, "commands": cmds})}
+                let enriched = commander_logic::enrich_custom_commands_list(cmds);
+                ApiReply{ status:200, payload: json!({"success": true, "commands": enriched})}
             },
             "delete" => {
                 let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("");
@@ -11450,7 +11578,8 @@ impl CommanderService {
                 if let Err(e) = ops::write_custom_commands_with_vault(&cfg, self.secret_vault.as_ref(), &cmds) {
                     return ApiReply{ status:500, payload: json!({"success": false, "error": e})};
                 }
-                ApiReply{ status:200, payload: json!({"success": true, "commands": cmds})}
+                let enriched = commander_logic::enrich_custom_commands_list(cmds);
+                ApiReply{ status:200, payload: json!({"success": true, "commands": enriched})}
             },
             // The async handler answers `run`; a caller that reached this table
             // asked a shell-less page for a command, so say why it cannot.
@@ -31703,5 +31832,70 @@ mod tests {
             .filter_map(|e| e.get("name").and_then(Value::as_str))
             .collect();
         assert_eq!(ordered_names, vec!["gamma", "alpha", "beta"]);
+    }
+
+    #[test]
+    fn commander_logic_endpoints_round_trip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = CommanderService::new(tmp.path().join("cfg"), Arc::new(NativeLocalFs::new()));
+        unlock_for_test(&svc);
+
+        let cmp = svc.dispatch(ApiEnvelope {
+            method: "POST".into(),
+            path: "/api/compare-directories".into(),
+            body: json!({
+                "criteria": "missing",
+                "include_dirs": false,
+                "local_entries": [{"name": "a.txt", "size": 10, "mtime": 100, "is_dir": false}],
+                "remote_entries": [{"name": "b.txt", "size": 20, "mtime": 100, "is_dir": false}]
+            }),
+        });
+        assert_eq!(cmp.status, 200, "{}", cmp.payload);
+        assert_eq!(cmp.payload["local_selected"], json!(["a.txt"]));
+        assert_eq!(cmp.payload["remote_selected"], json!(["b.txt"]));
+
+        let verify = svc.dispatch(ApiEnvelope {
+            method: "POST".into(),
+            path: "/api/checksum/verify".into(),
+            body: json!({
+                "expected": "1122334455667788  a.txt",
+                "results": [{"name": "a.txt", "checksum": "1122334455667788"}]
+            }),
+        });
+        assert_eq!(verify.status, 200, "{}", verify.payload);
+        assert_eq!(verify.payload["matched"], 1);
+
+        let manifest = svc.dispatch(ApiEnvelope {
+            method: "POST".into(),
+            path: "/api/checksum/manifest".into(),
+            body: json!({
+                "algorithm": "sha-256",
+                "results": [{"name": "a.txt", "checksum": "AABBCCDD00112233"}]
+            }),
+        });
+        assert_eq!(manifest.status, 200, "{}", manifest.payload);
+        assert_eq!(manifest.payload["manifest"], "aabbccdd00112233  a.txt\n");
+        assert_eq!(manifest.payload["default_filename"], "a.txt.sha256");
+
+        let inspect = svc.dispatch(ApiEnvelope {
+            method: "POST".into(),
+            path: "/api/custom-commands".into(),
+            body: json!({"action": "inspect", "command": "chmod !?Mode?0600! !*"}),
+        });
+        assert_eq!(inspect.status, 200, "{}", inspect.payload);
+        assert_eq!(inspect.payload["needs_selection"], true);
+        assert_eq!(inspect.payload["prompts"][0]["label"], "Mode");
+
+        let adhoc = svc.dispatch(ApiEnvelope {
+            method: "POST".into(),
+            path: "/api/session/prepare-key-install".into(),
+            body: json!({
+                "reference": "vaultkey://00112233",
+                "session": {"protocol": "sftp", "host": "10.0.0.5", "password": "secret"}
+            }),
+        });
+        assert_eq!(adhoc.status, 200, "{}", adhoc.payload);
+        assert_eq!(adhoc.payload["session"]["keyfile"], "vaultkey://00112233");
+        assert!(adhoc.payload["session"].get("password").is_none());
     }
 }
