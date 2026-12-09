@@ -15,6 +15,9 @@ const LOCKED_EXEMPT_SUBCOMMANDS: &[&str] = &[
     "new",
     "version",
     "help",
+    // `.cargo/config.toml` aliases `xtask = "run --locked -p sshboss-xtask --"`,
+    // so inserting `--locked` after `xtask` would pass `--locked` to `sshboss-xtask`.
+    "xtask",
 ];
 const LOCKED_FLAGS: &[&str] = &["--locked", "--frozen", "--offline"];
 
@@ -508,6 +511,7 @@ mod tests {
         for untouched in [
             vec_s(&["cargo", "generate-lockfile"]),
             vec_s(&["cargo", "clean"]),
+            vec_s(&["cargo", "xtask", "check-upstream-parity"]),
             vec_s(&["cargo", "test", "--locked", "--workspace"]),
             vec_s(&["cargo", "build", "--frozen", "--release"]),
             vec_s(&["cargo", "metadata", "--offline"]),
