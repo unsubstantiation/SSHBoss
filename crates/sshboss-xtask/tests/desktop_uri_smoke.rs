@@ -82,7 +82,7 @@ esac
 exe=${STUB_LAUNCH_EXE:-$(printf '%s' "$line" | sed -e 's/^"//' -e 's/".*//')}
 [ -x "$exe" ] || { echo "stub: $exe is not executable" >&2; exit 1; }
 [ "${STUB_NO_WINDOW:-}" = 1 ] && { echo "stub: started nothing" >&2; exit 0; }
-"$exe" 300 &
+"$exe" 300 >/dev/null 2>&1 &
 echo $! > "$state/pid"
 "#,
         ),
@@ -390,10 +390,10 @@ fn test_gio_is_required_before_anything_is_asserted_on_it() {
         read_text_lf(repo_root().join("crates/sshboss-xtask/src/desktop_uri_smoke.rs")).unwrap();
     let outer = &src[src.find("pub fn run_desktop_uri_smoke").unwrap()..];
     let need_pos = outer
-        .find("require_tool(&label, tool)")
+        .find("require_tool(label, tool)")
         .expect("missing require_tool loop");
     let mime_pos = outer
-        .find("\"mime\", \"x-scheme-handler/sftp\"")
+        .find("\"mime\", &scheme")
         .expect("missing gio mime");
     assert!(
         need_pos < mime_pos,

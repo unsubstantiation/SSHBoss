@@ -15,6 +15,9 @@ pub const REQUIRED_TOOLS: &[&str] = &[
     "xdg-mime",
     "gio",
     "xvfb-run",
+    "openbox",
+    "xprop",
+    "xdotool",
 ];
 
 fn find_on_path(tool: &str) -> Option<PathBuf> {
@@ -199,11 +202,21 @@ struct LaunchProcs {
 
 impl Drop for LaunchProcs {
     fn drop(&mut self) {
-        for &pid in &self.app_pids {
+        let mut tracked = self.app_pids.clone();
+        for (pid, _) in find_procs_for_exe(&self.wanted, &self.executable) {
+            tracked.push(pid);
+        }
+        for &pid in &tracked {
             let _ = send_unix_signal(pid, "TERM");
         }
-        for (pid, _) in find_procs_for_exe(&self.wanted, &self.executable) {
-            let _ = send_unix_signal(pid, "TERM");
+        for _ in 0..10 {
+            if tracked.iter().all(|&pid| !matches!(send_unix_signal(pid, "0"), Ok(true))) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        for &pid in &tracked {
+            let _ = send_unix_signal(pid, "KILL");
         }
         if let Some(mut wm) = self.wm.take() {
             let _ = send_unix_signal(wm.id(), "TERM");
@@ -300,6 +313,7 @@ fn attribute_delivery(
             &format!("{how}: /proc/{pid}/exe could not be read, so the window is not attributable"),
         );
     };
+    app_pids.push(pid);
     if exe != wanted {
         return fail(
             label,
@@ -310,7 +324,6 @@ fn attribute_delivery(
             ),
         );
     }
-    app_pids.push(pid);
     println!(
         "[{label}] {how} delivered {uri} to window {window}, pid {pid}, {}",
         exe.display()
@@ -375,18 +388,13 @@ fn run_inside_xvfb(
     }
 
     let entry_path = prefix.join("share/applications/sshboss.desktop");
-    let launch_out = Command::new("gio")
+    let launch_status = Command::new("gio")
         .arg("launch")
         .arg(&entry_path)
         .arg(uri)
-        .output()
+        .status()
         .map_err(|e| format!("::error::[{label}] gio launch: {e}"))?;
-    if !launch_out.status.success() {
-        eprint!(
-            "{}{}",
-            String::from_utf8_lossy(&launch_out.stdout),
-            String::from_utf8_lossy(&launch_out.stderr)
-        );
+    if !launch_status.success() {
         return fail(label, "gio launch of the prefix's entry failed");
     }
     attribute_delivery(
@@ -419,17 +427,12 @@ fn run_inside_xvfb(
         thread::sleep(Duration::from_secs(1));
     }
 
-    let open_out = Command::new("gio")
+    let open_status = Command::new("gio")
         .arg("open")
         .arg(uri)
-        .output()
+        .status()
         .map_err(|e| format!("::error::[{label}] gio open: {e}"))?;
-    if !open_out.status.success() {
-        eprint!(
-            "{}{}",
-            String::from_utf8_lossy(&open_out.stdout),
-            String::from_utf8_lossy(&open_out.stderr)
-        );
+    if !open_status.success() {
         return fail(
             label,
             &format!("gio open of {uri} failed, so the selected handler did not run"),
@@ -594,9 +597,9 @@ pub fn run_desktop_uri_smoke(args: &[String]) -> Result<(), String> {
         .unwrap_or_else(|| "/usr/local/share:/usr/share".to_string());
     let xdg_data_dirs = format!("{}:{existing_data_dirs}", prefix.join("share").display());
 
-    require_tool(label, "update-desktop-database")?;
-    require_tool(label, "xdg-mime")?;
-    require_tool(label, "gio")?;
+    for &tool in REQUIRED_TOOLS {
+        require_tool(label, tool)?;
+    }
 
     let apps_dir = prefix.join("share/applications");
     let udb_status = Command::new("update-desktop-database")
@@ -735,10 +738,9 @@ pub fn run_desktop_uri_smoke(args: &[String]) -> Result<(), String> {
     }
     println!("[{label}] the prefix's entry is discovered and selected for {scheme}");
 
-    require_tool(label, "xvfb-run")?;
     let self_exe =
         std::env::current_exe().map_err(|e| format!("::error::[{label}] current_exe: {e}"))?;
-    let out = Command::new("xvfb-run")
+    let status = Command::new("xvfb-run")
         .arg("-a")
         .arg(&self_exe)
         .arg("desktop-uri-smoke")
@@ -751,12 +753,10 @@ pub fn run_desktop_uri_smoke(args: &[String]) -> Result<(), String> {
         .env("XDG_DATA_HOME", &xdg_data_home)
         .env("XDG_CONFIG_HOME", &xdg_config_home)
         .env("XDG_DATA_DIRS", &xdg_data_dirs)
-        .output()
+        .status()
         .map_err(|e| format!("::error::[{label}] xvfb-run: {e}"))?;
 
-    print!("{}", String::from_utf8_lossy(&out.stdout));
-    eprint!("{}", String::from_utf8_lossy(&out.stderr));
-    if !out.status.success() {
+    if !status.success() {
         return Err(String::new());
     }
 
