@@ -87,36 +87,25 @@ jobs:
             exit 1
           }
           npm ci --prefix ui --no-audit --no-fund
-          python3 tools/run_cargo_ci.py npm --prefix ui test
+          cargo xtask run-cargo-ci npm --prefix ui test
 
       - name: Exercise the Rust workspace test suites
         run: |
-          python3 tools/run_cargo_ci.py cargo test -p sshboss-i18n -- --nocapture
-          python3 tools/run_cargo_ci.py cargo test -p sshboss-xtask -- --nocapture
-          python3 tools/run_cargo_ci.py cargo test -p sshboss-platform -- --nocapture
-          python3 tools/run_cargo_ci.py cargo test -p sshboss-proto -- --nocapture
-          python3 tools/run_cargo_ci.py cargo test -p sshboss-engine -- --nocapture
-          python3 tools/run_cargo_ci.py cargo test -p sshboss-terminal -- --nocapture
-          python3 tools/run_cargo_ci.py cargo test -p sshboss-service -- --nocapture --test-threads=1 --skip live_
+          cargo xtask run-cargo-ci cargo test -p sshboss-i18n -- --nocapture
+          cargo xtask run-cargo-ci cargo test -p sshboss-xtask -- --nocapture
+          cargo xtask run-cargo-ci cargo test -p sshboss-platform -- --nocapture
+          cargo xtask run-cargo-ci cargo test -p sshboss-proto -- --nocapture
+          cargo xtask run-cargo-ci cargo test -p sshboss-engine -- --nocapture
+          cargo xtask run-cargo-ci cargo test -p sshboss-terminal -- --nocapture
+          cargo xtask run-cargo-ci cargo test -p sshboss-service -- --nocapture --test-threads=1 --skip live_
 
       - name: Check the Android application ID and signing configuration
         run: |
-          # Every line here runs through tools/run_cargo_ci.py, which is not cargo-specific
-          # despite its name: it replays a child's output and, when the child fails, turns
-          # the last 34,200 characters of it into chunked ::error annotations. Without it a
-          # failure in this step is one annotation reading "Process completed with exit code
-          # 1", because unittest writes its report to stderr and the log holding it is on a
-          # blob host that a reader of the annotations cannot open. That is exactly what the
-          # Debian job's step 7 produced at 7254497, where a case that depended on the
-          # runner not having gio installed had to be identified by reading the case list
-          # rather than by reading a failure.
-          python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_android_select_saf_folder.py
-          python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_android_biometrics.py
-          python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_ci_attribution.py
-          python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_android_saf_smoke.py
-          python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_android_pause_during_restore.py
-          python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_android_emulator_conflicts.py
-          echo "applicationId: $(cargo run --locked --quiet -p sshboss-xtask -- android-application-id)"
+          cargo xtask run-cargo-ci python3 -m unittest discover -s tools/tests -p test_android_select_saf_folder.py
+          cargo xtask run-cargo-ci python3 -m unittest discover -s tools/tests -p test_android_biometrics.py
+          cargo xtask run-cargo-ci python3 -m unittest discover -s tools/tests -p test_android_saf_smoke.py
+          cargo xtask run-cargo-ci python3 -m unittest discover -s tools/tests -p test_android_pause_during_restore.py
+          echo "applicationId: $(cargo xtask android-application-id)"
 
       - name: Cache Android SDK
         uses: actions/cache@v4
@@ -127,23 +116,23 @@ jobs:
           key: android-sdk-${{ runner.os }}-${{ hashFiles('tools/prepare_android_sdk.sh') }}
 
       - name: Prepare Android SDK
-        run: python3 tools/run_cargo_ci.py bash tools/prepare_android_sdk.sh
+        run: cargo xtask run-cargo-ci bash tools/prepare_android_sdk.sh
 
       - name: Generate Tauri Android project
         working-directory: crates/sshboss-tauri
         run: |
-          python3 ../../tools/run_cargo_ci.py npm run tauri -- android init --ci --skip-targets-install
-          python3 ../../tools/run_cargo_ci.py cargo run --locked -p sshboss-xtask -- prepare-android-project
+          cargo xtask run-cargo-ci npm run tauri -- android init --ci --skip-targets-install
+          cargo xtask run-cargo-ci cargo xtask prepare-android-project
 
       - name: Build unsigned debug APK for both ABIs
         working-directory: crates/sshboss-tauri
-        run: python3 ../../tools/run_cargo_ci.py npm run tauri -- android build --ci --debug --apk true --aab false --target aarch64 x86_64 --features native-shell
+        run: cargo xtask run-cargo-ci npm run tauri -- android build --ci --debug --apk true --aab false --target aarch64 x86_64 --features native-shell
 
       - name: Verify debug APK contents and package
-        run: python3 tools/run_cargo_ci.py cargo run --locked -p sshboss-xtask -- verify-android-apk --build-type debug
+        run: cargo xtask run-cargo-ci cargo xtask verify-android-apk --build-type debug
 
       - name: Build loopback test server for emulator smoke
-        run: python3 tools/run_cargo_ci.py cargo build -p sshboss-test-support --bin sshboss-test-server
+        run: cargo xtask run-cargo-ci cargo build -p sshboss-test-support --bin sshboss-test-server
 
       - name: Enable emulator acceleration
         run: |
@@ -159,7 +148,7 @@ jobs:
           target: google_apis
           disable-animations: true
           script: |
-            python3 tools/android_emulator_ci.py smoke
+            cargo xtask android-emulator-ci smoke
 
   build:
     name: Signed Android release APK
@@ -242,36 +231,25 @@ jobs:
             exit 1
           }
           npm ci --prefix ui --no-audit --no-fund
-          python3 tools/run_cargo_ci.py npm --prefix ui test
+          cargo xtask run-cargo-ci npm --prefix ui test
 
       - name: Exercise the Rust workspace test suites
         run: |
-          python3 tools/run_cargo_ci.py cargo test -p sshboss-i18n -- --nocapture
-          python3 tools/run_cargo_ci.py cargo test -p sshboss-xtask -- --nocapture
-          python3 tools/run_cargo_ci.py cargo test -p sshboss-platform -- --nocapture
-          python3 tools/run_cargo_ci.py cargo test -p sshboss-proto -- --nocapture
-          python3 tools/run_cargo_ci.py cargo test -p sshboss-engine -- --nocapture
-          python3 tools/run_cargo_ci.py cargo test -p sshboss-terminal -- --nocapture
-          python3 tools/run_cargo_ci.py cargo test -p sshboss-service -- --nocapture --test-threads=1 --skip live_
+          cargo xtask run-cargo-ci cargo test -p sshboss-i18n -- --nocapture
+          cargo xtask run-cargo-ci cargo test -p sshboss-xtask -- --nocapture
+          cargo xtask run-cargo-ci cargo test -p sshboss-platform -- --nocapture
+          cargo xtask run-cargo-ci cargo test -p sshboss-proto -- --nocapture
+          cargo xtask run-cargo-ci cargo test -p sshboss-engine -- --nocapture
+          cargo xtask run-cargo-ci cargo test -p sshboss-terminal -- --nocapture
+          cargo xtask run-cargo-ci cargo test -p sshboss-service -- --nocapture --test-threads=1 --skip live_
 
       - name: Check the Android application ID and signing configuration
         run: |
-          # Every line here runs through tools/run_cargo_ci.py, which is not cargo-specific
-          # despite its name: it replays a child's output and, when the child fails, turns
-          # the last 34,200 characters of it into chunked ::error annotations. Without it a
-          # failure in this step is one annotation reading "Process completed with exit code
-          # 1", because unittest writes its report to stderr and the log holding it is on a
-          # blob host that a reader of the annotations cannot open. That is exactly what the
-          # Debian job's step 7 produced at 7254497, where a case that depended on the
-          # runner not having gio installed had to be identified by reading the case list
-          # rather than by reading a failure.
-          python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_android_select_saf_folder.py
-          python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_android_biometrics.py
-          python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_ci_attribution.py
-          python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_android_saf_smoke.py
-          python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_android_pause_during_restore.py
-          python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_android_emulator_conflicts.py
-          echo "applicationId: $(cargo run --locked --quiet -p sshboss-xtask -- android-application-id)"
+          cargo xtask run-cargo-ci python3 -m unittest discover -s tools/tests -p test_android_select_saf_folder.py
+          cargo xtask run-cargo-ci python3 -m unittest discover -s tools/tests -p test_android_biometrics.py
+          cargo xtask run-cargo-ci python3 -m unittest discover -s tools/tests -p test_android_saf_smoke.py
+          cargo xtask run-cargo-ci python3 -m unittest discover -s tools/tests -p test_android_pause_during_restore.py
+          echo "applicationId: $(cargo xtask android-application-id)"
 
       - name: Cache Android SDK
         uses: actions/cache@v4
@@ -282,13 +260,13 @@ jobs:
           key: android-sdk-${{ runner.os }}-${{ hashFiles('tools/prepare_android_sdk.sh') }}
 
       - name: Prepare Android SDK
-        run: python3 tools/run_cargo_ci.py bash tools/prepare_android_sdk.sh
+        run: cargo xtask run-cargo-ci bash tools/prepare_android_sdk.sh
 
       - name: Generate Tauri Android project
         working-directory: crates/sshboss-tauri
         run: |
-          python3 ../../tools/run_cargo_ci.py npm run tauri -- android init --ci --skip-targets-install
-          python3 ../../tools/run_cargo_ci.py cargo run --locked -p sshboss-xtask -- prepare-android-project
+          cargo xtask run-cargo-ci npm run tauri -- android init --ci --skip-targets-install
+          cargo xtask run-cargo-ci cargo xtask prepare-android-project
 
       - name: Configure release signing
         env:
@@ -296,12 +274,12 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: python3 tools/run_cargo_ci.py cargo run --locked -p sshboss-xtask -- android-release-signing
+        run: cargo xtask run-cargo-ci cargo xtask android-release-signing
 
       - name: Build signed release APK
         working-directory: crates/sshboss-tauri
         run: |
-          python3 ../../tools/run_cargo_ci.py npm run tauri -- android build --ci --apk true --aab false --target aarch64 x86_64 --features native-shell
+          cargo xtask run-cargo-ci npm run tauri -- android build --ci --apk true --aab false --target aarch64 x86_64 --features native-shell
           # What the artifact that ships can do, read from the artifact. At
           # 4629b65 the release launch check proved the release process opens a
           # listening @webview_devtools_remote_<pid> socket and that the row dies
@@ -406,7 +384,7 @@ jobs:
           PROBE
 
       - name: Verify release APK contents, package and signature
-        run: python3 tools/run_cargo_ci.py cargo run --locked -p sshboss-xtask -- verify-android-apk --build-type release
+        run: cargo xtask run-cargo-ci cargo xtask verify-android-apk --build-type release
 
       - uses: actions/upload-artifact@v7
         id: release-apk
@@ -436,13 +414,13 @@ jobs:
 
       - name: Build debug APK for the WebView smoke test
         working-directory: crates/sshboss-tauri
-        run: python3 ../../tools/run_cargo_ci.py npm run tauri -- android build --ci --debug --apk true --aab false --target x86_64 --features native-shell
+        run: cargo xtask run-cargo-ci npm run tauri -- android build --ci --debug --apk true --aab false --target x86_64 --features native-shell
 
       - name: Verify debug APK contents and package
-        run: python3 tools/run_cargo_ci.py cargo run --locked -p sshboss-xtask -- verify-android-apk --build-type debug --abi x86_64
+        run: cargo xtask run-cargo-ci cargo xtask verify-android-apk --build-type debug --abi x86_64
 
       - name: Build loopback test server for emulator smoke
-        run: python3 tools/run_cargo_ci.py cargo build -p sshboss-test-support --bin sshboss-test-server
+        run: cargo xtask run-cargo-ci cargo build -p sshboss-test-support --bin sshboss-test-server
 
       # The one live case this host can run for the SCP row: the host step
       # above skips every live_ case, so the row cited no Android evidence
@@ -452,7 +430,7 @@ jobs:
       - name: Run the live SCP tree case against the real scp on this host
         env:
           SSHBOSS_LIVE_SCP: "1"
-        run: python3 tools/run_cargo_ci.py --require-one-test cargo test -p sshboss-service --lib tests::live_scp_recursive_streams_carry_trees_between_the_real_openssh_scp -- --exact --nocapture --test-threads=1
+        run: cargo xtask run-cargo-ci --require-one-test cargo test -p sshboss-service --lib tests::live_scp_recursive_streams_carry_trees_between_the_real_openssh_scp -- --exact --nocapture --test-threads=1
 
       - name: Enable emulator acceleration
         run: |
@@ -468,14 +446,14 @@ jobs:
           target: google_apis
           disable-animations: true
           script: |
-            python3 tools/android_emulator_ci.py smoke
-            python3 tools/android_emulator_ci.py release
+            cargo xtask android-emulator-ci smoke
+            cargo xtask android-emulator-ci release
 
 
       - name: Record Cargo dependency resolution
         if: ${{ always() && hashFiles('Cargo.lock') != '' }}
         shell: bash
-        run: python3 tools/record_cargo_resolution.py
+        run: cargo xtask record-cargo-resolution
 
       - name: Upload Cargo dependency resolution
         if: ${{ always() && hashFiles('target/dependency-resolution/resolution.json') != '' }}
@@ -548,4 +526,4 @@ jobs:
           target: google_apis_playstore
           disable-animations: true
           script: |
-            python3 tools/android_emulator_ci.py user-release
+            cargo xtask android-emulator-ci user-release

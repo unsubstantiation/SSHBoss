@@ -1031,7 +1031,7 @@ android {
         assert_eq!(workflow.matches("actions/upload-artifact").count(), 3);
         assert!(workflow.contains("verify-android-apk --build-type release"));
         assert!(workflow.contains("verify-android-apk --build-type debug"));
-        assert!(workflow.contains("python3 tools/android_emulator_ci.py release"));
+        assert!(workflow.contains("cargo xtask android-emulator-ci release"));
 
         let build_step = &workflow[workflow.find("- name: Build signed release APK").unwrap()
             ..workflow.find("- name: Verify release APK contents").unwrap()];

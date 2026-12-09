@@ -41,12 +41,12 @@ async function main() {
     console.log(`no workflow files under ${directory}`);
     process.exit(1);
   }
-  const lint = await createLinter();
   let failures = 0;
   for (const name of files) {
     const path = join(directory, name);
     let results;
     try {
+      const lint = await createLinter();
       results = lint(readFileSync(path, 'utf8'), path);
     } catch (error) {
       failures += 1;

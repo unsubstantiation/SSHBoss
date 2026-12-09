@@ -1,4 +1,4 @@
-//! Workspace build, translation, packaging, and Android preparation tooling
+//! Workspace build, translation, packaging, parity, hygiene, and CI tooling
 //! (`cargo xtask` / `cargo run --locked -p sshboss-xtask -- <subcommand>`).
 
 use std::path::{Path, PathBuf};
@@ -6,8 +6,16 @@ use std::path::{Path, PathBuf};
 pub mod android_project;
 pub mod android_signing;
 pub mod build_version;
+pub mod cargo_resolution;
+pub mod ci_test_execution;
 pub mod desktop_entry;
+pub mod platform_conversion;
+pub mod repo_hygiene;
+pub mod run_cargo_ci;
+pub mod shared_frontend;
 pub mod translations;
+pub mod upstream_parity;
+pub mod wayland_compatibility;
 
 /// Default repository root resolved from `CARGO_MANIFEST_DIR`.
 pub fn repo_root() -> PathBuf {

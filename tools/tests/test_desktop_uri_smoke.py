@@ -448,7 +448,7 @@ class DesktopUriSmokeTests(unittest.TestCase):
         # command at all, so the run's entire annotation was the generic
         # exit-code line: openbox, xvfb-run and the listener check after a window
         # did open all write into a log nobody reading annotations can open.
-        self.assertIn("python3 tools/run_cargo_ci.py xvfb-run -a bash -euo pipefail -c '",
+        self.assertIn("cargo xtask run-cargo-ci xvfb-run -a bash -euo pipefail -c '",
                       workflow, 'the native window smoke can still fail silently')
         # Both prefix installs deliver through the shared smoke rather than
         # naming the entry inline, so one implementation carries the claim.
@@ -514,7 +514,7 @@ class DesktopUriSmokeTests(unittest.TestCase):
             self.assertIn(request, text, f'the toplevel claim no longer looks for {request}')
         self.assertIn('wayland requests seen: set_title=$title ack_configure=$ack commit=$commit', text)
         workflow = (ROOT / '.github/workflows/debian-build.yml').read_text(encoding='utf-8')
-        self.assertIn('python3 tools/run_cargo_ci.py bash -euo pipefail tools/desktop_wayland_smoke.sh',
+        self.assertIn('cargo xtask run-cargo-ci bash -euo pipefail tools/desktop_wayland_smoke.sh',
                       workflow, 'the Wayland smoke is not run through the reporting wrapper')
         subprocess.run(['bash', '-n', str(script)], check=True, capture_output=True)
 
