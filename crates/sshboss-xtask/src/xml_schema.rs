@@ -492,7 +492,7 @@ pub fn verify_service_output_xml(xml: &str) -> Result<(), String> {
     let mut values = Vec::new();
     for group in doc
         .descendants()
-        .filter(|n| n.is_element() && n.tag_name() == (SESSION_NS, "group").into())
+        .filter(|n| n.is_element() && n.has_tag_name((SESSION_NS, "group")))
     {
         for child in group.children().filter(|c| c.is_element()) {
             actions.insert(child.tag_name().name().to_string());
@@ -535,11 +535,11 @@ pub fn verify_live_output_xml(xml: &str) -> Result<(), String> {
         let mut results = Vec::new();
         for op in doc
             .descendants()
-            .filter(|n| n.is_element() && n.tag_name() == (SESSION_NS, tag).into())
+            .filter(|n| n.is_element() && n.has_tag_name((SESSION_NS, tag)))
         {
             for res in op
                 .children()
-                .filter(|c| c.is_element() && c.tag_name() == (SESSION_NS, "result").into())
+                .filter(|c| c.is_element() && c.has_tag_name((SESSION_NS, "result")))
             {
                 results.push(res.attribute("success").unwrap_or("").to_string());
             }
