@@ -33,7 +33,7 @@
 # device, not a defect in the build.
 set -euo pipefail
 
-application=$(python3 tools/android_application_id.py)
+application=$(cargo run --locked --quiet -p sshboss-xtask -- android-application-id)
 
 if ! command -v adb >/dev/null 2>&1; then
   echo "adb is not on PATH; install platform-tools and attach a device" >&2

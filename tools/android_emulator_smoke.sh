@@ -57,7 +57,7 @@ adb reverse "tcp:$SSHBOSS_ANDROID_SSH_PORT" "tcp:$SSHBOSS_ANDROID_SSH_PORT"
 # The package is the one the configuration names, read rather than repeated:
 # a rename that reaches only some of these places would leave the harness
 # driving an app that is not installed.
-application=$(python3 tools/android_application_id.py)
+application=$(cargo run --locked --quiet -p sshboss-xtask -- android-application-id)
 adb reverse "tcp:$port" "tcp:$port"
 # Each attempt starts without the previous one's state. `adb install -r` keeps
 # app data, and with it the persisted SAF grants this suite makes later - so a

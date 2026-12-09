@@ -35,10 +35,10 @@ def main(argv=None):
     env = dict(os.environ)
     prefix = [sys.executable, 'tools/run_cargo_ci.py', 'bash']
     if mode == 'smoke':
-        # Read the ID without spawning an untracked command in the action input.
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
-        from android_application_id import application_id
-        application = application_id()
+        # Read the ID from tauri.conf.json directly without spawning an untracked command.
+        import json
+        root = Path(__file__).resolve().parents[1]
+        application = json.loads((root / 'crates/sshboss-tauri/tauri.conf.json').read_text(encoding='utf-8'))['identifier']
         commands = [prefix + ['tools/android_emulator_smoke.sh'],
                     ['adb', 'shell', 'pm', 'clear', application],
                     ['env', 'SSHBOSS_BACKUP_ONLY=1'] + prefix + ['tools/android_emulator_smoke.sh']]
