@@ -92,7 +92,7 @@ jobs:
       - name: Exercise the Rust workspace test suites
         run: |
           set -euo pipefail
-          python3 tools/run_cargo_ci.py cargo test -p sshboss-i18n -p sshboss-platform -p sshboss-proto -p sshboss-engine -p sshboss-terminal -- --nocapture
+          python3 tools/run_cargo_ci.py cargo test -p sshboss-i18n -p sshboss-xtask -p sshboss-platform -p sshboss-proto -p sshboss-engine -p sshboss-terminal -- --nocapture
           python3 tools/run_cargo_ci.py cargo test -p sshboss-service -- --nocapture --skip live_
 
       - name: Check the Android application ID and signing configuration
@@ -106,15 +106,13 @@ jobs:
           # Debian job's step 7 produced at 7254497, where a case that depended on the
           # runner not having gio installed had to be identified by reading the case list
           # rather than by reading a failure.
-          python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_android_application_id.py
           python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_android_select_saf_folder.py
           python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_android_biometrics.py
-          python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_android_release_signing.py
           python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_ci_attribution.py
           python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_android_saf_smoke.py
           python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_android_pause_during_restore.py
           python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_android_emulator_conflicts.py
-          echo "applicationId: $(python3 tools/android_application_id.py)"
+          echo "applicationId: $(cargo run --locked --quiet -p sshboss-xtask -- android-application-id)"
 
       - name: Cache Android SDK
         uses: actions/cache@v4
@@ -131,14 +129,14 @@ jobs:
         working-directory: crates/sshboss-tauri
         run: |
           python3 ../../tools/run_cargo_ci.py npm run tauri -- android init --ci --skip-targets-install
-          python3 ../../tools/prepare_android_project.py
+          python3 ../../tools/run_cargo_ci.py cargo run --locked -p sshboss-xtask -- prepare-android-project
 
       - name: Build unsigned debug APK for both ABIs
         working-directory: crates/sshboss-tauri
         run: python3 ../../tools/run_cargo_ci.py npm run tauri -- android build --ci --debug --apk true --aab false --target aarch64 x86_64 --features native-shell
 
       - name: Verify debug APK contents and package
-        run: python3 tools/run_cargo_ci.py python3 tools/verify_android_apk.py --build-type debug
+        run: python3 tools/run_cargo_ci.py cargo run --locked -p sshboss-xtask -- verify-android-apk --build-type debug
 
       - name: Build loopback test server for emulator smoke
         run: python3 tools/run_cargo_ci.py cargo build -p sshboss-test-support --bin sshboss-test-server
@@ -245,7 +243,7 @@ jobs:
       - name: Exercise the Rust workspace test suites
         run: |
           set -euo pipefail
-          python3 tools/run_cargo_ci.py cargo test -p sshboss-i18n -p sshboss-platform -p sshboss-proto -p sshboss-engine -p sshboss-terminal -- --nocapture
+          python3 tools/run_cargo_ci.py cargo test -p sshboss-i18n -p sshboss-xtask -p sshboss-platform -p sshboss-proto -p sshboss-engine -p sshboss-terminal -- --nocapture
           python3 tools/run_cargo_ci.py cargo test -p sshboss-service -- --nocapture --skip live_
 
       - name: Check the Android application ID and signing configuration
@@ -259,15 +257,13 @@ jobs:
           # Debian job's step 7 produced at 7254497, where a case that depended on the
           # runner not having gio installed had to be identified by reading the case list
           # rather than by reading a failure.
-          python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_android_application_id.py
           python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_android_select_saf_folder.py
           python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_android_biometrics.py
-          python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_android_release_signing.py
           python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_ci_attribution.py
           python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_android_saf_smoke.py
           python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_android_pause_during_restore.py
           python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_android_emulator_conflicts.py
-          echo "applicationId: $(python3 tools/android_application_id.py)"
+          echo "applicationId: $(cargo run --locked --quiet -p sshboss-xtask -- android-application-id)"
 
       - name: Cache Android SDK
         uses: actions/cache@v4
@@ -284,7 +280,7 @@ jobs:
         working-directory: crates/sshboss-tauri
         run: |
           python3 ../../tools/run_cargo_ci.py npm run tauri -- android init --ci --skip-targets-install
-          python3 ../../tools/prepare_android_project.py
+          python3 ../../tools/run_cargo_ci.py cargo run --locked -p sshboss-xtask -- prepare-android-project
 
       - name: Configure release signing
         env:
@@ -292,7 +288,7 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: python3 tools/run_cargo_ci.py python3 tools/android_release_signing.py
+        run: python3 tools/run_cargo_ci.py cargo run --locked -p sshboss-xtask -- android-release-signing
 
       - name: Build signed release APK
         working-directory: crates/sshboss-tauri
@@ -402,7 +398,7 @@ jobs:
           PROBE
 
       - name: Verify release APK contents, package and signature
-        run: python3 tools/run_cargo_ci.py python3 tools/verify_android_apk.py --build-type release
+        run: python3 tools/run_cargo_ci.py cargo run --locked -p sshboss-xtask -- verify-android-apk --build-type release
 
       - uses: actions/upload-artifact@v7
         id: release-apk
@@ -435,7 +431,7 @@ jobs:
         run: python3 ../../tools/run_cargo_ci.py npm run tauri -- android build --ci --debug --apk true --aab false --target x86_64 --features native-shell
 
       - name: Verify debug APK contents and package
-        run: python3 tools/run_cargo_ci.py python3 tools/verify_android_apk.py --build-type debug --abi x86_64
+        run: python3 tools/run_cargo_ci.py cargo run --locked -p sshboss-xtask -- verify-android-apk --build-type debug --abi x86_64
 
       - name: Build loopback test server for emulator smoke
         run: python3 tools/run_cargo_ci.py cargo build -p sshboss-test-support --bin sshboss-test-server
@@ -494,6 +490,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
 
       - name: Download the signed release APK
         uses: actions/download-artifact@v7

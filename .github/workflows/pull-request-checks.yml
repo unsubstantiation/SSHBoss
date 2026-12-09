@@ -98,7 +98,7 @@ jobs:
           RUST_MIN_STACK: "16777216"
         run: |
           set -euo pipefail
-          python3 tools/run_cargo_ci.py cargo test -p sshboss-platform -p sshboss-types -p sshboss-i18n -p sshboss-crypto -p sshboss-proto -p sshboss-engine -p sshboss-terminal -p sshboss-tauri -p sshboss-test-support -- --nocapture
+          python3 tools/run_cargo_ci.py cargo test -p sshboss-platform -p sshboss-types -p sshboss-i18n -p sshboss-crypto -p sshboss-proto -p sshboss-engine -p sshboss-terminal -p sshboss-tauri -p sshboss-test-support -p sshboss-xtask -- --nocapture
           python3 tools/run_cargo_ci.py cargo test -p sshboss-service -- --nocapture
 
       - name: Check the parity ledger and its repo-state suites

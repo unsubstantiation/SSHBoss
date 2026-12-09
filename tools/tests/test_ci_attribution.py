@@ -24,8 +24,9 @@ class AttributionTests(unittest.TestCase):
         # Execute the real early environment/identity checks with only adb
         # stubbed. Stop before installation; this does not test device security.
         prefix = script[:script.index('# Android refuses to replace')]
-        prefix = prefix.replace('application=$(python3 tools/android_application_id.py)',
-                                'application=com.example.fixture')
+        prefix = prefix.replace(
+            'application=$(cargo run --locked --quiet -p sshboss-xtask -- android-application-id)',
+            'application=com.example.fixture')
         for value, expected in [('0', 0), ('1', 1), ('', 1)]:
             with self.subTest(ro_debuggable=value), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
@@ -77,8 +78,10 @@ class AttributionTests(unittest.TestCase):
                 (root / 'android-artifacts/sshboss-android-release.apk').write_bytes(b'fixture')
                 tools = root / 'tools'
                 tools.mkdir()
-                (tools / 'android_application_id.py').write_text('print("com.example.fixture")')
                 (tools / 'check_android_listeners.py').write_text('raise SystemExit(0)')
+                cargo_stub = root / 'cargo'
+                cargo_stub.write_text('#!/bin/sh\necho com.example.fixture\n')
+                cargo_stub.chmod(0o755)
                 adb = root / 'adb'
                 adb.write_text('''#!/bin/sh
 case "$*" in

@@ -56,7 +56,6 @@ jobs:
           # Debian job's step 7 produced at 7254497, where a case that depended on the
           # runner not having gio installed had to be identified by reading the case list
           # rather than by reading a failure.
-          python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_gui_distribution.py
           python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_desktop_uri_smoke.py
           python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_native_chooser.py
           python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_ci_attribution.py
@@ -72,7 +71,8 @@ jobs:
           set -euo pipefail
           npm --prefix ui ci --no-audit --no-fund
           npm --prefix ui test
-          python3 tools/update_translations.py --check && python3 tools/check_shared_frontend.py
+          python3 tools/run_cargo_ci.py cargo run --locked -p sshboss-xtask -- update-translations --check
+          python3 tools/check_shared_frontend.py
 
       - name: Check the parity ledger and its repo-state suites
         run: |
@@ -87,14 +87,11 @@ jobs:
           # runner not having gio installed had to be identified by reading the case list
           # rather than by reading a failure.
           python3 tools/run_cargo_ci.py python3 tools/check_upstream_parity.py
-          python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_build_version.py
           python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_parity_inventory.py
           python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_automation_wrappers.py
           python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_uncitable_cases.py
           python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_platform_conversion.py
           python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_wayland_compatibility.py
-          python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_translations.py
-          python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_unified_locales.py
           python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_shared_frontend.py
           python3 tools/run_cargo_ci.py python3 tools/check_ci_test_execution.py
           python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p test_repo_hygiene.py
@@ -138,7 +135,7 @@ jobs:
       - name: Exercise offline workspace unit tests
         run: |
           set -euo pipefail
-          python3 tools/run_cargo_ci.py cargo test -p sshboss-platform -p sshboss-types -p sshboss-i18n -p sshboss-crypto -p sshboss-proto -p sshboss-engine -p sshboss-terminal -p sshboss-tauri -p sshboss-test-support -- --nocapture \
+          python3 tools/run_cargo_ci.py cargo test -p sshboss-platform -p sshboss-types -p sshboss-i18n -p sshboss-crypto -p sshboss-proto -p sshboss-engine -p sshboss-terminal -p sshboss-tauri -p sshboss-test-support -p sshboss-xtask -- --nocapture \
             --skip s3::cleanup_sampling_tests::vault_checkpoint_roundtrip_and_lock_failure \
             --skip s3_multipart_resumes_from_its_sidecar_and_refuses_a_hidden_completion_failure \
             --skip restore_journal::tests::selective_material_process_death_after_partial_write_recovers_on_reopen \

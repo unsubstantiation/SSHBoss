@@ -9,10 +9,10 @@
 # application ID, and stays free of the fatal exceptions a minified build
 # introduces at startup.
 set -euo pipefail
-application=$(python3 tools/android_application_id.py)
+application=$(cargo run --locked --quiet -p sshboss-xtask -- android-application-id)
 apk=android-artifacts/sshboss-android-release.apk
 if [[ ! -f "$apk" ]]; then
-  echo "Missing $apk; run tools/verify_android_apk.py --build-type release first" >&2
+  echo "Missing $apk; run cargo run --locked -p sshboss-xtask -- verify-android-apk --build-type release first" >&2
   exit 1
 fi
 # Record identity and environment on every attempt, including early failures.

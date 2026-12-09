@@ -623,7 +623,8 @@ A row cites a case through a suite key that names its file. A case in a file no 
 | `sshboss-terminal` | 34 | 34 | 0 (0) |
 | `sshboss-test-support` | 1 | 0 | 1 (1) |
 | `sshboss-types` | 3 | 0 | 3 (1) |
-| **Total** | 901 | 653 | 248 (49) |
+| `sshboss-xtask` | 25 | 18 | 7 (3) |
+| **Total** | 926 | 671 | 255 (52) |
 
 ## Cross-cutting release gate
 

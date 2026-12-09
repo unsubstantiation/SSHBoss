@@ -47,9 +47,9 @@ REQUIRED_GAP_IDS = {
 CASE_SOURCES = {
     "gui": "source/gui/tests/ClientTest.js",
     "gui-localization": "source/gui/tests/LocalizationTest.js",
-    "translation-tests": "tools/tests/test_translations.py",
+    "translation-tests": "crates/sshboss-xtask/src/translations.rs",
     "platform-conversion": "tools/tests/test_platform_conversion.py",
-    "gui-distribution": "tools/tests/test_gui_distribution.py",
+    "gui-distribution": "crates/sshboss-xtask/tests/gui_distribution.rs",
     # The desktop URI smoke's own regressions: they drive the real script
     # against stand-in desktop tools, so what they prove is the script's
     # ordering and its refusals, not GIO's behaviour on a runner.
@@ -58,7 +58,7 @@ CASE_SOURCES = {
     # writes (one ACTION_VIEW filter for exactly the session schemes
     # url_registration accepts, beside the share filters), the plugin copy and
     # registration, the foreground service and the share provider's privacy.
-    "android-manifest": "tools/tests/test_android_application_id.py",
+    "android-manifest": "crates/sshboss-xtask/tests/android_manifest.rs",
     "wayland-compatibility": "tools/tests/test_wayland_compatibility.py",
     # The idle GUI's own listener and its process tree: the private activation
     # record, the refusal of unauthenticated HTTP and activation, and the rule

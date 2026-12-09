@@ -114,7 +114,7 @@ rather than shipping the old name.
 
 Tauri's Android template configures no signing at all, so `tauri android build`
 without `--debug` writes `app-release-unsigned.apk`: an APK no device installs
-and whose bytes anything can replace. `tools/android_release_signing.py` fills
+and whose bytes anything can replace. `sshboss-xtask android-release-signing` fills
 that gap. It decodes the keystore from the environment, refuses bytes that are
 not a keystore, a keystore the password does not open, or an alias that is not a
 private key, and writes the two files Gradle needs into the generated (ignored)
@@ -160,7 +160,7 @@ out of the repository - `.gitignore` refuses `*.jks`, `*.keystore`, `*.p12`,
 `*.pfx` and `keystore.properties`, and the generated `gen/android` project they
 are written into is ignored as a whole.
 
-`tools/verify_android_apk.py --build-type release` then checks the output
+`sshboss-xtask verify-android-apk --build-type release` then checks the output
 against the keystore rather than trusting the build that produced it: the
 package is the configured application ID, each requested ABI carries an
 `index.html`-embedding `libsshboss_tauri.so`, the APK is **not**
@@ -182,12 +182,12 @@ npm run build --prefix ui
 cd crates/sshboss-tauri
 npm run tauri -- android init --ci --skip-targets-install
 cd ../..
-python3 tools/prepare_android_project.py
-python3 tools/android_release_signing.py     # reads the signing environment above
+cargo run --locked -p sshboss-xtask -- prepare-android-project
+cargo run --locked -p sshboss-xtask -- android-release-signing     # reads the signing environment above
 cd crates/sshboss-tauri
 npm run tauri -- android build --ci --apk true --aab false --target aarch64 x86_64 --features native-shell
 cd ../..
-python3 tools/verify_android_apk.py --build-type release
+cargo run --locked -p sshboss-xtask -- verify-android-apk --build-type release
 ```
 
 The Android Gradle project under `gen/android` is generated and ignored; the

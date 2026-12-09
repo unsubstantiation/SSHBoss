@@ -5280,6 +5280,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "sshboss-xtask"
+version = "2026.11.15"
+dependencies = [
+ "base64 0.22.1",
+ "flate2",
+ "regex",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "sshboss-platform",
+ "tempfile",
+]
+
+[[package]]
 name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
