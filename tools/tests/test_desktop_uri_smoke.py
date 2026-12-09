@@ -411,7 +411,10 @@ class DesktopUriSmokeTests(unittest.TestCase):
 
         `platform.cmake-linux` asked for this and nothing ran them: CMakeLists.txt
         registers `rust-tests` and `ui-tests`, and the Debian job configured and
-        installed a CMake build without ever calling ctest.
+        installed a CMake build without ever calling ctest. The step drives
+        ctest against recording shims so both registered entries and their
+        exact command lines are asserted without re-running the suites the
+        `test` job already executed.
         """
         cmake = (ROOT / 'CMakeLists.txt').read_text(encoding='utf-8')
         for name in ('rust-tests', 'ui-tests'):
@@ -420,6 +423,8 @@ class DesktopUriSmokeTests(unittest.TestCase):
         self.assertRegex(workflow, r'ctest --test-dir .*--output-on-failure',
                          'no Debian step runs the registered CTest entries')
         self.assertIn('cmake -S . -B "$build"', workflow)
+        self.assertIn('grep -Fxq "test --locked --workspace --all-targets" "$stubs/invocations"', workflow)
+        self.assertIn('grep -Fxq "--prefix ui test" "$stubs/invocations"', workflow)
 
     def test_the_debian_smokes_report_which_of_their_causes_happened(self):
         """A launch smoke that cannot say why it failed gets retried, not fixed.

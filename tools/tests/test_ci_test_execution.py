@@ -108,6 +108,16 @@ class CiTestExecutionTests(unittest.TestCase):
         self.workflow('if cargo test -p alpha -- --nocapture; then exit 0; fi')
         self.assertEqual(check.missing_test_filters(self.root), [])
 
+    def test_skip_arguments_and_line_continuations_are_not_positive_filters(self):
+        self.workspace('alpha')
+        self.crate('alpha', tests=2)
+        self.write('.github/workflows/debian-build.yml',
+                   'jobs:\n  build:\n    steps:\n      - run: |\n'
+                   '          cargo test -p alpha -- --nocapture \\\n'
+                   '            --skip live_ \\\n'
+                   '            --skip tests::already_ran_in_focused_gate\n')
+        self.assertEqual(check.missing_test_filters(self.root), [])
+
     def test_the_real_workflows_name_tests_that_exist(self):
         self.assertEqual(check.missing_test_filters(), [])
 

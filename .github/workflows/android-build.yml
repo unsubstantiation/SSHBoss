@@ -91,13 +91,9 @@ jobs:
 
       - name: Exercise the Rust workspace test suites
         run: |
-          python3 tools/run_cargo_ci.py cargo test -p sshboss-i18n -- --nocapture
-          python3 tools/run_cargo_ci.py cargo test -p sshboss-xtask -- --nocapture
-          python3 tools/run_cargo_ci.py cargo test -p sshboss-platform -- --nocapture
-          python3 tools/run_cargo_ci.py cargo test -p sshboss-proto -- --nocapture
-          python3 tools/run_cargo_ci.py cargo test -p sshboss-engine -- --nocapture
-          python3 tools/run_cargo_ci.py cargo test -p sshboss-terminal -- --nocapture
-          python3 tools/run_cargo_ci.py cargo test -p sshboss-service -- --nocapture --test-threads=1 --skip live_
+          set -euo pipefail
+          python3 tools/run_cargo_ci.py cargo test -p sshboss-i18n -p sshboss-xtask -p sshboss-platform -p sshboss-proto -p sshboss-engine -p sshboss-terminal -- --nocapture
+          python3 tools/run_cargo_ci.py cargo test -p sshboss-service -- --nocapture --skip live_
 
       - name: Check the Android application ID and signing configuration
         run: |
@@ -246,13 +242,9 @@ jobs:
 
       - name: Exercise the Rust workspace test suites
         run: |
-          python3 tools/run_cargo_ci.py cargo test -p sshboss-i18n -- --nocapture
-          python3 tools/run_cargo_ci.py cargo test -p sshboss-xtask -- --nocapture
-          python3 tools/run_cargo_ci.py cargo test -p sshboss-platform -- --nocapture
-          python3 tools/run_cargo_ci.py cargo test -p sshboss-proto -- --nocapture
-          python3 tools/run_cargo_ci.py cargo test -p sshboss-engine -- --nocapture
-          python3 tools/run_cargo_ci.py cargo test -p sshboss-terminal -- --nocapture
-          python3 tools/run_cargo_ci.py cargo test -p sshboss-service -- --nocapture --test-threads=1 --skip live_
+          set -euo pipefail
+          python3 tools/run_cargo_ci.py cargo test -p sshboss-i18n -p sshboss-xtask -p sshboss-platform -p sshboss-proto -p sshboss-engine -p sshboss-terminal -- --nocapture
+          python3 tools/run_cargo_ci.py cargo test -p sshboss-service -- --nocapture --skip live_
 
       - name: Check the Android application ID and signing configuration
         run: |
@@ -316,7 +308,7 @@ jobs:
           # (wry src/android/main_pipe.rs) and reached through JNI by name, so
           # the literal setWebContentsDebuggingEnabled is in the binary's rodata
           # exactly when the call is, and absent when it is not. This repository
-          # sets no `[profile.*]` override and enables no `devtools` feature, so
+          # sets no `[profile.release]` override and enables no `devtools` feature, so
           # a release library carrying that string is a defect in what ships, and
           # it fails the build here rather than being argued about from a socket
           # on an emulator image.
