@@ -92,8 +92,8 @@ jobs:
       - name: Exercise the Rust workspace test suites
         run: |
           set -euo pipefail
-          cargo xtask run-cargo-ci cargo test -p sshboss-i18n -p sshboss-xtask -p sshboss-platform -p sshboss-proto -p sshboss-engine -p sshboss-terminal -- --nocapture
-          cargo xtask run-cargo-ci cargo test -p sshboss-service -- --nocapture --test-threads=1 --skip live_
+          cargo xtask run-cargo-ci cargo test -p sshboss-i18n -p sshboss-xtask -p sshboss-platform -p sshboss-terminal -- --nocapture
+          cargo xtask run-cargo-ci cargo test -p sshboss-proto -p sshboss-engine -p sshboss-service -- --nocapture --test-threads=1 --skip live_
 
       - name: Check the Android application ID and signing configuration
         run: |
@@ -232,8 +232,8 @@ jobs:
       - name: Exercise the Rust workspace test suites
         run: |
           set -euo pipefail
-          cargo xtask run-cargo-ci cargo test -p sshboss-i18n -p sshboss-xtask -p sshboss-platform -p sshboss-proto -p sshboss-engine -p sshboss-terminal -- --nocapture
-          cargo xtask run-cargo-ci cargo test -p sshboss-service -- --nocapture --test-threads=1 --skip live_
+          cargo xtask run-cargo-ci cargo test -p sshboss-i18n -p sshboss-xtask -p sshboss-platform -p sshboss-terminal -- --nocapture
+          cargo xtask run-cargo-ci cargo test -p sshboss-proto -p sshboss-engine -p sshboss-service -- --nocapture --test-threads=1 --skip live_
 
       - name: Check the Android application ID and signing configuration
         run: |
