@@ -105,17 +105,26 @@ impl WatcherFixture {
     }
 
     fn watch(&self, seconds: u32) -> (i32, String, String, f64) {
-        let watcher = repo_root().join("tools/android_pause_during_restore.sh");
+        use std::io::Write as _;
+        use std::process::Stdio;
+
         let orig_path = std::env::var("PATH").unwrap_or_default();
         let started = Instant::now();
-        let out = Command::new("sh")
-            .arg(&watcher)
-            .arg(PACKAGE)
-            .arg(seconds.to_string())
+        let mut child = Command::new("sh")
+            .args(["-s", "--", PACKAGE, &seconds.to_string()])
             .current_dir(&self.data)
             .env("PATH", format!("{}:{orig_path}", self.bindir.display()))
-            .output()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .unwrap();
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(sshboss_xtask::android_smoke::PAUSE_DURING_RESTORE_SH.as_bytes())
+                .unwrap();
+        }
+        let out = child.wait_with_output().unwrap();
         let elapsed = started.elapsed().as_secs_f64();
         (
             out.status.code().unwrap_or(1),
@@ -210,7 +219,7 @@ fn test_a_commit_that_races_the_pause_is_not_reported_as_a_pause() {
 
 #[test]
 fn test_the_stop_precedes_the_look_that_decides() {
-    let script = read_text_lf(repo_root().join("tools/android_pause_during_restore.sh")).unwrap();
+    let script = sshboss_xtask::android_smoke::PAUSE_DURING_RESTORE_SH;
     let loop_idx = script.find("while :; do").unwrap();
     let attempt = &script[loop_idx..];
     let stop = attempt.find("kill -STOP").unwrap();
@@ -307,20 +316,18 @@ fn test_a_refusal_that_ends_is_not_reported_as_a_shell_that_may_not_stop() {
 
 #[test]
 fn test_the_wall_clock_budget_outlasts_the_app_restart_it_starts_before() {
-    let root = repo_root();
-    let watcher = read_text_lf(root.join("tools/android_pause_during_restore.sh")).unwrap();
+    let watcher = sshboss_xtask::android_smoke::PAUSE_DURING_RESTORE_SH;
     let budget_re = Regex::new(r"budget=\$\{2:-(\d+)\}").unwrap();
-    let budget: u32 = budget_re.captures(&watcher).unwrap()[1].parse().unwrap();
-
-    let harness = read_text_lf(root.join("tools/android_emulator_smoke.sh")).unwrap();
-    let restart_re =
-        Regex::new(r"(?s)restart_and_run\(\) \{.*?for _ in \$\(seq 1 (\d+)\); do(.*?)done")
-            .unwrap();
-    let caps = restart_re
-        .captures(&harness)
-        .expect("the harness no longer waits for a restart");
-    let waits: u32 = caps[1].parse().unwrap();
-    assert!(caps[2].contains("sleep 1"));
+    let budget: u32 = budget_re.captures(watcher).unwrap()[1].parse().unwrap();
+    assert_eq!(
+        budget,
+        sshboss_xtask::android_smoke::WATCHER_DEFAULT_BUDGET_SECONDS
+    );
+    let waits = sshboss_xtask::android_smoke::RESTART_WAIT_SECONDS;
+    let harness =
+        read_text_lf(repo_root().join("crates/sshboss-xtask/src/android_smoke.rs")).unwrap();
+    assert!(harness.contains("for _ in 0..RESTART_WAIT_SECONDS"));
+    assert!(harness.contains("Duration::from_secs(1)"));
     assert!(
         budget >= waits * 3,
         "the watcher budget {budget} must outlast the app restart ({waits} * 3)"
@@ -329,12 +336,15 @@ fn test_the_wall_clock_budget_outlasts_the_app_restart_it_starts_before() {
 
 #[test]
 fn test_the_harness_feeds_the_watcher_and_reports_its_reason() {
-    let harness = read_text_lf(repo_root().join("tools/android_emulator_smoke.sh")).unwrap();
-    assert!(harness.contains("< tools/android_pause_during_restore.sh"));
-    assert!(harness.contains("run-as \"$application\" sh -s -- \"$application\""));
-    let idx = harness.find("Did not pause an active").unwrap();
-    let second_line = harness[idx..].lines().nth(1).unwrap();
-    assert!(second_line.contains("${watch_result"));
+    let harness =
+        read_text_lf(repo_root().join("crates/sshboss-xtask/src/android_smoke.rs")).unwrap();
+    assert!(harness.contains("PAUSE_DURING_RESTORE_SH.as_bytes()"));
+    assert!(harness.contains("\"run-as\""));
+    assert!(harness.contains("\"sh\""));
+    assert!(harness.contains("\"-s\""));
+    assert!(harness.contains(
+        "Did not pause an active {phase} after journal and key publication: {detail}"
+    ));
     assert!(harness.contains("WATCHER_PAUSED"));
 }
 
@@ -348,7 +358,10 @@ const DEVICE_ROWS: &[&str] = &[
 #[test]
 fn test_the_suite_ships_both_a_driver_and_a_harness() {
     let root = repo_root();
-    for rel in ["tools/android_saf_smoke.sh", "tools/android_saf_smoke.mjs"] {
+    for rel in [
+        "crates/sshboss-xtask/src/android_smoke.rs",
+        "tools/android_saf_smoke.mjs",
+    ] {
         let path = root.join(rel);
         assert!(path.is_file(), "{rel}");
         assert!(
@@ -382,7 +395,8 @@ fn test_the_suite_skips_instead_of_failing_without_a_grant() {
     let root = repo_root();
     let text = read_text_lf(root.join("tools/android_saf_smoke.mjs")).unwrap();
     assert!(text.contains("skip:"));
-    let driver = read_text_lf(root.join("tools/android_saf_smoke.sh")).unwrap();
+    let driver = read_text_lf(root.join("crates/sshboss-xtask/src/android_smoke.rs")).unwrap();
+    assert!(driver.contains("run_android_saf_smoke"));
     assert!(driver.to_ascii_lowercase().contains("granted"));
 }
 

@@ -105,6 +105,9 @@ const ATTR = {
   wide: 1 << 7,
 } as const;
 
+/** Bundled InterVariable 4.1 font family used by the terminal canvas renderer. */
+export const DEFAULT_TERMINAL_FONT_FAMILY = '"InterVariable"';
+
 /** Default terminal font size in CSS pixels (3 single-pixel steps smaller than 14px). */
 export const DEFAULT_TERMINAL_FONT_SIZE = 11;
 export const MIN_TERMINAL_FONT_SIZE = 8;
@@ -162,8 +165,7 @@ export class TerminalRenderer {
   constructor(options: RendererOptions) {
     this.container = options.container;
     this.theme = options.theme ?? DEFAULT_RENDERER_THEME;
-    this.fontFamily = options.fontFamily
-      ?? 'ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace';
+    this.fontFamily = options.fontFamily ?? DEFAULT_TERMINAL_FONT_FAMILY;
     this.fontSize = options.fontSize !== undefined && Number.isFinite(options.fontSize)
       ? clampTerminalFontSize(options.fontSize)
       : DEFAULT_TERMINAL_FONT_SIZE;
@@ -189,6 +191,16 @@ export class TerminalRenderer {
     this.measureContext = this.ctx;
     this.measureCell();
     this.constructed = true;
+    const doc = this.container.ownerDocument
+      ?? (typeof document !== 'undefined' ? document : null);
+    const fonts = (doc as { fonts?: { ready?: Promise<unknown> } } | null)?.fonts;
+    if (fonts?.ready && typeof fonts.ready.then === 'function') {
+      void fonts.ready.then(() => {
+        if (!this.destroyed) {
+          this.measureCell();
+        }
+      });
+    }
   }
 
   /** The grid this renderer can show right now, in cells. */

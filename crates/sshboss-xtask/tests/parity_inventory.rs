@@ -878,11 +878,11 @@ fn test_the_kerberos_citation_points_at_a_step_the_job_really_runs() {
     assert!(platforms["linux"]["how"]
         .as_str()
         .unwrap()
-        .contains("live_kerberos_ci.sh"));
-    assert!(read_repo(".github/workflows/debian-build.yml").contains("tools/live_kerberos_ci.sh"));
-    let script = read_repo("tools/live_kerberos_ci.sh");
-    assert!(script.contains("--ignored"));
-    assert!(script.contains("--test live_kerberos"));
+        .contains("live-kerberos-ci"));
+    assert!(read_repo(".github/workflows/debian-build.yml").contains("cargo xtask live-kerberos-ci"));
+    let script = read_repo("crates/sshboss-xtask/src/live_kerberos_ci.rs");
+    assert!(script.contains("\"--ignored\""));
+    assert!(script.contains("\"live_kerberos\""));
 }
 
 #[test]
@@ -1160,8 +1160,8 @@ fn test_the_site_manager_phase_drives_filter_sort_and_openssh_import() {
     assert!(smoke.contains("=== 'backup-roundtrip') return await verifyAndroidKeySessionRoundTrip();"));
     assert!(smoke.contains("['backup-restore', 'backup-roundtrip', 'portable-export'"));
     assert!(smoke.lines().nth(16).unwrap().contains("'backup-roundtrip'"));
-    assert!(read_repo("tools/android_emulator_smoke.sh")
-        .contains("restart_and_run backup-roundtrip"));
+    assert!(read_repo("crates/sshboss-xtask/src/android_smoke.rs")
+        .contains("runner.restart_and_run(\"backup-roundtrip\", None)"));
     let inventory = load_inventory();
     let row = inventory["capabilities"]
         .as_array()
@@ -1179,33 +1179,30 @@ fn test_the_site_manager_phase_drives_filter_sort_and_openssh_import() {
 
 #[test]
 fn test_the_windows_and_android_tree_audits_the_gui_api_token_row_names_exist() {
-    let windows = read_repo("tools/check_windows_native_listeners.ps1");
+    let windows = read_repo("crates/sshboss-xtask/src/windows_native_listeners.rs");
     for needle in [
-        "Win32_Process -Filter",
-        "Get-NetTCPConnection -State Listen -OwningProcess",
-        "Listen -OwningProcess $treePid",
-        "-notin @('127.0.0.1', '::1')",
+        "windows_process_tree",
+        "windows_tcp_listeners_for_pid",
         "listens on a routable address",
-        "Send-UnauthenticatedProbe",
-        "ACTIVATE $wrong",
-        "[switch]$SelfTest",
-        "function Assert-GuiListeners",
-        "function Invoke-SelfTest",
-        "[System.Net.IPAddress]::Any",
+        "send_unauthenticated_probe",
+        "ACTIVATE {wrong_token}",
+        "--self-test",
+        "pub fn audit_gui_listeners_with",
+        "pub fn invoke_self_test",
+        "0.0.0.0:0",
         "S-1-3-4",
         "Activation record inherits its DACL",
         "Unauthenticated request received a reply: HTTP/1.1 200 OK*",
     ] {
         assert!(windows.contains(needle), "{needle}");
     }
-    assert_eq!(
-        windows
-            .matches("Get-NetTCPConnection -State Listen -OwningProcess")
-            .count(),
-        2
+    let smoke = read_repo("crates/sshboss-xtask/src/windows_container_gui_smoke.rs");
+    assert!(
+        smoke
+            .matches("windows_native_listeners::assert_gui_listeners")
+            .count()
+            >= 3
     );
-    let smoke = read_repo("tools/windows_container_gui_smoke.ps1");
-    assert!(smoke.matches("check_windows_native_listeners.ps1").count() >= 3);
     let android = read_repo("crates/sshboss-xtask/src/android_listeners.rs");
     for needle in [
         "pub fn processes_with_uid",
@@ -1216,14 +1213,14 @@ fn test_the_windows_and_android_tree_audits_the_gui_api_token_row_names_exist() 
         assert!(android.contains(needle), "{needle}");
     }
     let workflow = read_repo(".github/workflows/windows-build.yml");
-    assert!(workflow.contains("windows_container_gui_smoke.ps1"));
-    assert!(workflow.contains("check_windows_native_listeners.ps1 -SelfTest"));
+    assert!(workflow.contains("windows-container-gui-smoke"));
+    assert!(workflow.contains("check-windows-native-listeners --self-test"));
     assert!(
         workflow
-            .find("check_windows_native_listeners.ps1 -SelfTest")
+            .find("check-windows-native-listeners --self-test")
             .unwrap()
             < workflow
-                .find("run: ./tools/windows_container_gui_smoke.ps1")
+                .find("run: cargo xtask windows-container-gui-smoke")
                 .unwrap()
     );
     let inventory = load_inventory();
@@ -1234,7 +1231,7 @@ fn test_the_windows_and_android_tree_audits_the_gui_api_token_row_names_exist() 
         .find(|r| r["id"] == "security.gui-api-token")
         .unwrap();
     let gap = row["gap"].as_str().unwrap();
-    assert!(gap.contains("check_windows_native_listeners.ps1"));
+    assert!(gap.contains("check-windows-native-listeners"));
     assert!(gap.contains("47619120481"));
     assert!(gap.contains("by construction"));
     assert!(!gap.contains("still unaudited"));
@@ -1256,29 +1253,17 @@ fn test_the_windows_and_android_tree_audits_the_gui_api_token_row_names_exist() 
         .unwrap()
         .contains(&json!("android-listeners")));
 
-    let audit = &windows[windows.find("function Send-UnauthenticatedProbe").unwrap()
-        ..windows.find("$StandInScript = @'").unwrap()];
-    let throw_re = Regex::new(r#"throw ["']([^"']+)"#).unwrap();
-    let throws: Vec<String> = throw_re
-        .captures_iter(audit)
-        .map(|c| c[1].to_string())
-        .collect();
-    let all_win_cases: Vec<&str> = row["checks"]["windows-native-listeners"]
+    let expected_windows: BTreeSet<String> =
+        sshboss_xtask::upstream_parity::cases_in(&windows)
+            .into_iter()
+            .collect();
+    let cited_windows: BTreeSet<String> = row["checks"]["windows-native-listeners"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|v| v.as_str().unwrap())
+        .map(|v| v.as_str().unwrap().to_string())
         .collect();
-    assert!(all_win_cases.contains(&"Self-test: expected"));
-    let cases: Vec<&str> = all_win_cases
-        .into_iter()
-        .filter(|&c| c != "Self-test: expected")
-        .collect();
-    assert_eq!(cases.len(), throws.len());
-    for case in cases {
-        assert!(throws.iter().any(|m| m.contains(case)), "{case}");
-    }
-    assert!(windows.contains("throw \"Self-test: expected"));
+    assert_eq!(cited_windows, expected_windows);
 
     let expected_android: BTreeSet<String> =
         sshboss_xtask::upstream_parity::cases_in(&android)
@@ -1353,29 +1338,23 @@ fn test_live_webdav_on_windows_the_watch_window_and_the_s3_drop_case_are_pinned(
     let rust_step = &workflow[rust_start..rust_end];
     assert!(rust_step.contains("SSHBOSS_LIVE_WEBDAV: \"1\""));
 
-    let audit = read_repo("tools/check_windows_native_listeners.ps1");
+    let audit = read_repo("crates/sshboss-xtask/src/windows_native_listeners.rs");
     for needle in [
-        "[double]$Watch = 0",
-        "function Get-ProcessTree",
-        "Start-Sleep -Milliseconds 250",
-        "over $samples sample(s)",
-        "[switch]$LateChild",
-        "[switch]$LateStart",
-        "-Watch 8",
+        "watch_seconds: f64",
+        "windows_process_tree",
+        "Duration::from_millis(250)",
+        "over {samples} sample(s)",
+        "--late-child",
+        "--late-start",
+        "8.0,",
         "late.port.go",
-        "Assert-GuiListeners -ProcessId $ProcessId -ConfigDir $ConfigDir -Watch $Watch",
+        "audit_gui_listeners_with(pid, config_dir, watch_seconds, &mut env)",
     ] {
         assert!(audit.contains(needle), "{needle}");
     }
     assert_eq!(
-        audit
-            .matches("Get-NetTCPConnection -State Listen -OwningProcess")
-            .count(),
-        2
-    );
-    assert_eq!(
-        read_repo("tools/windows_container_gui_smoke.ps1")
-            .matches("-ConfigDir $configDir -Watch 3")
+        read_repo("crates/sshboss-xtask/src/windows_container_gui_smoke.rs")
+            .matches("&config_dir,\n        3.0,")
             .count(),
         3
     );
@@ -3115,23 +3094,22 @@ fn test_the_synchronize_acknowledgement_is_pinned() {
 
 #[test]
 fn test_the_kerberos_expired_ticket_and_cross_realm_case_is_pinned() {
-    let script = read_repo("tools/live_kerberos_ci.sh");
+    let script = read_repo("crates/sshboss-xtask/src/live_kerberos_ci.rs");
     for needle in [
-        "partner_realm=PARTNER.TEST",
-        "untrusted_realm=UNTRUSTED.TEST",
-        "kadmin.local -r \"$partner_realm\" -q \"addprinc -pw $xrealm_pw krbtgt/$realm@$partner_realm\"",
-        "kadmin.local -r \"$realm\" -q \"addprinc -pw $xrealm_pw krbtgt/$realm@$partner_realm\"",
-        "krb5kdc -n -r \"$realm\" -r \"$partner_realm\" -r \"$untrusted_realm\"",
-        "KRB5CCNAME=\"FILE:$root/expired.ccache\" kinit -l 1s -k -t \"$root/user.keytab\"",
-        "export SSHBOSS_KRB_EXPIRED_CACHE=\"FILE:$root/expired.ccache\"",
-        "export SSHBOSS_KRB_PARTNER_CACHE=\"FILE:$root/partner.ccache\"",
-        "export SSHBOSS_KRB_PARTNER_UNMAPPED_CACHE=\"FILE:$root/partner-other.ccache\"",
-        "export SSHBOSS_KRB_UNTRUSTED_CACHE=\"FILE:$root/untrusted.ccache\"",
-        "--test-threads=1",
+        "PARTNER_REALM: &str = \"PARTNER.TEST\"",
+        "UNTRUSTED_REALM: &str = \"UNTRUSTED.TEST\"",
+        "format!(\"addprinc -pw {xrealm_pw} krbtgt/{PRIMARY_REALM}@{PARTNER_REALM}\")",
+        "\"krb5kdc\"",
+        "\"-l\", \"1s\", \"-k\", \"-t\", &user_keytab",
+        "\"SSHBOSS_KRB_EXPIRED_CACHE\", &expired_ccache",
+        "\"SSHBOSS_KRB_PARTNER_CACHE\", &partner_ccache",
+        "\"SSHBOSS_KRB_PARTNER_UNMAPPED_CACHE\", &partner_other_ccache",
+        "\"SSHBOSS_KRB_UNTRUSTED_CACHE\", &untrusted_ccache",
+        "\"--test-threads=1\"",
     ] {
         assert!(script.contains(needle), "{needle}");
     }
-    assert!(!script.contains("krbtgt/$realm@$untrusted_realm"));
+    assert!(!script.contains("krbtgt/{PRIMARY_REALM}@{UNTRUSTED_REALM}"));
     let rust = read_repo("crates/sshboss-engine/tests/live_kerberos.rs");
     for needle in [
         "async fn live_kerberos_expired_ticket_and_cross_realm_trust()",

@@ -1,8 +1,8 @@
 //! Standalone CLI entrypoint for SSHBoss's pure-Rust loopback test servers
 //! (`dav`, `s3`, `ftp`, `sftp`, `proxy`).
 //!
-//! Used by shell/PowerShell smoke harnesses (`tools/android_emulator_smoke.sh`,
-//! `tools/windows_automation_smoke.ps1`) that run outside a Rust test process.
+//! Used by `sshboss-xtask` smoke harnesses (`android-emulator-smoke`,
+//! `windows-automation-smoke`, `desktop-uri-smoke`) that spawn a child fixture process.
 //! Reads the same `SSHBOSS_TEST_*` environment variables as the retired Python
 //! fixtures, prints `READY <port>` on stdout (flushed), and runs until killed.
 

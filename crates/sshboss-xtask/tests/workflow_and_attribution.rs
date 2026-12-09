@@ -731,13 +731,6 @@ fn test_user_image_guard_executes_and_fails_closed() {
     if !Path::new("/bin/sh").is_file() {
         return;
     }
-    let script =
-        sshboss_xtask::read_text_lf(repo_root().join("tools/android_release_launch_check.sh"))
-            .unwrap();
-    let prefix = script[..script.find("# Android refuses to replace").unwrap()].replace(
-        "application=$(cargo run --locked --quiet -p sshboss-xtask -- android-application-id)",
-        "application=com.example.fixture",
-    );
     for (value, expected) in [("0", 0), ("1", 1), ("", 1)] {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -759,8 +752,13 @@ fn test_user_image_guard_executes_and_fails_closed() {
             root.display(),
             std::env::var("PATH").unwrap_or_default()
         );
-        let out = Command::new("bash")
-            .args(["-c", &prefix])
+        let out = Command::new(env!("CARGO_BIN_EXE_sshboss-xtask"))
+            .args([
+                "android-release-launch-check",
+                "--application-id",
+                "com.example.fixture",
+                "--guard-only",
+            ])
             .current_dir(root)
             .env("PATH", path_env)
             .env("TEST_PROP", value)
@@ -796,7 +794,6 @@ fn test_release_socket_verdicts_execute_against_device_fixtures() {
         ("unreadable-own-socket", "", true, false, false, 1),
         ("stale-row", "0", true, false, true, 1),
     ];
-    let script_path = repo_root().join("tools/android_release_launch_check.sh");
     for (name, prop, own, foreign, survives, expected) in cases {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -806,13 +803,6 @@ fn test_release_socket_verdicts_execute_against_device_fixtures() {
             b"fixture",
         )
         .unwrap();
-        let cargo_stub = root.join("cargo");
-        std::fs::write(
-            &cargo_stub,
-            "#!/bin/sh\ncase \"$*\" in\n  *android-application-id*) echo com.example.fixture ;;\n  *) exit 0 ;;\nesac\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&cargo_stub, std::fs::Permissions::from_mode(0o755)).unwrap();
         let adb = root.join("adb");
         std::fs::write(
             &adb,
@@ -820,16 +810,18 @@ fn test_release_socket_verdicts_execute_against_device_fixtures() {
         )
         .unwrap();
         std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let sleep = root.join("sleep");
-        std::fs::write(&sleep, "#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(&sleep, std::fs::Permissions::from_mode(0o755)).unwrap();
         let path_env = format!(
             "{}:{}",
             root.display(),
             std::env::var("PATH").unwrap_or_default()
         );
-        let out = Command::new("bash")
-            .arg(&script_path)
+        let out = Command::new(env!("CARGO_BIN_EXE_sshboss-xtask"))
+            .args([
+                "android-release-launch-check",
+                "--application-id",
+                "com.example.fixture",
+                "--skip-listener-check",
+            ])
             .current_dir(root)
             .env("PATH", path_env)
             .env("TEST_PROP", prop)
@@ -837,6 +829,8 @@ fn test_release_socket_verdicts_execute_against_device_fixtures() {
             .env("TEST_FOREIGN", if foreign { "1" } else { "0" })
             .env("TEST_SURVIVES", if survives { "1" } else { "0" })
             .env("SSHBOSS_REQUIRE_USER_BUILD", "0")
+            .env("SSHBOSS_RELEASE_SETTLE_SECS", "0")
+            .env("SSHBOSS_RELEASE_POLL_SLEEP_MS", "0")
             .output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout);
@@ -1118,13 +1112,16 @@ fn test_a_destination_that_exists_is_answered_202_not_409() {
 #[test]
 fn test_each_attempt_starts_without_the_previous_grant() {
     let driver =
-        sshboss_xtask::read_text_lf(repo_root().join("tools/android_emulator_smoke.sh")).unwrap();
-    let install = driver
-        .find("adb install -r android-artifacts/sshboss-android-debug.apk")
+        sshboss_xtask::read_text_lf(repo_root().join("crates/sshboss-xtask/src/android_smoke.rs"))
+            .unwrap();
+    let fn_tail = &driver[driver.find("pub fn run_android_emulator_smoke").unwrap()..];
+    let install = fn_tail
+        .find("android-artifacts/sshboss-android-debug.apk")
         .unwrap();
-    let uninstall = driver[..install].rfind("adb uninstall \"$application\"").unwrap();
+    let uninstall = fn_tail[..install]
+        .rfind("adb_status_ok(&[\"uninstall\", &application])")
+        .unwrap();
     assert!(uninstall < install);
-    assert!(driver[uninstall..install].contains(">/dev/null 2>&1 || true"));
 }
 
 #[test]
@@ -1148,13 +1145,14 @@ fn test_the_retry_still_resets_the_app_between_the_two_passes() {
             .unwrap();
     assert!(ci_src.contains("for attempt in [1, 2]"));
     let driver =
-        sshboss_xtask::read_text_lf(repo_root().join("tools/android_emulator_smoke.sh")).unwrap();
-    assert!(driver.contains("adb uninstall"));
+        sshboss_xtask::read_text_lf(repo_root().join("crates/sshboss-xtask/src/android_smoke.rs"))
+            .unwrap();
+    assert!(driver.contains("\"uninstall\", &application"));
 }
 
 #[test]
 fn test_no_python_files_or_pyatspi_remain_in_the_repository() {
-    fn walk_py(dir: &Path, found: &mut Vec<PathBuf>) {
+    fn walk_ext(dir: &Path, exts: &[&str], found: &mut Vec<PathBuf>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
         };
@@ -1170,26 +1168,56 @@ fn test_no_python_files_or_pyatspi_remain_in_the_repository() {
                 continue;
             }
             if path.is_dir() {
-                walk_py(&path, found);
-            } else if path.extension().and_then(|s| s.to_str()) == Some("py") {
-                found.push(path);
+                walk_ext(&path, exts, found);
+            } else if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
+                if exts.contains(&ext) {
+                    found.push(path);
+                }
             }
         }
     }
 
     let root = repo_root();
     let mut py_files = Vec::new();
-    walk_py(&root, &mut py_files);
+    walk_ext(&root, &["py"], &mut py_files);
     assert!(
         py_files.is_empty(),
         "Python files must not remain in the repository: {py_files:?}"
     );
 
+    let mut tools_scripts = Vec::new();
+    walk_ext(&root.join("tools"), &["sh", "ps1", "py"], &mut tools_scripts);
+    assert!(
+        tools_scripts.is_empty(),
+        "Shell, PowerShell, and Python scripts under tools/ must be Rust xtask subcommands: {tools_scripts:?}"
+    );
+
+    let script_ext_re = Regex::new(r"\.(?:sh|ps1|py)\b").unwrap();
+    let python_re = Regex::new(r"\bpython3?\b").unwrap();
+    for wf_entry in std::fs::read_dir(root.join(".github/workflows"))
+        .unwrap()
+        .flatten()
+    {
+        let wf_path = wf_entry.path();
+        if wf_path.extension().and_then(|s| s.to_str()) != Some("yml") {
+            continue;
+        }
+        let wf = sshboss_xtask::read_text_lf(&wf_path).unwrap();
+        assert!(
+            !python_re.is_match(&wf),
+            "{} must not invoke inline python/python3",
+            wf_path.display()
+        );
+        assert!(
+            !script_ext_re.is_match(&wf),
+            "{} must not invoke .sh, .ps1, or .py scripts",
+            wf_path.display()
+        );
+    }
+
     let debian_wf =
         sshboss_xtask::read_text_lf(root.join(".github/workflows/debian-build.yml")).unwrap();
     assert!(!debian_wf.contains("python3-pyatspi"));
-    assert!(!debian_wf.contains("desktop_vault_lifecycle_smoke.py"));
-    assert!(!debian_wf.contains("test_native_chooser.py"));
     assert!(debian_wf.contains("desktop-vault-lifecycle-smoke"));
 }
 

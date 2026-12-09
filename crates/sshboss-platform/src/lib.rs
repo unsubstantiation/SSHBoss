@@ -24,6 +24,7 @@ pub mod container_cipher;
 pub mod container_file;
 pub mod gssapi_sys;
 pub mod gui_os;
+pub mod harness_os;
 pub mod terminal;
 pub mod watcher;
 

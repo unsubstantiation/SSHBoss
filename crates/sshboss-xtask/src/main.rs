@@ -2,10 +2,12 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use sshboss_xtask::{
-    android_listeners, android_project, android_signing, android_ui_driver, build_version,
-    cargo_resolution, ci_test_execution, desktop_entry, desktop_vault_smoke, native_listeners,
+    android_listeners, android_project, android_sdk, android_signing, android_smoke,
+    android_ui_driver, build_version, cargo_resolution, ci_test_execution, desktop_entry,
+    desktop_smokes, desktop_uri_smoke, desktop_vault_smoke, live_kerberos_ci, native_listeners,
     platform_conversion, repo_hygiene, repo_root, run_cargo_ci, shared_frontend, translations,
-    upstream_parity, wayland_compatibility, xml_schema,
+    upstream_parity, wayland_compatibility, windows_automation_smoke, windows_container_gui_smoke,
+    windows_native_listeners, xml_schema,
 };
 
 fn usage() -> &'static str {
@@ -18,9 +20,14 @@ Subcommands:
   update-translations [--check] [--root <DIR>]
   install-desktop-entry --prefix <PREFIX> [--destdir <DESTDIR>] --template <FILE>
   android-application-id [--config <FILE>]
+  prepare-android-sdk
   prepare-android-project [--root <DIR>]
   android-release-signing [--generated <DIR>]
+  probe-android-webview-debugging [--tauri-dir <DIR>]
   verify-android-apk [--build-type debug|release] [--abi <ABI> ...] [--root <DIR>]
+  android-emulator-smoke
+  android-release-launch-check [--application-id <PKG>] [--guard-only]
+  android-saf-smoke
   check-build-version [--root <DIR>]
   run-cargo-ci [--require-one-test] <COMMAND> [ARGS...]
   android-emulator-ci <smoke|release|user-release>
@@ -40,6 +47,14 @@ Subcommands:
   check-android-listeners <PACKAGE> [--foreign-listener <PORT>] [--adb <ARG> ...]
   check-native-listeners <PID> <CONFIG_DIR> [--watch <SECONDS>] [--proc-root <DIR>]
   desktop-vault-lifecycle-smoke <GUI_BINARY>
+  desktop-container-gui-smoke
+  desktop-wayland-smoke
+  desktop-uri-smoke [--inside-xvfb] <PREFIX_DIR> <make|cmake>
+  check-shell-upload-manifest <CONFIG_DIR> [EXPECTED_SUFFIX ...]
+  live-kerberos-ci
+  check-windows-native-listeners [--pid <PID> --config-dir <DIR> [--watch <SEC>]] [--self-test]
+  windows-container-gui-smoke --binary <EXE>
+  windows-automation-smoke --binary <EXE> [--module <PATH>] [--client <PATH>] [--timeout-seconds <SEC>]
   check-xml-schema [--require-xmllint] [--root <DIR>]
 "
 }
@@ -48,7 +63,9 @@ fn result_to_code(res: Result<(), String>) -> i32 {
     match res {
         Ok(()) => 0,
         Err(err) => {
-            eprintln!("{err}");
+            if !err.is_empty() {
+                eprintln!("{err}");
+            }
             1
         }
     }
@@ -455,6 +472,31 @@ fn run(args: &[String]) -> i32 {
                 &PathBuf::from(&rest[0]),
             ))
         }
+        "prepare-android-sdk" => result_to_code(android_sdk::run_prepare_android_sdk(rest)),
+        "probe-android-webview-debugging" => {
+            result_to_code(android_sdk::run_probe_webview_debugging_cli(rest))
+        }
+        "android-emulator-smoke" => result_to_code(android_smoke::run_android_emulator_smoke(rest)),
+        "android-release-launch-check" => {
+            result_to_code(android_smoke::run_android_release_launch_check(rest))
+        }
+        "android-saf-smoke" => android_smoke::run_android_saf_smoke(rest),
+        "desktop-container-gui-smoke" => {
+            result_to_code(desktop_smokes::run_desktop_container_gui_smoke(rest))
+        }
+        "desktop-wayland-smoke" => result_to_code(desktop_smokes::run_desktop_wayland_smoke(rest)),
+        "desktop-uri-smoke" => result_to_code(desktop_uri_smoke::run_desktop_uri_smoke(rest)),
+        "check-shell-upload-manifest" => {
+            result_to_code(desktop_smokes::run_check_shell_upload_manifest_cli(rest))
+        }
+        "live-kerberos-ci" => result_to_code(live_kerberos_ci::run_live_kerberos_ci(rest)),
+        "check-windows-native-listeners" => {
+            result_to_code(windows_native_listeners::run_cli(rest))
+        }
+        "windows-container-gui-smoke" => {
+            result_to_code(windows_container_gui_smoke::run_cli(rest))
+        }
+        "windows-automation-smoke" => result_to_code(windows_automation_smoke::run_cli(rest)),
         "check-xml-schema" => result_to_code(xml_schema::run_cli(rest)),
         other => {
             eprintln!("unknown subcommand: {other}\n\n{}", usage());

@@ -1,4 +1,4 @@
-//! Explicit, isolated Linux MIT KDC/OpenSSH fixture; see tools/live_kerberos_ci.sh.
+//! Explicit, isolated Linux MIT KDC/OpenSSH fixture; see crates/sshboss-xtask/src/live_kerberos_ci.rs.
 #![cfg(target_os = "linux")]
 use sshboss_engine::url_and_raw::{connect_ssh_for_shell, parse_site_url, ParsedSiteSpec};
 use std::path::Path;

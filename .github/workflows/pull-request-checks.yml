@@ -172,3 +172,25 @@ jobs:
           export AR_aarch64_linux_android="$toolchain/llvm-ar"
           export NDK_HOME="$ndk"
           cargo xtask run-cargo-ci cargo check --locked --target aarch64-linux-android -p sshboss-tauri --features native-shell
+
+  windows-target:
+    name: Check platform and xtask crates for the Windows target
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: pr-windows-target
+          cache-on-failure: true
+
+      - name: Check Windows-gated modules in platform and xtask
+        run: |
+          set -euo pipefail
+          cargo xtask run-cargo-ci cargo check --locked --target x86_64-pc-windows-gnu -p sshboss-platform -p sshboss-xtask --all-targets
+

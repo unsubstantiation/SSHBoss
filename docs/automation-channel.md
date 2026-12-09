@@ -96,7 +96,7 @@ repository. Both are **unexecuted**: this workspace has neither `pwsh` nor
 
 ## How it is exercised
 
-`tools/windows_automation_smoke.ps1` runs in the Windows workflow after the
+`cargo xtask windows-automation-smoke` runs in the Windows workflow after the
 packaged executable is built. It launches that executable into a disposable
 configuration directory, waits for `.instance-ipc`, and then:
 

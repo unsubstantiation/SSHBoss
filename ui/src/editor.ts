@@ -203,6 +203,7 @@ const editorTheme = EditorView.theme({
     height: '100%',
     backgroundColor: 'transparent',
     color: 'var(--code-text)',
+    fontFamily: 'var(--font-family)',
     fontSize: 'var(--fs-base)',
   },
   '&.cm-focused': { outline: 'none' },

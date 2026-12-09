@@ -95,7 +95,7 @@ appDirectoriesOverride` in the configuration pointing anywhere else.
 
 The emulator harness proves this on the device rather than assuming it. After
 the WebView smoke test writes a marker file through the Rust service,
-`tools/android_emulator_smoke.sh` asks the system package manager for the
+`cargo xtask android-emulator-smoke` asks the system package manager for the
 installed package, enters that package's sandbox (`adb shell run-as`), checks
 the sandbox is `/data/user/0/com.fairuniversal.sshboss`, and looks for the marker
 there. A build installed under another name, or reading another package's
@@ -213,7 +213,7 @@ unarchived artifact named `sshboss-android-release.apk`, and creates no release;
 releases are managed by hand. It then builds an x86-64 debug APK, exercises
 the WebView, Rust IPC and WebDAV transfers on an emulator through the debug
 build's DevTools endpoint, and finally installs the release APK itself with
-`tools/android_release_launch_check.sh`, which proves it starts, keeps running,
+`cargo xtask android-release-launch-check`, which proves it starts, keeps running,
 is not debuggable and installs under the configured application ID - and that
 the running release exposes no `webview_devtools_remote` inspection socket and
 owns no listening TCP socket, loopback or routable, while it is idle. It does
@@ -227,7 +227,7 @@ the check reports a foreign row instead of charging it to the build.
 `user-build` boots a `google_apis_playstore` image, where `ro.debuggable` is 0,
 downloads the APK the signed job uploaded (named for the file itself, because
 `archive: false` makes the file's name the artifact's) and drives it through
-`tools/android_release_launch_check.sh`, reporting the APK's digest first so the
+`cargo xtask android-release-launch-check`, reporting the APK's digest first so the
 verdict is tied to that build rather than to a second one that could differ. It
 needs no secrets and no `environment`, because it signs nothing, and it leaves
 the signed job's image alone: the WebView, Rust IPC, WebDAV and backup suites'
@@ -288,7 +288,7 @@ provider behaves the same way, and the emulator's provider is the one case where
 a document id happens to spell the path - the shapes a third-party provider
 takes are covered by the two host fixtures above and by nothing else.
 
-`tools/android_saf_smoke.sh` closes that gap on hardware you own by starting
+`cargo xtask android-saf-smoke` closes that gap on hardware you own by starting
 from a grant that already exists. It runs on any device or emulator with the app
 installed and a folder already granted, which makes the provider real - whatever
 provider that device's picker handed over - and the run reproducible:
@@ -299,7 +299,7 @@ adb devices                                    # one device, unlocked, trusted
 adb shell mkdir -p /sdcard/Documents/sshboss-saf
 adb push some-file.txt /sdcard/Documents/sshboss-saf/
 # launch the app, add that folder with the local-root switcher's system picker
-cargo xtask run-cargo-ci bash tools/android_saf_smoke.sh
+cargo xtask run-cargo-ci cargo xtask android-saf-smoke
 ```
 
 The suite reads the granted tree back from the service rather than being told a

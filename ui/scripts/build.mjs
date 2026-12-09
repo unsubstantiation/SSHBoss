@@ -76,6 +76,10 @@ fs.copyFileSync(
   path.join(legacyWebDir, 'icon.svg'),
   path.join(distDir, 'icon.svg'),
 );
+fs.copyFileSync(
+  path.join(legacyWebDir, 'InterVariable.ttf'),
+  path.join(distDir, 'InterVariable.ttf'),
+);
 const rawHtml = fs.readFileSync(path.join(legacyWebDir, 'index.html'), 'utf8').replace(/\r\n/g, '\n');
 
 // Inline the dialog controller so the shipped page remains a single HTML
@@ -158,4 +162,4 @@ const distHtml = rawHtml
   .replace(anchor, nativeShim);
 
 fs.writeFileSync(path.join(distDir, 'index.html'), distHtml, 'utf8');
-console.log(`Built ui/dist (sshboss-core.mjs, sshboss-core.iife.js, sshboss-editor.iife.js, index.html, theme.css). Version: ${BUILD_STAMP}`);
+console.log(`Built ui/dist (sshboss-core.mjs, sshboss-core.iife.js, sshboss-editor.iife.js, index.html, theme.css, InterVariable.ttf). Version: ${BUILD_STAMP}`);

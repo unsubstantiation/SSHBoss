@@ -129,7 +129,7 @@ jobs:
             --skip tests::queue_and_gui_xml_records_share_a_lock_and_preserve_existing_log
 
       - name: Exercise isolated Kerberos and SSH delegation
-        run: cargo xtask run-cargo-ci bash tools/live_kerberos_ci.sh
+        run: cargo xtask run-cargo-ci cargo xtask live-kerberos-ci
 
       - name: Validate XML action log against the pinned schema
         run: |
@@ -416,7 +416,7 @@ jobs:
           fi
 
       - name: Exercise portable executable copied from the package
-        run: tools/desktop_container_gui_smoke.sh /usr/bin/sshboss-gui
+        run: cargo xtask desktop-container-gui-smoke /usr/bin/sshboss-gui
 
       - name: Exercise native session editing, backup, restore and rekey
         run: |
@@ -430,14 +430,14 @@ jobs:
       - name: Smoke test the native window on headless Weston
         run: |
           set -euo pipefail
-          # A script and a wrapper rather than an inline body: this step's four
+          # A subcommand and a wrapper rather than an inline body: this step's four
           # refusals were bare `exit 1`s, so whichever of them happened arrived
           # as the runner's generic "Process completed with exit code 1", and the
           # logs that say which one - Weston's own, the client's protocol trace,
           # and the counts of the three requests that make a toplevel a window -
-          # stayed in the job log. The script names each cause, and the wrapper
+          # stayed in the job log. The subcommand names each cause, and the wrapper
           # carries whatever it printed out as an annotation.
-          cargo xtask run-cargo-ci bash -euo pipefail tools/desktop_wayland_smoke.sh /usr/bin/sshboss-gui
+          cargo xtask run-cargo-ci cargo xtask desktop-wayland-smoke /usr/bin/sshboss-gui
 
       - name: Validate per-user Make and CMake vault setup
         run: |
@@ -445,15 +445,17 @@ jobs:
           test_home=$(mktemp -d)
           build_dir=$(mktemp -d)
           trap 'rm -rf "$test_home" "$build_dir"' EXIT
+          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+          export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
           export HOME="$test_home/make home"
           mkdir -p "$HOME"
           make -C source/linux -o all install
-          tools/desktop_container_gui_smoke.sh "$HOME/.local/bin/sshboss-gui" --in-place
+          cargo xtask desktop-container-gui-smoke "$HOME/.local/bin/sshboss-gui" --in-place
           export HOME="$test_home/cmake home"
           mkdir -p "$HOME"
           cmake -S . -B "$build_dir"
           cmake --install "$build_dir"
-          tools/desktop_container_gui_smoke.sh "$HOME/.local/bin/sshboss-gui" --in-place
+          cargo xtask desktop-container-gui-smoke "$HOME/.local/bin/sshboss-gui" --in-place
 
       - name: Run the CTest entries CMake registers
         run: |
@@ -491,9 +493,9 @@ jobs:
           fi
           test -x "$PREFIX_DIR/bin/sshboss-gui"
           test -f "$PREFIX_DIR/share/applications/sshboss.desktop"
-          tools/desktop_container_gui_smoke.sh "$PREFIX_DIR/bin/sshboss-gui" --in-place
+          cargo xtask desktop-container-gui-smoke "$PREFIX_DIR/bin/sshboss-gui" --in-place
           export WEBKIT_DISABLE_COMPOSITING_MODE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 LIBGL_ALWAYS_SOFTWARE=1
-          tools/desktop_uri_smoke.sh "$PREFIX_DIR" make
+          cargo xtask desktop-uri-smoke "$PREFIX_DIR" make
 
       # Separate steps mean this one would be skipped whenever the Make prefix
       # above it fails, so it runs unconditionally: each prefix gets its own
@@ -515,9 +517,9 @@ jobs:
           cmake --install "$build" --prefix "$PREFIX_DIR"
           test -x "$PREFIX_DIR/bin/sshboss-gui"
           test -f "$PREFIX_DIR/share/applications/sshboss.desktop"
-          tools/desktop_container_gui_smoke.sh "$PREFIX_DIR/bin/sshboss-gui" --in-place
+          cargo xtask desktop-container-gui-smoke "$PREFIX_DIR/bin/sshboss-gui" --in-place
           export WEBKIT_DISABLE_COMPOSITING_MODE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 LIBGL_ALWAYS_SOFTWARE=1
-          tools/desktop_uri_smoke.sh "$PREFIX_DIR" cmake
+          cargo xtask desktop-uri-smoke "$PREFIX_DIR" cmake
 
       - name: Smoke test the file-manager actions
         run: |
@@ -537,9 +539,7 @@ jobs:
 
           selection=$(mktemp)
           timeout 60 sshboss-gui --shell-upload "$selection"
-          manifests=$(find "$SSHBOSS_CONFIG_DIR" -path '*shell-manifests/*.json' -print -quit)
-          test -n "$manifests" || { echo "::error::--shell-upload recorded no manifest"; exit 1; }
-          python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert d['items'], d" "$manifests"
+          cargo xtask check-shell-upload-manifest "$SSHBOSS_CONFIG_DIR"
 
           first="$PWD/first file&odd.txt"
           second="$PWD/second*.glob"
@@ -549,8 +549,7 @@ jobs:
           selected=$(printf '%s\n%s' "$first" "$second")
           NAUTILUS_SCRIPT_SELECTED_FILE_PATHS="$selected" \
             timeout 60 "$XDG_DATA_HOME/nautilus/scripts/Upload with SSHBoss"
-          staged=$(find "$SSHBOSS_CONFIG_DIR" -path '*shell-manifests/*.json' -print -quit)
-          python3 -c "import json,sys; d=json.load(open(sys.argv[1])); paths=sorted(i['path'] for i in d['items']); assert len(paths)==2, paths; assert paths[0].endswith('first file&odd.txt'), paths; assert paths[1].endswith('second*.glob'), paths" "$staged"
+          cargo xtask check-shell-upload-manifest "$SSHBOSS_CONFIG_DIR" 'first file&odd.txt' 'second*.glob'
           rm -f "$first" "$second" "$selection"
 
           sshboss-gui --uninstall-shell-integration

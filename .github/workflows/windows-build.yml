@@ -164,17 +164,16 @@ jobs:
         # The vault smoke below calls the audit three times against the real
         # window; this runs the audit's own checks against stand-in processes
         # it starts itself, so a refusal there is the product's and not the
-        # audit's. security.gui-api-token names the gap that remains: the walk
-        # is one call, not a sampling window as the Linux one is.
-        run: ./tools/check_windows_native_listeners.ps1 -SelfTest
+        # audit's.
+        run: cargo xtask check-windows-native-listeners --self-test
 
       - name: Smoke test native vault placement, permissions and unlock
         shell: pwsh
-        run: ./tools/windows_container_gui_smoke.ps1 -Binary "$PWD/target/release/sshboss-gui.exe"
+        run: cargo xtask windows-container-gui-smoke --binary "$PWD/target/release/sshboss-gui.exe"
 
       - name: Run both automation clients against the running window
         shell: pwsh
-        run: ./tools/windows_automation_smoke.ps1 -Binary "$PWD/target/release/sshboss-gui.exe"
+        run: cargo xtask windows-automation-smoke --binary "$PWD/target/release/sshboss-gui.exe"
 
       - name: Smoke test the Explorer action
         shell: pwsh
