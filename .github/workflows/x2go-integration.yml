@@ -5,6 +5,10 @@ on:
     branches: [master]
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -19,6 +23,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: x2go-live-kdrive
+          cache-on-failure: true
       # At ff34541 (run 46815452200) this step consumed the job's whole
       # 30-minute bound and was cancelled inside it, so the KDrive cases never
       # ran and the run's only verdict was "cancelled" - a check that reported
@@ -35,9 +40,13 @@ jobs:
       - name: Update the apt index for the KDrive fixture
         timeout-minutes: 4
         run: |
+          sudo systemctl stop --no-block apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
+          sudo rm -f /var/lib/man-db/auto-update
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -type f ! -name "ubuntu.sources" -delete 2>/dev/null || true
+          sudo sed -i "s|azure.archive.ubuntu.com|archive.ubuntu.com|g" /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || true
           for attempt in 1 2; do
             echo "attempt $attempt: sudo apt-get update -qq"
-            if sudo apt-get update -qq; then break; fi
+            if timeout -k 10 90 sudo apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o DPkg::Lock::Timeout=60 update -qq; then break; fi
             if [ "$attempt" = 2 ]; then exit 1; fi
             echo "::notice::apt index update for the KDrive fixture refused on attempt $attempt; retrying"
           done
@@ -57,8 +66,8 @@ jobs:
           for attempt in 1 2; do
             echo "attempt $attempt: apt-get install the X2Go server, KDrive, sshd and xterm"
             sudo dpkg --configure -a || true
-            if sudo DEBIAN_FRONTEND=noninteractive timeout -k 10 150 apt-get install -y -q \
-                 -o Dpkg::Use-Pty=0 -o APT::Color=0 \
+            if sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a timeout -k 10 150 apt-get install -y -q \
+                 -o Dpkg::Use-Pty=0 -o APT::Color=0 -o Acquire::ForceIPv4=true -o DPkg::Lock::Timeout=60 \
                  -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 \
                  x2goserver x2goserver-xsession x2goserver-x2gokdrive xserver-x2gokdrive dbus-x11 openssh-server xterm xdotool; then break; fi
             if [ "$attempt" = 2 ]; then exit 1; fi
@@ -70,8 +79,8 @@ jobs:
           for attempt in 1 2; do
             echo "attempt $attempt: apt-get install xfce4"
             sudo dpkg --configure -a || true
-            if sudo DEBIAN_FRONTEND=noninteractive timeout -k 10 210 apt-get install -y -q \
-                 -o Dpkg::Use-Pty=0 -o APT::Color=0 \
+            if sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a timeout -k 10 210 apt-get install -y -q \
+                 -o Dpkg::Use-Pty=0 -o APT::Color=0 -o Acquire::ForceIPv4=true -o DPkg::Lock::Timeout=60 \
                  -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 \
                  xfce4; then break; fi
             if [ "$attempt" = 2 ]; then exit 1; fi
@@ -93,8 +102,8 @@ jobs:
           SSHBOSS_LIVE_X2GO: '1'
         run: |
           for attempt in 1 2; do
-            echo "attempt $attempt: cargo test -p sshboss-proto --test live_x2go"
-            if cargo test -p sshboss-proto --test live_x2go -- --nocapture; then exit 0; fi
+            echo "attempt $attempt: cargo test --locked -p sshboss-proto --test live_x2go"
+            if cargo test --locked -p sshboss-proto --test live_x2go -- --nocapture; then exit 0; fi
             if [ "$attempt" = 2 ]; then exit 1; fi
             echo "::notice::retried after Exercise KDrive startup, frames, input and recovery refused on attempt $attempt"
           done

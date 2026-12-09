@@ -198,7 +198,8 @@ pub fn run_cargo_ci(args: &[String]) -> i32 {
     let mut stdout = std::io::stdout();
     let mut stderr = std::io::stderr();
     run_cargo_ci_with(args, &mut stdout, &mut stderr, |cmd| {
-        let output = Command::new(&cmd[0])
+        let resolved = sshboss_platform::gui_os::resolve_command_program(&cmd[0]);
+        let output = Command::new(&resolved)
             .args(&cmd[1..])
             .env("CARGO_TERM_COLOR", "never")
             .output()
@@ -340,7 +341,8 @@ pub fn run_android_emulator_ci(root: &Path, args: &[String]) -> i32 {
         }
     };
     run_with_retry(&label, &commands, &env, |command, cmd_env| {
-        Command::new(&command[0])
+        let resolved = sshboss_platform::gui_os::resolve_command_program(&command[0]);
+        Command::new(&resolved)
             .args(&command[1..])
             .envs(cmd_env)
             .status()
@@ -595,5 +597,29 @@ mod tests {
                 }
             );
         }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let bin_dir = tmp.path().join("node");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::write(bin_dir.join("npm"), "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::write(bin_dir.join("npm.cmd"), "@echo off\r\nexit /b 0\r\n").unwrap();
+        std::fs::write(bin_dir.join("cargo.exe"), b"MZ").unwrap();
+        let dirs = vec![bin_dir.clone()];
+        assert_eq!(
+            sshboss_platform::gui_os::resolve_windows_program_in_paths(
+                "npm",
+                &dirs,
+                Some(".COM;.EXE;.BAT;.CMD")
+            ),
+            Some(bin_dir.join("npm.cmd"))
+        );
+        assert_eq!(
+            sshboss_platform::gui_os::resolve_windows_program_in_paths(
+                "cargo",
+                &dirs,
+                Some(".COM;.EXE;.BAT;.CMD")
+            ),
+            Some(bin_dir.join("cargo.exe"))
+        );
     }
 }

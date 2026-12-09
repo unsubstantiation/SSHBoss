@@ -521,7 +521,7 @@ fn test_the_debian_job_runs_the_ctest_entries_cmake_registers() {
     assert!(
         workflow.contains("grep -Fxq \"test --locked --workspace --all-targets\" \"$stubs/invocations\"")
     );
-    assert!(workflow.contains("grep -Fxq \"--prefix ui test\" \"$stubs/invocations\""));
+    assert!(workflow.contains("grep -Fxq -- \"--prefix ui test\" \"$stubs/invocations\""));
 }
 
 #[test]

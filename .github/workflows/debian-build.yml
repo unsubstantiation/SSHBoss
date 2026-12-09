@@ -35,12 +35,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: linux-tests
+          cache-on-failure: true
 
       - name: Install test dependencies
+        timeout-minutes: 10
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get install -y -qq --no-install-recommends \
+          sudo systemctl stop --no-block apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
+          sudo rm -f /var/lib/man-db/auto-update
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -type f ! -name "ubuntu.sources" -delete 2>/dev/null || true
+          sudo sed -i "s|azure.archive.ubuntu.com|archive.ubuntu.com|g" /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || true
+          APT_FLAGS=(-o Acquire::ForceIPv4=true -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120)
+          timeout 120 sudo apt-get "${APT_FLAGS[@]}" update -qq
+          timeout 360 sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get "${APT_FLAGS[@]}" install -y -qq --no-install-recommends \
             cmake pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
             libxml2-utils krb5-kdc krb5-admin-server krb5-user openssh-server
 
@@ -189,12 +196,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: linux-deb-release
+          cache-on-failure: true
 
       - name: Install packaging and smoke-test dependencies
+        timeout-minutes: 10
         run: |
           set -euo pipefail
-          sudo apt-get -o Acquire::Retries=3 update -qq
-          sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get install -y -qq --no-install-recommends \
+          sudo systemctl stop --no-block apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
+          sudo rm -f /var/lib/man-db/auto-update
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -type f ! -name "ubuntu.sources" -delete 2>/dev/null || true
+          sudo sed -i "s|azure.archive.ubuntu.com|archive.ubuntu.com|g" /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || true
+          APT_FLAGS=(-o Acquire::ForceIPv4=true -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120)
+          timeout 120 sudo apt-get "${APT_FLAGS[@]}" update -qq
+          timeout 360 sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get "${APT_FLAGS[@]}" install -y -qq --no-install-recommends \
             build-essential cmake dpkg-dev debhelper pkg-config \
             libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
             desktop-file-utils xdg-utils \
@@ -457,7 +471,7 @@ jobs:
           cmake -S . -B "$build" -DCARGO="$stubs/cargo" -DNPM="$stubs/npm"
           ctest --test-dir "$build" --output-on-failure
           grep -Fxq "test --locked --workspace --all-targets" "$stubs/invocations"
-          grep -Fxq "--prefix ui test" "$stubs/invocations"
+          grep -Fxq -- "--prefix ui test" "$stubs/invocations"
 
       # Unconditional for the same reason as its CMake twin below. When the
       # native-window step fails, a prefix smoke that never ran is no evidence
@@ -470,7 +484,11 @@ jobs:
           stage=$(mktemp -d)
           trap 'rm -rf "$stage"' EXIT
           export PREFIX_DIR="$stage/custom prefix"
-          make -C source/linux install PREFIX="$PREFIX_DIR"
+          if [ -x target/release/sshboss-gui ] && [ -x target/release/sshboss-xtask ] && [ -f source/gui/web/index.html ]; then
+            make -C source/linux -o all install PREFIX="$PREFIX_DIR"
+          else
+            make -C source/linux install PREFIX="$PREFIX_DIR"
+          fi
           test -x "$PREFIX_DIR/bin/sshboss-gui"
           test -f "$PREFIX_DIR/share/applications/sshboss.desktop"
           tools/desktop_container_gui_smoke.sh "$PREFIX_DIR/bin/sshboss-gui" --in-place
@@ -491,7 +509,9 @@ jobs:
           trap 'rm -rf "$stage" "$build"' EXIT
           export PREFIX_DIR="$stage/custom prefix"
           cmake -S . -B "$build" -DCMAKE_INSTALL_PREFIX=/opt/sshboss
-          cmake --build "$build"
+          if [ ! -x target/release/sshboss-gui ] || [ ! -x target/release/sshboss-xtask ] || [ ! -f source/gui/web/index.html ]; then
+            cmake --build "$build"
+          fi
           cmake --install "$build" --prefix "$PREFIX_DIR"
           test -x "$PREFIX_DIR/bin/sshboss-gui"
           test -f "$PREFIX_DIR/share/applications/sshboss.desktop"

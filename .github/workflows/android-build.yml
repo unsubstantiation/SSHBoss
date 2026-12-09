@@ -9,6 +9,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   check:
     name: Android unsigned check
@@ -29,7 +32,7 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
 
       - name: Configure Maven Central mirror to avoid HTTP 429 rate limits
         run: |
@@ -66,6 +69,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: android-check
+          cache-on-failure: true
 
       - name: Build and test the UI
         run: |
@@ -100,7 +104,7 @@ jobs:
           echo "applicationId: $(cargo xtask android-application-id)"
 
       - name: Cache Android SDK
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.android
@@ -124,7 +128,7 @@ jobs:
         run: cargo xtask run-cargo-ci cargo xtask verify-android-apk --build-type debug
 
       - name: Build loopback test server for emulator smoke
-        run: cargo xtask run-cargo-ci cargo build -p sshboss-test-support --bin sshboss-test-server
+        run: cargo xtask run-cargo-ci cargo build --locked -p sshboss-test-support --bin sshboss-test-server
 
       - name: Enable emulator acceleration
         run: |
@@ -165,7 +169,7 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
 
       - name: Configure Maven Central mirror to avoid HTTP 429 rate limits
         run: |
@@ -202,6 +206,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: android-release
+          cache-on-failure: true
 
       - name: Build and test the UI
         run: |
@@ -236,7 +241,7 @@ jobs:
           echo "applicationId: $(cargo xtask android-application-id)"
 
       - name: Cache Android SDK
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.android
@@ -404,7 +409,7 @@ jobs:
         run: cargo xtask run-cargo-ci cargo xtask verify-android-apk --build-type debug --abi x86_64
 
       - name: Build loopback test server for emulator smoke
-        run: cargo xtask run-cargo-ci cargo build -p sshboss-test-support --bin sshboss-test-server
+        run: cargo xtask run-cargo-ci cargo build --locked -p sshboss-test-support --bin sshboss-test-server
 
       # The one live case this host can run for the SCP row: the host step
       # above skips every live_ case, so the row cited no Android evidence
@@ -461,6 +466,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-user-build
+          cache-on-failure: true
 
       - name: Download the signed release APK
         uses: actions/download-artifact@v7

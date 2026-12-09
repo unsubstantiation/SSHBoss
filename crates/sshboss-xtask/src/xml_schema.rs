@@ -490,11 +490,13 @@ pub fn verify_service_output_xml(xml: &str) -> Result<(), String> {
     let doc = roxmltree::Document::parse(xml).map_err(|e| format!("invalid XML: {e}"))?;
     let mut actions = BTreeSet::new();
     let mut values = Vec::new();
-    for group in doc
-        .descendants()
-        .filter(|n| n.is_element() && n.has_tag_name((SESSION_NS, "group")))
-    {
-        for child in group.children().filter(|c| c.is_element()) {
+    let root = doc.root_element();
+    for child in root.children().filter(|c| c.is_element()) {
+        if child.has_tag_name((SESSION_NS, "group")) {
+            for op in child.children().filter(|c| c.is_element()) {
+                actions.insert(op.tag_name().name().to_string());
+            }
+        } else {
             actions.insert(child.tag_name().name().to_string());
         }
     }
@@ -695,6 +697,14 @@ mod tests {
   </group>
 </session>"#;
         verify_service_output_xml(service_sample).unwrap();
+
+        let ungrouped_service_sample = r#"<?xml version="1.0" encoding="UTF-8"?>
+<session xmlns="urn:sshboss:session:1.0" start="2026-10-19T10:15:00.000Z">
+  <mkdir><filename value="/direct" /><result success="true" /></mkdir>
+  <upload><filename value="/local" /><destination value="/remote" /><size value="5" /><result success="true" /></upload>
+  <rm><filename value="/old" /><result success="true" /></rm>
+</session>"#;
+        verify_service_output_xml(ungrouped_service_sample).unwrap();
 
         let live_sample = r#"<?xml version="1.0" encoding="UTF-8"?>
 <session xmlns="urn:sshboss:session:1.0" start="2026-10-19T10:15:00.000Z">
