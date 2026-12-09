@@ -97,10 +97,6 @@ jobs:
 
       - name: Check the Android application ID and signing configuration
         run: |
-          cargo xtask run-cargo-ci python3 -m unittest discover -s tools/tests -p test_android_select_saf_folder.py
-          cargo xtask run-cargo-ci python3 -m unittest discover -s tools/tests -p test_android_biometrics.py
-          cargo xtask run-cargo-ci python3 -m unittest discover -s tools/tests -p test_android_saf_smoke.py
-          cargo xtask run-cargo-ci python3 -m unittest discover -s tools/tests -p test_android_pause_during_restore.py
           echo "applicationId: $(cargo xtask android-application-id)"
 
       - name: Cache Android SDK
@@ -237,10 +233,6 @@ jobs:
 
       - name: Check the Android application ID and signing configuration
         run: |
-          cargo xtask run-cargo-ci python3 -m unittest discover -s tools/tests -p test_android_select_saf_folder.py
-          cargo xtask run-cargo-ci python3 -m unittest discover -s tools/tests -p test_android_biometrics.py
-          cargo xtask run-cargo-ci python3 -m unittest discover -s tools/tests -p test_android_saf_smoke.py
-          cargo xtask run-cargo-ci python3 -m unittest discover -s tools/tests -p test_android_pause_during_restore.py
           echo "applicationId: $(cargo xtask android-application-id)"
 
       - name: Cache Android SDK

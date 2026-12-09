@@ -53,8 +53,13 @@ fn stage_fake_tree(tmp: &Path) -> PathBuf {
             .file_name()
             .expect("CARGO_BIN_EXE_sshboss-xtask filename"),
     );
-    std::fs::copy(xtask_bin(), &dst_xtask).unwrap();
-    sshboss_platform::terminal::set_local_permissions(&dst_xtask, 0o755).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(xtask_bin(), &dst_xtask).unwrap();
+    #[cfg(not(unix))]
+    {
+        std::fs::copy(xtask_bin(), &dst_xtask).unwrap();
+        sshboss_platform::terminal::set_local_permissions(&dst_xtask, 0o755).unwrap();
+    }
     tree
 }
 

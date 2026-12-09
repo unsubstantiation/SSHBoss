@@ -51,7 +51,7 @@
 
 ## Chunk 5 boundary tests
 
-**Packaged desktop IPC.** `tools/check_native_listeners.py` (Linux, run against
+**Packaged desktop IPC.** `cargo xtask check-native-listeners` (Linux, run against
 the installed GUI under X11 and again under headless Weston) and
 `tools/check_windows_native_listeners.ps1` (Windows, run against the packaged
 `sshboss-gui.exe` from `tools/windows_container_gui_smoke.ps1`) assert one
@@ -65,7 +65,7 @@ and this paragraph described the tree rule anyway. It now walks
 `/proc/<pid>/task/*/children` to the bottom of the tree, holds a descendant to the
 loopback interface (the window itself to the activation socket alone), samples the
 tree for three seconds as well as at the idle moment, and prints what it audited;
-`tools/tests/test_native_listeners.py` pins the walk against a synthetic `/proc`,
+`crates/sshboss-xtask/tests/native_listeners.rs` pins the walk against a synthetic `/proc`,
 including a grandchild, a cycle and a child that exits mid-walk. The Windows smoke additionally checks that
 a forcibly exited instance leaves no usable endpoint, that a restart publishes a
 fresh token, and that a second launch hands off to the primary and exits instead
@@ -81,7 +81,7 @@ process running as the same user, and they do not place hostile content in the
 WebView.
 
 **Packaged Android surface.** The Android app has no activation socket - its IPC
-is the in-process bridge - so `tools/check_android_listeners.py` requires the
+is the in-process bridge - so `cargo xtask check-android-listeners` requires the
 installed package to own no TCP listener at all while it is idle: once straight
 after launch, and again after the emulator smoke's transfers, tabs and vault
 work ([run 46363650298](https://github.com/unsubstantiation/SSHBoss/actions/runs/46363650298)).

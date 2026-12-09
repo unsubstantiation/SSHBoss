@@ -282,7 +282,7 @@ no physical device has been run against either.
 
 The emulator run above proves the app reaches its own private storage through
 Rust, and it grants a folder on the emulator's external-storage provider through
-DocumentsUI (`tools/android_select_saf_folder.py`) to drive the
+DocumentsUI (`cargo xtask android-select-saf-folder`) to drive the
 `platform.android-saf-*` scenarios. What it cannot say is whether another
 provider behaves the same way, and the emulator's provider is the one case where
 a document id happens to spell the path - the shapes a third-party provider
@@ -299,7 +299,7 @@ adb devices                                    # one device, unlocked, trusted
 adb shell mkdir -p /sdcard/Documents/sshboss-saf
 adb push some-file.txt /sdcard/Documents/sshboss-saf/
 # launch the app, add that folder with the local-root switcher's system picker
-python3 tools/run_cargo_ci.py bash tools/android_saf_smoke.sh
+cargo xtask run-cargo-ci bash tools/android_saf_smoke.sh
 ```
 
 The suite reads the granted tree back from the service rather than being told a
@@ -316,7 +316,7 @@ nobody granting a folder is a fact about the device and not a defect in the
 build; and it never clicks the picker, so it cannot wander into a folder you did
 not choose.
 
-`tools/tests/test_android_saf_smoke.py` keeps it honest without a device. It
+`crates/sshboss-xtask/tests/android_device_harnesses.rs` keeps it honest without a device. It
 checks that every route the harness calls is a real service route, that no write
 escapes the run folder, and that the ledger rows it claims to evidence still
 carry the provider gap - so upgrading a row without updating the suite fails.

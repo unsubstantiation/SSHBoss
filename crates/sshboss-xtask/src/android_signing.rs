@@ -1067,7 +1067,7 @@ android {
         assert!(launch_script.contains("if [[ $ro_debuggable == 1 ]]; then"));
         assert!(!launch_script.contains("foreign_sockets -gt 0 && $ro_debuggable == 1"));
         let match_pos = launch_script.find("webview_devtools_remote_${pid}\\b").unwrap();
-        let listen_pos = launch_script.find("check_android_listeners.py \"$application\"").unwrap();
+        let listen_pos = launch_script.find("check-android-listeners \"$application\"").unwrap();
         let stop_pos = launch_script.find("am force-stop \"$application\"").unwrap();
         assert!(match_pos < listen_pos && listen_pos < stop_pos);
     }

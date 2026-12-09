@@ -1206,11 +1206,11 @@ fn test_the_windows_and_android_tree_audits_the_gui_api_token_row_names_exist() 
     );
     let smoke = read_repo("tools/windows_container_gui_smoke.ps1");
     assert!(smoke.matches("check_windows_native_listeners.ps1").count() >= 3);
-    let android = read_repo("tools/check_android_listeners.py");
+    let android = read_repo("crates/sshboss-xtask/src/android_listeners.rs");
     for needle in [
-        "def processes_with_uid",
-        "'ps', '-A', '-o', 'PID,UID,NAME'",
-        "held by {len(tree)} process(es)",
+        "pub fn processes_with_uid",
+        "\"ps\", \"-A\", \"-o\", \"PID,UID,NAME\"",
+        "held by {tree_len} process(es)",
         "no process on the device holds uid",
     ] {
         assert!(android.contains(needle), "{needle}");
@@ -1280,12 +1280,10 @@ fn test_the_windows_and_android_tree_audits_the_gui_api_token_row_names_exist() 
     }
     assert!(windows.contains("throw \"Self-test: expected"));
 
-    let py_cases_re = Regex::new(r"def (test_[a-z_]+)\(").unwrap();
-    let py_text = read_repo("tools/tests/test_android_listeners.py");
-    let expected_android: BTreeSet<String> = py_cases_re
-        .captures_iter(&py_text)
-        .map(|c| c[1].to_string())
-        .collect();
+    let expected_android: BTreeSet<String> =
+        sshboss_xtask::upstream_parity::cases_in(&android)
+            .into_iter()
+            .collect();
     let cited_android: BTreeSet<String> = row["checks"]["android-listeners"]
         .as_array()
         .unwrap()

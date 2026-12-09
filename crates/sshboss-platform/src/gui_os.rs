@@ -1136,3 +1136,79 @@ mod shell_integration_tests {
         assert!(validate_browser_http_url("http://127.0.0.1:8080/\r\ncalc").is_err());
     }
 }
+
+/// Returns the decimal UID of the current process on Unix, or `"0"` on non-Unix hosts.
+pub fn current_process_uid_decimal() -> String {
+    #[cfg(unix)]
+    {
+        if let Ok(meta) = std::fs::metadata("/proc/self") {
+            let (uid, _, _) = metadata_posix_ids_and_mode(&meta);
+            return uid.to_string();
+        }
+        if let Ok(out) = std::process::Command::new("id").arg("-u").output() {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return s;
+                }
+            }
+        }
+        "0".to_string()
+    }
+    #[cfg(not(unix))]
+    {
+        "0".to_string()
+    }
+}
+
+/// Connects to a filesystem Unix-domain stream socket with `timeout` applied to
+/// both read and write halves, returning `(reader, writer)`.
+pub fn connect_unix_path_stream(
+    path: &Path,
+    timeout: std::time::Duration,
+) -> Result<(Box<dyn std::io::Read + Send>, Box<dyn std::io::Write + Send>), String> {
+    #[cfg(unix)]
+    {
+        let stream = std::os::unix::net::UnixStream::connect(path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let _ = stream.set_read_timeout(Some(timeout));
+        let _ = stream.set_write_timeout(Some(timeout));
+        let reader = stream
+            .try_clone()
+            .map_err(|e| format!("clone unix stream {}: {e}", path.display()))?;
+        Ok((Box::new(reader), Box::new(stream)))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, timeout);
+        Err("Unix domain sockets are only supported on Unix hosts".into())
+    }
+}
+
+/// Connects to a Linux abstract-namespace Unix-domain stream socket with
+/// `timeout` applied to both read and write halves, returning `(reader, writer)`.
+pub fn connect_unix_abstract_stream(
+    abstract_name: &[u8],
+    timeout: std::time::Duration,
+) -> Result<(Box<dyn std::io::Read + Send>, Box<dyn std::io::Write + Send>), String> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::linux::net::SocketAddrExt as _;
+        let addr = std::os::unix::net::SocketAddr::from_abstract_name(abstract_name)
+            .map_err(|e| format!("abstract unix socket address: {e}"))?;
+        let stream = std::os::unix::net::UnixStream::connect_addr(&addr)
+            .map_err(|e| format!("abstract unix socket connect: {e}"))?;
+        let _ = stream.set_read_timeout(Some(timeout));
+        let _ = stream.set_write_timeout(Some(timeout));
+        let reader = stream
+            .try_clone()
+            .map_err(|e| format!("clone abstract unix stream: {e}"))?;
+        Ok((Box::new(reader), Box::new(stream)))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (abstract_name, timeout);
+        Err("unix:abstract sockets are only supported on Linux hosts".into())
+    }
+}
+

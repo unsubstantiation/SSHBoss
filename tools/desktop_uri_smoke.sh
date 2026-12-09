@@ -14,8 +14,8 @@
 # It is a headless runner's claim, not a desktop session's: the selection is
 # read from the same XDG database a session reads, but no compositor, file
 # manager or user preference is involved, and the tools are stubbed by
-# tools/tests/test_desktop_uri_smoke.py to prove this script's logic rather than
-# GIO's.
+# crates/sshboss-xtask/tests/desktop_uri_smoke.rs to prove this script's logic
+# rather than GIO's.
 set -euo pipefail
 
 prefix=${1:?pass the installed prefix}
@@ -111,7 +111,7 @@ grep -q "^$scheme=.*sshboss\.desktop" "$cache" ||
 # - and the answer alone does not say which.
 #
 # The evidence has to be a workflow notice on stdout. This step is a plain `run:`
-# with no wrapper, so unlike the Android scripts - which tools/run_cargo_ci.py
+# with no wrapper, so unlike the Android scripts - which cargo xtask run-cargo-ci
 # turns into up to nine chunked ::error annotations from the child's combined
 # output - nothing printed here reaches an annotation except a workflow command,
 # and the job log lives on a blob host that a reader of the annotations cannot
