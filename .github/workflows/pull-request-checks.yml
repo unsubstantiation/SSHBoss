@@ -54,6 +54,24 @@ jobs:
         with:
           key: pr-workspace
 
+      - name: Bootstrap sshboss-xtask
+        run: |
+          set -uo pipefail
+          out_log=$(mktemp)
+          trap 'rm -f "$out_log"' EXIT
+          if ! cargo build --locked -p sshboss-xtask --all-targets >"$out_log" 2>&1; then
+            cat "$out_log"
+            encoded=$(tail -c 30000 "$out_log" | sed -e 's/%/%25/g' -e 's/\r/%0D/g' | awk '{printf "%s%%0A", $0}')
+            echo "::error title=cargo build --locked -p sshboss-xtask::${encoded:0:3800}"
+            if [ "${#encoded}" -gt 3800 ]; then
+              echo "::error title=cargo build --locked -p sshboss-xtask (2)::${encoded:3800:3800}"
+            fi
+            if [ "${#encoded}" -gt 7600 ]; then
+              echo "::error title=cargo build --locked -p sshboss-xtask (3)::${encoded:7600:3800}"
+            fi
+            exit 101
+          fi
+
       - name: Install build dependencies
         timeout-minutes: 10
         run: |
