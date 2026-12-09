@@ -53,6 +53,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: pr-workspace
+          cache-on-failure: true
 
       - name: Install build dependencies
         timeout-minutes: 10
@@ -149,6 +150,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: pr-android-target
+          cache-on-failure: true
 
       - name: Build and test the UI
         run: |

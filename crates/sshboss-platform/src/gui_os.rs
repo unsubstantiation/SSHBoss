@@ -287,34 +287,153 @@ pub fn default_os_username() -> String {
     "user".to_string()
 }
 
-fn find_program_on_path(name: &str) -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if let Ok(m) = std::fs::metadata(&candidate) {
-                    if (m.permissions().mode() & 0o111) != 0 {
-                        return Some(candidate);
-                    }
-                }
+fn parse_windows_executable_extensions(pathext: Option<&str>) -> Vec<String> {
+    const SPAWNABLE: [&str; 4] = [".com", ".exe", ".bat", ".cmd"];
+    let mut out = Vec::new();
+    if let Some(raw) = pathext {
+        for item in raw.split(';') {
+            let trimmed = item.trim();
+            if trimmed.is_empty() {
+                continue;
             }
-            #[cfg(not(unix))]
-            {
-                return Some(candidate);
+            let normalized = if trimmed.starts_with('.') {
+                trimmed.to_ascii_lowercase()
+            } else {
+                format!(".{}", trimmed.to_ascii_lowercase())
+            };
+            if SPAWNABLE.contains(&normalized.as_str()) && !out.contains(&normalized) {
+                out.push(normalized);
             }
         }
-        #[cfg(windows)]
-        {
-            let exe = dir.join(format!("{name}.exe"));
-            if exe.is_file() {
-                return Some(exe);
+    }
+    for fallback in SPAWNABLE {
+        let s = fallback.to_string();
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    out
+}
+
+/// Resolves `program` against Windows `PATH` directories and `PATHEXT`,
+/// preferring directly spawnable Windows extensions (`.com`, `.exe`, `.bat`,
+/// `.cmd`) and ignoring extensionless POSIX shim files (such as `npm` beside
+/// `npm.cmd` in Node.js installations).
+pub fn resolve_windows_program_in_paths(
+    program: &str,
+    path_dirs: &[PathBuf],
+    pathext: Option<&str>,
+) -> Option<PathBuf> {
+    let trimmed = program.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let exts = parse_windows_executable_extensions(pathext);
+    let p = Path::new(trimmed);
+    let has_sep = trimmed.contains(['/', '\\']);
+    let has_spawnable_ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| {
+            let dot = format!(".{}", e.to_ascii_lowercase());
+            exts.contains(&dot)
+        })
+        .unwrap_or(false);
+
+    let append_ext = |base: &Path, ext: &str| -> PathBuf {
+        let mut os = base.as_os_str().to_os_string();
+        os.push(ext);
+        PathBuf::from(os)
+    };
+
+    if has_sep {
+        if has_spawnable_ext && p.is_file() {
+            return Some(p.to_path_buf());
+        }
+        if !has_spawnable_ext {
+            for ext in &exts {
+                let candidate = append_ext(p, ext);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        if p.is_file() {
+            return Some(p.to_path_buf());
+        }
+        return None;
+    }
+
+    for dir in path_dirs {
+        if has_spawnable_ext {
+            let candidate = dir.join(trimmed);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        } else {
+            for ext in &exts {
+                let candidate = append_ext(&dir.join(trimmed), ext);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
             }
         }
     }
     None
+}
+
+/// Resolves a command name to an executable path suitable for `std::process::Command::new`.
+///
+/// On Unix, `Command::new(program)` natively searches `PATH` via `execvp`.
+/// On Windows, `Command::new("npm")` only probes `.exe` and misses `.cmd`/`.bat`
+/// launchers (such as `npm.cmd` installed alongside an extensionless POSIX `npm`
+/// script), so `PATH` + `PATHEXT` resolution is performed explicitly.
+pub fn resolve_command_program(program: &str) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let dirs: Vec<PathBuf> = std::env::var_os("PATH")
+            .map(|v| std::env::split_paths(&v).collect())
+            .unwrap_or_default();
+        let pathext = std::env::var("PATHEXT").ok();
+        if let Some(found) =
+            resolve_windows_program_in_paths(program, &dirs, pathext.as_deref())
+        {
+            return found;
+        }
+    }
+    PathBuf::from(program)
+}
+
+fn find_program_on_path(name: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    #[cfg(windows)]
+    {
+        let dirs: Vec<PathBuf> = std::env::split_paths(&path_var).collect();
+        let pathext = std::env::var("PATHEXT").ok();
+        return resolve_windows_program_in_paths(name, &dirs, pathext.as_deref());
+    }
+    #[cfg(not(windows))]
+    {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    if let Ok(m) = std::fs::metadata(&candidate) {
+                        if (m.permissions().mode() & 0o111) != 0 {
+                            return Some(candidate);
+                        }
+                    }
+                }
+                #[cfg(not(unix))]
+                {
+                    return Some(candidate);
+                }
+            }
+        }
+        None
+    }
 }
 
 fn validate_browser_http_url(url: &str) -> Result<&str, String> {

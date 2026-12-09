@@ -29,10 +29,28 @@ New-Item -ItemType Directory -Force -Path $appDir, $configDir, $workingDir | Out
 
 $exe = Join-Path $appDir 'sshboss-gui.exe'
 Copy-Item -LiteralPath $Binary -Destination $exe
-$env:SSHBOSS_CONFIG_DIR = $configDir
-$env:USERPROFILE = $workingDir
-$env:APPDATA = Join-Path $root 'appdata'
-New-Item -ItemType Directory -Force -Path $env:APPDATA | Out-Null
+$appDataDir = Join-Path $root 'appdata'
+New-Item -ItemType Directory -Force -Path $appDataDir | Out-Null
+
+function Read-SharedText {
+    param([string]$Path)
+    $stream = [IO.FileStream]::new(
+        $Path,
+        [IO.FileMode]::Open,
+        [IO.FileAccess]::Read,
+        [IO.FileShare]::ReadWrite
+    )
+    try {
+        $reader = [IO.StreamReader]::new($stream)
+        try {
+            return $reader.ReadToEnd()
+        } finally {
+            $reader.Dispose()
+        }
+    } finally {
+        $stream.Dispose()
+    }
+}
 
 function Format-Reply {
     # A red run has to say what the service said. The window's answers carry their
@@ -84,7 +102,19 @@ $endpointFile = Join-Path $configDir '.instance-ipc'
 $app = $null
 $fixture = $null
 try {
-    $app = Start-Process -FilePath $exe -WorkingDirectory $workingDir -PassThru
+    $savedConfigDir = $env:SSHBOSS_CONFIG_DIR
+    $savedUserProfile = $env:USERPROFILE
+    $savedAppData = $env:APPDATA
+    try {
+        $env:SSHBOSS_CONFIG_DIR = $configDir
+        $env:USERPROFILE = $workingDir
+        $env:APPDATA = $appDataDir
+        $app = Start-Process -FilePath $exe -WorkingDirectory $workingDir -PassThru
+    } finally {
+        if ($null -eq $savedConfigDir) { Remove-Item Env:SSHBOSS_CONFIG_DIR -ErrorAction SilentlyContinue } else { $env:SSHBOSS_CONFIG_DIR = $savedConfigDir }
+        if ($null -eq $savedUserProfile) { Remove-Item Env:USERPROFILE -ErrorAction SilentlyContinue } else { $env:USERPROFILE = $savedUserProfile }
+        if ($null -eq $savedAppData) { Remove-Item Env:APPDATA -ErrorAction SilentlyContinue } else { $env:APPDATA = $savedAppData }
+    }
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
     while (-not (Test-Path -LiteralPath $endpointFile)) {
         if ($app.HasExited) {
@@ -142,9 +172,9 @@ try {
     # keeps its files in memory. One file is seeded straight into it so the
     # listing has a name to show; what is under test is the service's own
     # session to it, through the channel, not the fixture.
-    & cargo build -q -p sshboss-test-support --bin sshboss-test-server
+    & cargo build --locked -q -p sshboss-test-support --bin sshboss-test-server
     if ($LASTEXITCODE -ne 0) {
-        throw "cargo build -p sshboss-test-support --bin sshboss-test-server exited $LASTEXITCODE"
+        throw "cargo build --locked -p sshboss-test-support --bin sshboss-test-server exited $LASTEXITCODE"
     }
     $targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $repo 'target' }
     $fixtureBin = Join-Path $targetDir 'debug/sshboss-test-server.exe'
@@ -155,7 +185,7 @@ try {
     Remove-Item Env:SSHBOSS_TEST_PORT -ErrorAction SilentlyContinue
     $fixturePort = $null
     foreach ($attempt in 1..120) {
-        if ((Test-Path -LiteralPath $fixtureOut) -and ((Get-Content -Raw -LiteralPath $fixtureOut) -match 'READY (\d+)')) {
+        if ((Test-Path -LiteralPath $fixtureOut) -and ((Read-SharedText $fixtureOut) -match 'READY (\d+)')) {
             $fixturePort = [int]$Matches[1]
             break
         }
@@ -164,7 +194,7 @@ try {
     }
     if ($null -eq $fixturePort) {
         $fixtureText = ''
-        try { $fixtureText = Get-Content -Raw -LiteralPath $fixtureOut } catch { }
+        try { $fixtureText = Read-SharedText $fixtureOut } catch { }
         throw "The WebDAV fixture did not report READY (exited: $($fixture.HasExited)): $fixtureText"
     }
     $basic = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes('testuser:testpass'))
@@ -293,7 +323,7 @@ public static class Program
 }
 '@ | Set-Content -LiteralPath (Join-Path $project 'Program.cs') -Encoding utf8
 
-    & dotnet run --project $project --configuration Release -- $configDir $fixturePort $workingDir
+    & dotnet run --nologo --project $project --configuration Release -- $configDir $fixturePort $workingDir
     if ($LASTEXITCODE -ne 0) {
         # The program writes `status=`, `vault=`, `open=`, `list=`, `entries=` and
         # `close=` before it decides, and those lines are the difference between a
@@ -303,6 +333,11 @@ public static class Program
     }
     Write-Output '::notice::the .NET client compiled, reached /api/status, and opened, listed and closed a WebDAV session through the channel'
 }
+catch {
+    $escaped = $_.Exception.Message -replace '%', '%25' -replace "`r", '%0D' -replace "`n", '%0A'
+    Write-Output "::error title=Windows automation smoke::$escaped"
+    throw
+}
 finally {
     if ($null -ne $app -and -not $app.HasExited) {
         $app.CloseMainWindow() | Out-Null
@@ -311,4 +346,5 @@ finally {
     if ($null -ne $app) { $app.Dispose() }
     if ($null -ne $fixture -and -not $fixture.HasExited) { $fixture.Kill() }
     if ($null -ne $fixture) { $fixture.Dispose() }
+    Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 }

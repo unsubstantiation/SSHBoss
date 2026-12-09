@@ -3,34 +3,56 @@ on:
   push:
     branches: [master]
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
 jobs:
   export:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             name: linux
           - os: windows-latest
             name: windows
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     env:
-      CARGO_BUILD_JOBS: 2
       SSHBOSS_CROSS_EXPORT_DIR: ${{ github.workspace }}/cross-fixture
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: cross-backup-${{ runner.os }}
+          cache-on-failure: true
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config openssh-client
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! dpkg -s libssl-dev pkg-config openssh-client >/dev/null 2>&1; then
+            sudo systemctl stop --no-block apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
+            sudo rm -f /var/lib/man-db/auto-update
+            sudo find /etc/apt/sources.list.d -maxdepth 1 -type f ! -name "ubuntu.sources" -delete 2>/dev/null || true
+            sudo sed -i "s|azure.archive.ubuntu.com|archive.ubuntu.com|g" /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || true
+            APT_FLAGS=(-o Acquire::ForceIPv4=true -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120)
+            timeout 120 sudo apt-get "${APT_FLAGS[@]}" update -qq
+            timeout 240 sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get "${APT_FLAGS[@]}" install -y -qq --no-install-recommends libssl-dev pkg-config openssh-client
+          fi
       - name: Test journaled restore key publication
         shell: bash
-        run: cargo xtask run-cargo-ci cargo test -p sshboss-engine --lib restored_key_publication_is_exclusive_and_has_no_unjournaled_staging_file -- --nocapture
+        run: cargo xtask run-cargo-ci cargo test --locked -p sshboss-engine --lib restored_key_publication_is_exclusive_and_has_no_unjournaled_staging_file -- --nocapture
       - name: Export disposable encrypted fixture
         shell: bash
-        run: cargo xtask run-cargo-ci cargo test -p sshboss-service --lib cross_os_interchange_export_fixture -- --nocapture
-      - uses: actions/upload-artifact@v4
+        run: cargo xtask run-cargo-ci cargo test --locked -p sshboss-service --lib cross_os_interchange_export_fixture -- --nocapture
+      - uses: actions/upload-artifact@v7
         with:
           name: cross-${{ matrix.name }}
           path: cross-fixture/
@@ -42,25 +64,39 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             source: windows
           - os: windows-latest
             source: linux
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     env:
-      CARGO_BUILD_JOBS: 2
       SSHBOSS_CROSS_IMPORT_DIR: ${{ github.workspace }}/cross-fixture
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: cross-backup-${{ runner.os }}
+          cache-on-failure: true
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
-      - uses: actions/download-artifact@v4
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! dpkg -s libssl-dev pkg-config >/dev/null 2>&1; then
+            sudo systemctl stop --no-block apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
+            sudo rm -f /var/lib/man-db/auto-update
+            sudo find /etc/apt/sources.list.d -maxdepth 1 -type f ! -name "ubuntu.sources" -delete 2>/dev/null || true
+            sudo sed -i "s|azure.archive.ubuntu.com|archive.ubuntu.com|g" /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || true
+            APT_FLAGS=(-o Acquire::ForceIPv4=true -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120)
+            timeout 120 sudo apt-get "${APT_FLAGS[@]}" update -qq
+            timeout 240 sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get "${APT_FLAGS[@]}" install -y -qq --no-install-recommends libssl-dev pkg-config
+          fi
+      - uses: actions/download-artifact@v7
         with:
           name: cross-${{ matrix.source }}
           path: cross-fixture/
       - name: Import, restart, and authenticate restored key
         shell: bash
-        run: cargo xtask run-cargo-ci cargo test -p sshboss-service --lib cross_os_interchange_import_authenticates_after_restart -- --nocapture
+        run: cargo xtask run-cargo-ci cargo test --locked -p sshboss-service --lib cross_os_interchange_import_authenticates_after_restart -- --nocapture

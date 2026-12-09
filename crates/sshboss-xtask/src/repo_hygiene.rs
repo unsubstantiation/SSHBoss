@@ -553,8 +553,7 @@ pub fn check_cargo_lockfile(root: &Path) -> Vec<Finding> {
             "missing".to_string(),
         ));
     } else {
-        let bytes = std::fs::read(&lock).unwrap_or_default();
-        let text = String::from_utf8_lossy(&bytes);
+        let text = crate::read_text_lf(&lock).unwrap_or_default();
         let ver_re = Regex::new(r"(?m)^version = \d+$").unwrap();
         if !ver_re.is_match(&text) || !text.contains("[[package]]") {
             let preview: String = text
@@ -1319,6 +1318,11 @@ mod tests {
         fx.write("debian/rules", "\tcargo test --locked --workspace --all-targets\n");
         fx.write("CMakeLists.txt", "  COMMAND ${CARGO} build --locked --release\n");
         fx.write("source/linux/Makefile", "\t$(CARGO) test --frozen --workspace\n");
+        assert!(check_cargo_lockfile(&fx.root).is_empty());
+        fx.write(
+            "Cargo.lock",
+            "version = 4\r\n\r\n[[package]]\r\nname = \"x\"\r\n",
+        );
         assert!(check_cargo_lockfile(&fx.root).is_empty());
     }
 
