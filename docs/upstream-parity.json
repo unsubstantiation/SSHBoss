@@ -6285,6 +6285,7 @@
           "swap_and_network_rates_need_two_samples_and_reset_safely",
           "custom_blocks_are_nonced_and_cannot_spoof_builtin_readings",
           "outage_threshold_fires_once_and_recovery_clears_it",
+          "derived_scales_aggregates_rates_and_outage_durations",
           "monitor_settings_validate_and_round_trip_privately",
           "timeout_and_probe_safety"
         ],
