@@ -169,9 +169,9 @@ impl UriFixture {
                 .unwrap();
         } else {
             desktop_entry::install_desktop_entry(
+                &repo_root().join("debian/sshboss.desktop"),
                 &prefix.to_string_lossy(),
                 "",
-                &repo_root().join("debian/sshboss.desktop"),
             )
             .unwrap();
         }
