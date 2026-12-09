@@ -184,7 +184,7 @@ pub fn probe_webview_debugging_with<W: Write>(
         }
     };
 
-    let scan = |out: &mut W| -> Result<(), String> {
+    let mut scan = |out: &mut W| -> Result<(), String> {
         let jni = tauri_dir.join("gen/android/app/src/main/jniLibs");
         for lib in walk_matching_files(&jni, &|p| {
             let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");

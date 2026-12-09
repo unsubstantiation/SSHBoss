@@ -336,10 +336,9 @@ fn wait_for_outcome(
     pattern: &str,
     watch_seconds: f64,
 ) -> Result<(), String> {
-    let mut last = "nothing yet".to_string();
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        last = match assert_gui_listeners(pid, config_dir, watch_seconds) {
+        let last = match assert_gui_listeners(pid, config_dir, watch_seconds) {
             Ok(verdict) => verdict,
             Err(err) => err,
         };
