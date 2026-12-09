@@ -931,7 +931,6 @@ fn test_action_inputs_execute_as_independent_sh_commands() {
 #[cfg(unix)]
 #[test]
 fn test_signed_apk_envelope_preserves_bytes_and_rejects_corruption() {
-    use std::io::Write;
     let workflow =
         sshboss_xtask::read_text_lf(repo_root().join(".github/workflows/android-build.yml")).unwrap();
     let digest_command = workflow
@@ -966,12 +965,65 @@ fn test_signed_apk_envelope_preserves_bytes_and_rejects_corruption() {
     std::fs::create_dir_all(&producer).unwrap();
     let apk = producer.join("sshboss-android-release.apk");
     {
-        let file = std::fs::File::create(&apk).unwrap();
-        let mut zip = zip::ZipWriter::new(file);
-        zip.start_file("AndroidManifest.xml", zip::write::SimpleFileOptions::default())
-            .unwrap();
-        zip.write_all(b"fixture, not an installable APK").unwrap();
-        zip.finish().unwrap();
+        let name = b"AndroidManifest.xml";
+        let payload = b"fixture, not an installable APK";
+        let mut crc: u32 = 0xffff_ffff;
+        for &b in payload {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xedb8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        crc = !crc;
+        let len = payload.len() as u32;
+        let nlen = name.len() as u16;
+        let mut archive = Vec::new();
+        archive.extend_from_slice(b"PK\x03\x04");
+        archive.extend_from_slice(&20u16.to_le_bytes());
+        archive.extend_from_slice(&0u16.to_le_bytes());
+        archive.extend_from_slice(&0u16.to_le_bytes());
+        archive.extend_from_slice(&0u16.to_le_bytes());
+        archive.extend_from_slice(&0u16.to_le_bytes());
+        archive.extend_from_slice(&crc.to_le_bytes());
+        archive.extend_from_slice(&len.to_le_bytes());
+        archive.extend_from_slice(&len.to_le_bytes());
+        archive.extend_from_slice(&nlen.to_le_bytes());
+        archive.extend_from_slice(&0u16.to_le_bytes());
+        archive.extend_from_slice(name);
+        archive.extend_from_slice(payload);
+        let cd_offset = archive.len() as u32;
+        archive.extend_from_slice(b"PK\x01\x02");
+        archive.extend_from_slice(&20u16.to_le_bytes());
+        archive.extend_from_slice(&20u16.to_le_bytes());
+        archive.extend_from_slice(&0u16.to_le_bytes());
+        archive.extend_from_slice(&0u16.to_le_bytes());
+        archive.extend_from_slice(&0u16.to_le_bytes());
+        archive.extend_from_slice(&0u16.to_le_bytes());
+        archive.extend_from_slice(&crc.to_le_bytes());
+        archive.extend_from_slice(&len.to_le_bytes());
+        archive.extend_from_slice(&len.to_le_bytes());
+        archive.extend_from_slice(&nlen.to_le_bytes());
+        archive.extend_from_slice(&0u16.to_le_bytes());
+        archive.extend_from_slice(&0u16.to_le_bytes());
+        archive.extend_from_slice(&0u16.to_le_bytes());
+        archive.extend_from_slice(&0u16.to_le_bytes());
+        archive.extend_from_slice(&0u32.to_le_bytes());
+        archive.extend_from_slice(&0u32.to_le_bytes());
+        archive.extend_from_slice(name);
+        let cd_size = (archive.len() as u32) - cd_offset;
+        archive.extend_from_slice(b"PK\x05\x06");
+        archive.extend_from_slice(&0u16.to_le_bytes());
+        archive.extend_from_slice(&0u16.to_le_bytes());
+        archive.extend_from_slice(&1u16.to_le_bytes());
+        archive.extend_from_slice(&1u16.to_le_bytes());
+        archive.extend_from_slice(&cd_size.to_le_bytes());
+        archive.extend_from_slice(&cd_offset.to_le_bytes());
+        archive.extend_from_slice(&0u16.to_le_bytes());
+        std::fs::write(&apk, archive).unwrap();
     }
     let original = std::fs::read(&apk).unwrap();
     let st = Command::new("bash")
@@ -1076,7 +1128,16 @@ fn test_each_attempt_starts_without_the_previous_grant() {
 
 #[test]
 fn test_the_retry_still_resets_the_app_between_the_two_passes() {
-    let (_, commands, _) = build_emulator_ci_plan("smoke", "com.example.fixture").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let tauri_dir = tmp.path().join("crates/sshboss-tauri");
+    std::fs::create_dir_all(&tauri_dir).unwrap();
+    std::fs::write(
+        tauri_dir.join("tauri.conf.json"),
+        "{\"identifier\": \"com.example.fixture\"}\n",
+    )
+    .unwrap();
+    let (_, commands, _) =
+        build_emulator_ci_plan(tmp.path(), "smoke", &BTreeMap::new()).unwrap();
     assert_eq!(
         commands[1],
         vec!["adb", "shell", "pm", "clear", "com.example.fixture"]
