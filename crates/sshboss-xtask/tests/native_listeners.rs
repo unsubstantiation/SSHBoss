@@ -223,6 +223,24 @@ fn test_a_descendant_that_exited_mid_walk_is_not_an_error() {
 }
 
 #[allow(dead_code)]
+fn read_prefixed_line<R: BufRead>(reader: &mut R, prefix: &str) -> String {
+    let mut seen = Vec::new();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let n = reader.read_line(&mut line).unwrap();
+        if n == 0 {
+            panic!("EOF waiting for {prefix:?}; saw {seen:?}");
+        }
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            return rest.to_string();
+        }
+        seen.push(line.clone());
+    }
+}
+
+#[allow(dead_code)]
 fn run_standin_mode(role: &str) {
     match role {
         "descendant" => {
@@ -248,10 +266,11 @@ fn run_standin_mode(role: &str) {
             } else {
                 None
             };
-            let mut child: Option<Child> =
+            let mut child: Option<(Child, BufReader<std::process::ChildStdout>)> =
                 if let Ok(child_host) = std::env::var("SSHBOSS_STANDIN_CHILD_HOST") {
                     let mut c = Command::new(std::env::current_exe().unwrap())
                         .args([
+                            "--quiet",
                             "--exact",
                             "test_a_real_child_on_a_routable_address_fails_the_run",
                             "--nocapture",
@@ -263,13 +282,8 @@ fn run_standin_mode(role: &str) {
                         .spawn()
                         .unwrap();
                     let mut reader = BufReader::new(c.stdout.take().unwrap());
-                    let mut line = String::new();
-                    reader.read_line(&mut line).unwrap();
-                    assert!(
-                        line.starts_with("listening "),
-                        "child never started listening: {line:?}"
-                    );
-                    Some(c)
+                    let _ = read_prefixed_line(&mut reader, "listening ");
+                    Some((c, reader))
                 } else {
                     None
                 };
@@ -278,7 +292,7 @@ fn run_standin_mode(role: &str) {
             std::io::stdout().flush().unwrap();
             let mut b = [0u8; 1];
             let _ = std::io::stdin().read(&mut b);
-            if let Some(mut c) = child.take() {
+            if let Some((mut c, _reader)) = child.take() {
                 drop(c.stdin.take());
                 let _ = c.kill();
                 let _ = c.wait();
@@ -291,6 +305,7 @@ fn run_standin_mode(role: &str) {
 #[cfg(target_os = "linux")]
 struct RunningStandin {
     child: Child,
+    _stdout: BufReader<std::process::ChildStdout>,
     config: tempfile::TempDir,
 }
 
@@ -300,6 +315,7 @@ impl RunningStandin {
         let config = tempfile::tempdir().unwrap();
         let mut cmd = Command::new(std::env::current_exe().unwrap());
         cmd.args([
+            "--quiet",
             "--exact",
             "test_a_real_child_on_a_routable_address_fails_the_run",
             "--nocapture",
@@ -315,18 +331,17 @@ impl RunningStandin {
         }
         let mut child = cmd.spawn().unwrap();
         let mut reader = BufReader::new(child.stdout.take().unwrap());
-        let mut ready = String::new();
-        reader.read_line(&mut ready).unwrap();
-        let port: u16 = ready
-            .trim()
-            .strip_prefix("ready ")
-            .expect("stand-in GUI never started")
+        let port: u16 = read_prefixed_line(&mut reader, "ready ")
             .parse()
             .unwrap();
         let ipc = config.path().join(".instance-ipc");
         std::fs::write(&ipc, format!("127.0.0.1:{port} {}\n", "1".repeat(64))).unwrap();
         sshboss_platform::terminal::set_local_permissions(&ipc, 0o600).unwrap();
-        Self { child, config }
+        Self {
+            child,
+            _stdout: reader,
+            config,
+        }
     }
 
     fn pid(&self) -> u32 {
