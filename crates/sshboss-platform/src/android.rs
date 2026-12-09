@@ -1,6 +1,9 @@
 //! Android-specific app-private filesystem paths and the Storage Access
 //! Framework (`content://`) bridge contract.
 
+#[path = "android_host.rs"]
+pub mod host;
+
 use std::fs::{File, OpenOptions};
 #[cfg(unix)]
 use std::fs::Permissions;

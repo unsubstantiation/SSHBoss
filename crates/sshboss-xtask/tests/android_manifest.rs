@@ -273,64 +273,86 @@ fn test_android_native_bridge_is_copied_and_registered() {
 
     let rust_lib = sshboss_xtask::read_text_lf(root.join("crates/sshboss-tauri/src/lib.rs")).unwrap();
     assert!(rust_lib.contains("commands::sshboss_open_external_uri"));
+    assert!(rust_lib.contains("commands::sshboss_drain_android_intents"));
     let rust_android =
         sshboss_xtask::read_text_lf(root.join("crates/sshboss-tauri/src/android.rs")).unwrap();
     assert!(rust_android.contains("use super::AndroidState;"));
     assert!(rust_android.contains("set_external_uri(bridge.clone())"));
+    assert!(rust_android.contains("SafProviderAdapter::new"));
+    assert!(rust_android.contains("KeystoreEnvelopeAdapter::new"));
+    let rust_host =
+        sshboss_xtask::read_text_lf(root.join("crates/sshboss-platform/src/android_host.rs"))
+            .unwrap();
+    for needle in [
+        "pub fn validate_external_uri(",
+        "pub struct IncomingIntentStore",
+        "pub struct OutgoingExportStore",
+        "pub struct BiometricCredentialStore",
+        "pub fn resolve_saf_document_id(",
+        "let _guard = self.stage_lock.lock().unwrap();",
+    ] {
+        assert!(rust_host.contains(needle), "rust android_host missing {needle}");
+    }
 
     let kotlin = sshboss_xtask::read_text_lf(&copied).unwrap();
+    assert!(
+        kotlin.lines().count() <= 900,
+        "SSHBossAndroidPlugin.kt grew beyond thin OS shim ({} lines)",
+        kotlin.lines().count()
+    );
     for cmd in [
+        "hostPaths",
+        "drainIntents",
+        "showToast",
         "pickTree",
-        "grantedTrees",
-        "listTree",
-        "statUri",
-        "readUri",
-        "readUriChunk",
-        "writeUri",
-        "beginWriteUri",
-        "appendUriChunk",
-        "mkdirUri",
-        "deleteUri",
-        "renameUri",
-        "stageUris",
-        "pendingShares",
-        "acknowledgeShares",
-        "pendingLinks",
-        "acknowledgeLinks",
+        "safGrants",
+        "safChildren",
+        "safStat",
+        "safReadChunk",
+        "safCreateOrTruncate",
+        "safCreateDir",
+        "safAppendChunk",
+        "safDelete",
+        "safRename",
+        "contentMeta",
+        "contentReadChunk",
+        "openExport",
         "openExternalUri",
         "foregroundStart",
         "foregroundUpdate",
         "foregroundStop",
+        "biometricAvailable",
+        "biometricDeleteKey",
+        "biometricCipher",
+        "keystoreEncrypt",
+        "keystoreDecrypt",
+        "readClipboard",
+        "writeClipboard",
     ] {
         assert!(kotlin.contains(&format!("fun {cmd}(")), "missing {cmd}");
     }
     assert!(kotlin.contains("\"rdp\", \"vnc\", \"spice\""));
 
     for cmd in [
-        "grantedTrees",
-        "listTree",
-        "statUri",
-        "readUri",
-        "readUriChunk",
-        "writeUri",
-        "beginWriteUri",
-        "appendUriChunk",
-        "mkdirUri",
-        "deleteUri",
-        "renameUri",
-        "stageUris",
+        "safGrants",
+        "safChildren",
+        "safStat",
+        "safReadChunk",
+        "safCreateOrTruncate",
+        "safCreateDir",
+        "safAppendChunk",
+        "safDelete",
+        "safRename",
+        "contentMeta",
+        "contentReadChunk",
+        "keystoreEncrypt",
+        "keystoreDecrypt",
     ] {
         let body = kotlin_command_body(&kotlin, cmd);
         assert!(body.contains("runIo(invoke,"), "{cmd} missing runIo(invoke,");
     }
-    for cmd in ["readUri", "readUriChunk"] {
-        let body = kotlin_command_body(&kotlin, cmd);
-        assert!(body.find("runIo(invoke,").unwrap() < body.find("resolveDocument(").unwrap());
-    }
     assert!(kotlin.contains("activity.runOnUiThread"));
-    assert!(kotlin.contains("synchronized(stageLock)"));
-    let stage_intent_pos = kotlin.find("private fun stageShareIntent").unwrap();
-    assert!(kotlin[stage_intent_pos..].contains("Thread({"));
+    assert!(kotlin.contains("sshboss_drain_android_intents"));
 }
 
 #[test]

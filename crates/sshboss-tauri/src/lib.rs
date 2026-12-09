@@ -591,6 +591,22 @@ pub mod commands {
         state.android_state().foreground_stop().map_err(|e| e.to_string())?;
         Ok(json!({ "success": true, "running": false }))
     }
+
+    /// Drains newly delivered Android `ACTION_SEND`, `ACTION_SEND_MULTIPLE`, and
+    /// `ACTION_VIEW` intents from the thin Kotlin activity shim into the durable
+    /// Rust incoming-intent store immediately when `onNewIntent` fires.
+    #[tauri::command]
+    pub async fn sshboss_drain_android_intents(
+        state: tauri::State<'_, TauriBridge>,
+    ) -> Result<serde_json::Value, String> {
+        let android = std::sync::Arc::clone(state.android_state());
+        tauri::async_runtime::spawn_blocking(move || {
+            android.drain_pending_intents().map_err(|e| e.to_string())?;
+            Ok(json!({ "success": true }))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
 }
 
 #[cfg(all(feature = "native-shell", target_os = "android"))]
@@ -755,7 +771,8 @@ fn build_native_app_with_bridge(
             commands::sshboss_open_external_uri,
             commands::sshboss_foreground_start,
             commands::sshboss_foreground_update,
-            commands::sshboss_foreground_stop
+            commands::sshboss_foreground_stop,
+            commands::sshboss_drain_android_intents
         ])
 }
 

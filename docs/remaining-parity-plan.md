@@ -616,7 +616,7 @@ A row cites a case through a suite key that names its file. A case in a file no 
 | `sshboss-crypto` | 15 | 0 | 15 (5) |
 | `sshboss-engine` | 261 | 173 | 88 (17) |
 | `sshboss-i18n` | 6 | 6 | 0 (0) |
-| `sshboss-platform` | 100 | 64 | 36 (7) |
+| `sshboss-platform` | 105 | 64 | 41 (8) |
 | `sshboss-proto` | 143 | 63 | 80 (14) |
 | `sshboss-service` | 319 | 306 | 13 (2) |
 | `sshboss-tauri` | 19 | 7 | 12 (2) |
@@ -624,7 +624,7 @@ A row cites a case through a suite key that names its file. A case in a file no 
 | `sshboss-test-support` | 1 | 0 | 1 (1) |
 | `sshboss-types` | 3 | 0 | 3 (1) |
 | `sshboss-xtask` | 402 | 132 | 270 (21) |
-| **Total** | 1303 | 785 | 518 (70) |
+| **Total** | 1308 | 785 | 523 (71) |
 
 ## Cross-cutting release gate
 

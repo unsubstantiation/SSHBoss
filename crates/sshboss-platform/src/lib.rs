@@ -687,7 +687,7 @@ fn saf_rename(
 }
 
 /// Decodes the `%XX` escapes Android writes into a document id (`primary%3A`).
-fn percent_decode_saf(input: &str) -> String {
+pub(crate) fn percent_decode_saf(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
