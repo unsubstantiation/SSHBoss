@@ -44,6 +44,9 @@ REQUIRED_WORKFLOW = 'debian-build.yml'
 
 # A test attribute, not a mention of one. The suite is what this counts.
 RUST_TEST = re.compile(r'#\[(?:tokio::)?test\b')
+# Line continuations inside a `run: |` script join into one command before we
+# inspect its flags and filters.
+LINE_CONTINUATION = re.compile(r'\\\n\s*')
 # `cargo test -p <crates> [filter] ...` - the whole command, so a `--no-run`
 # that follows the crate list is visible.
 CARGO_TEST = re.compile(r'cargo\s+test\b([^\n]*)')
@@ -94,6 +97,7 @@ def executed_crates(root=ROOT):
         # `cargo test` that runs the whole workspace and the check passes
         # while proving nothing.
         text = YAML_COMMENT.sub('', text)
+        text = LINE_CONTINUATION.sub(' ', text)
         for match in CARGO_TEST.finditer(text):
             arguments = match.group(1)
             if '--no-run' in arguments:
@@ -139,7 +143,8 @@ TEST_FUNCTION = re.compile(r'\bfn\s+([A-Za-z_][A-Za-z0-9_]*)')
 FILTER_TOKEN = re.compile(r'^[A-Za-z_][A-Za-z0-9_:]*$')
 # Arguments that consume the next token, so that value is not read as a filter.
 FLAGS_WITH_A_VALUE = {'-p', '--package', '--test', '--lib', '--bin', '--features',
-                      '--test-threads', '--exclude', '--manifest-path', '--target'}
+                      '--test-threads', '--exclude', '--manifest-path', '--target',
+                      '--skip'}
 
 
 def test_names(crate, root=ROOT):
@@ -161,6 +166,7 @@ def focused_filters(root=ROOT):
     found = []
     for workflow in sorted((root / '.github' / 'workflows').glob('*.yml')):
         text = YAML_COMMENT.sub('', workflow.read_text(encoding='utf-8'))
+        text = LINE_CONTINUATION.sub(' ', text)
         for match in CARGO_TEST.finditer(text):
             # A step may continue after the command (`; then exit 0; fi`), and
             # that tail is shell, not arguments.

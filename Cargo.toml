@@ -81,3 +81,21 @@ unsafe_op_in_unsafe_fn = "deny"
 [workspace.lints.clippy]
 dbg_macro = "warn"
 todo = "warn"
+
+# Optimize heavy KDF/crypto dependencies in `cargo test` without altering the
+# `release` or `dev` profiles (`debug_assertions` remains unchanged everywhere).
+[profile.test.package.argon2]
+opt-level = 3
+
+[profile.test.package.aes]
+opt-level = 3
+
+[profile.test.package.aes-gcm]
+opt-level = 3
+
+[profile.test.package.sha2]
+opt-level = 3
+
+[profile.test.package.pbkdf2]
+opt-level = 3
+
