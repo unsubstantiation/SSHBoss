@@ -61,7 +61,7 @@ fn stage_fake_tree(tmp: &Path) -> PathBuf {
 #[test]
 fn test_the_native_application_is_the_only_thing_built_and_installed() {
     let root = repo_root();
-    let workspace = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let workspace = sshboss_xtask::read_text_lf(root.join("Cargo.toml")).unwrap();
     assert!(!workspace.contains("crates/sshboss-cli"));
     assert!(!root.join("crates/sshboss-cli/Cargo.toml").exists());
     assert!(!workspace.contains("crates/sshboss-http"));
@@ -69,15 +69,15 @@ fn test_the_native_application_is_the_only_thing_built_and_installed() {
     assert!(!root.join("crates/sshboss-http").exists());
     assert!(!root.join("debian/sshboss-web.desktop").exists());
 
-    let tauri_toml = std::fs::read_to_string(root.join("crates/sshboss-tauri/Cargo.toml")).unwrap();
+    let tauri_toml = sshboss_xtask::read_text_lf(root.join("crates/sshboss-tauri/Cargo.toml")).unwrap();
     assert!(tauri_toml.contains("name = \"sshboss-gui\""));
     assert!(tauri_toml.contains("native-shell"));
     assert!(tauri_toml.contains("tauri/custom-protocol"));
-    let tauri_main = std::fs::read_to_string(root.join("crates/sshboss-tauri/src/main.rs")).unwrap();
+    let tauri_main = sshboss_xtask::read_text_lf(root.join("crates/sshboss-tauri/src/main.rs")).unwrap();
     assert!(tauri_main.contains("run_native_app(tauri::generate_context!())"));
 
     let tauri_conf: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(root.join("crates/sshboss-tauri/tauri.conf.json")).unwrap(),
+        &sshboss_xtask::read_text_lf(root.join("crates/sshboss-tauri/tauri.conf.json")).unwrap(),
     )
     .unwrap();
     assert!(tauri_conf["app"]["security"]["csp"]
@@ -92,7 +92,7 @@ fn test_the_native_application_is_the_only_thing_built_and_installed() {
     }
 
     for name in ["CMakeLists.txt", "source/linux/Makefile", "debian/rules"] {
-        let text = std::fs::read_to_string(root.join(name)).unwrap();
+        let text = sshboss_xtask::read_text_lf(root.join(name)).unwrap();
         assert!(text.contains("sshboss-tauri"), "{name}");
         assert!(text.contains("target/release/sshboss-gui"), "{name}");
         assert!(!text.contains("sshboss-cli"), "{name}");
@@ -104,14 +104,14 @@ fn test_the_native_application_is_the_only_thing_built_and_installed() {
         ".github/workflows/debian-build.yml",
         ".github/workflows/android-build.yml",
     ] {
-        let text = std::fs::read_to_string(root.join(wf)).unwrap();
+        let text = sshboss_xtask::read_text_lf(root.join(wf)).unwrap();
         assert!(!text.contains("sshboss-cli"), "{wf}");
         assert!(!text.contains("target/release/sshboss.exe"), "{wf}");
         assert!(!text.contains("sshboss-http"), "{wf}");
         assert!(!text.contains("sshboss-web"), "{wf}");
     }
 
-    let desktop = std::fs::read_to_string(root.join("debian/sshboss.desktop")).unwrap();
+    let desktop = sshboss_xtask::read_text_lf(root.join("debian/sshboss.desktop")).unwrap();
     assert_eq!(desktop.matches("[Desktop Entry]").count(), 1);
     assert!(desktop.contains("\nExec=sshboss-gui %u\n"));
     assert!(!desktop.contains("--open-browser"));
@@ -127,14 +127,14 @@ fn test_the_native_application_is_the_only_thing_built_and_installed() {
     assert!(!handlers.contains("x-scheme-handler/https;"));
 
     let windows =
-        std::fs::read_to_string(root.join(".github/workflows/windows-build.yml")).unwrap();
+        sshboss_xtask::read_text_lf(root.join(".github/workflows/windows-build.yml")).unwrap();
     assert!(windows.contains("target/release/sshboss-gui.exe"));
     let upload = &windows[windows.find("Upload the portable application").unwrap()..];
     assert_eq!(upload.matches(".exe").count(), 1);
     assert!(upload.contains("archive: false"));
 
     // Also guard against duplicate top-level JS function declarations in index.html.
-    let page = std::fs::read_to_string(root.join("source/gui/web/index.html")).unwrap();
+    let page = sshboss_xtask::read_text_lf(root.join("source/gui/web/index.html")).unwrap();
     let fn_re = Regex::new(r"(?m)^  (?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(").unwrap();
     let mut declared: BTreeMap<String, usize> = BTreeMap::new();
     for caps in fn_re.captures_iter(&page) {
@@ -175,7 +175,7 @@ fn test_make_install_honors_prefix_and_destdir() {
     );
     let prefix = stage.join("opt/sshboss custom");
     let binary = prefix.join("bin/sshboss-gui");
-    assert_eq!(std::fs::read_to_string(&binary).unwrap(), "stub executable");
+    assert_eq!(sshboss_xtask::read_text_lf(&binary).unwrap(), "stub executable");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -191,7 +191,7 @@ fn test_make_install_honors_prefix_and_destdir() {
     ] {
         assert!(prefix.join(rel).is_file(), "missing {rel}");
     }
-    let desktop = std::fs::read_to_string(prefix.join("share/applications/sshboss.desktop")).unwrap();
+    let desktop = sshboss_xtask::read_text_lf(prefix.join("share/applications/sshboss.desktop")).unwrap();
     assert!(desktop.contains("\nExec=\"/opt/sshboss custom/bin/sshboss-gui\" %u\n"));
     assert!(desktop.contains("\nTryExec=/opt/sshboss custom/bin/sshboss-gui\n"));
     assert!(!desktop.contains(&stage.to_string_lossy().into_owned()));
@@ -259,7 +259,7 @@ fn test_cmake_install_honors_prefix_and_destdir() {
     );
     let prefix = stage.join("opt/sshboss custom");
     let binary = prefix.join("bin/sshboss-gui");
-    assert_eq!(std::fs::read_to_string(&binary).unwrap(), "stub executable");
+    assert_eq!(sshboss_xtask::read_text_lf(&binary).unwrap(), "stub executable");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -275,7 +275,7 @@ fn test_cmake_install_honors_prefix_and_destdir() {
     ] {
         assert!(prefix.join(rel).is_file(), "missing {rel}");
     }
-    let desktop = std::fs::read_to_string(prefix.join("share/applications/sshboss.desktop")).unwrap();
+    let desktop = sshboss_xtask::read_text_lf(prefix.join("share/applications/sshboss.desktop")).unwrap();
     assert!(desktop.contains("\nExec=\"/opt/sshboss custom/bin/sshboss-gui\" %u\n"));
     assert!(desktop.contains("\nTryExec=/opt/sshboss custom/bin/sshboss-gui\n"));
     assert!(!desktop.contains(&stage.to_string_lossy().into_owned()));
@@ -292,7 +292,7 @@ fn test_cmake_install_honors_prefix_and_destdir() {
         .output()
         .unwrap();
     assert!(inst_override.status.success());
-    let override_desktop = std::fs::read_to_string(
+    let override_desktop = sshboss_xtask::read_text_lf(
         stage.join("opt/override prefix/share/applications/sshboss.desktop"),
     )
     .unwrap();
@@ -303,7 +303,7 @@ fn test_cmake_install_honors_prefix_and_destdir() {
 #[test]
 fn test_custom_prefix_desktop_entry_launches_uri_without_path_lookup() {
     let root = repo_root();
-    let template = std::fs::read_to_string(root.join("debian/sshboss.desktop")).unwrap();
+    let template = sshboss_xtask::read_text_lf(root.join("debian/sshboss.desktop")).unwrap();
 
     let rendered = render_desktop_entry(&template, "/opt/custom \"quoted\" %prefix").unwrap();
     assert!(rendered.contains("Exec=/usr/bin/env "));
@@ -442,7 +442,7 @@ int main(int argc, char **argv) {
 
     for _ in 0..50 {
         if out_log.is_file()
-            && !std::fs::read_to_string(&out_log)
+            && !sshboss_xtask::read_text_lf(&out_log)
                 .unwrap_or_default()
                 .is_empty()
         {
@@ -450,14 +450,14 @@ int main(int argc, char **argv) {
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    assert_eq!(std::fs::read_to_string(&out_log).unwrap().trim(), uri);
+    assert_eq!(sshboss_xtask::read_text_lf(&out_log).unwrap().trim(), uri);
 }
 
 #[test]
 fn test_the_windows_job_reports_whether_it_can_create_a_symlink() {
     let root = repo_root();
     let workflow =
-        std::fs::read_to_string(root.join(".github/workflows/windows-build.yml")).unwrap();
+        sshboss_xtask::read_text_lf(root.join(".github/workflows/windows-build.yml")).unwrap();
     let step = workflow
         .split("- name: Record whether this runner can create a symbolic link")
         .nth(1)

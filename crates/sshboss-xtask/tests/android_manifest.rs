@@ -107,22 +107,22 @@ fn application_id_matches_checked_in_tauri_config_and_rejects_invalid_identifier
         "crates/sshboss-xtask/src/android_project.rs",
         "crates/sshboss-xtask/src/android_signing.rs",
     ] {
-        let text = std::fs::read_to_string(root.join(reader)).unwrap();
+        let text = sshboss_xtask::read_text_lf(root.join(reader)).unwrap();
         assert!(!text.contains(EXPECTED), "{reader} repeats {EXPECTED}");
     }
 
     let raw_conf: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&conf_path).unwrap()).unwrap();
+        serde_json::from_str(&sshboss_xtask::read_text_lf(&conf_path).unwrap()).unwrap();
     assert!(raw_conf["app"].get("appDirectoriesOverride").is_none());
     assert!(raw_conf["bundle"]["android"]
         .get("debugApplicationIdSuffix")
         .is_none());
 
-    let docs = std::fs::read_to_string(root.join("docs/android.md")).unwrap();
+    let docs = sshboss_xtask::read_text_lf(root.join("docs/android.md")).unwrap();
     assert!(docs.contains(&format!("/data/user/0/{EXPECTED}")));
     assert!(docs.contains("app_data_dir"));
 
-    let harness = std::fs::read_to_string(root.join("tools/android_emulator_smoke.sh")).unwrap();
+    let harness = sshboss_xtask::read_text_lf(root.join("tools/android_emulator_smoke.sh")).unwrap();
     assert!(harness.contains("android-application-id"));
     assert!(harness.contains("am start -n"));
     assert!(harness.contains("pidof"));
@@ -130,7 +130,7 @@ fn application_id_matches_checked_in_tauri_config_and_rejects_invalid_identifier
     assert!(harness.contains("/data/user/0/$application"));
 
     let plugin =
-        std::fs::read_to_string(root.join("crates/sshboss-tauri/android/SSHBossAndroidPlugin.kt"))
+        sshboss_xtask::read_text_lf(root.join("crates/sshboss-tauri/android/SSHBossAndroidPlugin.kt"))
             .unwrap();
     assert!(plugin.contains(&format!("package {EXPECTED}")));
 
@@ -161,7 +161,7 @@ fn test_android_native_bridge_is_copied_and_registered() {
     );
     assert!(copied.is_file());
 
-    let manifest = std::fs::read_to_string(
+    let manifest = sshboss_xtask::read_text_lf(
         tmp.path()
             .join("crates/sshboss-tauri/gen/android/app/src/main/AndroidManifest.xml"),
     )
@@ -229,7 +229,7 @@ fn test_android_native_bridge_is_copied_and_registered() {
     assert!(!view_schemes.contains("https"));
 
     let url_reg =
-        std::fs::read_to_string(root.join("crates/sshboss-platform/src/url_registration.rs"))
+        sshboss_xtask::read_text_lf(root.join("crates/sshboss-platform/src/url_registration.rs"))
             .unwrap();
     let rust_schemes: BTreeSet<String> = Regex::new(r#""([a-z0-9]+)""#)
         .unwrap()
@@ -249,7 +249,7 @@ fn test_android_native_bridge_is_copied_and_registered() {
         expected_schemes.into_iter().map(String::from).collect()
     );
 
-    let activity = std::fs::read_to_string(
+    let activity = sshboss_xtask::read_text_lf(
         tmp.path().join(
             "crates/sshboss-tauri/gen/android/app/src/main/java/com/fairuniversal/sshboss/MainActivity.kt",
         ),
@@ -259,7 +259,7 @@ fn test_android_native_bridge_is_copied_and_registered() {
     assert!(activity.contains("override fun onResume()"));
     assert!(activity.contains("override fun onWindowFocusChanged(hasFocus: Boolean)"));
 
-    let share_paths = std::fs::read_to_string(
+    let share_paths = sshboss_xtask::read_text_lf(
         tmp.path()
             .join("crates/sshboss-tauri/gen/android/app/src/main/res/xml/sshboss_outgoing_files.xml"),
     )
@@ -269,14 +269,14 @@ fn test_android_native_bridge_is_copied_and_registered() {
     assert!(!share_paths.contains("files-path"));
     assert!(!share_paths.contains("root-path"));
 
-    let rust_lib = std::fs::read_to_string(root.join("crates/sshboss-tauri/src/lib.rs")).unwrap();
+    let rust_lib = sshboss_xtask::read_text_lf(root.join("crates/sshboss-tauri/src/lib.rs")).unwrap();
     assert!(rust_lib.contains("commands::sshboss_open_external_uri"));
     let rust_android =
-        std::fs::read_to_string(root.join("crates/sshboss-tauri/src/android.rs")).unwrap();
+        sshboss_xtask::read_text_lf(root.join("crates/sshboss-tauri/src/android.rs")).unwrap();
     assert!(rust_android.contains("use super::AndroidState;"));
     assert!(rust_android.contains("set_external_uri(bridge.clone())"));
 
-    let kotlin = std::fs::read_to_string(&copied).unwrap();
+    let kotlin = sshboss_xtask::read_text_lf(&copied).unwrap();
     for cmd in [
         "pickTree",
         "grantedTrees",
@@ -340,9 +340,9 @@ fn test_outgoing_share_provider_is_private_and_prepare_is_idempotent() {
     let manifest_path = tmp
         .path()
         .join("crates/sshboss-tauri/gen/android/app/src/main/AndroidManifest.xml");
-    let first = std::fs::read_to_string(&manifest_path).unwrap();
+    let first = sshboss_xtask::read_text_lf(&manifest_path).unwrap();
     prepare_android_project(tmp.path()).unwrap();
-    let second = std::fs::read_to_string(&manifest_path).unwrap();
+    let second = sshboss_xtask::read_text_lf(&manifest_path).unwrap();
     assert_eq!(first, second);
     assert_eq!(second.matches("SSHBossExportProvider").count(), 1);
 

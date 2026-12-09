@@ -31,7 +31,7 @@ const ANDROID_NS: &str = "http://schemas.android.com/apk/res/android";
 
 /// Read and validate the Android `applicationId` from `tauri.conf.json`.
 pub fn application_id(config: &Path) -> Result<String, String> {
-    let raw = std::fs::read_to_string(config)
+    let raw = crate::read_text_lf(config)
         .map_err(|e| format!("failed to read {}: {e}", config.display()))?;
     let parsed: serde_json::Value = serde_json::from_str(&raw)
         .map_err(|e| format!("failed to parse {}: {e}", config.display()))?;
@@ -115,7 +115,7 @@ fn find_main_activities(dir: &Path, out: &mut Vec<PathBuf>) {
 /// and patches to a generated Tauri Android project rooted under `root`.
 pub fn prepare_android_project(root: &Path) -> Result<(), String> {
     let manifest = root.join("crates/sshboss-tauri/gen/android/app/src/main/AndroidManifest.xml");
-    let mut text = std::fs::read_to_string(&manifest)
+    let mut text = crate::read_text_lf(&manifest)
         .map_err(|e| format!("failed to read {}: {e}", manifest.display()))?;
     if text.matches("<application").count() != 1 {
         return Err("Unexpected Tauri Android manifest; review backup policy".to_string());
@@ -320,7 +320,7 @@ pub fn prepare_android_project(root: &Path) -> Result<(), String> {
     if let Some(parent) = plugin_target.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let plugin_body = std::fs::read_to_string(&plugin_source)
+    let plugin_body = crate::read_text_lf(&plugin_source)
         .map_err(|e| format!("failed to read {}: {e}", plugin_source.display()))?;
     std::fs::write(&plugin_target, plugin_body)
         .map_err(|e| format!("failed to write {}: {e}", plugin_target.display()))?;
@@ -332,7 +332,7 @@ pub fn prepare_android_project(root: &Path) -> Result<(), String> {
             gradle.display()
         ));
     }
-    let gradle_text = std::fs::read_to_string(&gradle).map_err(|e| e.to_string())?;
+    let gradle_text = crate::read_text_lf(&gradle).map_err(|e| e.to_string())?;
     if !gradle_text.contains(&format!("applicationId = \"{application}\""))
         && !gradle_text.contains(&format!("applicationId \"{application}\""))
     {
@@ -362,7 +362,7 @@ pub fn prepare_android_project(root: &Path) -> Result<(), String> {
             "The generated MainActivity does not live under the package {application}"
         ));
     }
-    let mut act_text = std::fs::read_to_string(activity).map_err(|e| e.to_string())?;
+    let mut act_text = crate::read_text_lf(activity).map_err(|e| e.to_string())?;
     let needle = "super.onCreate(savedInstanceState)";
     if act_text.matches(needle).count() != 1 {
         return Err("Unexpected Tauri activity; review debug WebView inspection".to_string());

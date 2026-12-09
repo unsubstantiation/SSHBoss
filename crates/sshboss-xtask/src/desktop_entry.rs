@@ -49,7 +49,7 @@ pub fn render_desktop_entry(template: &str, prefix: &str) -> Result<String, Stri
 
 /// Write `<destdir><prefix>/share/applications/sshboss.desktop` with mode `0644`.
 pub fn install_desktop_entry(template: &Path, prefix: &str, destdir: &str) -> Result<(), String> {
-    let raw = std::fs::read_to_string(template)
+    let raw = crate::read_text_lf(template)
         .map_err(|e| format!("failed to read {}: {e}", template.display()))?;
     let content = render_desktop_entry(&raw, prefix)?;
     let destination =

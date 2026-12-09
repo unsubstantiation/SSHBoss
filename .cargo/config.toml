@@ -1,2 +1,2 @@
 [alias]
-xtask = "run --locked -p sshboss-xtask --"
+xtask = "run --locked --quiet -p sshboss-xtask --"

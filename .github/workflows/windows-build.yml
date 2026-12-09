@@ -33,7 +33,6 @@ jobs:
         run: npm ci --no-audit --no-fund
 
       - name: Build and test the TypeScript UI
-        working-directory: ui
         shell: bash
         run: |
           export SOURCE_DATE_EPOCH="$(git show -s --format=%ct)"
@@ -51,24 +50,24 @@ jobs:
             echo "::error::git show did not name the commit epoch (got '${SOURCE_DATE_EPOCH}')"
             exit 1
           }
-          python ../tools/run_cargo_ci.py npm test
+          cargo xtask run-cargo-ci npm --prefix ui test
 
       - name: Exercise selective recovery process-death boundaries
         timeout-minutes: 20
         shell: bash
         run: |
           set -euo pipefail
-          python tools/run_cargo_ci.py --require-one-test cargo test -p sshboss-proto --lib s3::cleanup_sampling_tests::vault_checkpoint_roundtrip_and_lock_failure -- --exact --nocapture
-          python tools/run_cargo_ci.py --require-one-test cargo test -p sshboss-engine --lib restore_journal::tests::selective_material_process_death_after_partial_write_recovers_on_reopen -- --exact --nocapture
-          python tools/run_cargo_ci.py --require-one-test cargo test -p sshboss-engine --lib restore_journal::tests::selective_material_recovery_refuses_unsafe_target_then_retries_idempotently -- --exact --nocapture
-          python tools/run_cargo_ci.py --require-one-test cargo test -p sshboss-service --lib tests::legacy_import_process_death_recovers_service_publication_boundaries -- --exact --nocapture
-          python tools/run_cargo_ci.py --require-one-test cargo test -p sshboss-service --lib tests::legacy_staged_existing_key_metadata_is_tracked_for_rollback -- --exact --nocapture
+          cargo xtask run-cargo-ci --require-one-test cargo test -p sshboss-proto --lib s3::cleanup_sampling_tests::vault_checkpoint_roundtrip_and_lock_failure -- --exact --nocapture
+          cargo xtask run-cargo-ci --require-one-test cargo test -p sshboss-engine --lib restore_journal::tests::selective_material_process_death_after_partial_write_recovers_on_reopen -- --exact --nocapture
+          cargo xtask run-cargo-ci --require-one-test cargo test -p sshboss-engine --lib restore_journal::tests::selective_material_recovery_refuses_unsafe_target_then_retries_idempotently -- --exact --nocapture
+          cargo xtask run-cargo-ci --require-one-test cargo test -p sshboss-service --lib tests::legacy_import_process_death_recovers_service_publication_boundaries -- --exact --nocapture
+          cargo xtask run-cargo-ci --require-one-test cargo test -p sshboss-service --lib tests::legacy_staged_existing_key_metadata_is_tracked_for_rollback -- --exact --nocapture
 
 
       - name: Exercise S3 checkpoint HTTPS regression
         timeout-minutes: 15
         shell: bash
-        run: python tools/run_cargo_ci.py --require-one-test cargo test -p sshboss-proto --test webdav_and_s3 s3_multipart_resumes_from_its_sidecar_and_refuses_a_hidden_completion_failure -- --exact --nocapture
+        run: cargo xtask run-cargo-ci --require-one-test cargo test -p sshboss-proto --test webdav_and_s3 s3_multipart_resumes_from_its_sidecar_and_refuses_a_hidden_completion_failure -- --exact --nocapture
 
 
       - name: Exercise captured upload recovery acceptance
@@ -76,13 +75,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python tools/run_cargo_ci.py --require-one-test cargo test -p sshboss-engine --lib upload_operation::tests::process_death_preserves_capture_and_publication_boundaries -- --exact --nocapture
-          python tools/run_cargo_ci.py --require-one-test cargo test -p sshboss-engine --lib upload_operation::tests::failed_directory_barrier_prevents_network_publication_and_recovers_unknown -- --exact --nocapture
-          python tools/run_cargo_ci.py --require-one-test cargo test -p sshboss-engine --lib upload_operation::tests::wrong_or_missing_live_scope_refuses_before_network_or_state_mutation -- --exact --nocapture
-          python tools/run_cargo_ci.py --require-one-test cargo test -p sshboss-engine --lib upload_operation::tests::indexed_recovery_binds_reopened_record_to_live_session_without_network -- --exact --nocapture
-          python tools/run_cargo_ci.py --require-one-test cargo test -p sshboss-service --lib tests::retained_upload_routes_filter_scope_require_confirmation_and_preserve_unknown -- --exact --nocapture
-          python tools/run_cargo_ci.py --require-one-test cargo test -p sshboss-service --lib tests::retained_upload_retirement_keeps_tombstone_but_frees_capture_and_index -- --exact --nocapture
-          python tools/run_cargo_ci.py --require-one-test cargo test -p sshboss-service --lib tests::captured_upload_queue_reports_publication_and_refuses_unknown_retry -- --exact --nocapture
+          cargo xtask run-cargo-ci --require-one-test cargo test -p sshboss-engine --lib upload_operation::tests::process_death_preserves_capture_and_publication_boundaries -- --exact --nocapture
+          cargo xtask run-cargo-ci --require-one-test cargo test -p sshboss-engine --lib upload_operation::tests::failed_directory_barrier_prevents_network_publication_and_recovers_unknown -- --exact --nocapture
+          cargo xtask run-cargo-ci --require-one-test cargo test -p sshboss-engine --lib upload_operation::tests::wrong_or_missing_live_scope_refuses_before_network_or_state_mutation -- --exact --nocapture
+          cargo xtask run-cargo-ci --require-one-test cargo test -p sshboss-engine --lib upload_operation::tests::indexed_recovery_binds_reopened_record_to_live_session_without_network -- --exact --nocapture
+          cargo xtask run-cargo-ci --require-one-test cargo test -p sshboss-service --lib tests::retained_upload_routes_filter_scope_require_confirmation_and_preserve_unknown -- --exact --nocapture
+          cargo xtask run-cargo-ci --require-one-test cargo test -p sshboss-service --lib tests::retained_upload_retirement_keeps_tombstone_but_frees_capture_and_index -- --exact --nocapture
+          cargo xtask run-cargo-ci --require-one-test cargo test -p sshboss-service --lib tests::captured_upload_queue_reports_publication_and_refuses_unknown_retry -- --exact --nocapture
 
       # The self-contained live WebDAV and proxy cases run against the pure-Rust
       # loopback fixtures in `sshboss-test-support` (`DavTestServer`,
@@ -90,7 +89,9 @@ jobs:
       - name: Run the Rust workspace unit tests
         shell: bash
         run: |
-          python tools/run_cargo_ci.py cargo test --workspace -- \
+          set -euo pipefail
+          cargo xtask run-cargo-ci cargo test --workspace --exclude sshboss-proto --exclude sshboss-engine --exclude sshboss-service
+          cargo xtask run-cargo-ci cargo test -p sshboss-proto -p sshboss-engine -p sshboss-service -- --test-threads=1 \
             --skip s3::cleanup_sampling_tests::vault_checkpoint_roundtrip_and_lock_failure \
             --skip s3_multipart_resumes_from_its_sidecar_and_refuses_a_hidden_completion_failure \
             --skip restore_journal::tests::selective_material_process_death_after_partial_write_recovers_on_reopen \
@@ -108,16 +109,20 @@ jobs:
           SSHBOSS_LIVE_WEBDAV: "1"
           SSHBOSS_LIVE_PROXY: "1"
 
-      # The harness asserts the distribution shape, the locale catalogs, the
-      # parity ledger and the platform scope of every other suite, so it has to
-      # hold on Windows too - three of its suites are cited as Windows evidence
-      # in docs/upstream-parity.json and were flagged "no Windows step runs it"
-      # before this one existed. The cases that describe a POSIX platform (the
-      # Debian installer scripts, Make/CMake install staging, mode bits, procfs)
-      # skip here by design and say why at the skip.
-      - name: Run the Python harness suite
+      # Repository-state gates and distribution checks run through sshboss-xtask
+      # (whose unit and integration suites already executed in `cargo test
+      # --workspace` above), keeping Windows evidence recorded in
+      # docs/upstream-parity.json without invoking Python.
+      - name: Run the xtask repository gates
         shell: bash
-        run: python tools/run_cargo_ci.py python -m unittest discover -s tools/tests -p 'test_*.py'
+        run: |
+          set -euo pipefail
+          cargo xtask run-cargo-ci cargo xtask check-upstream-parity
+          cargo xtask run-cargo-ci cargo xtask check-repo-hygiene
+          cargo xtask run-cargo-ci cargo xtask check-platform-conversion
+          cargo xtask run-cargo-ci cargo xtask check-wayland-compatibility
+          cargo xtask run-cargo-ci cargo xtask check-ci-test-execution
+          cargo xtask run-cargo-ci cargo xtask check-shared-frontend
 
       - name: Record whether this runner can create a symbolic link
         shell: pwsh
@@ -146,7 +151,7 @@ jobs:
 
       - name: Build the portable Tauri application
         shell: bash
-        run: python tools/run_cargo_ci.py cargo build --release -p sshboss-tauri --features native-shell
+        run: cargo xtask run-cargo-ci cargo build --release -p sshboss-tauri --features native-shell
 
       - name: Self-test the Windows listener audit against stand-in processes
         shell: pwsh
@@ -230,7 +235,7 @@ jobs:
       - name: Record Cargo dependency resolution
         if: ${{ always() && hashFiles('Cargo.lock') != '' }}
         shell: bash
-        run: python tools/record_cargo_resolution.py
+        run: cargo xtask record-cargo-resolution
 
       - name: Upload Cargo dependency resolution
         if: ${{ always() && hashFiles('target/dependency-resolution/resolution.json') != '' }}

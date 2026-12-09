@@ -3,8 +3,9 @@ name: Pull request checks
 # The only workflow allowed to run on a pull request, and deliberately the
 # smallest one that can still catch what master kept catching: a branch that had
 # never been compiled. Every other workflow is pinned to pushes to master by
-# tools/tests/test_workflow_triggers.py, and that pin exists because those
-# workflows carry signing keys, artifact publication and protected environments.
+# crates/sshboss-xtask/tests/workflow_and_attribution.rs, and that pin exists
+# because those workflows carry signing keys, artifact publication and protected
+# environments.
 #
 # This one carries none of that. It has no secrets, a read-only token, no
 # environment, no artifact upload and no release step, so a fork's code can run
@@ -57,7 +58,7 @@ jobs:
         timeout-minutes: 10
         run: |
           set -euo pipefail
-          python3 tools/run_cargo_ci.py bash -exc '
+          cargo xtask run-cargo-ci bash -exc '
             sudo systemctl stop --no-block apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
             sudo rm -f /var/lib/man-db/auto-update
             sudo find /etc/apt/sources.list.d -maxdepth 1 -type f ! -name "ubuntu.sources" -delete 2>/dev/null || true
@@ -70,7 +71,7 @@ jobs:
 
       # The two commands the Debian job runs, for the same reason: a branch that
       # fails one of them should fail here, before it is merged, rather than in
-      # the master run that follows the merge. `run_cargo_ci.py` is what turns a
+      # the master run that follows the merge. `cargo xtask run-cargo-ci` turns a
       # failure into annotations a reader can act on.
       # The service crate's live cases run against in-process Rust loopback
       # fixtures in `sshboss-test-support` (`SftpTestServer`, `DavTestServer`,
@@ -98,14 +99,18 @@ jobs:
           RUST_MIN_STACK: "16777216"
         run: |
           set -euo pipefail
-          python3 tools/run_cargo_ci.py cargo test -p sshboss-platform -p sshboss-types -p sshboss-i18n -p sshboss-crypto -p sshboss-proto -p sshboss-engine -p sshboss-terminal -p sshboss-tauri -p sshboss-test-support -p sshboss-xtask -- --nocapture
-          python3 tools/run_cargo_ci.py cargo test -p sshboss-service -- --nocapture
+          cargo xtask run-cargo-ci cargo test -p sshboss-platform -p sshboss-types -p sshboss-i18n -p sshboss-crypto -p sshboss-terminal -p sshboss-tauri -p sshboss-test-support -p sshboss-xtask -- --nocapture
+          cargo xtask run-cargo-ci cargo test -p sshboss-proto -p sshboss-engine -p sshboss-service -- --nocapture --test-threads=1
 
-      - name: Check the parity ledger and its repo-state suites
+      - name: Check the parity ledger and repository gates
         run: |
           set -euo pipefail
-          python3 tools/run_cargo_ci.py python3 tools/check_upstream_parity.py
-          python3 tools/run_cargo_ci.py python3 -m unittest discover -s tools/tests -p 'test_*.py'
+          cargo xtask run-cargo-ci cargo xtask check-upstream-parity
+          cargo xtask run-cargo-ci cargo xtask check-repo-hygiene
+          cargo xtask run-cargo-ci cargo xtask check-platform-conversion
+          cargo xtask run-cargo-ci cargo xtask check-wayland-compatibility
+          cargo xtask run-cargo-ci cargo xtask check-ci-test-execution
+          cargo xtask run-cargo-ci cargo xtask check-shared-frontend
 
   # The Android job compiles the Android target only on master, and nothing
   # from PR #206 had reached a compiler when that merged (audit 80f5367, F2).
@@ -129,12 +134,6 @@ jobs:
           cache: "npm"
           cache-dependency-path: ui/package-lock.json
 
-      - name: Build and test the UI
-        run: |
-          set -euo pipefail
-          npm ci --prefix ui --no-audit --no-fund
-          python3 tools/run_cargo_ci.py npm --prefix ui test
-
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
@@ -142,6 +141,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: pr-android-target
+
+      - name: Build and test the UI
+        run: |
+          set -euo pipefail
+          npm ci --prefix ui --no-audit --no-fund
+          cargo xtask run-cargo-ci npm --prefix ui test
 
       - name: Check the GUI crate for the Android target
         run: |
@@ -156,4 +161,4 @@ jobs:
           export CC_aarch64_linux_android="$toolchain/aarch64-linux-android24-clang"
           export AR_aarch64_linux_android="$toolchain/llvm-ar"
           export NDK_HOME="$ndk"
-          python3 tools/run_cargo_ci.py cargo check --locked --target aarch64-linux-android -p sshboss-tauri --features native-shell
+          cargo xtask run-cargo-ci cargo check --locked --target aarch64-linux-android -p sshboss-tauri --features native-shell

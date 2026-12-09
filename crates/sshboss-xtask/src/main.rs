@@ -2,7 +2,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use sshboss_xtask::{
-    android_project, android_signing, build_version, desktop_entry, repo_root, translations,
+    android_project, android_signing, build_version, cargo_resolution, ci_test_execution,
+    desktop_entry, platform_conversion, repo_hygiene, repo_root, run_cargo_ci, shared_frontend,
+    translations, upstream_parity, wayland_compatibility,
 };
 
 fn usage() -> &'static str {
@@ -19,17 +21,40 @@ Subcommands:
   android-release-signing [--generated <DIR>]
   verify-android-apk [--build-type debug|release] [--abi <ABI> ...] [--root <DIR>]
   check-build-version [--root <DIR>]
+  run-cargo-ci [--require-one-test] <COMMAND> [ARGS...]
+  android-emulator-ci <smoke|release|user-release>
+  record-cargo-resolution [--output <DIR>]
+  review-cargo-resolutions --commit <SHA> --input <PLATFORM> <DIR> <RUN_ID> ...
+  check-shared-frontend [--root <DIR>]
+  check-ci-test-execution [--root <DIR>]
+  check-platform-conversion [--list]
+  check-wayland-compatibility [--list]
+  check-repo-hygiene
+  check-upstream-parity [--write-report] [--require-full] [--list-gaps] [--upstream-script <PATH> --upstream-header <PATH>]
+  uncitable-rust-cases [--all] [--limit <N>]
+  report-test-evidence [--root <DIR>] [--json]
 "
 }
 
-fn run(args: &[String]) -> Result<(), String> {
+fn result_to_code(res: Result<(), String>) -> i32 {
+    match res {
+        Ok(()) => 0,
+        Err(err) => {
+            eprintln!("{err}");
+            1
+        }
+    }
+}
+
+fn run(args: &[String]) -> i32 {
     let Some((sub, rest)) = args.split_first() else {
-        return Err(usage().to_string());
+        eprint!("{}", usage());
+        return 2;
     };
     match sub.as_str() {
         "-h" | "--help" | "help" => {
             print!("{}", usage());
-            Ok(())
+            0
         }
         "compile-translations" => {
             let mut check = false;
@@ -40,14 +65,20 @@ fn run(args: &[String]) -> Result<(), String> {
                     "--check" => check = true,
                     "--root" => {
                         i += 1;
-                        let val = rest.get(i).ok_or("--root requires a path")?;
+                        let Some(val) = rest.get(i) else {
+                            eprintln!("--root requires a path");
+                            return 2;
+                        };
                         root = PathBuf::from(val);
                     }
-                    other => return Err(format!("unknown compile-translations flag: {other}")),
+                    other => {
+                        eprintln!("unknown compile-translations flag: {other}");
+                        return 2;
+                    }
                 }
                 i += 1;
             }
-            translations::run_compile_translations(&root, check)
+            result_to_code(translations::run_compile_translations(&root, check))
         }
         "build-unified-locales" => {
             let mut check = false;
@@ -58,14 +89,20 @@ fn run(args: &[String]) -> Result<(), String> {
                     "--check" => check = true,
                     "--root" => {
                         i += 1;
-                        let val = rest.get(i).ok_or("--root requires a path")?;
+                        let Some(val) = rest.get(i) else {
+                            eprintln!("--root requires a path");
+                            return 2;
+                        };
                         root = PathBuf::from(val);
                     }
-                    other => return Err(format!("unknown build-unified-locales flag: {other}")),
+                    other => {
+                        eprintln!("unknown build-unified-locales flag: {other}");
+                        return 2;
+                    }
                 }
                 i += 1;
             }
-            translations::run_build_unified_locales(&root, check)
+            result_to_code(translations::run_build_unified_locales(&root, check))
         }
         "update-translations" => {
             let mut check = false;
@@ -76,14 +113,20 @@ fn run(args: &[String]) -> Result<(), String> {
                     "--check" => check = true,
                     "--root" => {
                         i += 1;
-                        let val = rest.get(i).ok_or("--root requires a path")?;
+                        let Some(val) = rest.get(i) else {
+                            eprintln!("--root requires a path");
+                            return 2;
+                        };
                         root = PathBuf::from(val);
                     }
-                    other => return Err(format!("unknown update-translations flag: {other}")),
+                    other => {
+                        eprintln!("unknown update-translations flag: {other}");
+                        return 2;
+                    }
                 }
                 i += 1;
             }
-            translations::run_update_translations(&root, check)
+            result_to_code(translations::run_update_translations(&root, check))
         }
         "install-desktop-entry" => {
             let mut prefix: Option<String> = None;
@@ -94,32 +137,46 @@ fn run(args: &[String]) -> Result<(), String> {
                 match rest[i].as_str() {
                     "--prefix" => {
                         i += 1;
-                        prefix = Some(
-                            rest.get(i)
-                                .ok_or("--prefix requires a value")?
-                                .to_string(),
-                        );
+                        let Some(v) = rest.get(i) else {
+                            eprintln!("--prefix requires a value");
+                            return 2;
+                        };
+                        prefix = Some(v.to_string());
                     }
                     "--destdir" => {
                         i += 1;
-                        destdir = rest
-                            .get(i)
-                            .ok_or("--destdir requires a value")?
-                            .to_string();
+                        let Some(v) = rest.get(i) else {
+                            eprintln!("--destdir requires a value");
+                            return 2;
+                        };
+                        destdir = v.to_string();
                     }
                     "--template" => {
                         i += 1;
-                        template = Some(PathBuf::from(
-                            rest.get(i).ok_or("--template requires a path")?,
-                        ));
+                        let Some(v) = rest.get(i) else {
+                            eprintln!("--template requires a path");
+                            return 2;
+                        };
+                        template = Some(PathBuf::from(v));
                     }
-                    other => return Err(format!("unknown install-desktop-entry flag: {other}")),
+                    other => {
+                        eprintln!("unknown install-desktop-entry flag: {other}");
+                        return 2;
+                    }
                 }
                 i += 1;
             }
-            let prefix = prefix.ok_or("--prefix is required")?;
-            let template = template.ok_or("--template is required")?;
-            desktop_entry::install_desktop_entry(&template, &prefix, &destdir)
+            let Some(prefix) = prefix else {
+                eprintln!("--prefix is required");
+                return 2;
+            };
+            let Some(template) = template else {
+                eprintln!("--template is required");
+                return 2;
+            };
+            result_to_code(desktop_entry::install_desktop_entry(
+                &template, &prefix, &destdir,
+            ))
         }
         "android-application-id" => {
             let mut config = repo_root().join("crates/sshboss-tauri/tauri.conf.json");
@@ -128,15 +185,29 @@ fn run(args: &[String]) -> Result<(), String> {
                 match rest[i].as_str() {
                     "--config" => {
                         i += 1;
-                        config = PathBuf::from(rest.get(i).ok_or("--config requires a path")?);
+                        let Some(v) = rest.get(i) else {
+                            eprintln!("--config requires a path");
+                            return 2;
+                        };
+                        config = PathBuf::from(v);
                     }
-                    other => return Err(format!("unknown android-application-id flag: {other}")),
+                    other => {
+                        eprintln!("unknown android-application-id flag: {other}");
+                        return 2;
+                    }
                 }
                 i += 1;
             }
-            let id = android_project::application_id(&config)?;
-            println!("{id}");
-            Ok(())
+            match android_project::application_id(&config) {
+                Ok(id) => {
+                    println!("{id}");
+                    0
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            }
         }
         "prepare-android-project" => {
             let mut root = repo_root();
@@ -145,13 +216,20 @@ fn run(args: &[String]) -> Result<(), String> {
                 match rest[i].as_str() {
                     "--root" => {
                         i += 1;
-                        root = PathBuf::from(rest.get(i).ok_or("--root requires a path")?);
+                        let Some(v) = rest.get(i) else {
+                            eprintln!("--root requires a path");
+                            return 2;
+                        };
+                        root = PathBuf::from(v);
                     }
-                    other => return Err(format!("unknown prepare-android-project flag: {other}")),
+                    other => {
+                        eprintln!("unknown prepare-android-project flag: {other}");
+                        return 2;
+                    }
                 }
                 i += 1;
             }
-            android_project::prepare_android_project(&root)
+            result_to_code(android_project::prepare_android_project(&root))
         }
         "android-release-signing" => {
             let root = repo_root();
@@ -161,25 +239,38 @@ fn run(args: &[String]) -> Result<(), String> {
                 match rest[i].as_str() {
                     "--generated" => {
                         i += 1;
-                        generated =
-                            PathBuf::from(rest.get(i).ok_or("--generated requires a path")?);
+                        let Some(v) = rest.get(i) else {
+                            eprintln!("--generated requires a path");
+                            return 2;
+                        };
+                        generated = PathBuf::from(v);
                     }
-                    other => return Err(format!("unknown android-release-signing flag: {other}")),
+                    other => {
+                        eprintln!("unknown android-release-signing flag: {other}");
+                        return 2;
+                    }
                 }
                 i += 1;
             }
-            let configured = android_signing::configure_from_process_env(&generated)?;
-            let rel_keystore = configured
-                .keystore
-                .strip_prefix(&root)
-                .unwrap_or(&configured.keystore);
-            println!(
-                "Release signing configured: alias {:?}, certificate SHA-256 {}, keystore {}",
-                configured.alias,
-                configured.digest,
-                rel_keystore.display()
-            );
-            Ok(())
+            match android_signing::configure_from_process_env(&generated) {
+                Ok(configured) => {
+                    let rel_keystore = configured
+                        .keystore
+                        .strip_prefix(&root)
+                        .unwrap_or(&configured.keystore);
+                    println!(
+                        "Release signing configured: alias {:?}, certificate SHA-256 {}, keystore {}",
+                        configured.alias,
+                        configured.digest,
+                        rel_keystore.display()
+                    );
+                    0
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            }
         }
         "verify-android-apk" => {
             let mut build_type = "debug".to_string();
@@ -190,9 +281,13 @@ fn run(args: &[String]) -> Result<(), String> {
                 match rest[i].as_str() {
                     "--build-type" => {
                         i += 1;
-                        let val = rest.get(i).ok_or("--build-type requires debug|release")?;
+                        let Some(val) = rest.get(i) else {
+                            eprintln!("--build-type requires debug|release");
+                            return 2;
+                        };
                         if val != "debug" && val != "release" {
-                            return Err(format!("invalid --build-type: {val}"));
+                            eprintln!("invalid --build-type: {val}");
+                            return 2;
                         }
                         build_type = val.clone();
                     }
@@ -206,16 +301,27 @@ fn run(args: &[String]) -> Result<(), String> {
                     }
                     "--root" => {
                         i += 1;
-                        root = PathBuf::from(rest.get(i).ok_or("--root requires a path")?);
+                        let Some(v) = rest.get(i) else {
+                            eprintln!("--root requires a path");
+                            return 2;
+                        };
+                        root = PathBuf::from(v);
                     }
-                    other => return Err(format!("unknown verify-android-apk flag: {other}")),
+                    other => {
+                        eprintln!("unknown verify-android-apk flag: {other}");
+                        return 2;
+                    }
                 }
                 i += 1;
             }
             if abis.is_empty() {
                 abis = vec!["aarch64".to_string(), "x86_64".to_string()];
             }
-            android_signing::verify_built_android_apks(&root, &build_type, &abis)
+            result_to_code(android_signing::verify_built_android_apks(
+                &root,
+                &build_type,
+                &abis,
+            ))
         }
         "check-build-version" => {
             let mut root = repo_root();
@@ -224,25 +330,108 @@ fn run(args: &[String]) -> Result<(), String> {
                 match rest[i].as_str() {
                     "--root" => {
                         i += 1;
-                        root = PathBuf::from(rest.get(i).ok_or("--root requires a path")?);
+                        let Some(v) = rest.get(i) else {
+                            eprintln!("--root requires a path");
+                            return 2;
+                        };
+                        root = PathBuf::from(v);
                     }
-                    other => return Err(format!("unknown check-build-version flag: {other}")),
+                    other => {
+                        eprintln!("unknown check-build-version flag: {other}");
+                        return 2;
+                    }
                 }
                 i += 1;
             }
-            build_version::check_all(&root)
+            result_to_code(build_version::check_all(&root))
         }
-        other => Err(format!("unknown subcommand: {other}\n\n{}", usage())),
+        "run-cargo-ci" => run_cargo_ci::run_cargo_ci(rest),
+        "android-emulator-ci" => run_cargo_ci::run_android_emulator_ci(&repo_root(), rest),
+        "record-cargo-resolution" => {
+            let mut out: Option<PathBuf> = None;
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--out" | "--output" => {
+                        i += 1;
+                        let Some(v) = rest.get(i) else {
+                            eprintln!("--output requires a directory");
+                            return 2;
+                        };
+                        out = Some(PathBuf::from(v));
+                    }
+                    other => {
+                        eprintln!("unknown record-cargo-resolution flag: {other}");
+                        return 2;
+                    }
+                }
+                i += 1;
+            }
+            result_to_code(cargo_resolution::run_record_from_env(
+                &repo_root(),
+                out.as_deref(),
+            ))
+        }
+        "review-cargo-resolutions" => cargo_resolution::run_review_cli(rest),
+        "check-shared-frontend" => {
+            let mut root = repo_root();
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--root" => {
+                        i += 1;
+                        let Some(v) = rest.get(i) else {
+                            eprintln!("--root requires a path");
+                            return 2;
+                        };
+                        root = PathBuf::from(v);
+                    }
+                    other => {
+                        eprintln!("unknown check-shared-frontend flag: {other}");
+                        return 2;
+                    }
+                }
+                i += 1;
+            }
+            result_to_code(shared_frontend::check_all(&root))
+        }
+        "check-ci-test-execution" => {
+            let mut root = repo_root();
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--root" => {
+                        i += 1;
+                        let Some(v) = rest.get(i) else {
+                            eprintln!("--root requires a path");
+                            return 2;
+                        };
+                        root = PathBuf::from(v);
+                    }
+                    other => {
+                        eprintln!("unknown check-ci-test-execution flag: {other}");
+                        return 2;
+                    }
+                }
+                i += 1;
+            }
+            result_to_code(ci_test_execution::check_all(&root))
+        }
+        "check-platform-conversion" => platform_conversion::run_cli(&repo_root(), rest),
+        "check-wayland-compatibility" => wayland_compatibility::run_cli(&repo_root(), rest),
+        "check-repo-hygiene" => repo_hygiene::run_cli(&repo_root(), rest),
+        "check-upstream-parity" => upstream_parity::run_parity_cli(&repo_root(), rest),
+        "uncitable-rust-cases" => upstream_parity::run_uncitable_cli(&repo_root(), rest),
+        "report-test-evidence" => upstream_parity::run_evidence_cli(&repo_root(), rest),
+        other => {
+            eprintln!("unknown subcommand: {other}\n\n{}", usage());
+            2
+        }
     }
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match run(&args) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            eprintln!("{err}");
-            ExitCode::FAILURE
-        }
-    }
+    let code = run(&args);
+    ExitCode::from(code.clamp(0, 255) as u8)
 }

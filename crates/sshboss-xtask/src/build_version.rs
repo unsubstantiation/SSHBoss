@@ -7,7 +7,7 @@ use std::path::Path;
 use regex::Regex;
 
 pub fn cargo_workspace_version(root: &Path) -> Result<String, String> {
-    let text = std::fs::read_to_string(root.join("Cargo.toml"))
+    let text = crate::read_text_lf(root.join("Cargo.toml"))
         .map_err(|e| format!("failed to read Cargo.toml: {e}"))?;
     let re = Regex::new(r"(?m)^\[workspace\.package\]\s*\nversion = \x22([^\x22]+)\x22").unwrap();
     let caps = re
@@ -167,7 +167,7 @@ pub fn check_all(root: &Path) -> Result<(), String> {
     let (year, month, day) = date_semver_parts(&cargo_ver)?;
 
     let tauri_conf: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(root.join("crates/sshboss-tauri/tauri.conf.json"))
+        &crate::read_text_lf(root.join("crates/sshboss-tauri/tauri.conf.json"))
             .map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
@@ -179,14 +179,14 @@ pub fn check_all(root: &Path) -> Result<(), String> {
     }
 
     let ui_pkg: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(root.join("ui/package.json")).map_err(|e| e.to_string())?,
+        &crate::read_text_lf(root.join("ui/package.json")).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
     if ui_pkg["version"].as_str() != Some(cargo_ver.as_str()) {
         return Err("ui/package.json version mismatch".to_string());
     }
     let ui_lock: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(root.join("ui/package-lock.json")).map_err(|e| e.to_string())?,
+        &crate::read_text_lf(root.join("ui/package-lock.json")).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
     if ui_lock["version"].as_str() != Some(cargo_ver.as_str())
@@ -195,7 +195,7 @@ pub fn check_all(root: &Path) -> Result<(), String> {
         return Err("ui/package-lock.json version mismatch".to_string());
     }
 
-    let cmake = std::fs::read_to_string(root.join("CMakeLists.txt")).map_err(|e| e.to_string())?;
+    let cmake = crate::read_text_lf(root.join("CMakeLists.txt")).map_err(|e| e.to_string())?;
     let cmake_re = Regex::new(r"project\(SSHBoss VERSION ([0-9.]+) LANGUAGES NONE\)").unwrap();
     let cmake_caps = cmake_re
         .captures(&cmake)
@@ -205,7 +205,7 @@ pub fn check_all(root: &Path) -> Result<(), String> {
     }
 
     let changelog =
-        std::fs::read_to_string(root.join("debian/changelog")).map_err(|e| e.to_string())?;
+        crate::read_text_lf(root.join("debian/changelog")).map_err(|e| e.to_string())?;
     let top = changelog.split("\n\n").next().unwrap_or("");
     let top_ver = top
         .lines()
@@ -250,7 +250,7 @@ mod tests {
             "ui/package.json",
             "ui/package-lock.json",
         ] {
-            let text = std::fs::read_to_string(root.join(rel)).unwrap();
+            let text = crate::read_text_lf(root.join(rel)).unwrap();
             for stale in ["0.1.0", "1.0-7"] {
                 assert!(
                     !text.contains(&format!("\"{stale}\"")),
@@ -258,7 +258,7 @@ mod tests {
                 );
             }
         }
-        let cmake = std::fs::read_to_string(root.join("CMakeLists.txt")).unwrap();
+        let cmake = crate::read_text_lf(root.join("CMakeLists.txt")).unwrap();
         assert!(!cmake.contains("VERSION 1.0 "));
     }
 
@@ -278,7 +278,7 @@ mod tests {
 
         for path in &wf_paths {
             let fname = path.file_name().unwrap().to_string_lossy().into_owned();
-            let raw = std::fs::read_to_string(path).unwrap();
+            let raw = crate::read_text_lf(path).unwrap();
             let lines: Vec<&str> = raw.lines().collect();
             for (idx, line) in lines.iter().enumerate() {
                 if !line.contains("export SOURCE_DATE_EPOCH=") {

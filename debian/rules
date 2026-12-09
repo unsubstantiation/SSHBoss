@@ -12,9 +12,9 @@ build-stamp:
 	npm --prefix ui ci --no-audit --no-fund
 	npm --prefix ui run build
 ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
-	cargo test --locked --workspace --all-targets
+	cargo test --locked --workspace --all-targets -- --test-threads=1
 endif
-	cargo build --locked --release -p sshboss-tauri --features native-shell
+	cargo build --locked --release -p sshboss-tauri --features native-shell -p sshboss-xtask
 	touch $@
 
 binary: build

@@ -99,7 +99,7 @@ pub fn load_catalogs(
         if !lang_re.is_match(&language) {
             return Err(format!("Invalid locale name: {language}"));
         }
-        let raw = std::fs::read_to_string(&path)
+        let raw = crate::read_text_lf(&path)
             .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
         let UniqueStringMap(data) =
             serde_json::from_str(&raw).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -560,7 +560,7 @@ pub fn check_gui_coverage(
     let key_session = root.join("source/gui/web/key-session.js");
     if key_session.is_file() {
         scripts.push(
-            std::fs::read_to_string(&key_session)
+            crate::read_text_lf(&key_session)
                 .map_err(|e| format!("failed to read {}: {e}", key_session.display()))?,
         );
     }
@@ -714,7 +714,7 @@ pub fn rust_cli_paths(root: &Path) -> Result<Vec<PathBuf>, String> {
     candidates.sort();
     let mut paths = Vec::new();
     for path in candidates {
-        let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        let text = crate::read_text_lf(&path).map_err(|e| e.to_string())?;
         if use_re.is_match(&text) {
             paths.push(path);
         }
@@ -725,7 +725,7 @@ pub fn rust_cli_paths(root: &Path) -> Result<Vec<PathBuf>, String> {
 pub fn rust_cli_messages(root: &Path) -> Result<BTreeSet<String>, String> {
     let mut messages = BTreeSet::new();
     for path in rust_cli_paths(root)? {
-        let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        let text = crate::read_text_lf(&path).map_err(|e| e.to_string())?;
         messages.extend(rust_cli_messages_in(&text)?);
     }
     Ok(messages)
@@ -819,7 +819,7 @@ pub fn run_compile_translations(root: &Path, check: bool) -> Result<(), String> 
     let cli_out = root.join("source/linux/Translations.inc");
 
     let gui_catalogs = load_catalogs(&gui_dir)?;
-    let gui_source = std::fs::read_to_string(&gui_html_path)
+    let gui_source = crate::read_text_lf(&gui_html_path)
         .map_err(|e| format!("failed to read {}: {e}", gui_html_path.display()))?;
     check_gui_coverage(root, &gui_catalogs, &gui_source)?;
     check_cli_coverage(root, &load_catalogs(&cli_dir)?)?;
@@ -828,7 +828,7 @@ pub fn run_compile_translations(root: &Path, check: bool) -> Result<(), String> 
     if check {
         if cli_out.is_file() {
             let generated = generate_c_table(&cli_dir)?;
-            let existing = std::fs::read_to_string(&cli_out).map_err(|e| e.to_string())?;
+            let existing = crate::read_text_lf(&cli_out).map_err(|e| e.to_string())?;
             if existing != generated {
                 return Err(format!(
                     "{} is out of date; run sshboss-xtask compile-translations",
@@ -868,7 +868,7 @@ pub fn run_build_unified_locales(root: &Path, check: bool) -> Result<(), String>
             if !target.is_file() {
                 return Err(format!("Missing unified catalog: {}", target.display()));
             }
-            let existing = std::fs::read_to_string(&target).map_err(|e| e.to_string())?;
+            let existing = crate::read_text_lf(&target).map_err(|e| e.to_string())?;
             if existing != formatted {
                 return Err(format!(
                     "{} is out of date; run sshboss-xtask build-unified-locales",
@@ -973,7 +973,7 @@ pub fn render_all(root: &Path) -> Result<BTreeMap<PathBuf, String>, String> {
     check_cli_coverage(root, &load_catalogs(&root.join("source/linux/locales"))?)?;
     let gui_catalogs = load_catalogs(&root.join("source/gui/locales"))?;
     let gui_html_path = root.join("source/gui/web/index.html");
-    let gui_source = std::fs::read_to_string(&gui_html_path).map_err(|e| e.to_string())?;
+    let gui_source = crate::read_text_lf(&gui_html_path).map_err(|e| e.to_string())?;
     check_gui_coverage(root, &gui_catalogs, &gui_source)?;
 
     let mut outputs = BTreeMap::new();
@@ -1032,7 +1032,7 @@ pub fn run_update_translations(root: &Path, check: bool) -> Result<(), String> {
         }
     }
     for (path, content) in &outputs {
-        if !path.is_file() || std::fs::read_to_string(path).ok().as_ref() != Some(content) {
+        if !path.is_file() || crate::read_text_lf(path).ok().as_ref() != Some(content) {
             stale.push(path.clone());
         }
     }
@@ -1220,7 +1220,7 @@ mod tests {
         assert!(generated.contains("static const Translation translations[] = {"));
         let inc = root.join("source/linux/Translations.inc");
         if inc.is_file() {
-            assert_eq!(generated, std::fs::read_to_string(inc).unwrap());
+            assert_eq!(generated, crate::read_text_lf(inc).unwrap());
         }
     }
 
@@ -1228,11 +1228,11 @@ mod tests {
     fn test_gui_is_current_and_all_source_messages_have_catalogs() {
         let root = repo_root();
         let catalogs = load_catalogs(&root.join("source/gui/locales")).unwrap();
-        let page = std::fs::read_to_string(root.join("source/gui/web/index.html")).unwrap();
+        let page = crate::read_text_lf(root.join("source/gui/web/index.html")).unwrap();
         assert_eq!(page, gui_page(&catalogs, &page).unwrap());
 
         let scripts = vec![
-            std::fs::read_to_string(root.join("source/gui/web/key-session.js")).unwrap(),
+            crate::read_text_lf(root.join("source/gui/web/key-session.js")).unwrap(),
         ];
         check_gui_coverage_with_scripts(&catalogs, &page, &scripts).unwrap();
 
@@ -1444,7 +1444,7 @@ mod tests {
         }
 
         let service_src =
-            std::fs::read_to_string(root.join("crates/sshboss-service/src/lib.rs")).unwrap();
+            crate::read_text_lf(root.join("crates/sshboss-service/src/lib.rs")).unwrap();
         let start = service_src.find("fn sync_reason_for_page").unwrap();
         let block = &service_src[start..start + service_src[start..].find("\n}\n").unwrap()];
         let pair_re = Regex::new(r#""([^"]+)"\s*=>\s*(?:\{\s*)?"([^"]+)""#).unwrap();
