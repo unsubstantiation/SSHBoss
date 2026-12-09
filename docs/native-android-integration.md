@@ -29,31 +29,37 @@ BROWSABLE) for exactly the session schemes `url_registration::SCHEMES`
 accepts - `sftp`, `ssh`, `scp`, `ftp`, `ftps`, `ftpes`, `dav`, `davs`,
 `webdav`, `webdavs`, `s3` - and never `http` or `https`, so a link tapped in
 another app can reach the review the desktop performs for a launcher URL. The
-plugin stages the URI on `load` and `onNewIntent` into app-private preferences
-beside the share staging (bounded length, no control characters, duplicates
-collapsed); the android-gated `sshboss_take_launch_url` command hands the page
-the first URL the review accepts, acknowledges that one and every URL that can
-never be reviewed, and leaves a second well-formed URL staged for the next
-take. The page opens the same review-before-connect dialog it opens on the
-desktop and never connects by itself. What is pinned here: the manifest text
-(`android-manifest`), the Rust split (`gui-cli`) and the page's take (`gui`).
-What is not: a device's resolver offering SSHBoss for a tapped link, delivery
-to a cold and to a running app, and the Android job that compiles the Kotlin.
+Kotlin OS shim queues the intent on `load` and `onNewIntent` and triggers
+`sshboss_drain_android_intents`, where Rust (`sshboss_platform::android::host`)
+persists the URI into an owner-only (`0600`) atomic state file in
+`Activity.dataDir` beside the incoming share record (bounded length, no control
+characters, duplicates collapsed); the android-gated `sshboss_take_launch_url`
+command hands the page the first URL the review accepts, acknowledges that one
+and every URL that can never be reviewed, and leaves a second well-formed URL
+staged for the next take. The page opens the same review-before-connect dialog
+it opens on the desktop and never connects by itself. What is pinned here: the
+manifest text (`android-manifest`), the Rust split (`gui-cli`) and the page's
+take (`gui`). What is not: a device's resolver offering SSHBoss for a tapped
+link, delivery to a cold and to a running app, and the Android job that
+compiles the Kotlin.
 
 ## Android shares
 
-Incoming content URIs are staged in app-private cache, with a 100-item and a
-512 MiB batch limit. Failure anywhere in staging removes batches already
-created in that attempt; unsupported URI schemes fail rather than being
-silently skipped. A successfully staged SEND intent records pending paths in
-app-private preferences. The Rust bridge peeks and publishes one deterministic
-manifest per file before acknowledging it, retries failures and reports them to
-the page, and serializes concurrent polls. Pending batches are excluded from
-age-based cleanup. Manifest claims use a same-directory rename so concurrent
-consumers cannot both claim the same manifest on Windows or Linux.
+Incoming content URIs are staged by Rust (`IncomingIntentStore` in
+`sshboss_platform::android::host`) into app-private cache using chunked reads
+through the thin Kotlin `ContentResolver` shim, with a 100-item and a 512 MiB
+batch limit. Failure anywhere in staging removes batches already created in that
+attempt; unsupported URI schemes fail rather than being silently skipped. A
+successfully staged SEND intent records pending paths in an owner-only (`0600`)
+atomic state file in `Activity.dataDir` (outside `config/`). The Rust bridge
+peeks and publishes one deterministic manifest per file before acknowledging it,
+retries failures and reports them to the page, and serializes concurrent polls.
+Pending batches are excluded from age-based cleanup. Manifest claims use a
+same-directory rename so concurrent consumers cannot both claim the same
+manifest on Windows or Linux.
 
 This is not a transactional or exactly-once delivery guarantee: a process death
-between staging bytes and saving the preference can orphan a cache batch; a
+between staging bytes and saving the durable record can orphan a cache batch; a
 crash during manifest claim/queueing can leave a claim or lose an unqueued
 item. An acknowledgement failure combined with another consumer removing the
 manifest can permit a duplicate on retry. Cache eviction, clearing app data,

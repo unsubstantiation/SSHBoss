@@ -772,17 +772,25 @@ mod tests {
             "setInvalidatedByBiometricEnrollment(true)",
             "BiometricPrompt.CryptoObject(cipher)",
             "activity.noBackupFilesDir",
-            "AtomicFile(biometricFile)",
         ] {
             assert!(kotlin.contains(fragment), "missing {fragment}");
         }
-        let bio_start = kotlin.find("private fun biometricPrompt").unwrap();
+        let bio_start = kotlin.find("fun biometricCipher(").unwrap();
         let bio_end = kotlin.find("private val keystoreLock").unwrap();
         let biometric = &kotlin[bio_start..bio_end];
         assert!(
             biometric.find("authenticated.updateAAD(biometricAad)").unwrap()
                 > biometric.find("onAuthenticationSucceeded").unwrap()
         );
+        let rust_host =
+            crate::read_text_lf(root.join("crates/sshboss-platform/src/android_host.rs")).unwrap();
+        for fragment in [
+            "no_backup_dir.join(\"biometric-vault-v1\")",
+            "open_private_temp_file(&temp)",
+            "replace_private_file(&temp, &self.credential_file)",
+        ] {
+            assert!(rust_host.contains(fragment), "rust biometric store missing {fragment}");
+        }
         let host = crate::read_text_lf(root.join("crates/sshboss-tauri/src/lib.rs")).unwrap();
         let unlock_start = host.find("pub async fn sshboss_biometric_unlock").unwrap();
         let unlock_end = host.find("pub async fn sshboss_biometric_disable").unwrap();
