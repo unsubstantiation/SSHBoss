@@ -1,3 +1,11 @@
+@font-face {
+  font-family: "InterVariable";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: block;
+  src: url("./InterVariable.ttf") format("truetype");
+}
+
 :root {
   color-scheme: dark;
   --bg: #0e131a;
@@ -82,8 +90,8 @@
   --duration-fast: 120ms;
   --duration-base: 180ms;
 
-  /* Monospace, stated once instead of four different font stacks. */
-  --font-mono: "Cascadia Code", Consolas, "DejaVu Sans Mono", monospace;
+  /* Bundled InterVariable 4.1 is the sole font across all UI and code surfaces. */
+  --font-mono: "InterVariable";
 
   /* The dim behind a modal. Hover and selection are --surface-hover and
    * --selection, which already existed; this is the one that did not. */
@@ -137,7 +145,7 @@
   --warning: #efc96c;
   --danger: #f17a73;
   --danger-soft: #3a2225;
-  --font-family: "Segoe UI", Inter, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-family: "InterVariable";
 }
 
 :root[data-theme="light"] {
@@ -213,6 +221,7 @@ body {
   user-select: none;
 }
 button, input, select, textarea { font: inherit; }
+code, pre, kbd, samp { font-family: var(--font-family); }
 input, textarea, pre, code, [contenteditable="true"], [contenteditable=""], .selectable-text {
   -webkit-user-select: text;
   user-select: text;

@@ -277,6 +277,7 @@ mod tests {
             ["ipc:", "http://ipc.localhost"].into_iter().collect();
         assert_eq!(connect_src, expected_connect);
         assert_eq!(directives["default-src"], "'self'");
+        assert_eq!(directives["font-src"], "'self'");
         assert!(directives["script-src"].contains("'unsafe-inline'"));
     }
 }
