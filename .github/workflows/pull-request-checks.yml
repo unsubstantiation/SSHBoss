@@ -59,9 +59,9 @@ jobs:
           set -uo pipefail
           out_log=$(mktemp)
           trap 'rm -f "$out_log"' EXIT
-          if ! cargo build --locked -p sshboss-xtask --all-targets >"$out_log" 2>&1; then
+          if ! CARGO_TERM_COLOR=never cargo build --locked -p sshboss-xtask --all-targets >"$out_log" 2>&1; then
             cat "$out_log"
-            encoded=$(tail -c 30000 "$out_log" | sed -e 's/%/%25/g' -e 's/\r/%0D/g' | awk '{printf "%s%%0A", $0}')
+            encoded=$(grep -v -E '^ *(Updating|Downloading|Downloaded|Compiling|Finished) ' "$out_log" | tail -c 30000 | sed -e 's/%/%25/g' -e 's/\r/%0D/g' | awk '{printf "%s%%0A", $0}')
             echo "::error title=cargo build --locked -p sshboss-xtask::${encoded:0:3800}"
             if [ "${#encoded}" -gt 3800 ]; then
               echo "::error title=cargo build --locked -p sshboss-xtask (2)::${encoded:3800:3800}"

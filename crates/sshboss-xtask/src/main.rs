@@ -23,8 +23,8 @@ Subcommands:
   check-build-version [--root <DIR>]
   run-cargo-ci [--require-one-test] <COMMAND> [ARGS...]
   android-emulator-ci <smoke|release|user-release>
-  record-cargo-resolution [--out <DIR>] [--platform <NAME>]
-  review-cargo-resolutions [--artifact <PATH> ...] [--expect-platforms a,b,c]
+  record-cargo-resolution [--output <DIR>]
+  review-cargo-resolutions --commit <SHA> --input <PLATFORM> <DIR> <RUN_ID> ...
   check-shared-frontend [--root <DIR>]
   check-ci-test-execution [--root <DIR>]
   check-platform-conversion [--list]
@@ -345,35 +345,20 @@ fn run(args: &[String]) -> i32 {
             }
             result_to_code(build_version::check_all(&root))
         }
-        "run-cargo-ci" => run_cargo_ci::run_cargo_ci(&repo_root(), rest),
-        "android-emulator-ci" => match rest.first().map(String::as_str) {
-            Some(mode) if rest.len() == 1 => run_cargo_ci::run_android_emulator_ci(&repo_root(), mode),
-            _ => {
-                eprintln!("Usage: cargo xtask android-emulator-ci <smoke|release|user-release>");
-                2
-            }
-        },
+        "run-cargo-ci" => run_cargo_ci::run_cargo_ci(rest),
+        "android-emulator-ci" => run_cargo_ci::run_android_emulator_ci(&repo_root(), rest),
         "record-cargo-resolution" => {
-            let mut out = PathBuf::from("target/dependency-resolution");
-            let mut platform: Option<String> = None;
+            let mut out: Option<PathBuf> = None;
             let mut i = 0;
             while i < rest.len() {
                 match rest[i].as_str() {
-                    "--out" => {
+                    "--out" | "--output" => {
                         i += 1;
                         let Some(v) = rest.get(i) else {
-                            eprintln!("--out requires a directory");
+                            eprintln!("--output requires a directory");
                             return 2;
                         };
-                        out = PathBuf::from(v);
-                    }
-                    "--platform" => {
-                        i += 1;
-                        let Some(v) = rest.get(i) else {
-                            eprintln!("--platform requires a value");
-                            return 2;
-                        };
-                        platform = Some(v.clone());
+                        out = Some(PathBuf::from(v));
                     }
                     other => {
                         eprintln!("unknown record-cargo-resolution flag: {other}");
@@ -384,11 +369,10 @@ fn run(args: &[String]) -> i32 {
             }
             result_to_code(cargo_resolution::run_record_from_env(
                 &repo_root(),
-                &out,
-                platform.as_deref(),
+                out.as_deref(),
             ))
         }
-        "review-cargo-resolutions" => cargo_resolution::run_review_cli(&repo_root(), rest),
+        "review-cargo-resolutions" => cargo_resolution::run_review_cli(rest),
         "check-shared-frontend" => {
             let mut root = repo_root();
             let mut i = 0;
