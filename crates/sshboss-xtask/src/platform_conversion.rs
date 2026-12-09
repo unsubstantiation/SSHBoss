@@ -397,7 +397,7 @@ pub fn check_installed_files(root: &Path) -> Vec<Finding> {
             ));
             continue;
         }
-        match std::fs::read_to_string(&path) {
+        match crate::read_text_lf(&path) {
             Ok(text) => texts.push((name, text)),
             Err(_) => findings.push((
                 path,
@@ -449,7 +449,7 @@ pub fn check_error_templates(root: &Path) -> Vec<Finding> {
     cpp_files.sort();
     let re = Regex::new(r#"Texts::LocalError\(\s*"([^"]+)""#).unwrap();
     for path in cpp_files {
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        let Ok(text) = crate::read_text_lf(&path) else {
             findings.push((
                 path,
                 0,
@@ -500,7 +500,7 @@ pub fn check_brand_references(root: &Path) -> Vec<Finding> {
     .unwrap();
 
     for path in walk_all_files(root, root) {
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        let Ok(text) = crate::read_text_lf(&path) else {
             continue;
         };
         if !brand_re.is_match(&text) {
@@ -540,7 +540,7 @@ pub fn check_former_name_absent(root: &Path) -> Vec<Finding> {
     let frag_re = Regex::new(&regex::escape(&former_short_fragment())).unwrap();
 
     for path in walk_all_files(root, root) {
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        let Ok(text) = crate::read_text_lf(&path) else {
             continue;
         };
         for m in long_re.find_iter(&text) {
@@ -584,7 +584,7 @@ pub fn check_former_name_absent(root: &Path) -> Vec<Finding> {
 pub fn collect(root: &Path) -> Vec<Finding> {
     let mut findings = Vec::new();
     for path in scanned_files(root) {
-        match std::fs::read_to_string(&path) {
+        match crate::read_text_lf(&path) {
             Ok(text) => {
                 let stripped = strip_comments(&path, &text);
                 findings.extend(find_windows_constructs(&path, &stripped, root));
@@ -743,7 +743,7 @@ mod tests {
             "crates/sshboss-tauri/src/windows.rs",
         ] {
             let path = fx.write(name, "int f() { return CreateFile(); }");
-            let text = std::fs::read_to_string(&path).unwrap();
+            let text = crate::read_text_lf(&path).unwrap();
             assert!(find_windows_constructs(&path, &text, &fx.root).is_empty());
         }
     }
@@ -759,7 +759,7 @@ mod tests {
 
     #[test]
     fn test_the_checker_does_not_spell_the_name_it_retired() {
-        let source = std::fs::read_to_string(
+        let source = crate::read_text_lf(
             repo_root().join("crates/sshboss-xtask/src/platform_conversion.rs"),
         )
         .unwrap();
@@ -836,7 +836,7 @@ mod tests {
             "source/linux/Platform.cpp",
             "int f() { return (int)GetTempPath(MAX_PATH, buf); }\n",
         );
-        let text = std::fs::read_to_string(&path).unwrap();
+        let text = crate::read_text_lf(&path).unwrap();
         let findings = find_windows_constructs(&path, &strip_comments(&path, &text), &fx.root);
         assert!(names(&findings).iter().any(|n| n == "win32-api"));
     }
@@ -845,7 +845,7 @@ mod tests {
     fn test_a_windows_header_is_found() {
         let fx = Fixture::new();
         let path = fx.write("source/linux/Platform.cpp", "#include <windows.h>\n");
-        let text = std::fs::read_to_string(&path).unwrap();
+        let text = crate::read_text_lf(&path).unwrap();
         let findings = find_windows_constructs(&path, &strip_comments(&path, &text), &fx.root);
         assert!(names(&findings).iter().any(|n| n == "win32-headers"));
     }
@@ -857,7 +857,7 @@ mod tests {
             "source/linux/Platform.cpp",
             "#ifdef _WIN32\nint f() { return 1; }\n#endif\n",
         );
-        let text = std::fs::read_to_string(&path).unwrap();
+        let text = crate::read_text_lf(&path).unwrap();
         let findings = find_windows_constructs(&path, &strip_comments(&path, &text), &fx.root);
         assert!(names(&findings).iter().any(|n| n == "win32-macros"));
     }
@@ -866,7 +866,7 @@ mod tests {
     fn test_a_windows_environment_variable_is_found() {
         let fx = Fixture::new();
         let path = fx.write("source/gui/sshboss_gui.py", "root = os.environ[\"APPDATA\"]\n");
-        let text = std::fs::read_to_string(&path).unwrap();
+        let text = crate::read_text_lf(&path).unwrap();
         let findings = find_windows_constructs(&path, &strip_comments(&path, &text), &fx.root);
         assert!(names(&findings).iter().any(|n| n == "win32-env"));
     }
@@ -878,7 +878,7 @@ mod tests {
             "source/linux/PathUtil.cpp",
             "const char * p = \"C:\\\\Users\";\n",
         );
-        let text = std::fs::read_to_string(&path).unwrap();
+        let text = crate::read_text_lf(&path).unwrap();
         let findings = find_windows_constructs(&path, &strip_comments(&path, &text), &fx.root);
         assert!(names(&findings).iter().any(|n| n == "win32-drive-letter"));
     }
@@ -890,7 +890,7 @@ mod tests {
             "source/linux/PathUtil.cpp",
             "// a path like \"C:\\\\Users\" keeps its backslashes\n/* and so does \"D:\\\\Data\" */\n",
         );
-        let text = std::fs::read_to_string(&path).unwrap();
+        let text = crate::read_text_lf(&path).unwrap();
         let findings = find_windows_constructs(&path, &strip_comments(&path, &text), &fx.root);
         assert!(findings.is_empty());
     }
@@ -902,7 +902,7 @@ mod tests {
             "source/linux/tests/UnitTest.cpp",
             "const char * p = \"C:\\\\Users\";\n",
         );
-        let text = std::fs::read_to_string(&path).unwrap();
+        let text = crate::read_text_lf(&path).unwrap();
         let findings = find_windows_constructs(&path, &strip_comments(&path, &text), &fx.root);
         assert!(findings.is_empty());
     }

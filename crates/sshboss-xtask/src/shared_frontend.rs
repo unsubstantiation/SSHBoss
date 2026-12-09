@@ -109,11 +109,11 @@ pub fn check_all(root: &Path) -> Result<(), String> {
     let key_script_path = root.join("source/gui/web/key-session.js");
     let service_path = root.join("crates/sshboss-service/src/lib.rs");
 
-    let index_text = std::fs::read_to_string(&page_path)
+    let index_text = crate::read_text_lf(&page_path)
         .map_err(|e| format!("{}: {e}", page_path.display()))?;
-    let key_script = std::fs::read_to_string(&key_script_path)
+    let key_script = crate::read_text_lf(&key_script_path)
         .map_err(|e| format!("{}: {e}", key_script_path.display()))?;
-    let service = std::fs::read_to_string(&service_path)
+    let service = crate::read_text_lf(&service_path)
         .map_err(|e| format!("{}: {e}", service_path.display()))?;
 
     let combined_page = format!("{index_text}\n{key_script}");
@@ -163,9 +163,9 @@ mod tests {
     fn test_extracted_script_is_included_in_real_page_checks() {
         let root = repo_root();
         let script =
-            std::fs::read_to_string(root.join("source/gui/web/key-session.js")).unwrap();
+            crate::read_text_lf(root.join("source/gui/web/key-session.js")).unwrap();
         let service =
-            std::fs::read_to_string(root.join("crates/sshboss-service/src/lib.rs")).unwrap();
+            crate::read_text_lf(root.join("crates/sshboss-service/src/lib.rs")).unwrap();
         assert!(page_endpoints(&script).iter().any(|s| s == "/api/vault/scan"));
         assert!(unrouted(&script, &service).is_empty());
         assert!(unrouted_methods(&script, &service).is_empty());
@@ -207,15 +207,15 @@ mod tests {
     fn test_commander_workflow_contracts() {
         let root = repo_root();
         let lib_rs =
-            std::fs::read_to_string(root.join("crates/sshboss-service/src/lib.rs")).unwrap();
+            crate::read_text_lf(root.join("crates/sshboss-service/src/lib.rs")).unwrap();
         let queue_rs =
-            std::fs::read_to_string(root.join("crates/sshboss-service/src/queue.rs")).unwrap();
+            crate::read_text_lf(root.join("crates/sshboss-service/src/queue.rs")).unwrap();
         let tabs_rs =
-            std::fs::read_to_string(root.join("crates/sshboss-service/src/tabs.rs")).unwrap();
+            crate::read_text_lf(root.join("crates/sshboss-service/src/tabs.rs")).unwrap();
         let hostkeys_rs =
-            std::fs::read_to_string(root.join("crates/sshboss-engine/src/hostkeys.rs")).unwrap();
+            crate::read_text_lf(root.join("crates/sshboss-engine/src/hostkeys.rs")).unwrap();
         let index_html =
-            std::fs::read_to_string(root.join("source/gui/web/index.html")).unwrap();
+            crate::read_text_lf(root.join("source/gui/web/index.html")).unwrap();
 
         assert!(lib_rs.contains("(\"POST\", \"/api/local/properties\") => self.handle_local_properties(req.body)"));
         assert!(lib_rs.contains("(\"GET\", \"/api/hostkeys\") => self.handle_hostkeys_get()"));
@@ -303,7 +303,7 @@ mod tests {
             assert!(lib_rs.contains(route), "{route}");
         }
         let ops_rs =
-            std::fs::read_to_string(root.join("crates/sshboss-service/src/ops.rs")).unwrap();
+            crate::read_text_lf(root.join("crates/sshboss-service/src/ops.rs")).unwrap();
         for cleanup_id in ["\"presets\"", "\"sync_state\"", "\"monitor\"", "\"auto_reconnect\""]
         {
             assert!(ops_rs.contains(cleanup_id), "{cleanup_id}");
@@ -314,15 +314,15 @@ mod tests {
     fn test_terminal_window_focus_and_key_isolation_contracts() {
         let root = repo_root();
         let tauri_lib =
-            std::fs::read_to_string(root.join("crates/sshboss-tauri/src/lib.rs")).unwrap();
+            crate::read_text_lf(root.join("crates/sshboss-tauri/src/lib.rs")).unwrap();
         let term_input =
-            std::fs::read_to_string(root.join("ui/src/platform/terminal-input.ts")).unwrap();
+            crate::read_text_lf(root.join("ui/src/platform/terminal-input.ts")).unwrap();
         let term_session =
-            std::fs::read_to_string(root.join("ui/src/platform/terminal-session.ts")).unwrap();
+            crate::read_text_lf(root.join("ui/src/platform/terminal-session.ts")).unwrap();
         let term_canvas =
-            std::fs::read_to_string(root.join("ui/src/platform/terminal.ts")).unwrap();
+            crate::read_text_lf(root.join("ui/src/platform/terminal.ts")).unwrap();
         let index_html =
-            std::fs::read_to_string(root.join("source/gui/web/index.html")).unwrap();
+            crate::read_text_lf(root.join("source/gui/web/index.html")).unwrap();
 
         let open_fn = tauri_lib
             .split("pub async fn sshboss_open_terminal_window")
@@ -349,9 +349,9 @@ mod tests {
     fn test_every_inline_handler_names_a_function_the_page_defines() {
         let root = repo_root();
         let index_html =
-            std::fs::read_to_string(root.join("source/gui/web/index.html")).unwrap();
+            crate::read_text_lf(root.join("source/gui/web/index.html")).unwrap();
         let key_session =
-            std::fs::read_to_string(root.join("source/gui/web/key-session.js")).unwrap();
+            crate::read_text_lf(root.join("source/gui/web/key-session.js")).unwrap();
         let missing = undefined_handlers(&index_html, &[&index_html, &key_session]);
         assert!(
             missing.is_empty(),
@@ -367,7 +367,7 @@ mod tests {
     #[test]
     fn test_the_page_loads_only_the_scripts_it_is_checked_against() {
         let root = repo_root();
-        let page = std::fs::read_to_string(root.join("source/gui/web/index.html")).unwrap();
+        let page = crate::read_text_lf(root.join("source/gui/web/index.html")).unwrap();
         let src_re = Regex::new(r#"<script[^>]*\bsrc="([^"]+)""#).unwrap();
         let loaded: Vec<String> = src_re
             .captures_iter(&page)

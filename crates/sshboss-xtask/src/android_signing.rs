@@ -330,7 +330,7 @@ pub fn read_signing_properties(path: &Path) -> Option<BTreeMap<String, String>> 
     if !path.is_file() {
         return None;
     }
-    let raw = std::fs::read_to_string(path).ok()?;
+    let raw = crate::read_text_lf(path).ok()?;
     let mut props = BTreeMap::new();
     for line in raw.lines() {
         let stripped = line.trim();
@@ -390,7 +390,7 @@ pub fn configure(
         &properties,
         &signing_properties(&keystore, &alias, &signing.password, &signing.key_password),
     )?;
-    let gradle_raw = std::fs::read_to_string(&gradle).map_err(|e| e.to_string())?;
+    let gradle_raw = crate::read_text_lf(&gradle).map_err(|e| e.to_string())?;
     let patched = gradle_signing_configuration(&gradle_raw)?;
     std::fs::write(&gradle, patched).map_err(|e| e.to_string())?;
     Ok(ConfiguredSigning {
@@ -1013,7 +1013,7 @@ android {
     fn android_release_workflow_docs_and_launch_check_invariants() {
         let root = repo_root();
         let workflow =
-            std::fs::read_to_string(root.join(".github/workflows/android-build.yml")).unwrap();
+            crate::read_text_lf(root.join(".github/workflows/android-build.yml")).unwrap();
         assert!(workflow.contains("environment: android-release"));
         assert!(workflow.contains("secrets.ANDROID_KEYSTORE_BASE64"));
         assert!(workflow.contains("secrets.ANDROID_KEYSTORE_PASSWORD"));
@@ -1043,11 +1043,11 @@ android {
         assert!(!build_step.contains("<<'PROBE' || true"));
         assert!(build_step.matches("::notice::").count() <= 4);
 
-        let gitignore = std::fs::read_to_string(root.join(".gitignore")).unwrap();
+        let gitignore = crate::read_text_lf(root.join(".gitignore")).unwrap();
         for pat in ["*.jks", "*.keystore", "keystore.properties"] {
             assert!(gitignore.contains(pat));
         }
-        let docs = std::fs::read_to_string(root.join("docs/android.md")).unwrap();
+        let docs = crate::read_text_lf(root.join("docs/android.md")).unwrap();
         for tok in [
             "ANDROID_KEYSTORE_BASE64",
             "ANDROID_KEYSTORE_PASSWORD",
@@ -1059,7 +1059,7 @@ android {
         }
 
         let launch_script =
-            std::fs::read_to_string(root.join("tools/android_release_launch_check.sh")).unwrap();
+            crate::read_text_lf(root.join("tools/android_release_launch_check.sh")).unwrap();
         assert!(launch_script.contains("run-as \"$application\" pwd"));
         assert!(launch_script.contains("/proc/net/unix"));
         assert!(launch_script.contains("webview_devtools_remote_${pid}\\b"));

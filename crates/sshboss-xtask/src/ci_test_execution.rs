@@ -18,6 +18,7 @@ const FLAGS_WITH_A_VALUE: &[&str] = &[
     "--exclude",
     "--manifest-path",
     "--target",
+    "--skip",
 ];
 
 pub fn walk_rs_files(dir: &Path) -> Vec<PathBuf> {
@@ -46,7 +47,7 @@ pub fn rust_test_regex() -> Regex {
 }
 
 pub fn workspace_crates(root: &Path) -> Vec<String> {
-    let Ok(manifest) = std::fs::read_to_string(root.join("Cargo.toml")) else {
+    let Ok(manifest) = crate::read_text_lf(root.join("Cargo.toml")) else {
         return Vec::new();
     };
     let re = Regex::new(r#""crates/([A-Za-z0-9_-]+)""#).unwrap();
@@ -64,7 +65,7 @@ pub fn crates_with_tests(root: &Path) -> BTreeMap<String, usize> {
         }
         let mut count = 0usize;
         for src in walk_rs_files(&dir) {
-            if let Ok(text) = std::fs::read_to_string(&src) {
+            if let Ok(text) = crate::read_text_lf(&src) {
                 count += test_re.find_iter(&text).count();
             }
         }
@@ -77,13 +78,15 @@ pub fn crates_with_tests(root: &Path) -> BTreeMap<String, usize> {
 
 fn strip_yaml_comments(text: &str) -> String {
     let re = Regex::new(r"(?m)#[^\n]*$").unwrap();
-    re.replace_all(text, "").into_owned()
+    let line_cont = Regex::new(r"\\\r?\n\s*").unwrap();
+    let stripped = re.replace_all(text, "");
+    line_cont.replace_all(&stripped, " ").into_owned()
 }
 
 pub fn executed_crates(root: &Path) -> BTreeSet<String> {
     let mut executed = BTreeSet::new();
     let wf = root.join(".github").join("workflows").join(REQUIRED_WORKFLOW);
-    let Ok(raw) = std::fs::read_to_string(&wf) else {
+    let Ok(raw) = crate::read_text_lf(&wf) else {
         return executed;
     };
     let text = strip_yaml_comments(&raw);
@@ -111,7 +114,7 @@ pub fn executed_crates(root: &Path) -> BTreeSet<String> {
 
 pub fn package_build_runs_workspace_tests(root: &Path) -> bool {
     let rules = root.join(RULES);
-    let Ok(text) = std::fs::read_to_string(&rules) else {
+    let Ok(text) = crate::read_text_lf(&rules) else {
         return false;
     };
     let cargo_test_re = Regex::new(r"cargo\s+test\b").unwrap();
@@ -138,7 +141,7 @@ pub fn test_names(crate_name: &str, root: &Path) -> BTreeSet<String> {
     }
     let fn_re = Regex::new(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap();
     for src in walk_rs_files(&dir) {
-        if let Ok(text) = std::fs::read_to_string(&src) {
+        if let Ok(text) = crate::read_text_lf(&src) {
             for caps in fn_re.captures_iter(&text) {
                 names.insert(caps[1].to_string());
             }
@@ -168,7 +171,7 @@ pub fn focused_filters(root: &Path) -> Vec<(String, String, String)> {
     let filter_token_re = Regex::new(r"^[A-Za-z_][A-Za-z0-9_:]*$").unwrap();
 
     for wf in workflow_yml_files(root) {
-        let Ok(raw) = std::fs::read_to_string(&wf) else {
+        let Ok(raw) = crate::read_text_lf(&wf) else {
             continue;
         };
         let wf_name = wf.file_name().unwrap().to_string_lossy().into_owned();
@@ -223,7 +226,7 @@ pub fn env_gates(root: &Path) -> BTreeSet<String> {
     let mut gates = BTreeSet::new();
     let re = Regex::new(r#"env::var(?:_os)?\(\s*"SSHBOSS_LIVE_([A-Z0-9_]+)""#).unwrap();
     for src in walk_rs_files(&root.join("crates")) {
-        if let Ok(text) = std::fs::read_to_string(&src) {
+        if let Ok(text) = crate::read_text_lf(&src) {
             for caps in re.captures_iter(&text) {
                 gates.insert(caps[1].to_string());
             }
@@ -236,7 +239,7 @@ pub fn workflow_gates(root: &Path) -> BTreeSet<String> {
     let mut set_names = BTreeSet::new();
     let re = Regex::new(r#"SSHBOSS_LIVE_([A-Z0-9_]+)\s*[:=]\s*["']?[A-Za-z0-9_]"#).unwrap();
     for wf in workflow_yml_files(root) {
-        if let Ok(raw) = std::fs::read_to_string(&wf) {
+        if let Ok(raw) = crate::read_text_lf(&wf) {
             let text = strip_yaml_comments(&raw);
             for caps in re.captures_iter(&text) {
                 set_names.insert(caps[1].to_string());
@@ -459,6 +462,18 @@ mod tests {
         fx.workspace(&["alpha"]);
         fx.crate_with_tests("alpha", 1);
         fx.workflow("if cargo test -p alpha -- --nocapture; then exit 0; fi");
+        assert!(missing_test_filters(&fx.root).is_empty());
+    }
+
+    #[test]
+    fn test_skip_arguments_and_line_continuations_are_not_positive_filters() {
+        let fx = Fixture::new();
+        fx.workspace(&["alpha"]);
+        fx.crate_with_tests("alpha", 2);
+        fx.write(
+            ".github/workflows/debian-build.yml",
+            "jobs:\n  build:\n    steps:\n      - run: |\n          cargo test -p alpha -- --nocapture \\\n            --skip live_ \\\n            --skip tests::already_ran_in_focused_gate\n",
+        );
         assert!(missing_test_filters(&fx.root).is_empty());
     }
 

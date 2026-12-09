@@ -189,7 +189,7 @@ fn test_the_repository_has_workflows() {
 #[test]
 fn test_every_workflow_can_be_started_by_hand() {
     for path in workflow_files(&repo_root()) {
-        let text = std::fs::read_to_string(&path).unwrap();
+        let text = sshboss_xtask::read_text_lf(&path).unwrap();
         let triggers = trigger_names(&text).unwrap();
         assert!(
             triggers.iter().any(|t| t == "workflow_dispatch"),
@@ -206,7 +206,7 @@ fn test_every_workflow_runs_only_on_master_commits_not_pull_requests() {
         if name == PULL_REQUEST_WORKFLOW {
             continue;
         }
-        let text = std::fs::read_to_string(&path).unwrap();
+        let text = sshboss_xtask::read_text_lf(&path).unwrap();
         let triggers = trigger_names(&text).unwrap();
         let set: BTreeSet<String> = triggers.into_iter().collect();
         let expected: BTreeSet<String> = ["push", "workflow_dispatch"]
@@ -229,7 +229,7 @@ fn test_each_workflow_has_a_job_that_runs_on_master_commits() {
         if name == PULL_REQUEST_WORKFLOW {
             continue;
         }
-        let text = std::fs::read_to_string(&path).unwrap();
+        let text = sshboss_xtask::read_text_lf(&path).unwrap();
         let jobs = job_blocks(&text);
         assert!(
             jobs.values().any(|b| job_runs_on_master_push(b)),
@@ -256,7 +256,7 @@ fn test_build_artifacts_are_uploaded_as_single_files() {
     ];
     for (filename, artifact) in expected {
         let text =
-            std::fs::read_to_string(root.join(".github/workflows").join(filename)).unwrap();
+            sshboss_xtask::read_text_lf(root.join(".github/workflows").join(filename)).unwrap();
         let all_uploads: Vec<&str> = text.split("uses: actions/upload-artifact@v7").collect();
         let resolution: Vec<&str> = all_uploads[1..]
             .iter()
@@ -303,14 +303,14 @@ fn test_build_artifacts_are_uploaded_as_single_files() {
         assert!(!block.contains("name:"));
     }
     let debian =
-        std::fs::read_to_string(root.join(".github/workflows/debian-build.yml")).unwrap();
+        sshboss_xtask::read_text_lf(root.join(".github/workflows/debian-build.yml")).unwrap();
     assert!(debian.contains("test \"${#debs[@]}\" -eq 1"));
 }
 
 #[test]
 fn test_android_signed_release_runs_on_master_commits_and_dispatch() {
     let text =
-        std::fs::read_to_string(repo_root().join(".github/workflows/android-build.yml")).unwrap();
+        sshboss_xtask::read_text_lf(repo_root().join(".github/workflows/android-build.yml")).unwrap();
     let jobs = job_blocks(&text);
     assert!(jobs["build"].contains("if: github.ref == 'refs/heads/master'"));
     assert!(jobs["build"].contains("environment: android-release"));
@@ -324,7 +324,7 @@ fn test_every_tools_test_is_named_by_some_workflow() {
     let root = repo_root();
     let bodies: Vec<String> = workflow_files(&root)
         .into_iter()
-        .map(|p| std::fs::read_to_string(p).unwrap())
+        .map(|p| sshboss_xtask::read_text_lf(p).unwrap())
         .collect();
     let tools_tests_dir = root.join("tools/tests");
     if !tools_tests_dir.is_dir() {
@@ -357,7 +357,7 @@ fn test_the_pull_request_workflow_carries_nothing_a_fork_could_take() {
         .join(".github/workflows")
         .join(PULL_REQUEST_WORKFLOW);
     assert!(path.is_file());
-    let text = std::fs::read_to_string(&path).unwrap();
+    let text = sshboss_xtask::read_text_lf(&path).unwrap();
     let triggers: BTreeSet<String> = trigger_names(&text).unwrap().into_iter().collect();
     let expected: BTreeSet<String> = ["pull_request", "workflow_dispatch"]
         .into_iter()
@@ -378,7 +378,7 @@ fn test_the_pull_request_workflow_carries_nothing_a_fork_could_take() {
 #[test]
 fn test_the_pull_request_lane_parses_every_workflow_with_actionlint() {
     let root = repo_root();
-    let text = std::fs::read_to_string(
+    let text = sshboss_xtask::read_text_lf(
         root.join(".github/workflows").join(PULL_REQUEST_WORKFLOW),
     )
     .unwrap();
@@ -390,7 +390,7 @@ fn test_the_pull_request_lane_parses_every_workflow_with_actionlint() {
             < text.find("dtolnay/rust-toolchain").unwrap()
     );
     let lock: Value = serde_json::from_str(
-        &std::fs::read_to_string(root.join("tools/workflow-lint/package-lock.json")).unwrap(),
+        &sshboss_xtask::read_text_lf(root.join("tools/workflow-lint/package-lock.json")).unwrap(),
     )
     .unwrap();
     let pkg_keys: BTreeSet<String> = lock["packages"]
@@ -405,7 +405,7 @@ fn test_the_pull_request_lane_parses_every_workflow_with_actionlint() {
         ["node_modules/actionlint".to_string()].into_iter().collect()
     );
     let pkg: Value = serde_json::from_str(
-        &std::fs::read_to_string(root.join("tools/workflow-lint/package.json")).unwrap(),
+        &sshboss_xtask::read_text_lf(root.join("tools/workflow-lint/package.json")).unwrap(),
     )
     .unwrap();
     assert_eq!(
@@ -454,7 +454,7 @@ fn test_the_pull_request_lane_parses_every_workflow_with_actionlint() {
 #[test]
 fn test_the_pull_request_lane_checks_the_gui_crate_for_the_android_target() {
     let root = repo_root();
-    let text = std::fs::read_to_string(
+    let text = sshboss_xtask::read_text_lf(
         root.join(".github/workflows").join(PULL_REQUEST_WORKFLOW),
     )
     .unwrap();
@@ -468,16 +468,16 @@ fn test_the_pull_request_lane_checks_the_gui_crate_for_the_android_target() {
     assert!(job.find("npm --prefix ui test").unwrap() < job.find("cargo check").unwrap());
     assert!(!job.contains("cargo build"));
     let android =
-        std::fs::read_to_string(root.join(".github/workflows/android-build.yml")).unwrap();
+        sshboss_xtask::read_text_lf(root.join(".github/workflows/android-build.yml")).unwrap();
     assert!(android.contains("--features native-shell"));
-    let tauri = std::fs::read_to_string(root.join("crates/sshboss-tauri/src/android.rs")).unwrap();
+    let tauri = sshboss_xtask::read_text_lf(root.join("crates/sshboss-tauri/src/android.rs")).unwrap();
     assert!(tauri.contains("#[cfg(all(target_os = \"android\", feature = \"native-shell\"))]"));
 }
 
 #[test]
 fn test_the_pull_request_lane_runs_the_live_sftp_cases() {
     let root = repo_root();
-    let text = std::fs::read_to_string(
+    let text = sshboss_xtask::read_text_lf(
         root.join(".github/workflows").join(PULL_REQUEST_WORKFLOW),
     )
     .unwrap();
@@ -505,14 +505,14 @@ fn test_the_pull_request_lane_runs_the_live_sftp_cases() {
     assert!(step.contains("-p sshboss-service"));
 
     let debian =
-        std::fs::read_to_string(root.join(".github/workflows/debian-build.yml")).unwrap();
+        sshboss_xtask::read_text_lf(root.join(".github/workflows/debian-build.yml")).unwrap();
     assert!(debian.contains("SSHBOSS_LIVE_SFTP_BACKUP: \"1\""));
     assert!(debian.contains("SSHBOSS_LIVE_PROXY: \"1\""));
 
     let gate_re = Regex::new(r#"env::var(?:_os)?\(\s*"(SSHBOSS_LIVE_[A-Z0-9_]+)""#).unwrap();
     let mut gates = BTreeSet::new();
     for src in walk_rs_files(&root.join("crates")) {
-        if let Ok(t) = std::fs::read_to_string(&src) {
+        if let Ok(t) = sshboss_xtask::read_text_lf(&src) {
             for caps in gate_re.captures_iter(&t) {
                 gates.insert(caps[1].to_string());
             }
@@ -527,7 +527,7 @@ fn test_the_pull_request_lane_runs_the_live_sftp_cases() {
 fn test_only_one_workflow_runs_on_pull_requests() {
     let mut allowed = Vec::new();
     for path in workflow_files(&repo_root()) {
-        let text = std::fs::read_to_string(&path).unwrap();
+        let text = sshboss_xtask::read_text_lf(&path).unwrap();
         if trigger_names(&text)
             .unwrap()
             .iter()
@@ -577,7 +577,7 @@ fn test_recovery_gates_keep_exact_nonempty_tests_on_both_desktop_platforms() {
     let integration_marker = "      - name: Exercise S3 checkpoint HTTPS regression\n";
     for filename in ["debian-build.yml", "windows-build.yml"] {
         let text =
-            std::fs::read_to_string(root.join(".github/workflows").join(filename)).unwrap();
+            sshboss_xtask::read_text_lf(root.join(".github/workflows").join(filename)).unwrap();
         assert_eq!(text.matches(marker).count(), 1, "{filename}");
         let block = text
             .split_once(marker)
@@ -626,7 +626,7 @@ fn test_captured_upload_acceptance_gates_are_exact_nonempty_and_fail_closed() {
     ];
     let marker = "      - name: Exercise captured upload recovery acceptance\n";
     for name in ["debian-build.yml", "windows-build.yml"] {
-        let text = std::fs::read_to_string(root.join(".github/workflows").join(name)).unwrap();
+        let text = sshboss_xtask::read_text_lf(root.join(".github/workflows").join(name)).unwrap();
         assert_eq!(text.matches(marker).count(), 1, "{name}");
         let block = text
             .split_once(marker)
@@ -649,7 +649,7 @@ fn test_captured_upload_acceptance_gates_are_exact_nonempty_and_fail_closed() {
             } else {
                 "lib.rs"
             };
-            let rust = std::fs::read_to_string(
+            let rust = sshboss_xtask::read_text_lf(
                 root.join("crates").join(crate_name).join("src").join(source),
             )
             .unwrap();
@@ -685,7 +685,7 @@ fn test_the_parser_reads_the_mapping_form() {
 #[test]
 fn test_independent_job_uses_uploaded_artifact_even_after_producer_failure() {
     let workflow =
-        std::fs::read_to_string(repo_root().join(".github/workflows/android-build.yml")).unwrap();
+        sshboss_xtask::read_text_lf(repo_root().join(".github/workflows/android-build.yml")).unwrap();
     let job = workflow.split_once("  user-build:\n").unwrap().1;
     assert!(job.contains("always() && !cancelled()"));
     assert!(job.contains("needs.build.outputs.user-image-artifact-id != ''"));
@@ -732,7 +732,7 @@ fn test_user_image_guard_executes_and_fails_closed() {
         return;
     }
     let script =
-        std::fs::read_to_string(repo_root().join("tools/android_release_launch_check.sh"))
+        sshboss_xtask::read_text_lf(repo_root().join("tools/android_release_launch_check.sh"))
             .unwrap();
     let prefix = script[..script.find("# Android refuses to replace").unwrap()].replace(
         "application=$(cargo run --locked --quiet -p sshboss-xtask -- android-application-id)",
@@ -878,7 +878,7 @@ fn test_action_inputs_execute_as_independent_sh_commands() {
         return;
     }
     let workflow =
-        std::fs::read_to_string(repo_root().join(".github/workflows/android-build.yml")).unwrap();
+        sshboss_xtask::read_text_lf(repo_root().join(".github/workflows/android-build.yml")).unwrap();
     let re = Regex::new(r"          script: \|\n((?:            .*\n|\n)*)").unwrap();
     let blocks: Vec<String> = re.captures_iter(&workflow).map(|c| c[1].to_string()).collect();
     assert_eq!(blocks.len(), 3);
@@ -912,7 +912,7 @@ fn test_action_inputs_execute_as_independent_sh_commands() {
             );
         }
     }
-    let logged: Vec<String> = std::fs::read_to_string(&log)
+    let logged: Vec<String> = sshboss_xtask::read_text_lf(&log)
         .unwrap()
         .lines()
         .map(String::from)
@@ -933,7 +933,7 @@ fn test_action_inputs_execute_as_independent_sh_commands() {
 fn test_signed_apk_envelope_preserves_bytes_and_rejects_corruption() {
     use std::io::Write;
     let workflow =
-        std::fs::read_to_string(repo_root().join(".github/workflows/android-build.yml")).unwrap();
+        sshboss_xtask::read_text_lf(repo_root().join(".github/workflows/android-build.yml")).unwrap();
     let digest_command = workflow
         .split_once("      - name: Record signed APK digest for user-image handoff")
         .unwrap()
@@ -1022,7 +1022,7 @@ fn test_signed_apk_envelope_preserves_bytes_and_rejects_corruption() {
 #[test]
 fn test_an_existing_granted_destination_is_a_pending_decision() {
     let harness =
-        std::fs::read_to_string(repo_root().join("tools/android_emulator_smoke.mjs")).unwrap();
+        sshboss_xtask::read_text_lf(repo_root().join("tools/android_emulator_smoke.mjs")).unwrap();
     let start = harness.find("async function verifyAndroidGrantedSafTransfers").unwrap();
     let end = start + harness[start..].find("\n  async function ").unwrap();
     let body = &harness[start..end];
@@ -1036,9 +1036,9 @@ fn test_an_existing_granted_destination_is_a_pending_decision() {
 #[test]
 fn test_the_decision_it_sends_is_one_the_service_accepts() {
     let root = repo_root();
-    let harness = std::fs::read_to_string(root.join("tools/android_emulator_smoke.mjs")).unwrap();
+    let harness = sshboss_xtask::read_text_lf(root.join("tools/android_emulator_smoke.mjs")).unwrap();
     let service =
-        std::fs::read_to_string(root.join("crates/sshboss-service/src/lib.rs")).unwrap();
+        sshboss_xtask::read_text_lf(root.join("crates/sshboss-service/src/lib.rs")).unwrap();
     assert!(harness.contains("'POST', '/api/transfer/conflict-decision'"));
     assert!(harness.contains("operation_id: pending.pending_conflict_operation"));
     assert!(harness.contains("decision: 'cancel'"));
@@ -1053,7 +1053,7 @@ fn test_the_decision_it_sends_is_one_the_service_accepts() {
 #[test]
 fn test_a_destination_that_exists_is_answered_202_not_409() {
     let service =
-        std::fs::read_to_string(repo_root().join("crates/sshboss-service/src/lib.rs")).unwrap();
+        sshboss_xtask::read_text_lf(repo_root().join("crates/sshboss-service/src/lib.rs")).unwrap();
     assert!(service.contains("\"pending_conflict_operation\": op_id"));
     assert!(Regex::new(
         r#"ApiReply \{ status: 202, payload: json!\(\{"success": true, "pending_conflict_operation""#
@@ -1065,7 +1065,7 @@ fn test_a_destination_that_exists_is_answered_202_not_409() {
 #[test]
 fn test_each_attempt_starts_without_the_previous_grant() {
     let driver =
-        std::fs::read_to_string(repo_root().join("tools/android_emulator_smoke.sh")).unwrap();
+        sshboss_xtask::read_text_lf(repo_root().join("tools/android_emulator_smoke.sh")).unwrap();
     let install = driver
         .find("adb install -r android-artifacts/sshboss-android-debug.apk")
         .unwrap();
@@ -1082,10 +1082,10 @@ fn test_the_retry_still_resets_the_app_between_the_two_passes() {
         vec!["adb", "shell", "pm", "clear", "com.example.fixture"]
     );
     let ci_src =
-        std::fs::read_to_string(repo_root().join("crates/sshboss-xtask/src/run_cargo_ci.rs"))
+        sshboss_xtask::read_text_lf(repo_root().join("crates/sshboss-xtask/src/run_cargo_ci.rs"))
             .unwrap();
     assert!(ci_src.contains("for attempt in [1, 2]"));
     let driver =
-        std::fs::read_to_string(repo_root().join("tools/android_emulator_smoke.sh")).unwrap();
+        sshboss_xtask::read_text_lf(repo_root().join("tools/android_emulator_smoke.sh")).unwrap();
     assert!(driver.contains("adb uninstall"));
 }

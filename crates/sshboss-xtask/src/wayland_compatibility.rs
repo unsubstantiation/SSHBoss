@@ -234,7 +234,7 @@ pub fn check_display_reads(root: &Path) -> Vec<Finding> {
         if !matches!(ext, "c" | "cpp" | "h" | "rs" | "py" | "psm1") {
             continue;
         }
-        let Ok(raw) = std::fs::read_to_string(&path) else {
+        let Ok(raw) = crate::read_text_lf(&path) else {
             continue;
         };
         let text = strip_comments(&path, &raw);
@@ -271,7 +271,7 @@ pub fn check_detectors_agree(root: &Path) -> Vec<Finding> {
             ));
             continue;
         }
-        if let Ok(raw) = std::fs::read_to_string(&path) {
+        if let Ok(raw) = crate::read_text_lf(&path) {
             texts.push((relative, strip_comments(&path, &raw)));
         }
     }
@@ -320,7 +320,7 @@ pub fn check_terminal_docs(root: &Path) -> Vec<Finding> {
         if !(relative.starts_with("docs/") || relative == "readme.md") {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        let Ok(text) = crate::read_text_lf(&path) else {
             continue;
         };
         let Some(pos) = text.find(TERMINAL_OPTION) else {
@@ -354,7 +354,7 @@ pub fn check_desktop_entry(root: &Path) -> Vec<Finding> {
             DESKTOP_ENTRY.to_string(),
         )];
     }
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    let Ok(text) = crate::read_text_lf(&path) else {
         return Vec::new();
     };
     let hash_re = Regex::new(r"(?m)^[ \t]*#[^\n]*$").unwrap();
@@ -403,7 +403,7 @@ pub fn check_desktop_entry(root: &Path) -> Vec<Finding> {
 pub fn collect(root: &Path) -> Vec<Finding> {
     let mut findings = Vec::new();
     for path in scanned_files(root) {
-        if let Ok(text) = std::fs::read_to_string(&path) {
+        if let Ok(text) = crate::read_text_lf(&path) {
             findings.extend(find_constructs(&path, &strip_comments(&path, &text), root));
         }
     }
@@ -503,7 +503,7 @@ mod tests {
 
         fn constructs_in(&self, rel: &str, text: &str) -> Vec<Finding> {
             let path = self.write(rel, text);
-            let raw = std::fs::read_to_string(&path).unwrap();
+            let raw = crate::read_text_lf(&path).unwrap();
             find_constructs(&path, &strip_comments(&path, &raw), &self.root)
         }
 
@@ -553,7 +553,7 @@ mod tests {
 
     #[test]
     fn test_the_real_desktop_entry_is_one_a_launcher_can_use() {
-        let text = std::fs::read_to_string(repo_root().join(DESKTOP_ENTRY)).unwrap();
+        let text = crate::read_text_lf(repo_root().join(DESKTOP_ENTRY)).unwrap();
         assert!(text.contains("StartupNotify=false"));
         assert!(text.contains("TryExec=sshboss-gui"));
         assert!(text.contains("Exec=sshboss-gui\n"));
@@ -564,7 +564,7 @@ mod tests {
     fn test_the_real_detection_reads_both_display_servers() {
         let root = repo_root();
         for &relative in SESSION_DETECTORS {
-            let text = std::fs::read_to_string(root.join(relative)).unwrap();
+            let text = crate::read_text_lf(root.join(relative)).unwrap();
             for &variable in SESSION_VARIABLES {
                 if relative.starts_with("crates/") && variable == "XDG_RUNTIME_DIR" {
                     continue;
@@ -579,7 +579,7 @@ mod tests {
 
     #[test]
     fn test_the_real_terminal_table_classifies_every_program() {
-        let text = std::fs::read_to_string(repo_root().join(TERMINAL_TABLE)).unwrap();
+        let text = crate::read_text_lf(repo_root().join(TERMINAL_TABLE)).unwrap();
         let rows = terminal_rows(&text);
         assert!(rows.len() >= 13);
         let mut backends = BTreeSet::new();

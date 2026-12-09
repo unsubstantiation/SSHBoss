@@ -281,7 +281,7 @@ pub fn check_crate_boundaries(root: &Path) -> Vec<Finding> {
             continue;
         }
         let manifest = crate_dir.join("Cargo.toml");
-        if let Ok(raw) = std::fs::read_to_string(&manifest) {
+        if let Ok(raw) = crate::read_text_lf(&manifest) {
             let cleaned = toml_comment_re.replace_all(&raw, "");
             for m in cargo_os_dep_re.find_iter(&cleaned) {
                 let line = cleaned[..m.start()].bytes().filter(|&b| b == b'\n').count() + 1;
@@ -311,7 +311,7 @@ pub fn check_crate_boundaries(root: &Path) -> Vec<Finding> {
             }) {
                 continue;
             }
-            let Ok(original) = std::fs::read_to_string(&rs_path) else {
+            let Ok(original) = crate::read_text_lf(&rs_path) else {
                 continue;
             };
             let cleaned = mask_rust_non_code(&original);
@@ -376,7 +376,7 @@ pub fn check_ui_transport_boundary(root: &Path) -> Vec<Finding> {
                 }
             }
         }
-        let Ok(raw) = std::fs::read_to_string(&ts_path) else {
+        let Ok(raw) = crate::read_text_lf(&ts_path) else {
             continue;
         };
         let cleaned = strip_code_comments(&raw);
@@ -439,7 +439,7 @@ pub fn check_refusal_wording(root: &Path) -> Vec<Finding> {
     let mut constants: BTreeMap<String, (String, PathBuf, usize)> = BTreeMap::new();
 
     for rust in rust_files {
-        let Ok(text) = std::fs::read_to_string(&rust) else {
+        let Ok(text) = crate::read_text_lf(&rust) else {
             continue;
         };
         let lines: Vec<&str> = text.split('\n').collect();
@@ -577,7 +577,7 @@ pub fn check_cargo_lockfile(root: &Path) -> Vec<Finding> {
     let cargo_direct_re = Regex::new(r"\bcargo\s+(build|test)\b([^\n]*)").unwrap();
     for &relative in LOCKED_SITES {
         let path = root.join(relative);
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        let Ok(text) = crate::read_text_lf(&path) else {
             continue;
         };
         for (idx, line) in text.lines().enumerate() {
@@ -922,7 +922,7 @@ pub fn check_workflow_expressions(root: &Path) -> Vec<Finding> {
     let heads: BTreeSet<&str> = EXPRESSION_HEADS.iter().copied().collect();
 
     for path in ymls {
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        let Ok(text) = crate::read_text_lf(&path) else {
             continue;
         };
         let lines: Vec<&str> = text.lines().collect();
@@ -1135,7 +1135,7 @@ mod tests {
         let name = ["win", "scp"].concat();
         let mut offenders = Vec::new();
         for path in walk_all_files(&root, &root) {
-            let Ok(text) = std::fs::read_to_string(&path) else {
+            let Ok(text) = crate::read_text_lf(&path) else {
                 continue;
             };
             if text.to_lowercase().contains(&name) {

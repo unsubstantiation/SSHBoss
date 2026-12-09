@@ -100,7 +100,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo xtask run-cargo-ci cargo test -p sshboss-platform -p sshboss-types -p sshboss-i18n -p sshboss-crypto -p sshboss-proto -p sshboss-engine -p sshboss-terminal -p sshboss-tauri -p sshboss-test-support -p sshboss-xtask -- --nocapture
-          cargo xtask run-cargo-ci cargo test -p sshboss-service -- --nocapture --test-threads=1
+          cargo xtask run-cargo-ci cargo test -p sshboss-service -- --nocapture
 
       - name: Check the parity ledger and repository gates
         run: |

@@ -74,7 +74,7 @@ fn verify(rows: &[ActionRow], service_text: &str) -> Vec<String> {
 }
 
 fn parse_vocabulary(path: &Path) -> Vec<(String, String, String)> {
-    let text = std::fs::read_to_string(path).unwrap();
+    let text = sshboss_xtask::read_text_lf(path).unwrap();
     let start = text.find("pub const ACTIONS").unwrap();
     let end = start + text[start..].find("];").unwrap();
     let re =
@@ -88,7 +88,7 @@ fn parse_vocabulary(path: &Path) -> Vec<(String, String, String)> {
 #[test]
 fn test_the_document_and_the_resolver_name_the_same_actions() {
     let root = repo_root();
-    let doc = std::fs::read_to_string(root.join("docs/automation-channel.md")).unwrap();
+    let doc = sshboss_xtask::read_text_lf(root.join("docs/automation-channel.md")).unwrap();
     let documented: BTreeMap<String, (String, String)> = parse_table(&doc)
         .into_iter()
         .map(|r| (r.action, (r.method, r.path)))
@@ -105,7 +105,7 @@ fn test_the_document_and_the_resolver_name_the_same_actions() {
 fn test_every_resolved_action_is_a_route_the_service_dispatches() {
     let root = repo_root();
     let service =
-        std::fs::read_to_string(root.join("crates/sshboss-service/src/lib.rs")).unwrap();
+        sshboss_xtask::read_text_lf(root.join("crates/sshboss-service/src/lib.rs")).unwrap();
     for (action, method, path) in
         parse_vocabulary(&root.join("crates/sshboss-service/src/automation_script.rs"))
     {
@@ -119,7 +119,7 @@ fn test_every_resolved_action_is_a_route_the_service_dispatches() {
 #[test]
 fn test_the_runner_route_exists_and_runs_the_vocabulary() {
     let service =
-        std::fs::read_to_string(repo_root().join("crates/sshboss-service/src/lib.rs")).unwrap();
+        sshboss_xtask::read_text_lf(repo_root().join("crates/sshboss-service/src/lib.rs")).unwrap();
     assert!(service.contains("(\"POST\", \"/api/automation/run\")"));
     assert!(service.contains("automation_script::parse_line"));
     assert!(service.contains("automation_script::MAX_SCRIPT_LINES"));
@@ -128,9 +128,9 @@ fn test_the_runner_route_exists_and_runs_the_vocabulary() {
 #[test]
 fn test_every_named_action_is_a_route_the_service_serves() {
     let root = repo_root();
-    let doc = std::fs::read_to_string(root.join("docs/automation-channel.md")).unwrap();
+    let doc = sshboss_xtask::read_text_lf(root.join("docs/automation-channel.md")).unwrap();
     let service =
-        std::fs::read_to_string(root.join("crates/sshboss-service/src/lib.rs")).unwrap();
+        sshboss_xtask::read_text_lf(root.join("crates/sshboss-service/src/lib.rs")).unwrap();
     let rows = parse_table(&doc);
     assert_eq!(verify(&rows, &service), Vec::<String>::new());
 }
@@ -138,9 +138,9 @@ fn test_every_named_action_is_a_route_the_service_serves() {
 #[test]
 fn test_a_route_that_was_withdrawn_fails_the_check() {
     let root = repo_root();
-    let doc = std::fs::read_to_string(root.join("docs/automation-channel.md")).unwrap();
+    let doc = sshboss_xtask::read_text_lf(root.join("docs/automation-channel.md")).unwrap();
     let service =
-        std::fs::read_to_string(root.join("crates/sshboss-service/src/lib.rs")).unwrap();
+        sshboss_xtask::read_text_lf(root.join("crates/sshboss-service/src/lib.rs")).unwrap();
     let withdrawn = service.replacen(
         "(\"POST\", \"/api/tabs/close\") =>",
         "(\"POST\", \"/api/tabs/close-v2\") =>",
@@ -166,7 +166,7 @@ fn test_a_table_that_stopped_parsing_is_a_failure_not_an_empty_pass() {
 #[test]
 fn test_a_duplicate_or_descriptionless_row_is_refused() {
     let service =
-        std::fs::read_to_string(repo_root().join("crates/sshboss-service/src/lib.rs")).unwrap();
+        sshboss_xtask::read_text_lf(repo_root().join("crates/sshboss-service/src/lib.rs")).unwrap();
     let rows = vec![
         ActionRow {
             action: "status".into(),

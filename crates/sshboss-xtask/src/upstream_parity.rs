@@ -603,7 +603,7 @@ pub fn check_capabilities(inventory: &Value, errors: &mut Vec<String>, root: &Pa
                 errors.push(format!("{label}: {suite} names no test case"));
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(&file_path) else {
+            let Ok(text) = crate::read_text_lf(&file_path) else {
                 errors.push(format!("{label}: unknown test suite {suite}"));
                 continue;
             };
@@ -797,7 +797,7 @@ fn case_links(row: &Value, root: &Path, sources: &BTreeMap<String, String>) -> S
     let mut links = Vec::new();
     for (suite, cases_val) in sorted_checks {
         let path = &sources[suite];
-        let text = std::fs::read_to_string(root.join(path)).unwrap_or_default();
+        let text = crate::read_text_lf(root.join(path)).unwrap_or_default();
         if let Some(arr) = cases_val.as_array() {
             for case_val in arr {
                 let Some(case) = case_val.as_str() else {
@@ -1334,7 +1334,7 @@ pub fn run_parity_cli_with_paths(
     }
 
     let parity_path = root.join("docs/upstream-parity.json");
-    let raw_json = match std::fs::read_to_string(&parity_path) {
+    let raw_json = match crate::read_text_lf(&parity_path) {
         Ok(s) => s,
         Err(e) => {
             return (
@@ -1389,7 +1389,7 @@ pub fn run_parity_cli_with_paths(
     if upstream_script.is_some() != upstream_header.is_some() {
         errors.push("Supply both --upstream-script and --upstream-header".into());
     } else if let (Some(sp), Some(hp)) = (&upstream_script, &upstream_header) {
-        match (std::fs::read_to_string(sp), std::fs::read_to_string(hp)) {
+        match (crate::read_text_lf(sp), crate::read_text_lf(hp)) {
             (Ok(s_txt), Ok(h_txt)) => match upstream_commands(&s_txt, &h_txt) {
                 Ok(actual) => {
                     let known: BTreeSet<String> = commands_obj.keys().cloned().collect();
@@ -1502,7 +1502,7 @@ pub fn run_parity_cli_with_paths(
                     stdout_lines.push(format!("Updated {rel}"));
                 }
             } else {
-                let current = std::fs::read_to_string(path).ok();
+                let current = crate::read_text_lf(path).ok();
                 if current.as_deref() != Some(text.as_str()) {
                     errors.push(format!(
                         "{rel} is missing or out of date: run cargo xtask check-upstream-parity --write-report"
@@ -1633,7 +1633,7 @@ pub fn run_uncitable_cli(root: &Path, args: &[String]) -> i32 {
 // --- report_test_evidence ---------------------------------------------------
 
 pub fn collect_evidence(root: &Path, sources: &BTreeMap<String, String>) -> Result<Value, String> {
-    let raw = std::fs::read_to_string(root.join("docs/upstream-parity.json"))
+    let raw = crate::read_text_lf(root.join("docs/upstream-parity.json"))
         .map_err(|e| e.to_string())?;
     let inventory: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
 
@@ -1668,7 +1668,7 @@ pub fn collect_evidence(root: &Path, sources: &BTreeMap<String, String>) -> Resu
     let mut unmapped_attributes = 0usize;
 
     for path in walk_rs_files(&root.join("crates")) {
-        let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        let text = crate::read_text_lf(&path).map_err(|e| e.to_string())?;
         let count = attr_re.find_iter(&text).count();
         if count > 0 {
             let relative = rel_posix(&path, root);
@@ -1897,7 +1897,7 @@ mod tests {
             if !relative.starts_with("crates/") {
                 continue;
             }
-            let text = std::fs::read_to_string(&path).unwrap();
+            let text = crate::read_text_lf(&path).unwrap();
             assert!(
                 !cases_in(&text).is_empty(),
                 "{suite} names {relative}, which holds no Rust test case"

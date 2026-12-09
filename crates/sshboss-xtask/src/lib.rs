@@ -25,3 +25,8 @@ pub fn repo_root() -> PathBuf {
         .expect("sshboss-xtask must live under crates/sshboss-xtask")
         .to_path_buf()
 }
+
+/// Read a UTF-8 text file with CRLF normalized to LF (matching Python's universal-newline `read_text`).
+pub fn read_text_lf(path: impl AsRef<Path>) -> std::io::Result<String> {
+    std::fs::read_to_string(path).map(|s| s.replace("\r\n", "\n"))
+}

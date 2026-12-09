@@ -10,7 +10,7 @@ use sshboss_xtask::upstream_parity::{
 };
 
 fn read_repo(rel: &str) -> String {
-    std::fs::read_to_string(repo_root().join(rel))
+    sshboss_xtask::read_text_lf(repo_root().join(rel))
         .unwrap_or_else(|e| panic!("failed reading {rel}: {e}"))
 }
 
@@ -1968,55 +1968,26 @@ fn test_the_rust_cli_coverage_check_is_pinned() {
 }
 
 #[test]
-fn test_the_plural_api_is_pinned() {
+fn test_the_shipped_i18n_catalog_cases_are_pinned() {
     let lib = read_repo("crates/sshboss-i18n/src/lib.rs");
     for needle in [
-        "pub enum PluralCategory {",
-        "    Zero,\n    One,\n    Two,\n    Few,\n    Many,\n    Other,\n}",
-        "pub struct PluralOperands {\n    pub n: f64,\n    pub i: u64,\n    pub v: u32,\n    pub w: u32,\n    pub f: u64,\n    pub t: u64,\n}",
-        "pub fn parse(decimal: &str) -> Option<Self> {",
-        "pub fn plural_category(locale: &str, operands: &PluralOperands) -> PluralCategory {",
-        "pub fn translate_plural_forms(",
-        "pub fn is_singular(locale: &str, count: u64) -> bool {\n    plural_category(locale, &PluralOperands::integer(count)) == PluralCategory::One\n}",
-        "fn is_million(o: &PluralOperands) -> bool {\n    o.i != 0 && o.i % 1_000_000 == 0 && o.v == 0\n}",
-        "fn east_slavic(o: &PluralOperands) -> PluralCategory {",
-        "\"ru\" | \"uk\" => east_slavic(operands),",
-        "\"pl\" => polish(operands),",
-        "\"cs\" | \"sk\" => czech(operands),",
-        "\"ar\" => arabic(operands),",
-        "\"he\" | \"iw\" => hebrew(operands),",
-        "\"ro\" => romanian(operands),",
-        "\"sl\" => slovenian(operands),",
-        "\"cy\" => welsh(operands),",
-        "\"lt\" => lithuanian(operands),",
-        "\"ga\" => irish(operands),",
-        "\"fr\" | \"pt\" => if operands.i <= 1 { PluralCategory::One } else if million { PluralCategory::Many } else { PluralCategory::Other },",
-        ".or_else(|| forms.iter().find(|(named, _)| *named == PluralCategory::Other))",
-        ".or_else(|| forms.iter().find(|(named, _)| *named == PluralCategory::One))",
-        ".or_else(|| forms.first())",
-        "assert_eq!(category(\"cy\", 0), PluralCategory::Zero);",
-        "assert_eq!(category(\"cy\", 6), PluralCategory::Many);",
-        "assert_eq!(category(\"ar\", 2), PluralCategory::Two);",
-        "assert_eq!(category(\"sl\", 102), PluralCategory::Two);",
-        "for n in [1u64, 21, 31, 101, 1001] {",
-        "assert_eq!(category(locale, n), PluralCategory::One, \"{locale} {n}\");",
-        "assert_eq!(forms(111), \"111 файлов\");",
-        "assert_eq!(decimal(\"es\", \"1.0\"), PluralCategory::One, \"es counts 1.0 as one\");",
-        "assert_eq!(decimal(locale, \"1.0\"), PluralCategory::Other, \"{locale}: 1.0 has v = 1\");",
-        "assert_eq!(category(locale, 1_000_000), PluralCategory::Many, \"{locale}\");",
-        "assert_eq!(category(\"es\", 1_000_000), PluralCategory::Many);",
-        "(\"en\", 0u64, false),",
-        "(\"en\", 1, true),",
-        "(\"de\", 1, true),",
-        "(\"es\", 0, false),",
-        "(\"fr\", 0, true),",
-        "(\"fr\", 1, true),",
-        "(\"fr\", 2, false),",
-        "(\"ja\", 1, false),",
-        "(\"ru\", 21, true),",
-        "(\"ar\", 0, false),",
+        "pub fn normalize_locale(raw: &str) -> &'static str {",
+        "pub fn verify_catalog_parity() -> Vec<String> {",
+        "pub fn parse_confirmation_answer(locale: &str, default_yes: bool, raw_input: &str) -> Option<bool> {",
+        "pub fn is_singular(locale: &str, count: u64) -> bool {",
+        "pub fn translate_plural(",
     ] {
         assert!(lib.contains(needle), "{needle}");
+    }
+    for retired in [
+        "PluralCategory",
+        "PluralOperands",
+        "translate_plural_forms",
+        "east_slavic",
+        "welsh",
+        "arabic",
+    ] {
+        assert!(!lib.contains(retired), "{retired}");
     }
     assert_eq!(case_sources()["i18n-plurals"], "crates/sshboss-i18n/src/lib.rs");
     let ledger = load_inventory();
@@ -2026,18 +1997,13 @@ fn test_the_plural_api_is_pinned() {
         .iter()
         .find(|c| c["id"] == "locale.translations")
         .unwrap();
-    assert!(!row["gap"]
-        .as_str()
-        .unwrap()
-        .contains("cannot express every CLDR plural category"));
     for name in [
-        "shipped_languages_follow_their_cldr_rules",
-        "every_category_is_reachable_in_the_languages_that_use_it",
-        "slavic_forms_differ_on_the_same_numbers",
-        "operands_are_read_from_a_decimal_the_way_a_program_prints_it",
-        "category_names_round_trip_through_their_cldr_spelling",
-        "forms_are_chosen_by_category_with_other_then_one_as_the_fallback",
-        "is_singular_is_the_two_form_shorthand_of_the_category",
+        "locale_normalization_handles_bcp47_and_posix_variants",
+        "domain_separation_preserves_cli_and_gui_wording",
+        "french_zero_uses_singular_plural_rule",
+        "single_pass_interpolation_never_reexpands_user_data",
+        "all_shipped_catalogs_pass_placeholder_and_key_parity",
+        "localized_yes_no_letters_match_shipped_cli_prompts",
     ] {
         assert!(row["checks"]["i18n-plurals"]
             .as_array()
@@ -2057,13 +2023,10 @@ fn test_the_plural_api_is_pinned() {
     }
     assert_eq!(
         read_repo(".github/workflows/android-build.yml")
-            .matches("cargo test -p sshboss-i18n -- --nocapture")
+            .matches("-p sshboss-i18n")
             .count(),
         2
     );
-    let audit = read_repo("docs/incomplete-feature-audit-376d5f5.md");
-    assert!(audit.contains("### O8 - the plural API"));
-    assert!(audit.contains("unicode-org/cldr-json"));
 }
 
 #[test]

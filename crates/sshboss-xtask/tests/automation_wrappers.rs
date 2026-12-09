@@ -5,11 +5,11 @@ use sshboss_xtask::repo_root;
 fn test_the_windows_workflow_launches_the_window_and_both_clients() {
     let root = repo_root();
     let workflow =
-        std::fs::read_to_string(root.join(".github/workflows/windows-build.yml")).unwrap();
+        sshboss_xtask::read_text_lf(root.join(".github/workflows/windows-build.yml")).unwrap();
     assert!(workflow.contains("windows_automation_smoke.ps1"));
     assert!(workflow.contains("target/release/sshboss-gui.exe"));
 
-    let smoke = std::fs::read_to_string(root.join("tools/windows_automation_smoke.ps1")).unwrap();
+    let smoke = sshboss_xtask::read_text_lf(root.join("tools/windows_automation_smoke.ps1")).unwrap();
     assert!(smoke.contains("automation/SSHBoss.Automation.psm1"));
     assert!(smoke.contains("automation/SshbossAutomationClient.cs"));
     let param_re = Regex::new(r"param\(\s*\n\s*\[Parameter\(Mandatory = \$true\)\]").unwrap();
@@ -22,7 +22,7 @@ fn test_the_windows_workflow_launches_the_window_and_both_clients() {
 #[test]
 fn test_the_harness_stays_inside_the_api() {
     let smoke =
-        std::fs::read_to_string(repo_root().join("tools/windows_automation_smoke.ps1")).unwrap();
+        sshboss_xtask::read_text_lf(repo_root().join("tools/windows_automation_smoke.ps1")).unwrap();
     assert!(smoke.contains("'/api/status'"));
     assert!(smoke.contains("'/etc/passwd'"));
     assert!(smoke.contains("refused"));
@@ -32,7 +32,7 @@ fn test_the_harness_stays_inside_the_api() {
 fn test_the_clients_keep_the_guards_the_ledger_claims() {
     let root = repo_root();
     let module =
-        std::fs::read_to_string(root.join("automation/SSHBoss.Automation.psm1")).unwrap();
+        sshboss_xtask::read_text_lf(root.join("automation/SSHBoss.Automation.psm1")).unwrap();
     assert!(module.contains("$Path.StartsWith('/api/')"));
     assert!(Regex::new(r"ValidateSet\('GET', 'POST'\)")
         .unwrap()
@@ -40,7 +40,7 @@ fn test_the_clients_keep_the_guards_the_ledger_claims() {
     assert!(module.contains("127.0.0.1"));
 
     let client =
-        std::fs::read_to_string(root.join("automation/SshbossAutomationClient.cs")).unwrap();
+        sshboss_xtask::read_text_lf(root.join("automation/SshbossAutomationClient.cs")).unwrap();
     assert!(client.contains("MaxEnvelopeBytes = 1 << 20"));
     assert!(client.contains("methodUpper != \"GET\" && methodUpper != \"POST\""));
     assert!(client.contains("\"::1\""));
@@ -49,7 +49,7 @@ fn test_the_clients_keep_the_guards_the_ledger_claims() {
 #[test]
 fn test_the_harness_says_why_it_failed_and_retries_only_the_service_invitation() {
     let smoke =
-        std::fs::read_to_string(repo_root().join("tools/windows_automation_smoke.ps1")).unwrap();
+        sshboss_xtask::read_text_lf(repo_root().join("tools/windows_automation_smoke.ps1")).unwrap();
     assert!(smoke.contains("function Format-Reply"));
     assert!(smoke.contains("return \"status $($Reply.Status): $text\""));
     assert!(smoke.contains("function Invoke-WhenReady"));
@@ -64,7 +64,7 @@ fn test_the_harness_says_why_it_failed_and_retries_only_the_service_invitation()
 #[test]
 fn test_the_harness_reads_the_documented_envelope() {
     let smoke =
-        std::fs::read_to_string(repo_root().join("tools/windows_automation_smoke.ps1")).unwrap();
+        sshboss_xtask::read_text_lf(repo_root().join("tools/windows_automation_smoke.ps1")).unwrap();
     assert!(smoke.contains("function Get-ServicePayload"));
     assert!(smoke.contains("$Reply.Payload.PSObject.Properties['payload']"));
     assert!(smoke.contains("(Get-ServicePayload $setup).success"));
@@ -76,7 +76,7 @@ fn test_the_harness_reads_the_documented_envelope() {
 #[test]
 fn test_the_harness_drives_a_session_backed_route_through_both_clients() {
     let root = repo_root();
-    let smoke = std::fs::read_to_string(root.join("tools/windows_automation_smoke.ps1")).unwrap();
+    let smoke = sshboss_xtask::read_text_lf(root.join("tools/windows_automation_smoke.ps1")).unwrap();
     for needle in [
         "sshboss-test-server",
         "$env:SSHBOSS_TEST_PORT = '0'",
@@ -98,7 +98,7 @@ fn test_the_harness_drives_a_session_backed_route_through_both_clients() {
         assert!(smoke.contains(needle), "missing needle: {needle}");
     }
     let service =
-        std::fs::read_to_string(root.join("crates/sshboss-service/src/lib.rs")).unwrap();
+        sshboss_xtask::read_text_lf(root.join("crates/sshboss-service/src/lib.rs")).unwrap();
     assert!(service.contains(
         "\"protocol\": \"dav\", \"host\": \"127.0.0.1\", \"port\": port, \"username\": \"testuser\", \"password\": \"testpass\", \"local_dir\": tmp, \"initial_dir\": \"/\""
     ));
@@ -107,6 +107,6 @@ fn test_the_harness_drives_a_session_backed_route_through_both_clients() {
 #[test]
 fn test_the_harness_is_not_hidden_behind_a_pull_request() {
     let workflow =
-        std::fs::read_to_string(repo_root().join(".github/workflows/windows-build.yml")).unwrap();
+        sshboss_xtask::read_text_lf(repo_root().join(".github/workflows/windows-build.yml")).unwrap();
     assert!(!workflow.contains("pull_request"));
 }

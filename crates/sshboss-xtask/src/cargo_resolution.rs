@@ -711,7 +711,7 @@ mod tests {
         assert_eq!(std::fs::read(root.join("Cargo.lock")).unwrap(), data);
         assert_eq!(manifest["cargo_lock_sha256"], sha256_hex(data));
         let disk: Value =
-            serde_json::from_str(&std::fs::read_to_string(output.join("resolution.json")).unwrap())
+            serde_json::from_str(&crate::read_text_lf(output.join("resolution.json")).unwrap())
                 .unwrap();
         assert_eq!(disk, manifest);
         assert_eq!(manifest["commit"], "fixture-commit");
@@ -896,7 +896,7 @@ mod tests {
         let second = make_artifact(tmp.path(), "windows", &commented);
         let res_path = second.1.join("resolution.json");
         let mut manifest: Value =
-            serde_json::from_str(&std::fs::read_to_string(&res_path).unwrap()).unwrap();
+            serde_json::from_str(&crate::read_text_lf(&res_path).unwrap()).unwrap();
         manifest["tools"]["rustc"] = json!("different fixture compiler");
         std::fs::write(&res_path, serde_json::to_string(&manifest).unwrap()).unwrap();
         let report = compare(&[first, second], "expected").unwrap();
@@ -948,7 +948,7 @@ mod tests {
         let (_, output, run) = make_artifact(tmp.path(), "linux", LOCK);
         let res_path = output.join("resolution.json");
         let mut manifest: Value =
-            serde_json::from_str(&std::fs::read_to_string(&res_path).unwrap()).unwrap();
+            serde_json::from_str(&crate::read_text_lf(&res_path).unwrap()).unwrap();
         manifest["tools"] = json!({});
         std::fs::write(&res_path, serde_json::to_string(&manifest).unwrap()).unwrap();
         assert!(inspect(&output, "expected", &run).is_err());

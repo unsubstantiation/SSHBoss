@@ -283,7 +283,7 @@ pub fn build_emulator_ci_plan(
     if mode == "smoke" {
         let conf_path = root.join("crates/sshboss-tauri/tauri.conf.json");
         let conf: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(&conf_path)
+            &crate::read_text_lf(&conf_path)
                 .map_err(|e| format!("{}: {e}", conf_path.display()))?,
         )
         .map_err(|e| format!("{}: {e}", conf_path.display()))?;
