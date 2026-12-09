@@ -86,7 +86,7 @@ adb forward tcp:9222 "localabstract:webview_devtools_remote_${pid}"
 # nothing at all: a listener on a phone is a listener on every network it joins.
 # The reversed fixture port is passed as the control: adbd owns it, so the check
 # fails if it cannot see a listener that has to be there.
-python3 tools/check_android_listeners.py "$application" --foreign-listener "$port"
+cargo xtask check-android-listeners "$application" --foreign-listener "$port"
 app_root_file=$(mktemp)
 # Restart actually destroys the app process and its in-memory vault key.
 restart_and_run() {
@@ -109,26 +109,26 @@ restart_and_run() {
   cat "$smoke_log"
 }
 exercise_biometrics() {
-  python3 tools/android_enroll_emulator_fingerprint.py
+  cargo xtask android-enroll-emulator-fingerprint
   restart_and_run bio-enroll-start
-  python3 tools/android_confirm_emulator_biometric.py 1
+  cargo xtask android-confirm-emulator-biometric 1
   if ! node tools/android_emulator_smoke.mjs "$port" "$application" "$app_root_file" bio-enroll-finish; then
     adb logcat -d -s SSHBossBiometric:W || true
     exit 1
   fi
   restart_and_run bio-unlock-start
-  python3 tools/android_confirm_emulator_biometric.py 2
+  cargo xtask android-confirm-emulator-biometric 2
   node tools/android_emulator_smoke.mjs "$port" "$application" "$app_root_file" bio-wrong-check
-  python3 tools/android_confirm_emulator_biometric.py 1
+  cargo xtask android-confirm-emulator-biometric 1
   if ! node tools/android_emulator_smoke.mjs "$port" "$application" "$app_root_file" bio-unlock-finish; then
     adb logcat -d -s SSHBossBiometric:W || true
     exit 1
   fi
   # Re-enroll the application credential, then add another device fingerprint.
   restart_and_run bio-enroll-start
-  python3 tools/android_confirm_emulator_biometric.py 1
+  cargo xtask android-confirm-emulator-biometric 1
   node tools/android_emulator_smoke.mjs "$port" "$application" "$app_root_file" bio-enroll-finish
-  python3 tools/android_enroll_emulator_fingerprint.py --additional
+  cargo xtask android-enroll-emulator-fingerprint --additional
   restart_and_run bio-invalidated
 }
 # Run the backup path independently of the broader UI/provider smoke. The
@@ -228,7 +228,7 @@ fi
 cat "$smoke_log"
 # Again after the transfers, tabs and vault work: an idle app that opened a
 # listener while it worked would have left it open.
-python3 tools/check_android_listeners.py "$application" --foreign-listener "$port"
+cargo xtask check-android-listeners "$application" --foreign-listener "$port"
 if [[ $(adb shell cat /sdcard/Documents/SSHBoss-Ungranted-Smoke/marker.txt | tr -d '\r') != saf-original ]]; then
   echo "Ungranted SAF write changed the shared-storage marker" >&2; exit 1
 fi
@@ -381,7 +381,7 @@ adb shell run-as "$application" rm config/.full-restore-journal
 restart_and_run portable-reopen
 # Exercise a real persisted tree grant, obtained only through the OS picker.
 node tools/android_emulator_smoke.mjs "$port" "$application" "$app_root_file" saf-pick-start
-python3 tools/android_select_saf_folder.py
+cargo xtask android-select-saf-folder
 # A provider-backed file one byte above the per-document cap, isolated so
 # other synchronization fixtures cannot accidentally traverse it.
 # A separate remote fixture tests WebDAV-to-provider refusal. A sparse host

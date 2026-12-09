@@ -2,9 +2,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use sshboss_xtask::{
-    android_project, android_signing, build_version, cargo_resolution, ci_test_execution,
-    desktop_entry, platform_conversion, repo_hygiene, repo_root, run_cargo_ci, shared_frontend,
-    translations, upstream_parity, wayland_compatibility,
+    android_listeners, android_project, android_signing, android_ui_driver, build_version,
+    cargo_resolution, ci_test_execution, desktop_entry, native_listeners, platform_conversion,
+    repo_hygiene, repo_root, run_cargo_ci, shared_frontend, translations, upstream_parity,
+    wayland_compatibility, xml_schema,
 };
 
 fn usage() -> &'static str {
@@ -33,6 +34,12 @@ Subcommands:
   check-upstream-parity [--write-report] [--require-full] [--list-gaps] [--upstream-script <PATH> --upstream-header <PATH>]
   uncitable-rust-cases [--all] [--limit <N>]
   report-test-evidence [--root <DIR>] [--json]
+  android-select-saf-folder
+  android-enroll-emulator-fingerprint [--additional]
+  android-confirm-emulator-biometric <1|2>
+  check-android-listeners <PACKAGE> [--foreign-listener <PORT>] [--adb <ARG> ...]
+  check-native-listeners <PID> <CONFIG_DIR> [--watch <SECONDS>] [--proc-root <DIR>]
+  check-xml-schema [--require-xmllint] [--root <DIR>]
 "
 }
 
@@ -423,6 +430,22 @@ fn run(args: &[String]) -> i32 {
         "check-upstream-parity" => upstream_parity::run_parity_cli(&repo_root(), rest),
         "uncitable-rust-cases" => upstream_parity::run_uncitable_cli(&repo_root(), rest),
         "report-test-evidence" => upstream_parity::run_evidence_cli(&repo_root(), rest),
+        "android-select-saf-folder" => {
+            if !rest.is_empty() {
+                eprintln!("android-select-saf-folder takes no arguments");
+                return 2;
+            }
+            android_ui_driver::run_select_saf_folder()
+        }
+        "android-enroll-emulator-fingerprint" => {
+            result_to_code(android_ui_driver::run_enroll_emulator_fingerprint(rest))
+        }
+        "android-confirm-emulator-biometric" => {
+            result_to_code(android_ui_driver::run_confirm_emulator_biometric(rest))
+        }
+        "check-android-listeners" => result_to_code(android_listeners::run_cli(rest)),
+        "check-native-listeners" => result_to_code(native_listeners::run_cli(rest)),
+        "check-xml-schema" => result_to_code(xml_schema::run_cli(rest)),
         other => {
             eprintln!("unknown subcommand: {other}\n\n{}", usage());
             2

@@ -806,11 +806,12 @@ fn test_release_socket_verdicts_execute_against_device_fixtures() {
             b"fixture",
         )
         .unwrap();
-        std::fs::create_dir_all(root.join("tools")).unwrap();
-        std::fs::write(root.join("tools/check_android_listeners.py"), "raise SystemExit(0)")
-            .unwrap();
         let cargo_stub = root.join("cargo");
-        std::fs::write(&cargo_stub, "#!/bin/sh\necho com.example.fixture\n").unwrap();
+        std::fs::write(
+            &cargo_stub,
+            "#!/bin/sh\ncase \"$*\" in\n  *android-application-id*) echo com.example.fixture ;;\n  *) exit 0 ;;\nesac\n",
+        )
+        .unwrap();
         std::fs::set_permissions(&cargo_stub, std::fs::Permissions::from_mode(0o755)).unwrap();
         let adb = root.join("adb");
         std::fs::write(

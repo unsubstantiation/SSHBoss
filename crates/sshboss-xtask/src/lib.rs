@@ -3,12 +3,15 @@
 
 use std::path::{Path, PathBuf};
 
+pub mod android_listeners;
 pub mod android_project;
 pub mod android_signing;
+pub mod android_ui_driver;
 pub mod build_version;
 pub mod cargo_resolution;
 pub mod ci_test_execution;
 pub mod desktop_entry;
+pub mod native_listeners;
 pub mod platform_conversion;
 pub mod repo_hygiene;
 pub mod run_cargo_ci;
@@ -16,6 +19,7 @@ pub mod shared_frontend;
 pub mod translations;
 pub mod upstream_parity;
 pub mod wayland_compatibility;
+pub mod xml_schema;
 
 /// Default repository root resolved from `CARGO_MANIFEST_DIR`.
 pub fn repo_root() -> PathBuf {

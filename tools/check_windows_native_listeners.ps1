@@ -3,7 +3,7 @@
 Checks the packaged Windows GUI exposes only its authenticated activation socket.
 
 .DESCRIPTION
-Windows counterpart of tools/check_native_listeners.py. It verifies that
+Windows counterpart of sshboss-xtask check-native-listeners. It verifies that
   * the activation record in the configuration directory carries a protected
     owner-only DACL and a 127.0.0.1 endpoint with a 64-hex token,
   * the GUI process itself listens only on that loopback port,

@@ -2,7 +2,7 @@
 # Prove the signed release APK runs on a device.
 #
 # The WebView smoke test drives the page through its DevTools endpoint, which
-# only a debuggable build has (prepare_android_project.py enables it under
+# only a debuggable build has (prepare-android-project enables it under
 # BuildConfig.DEBUG), so the artifact that actually ships cannot be driven that
 # way. What a device can still answer is whether the release build installs,
 # starts, keeps running as a non-debuggable package of the configured
@@ -174,7 +174,7 @@ fi
 # an attribution filter that matched nothing would pass for the wrong reason.
 control_port=47821
 adb reverse "tcp:$control_port" "tcp:$control_port"
-python3 tools/check_android_listeners.py "$application" --foreign-listener "$control_port"
+cargo run --locked --quiet -p sshboss-xtask -- check-android-listeners "$application" --foreign-listener "$control_port"
 adb reverse --remove "tcp:$control_port"
 if [[ $found_socket == 1 ]]; then
   # Only now: everything above needs the process alive, and a listener check

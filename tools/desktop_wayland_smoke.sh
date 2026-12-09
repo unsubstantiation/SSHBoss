@@ -9,7 +9,7 @@
 # configuring all looked identical, and the evidence - Weston's own log, the
 # client's protocol trace, and which of the three requests was missing - stayed in
 # the job log. It is a file for two reasons: the step can run it through
-# tools/run_cargo_ci.py, which carries whatever it printed out as an annotation,
+# cargo xtask run-cargo-ci, which carries whatever it printed out as an annotation,
 # and each refusal below names its own cause and the counts behind it.
 set -euo pipefail
 
@@ -98,7 +98,7 @@ for i in $(seq 1 120); do
   # toplevel instead of treating process liveness as a window.
   count_requests
   if [ "$title" -gt 0 ] && [ "$ack" -gt 0 ] && [ "$commit" -gt 0 ]; then
-    python3 tools/check_native_listeners.py "$app" "$SSHBOSS_CONFIG_DIR" --watch 3
+    cargo xtask check-native-listeners "$app" "$SSHBOSS_CONFIG_DIR" --watch 3
     echo "Native SSHBoss Wayland toplevel configured and committed under headless Weston"
     # A pass publishes what it saw, so a green run is readable (D10): the three
     # protocol requests the claim rests on, counted.
