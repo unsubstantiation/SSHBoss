@@ -845,7 +845,16 @@ fn expand_putty_proxy_command(template: &str, host: &str, port: u16, user: &str)
         }
     }
     out.push_str(rest);
-    out.trim_end_matches('\n').to_string()
+    let mut trimmed = out.as_str();
+    while let Some(next) = trimmed
+        .strip_suffix("\\n")
+        .or_else(|| trimmed.strip_suffix("\\r"))
+        .or_else(|| trimmed.strip_suffix('\n'))
+        .or_else(|| trimmed.strip_suffix('\r'))
+    {
+        trimmed = next;
+    }
+    trimmed.trim().to_string()
 }
 
 #[derive(Default)]
