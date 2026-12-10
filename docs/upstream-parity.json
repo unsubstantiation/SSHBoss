@@ -6242,14 +6242,12 @@
       ],
       "checks": {
         "ui-server-monitor": [
-          "monitor visual scales are explicit about unknown sensors and link maxima",
           "selection opens normal tabs, polls once at a time, and keeps remote names as text",
           "saved sites use the injected host-key-aware connection callback",
           "a failed host keeps its last good values visibly stale without hiding healthy hosts",
           "pause/resume during an in-flight request cannot strand or overlap polling",
           "detail, compact GPUs, keyboard navigation and terminal pause/resume share one selection",
           "closing stops future polling but preserves selection for reopening",
-          "network formatters and outage duration are explicit",
           "persisted settings, outage notices, beeps and recovery use the shared component",
           "per-server pause and metric/custom configuration are persisted and applied",
           "picker clears old saved sites while reloading and after a failed refresh"
@@ -6280,6 +6278,7 @@
           "custom_blocks_are_nonced_and_cannot_spoof_builtin_readings",
           "outage_threshold_fires_once_and_recovery_clears_it",
           "derived_scales_aggregates_rates_and_outage_durations",
+          "rolling_history_stale_snapshot_sparklines_and_beep_cooldown",
           "monitor_settings_validate_and_round_trip_privately",
           "timeout_and_probe_safety"
         ],

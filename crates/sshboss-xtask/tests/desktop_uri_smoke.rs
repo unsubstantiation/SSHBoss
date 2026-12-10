@@ -513,58 +513,62 @@ fn test_the_debian_job_runs_the_ctest_entries_cmake_registers() {
         assert!(cmake.contains(&format!("add_test(NAME {name} ")));
     }
     let workflow = read_text_lf(root.join(".github/workflows/debian-build.yml")).unwrap();
-    let ctest_re = Regex::new(r"ctest --test-dir .*--output-on-failure").unwrap();
     assert!(
-        ctest_re.is_match(&workflow),
-        "no Debian step runs the registered CTest entries"
+        workflow.contains("cargo xtask check-cmake-ctest"),
+        "no Debian step runs check-cmake-ctest"
     );
-    assert!(workflow.contains("cmake -S . -B \"$build\""));
-    assert!(
-        workflow.contains("grep -Fxq \"test --locked --workspace --all-targets\" \"$stubs/invocations\"")
-    );
-    assert!(workflow.contains("grep -Fxq -- \"--prefix ui test\" \"$stubs/invocations\""));
+    let harness = read_text_lf(root.join("crates/sshboss-xtask/src/packaging_smokes.rs")).unwrap();
+    assert!(harness.contains("ctest.args([\"--test-dir\", &build_s, \"--output-on-failure\"])"));
+    assert!(harness.contains("\"-DCARGO={}\""));
+    assert!(harness.contains("\"-DNPM={}\""));
+    assert!(harness.contains("\"test --locked --workspace --all-targets\""));
+    assert!(harness.contains("\"--prefix ui test\""));
 }
 
 #[test]
 fn test_the_debian_smokes_report_which_of_their_causes_happened() {
-    let workflow =
-        read_text_lf(repo_root().join(".github/workflows/debian-build.yml")).unwrap();
-    assert!(workflow.contains("wait \"$app\" && status=0 || status=$?"));
-    assert!(workflow.contains("exited with status $status before opening a window"));
-    assert!(workflow.contains("xprop -root _NET_SUPPORTED"));
+    let root = repo_root();
+    let workflow = read_text_lf(root.join(".github/workflows/debian-build.yml")).unwrap();
+    let smokes = read_text_lf(root.join("crates/sshboss-xtask/src/desktop_smokes.rs")).unwrap();
+    let packaging =
+        read_text_lf(root.join("crates/sshboss-xtask/src/packaging_smokes.rs")).unwrap();
+    assert!(smokes.contains("try_wait()"));
+    assert!(smokes.contains("sshboss-gui exited with status {code} before opening a window"));
+    assert!(smokes.contains("\"-root\", \"_NET_SUPPORTED\""));
     for fact in [
-        "::notice::process $app:",
+        "::notice::process {app_pid}:",
         "::notice::windows on the display:",
         "::notice::viewable windows named SSHBoss and their pids:",
         "::notice::memory:",
         "::notice::gui.log tail:",
     ] {
-        assert!(workflow.contains(fact), "{fact} never reaches an annotation");
+        assert!(smokes.contains(fact), "{fact} never reaches an annotation");
     }
-    assert!(workflow.contains("sed \"s/%/%25/g\""));
-    assert!(workflow.contains("cargo xtask run-cargo-ci xvfb-run -a bash -euo pipefail -c '"));
-    assert_eq!(
-        workflow
-            .matches("cargo xtask desktop-uri-smoke \"$PREFIX_DIR\"")
-            .count(),
-        2
-    );
-    assert!(!workflow.contains("gio launch \"$PREFIX_DIR/share/applications/sshboss.desktop\""));
+    assert!(smokes.contains("replace('%', \"%25\")"));
+    assert!(workflow.contains(
+        "cargo xtask run-cargo-ci xvfb-run -a cargo xtask desktop-x11-window-smoke"
+    ));
+    assert!(workflow.contains("cargo xtask desktop-prefix-smoke make"));
+    assert!(workflow.contains("cargo xtask desktop-prefix-smoke cmake"));
+    assert!(packaging.contains("\"desktop-uri-smoke\""));
+    assert!(!workflow.contains("gio launch"));
 }
 
 #[test]
 fn test_the_window_claim_asks_whose_window_it_is_and_whether_it_is_viewable() {
-    let workflow =
-        read_text_lf(repo_root().join(".github/workflows/debian-build.yml")).unwrap();
-    assert!(!workflow.contains("xdotool search --onlyvisible --pid \"$app\" --name"));
-    assert!(workflow.contains("xdotool search --all --onlyvisible --pid \"$app\""));
-    assert!(workflow.contains("no viewable window belonged to sshboss-gui"));
-    assert!(workflow.contains("windows=$(xdotool search --all --onlyvisible --pid \"$app\""));
-    assert!(workflow.contains("SSHBoss*) window=$wid; break ;;"));
-    assert!(workflow.contains("if test -z \"$windows\"; then"));
-    assert!(workflow.contains("it opened and never took its title"));
-    for fact in ["xdotool getwindowpid", "Map State", "xdotool getwindowname"] {
-        assert!(workflow.contains(fact), "the window dump omits {fact}");
+    let smokes =
+        read_text_lf(repo_root().join("crates/sshboss-xtask/src/desktop_smokes.rs")).unwrap();
+    let x11_section = &smokes[smokes
+        .find("// desktop-x11-window-smoke")
+        .expect("desktop-x11-window-smoke section")..];
+    assert!(!x11_section.contains("\"search\", \"--onlyvisible\""));
+    assert!(x11_section.contains("\"search\", \"--all\", \"--onlyvisible\", \"--pid\""));
+    assert!(x11_section.contains("no viewable window belonged to sshboss-gui"));
+    assert!(x11_section.contains("starts_with(\"SSHBoss\")"));
+    assert!(x11_section.contains("if last_windows.is_empty()"));
+    assert!(x11_section.contains("it opened and never took its title"));
+    for fact in ["getwindowpid", "Map State:", "getwindowname"] {
+        assert!(x11_section.contains(fact), "the window dump omits {fact}");
     }
 }
 

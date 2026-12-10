@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
-import { ServerMonitor, thermalFill, pcieQuality, memoryPercent } from '../dist/sshboss-core.mjs';
+import { ServerMonitor } from '../dist/sshboss-core.mjs';
 
 const dom = new JSDOM('<!doctype html><main id="monitor"></main>');
 const doc = dom.window.document;
@@ -11,14 +11,21 @@ const snapshot = {
     cores: [{ socket: 0, core: 0, threads: [{ id: 0, percent: 40 }, { id: 1, percent: 44 }] }] },
   memory: { total_bytes: 1024, used_bytes: 512, available_bytes: 512, percent: 50 },
   disks: [{ device: '/dev/sda1', mount: '/data', total_bytes: 1000, used_bytes: 250, available_bytes: 750, percent: 25 }],
+  disk_max_percent: 25,
   gpus: [{ index: 0, vendor: 'NVIDIA', name: 'Test GPU', percent: 60, memory_used_bytes: 1024, memory_total_bytes: 4096,
-    power_watts: 80, power_limit_watts: 200, temperature_c: 55, temperature_limit_c: 90,
-    temperature_sensor: 'Hotspot', driver: '550', pcie_generation: 4, pcie_width: 16 }],
+    vram_percent: 25, power_watts: 80, power_limit_watts: 200, temperature_c: 55, temperature_limit_c: 90,
+    thermal_fill_percent: 16.2962962963, temperature_sensor: 'Hotspot', driver: '550',
+    pcie_generation: 4, pcie_width: 16, pcie_quality_percent: 88 }],
+  gpu_mean_percent: 60,
+  gpu_total_power_watts: 80,
   cuda_version: '12.4', warnings: [],
 };
 const sample = (tab, status = 'ok', error = '') => ({
   tab, name: `server-${tab}`, host: '10.0.0.2', port: 22, protocol: 'sftp', status,
   sampled_at: Date.now(), latency_ms: 12, error, snapshot: status === 'ok' ? structuredClone(snapshot) : null,
+  stale_snapshot: status === 'ok' ? null : structuredClone(snapshot),
+  last_good_sampled_at: Date.now(),
+  sparklines: { cpu: '0.0,27.7 400.0,27.7', 'custom:users': '0.0,24.0 400.0,24.0' },
 });
 function setup(overrides = {}) {
   const root = doc.createElement('div'); doc.body.append(root);
@@ -39,17 +46,6 @@ function setup(overrides = {}) {
 }
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const button = (root, text) => [...root.querySelectorAll('button')].find(node => node.textContent === text);
-
-test('monitor visual scales are explicit about unknown sensors and link maxima', () => {
-  assert.equal(thermalFill(null, 90), null);
-  assert.equal(thermalFill(67.5, 90), 20);
-  assert.equal(thermalFill(90, 90), 100);
-  assert.ok(Math.abs(thermalFill(50, null) - 13.3333333333) < 1e-8);
-  assert.equal(pcieQuality(4, 16), 88);
-  assert.equal(pcieQuality(null, 16), null);
-  assert.equal(memoryPercent(1, 0), null);
-  assert.equal(memoryPercent(1, 4), 25);
-});
 
 test('selection opens normal tabs, polls once at a time, and keeps remote names as text', async () => {
   const s = setup();
@@ -141,14 +137,6 @@ test('closing stops future polling but preserves selection for reopening', async
   s.monitor.dispose();
 });
 
-test('network formatters and outage duration are explicit', async () => {
-  const { formatBitsPerSec, formatDuration } = await import('../dist/sshboss-core.mjs');
-  assert.equal(formatBitsPerSec(null), 'N/A');
-  assert.equal(formatBitsPerSec(125), '1.0 Kbps');
-  assert.equal(formatBitsPerSec(125000), '1.00 Mbps');
-  assert.equal(formatDuration(61000), '1m 1s');
-});
-
 test('persisted settings, outage notices, beeps and recovery use the shared component', async () => {
   const notices = []; let beeps = 0; let phase = 0; let postedSettings = null;
   const document = { version: 1, settings: { interval_secs: 5, connect_timeout_secs: 10, poll_timeout_secs: 10,
@@ -164,7 +152,11 @@ test('persisted settings, outage notices, beeps and recovery use the shared comp
         const base = sample(1, phase === 0 ? 'error' : 'ok', phase === 0 ? 'SSH channel closed' : '');
         return { success: true, samples: [{ ...base, key: 'ssh:10.0.0.2:22',
           outage: phase === 0, outage_started: phase === 0, recovered: phase === 1,
-          outage_since_ms: phase === 0 ? Date.now() - 61000 : null, consecutive_failures: phase === 0 ? 1 : 0 }] };
+          outage_since_ms: phase === 0 ? Date.now() - 61000 : null,
+          outage_duration_text: phase === 0 ? '1m 1s' : null,
+          notice_tone: phase === 0 ? 'warn' : 'success',
+          should_beep: phase === 0,
+          consecutive_failures: phase === 0 ? 1 : 0 }] };
       },
     },
     options: { onNotice: (message, tone) => notices.push([message, tone]), playAlert: () => { beeps++; } },
@@ -174,7 +166,7 @@ test('persisted settings, outage notices, beeps and recovery use the shared comp
   button(s.root, 'Monitor selected servers').click();
   await flush(); await flush();
   assert.ok(s.root.querySelector('.monitor-outage'));
-  assert.ok(s.root.textContent.includes('Offline for'));
+  assert.ok(s.root.textContent.includes('Offline for 1m 1s'));
   assert.equal(beeps, 1);
   assert.ok(notices.some(([message, tone]) => tone === 'warn' && message.includes('offline')));
   phase = 1;
@@ -204,8 +196,8 @@ test('per-server pause and metric/custom configuration are persisted and applied
       return { success: true, samples: body.tabs.map(id => {
         const base = sample(id);
         base.snapshot.swap = { total_bytes: 1000, used_bytes: 250, free_bytes: 750, percent: 25 };
-        base.snapshot.network = { rx_bytes_total: 1000, tx_bytes_total: 2000, rx_bytes_per_sec: 125000, tx_bytes_per_sec: 250000 };
-        base.snapshot.custom = [{ id: 'users', name: 'Users', parse: 'number', display: 'sparkline', unit: '', value: 3, text: '', error: '' }];
+        base.snapshot.network = { rx_bytes_total: 1000, tx_bytes_total: 2000, rx_bytes_per_sec: 125000, tx_bytes_per_sec: 250000, rx_rate_text: '1.00 Mbps', tx_rate_text: '2.00 Mbps' };
+        base.snapshot.custom = [{ id: 'users', name: 'Users', parse: 'number', display: 'sparkline', unit: '', value: 3, text: '', display_text: '3.00', error: '' }];
         return { ...base, key: `ssh:10.0.0.${id + 1}:22` };
       }) };
     },

@@ -470,13 +470,22 @@ fn test_the_windows_job_reports_whether_it_can_create_a_symlink() {
         .split("- name:")
         .next()
         .unwrap();
-    assert!(step.contains("shell: pwsh"));
-    assert!(step.contains("New-Item -ItemType SymbolicLink"));
-    assert!(step.contains("-ErrorAction Stop"));
-    assert_eq!(step.matches("::notice::").count(), 2);
-    assert!(step.contains("refused a directory symbolic link"));
-    assert!(step.contains("try {"));
-    assert!(step.contains("} catch {"));
+    assert!(step.contains("windows-symlink-probe"));
     assert!(!step.contains("exit 1"));
     assert!(step.contains("create_local_symlink, which stays unproven"));
+
+    let packaging =
+        sshboss_xtask::read_text_lf(root.join("crates/sshboss-xtask/src/packaging_smokes.rs"))
+            .unwrap();
+    assert!(packaging.contains("windows_probe_directory_symlink"));
+    assert!(packaging.contains(
+        "::notice::this Windows runner created a directory symbolic link in a plain directory"
+    ));
+    assert!(packaging.contains(
+        "::notice::this Windows runner refused a directory symbolic link in a plain directory"
+    ));
+    let harness_os =
+        sshboss_xtask::read_text_lf(root.join("crates/sshboss-platform/src/harness_os.rs"))
+            .unwrap();
+    assert!(harness_os.contains("std::os::windows::fs::symlink_dir"));
 }

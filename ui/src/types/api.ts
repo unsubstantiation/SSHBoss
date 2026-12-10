@@ -342,6 +342,7 @@ export interface MonitorCustomReading {
   unit: string;
   value: number | null;
   text: string;
+  display_text?: string;
   error: string;
 }
 export interface MonitorSnapshot {
@@ -374,12 +375,18 @@ export interface MonitorSample {
   latency_ms: number;
   error: string;
   snapshot: MonitorSnapshot | null;
+  stale_snapshot?: MonitorSnapshot | null;
+  last_good_sampled_at?: number | null;
+  history?: Record<string, number[]>;
+  sparklines?: Record<string, string>;
   consecutive_failures?: number;
   outage_since_ms?: number | null;
   outage_duration_text?: string | null;
   outage?: boolean;
   outage_started?: boolean;
   recovered?: boolean;
+  notice_tone?: 'warn' | 'success' | null;
+  should_beep?: boolean;
 }
 export interface MonitorTabCandidate {
   tab: number;

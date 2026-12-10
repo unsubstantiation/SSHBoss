@@ -14,6 +14,71 @@ use crate::android_signing::read_zip_entries;
 
 const WEBVIEW_DEBUG_CALL: &[u8] = b"setWebContentsDebuggingEnabled";
 
+const GRADLE_MIRROR_SCRIPT: &str = "\
+allprojects {
+  buildscript {
+    repositories {
+      all { ArtifactRepository repo ->
+        if (repo instanceof MavenArtifactRepository && repo.url.toString().startsWith(\"https://repo.maven.apache.org/maven2\")) {
+          repo.url = uri(\"https://maven-central.storage-download.googleapis.com/maven2/\")
+        }
+      }
+    }
+  }
+  repositories {
+    all { ArtifactRepository repo ->
+      if (repo instanceof MavenArtifactRepository && repo.url.toString().startsWith(\"https://repo.maven.apache.org/maven2\")) {
+        repo.url = uri(\"https://maven-central.storage-download.googleapis.com/maven2/\")
+      }
+    }
+  }
+}
+";
+
+pub fn configure_gradle_mirror_in(gradle_user_home: &Path) -> Result<PathBuf, String> {
+    let init_dir = gradle_user_home.join("init.d");
+    std::fs::create_dir_all(&init_dir)
+        .map_err(|e| format!("failed to create {}: {e}", init_dir.display()))?;
+    let script_path = init_dir.join("maven-mirror.gradle");
+    std::fs::write(&script_path, GRADLE_MIRROR_SCRIPT)
+        .map_err(|e| format!("failed to write {}: {e}", script_path.display()))?;
+    Ok(script_path)
+}
+
+pub fn run_configure_gradle_mirror(args: &[String]) -> Result<(), String> {
+    let mut gradle_user_home: Option<PathBuf> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--gradle-user-home" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err("--gradle-user-home requires a directory".to_string());
+                };
+                gradle_user_home = Some(PathBuf::from(val));
+            }
+            other => {
+                return Err(format!("unknown configure-gradle-mirror flag: {other}"));
+            }
+        }
+        i += 1;
+    }
+    let home_dir = match gradle_user_home {
+        Some(dir) => dir,
+        None => {
+            let user_home = std::env::var("HOME")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .or_else(|| std::env::var("USERPROFILE").ok().filter(|s| !s.is_empty()))
+                .ok_or_else(|| "HOME is not set".to_string())?;
+            PathBuf::from(user_home).join(".gradle")
+        }
+    };
+    let path = configure_gradle_mirror_in(&home_dir)?;
+    println!("Configured Gradle Maven Central mirror at {}", path.display());
+    Ok(())
+}
+
 fn compare_version_str(a: &str, b: &str) -> Ordering {
     let split = |s: &str| -> Vec<Result<u64, String>> {
         s.split(['.', '-', '_'])
@@ -386,5 +451,15 @@ mod tests {
             bad_text.contains("::error::a release library can turn WebView debugging on:"),
             "{bad_text}"
         );
+    }
+
+    #[test]
+    fn writes_gradle_maven_central_mirror_init_script() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = configure_gradle_mirror_in(&tmp.path().join(".gradle")).unwrap();
+        assert_eq!(path, tmp.path().join(".gradle/init.d/maven-mirror.gradle"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("https://repo.maven.apache.org/maven2"));
+        assert!(text.contains("https://maven-central.storage-download.googleapis.com/maven2/"));
     }
 }

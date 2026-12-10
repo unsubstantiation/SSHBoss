@@ -160,6 +160,7 @@ fn start_container_gui(
         if let Ok(out) = Command::new("xdotool")
             .args([
                 "search",
+                "--all",
                 "--onlyvisible",
                 "--pid",
                 &pid_str,
@@ -648,6 +649,315 @@ pub fn run_desktop_wayland_smoke(args: &[String]) -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------
+// desktop-x11-window-smoke
+// ---------------------------------------------------------------------------
+
+struct X11WindowSmokeProcs {
+    wm: Option<Child>,
+    app: Option<Child>,
+}
+
+impl Drop for X11WindowSmokeProcs {
+    fn drop(&mut self) {
+        terminate_child(&mut self.app);
+        terminate_child(&mut self.wm);
+    }
+}
+
+pub fn parse_xwininfo_map_state(xwininfo_text: &str) -> Option<String> {
+    for line in xwininfo_text.lines() {
+        if let Some((_, rest)) = line.split_once("Map State:") {
+            let trimmed = rest.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn xdotool_stdout(args: &[&str]) -> Option<String> {
+    let out = Command::new("xdotool")
+        .args(args)
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn x11_window_report() -> String {
+    let raw = xdotool_stdout(&["search", "--all", "--name", ""]).unwrap_or_default();
+    let mut lines = Vec::new();
+    for wid in raw.split_whitespace() {
+        let wname = xdotool_stdout(&["getwindowname", wid])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "?".to_string());
+        let wpid = xdotool_stdout(&["getwindowpid", wid])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "no _NET_WM_PID".to_string());
+        let wmap = Command::new("xwininfo")
+            .args(["-id", wid])
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| parse_xwininfo_map_state(&String::from_utf8_lossy(&o.stdout)))
+            .unwrap_or_else(|| "?".to_string());
+        lines.push(format!("  window {wid}: pid={wpid} map={wmap} name={wname}"));
+    }
+    lines.join("\n")
+}
+
+fn x11_named_windows() -> String {
+    let raw =
+        xdotool_stdout(&["search", "--all", "--onlyvisible", "--name", "^SSHBoss"]).unwrap_or_default();
+    let mut entries = Vec::new();
+    for wid in raw.split_whitespace() {
+        let wpid = xdotool_stdout(&["getwindowpid", wid])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "none".to_string());
+        entries.push(format!("{wid} pid={wpid}"));
+    }
+    let summary = if entries.is_empty() {
+        " none".to_string()
+    } else {
+        format!(" {}", entries.join(" "))
+    };
+    summary.replace('%', "%25")
+}
+
+fn emit_x11_window_evidence(app_pid: u32, gui_log: &Path) {
+    let ps_text = Command::new("ps")
+        .args(["-o", "stat=,rss=,etime=,cmd=", "-p", &app_pid.to_string()])
+        .output()
+        .map(|o| {
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            )
+        })
+        .unwrap_or_default();
+    let report = x11_window_report();
+    let named = x11_named_windows();
+    let meminfo = fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let mem_summary: String = meminfo
+        .lines()
+        .filter(|l| l.starts_with("MemAvailable") || l.starts_with("MemTotal"))
+        .collect::<Vec<_>>()
+        .join("  ");
+    let gui_text = fs::read_to_string(gui_log).unwrap_or_default();
+
+    eprintln!(
+        "::notice::process {app_pid}: {}",
+        flatten_for_annotation(ps_text.trim(), "  ")
+    );
+    eprintln!(
+        "::notice::windows on the display: {}",
+        flatten_for_annotation(&report, "| ")
+    );
+    eprintln!("::notice::viewable windows named SSHBoss and their pids:{named}");
+    eprintln!("::notice::memory: {}", mem_summary.replace('%', "%25"));
+    eprintln!(
+        "::notice::gui.log tail: {}",
+        flatten_for_annotation(&tail_lines(&gui_text, 25), "| ")
+    );
+    eprintln!("process {app_pid}: {}", ps_text.trim());
+    eprintln!("windows on the display:");
+    if !report.is_empty() {
+        eprintln!("{report}");
+    }
+    eprintln!("memory: {mem_summary}");
+    let tail_200 = tail_lines(&gui_text, 200);
+    if !tail_200.is_empty() {
+        eprintln!("{tail_200}");
+    }
+}
+
+pub fn run_desktop_x11_window_smoke(args: &[String]) -> Result<(), String> {
+    if args.len() > 1 {
+        return Err("usage: sshboss-xtask desktop-x11-window-smoke [GUI_BINARY]".to_string());
+    }
+    let gui = args.first().map(String::as_str).unwrap_or("sshboss-gui");
+
+    let config = create_temp_dir("sshboss-x11-config")?;
+    let _config_guard = TempDirGuard(config.clone());
+    let logs = create_temp_dir("sshboss-x11-logs")?;
+    let _logs_guard = TempDirGuard(logs.clone());
+
+    let openbox_log = logs.join("openbox.log");
+    let wm_out = OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .open(&openbox_log)
+        .map_err(|e| format!("open {}: {e}", openbox_log.display()))?;
+    let wm_err = wm_out
+        .try_clone()
+        .map_err(|e| format!("clone {}: {e}", openbox_log.display()))?;
+
+    let wm = Command::new("openbox")
+        .env("WEBKIT_DISABLE_COMPOSITING_MODE", "1")
+        .env("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
+        .env("LIBGL_ALWAYS_SOFTWARE", "1")
+        .stdout(Stdio::from(wm_out))
+        .stderr(Stdio::from(wm_err))
+        .spawn()
+        .map_err(|e| format!("spawn openbox: {e}"))?;
+    let mut procs = X11WindowSmokeProcs {
+        wm: Some(wm),
+        app: None,
+    };
+
+    let root_managed = || -> bool {
+        Command::new("xprop")
+            .args(["-root", "_NET_SUPPORTED"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    };
+
+    for _ in 0..30 {
+        if root_managed() {
+            break;
+        }
+        if let Some(wm_proc) = procs.wm.as_mut() {
+            if let Ok(Some(status)) = wm_proc.try_wait() {
+                let wm_text = fs::read_to_string(&openbox_log).unwrap_or_default();
+                eprintln!("::error::openbox exited before managing the screen");
+                if !wm_text.is_empty() {
+                    eprintln!("{wm_text}");
+                }
+                return Err(format!(
+                    "openbox exited before managing the screen (status {})",
+                    status.code().unwrap_or(1)
+                ));
+            }
+        }
+        thread::sleep(Duration::from_secs(1));
+    }
+    if !root_managed() {
+        let wm_text = fs::read_to_string(&openbox_log).unwrap_or_default();
+        eprintln!("::error::openbox never managed the screen");
+        if !wm_text.is_empty() {
+            eprintln!("{wm_text}");
+        }
+        return Err("openbox never managed the screen".to_string());
+    }
+
+    let gui_log = logs.join("gui.log");
+    let app_out = OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .open(&gui_log)
+        .map_err(|e| format!("open {}: {e}", gui_log.display()))?;
+    let app_err = app_out
+        .try_clone()
+        .map_err(|e| format!("clone {}: {e}", gui_log.display()))?;
+
+    let app = Command::new(gui)
+        .env("SSHBOSS_CONFIG_DIR", &config)
+        .env("WEBKIT_DISABLE_COMPOSITING_MODE", "1")
+        .env("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
+        .env("LIBGL_ALWAYS_SOFTWARE", "1")
+        .stdout(Stdio::from(app_out))
+        .stderr(Stdio::from(app_err))
+        .spawn()
+        .map_err(|e| format!("spawn {gui}: {e}"))?;
+    let app_pid = app.id();
+    let app_pid_str = app_pid.to_string();
+    procs.app = Some(app);
+
+    let mut last_windows: Vec<String> = Vec::new();
+    let mut matched_window: Option<(String, u32)> = None;
+    for sec in 1..=120u32 {
+        if let Some(app_proc) = procs.app.as_mut() {
+            if let Ok(Some(exit_status)) = app_proc.try_wait() {
+                let code = exit_status.code().unwrap_or(1);
+                eprintln!("::error::sshboss-gui exited with status {code} before opening a window");
+                let gui_text = fs::read_to_string(&gui_log).unwrap_or_default();
+                let tail_200 = tail_lines(&gui_text, 200);
+                if !tail_200.is_empty() {
+                    eprintln!("{tail_200}");
+                }
+                return Err(format!(
+                    "sshboss-gui exited with status {code} before opening a window"
+                ));
+            }
+        }
+        let raw_wins =
+            xdotool_stdout(&["search", "--all", "--onlyvisible", "--pid", &app_pid_str])
+                .unwrap_or_default();
+        last_windows = raw_wins.split_whitespace().map(String::from).collect();
+        for wid in &last_windows {
+            let name = xdotool_stdout(&["getwindowname", wid]).unwrap_or_default();
+            if name.trim().starts_with("SSHBoss") {
+                matched_window = Some((wid.clone(), sec));
+                break;
+            }
+        }
+        if matched_window.is_some() {
+            break;
+        }
+        thread::sleep(Duration::from_secs(1));
+    }
+
+    let Some((window, elapsed_secs)) = matched_window else {
+        if last_windows.is_empty() {
+            eprintln!(
+                "::error::no viewable window belonged to sshboss-gui (pid {app_pid}) within 120 seconds"
+            );
+            emit_x11_window_evidence(app_pid, &gui_log);
+            return Err(format!(
+                "no viewable window belonged to sshboss-gui (pid {app_pid}) within 120 seconds"
+            ));
+        }
+        let names: Vec<String> = last_windows
+            .iter()
+            .map(|wid| {
+                xdotool_stdout(&["getwindowname", wid])
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "?".to_string())
+            })
+            .collect();
+        let joined = names.join(" ");
+        eprintln!(
+            "::error::the viewable window of sshboss-gui (pid {app_pid}) is named {joined}, not SSHBoss: it opened and never took its title"
+        );
+        emit_x11_window_evidence(app_pid, &gui_log);
+        return Err(format!(
+            "the viewable window of sshboss-gui (pid {app_pid}) is named {joined}, not SSHBoss: it opened and never took its title"
+        ));
+    };
+
+    println!("SSHBoss window {window} opened for pid {app_pid} after {elapsed_secs} seconds");
+    let mut stdout = std::io::stdout();
+    native_listeners::check_with(
+        app_pid,
+        &config,
+        Path::new("/proc"),
+        3.0,
+        thread::sleep,
+        &mut stdout,
+    )?;
+    eprintln!(
+        "::notice::native window smoke passed: window {window} of pid {app_pid} viewable and titled after {elapsed_secs} seconds; viewable SSHBoss windows:{}",
+        x11_named_windows()
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // check-shell-upload-manifest
 // ---------------------------------------------------------------------------
 
@@ -765,5 +1075,19 @@ mod tests {
             &["wrong.txt".to_string(), "second*.glob".to_string()]
         )
         .is_err());
+    }
+
+    #[test]
+    fn extracts_xwininfo_map_state() {
+        let sample = "\
+xwininfo: Window id: 0x1600007 \"SSHBoss\"\n\
+  Backing Store State: NotUseful\n\
+  Save Under State: no\n\
+  Map State: IsViewable\n";
+        assert_eq!(
+            parse_xwininfo_map_state(sample).as_deref(),
+            Some("IsViewable")
+        );
+        assert_eq!(parse_xwininfo_map_state("no state here"), None);
     }
 }

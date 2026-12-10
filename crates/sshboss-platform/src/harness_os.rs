@@ -94,6 +94,15 @@ pub fn windows_close_main_window(hwnd: isize) {
     win_imp::windows_close_main_window(hwnd);
 }
 
+/// Probes whether the current Windows runner can create a directory symbolic
+/// link `link -> target`, returning the resolved `read_link` target on success.
+pub fn windows_probe_directory_symlink(
+    target: &Path,
+    link: &Path,
+) -> Result<std::path::PathBuf, String> {
+    win_imp::windows_probe_directory_symlink(target, link)
+}
+
 /// Summarizes up to `limit` visible UI Automation descendants under `hwnd` as
 /// `"<ControlType> '<Name>'"` entries for timeout diagnostics.
 pub fn windows_uia_visible_controls(hwnd: isize, limit: usize) -> Result<Vec<String>, String> {
@@ -1560,6 +1569,14 @@ mod win_imp {
         let enter = vk_down_up(VK_RETURN);
         send_inputs(&enter)
     }
+
+    pub(super) fn windows_probe_directory_symlink(
+        target: &Path,
+        link: &Path,
+    ) -> Result<std::path::PathBuf, String> {
+        std::os::windows::fs::symlink_dir(target, link).map_err(|e| e.to_string())?;
+        std::fs::read_link(link).map_err(|e| e.to_string())
+    }
 }
 
 #[cfg(not(windows))]
@@ -1570,6 +1587,13 @@ mod win_imp {
 
     fn unsupported() -> String {
         "Windows harness primitives are only available on Windows".to_string()
+    }
+
+    pub(super) fn windows_probe_directory_symlink(
+        _target: &Path,
+        _link: &Path,
+    ) -> Result<std::path::PathBuf, String> {
+        Err(unsupported())
     }
 
     pub(super) fn windows_file_dacl_report(_path: &Path) -> Result<WindowsDaclReport, String> {

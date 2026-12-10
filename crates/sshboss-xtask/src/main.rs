@@ -20,6 +20,7 @@ Subcommands:
   update-translations [--check] [--root <DIR>]
   install-desktop-entry --prefix <PREFIX> [--destdir <DESTDIR>] --template <FILE>
   android-application-id [--config <FILE>]
+  configure-gradle-mirror [--gradle-user-home <DIR>]
   prepare-android-sdk
   prepare-android-project [--root <DIR>]
   android-release-signing [--generated <DIR>]
@@ -48,13 +49,19 @@ Subcommands:
   check-native-listeners <PID> <CONFIG_DIR> [--watch <SECONDS>] [--proc-root <DIR>]
   desktop-vault-lifecycle-smoke <GUI_BINARY>
   desktop-container-gui-smoke
+  desktop-x11-window-smoke [GUI_BINARY]
   desktop-wayland-smoke
   desktop-uri-smoke [--inside-xvfb] <PREFIX_DIR> <make|cmake>
   desktop-file-manager-smoke [--binary <EXE>]
+  check-deb-contents [--dir <DIR>]
   debian-lifecycle-smoke [<DEB_PATH>]
+  desktop-make-cmake-vault-smoke
+  check-cmake-ctest
+  desktop-prefix-smoke <make|cmake>
   check-shell-upload-manifest <CONFIG_DIR> [EXPECTED_SUFFIX ...]
   live-kerberos-ci
   check-windows-native-listeners [--pid <PID> --config-dir <DIR> [--watch <SEC>]] [--self-test]
+  windows-symlink-probe
   windows-container-gui-smoke --binary <EXE>
   windows-automation-smoke --binary <EXE> [--timeout-seconds <SEC>]
   windows-explorer-smoke --binary <EXE>
@@ -479,6 +486,9 @@ fn run(args: &[String]) -> i32 {
                 &PathBuf::from(&rest[0]),
             ))
         }
+        "configure-gradle-mirror" => {
+            result_to_code(android_sdk::run_configure_gradle_mirror(rest))
+        }
         "prepare-android-sdk" => result_to_code(android_sdk::run_prepare_android_sdk(rest)),
         "probe-android-webview-debugging" => {
             result_to_code(android_sdk::run_probe_webview_debugging_cli(rest))
@@ -491,13 +501,24 @@ fn run(args: &[String]) -> i32 {
         "desktop-container-gui-smoke" => {
             result_to_code(desktop_smokes::run_desktop_container_gui_smoke(rest))
         }
+        "desktop-x11-window-smoke" => {
+            result_to_code(desktop_smokes::run_desktop_x11_window_smoke(rest))
+        }
         "desktop-wayland-smoke" => result_to_code(desktop_smokes::run_desktop_wayland_smoke(rest)),
         "desktop-uri-smoke" => result_to_code(desktop_uri_smoke::run_desktop_uri_smoke(rest)),
         "desktop-file-manager-smoke" => {
             result_to_code(packaging_smokes::run_desktop_file_manager_smoke(rest))
         }
+        "check-deb-contents" => result_to_code(packaging_smokes::run_check_deb_contents(rest)),
         "debian-lifecycle-smoke" => {
             result_to_code(packaging_smokes::run_debian_lifecycle_smoke(rest))
+        }
+        "desktop-make-cmake-vault-smoke" => {
+            result_to_code(packaging_smokes::run_desktop_make_cmake_vault_smoke(rest))
+        }
+        "check-cmake-ctest" => result_to_code(packaging_smokes::run_check_cmake_ctest(rest)),
+        "desktop-prefix-smoke" => {
+            result_to_code(packaging_smokes::run_desktop_prefix_smoke(rest))
         }
         "check-shell-upload-manifest" => {
             result_to_code(desktop_smokes::run_check_shell_upload_manifest_cli(rest))
@@ -505,6 +526,9 @@ fn run(args: &[String]) -> i32 {
         "live-kerberos-ci" => result_to_code(live_kerberos_ci::run_live_kerberos_ci(rest)),
         "check-windows-native-listeners" => {
             result_to_code(windows_native_listeners::run_cli(rest))
+        }
+        "windows-symlink-probe" => {
+            result_to_code(packaging_smokes::run_windows_symlink_probe(rest))
         }
         "windows-container-gui-smoke" => {
             result_to_code(windows_container_gui_smoke::run_cli(rest))
