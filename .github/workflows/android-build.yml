@@ -90,14 +90,12 @@ jobs:
         run: cargo xtask run-cargo-ci cargo xtask prepare-android-sdk
 
       - name: Generate Tauri Android project
-        working-directory: crates/sshboss-tauri
         run: |
-          cargo xtask run-cargo-ci npm run tauri -- android init --ci --skip-targets-install
+          cargo xtask run-cargo-ci cargo xtask tauri android init --ci --skip-targets-install
           cargo xtask run-cargo-ci cargo xtask prepare-android-project
 
       - name: Build unsigned debug APK for both ABIs
-        working-directory: crates/sshboss-tauri
-        run: cargo xtask run-cargo-ci npm run tauri -- android build --ci --debug --apk true --aab false --target aarch64 x86_64 --features native-shell
+        run: cargo xtask run-cargo-ci cargo xtask tauri android build --ci --debug --apk true --aab false --target aarch64 x86_64 --features native-shell
 
       - name: Verify debug APK contents and package
         run: cargo xtask run-cargo-ci cargo xtask verify-android-apk --build-type debug
@@ -228,10 +226,9 @@ jobs:
         run: ./target/debug/sshboss-xtask run-cargo-ci cargo xtask prepare-android-sdk
 
       - name: Generate Tauri Android project
-        working-directory: crates/sshboss-tauri
         run: |
-          ../../target/debug/sshboss-xtask run-cargo-ci npm run tauri -- android init --ci --skip-targets-install
-          ../../target/debug/sshboss-xtask run-cargo-ci cargo xtask prepare-android-project
+          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask tauri android init --ci --skip-targets-install
+          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask prepare-android-project
 
       - name: Configure release signing
         env:
@@ -242,9 +239,8 @@ jobs:
         run: cargo xtask run-cargo-ci cargo xtask android-release-signing
 
       - name: Build signed release APK
-        working-directory: crates/sshboss-tauri
         run: |
-          cargo xtask run-cargo-ci npm run tauri -- android build --ci --apk true --aab false --target aarch64 x86_64 --features native-shell
+          cargo xtask run-cargo-ci cargo xtask tauri android build --ci --apk true --aab false --target aarch64 x86_64 --features native-shell
           # What the artifact that ships can do, read from the artifact. At
           # 4629b65 the release launch check proved the release process opens a
           # listening @webview_devtools_remote_<pid> socket and that the row dies
@@ -312,8 +308,7 @@ jobs:
           retention-days: 14
 
       - name: Build debug APK for the WebView smoke test
-        working-directory: crates/sshboss-tauri
-        run: cargo xtask run-cargo-ci npm run tauri -- android build --ci --debug --apk true --aab false --target x86_64 --features native-shell
+        run: cargo xtask run-cargo-ci cargo xtask tauri android build --ci --debug --apk true --aab false --target x86_64 --features native-shell
 
       - name: Verify debug APK contents and package
         run: cargo xtask run-cargo-ci cargo xtask verify-android-apk --build-type debug --abi x86_64

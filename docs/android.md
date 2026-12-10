@@ -179,30 +179,27 @@ NDK directories. From the repository root:
 rustup target add aarch64-linux-android x86_64-linux-android
 npm ci --prefix ui
 npm run build --prefix ui
-cd crates/sshboss-tauri
-npm run tauri -- android init --ci --skip-targets-install
-cd ../..
-cargo run --locked -p sshboss-xtask -- prepare-android-project
-cargo run --locked -p sshboss-xtask -- android-release-signing     # reads the signing environment above
-cd crates/sshboss-tauri
-npm run tauri -- android build --ci --apk true --aab false --target aarch64 x86_64 --features native-shell
-cd ../..
-cargo run --locked -p sshboss-xtask -- verify-android-apk --build-type release
+cargo xtask tauri android init --ci --skip-targets-install
+cargo xtask prepare-android-project
+cargo xtask android-release-signing     # reads the signing environment above
+cargo xtask tauri android build --ci --apk true --aab false --target aarch64 x86_64 --features native-shell
+cargo xtask verify-android-apk --build-type release
 ```
 
-The Android Gradle project under `gen/android` is generated and ignored; the
-pinned Tauri CLI version is in `ui/package-lock.json`. The preparation script
+The Android Gradle project under `crates/sshboss-tauri/gen/android` is generated
+and ignored; the pinned Tauri CLI version is in `ui/package-lock.json` and
+invoked from `crates/sshboss-tauri` by `cargo xtask tauri`. The preparation script
 turns off Android backup so the app-private session key and settings are not
 silently included in Android backups. Generate a fresh project when changing
 Tauri CLI versions. The signed APK is the `universal` flavor Tauri's Gradle
 plugin defines for the requested ABIs:
-`gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk`.
+`crates/sshboss-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk`.
 
 Adding `--debug` to the build command instead produces the debuggable APK the
 emulator smoke test runs against, signed with the development key:
 
 ```sh
-npm run tauri -- android build --ci --debug --apk true --aab false --target aarch64 x86_64 --features native-shell
+cargo xtask tauri android build --ci --debug --apk true --aab false --target aarch64 x86_64 --features native-shell
 ```
 
 The Android GitHub Actions workflow runs on every push to `master` - and by

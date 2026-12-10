@@ -35,13 +35,22 @@ pub fn unrouted(page_text: &str, service_text: &str) -> Vec<String> {
 }
 
 pub fn unrouted_methods(page_text: &str, service_text: &str) -> Vec<(String, String)> {
-    let call_re = Regex::new(r#"\bapi(Get|Post)\s*\(\s*['"`](/api/[a-zA-Z0-9/_.-]+)"#)
-        .expect("valid apiGet/apiPost regex");
+    let call_re = Regex::new(
+        r#"\b(?:api(Get|Post)|transport\.(get|post))(?:<[^>]+>)?\s*\(\s*['"`](/api/[a-zA-Z0-9/_.-]+)"#,
+    )
+    .expect("valid apiGet/apiPost/transport regex");
     let route_re =
         Regex::new(r#"\("(GET|POST)",\s*"(/api/[^"]+)"\)"#).expect("valid route regex");
     let calls: BTreeSet<(String, String)> = call_re
         .captures_iter(page_text)
-        .map(|c| (c[1].to_ascii_uppercase(), c[2].to_string()))
+        .map(|c| {
+            let method = c
+                .get(1)
+                .or_else(|| c.get(2))
+                .map(|m| m.as_str().to_ascii_uppercase())
+                .unwrap_or_default();
+            (method, c[3].to_string())
+        })
         .collect();
     let routes: BTreeSet<(String, String)> = route_re
         .captures_iter(service_text)
@@ -79,7 +88,7 @@ pub fn handler_names(text: &str) -> Vec<String> {
 pub fn defined_names(text: &str) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     for pat in [
-        r"function\s+([A-Za-z_$][\w$]*)\s*\(",
+        r"function\s+([A-Za-z_$][\w$]*)\s*(?:<[^>]+>)?\s*\(",
         r"(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=",
         r"window\.([A-Za-z_$][\w$]*)\s*=",
         r"(?m)^\s*([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:function|\()",
@@ -90,6 +99,42 @@ pub fn defined_names(text: &str) -> BTreeSet<String> {
         }
     }
     names
+}
+
+pub fn collect_ui_ts_sources(root: &Path) -> Result<Vec<(String, String)>, String> {
+    fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), String> {
+        if !dir.is_dir() {
+            return Ok(());
+        }
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("{}: {e}", dir.display()))?;
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out)?;
+            } else if path.extension().and_then(|s| s.to_str()) == Some("ts") {
+                out.push(path);
+            }
+        }
+        Ok(())
+    }
+    let mut paths = Vec::new();
+    walk(&root.join("ui/src"), &mut paths)?;
+    paths.sort();
+    let mut sources = Vec::with_capacity(paths.len());
+    for path in paths {
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let text = crate::read_text_lf(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        sources.push((rel, text));
+    }
+    Ok(sources)
 }
 
 pub fn undefined_handlers(page_text: &str, script_texts: &[&str]) -> Vec<String> {
@@ -106,17 +151,19 @@ pub fn undefined_handlers(page_text: &str, script_texts: &[&str]) -> Vec<String>
 pub fn check_all(root: &Path) -> Result<(), String> {
     let page_rel = "source/gui/web/index.html";
     let page_path = root.join(page_rel);
-    let key_script_path = root.join("source/gui/web/key-session.js");
     let service_path = root.join("crates/sshboss-service/src/lib.rs");
 
     let index_text = crate::read_text_lf(&page_path)
         .map_err(|e| format!("{}: {e}", page_path.display()))?;
-    let key_script = crate::read_text_lf(&key_script_path)
-        .map_err(|e| format!("{}: {e}", key_script_path.display()))?;
+    let ui_sources = collect_ui_ts_sources(root)?;
     let service = crate::read_text_lf(&service_path)
         .map_err(|e| format!("{}: {e}", service_path.display()))?;
 
-    let combined_page = format!("{index_text}\n{key_script}");
+    let mut combined_page = index_text.clone();
+    for (_, ts_text) in &ui_sources {
+        combined_page.push('\n');
+        combined_page.push_str(ts_text);
+    }
     let problems = unrouted(&combined_page, &service);
     let method_problems = unrouted_methods(&combined_page, &service);
     if !problems.is_empty() || !method_problems.is_empty() {
@@ -135,7 +182,12 @@ pub fn check_all(root: &Path) -> Result<(), String> {
         return Err(lines.join("\n"));
     }
 
-    let missing_handlers = undefined_handlers(&index_text, &[&index_text, &key_script]);
+    let mut script_refs: Vec<&str> = Vec::with_capacity(1 + ui_sources.len());
+    script_refs.push(&index_text);
+    for (_, ts_text) in &ui_sources {
+        script_refs.push(ts_text.as_str());
+    }
+    let missing_handlers = undefined_handlers(&index_text, &script_refs);
     if !missing_handlers.is_empty() {
         return Err(format!(
             "{page_rel}: inline handlers name nothing: {}",
@@ -144,7 +196,7 @@ pub fn check_all(root: &Path) -> Result<(), String> {
     }
 
     println!(
-        "All literal page endpoints, apiGet/apiPost method pairs, and inline handlers are served; dynamic calls and behavior require integration tests."
+        "All literal page and ui/src TypeScript endpoints, apiGet/apiPost/transport method pairs, and inline handlers are served; dynamic calls and behavior require integration tests."
     );
     Ok(())
 }
@@ -163,12 +215,20 @@ mod tests {
     fn test_extracted_script_is_included_in_real_page_checks() {
         let root = repo_root();
         let script =
-            crate::read_text_lf(root.join("source/gui/web/key-session.js")).unwrap();
+            crate::read_text_lf(root.join("ui/src/components/key-session.ts")).unwrap();
+        let s3_dav =
+            crate::read_text_lf(root.join("ui/src/components/s3-dav-tools.ts")).unwrap();
+        let checksum =
+            crate::read_text_lf(root.join("ui/src/components/checksum-tools.ts")).unwrap();
         let service =
             crate::read_text_lf(root.join("crates/sshboss-service/src/lib.rs")).unwrap();
         assert!(page_endpoints(&script).iter().any(|s| s == "/api/vault/scan"));
-        assert!(unrouted(&script, &service).is_empty());
-        assert!(unrouted_methods(&script, &service).is_empty());
+        assert!(page_endpoints(&s3_dav).iter().any(|s| s == "/api/s3/versions"));
+        assert!(page_endpoints(&checksum).iter().any(|s| s == "/api/checksum/verify"));
+        for ts_mod in [&script, &s3_dav, &checksum] {
+            assert!(unrouted(ts_mod, &service).is_empty());
+            assert!(unrouted_methods(ts_mod, &service).is_empty());
+        }
     }
 
     #[test]
@@ -350,9 +410,12 @@ mod tests {
         let root = repo_root();
         let index_html =
             crate::read_text_lf(root.join("source/gui/web/index.html")).unwrap();
-        let key_session =
-            crate::read_text_lf(root.join("source/gui/web/key-session.js")).unwrap();
-        let missing = undefined_handlers(&index_html, &[&index_html, &key_session]);
+        let ui_sources = collect_ui_ts_sources(&root).unwrap();
+        let mut refs: Vec<&str> = vec![&index_html];
+        for (_, ts_text) in &ui_sources {
+            refs.push(ts_text.as_str());
+        }
+        let missing = undefined_handlers(&index_html, &refs);
         assert!(
             missing.is_empty(),
             "inline handlers name nothing: {}",
@@ -373,7 +436,10 @@ mod tests {
             .captures_iter(&page)
             .map(|c| c[1].to_string())
             .collect();
-        assert_eq!(loaded, vec!["key-session.js"]);
+        assert!(
+            loaded.is_empty(),
+            "source/gui/web/index.html must not load standalone external JS files (found {loaded:?}); shared modules belong in ui/src/"
+        );
     }
 
     #[test]

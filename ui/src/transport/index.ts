@@ -1,8 +1,13 @@
 import { TransportError, type TransportClient, type TransportMode } from './client.js';
-import { TauriTransport, type TauriInternalsLike } from './tauri.js';
+import {
+  readTauriWindowLabel,
+  TauriTransport,
+  type TauriInternalsLike,
+  type TauriWindowMetadata,
+} from './tauri.js';
 
-export { TransportError, TauriTransport };
-export type { TransportClient, TransportMode, TauriInternalsLike };
+export { readTauriWindowLabel, TransportError, TauriTransport };
+export type { TransportClient, TransportMode, TauriInternalsLike, TauriWindowMetadata };
 
 interface HostGlobal {
   __TAURI_INTERNALS__?: TauriInternalsLike;

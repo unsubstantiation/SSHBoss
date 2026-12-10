@@ -525,9 +525,9 @@ pub fn check_gui_coverage_with_scripts(
         format!("{source}\n{}", scripts.join("\n"))
     };
 
-    let t_re = Regex::new(r#"\bt\(("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')"#).unwrap();
+    let t_re = Regex::new(r#"\bt\(\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')"#).unwrap();
     let tn_re = Regex::new(
-        r#"\btn\(("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'),\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')"#,
+        r#"\btn\(\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'),\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')"#,
     )
     .unwrap();
 
@@ -556,14 +556,10 @@ pub fn check_gui_coverage(
     catalogs: &BTreeMap<String, BTreeMap<String, String>>,
     source: &str,
 ) -> Result<(), String> {
-    let mut scripts = Vec::new();
-    let key_session = root.join("source/gui/web/key-session.js");
-    if key_session.is_file() {
-        scripts.push(
-            crate::read_text_lf(&key_session)
-                .map_err(|e| format!("failed to read {}: {e}", key_session.display()))?,
-        );
-    }
+    let scripts: Vec<String> = crate::shared_frontend::collect_ui_ts_sources(root)?
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect();
     check_gui_coverage_with_scripts(catalogs, source, &scripts)
 }
 
@@ -1231,9 +1227,11 @@ mod tests {
         let page = crate::read_text_lf(root.join("source/gui/web/index.html")).unwrap();
         assert_eq!(page, gui_page(&catalogs, &page).unwrap());
 
-        let scripts = vec![
-            crate::read_text_lf(root.join("source/gui/web/key-session.js")).unwrap(),
-        ];
+        let scripts: Vec<String> = crate::shared_frontend::collect_ui_ts_sources(&root)
+            .unwrap()
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect();
         check_gui_coverage_with_scripts(&catalogs, &page, &scripts).unwrap();
 
         let mut extra = scripts.clone();

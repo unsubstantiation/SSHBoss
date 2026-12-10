@@ -1168,6 +1168,7 @@ fn test_no_python_files_or_pyatspi_remain_in_the_repository() {
 
     let script_ext_re = Regex::new(r"\.(?:sh|ps1|py)\b").unwrap();
     let python_re = Regex::new(r"\bpython3?\b").unwrap();
+    let pwsh_shell_re = Regex::new(r"(?m)^\s*shell:\s*(?:pwsh|powershell)\b").unwrap();
     for wf_entry in std::fs::read_dir(root.join(".github/workflows"))
         .unwrap()
         .flatten()
@@ -1185,6 +1186,16 @@ fn test_no_python_files_or_pyatspi_remain_in_the_repository() {
         assert!(
             !script_ext_re.is_match(&wf),
             "{} must not invoke .sh, .ps1, or .py scripts",
+            wf_path.display()
+        );
+        assert!(
+            !pwsh_shell_re.is_match(&wf),
+            "{} must use bash + sshboss-xtask rather than shell: pwsh/powershell",
+            wf_path.display()
+        );
+        assert!(
+            !wf.contains("npm run tauri"),
+            "{} must invoke Tauri CLI via `cargo xtask tauri` rather than `npm run tauri`",
             wf_path.display()
         );
     }

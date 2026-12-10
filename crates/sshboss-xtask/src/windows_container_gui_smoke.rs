@@ -710,8 +710,15 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
         i += 1;
     }
 
-    let Some(binary) = binary else {
+    let Some(binary_arg) = binary else {
         return Err("windows-container-gui-smoke requires --binary <EXE>".to_string());
+    };
+    let binary = if binary_arg.is_relative() {
+        std::env::current_dir()
+            .map_err(|e| format!("resolve cwd: {e}"))?
+            .join(binary_arg)
+    } else {
+        binary_arg
     };
     if let Err(err) = run_smoke_inner(&binary) {
         let one_line = err.replace(['\r', '\n'], " ");

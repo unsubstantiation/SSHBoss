@@ -7,7 +7,7 @@
 //! TypeScript bundler CLI.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -32,58 +32,7 @@ const FORBIDDEN_FALLBACK_FONTS: &[&str] = &[
     "monospace",
 ];
 
-const KEY_SESSION_TAG: &str = r#"<script src="key-session.js"></script>"#;
-const API_ANCHOR: &str = "  async function api(url, options) {\n    options = options || {};";
 const PAGE_SCRIPT_ANCHOR: &str = "  <script>\n  // Catalog data is generated";
-
-const NATIVE_SHIM: &str = r#"  window.SSHBossTransport = window.SSHBossCore
-    ? window.SSHBossCore.createTransport({ host: window })
-    : null;
-
-  // The local root switcher is a real component with behaviour (SAF picker,
-  // root matching, empty-list handling), so it is not re-implemented in the
-  // page. The page only borrows an instance and owns the DOM element.
-  window.SSHBossCore.localRootSwitcher = function (options) {
-    return new window.SSHBossCore.LocalRootSwitcher(options);
-  };
-  window.SSHBossCore.requestAndroidFolder = function () {
-    return window.SSHBossCore.requestSafTree();
-  };
-
-  // The touch shell (bottom navigation, swipe, long-press selection and the
-  // terminal extra-key row) is one component with real behaviour, so it lives
-  // in the shared bundle as well. The page owns the elements and the actions;
-  // every host - the desktop window and the Android app - mounts this same
-  // object, which is why the narrow layout behaves the same in both.
-  window.SSHBossCore.mountAppShell = function (options) {
-    return new window.SSHBossCore.AppShell(options);
-  };
-
-  // A terminal window ("terminal-term-1") and the Android app show one
-  // terminal and nothing else. Which one is inside the window's own label,
-  // because the window was opened for exactly one terminal and a window that
-  // guessed would be able to attach to a shell nobody asked it to show.
-  //
-  // The label comes from the shell's own window metadata rather than from a
-  // guess about the URL: the page is the same document in every window, so the
-  // window is the only thing that says which terminal this one is for.
-  window.SSHBossCore.terminalWindowLabel = function () {
-    try {
-      const internals = window.__TAURI_INTERNALS__;
-      const label = internals && internals.metadata && internals.metadata.currentWindow
-        ? internals.metadata.currentWindow.label
-        : null;
-      return typeof label === 'string' && label ? label : null;
-    } catch (error) {
-      return null;
-    }
-  };
-  window.SSHBossCore.terminalWindow = function (options) {
-    return new window.SSHBossCore.TerminalWindow(options);
-  };
-
-  async function api(url, options) {
-    options = options || {};"#;
 
 /// Format a positive Unix epoch timestamp as the in-app Alaska Standard Time
 /// (`UTC-9`, fixed year-round) stamp `VYYYY-MM-DD-HH-MM`.
@@ -294,24 +243,17 @@ fn contains_script_terminator(code: &str) -> bool {
     code.to_ascii_lowercase().contains("</script")
 }
 
-/// Inline `key-session.js`, `SSHBossBuildVersion`, `SSHBossCore`, `SSHBossEditor`,
-/// and the native Tauri shim into `source/gui/web/index.html`.
+/// Inline `SSHBossBuildVersion`, `SSHBossCore`, and `SSHBossEditor` into
+/// `source/gui/web/index.html`.
 pub fn assemble_dist_html(
     raw_html: &str,
-    key_session_code: &str,
     build_stamp: &str,
     iife_code: &str,
     editor_iife_code: &str,
 ) -> Result<String, String> {
     let normalized = raw_html.replace("\r\n", "\n");
-    if normalized.matches(KEY_SESSION_TAG).count() != 1 {
-        return Err("Expected exactly one key-session.js script in the source page".to_string());
-    }
-    if contains_script_terminator(key_session_code) {
-        return Err("key-session.js cannot contain an HTML script terminator".to_string());
-    }
-    if !normalized.contains(API_ANCHOR) {
-        return Err("Expected api(url, options) entrypoint in source/gui/web/index.html".to_string());
+    if contains_script_terminator(iife_code) || contains_script_terminator(editor_iife_code) {
+        return Err("bundled frontend script cannot contain an HTML script terminator".to_string());
     }
     if normalized.matches(PAGE_SCRIPT_ANCHOR).count() != 1 {
         return Err("Expected exactly one page script anchor".to_string());
@@ -321,20 +263,49 @@ pub fn assemble_dist_html(
         .map_err(|e| format!("failed to encode build stamp: {e}"))?;
     let build_version_line = format!("window.SSHBossBuildVersion = {stamp_json};");
 
-    let with_key = normalized.replacen(
-        KEY_SESSION_TAG,
-        &format!("<script>\n{key_session_code}\n</script>"),
-        1,
-    );
-    let with_bundles = with_key.replacen(
+    let dist_html = normalized.replacen(
         PAGE_SCRIPT_ANCHOR,
         &format!(
             "  <script>\n{build_version_line}\n{iife_code}\n{editor_iife_code}</script>\n<script>\n  // Catalog data is generated"
         ),
         1,
     );
-    let dist_html = with_bundles.replacen(API_ANCHOR, NATIVE_SHIM, 1);
     Ok(dist_html)
+}
+
+/// Resolve the pinned Tauri CLI script inside `ui/node_modules` and the
+/// `crates/sshboss-tauri` crate directory so callers do not need a duplicate
+/// `crates/sshboss-tauri/package.json` manifest.
+pub fn resolve_tauri_cli_paths(root: &Path) -> Result<(PathBuf, PathBuf), String> {
+    let tauri_js = root.join("ui/node_modules/@tauri-apps/cli/tauri.js");
+    if !tauri_js.is_file() {
+        return Err(format!(
+            "Tauri CLI not found at {} (run `npm --prefix ui ci` first)",
+            tauri_js.display()
+        ));
+    }
+    let tauri_dir = root.join("crates/sshboss-tauri");
+    if !tauri_dir.is_dir() {
+        return Err(format!(
+            "Tauri crate directory not found at {}",
+            tauri_dir.display()
+        ));
+    }
+    Ok((tauri_js, tauri_dir))
+}
+
+pub fn run_tauri_cli(root: &Path, args: &[String]) -> Result<(), String> {
+    let (tauri_js, tauri_dir) = resolve_tauri_cli_paths(root)?;
+    let status = Command::new("node")
+        .arg(&tauri_js)
+        .args(args)
+        .current_dir(&tauri_dir)
+        .status()
+        .map_err(|e| format!("failed to launch node for {}: {e}", tauri_js.display()))?;
+    if !status.success() {
+        return Err(format!("tauri CLI exited with {status}"));
+    }
+    Ok(())
 }
 
 fn run_esbuild(ui_root: &Path, args: &[String]) -> Result<(), String> {
@@ -414,6 +385,7 @@ pub fn run_ui_build(root: &Path) -> Result<(), String> {
             "--bundle".to_string(),
             "--format=iife".to_string(),
             "--global-name=SSHBossCore".to_string(),
+            "--footer:js=if(typeof window!==\"undefined\")SSHBossCore=SSHBossCore.installWindowGlobals(window,SSHBossCore);".to_string(),
             "--platform=browser".to_string(),
             "--target=es2022".to_string(),
         ],
@@ -449,12 +421,9 @@ pub fn run_ui_build(root: &Path) -> Result<(), String> {
         .map_err(|e| format!("failed to read {}: {e}", editor_iife_out.display()))?;
     let raw_html = std::fs::read_to_string(legacy_web_dir.join("index.html"))
         .map_err(|e| format!("failed to read source/gui/web/index.html: {e}"))?;
-    let key_session_code = std::fs::read_to_string(legacy_web_dir.join("key-session.js"))
-        .map_err(|e| format!("failed to read source/gui/web/key-session.js: {e}"))?;
 
     let dist_html = assemble_dist_html(
         &raw_html,
-        &key_session_code,
         &build_stamp,
         &iife_code,
         &editor_iife_code,
@@ -513,34 +482,52 @@ mod tests {
     }
 
     #[test]
-    fn assemble_dist_html_inlines_key_session_verbatim_and_rejects_script_terminator() {
+    fn assemble_dist_html_embeds_typed_bundles_and_rejects_script_terminator() {
         let root = repo_root();
         let raw_html =
             std::fs::read_to_string(root.join("source/gui/web/index.html")).unwrap();
-        let key_session =
-            std::fs::read_to_string(root.join("source/gui/web/key-session.js")).unwrap();
+        assert!(!root.join("source/gui/web/key-session.js").exists());
+        assert!(!raw_html.contains("key-session.js"));
         let assembled = assemble_dist_html(
             &raw_html,
-            &key_session,
             "V2026-12-06-00-00",
             "window.SSHBossCore = {};",
             "window.SSHBossEditor = {};",
         )
         .expect("real source page must assemble");
 
-        assert!(assembled.contains(&key_session));
-        assert!(!assembled.contains(KEY_SESSION_TAG));
-        assert_eq!(assembled.matches("window.SSHBossKeySession = {").count(), 1);
         assert!(assembled.contains("window.SSHBossBuildVersion = \"V2026-12-06-00-00\";"));
-        assert!(assembled.contains("window.SSHBossCore.terminalWindowLabel = function ()"));
+        assert!(assembled.contains("window.SSHBossCore = {};"));
+        assert!(assembled.contains("window.SSHBossEditor = {};"));
 
         assert!(assemble_dist_html(
             &raw_html,
-            "const bad = '</ScRiPt>';",
             "V2026-12-06-00-00",
-            "",
+            "const bad = '</ScRiPt>';",
             "",
         )
         .is_err());
+    }
+
+    #[test]
+    fn tauri_cli_resolves_single_ui_node_modules_and_retires_duplicate_package_json() {
+        let root = repo_root();
+        assert!(root.join("ui/package.json").is_file());
+        assert!(
+            !root.join("crates/sshboss-tauri/package.json").exists(),
+            "crates/sshboss-tauri/package.json must stay retired; use `cargo xtask tauri`"
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(resolve_tauri_cli_paths(tmp.path()).is_err());
+        let tauri_js = tmp.path().join("ui/node_modules/@tauri-apps/cli/tauri.js");
+        let tauri_dir = tmp.path().join("crates/sshboss-tauri");
+        std::fs::create_dir_all(tauri_js.parent().unwrap()).unwrap();
+        std::fs::write(&tauri_js, "// stub\n").unwrap();
+        assert!(resolve_tauri_cli_paths(tmp.path()).is_err());
+        std::fs::create_dir_all(&tauri_dir).unwrap();
+        let (resolved_js, resolved_dir) = resolve_tauri_cli_paths(tmp.path()).unwrap();
+        assert_eq!(resolved_js, tauri_js);
+        assert_eq!(resolved_dir, tauri_dir);
     }
 }
