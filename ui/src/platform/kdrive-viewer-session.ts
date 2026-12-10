@@ -1,8 +1,6 @@
 import { DesktopFrameRenderer } from './desktop-frame-renderer.js';
 import { DesktopInput, type DesktopInputEvent } from './desktop-input.js';
-import { KDriveFramePipeline, type KDriveFrame } from './kdrive-frame-pipeline.js';
-import { KDriveImageDecoder, type KDriveDecodedImage } from './kdrive-image-decoder.js';
-import { decodeKDriveViewerMessage } from './kdrive-viewer-message.js';
+import { KDriveFramePipeline, type KDriveDecodedImage, type KDriveFrame, type KDriveRegion } from './kdrive-frame-pipeline.js';
 
 export interface KDriveCursorPayload {
   serial: number;
@@ -13,6 +11,7 @@ export interface KDriveCursorPayload {
   foreground: [number, number, number];
   background: [number, number, number];
   data: Uint8Array;
+  rgba?: Uint8Array;
 }
 
 export interface KDriveSelectionPayload {
@@ -24,10 +23,11 @@ export interface KDriveSelectionPayload {
   compressedSize: number;
   total: number;
   data: Uint8Array;
+  text?: string;
 }
 
-/** Parsed messages, not raw KDrive bytes. The SSH-side reader must preserve
- * order and deliver frames/deletions without discarding any of them. */
+/** Parsed messages, not raw KDrive bytes. The Rust service bridge validates
+ * headers, pre-decodes cursor RGBA pixels, and reassembles selection chunks. */
 export type KDriveViewerMessage =
   | { type: 'frame'; frame: KDriveFrame }
   | { type: 'deleted-frames'; ids: readonly number[] }
@@ -40,25 +40,19 @@ export type KDriveViewerMessage =
   | { type: 'disconnect' };
 
 export interface KDriveViewerTransport {
-  /** Forward one structured desktop input event to the Rust KDrive bridge. */
   sendInput(event: DesktopInputEvent): Promise<void>;
-  /** Request a dynamic remote desktop resize on the Rust KDrive bridge. */
   resize?(width: number, height: number): Promise<void>;
-  /** Close the graphics channel and arrange cleanup of the remote agent. */
   close(failed?: boolean): void;
-  /** Request a main image after reinitialization; fail if this cannot be done. */
   requestMainImage(): Promise<void>;
 }
+
 export interface KDriveViewerOptions {
-  /** Receives only a generic error, never server content or credentials. */
   onError?: (error: Error) => void;
-  /** Invoked when the remote server pushes UTF-8 clipboard/selection text. */
   onSelection?: (text: string, selection: number) => void;
-  /** Invoked when the remote server demands client selection data. */
   onSelectionDemand?: (selection: number) => void;
-  /** Defaults to the WebView decoder; injectable for isolated tests. */
   decoder?: { decode(data: Uint8Array, width: number, height: number): Promise<KDriveDecodedImage> };
 }
+
 const MAX_PENDING_MESSAGES = 64;
 const MAX_PENDING_INPUTS = 1024;
 const MAX_PENDING_BYTES = 32 * 1024 * 1024;
@@ -66,10 +60,109 @@ const MAX_FRAME_BYTES = 16 * 1024 * 1024;
 const MAX_CACHED_CURSORS = 256;
 const MAX_SELECTION_ACCUM = 2 * 1024 * 1024;
 
-/** Connects rendering and focused input to a supplied KDrive transport. This
- * does not start an agent, negotiate SSH, parse wire bytes, or encode client
- * wire packets: the Rust service owns XKB translation, barrier pacing, and
- * wire packet construction. */
+function decodeBase64Bytes(text: unknown, maxBytes: number): Uint8Array {
+  if (typeof text !== 'string' || text.length % 4 !== 0 || text.length > Math.ceil(maxBytes / 3) * 4) {
+    throw new Error('Invalid base64 payload.');
+  }
+  const binary = atob(text);
+  if (binary.length > maxBytes || btoa(binary) !== text) throw new Error('Invalid base64 encoding.');
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+function unmarshalIpcMessage(input: unknown): KDriveViewerMessage {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Invalid IPC message.');
+  const raw = input as Record<string, unknown>;
+  const type = raw.type;
+  if (type === 'keepalive' || type === 'disconnect' || type === 'reinitialize') return { type };
+  if (type === 'deleted-frames' || type === 'deleted-cursors') {
+    if (!Array.isArray(raw.ids)) throw new Error('Invalid deletion list.');
+    return { type, ids: raw.ids.map(v => { if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > 0xffffffff) throw new Error('Invalid id.'); return v; }) };
+  }
+  if (type === 'demand-selection') {
+    if (typeof raw.selection !== 'number' || !Number.isInteger(raw.selection) || raw.selection < 0 || raw.selection > 65535) throw new Error('Invalid selection.');
+    return { type: 'demand-selection', selection: raw.selection };
+  }
+  if (type === 'cursor') {
+    const c = raw.cursor as Record<string, unknown> | undefined;
+    if (!c || typeof c !== 'object') throw new Error('Invalid cursor.');
+    const fg = c.foreground as number[], bg = c.background as number[];
+    if (!Array.isArray(fg) || fg.length !== 3 || !Array.isArray(bg) || bg.length !== 3) throw new Error('Invalid cursor colors.');
+    return {
+      type: 'cursor',
+      cursor: {
+        serial: Number(c.serial), width: Number(c.width), height: Number(c.height),
+        hotX: Number(c.hotX), hotY: Number(c.hotY),
+        foreground: [fg[0]!, fg[1]!, fg[2]!], background: [bg[0]!, bg[1]!, bg[2]!],
+        data: decodeBase64Bytes(c.data, 256 * 256 * 4),
+        rgba: typeof c.rgba === 'string' ? decodeBase64Bytes(c.rgba, 256 * 256 * 4) : undefined,
+      }
+    };
+  }
+  if (type === 'selection') {
+    const s = raw.selection as Record<string, unknown> | undefined;
+    if (!s || typeof s !== 'object' || typeof s.first !== 'boolean' || typeof s.last !== 'boolean') throw new Error('Invalid selection.');
+    return {
+      type: 'selection',
+      selection: {
+        selection: Number(s.selection), format: Number(s.format), chunkSize: Number(s.chunkSize),
+        first: s.first, last: s.last, compressedSize: Number(s.compressedSize), total: Number(s.total),
+        data: decodeBase64Bytes(s.data, MAX_FRAME_BYTES),
+        text: typeof s.text === 'string' ? s.text : undefined,
+      }
+    };
+  }
+  if (type === 'frame') {
+    const f = raw.frame as Record<string, unknown> | undefined;
+    if (!f || typeof f !== 'object' || !Array.isArray(f.regions)) throw new Error('Invalid frame.');
+    const regions: KDriveRegion[] = f.regions.map(item => {
+      const r = item as Record<string, unknown>;
+      if (!r || typeof r !== 'object') throw new Error('Invalid region.');
+      return {
+        sourceId: Number(r.sourceId), sourceX: Number(r.sourceX), sourceY: Number(r.sourceY),
+        x: Number(r.x), y: Number(r.y), width: Number(r.width), height: Number(r.height),
+        data: decodeBase64Bytes(r.data, MAX_FRAME_BYTES),
+      };
+    });
+    return {
+      type: 'frame',
+      frame: { width: Number(f.width), height: Number(f.height), x: Number(f.x), y: Number(f.y), cacheId: Number(f.cacheId), windowId: Number(f.windowId), regions }
+    };
+  }
+  throw new Error('Unsupported KDrive viewer message.');
+}
+
+function createDomBitmapDecoder(doc: Document): { decode(data: Uint8Array, width: number, height: number): Promise<KDriveDecodedImage> } {
+  return {
+    async decode(data: Uint8Array, width: number, height: number): Promise<KDriveDecodedImage> {
+      const view = doc.defaultView;
+      if (!view || typeof view.createImageBitmap !== 'function') throw new Error('The WebView cannot decode KDrive images.');
+      const mime = data.length >= 2 && data[0] === 0xff && data[1] === 0xd8 ? 'image/jpeg' : 'image/png';
+      const copy = new Uint8Array(data.byteLength);
+      copy.set(data);
+      const blob = new view.Blob([copy], { type: mime });
+      const bitmap = await view.createImageBitmap(blob, { imageOrientation: 'none', premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+      try {
+        if (bitmap.width !== width || bitmap.height !== height) throw new Error('Decoded KDrive image dimensions do not match.');
+        const canvas = doc.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx) throw new Error('The WebView cannot read KDrive image pixels.');
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(bitmap, 0, 0);
+        const pixels = ctx.getImageData(0, 0, width, height).data;
+        canvas.width = 0;
+        canvas.height = 0;
+        return { width, height, pixels: new Uint8ClampedArray(pixels) };
+      } finally {
+        try { bitmap.close(); } catch { /* ignore */ }
+      }
+    }
+  };
+}
+
 export class KDriveViewerSession {
   private readonly renderer: DesktopFrameRenderer;
   private readonly input: DesktopInput;
@@ -90,12 +183,11 @@ export class KDriveViewerSession {
   constructor(container: HTMLElement, private readonly transport: KDriveViewerTransport,
               private readonly options: KDriveViewerOptions = {}) {
     this.renderer = new DesktopFrameRenderer(container);
-    this.frames = new KDriveFramePipeline(options.decoder ?? new KDriveImageDecoder(container.ownerDocument), this.renderer);
+    this.frames = new KDriveFramePipeline(options.decoder ?? createDomBitmapDecoder(container.ownerDocument), this.renderer);
     this.input = new DesktopInput(this.renderer, event => {
       if (this.closed) return;
       void this.enqueueTransport(() => transport.sendInput(event)).catch(() => {});
     });
-    // Input is enabled only after a valid main image has been painted.
   }
 
   public get element(): HTMLCanvasElement { return this.renderer.element; }
@@ -118,7 +210,6 @@ export class KDriveViewerSession {
     return next;
   }
 
-  /** Request a dynamic remote desktop resize via the backend KDrive bridge. */
   public resize(width: number, height: number): Promise<void> {
     if (this.closed) return Promise.reject(new Error('KDrive viewer is closed.'));
     if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 || width > 8192 || height > 8192 || width * height > 16777216) {
@@ -129,19 +220,15 @@ export class KDriveViewerSession {
     });
   }
 
-  /** Accept the service JSON contract. A malformed message closes the viewer
-   * instead of dropping a frame or leaving input attached to a stale screen. */
   public receiveIpc(value: unknown): Promise<void> {
     if (this.closed) return Promise.reject(new Error('KDrive viewer is closed.'));
-    try { return this.receive(decodeKDriveViewerMessage(value)); }
+    try { return this.receive(unmarshalIpcMessage(value)); }
     catch {
       this.fail();
       return Promise.reject(new Error('Invalid KDrive viewer message.'));
     }
   }
 
-  /** Queue a parsed message, copying its payload before any asynchronous work.
-   * Errors and overflow close the whole viewer instead of dropping a delta. */
   public receive(message: KDriveViewerMessage): Promise<void> {
     if (this.closed) return Promise.reject(new Error('KDrive viewer is closed.'));
     let copy: KDriveViewerMessage;
@@ -170,7 +257,7 @@ export class KDriveViewerSession {
         }
         bytes = cur.data.byteLength;
         if (bytes > 256 * 256 * 4 || this.pendingBytes + bytes > MAX_PENDING_BYTES) throw new Error('Input exceeds limit.');
-        copy = { type: 'cursor', cursor: { ...cur, foreground: [...cur.foreground] as [number, number, number], background: [...cur.background] as [number, number, number], data: cur.data.slice() } };
+        copy = { type: 'cursor', cursor: { ...cur, foreground: [...cur.foreground] as [number, number, number], background: [...cur.background] as [number, number, number], data: cur.data.slice(), rgba: cur.rgba?.slice() } };
       } else if (message.type === 'selection') {
         const sel = message.selection;
         if (!sel || !(sel.data instanceof Uint8Array) || sel.data.byteLength > MAX_SELECTION_ACCUM) {
@@ -224,7 +311,6 @@ export class KDriveViewerSession {
       if (!this.closed) this.fail();
       throw error;
     }).finally(() => { this.pendingMessages--; this.pendingBytes -= bytes; });
-    // Keep subsequent deliveries ordered while returning each failure to its caller.
     this.chain = work.catch(() => {});
     return work;
   }
@@ -232,7 +318,9 @@ export class KDriveViewerSession {
   private applyCursor(cursor: KDriveCursorPayload): void {
     let css = this.cursorCache.get(cursor.serial);
     if (!css && cursor.data.byteLength > 0) {
-      const pixels = decodeCursorPixels(cursor);
+      const pixels = cursor.rgba && cursor.rgba.byteLength === cursor.width * cursor.height * 4
+        ? new Uint8ClampedArray(cursor.rgba)
+        : decodeCursorFallback(cursor);
       if (pixels) {
         try {
           const doc = this.element.ownerDocument;
@@ -273,13 +361,16 @@ export class KDriveViewerSession {
       this.selectionBytes = 0;
       this.activeSelection = null;
     };
+    if (typeof sel.text === 'string' && sel.first && sel.last) {
+      reset();
+      try { this.options.onSelection?.(sel.text, sel.selection); } catch { /* ignore UI callback error */ }
+      return;
+    }
     if (sel.format !== 0 || sel.compressedSize !== 0) { reset(); return; }
     if (sel.first) {
       reset();
       this.activeSelection = sel.selection;
     }
-    // A missing first chunk or interleaved selections must not silently
-    // assemble unrelated clipboard bytes into a new local clipboard value.
     if (this.activeSelection !== sel.selection || this.selectionBytes + sel.data.byteLength > MAX_SELECTION_ACCUM) {
       reset();
       return;
@@ -320,8 +411,6 @@ export class KDriveViewerSession {
     this.closed = true;
     this.cancelMainRequest?.(new Error('KDrive viewer is closed.'));
     this.input.destroy();
-    // A decode already in progress will fail against the destroyed renderer
-    // and clear its own cache; otherwise discard pixels immediately.
     try { this.frames.reset(); } catch { /* frame is still decoding */ }
     this.renderer.destroy();
     try { this.transport.close(failed); } catch { /* cleanup is best-effort */ }
@@ -334,43 +423,15 @@ export class KDriveViewerSession {
   }
 }
 
-function decodeCursorPixels(cursor: KDriveCursorPayload): Uint8ClampedArray | null {
-  const { width, height, data, foreground, background } = cursor;
-  const rgbaCount = width * height * 4;
-  if (data.byteLength === rgbaCount) {
-    // KDrive 32-bit ARGB little-endian (B, G, R, A bytes) -> RGBA.
-    const out = new Uint8ClampedArray(rgbaCount);
-    for (let i = 0; i < rgbaCount; i += 4) {
-      out[i] = data[i + 2]!;
-      out[i + 1] = data[i + 1]!;
-      out[i + 2] = data[i]!;
-      out[i + 3] = data[i + 3]!;
-    }
-    return out;
+function decodeCursorFallback(cursor: KDriveCursorPayload): Uint8ClampedArray | null {
+  const rgbaCount = cursor.width * cursor.height * 4;
+  if (cursor.data.byteLength !== rgbaCount) return null;
+  const out = new Uint8ClampedArray(rgbaCount);
+  for (let i = 0; i < rgbaCount; i += 4) {
+    out[i] = cursor.data[i + 2]!;
+    out[i + 1] = cursor.data[i + 1]!;
+    out[i + 2] = cursor.data[i]!;
+    out[i + 3] = cursor.data[i + 3]!;
   }
-  const stride = Math.ceil(width / 8);
-  const planeBytes = stride * height;
-  if (data.byteLength === planeBytes * 2) {
-    // X11 1-bit source + mask planes (LSB-first per byte).
-    const out = new Uint8ClampedArray(rgbaCount);
-    for (let y = 0; y < height; y++) {
-      for (let x = 0; x < width; x++) {
-        const byteIndex = y * stride + (x >> 3);
-        const bit = 1 << (x & 7);
-        const srcBit = (data[byteIndex]! & bit) !== 0;
-        const maskBit = (data[planeBytes + byteIndex]! & bit) !== 0;
-        const dst = (y * width + x) * 4;
-        if (maskBit) {
-          const rgb = srcBit ? foreground : background;
-          out[dst] = rgb[0];
-          out[dst + 1] = rgb[1];
-          out[dst + 2] = rgb[2];
-          out[dst + 3] = 255;
-        }
-      }
-    }
-    return out;
-  }
-  return null;
+  return out;
 }
-

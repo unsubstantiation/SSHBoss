@@ -35,25 +35,21 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # The build workflows run only on master, so a file GitHub cannot load is
-      # otherwise found by the product build failing to start - twice now
-      # (audit f4bf01d E1, and again at 80f5367, where the repair's own comment
-      # held an empty expression). actionlint carries the loader's expression
-      # grammar and reads every workflow here, before the toolchain is set up;
-      # the hygiene gate's own reading of the same files is the second opinion.
-      # This step reads public files and publishes nothing.
-      - name: Parse every workflow with actionlint
-        run: |
-          set -euo pipefail
-          npm ci --prefix tools/workflow-lint --no-audit --no-fund
-          node tools/check_workflow_load.js
-
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
         with:
           key: pr-workspace
           cache-on-failure: true
+
+      # The build workflows run only on master, so a file GitHub cannot load is
+      # otherwise found by the product build failing to start - twice now
+      # (audit f4bf01d E1, and again at 80f5367, where the repair's own comment
+      # held an empty expression). `cargo xtask check-workflow-load` carries the
+      # loader's YAML structure and `${{ ... }}` expression grammar in Rust and
+      # reads every workflow before system packages or workspace compilation run.
+      - name: Parse every workflow with xtask check-workflow-load
+        run: cargo xtask check-workflow-load
 
       - name: Install build dependencies
         timeout-minutes: 10

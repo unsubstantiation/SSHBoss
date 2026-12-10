@@ -591,4 +591,154 @@ mod tests {
         let replay_deleted = Frame { width: 2, height: 1, x: 0, y: 0, cache_id: 7, window_id: 0, regions: Vec::new() };
         assert_eq!(tracker.observe_frame(&replay_deleted), Err(CacheError::MissingSource));
     }
+
+    #[test]
+    fn frame_cache_composes_decoded_png_regions_and_cached_copies() {
+        use crate::kdrive_wire::{Frame, Region};
+        use flate2::write::ZlibEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+
+        let make_png = |w: u32, h: u32, rgba: &[u8]| -> Vec<u8> {
+            let stride = (w as usize) * 4;
+            let mut raw = Vec::new();
+            for y in 0..(h as usize) {
+                raw.push(0);
+                raw.extend_from_slice(&rgba[y * stride..(y + 1) * stride]);
+            }
+            let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+            enc.write_all(&raw).unwrap();
+            let idat = enc.finish().unwrap();
+            let mut png = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+            let push = |buf: &mut Vec<u8>, kind: &[u8; 4], body: &[u8]| {
+                buf.extend_from_slice(&(body.len() as u32).to_be_bytes());
+                buf.extend_from_slice(kind);
+                buf.extend_from_slice(body);
+                buf.extend_from_slice(&0u32.to_be_bytes());
+            };
+            let mut ihdr = Vec::new();
+            ihdr.extend_from_slice(&w.to_be_bytes());
+            ihdr.extend_from_slice(&h.to_be_bytes());
+            ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+            push(&mut png, b"IHDR", &ihdr);
+            push(&mut png, b"IDAT", &idat);
+            push(&mut png, b"IEND", &[]);
+            png
+        };
+
+        let mut cache = FrameCache::new(16, 1024 * 1024);
+        let png_bytes = make_png(2, 1, &[10, 20, 30, 255, 40, 50, 60, 255]);
+        let cached_tile = Frame {
+            width: 2,
+            height: 1,
+            x: 0,
+            y: 0,
+            cache_id: 5,
+            window_id: 0,
+            regions: vec![Region {
+                source_id: 0,
+                source_x: 0,
+                source_y: 0,
+                x: 0,
+                y: 0,
+                width: 2,
+                height: 1,
+                data: png_bytes,
+            }],
+        };
+        let composed = cache.apply_png_frame(&cached_tile).unwrap();
+        assert_eq!(composed.rgba(), &[10, 20, 30, 255, 40, 50, 60, 255]);
+
+        let copy_tile = Frame {
+            width: 1,
+            height: 1,
+            x: 1,
+            y: 0,
+            cache_id: 0,
+            window_id: 0,
+            regions: vec![Region {
+                source_id: 5,
+                source_x: 1,
+                source_y: 0,
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+                data: Vec::new(),
+            }],
+        };
+        let delta = cache.apply_png_frame(&copy_tile).unwrap();
+        assert_eq!(delta.rgba(), &[40, 50, 60, 255]);
+    }
 }
+
+impl FrameCache {
+    /// Decodes every compressed PNG region in `frame` in pure Rust and composes
+    /// `frame` against cached source tiles, storing the result when `cache_id != 0`.
+    pub fn apply_png_frame(&mut self, frame: &crate::kdrive_wire::Frame) -> Result<Image, CacheError> {
+        if frame.regions.is_empty() && frame.cache_id != 0 {
+            let cached = self.get(frame.cache_id).ok_or(CacheError::MissingSource)?;
+            if cached.width != frame.width || cached.height != frame.height {
+                return Err(CacheError::InvalidDimensions);
+            }
+            return Ok(Image {
+                width: cached.width,
+                height: cached.height,
+                rgba: cached.rgba.clone(),
+            });
+        }
+        let mut decoded_buffers: Vec<Vec<u8>> = Vec::with_capacity(frame.regions.len());
+        for r in &frame.regions {
+            if r.source_id == 0 {
+                let (w, h, rgba) = crate::kdrive_image::decode_png_rgba(&r.data)
+                    .map_err(|_| CacheError::InvalidPixelLength)?;
+                if w != r.width || h != r.height {
+                    return Err(CacheError::InvalidDimensions);
+                }
+                decoded_buffers.push(rgba);
+            } else {
+                decoded_buffers.push(Vec::new());
+            }
+        }
+        let mut patches = Vec::with_capacity(frame.regions.len());
+        for (r, buf) in frame.regions.iter().zip(decoded_buffers.iter()) {
+            if r.source_id == 0 {
+                patches.push(Patch::Pixels {
+                    destination: Rect {
+                        x: r.x,
+                        y: r.y,
+                        width: r.width,
+                        height: r.height,
+                    },
+                    rgba: buf,
+                });
+            } else {
+                if !r.data.is_empty() {
+                    return Err(CacheError::InvalidPixelLength);
+                }
+                patches.push(Patch::Copy {
+                    source_id: r.source_id,
+                    source: Rect {
+                        x: r.source_x,
+                        y: r.source_y,
+                        width: r.width,
+                        height: r.height,
+                    },
+                    x: r.x,
+                    y: r.y,
+                });
+            }
+        }
+        if frame.cache_id != 0 {
+            let stored = self.compose(frame.cache_id, frame.width, frame.height, &patches)?;
+            Ok(Image {
+                width: stored.width,
+                height: stored.height,
+                rgba: stored.rgba.clone(),
+            })
+        } else {
+            self.compose_transient(frame.width, frame.height, &patches)
+        }
+    }
+}
+

@@ -78,20 +78,22 @@ third-party source or captured test data copied into the project. Tests use
 synthetic packets. Actual server compatibility, version assumptions, partial
 I/O, and teardown still need live X2Go verification.
 
-`ui/src/platform/kdrive-image-decoder.ts` decodes JPEG/PNG regions using the
-WebView's `createImageBitmap` and canvas APIs. It checks encoded size and
-header dimensions before invoking the decoder and checks decoded dimensions
-again, serializes calls, and frees temporary image/canvas resources. The shared
-`KDriveFramePipeline` now connects this decoder to `DesktopFrameRenderer`: it
-composes compressed regions and cached references, applies deletions, clips
-screen updates, and invalidates the cache and screen on errors. It bounds cache,
-image, encoded data and composition work, and rejects overlapping calls; its
-caller must deliver wire messages in order and explicitly reset after an error.
-It rejects rootless-window frames rather than pretending to support them. Tests
-use synthetic frames and a simulated WebView; its IPC path is wired to the Rust
-wire parser but has not been tested against a live session. WebView support, malicious image handling and
-color behavior must be tested on Linux, Windows and macOS. Native image-library
-behavior cannot be proven safe solely by header checks.
+`crates/sshboss-proto/src/kdrive_image.rs` validates PNG (`IHDR`) and JPEG
+(`SOI`..`SOF`..`SOS`) headers and bounded dimensions, decodes non-interlaced
+8-bit PNG regions (`flate2` + all five scanline filters) into RGBA pixels for
+`FrameCache::apply_png_frame`, decodes 32-bit BGRA and X11 1-bit cursor planes
+into RGBA, reassembles multi-chunk `Selection` messages, and validates the
+viewer JSON contract. In the WebView, `ui/src/platform/kdrive-viewer-session.ts`
+uses `createImageBitmap` and canvas APIs to rasterize compressed frame regions
+into `KDriveFramePipeline` and `DesktopFrameRenderer`: it composes compressed
+regions and cached references, applies deletions, clips screen updates, and
+invalidates the cache and screen on errors. It bounds cache, image, encoded
+data and composition work, and rejects overlapping calls; its caller must
+deliver wire messages in order and explicitly reset after an error. It rejects
+rootless-window frames rather than pretending to support them. Tests use
+synthetic frames and a simulated WebView; WebView support, malicious image
+handling and color behavior must be tested on Linux, Windows and macOS. Native
+image-library behavior cannot be proven safe solely by header checks.
 
 ## Decoded-image cache
 

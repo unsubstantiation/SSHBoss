@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { KDriveFramePipeline, KDriveImageDecoder } from '../dist/sshboss-core.mjs';
+import { KDriveFramePipeline } from '../dist/sshboss-core.mjs';
 
-// Synthetic PNG header; a fake WebView decodes it to distinguishable pixels.
+// Synthetic PNG header; a mock decoder produces distinguishable pixels.
 const png = Uint8Array.from([137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,2,0,0,0,1]);
 function setup() {
   let frames = [], resets = 0, decodeCount = 0;
-  const doc = { defaultView: { Blob, async createImageBitmap() { decodeCount++; return { width: 2, height: 1, close() {} }; } },
-    createElement() { return { width: 0, height: 0, getContext() { return { drawImage() {}, getImageData() {
-      return { data: Uint8ClampedArray.of(1,2,3,255, 4,5,6,255) }; } }; } }; } };
+  const decoder = { async decode(data, width, height) {
+    if (!data || data.byteLength === 0) throw new Error('empty image');
+    decodeCount++; return { width, height, pixels: Uint8ClampedArray.of(1,2,3,255, 4,5,6,255) }; } };
   const surface = { render(frame) { frames.push(frame); return 'painted'; }, reset() { resets++; } };
-  const pipeline = new KDriveFramePipeline(new KDriveImageDecoder(doc), surface);
+  const pipeline = new KDriveFramePipeline(decoder, surface);
   return { pipeline, get frames() { return frames; }, get resets() { return resets; }, get decodeCount() { return decodeCount; } };
 }
 const encoded = (x, y) => ({ sourceId: 0, sourceX: 0, sourceY: 0, x, y, width: 2, height: 1, data: png });

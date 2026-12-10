@@ -3727,4 +3727,99 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn automation_send_raw_enforces_method_path_and_size_guards_before_opening_a_socket() {
+        let missing = std::env::temp_dir().join(format!(
+            "sshboss-automation-guards-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        let path_err = automation_send_raw(&missing, "GET", "/etc/passwd", None).unwrap_err();
+        assert!(
+            path_err
+                .to_string()
+                .contains("Automation requests address the local API only (/api/...)."),
+            "{path_err}"
+        );
+        let method_err = automation_send_raw(&missing, "DELETE", "/api/status", None).unwrap_err();
+        assert!(
+            method_err
+                .to_string()
+                .contains("An automation request must use GET or POST."),
+            "{method_err}"
+        );
+        let big_body = format!("\"{}\"", "x".repeat(AUTOMATION_MAX_REQUEST));
+        let size_err =
+            automation_send_raw(&missing, "POST", "/api/status", Some(&big_body)).unwrap_err();
+        assert!(
+            size_err
+                .to_string()
+                .contains("An automation request must be 1 MiB or smaller."),
+            "{size_err}"
+        );
+
+        let root = std::env::temp_dir().join(format!(
+            "sshboss-automation-send-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = seen.clone();
+        let server = SingleInstanceServer::start_with_automation(
+            &root,
+            |_url| true,
+            move |envelope| {
+                captured.lock().unwrap().push(envelope.to_string());
+                (200, r#"{"status":200,"payload":{"success":true}}"#.to_string())
+            },
+        )
+        .unwrap();
+        let (status, payload) = automation_send_raw(&root, "get", "/api/status", None).unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(payload, r#"{"status":200,"payload":{"success":true}}"#);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![r#"{"method":"GET","path":"/api/status","body":null}"#.to_string()]
+        );
+        drop(server);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
+
+/// Validates client-side automation guards (`GET` or `POST`, `/api/...` path,
+/// and the `1 MiB` envelope ceiling) before opening a loopback socket, then
+/// sends the authenticated request over `.instance-ipc`.
+pub fn automation_send_raw(
+    config_dir: &Path,
+    method: &str,
+    path: &str,
+    body_json: Option<&str>,
+) -> Result<(u16, String), PlatformError> {
+    if !path.starts_with("/api/") || path.bytes().any(|b| b.is_ascii_control()) {
+        return Err(PlatformError::Unsupported(
+            "Automation requests address the local API only (/api/...).".to_string(),
+        ));
+    }
+    let method_upper = method.trim().to_ascii_uppercase();
+    if method_upper != "GET" && method_upper != "POST" {
+        return Err(PlatformError::Unsupported(
+            "An automation request must use GET or POST.".to_string(),
+        ));
+    }
+    let body = match body_json.map(str::trim) {
+        Some(text) if !text.is_empty() => text,
+        _ => "null",
+    };
+    let escaped_path = path.replace('\\', "\\\\").replace('"', "\\\"");
+    let envelope = Zeroizing::new(format!(
+        "{{\"method\":\"{method_upper}\",\"path\":\"{escaped_path}\",\"body\":{body}}}"
+    ));
+    if envelope.len() > AUTOMATION_MAX_REQUEST {
+        return Err(PlatformError::Unsupported(
+            "An automation request must be 1 MiB or smaller.".to_string(),
+        ));
+    }
+    automation_request(config_dir, &envelope)
+}
+

@@ -50,11 +50,16 @@ Subcommands:
   desktop-container-gui-smoke
   desktop-wayland-smoke
   desktop-uri-smoke [--inside-xvfb] <PREFIX_DIR> <make|cmake>
+  desktop-file-manager-smoke [--binary <EXE>]
+  debian-lifecycle-smoke [<DEB_PATH>]
   check-shell-upload-manifest <CONFIG_DIR> [EXPECTED_SUFFIX ...]
   live-kerberos-ci
   check-windows-native-listeners [--pid <PID> --config-dir <DIR> [--watch <SEC>]] [--self-test]
   windows-container-gui-smoke --binary <EXE>
-  windows-automation-smoke --binary <EXE> [--module <PATH>] [--client <PATH>] [--timeout-seconds <SEC>]
+  windows-automation-smoke --binary <EXE> [--timeout-seconds <SEC>]
+  windows-explorer-smoke --binary <EXE>
+  windows-url-smoke --binary <EXE>
+  check-workflow-load [<REPO_ROOT>]
   check-xml-schema [--require-xmllint] [--root <DIR>]
   ui-build [--root <DIR>]
   check-font-policy [--require-dist] [--root <DIR>]
@@ -488,6 +493,12 @@ fn run(args: &[String]) -> i32 {
         }
         "desktop-wayland-smoke" => result_to_code(desktop_smokes::run_desktop_wayland_smoke(rest)),
         "desktop-uri-smoke" => result_to_code(desktop_uri_smoke::run_desktop_uri_smoke(rest)),
+        "desktop-file-manager-smoke" => {
+            result_to_code(packaging_smokes::run_desktop_file_manager_smoke(rest))
+        }
+        "debian-lifecycle-smoke" => {
+            result_to_code(packaging_smokes::run_debian_lifecycle_smoke(rest))
+        }
         "check-shell-upload-manifest" => {
             result_to_code(desktop_smokes::run_check_shell_upload_manifest_cli(rest))
         }
@@ -499,6 +510,11 @@ fn run(args: &[String]) -> i32 {
             result_to_code(windows_container_gui_smoke::run_cli(rest))
         }
         "windows-automation-smoke" => result_to_code(windows_automation_smoke::run_cli(rest)),
+        "windows-explorer-smoke" => {
+            result_to_code(packaging_smokes::run_windows_explorer_smoke(rest))
+        }
+        "windows-url-smoke" => result_to_code(packaging_smokes::run_windows_url_smoke(rest)),
+        "check-workflow-load" => result_to_code(workflow_load::run_cli(rest)),
         "check-xml-schema" => result_to_code(xml_schema::run_cli(rest)),
         "ui-build" => {
             let mut root = repo_root();

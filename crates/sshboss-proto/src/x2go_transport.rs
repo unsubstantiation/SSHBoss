@@ -205,7 +205,9 @@ pub fn viewer_message_extended(
             {
                 return Ok(None);
             }
-            json!({"type": "cursor", "cursor": {
+            let rgba_b64 = crate::kdrive_image::decode_kdrive_cursor_rgba(&cursor)
+                .map(|rgba| base64::engine::general_purpose::STANDARD.encode(rgba));
+            let mut cur_obj = json!({
                 "serial": cursor.serial,
                 "width": cursor.width,
                 "height": cursor.height,
@@ -214,7 +216,11 @@ pub fn viewer_message_extended(
                 "foreground": cursor.foreground,
                 "background": cursor.background,
                 "data": base64::engine::general_purpose::STANDARD.encode(&cursor.data),
-            }})
+            });
+            if let Some(rgba) = rgba_b64 {
+                cur_obj["rgba"] = json!(rgba);
+            }
+            json!({"type": "cursor", "cursor": cur_obj})
         }
         Message::DeletedCursors(ids) => json!({"type": "deleted-cursors", "ids": ids}),
         Message::Selection(sel) => {

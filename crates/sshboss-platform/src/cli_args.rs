@@ -41,11 +41,18 @@ pub enum Action {
     /// Record this selection as a pending upload and exit. The paths are what the
     /// file manager produced; they are validated when the manifest is written.
     ShellUpload(Vec<PathBuf>),
+    /// Send one authenticated API request (`GET|POST /api/... [json]`) to the
+    /// running SSHBoss window over `.instance-ipc` and print its JSON reply.
+    AutomationRequest(Vec<String>),
+    /// Run a named-action automation script (`POST /api/automation/run`) against
+    /// the running SSHBoss window over `.instance-ipc` and print its JSON reply.
+    AutomationRun(Vec<String>),
     /// Print the usage text and exit successfully.
     Help,
 }
 
-// URLs may carry credentials; even a diagnostic Debug print must not expose them.
+// URLs and automation payloads may carry credentials; even a diagnostic Debug
+// print must not expose them.
 impl std::fmt::Debug for Action {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -56,6 +63,8 @@ impl std::fmt::Debug for Action {
             Self::InstallUrlHandlers => f.write_str("InstallUrlHandlers"),
             Self::UninstallUrlHandlers => f.write_str("UninstallUrlHandlers"),
             Self::ShellUpload(files) => f.debug_tuple("ShellUpload").field(files).finish(),
+            Self::AutomationRequest(_) => f.write_str("AutomationRequest([redacted])"),
+            Self::AutomationRun(_) => f.write_str("AutomationRun([redacted])"),
             Self::Help => f.write_str("Help"),
         }
     }
@@ -70,6 +79,8 @@ const UNINSTALL: &str = "--uninstall-shell-integration";
 const INSTALL_URLS: &str = "--install-url-handlers";
 const UNINSTALL_URLS: &str = "--uninstall-url-handlers";
 const SHELL_UPLOAD: &str = "--shell-upload";
+const AUTOMATION_REQUEST: &str = "--automation-request";
+const AUTOMATION_RUN: &str = "--automation-run";
 const HELP: &str = "--help";
 
 /// Turns the process arguments (without `argv[0]`) into the action to perform.
@@ -77,6 +88,9 @@ const HELP: &str = "--help";
 /// * `--shell-upload` consumes **every** following argument, including ones that
 ///   begin with `-`: a file may be called `-notes.txt`, and the file manager passes
 ///   the selection verbatim. It must be last, so nothing is silently swallowed.
+/// * `--automation-request` and `--automation-run` must appear first and forward
+///   their remaining arguments to the one-shot client runner so malformed invocations
+///   report an error instead of opening a window.
 /// * `--install…`/`--uninstall…` ignore anything after them; they are one-shot
 ///   commands whose meaning cannot depend on extra words.
 /// * `--ACTION=value` is rejected rather than guessed at: an unknown form falls
@@ -102,7 +116,15 @@ pub fn parse<S: AsRef<str>>(args: &[S]) -> Action {
     // Every action flag is one-shot. If two are given the command line is
     // contradictory, so the window opens and the user sees something rather than
     // this code picking a winner.
-    let action_flags = [INSTALL, UNINSTALL, INSTALL_URLS, UNINSTALL_URLS, SHELL_UPLOAD];
+    let action_flags = [
+        INSTALL,
+        UNINSTALL,
+        INSTALL_URLS,
+        UNINSTALL_URLS,
+        SHELL_UPLOAD,
+        AUTOMATION_REQUEST,
+        AUTOMATION_RUN,
+    ];
     let present: Vec<&str> = action_flags
         .iter()
         .copied()
@@ -118,6 +140,20 @@ pub fn parse<S: AsRef<str>>(args: &[S]) -> Action {
         UNINSTALL => Action::UninstallShellIntegration,
         INSTALL_URLS => Action::InstallUrlHandlers,
         UNINSTALL_URLS => Action::UninstallUrlHandlers,
+        AUTOMATION_REQUEST => {
+            if words.first() != Some(&AUTOMATION_REQUEST) {
+                Action::OpenWindow
+            } else {
+                Action::AutomationRequest(words[1..].iter().map(|s| (*s).to_string()).collect())
+            }
+        }
+        AUTOMATION_RUN => {
+            if words.first() != Some(&AUTOMATION_RUN) {
+                Action::OpenWindow
+            } else {
+                Action::AutomationRun(words[1..].iter().map(|s| (*s).to_string()).collect())
+            }
+        }
         SHELL_UPLOAD => {
             let position = words.iter().position(|word| *word == SHELL_UPLOAD).unwrap_or(0);
             let files: Vec<PathBuf> = words[position + 1..].iter().map(PathBuf::from).collect();
@@ -186,6 +222,11 @@ Usage:
                                               is what the installed actions run;
                                               nothing is transferred until the window
                                               confirms.
+  sshboss-gui --automation-request METHOD PATH [JSON]
+                                              Send one authenticated API request to the
+                                              running SSHBoss window and print JSON.
+  sshboss-gui --automation-run SCRIPT          Run a named-action script on the running
+                                              SSHBoss window (`/api/automation/run`).
   sshboss-gui URL                              Review a session URL before connecting.
   sshboss-gui --help                           Print this text.
 
@@ -372,5 +413,39 @@ mod tests {
         assert!(USAGE.contains(SHELL_UPLOAD));
         assert!(USAGE.contains(INSTALL_URLS));
         assert!(USAGE.contains(UNINSTALL_URLS));
+        assert!(USAGE.contains(AUTOMATION_REQUEST));
+        assert!(USAGE.contains(AUTOMATION_RUN));
+    }
+
+    #[test]
+    fn automation_flags_parse_at_position_zero_and_redact_debug_output() {
+        let req = parse(&[
+            AUTOMATION_REQUEST,
+            "POST",
+            "/api/vault/unlock",
+            r#"{"password":"top-secret"}"#,
+        ]);
+        assert_eq!(
+            req,
+            Action::AutomationRequest(vec![
+                "POST".to_string(),
+                "/api/vault/unlock".to_string(),
+                r#"{"password":"top-secret"}"#.to_string(),
+            ])
+        );
+        assert!(!format!("{req:?}").contains("top-secret"));
+
+        let run = parse(&[AUTOMATION_RUN, "vault-unlock password=top-secret"]);
+        assert_eq!(
+            run,
+            Action::AutomationRun(vec!["vault-unlock password=top-secret".to_string()])
+        );
+        assert!(!format!("{run:?}").contains("top-secret"));
+
+        assert_eq!(parse(&["extra", AUTOMATION_REQUEST, "GET", "/api/status"]), Action::OpenWindow);
+        assert_eq!(
+            parse(&["sftp://example.com/", AUTOMATION_REQUEST, "GET", "/api/status"]),
+            Action::OpenWindow
+        );
     }
 }

@@ -1,5 +1,10 @@
 import type { DesktopPixelFrame, DesktopFrameResult } from './desktop-frame-renderer.js';
-import type { KDriveDecodedImage } from './kdrive-image-decoder.js';
+
+export interface KDriveDecodedImage {
+  width: number;
+  height: number;
+  pixels: Uint8ClampedArray;
+}
 
 /** Fields from a decoded KDrive wire Frame. Image payloads remain compressed. */
 export interface KDriveRegion {

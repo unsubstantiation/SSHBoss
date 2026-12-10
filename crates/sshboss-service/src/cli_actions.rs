@@ -251,4 +251,135 @@ mod tests {
         // rewriting the runner's own Send To menu is to install for real, which the
         // Windows CI job does instead.
     }
+
+    #[test]
+    fn automation_cli_actions_validate_arguments_and_round_trip_against_a_live_server() {
+        let config = scratch("automation");
+
+        let bad_arity = automation_request(&config, &["GET".to_string()]);
+        assert_ne!(bad_arity.exit_code, 0);
+        assert!(bad_arity.to_text().contains("Usage:"), "{}", bad_arity.to_text());
+
+        let bad_path = automation_request(&config, &["GET".to_string(), "/etc/passwd".to_string()]);
+        assert_ne!(bad_path.exit_code, 0);
+        assert!(
+            bad_path
+                .to_text()
+                .contains("Automation requests address the local API only (/api/...)."),
+            "{}",
+            bad_path.to_text()
+        );
+
+        let bad_json = automation_request(
+            &config,
+            &[
+                "POST".to_string(),
+                "/api/status".to_string(),
+                "{not-json".to_string(),
+            ],
+        );
+        assert_ne!(bad_json.exit_code, 0);
+        assert!(
+            bad_json.to_text().contains("Invalid JSON request body"),
+            "{}",
+            bad_json.to_text()
+        );
+
+        let svc = crate::CommanderService::new(
+            &config,
+            std::sync::Arc::new(sshboss_platform::NativeLocalFs::new()),
+            std::sync::Arc::new(sshboss_platform::NativeSecretVault::new()),
+        );
+        let server = sshboss_platform::SingleInstanceServer::start_with_automation(
+            &config,
+            |_url| true,
+            move |envelope| svc.dispatch_automation(envelope),
+        )
+        .expect("start automation server");
+
+        let status_out =
+            automation_request(&config, &["GET".to_string(), "/api/status".to_string()]);
+        assert_eq!(status_out.exit_code, 0, "{}", status_out.to_text());
+        let parsed: serde_json::Value = serde_json::from_str(&status_out.stdout[0]).unwrap();
+        assert_eq!(parsed["status"], 200);
+        assert!(parsed["payload"].is_object());
+
+        let script_out = automation_run(&config, &["status".to_string()]);
+        assert_eq!(script_out.exit_code, 0, "{}", script_out.to_text());
+        let script_parsed: serde_json::Value = serde_json::from_str(&script_out.stdout[0]).unwrap();
+        assert_eq!(script_parsed["status"], 200);
+
+        drop(server);
+        let _ = std::fs::remove_dir_all(&config);
+    }
 }
+
+/// Sends one authenticated automation API request (`GET|POST /api/... [json]`)
+/// to the running SSHBoss window for `config_root`.
+pub fn automation_request(config_root: &Path, args: &[String]) -> ActionOutcome {
+    if args.len() < 2 || args.len() > 3 {
+        return ActionOutcome::failed(
+            "Usage: sshboss-gui --automation-request <GET|POST> </api/...> [<json-body>]"
+                .to_string(),
+        );
+    }
+    let method = &args[0];
+    let path = &args[1];
+    let normalized_body = match args.get(2) {
+        Some(raw) => {
+            let parsed: serde_json::Value = match serde_json::from_str(raw) {
+                Ok(val) => val,
+                Err(error) => {
+                    return ActionOutcome::failed(format!("Invalid JSON request body: {error}"));
+                }
+            };
+            Some(parsed.to_string())
+        }
+        None => None,
+    };
+
+    match sshboss_platform::automation_send_raw(
+        config_root,
+        method,
+        path,
+        normalized_body.as_deref(),
+    ) {
+        Ok((status, payload)) => {
+            let payload_failed = serde_json::from_str::<serde_json::Value>(&payload)
+                .ok()
+                .and_then(|v| {
+                    v.get("payload")
+                        .and_then(|p| p.get("success"))
+                        .and_then(|s| s.as_bool())
+                })
+                == Some(false);
+            let exit_code = if (200..300).contains(&status) && !payload_failed {
+                0
+            } else {
+                1
+            };
+            ActionOutcome {
+                exit_code,
+                stdout: vec![payload],
+                stderr: Vec::new(),
+            }
+        }
+        Err(error) => ActionOutcome::failed(error.to_string()),
+    }
+}
+
+/// Sends a named-action script (`POST /api/automation/run`) to the running
+/// SSHBoss window for `config_root`.
+pub fn automation_run(config_root: &Path, args: &[String]) -> ActionOutcome {
+    if args.len() != 1 || args[0].trim().is_empty() {
+        return ActionOutcome::failed(
+            "Usage: sshboss-gui --automation-run <script>".to_string(),
+        );
+    }
+    let body = serde_json::json!({ "script": args[0] }).to_string();
+    automation_request(
+        config_root,
+        &["POST".to_string(), "/api/automation/run".to_string(), body],
+    )
+}
+

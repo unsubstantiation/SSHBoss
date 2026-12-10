@@ -49,14 +49,14 @@ pub fn process_is_running(pid: u32) -> bool {
 /// writes to directly. `None` is not an error — it means this process was started
 /// without a console (a shortcut, a scheduled task) and has nobody to tell.
 pub fn attach_parent_console() -> Option<std::fs::File> {
-    // SAFETY: `AttachConsole` takes one constant; it either attaches this process to
-    // its parent's console or fails harmlessly. It allocates nothing the caller owns
-    // and does not touch any handle we keep.
+    if !std::os::windows::io::AsRawHandle::as_raw_handle(&std::io::stdout()).is_null() {
+        return None;
+    }
+    // SAFETY: `AttachConsole` takes one constant; it either attaches this process
+    // to its parent's console or fails harmlessly.
     if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) } == 0 {
         return None;
     }
-    // `CONOUT$` is the console screen buffer of whichever console this process is
-    // attached to, so it is exactly where a console program's output goes.
     std::fs::OpenOptions::new().write(true).open("CONOUT$").ok()
 }
 
