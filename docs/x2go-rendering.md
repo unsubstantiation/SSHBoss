@@ -145,12 +145,16 @@ The page connects the opted-in text clipboard callbacks to native clipboard APIs
 uses `/api/x2go/open`, poll, input and close; this page path has not been tested against an
 actual X2Go server. Generic desktop launch/ticket requests still reject X2Go.
 
-`DesktopInput` captures keyboard, mouse buttons, motion and wheel events on the
+`DesktopInput` captures keyboard, mouse buttons, motion and vertical/horizontal wheel events on the
 focused canvas, and releases held keys and buttons on focus loss or teardown.
 It starts disabled. On `/api/x2go/open` the backend bridge initializes
 `KDriveInputTranslator` with the session's initial remote lock states and AltGr
-configuration; unsupported keys, IME, horizontal scrolling and Windows'
-synthetic Ctrl preceding AltGr are not handled. On transport failure the backend
+configuration, translates horizontal wheel deltas to X11 buttons 6/7 alongside
+vertical buttons 4/5, maps extended XKB evdev keys (`ScrollLock`, `F13`–`F24`,
+`NumpadEqual`, `NumpadComma`, `IntlRo`, `IntlYen`, `Convert`, `KanaMode`,
+`NonConvert`), and suppresses Windows' synthetic `ControlLeft` preceding
+`AltRight`/`AltGraph`; IME composition and keycodes outside the evdev table are
+not handled. On transport failure the backend
 closes the session; local synthetic releases cannot guarantee that a
 disconnected peer receives them.
 

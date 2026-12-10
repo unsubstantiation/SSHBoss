@@ -1,4 +1,5 @@
-//! OpenSSH `~/.ssh/config` and FileZilla `sitemanager.xml` session importers.
+//! OpenSSH `~/.ssh/config`, FileZilla `sitemanager.xml`, PuTTY session
+//! (`.reg` and `~/.putty/sessions`), and `rclone.conf` session importers.
 
 use std::path::Path;
 
@@ -740,6 +741,982 @@ pub fn parse_filezilla_xml(text: &str) -> Result<ImportReport, String> {
     Ok(report)
 }
 
+/// Decodes UTF-8 or UTF-16LE/BE (BOM-prefixed, as written by `.reg` exports)
+/// import bytes into a zeroizing string.
+pub fn decode_import_text_bytes(bytes: &[u8]) -> Result<zeroize::Zeroizing<String>, String> {
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        let body = &bytes[2..];
+        if body.len() % 2 != 0 {
+            return Err("The UTF-16LE import source has an odd byte length.".to_string());
+        }
+        let units = body
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]));
+        let mut decoded = String::with_capacity(body.len() / 2);
+        for ch in char::decode_utf16(units) {
+            decoded.push(ch.map_err(|_| "The import source contains invalid UTF-16.".to_string())?);
+        }
+        return Ok(zeroize::Zeroizing::new(decoded));
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        let body = &bytes[2..];
+        if body.len() % 2 != 0 {
+            return Err("The UTF-16BE import source has an odd byte length.".to_string());
+        }
+        let units = body
+            .chunks_exact(2)
+            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]));
+        let mut decoded = String::with_capacity(body.len() / 2);
+        for ch in char::decode_utf16(units) {
+            decoded.push(ch.map_err(|_| "The import source contains invalid UTF-16.".to_string())?);
+        }
+        return Ok(zeroize::Zeroizing::new(decoded));
+    }
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| "The import source is not UTF-8.".to_string())?
+        .strip_prefix('\u{feff}')
+        .unwrap_or_else(|| std::str::from_utf8(bytes).unwrap_or_default());
+    Ok(zeroize::Zeroizing::new(text.to_string()))
+}
+
+fn percent_decode_utf8(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push(((hi << 4) | lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn unescape_reg_string(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('\\') => out.push('\\'),
+                Some('"') => out.push('"'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn expand_putty_proxy_command(template: &str, host: &str, port: u16, user: &str) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(idx) = rest.find('%') {
+        out.push_str(&rest[..idx]);
+        let after = &rest[idx + 1..];
+        if let Some(tail) = after.strip_prefix('%') {
+            out.push('%');
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix("host") {
+            out.push_str(host);
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix("port") {
+            out.push_str(&port.to_string());
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix("user") {
+            out.push_str(user);
+            rest = tail;
+        } else {
+            out.push('%');
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    let mut trimmed = out.as_str();
+    while let Some(next) = trimmed
+        .strip_suffix("\\n")
+        .or_else(|| trimmed.strip_suffix("\\r"))
+        .or_else(|| trimmed.strip_suffix('\n'))
+        .or_else(|| trimmed.strip_suffix('\r'))
+    {
+        trimmed = next;
+    }
+    trimmed.trim().to_string()
+}
+
+#[derive(Default)]
+struct PuttyBlock {
+    name: String,
+    protocol: Option<String>,
+    host_name: Option<String>,
+    port_number: Option<u32>,
+    user_name: Option<String>,
+    public_key_file: Option<String>,
+    proxy_method: Option<u32>,
+    proxy_telnet_command: Option<String>,
+}
+
+fn flush_putty_block(blk: Option<PuttyBlock>, report: &mut ImportReport) {
+    let Some(blk) = blk else {
+        return;
+    };
+    let name = blk.name.trim().to_string();
+    if name.is_empty() || name.eq_ignore_ascii_case("Default Settings") {
+        return;
+    }
+    if report.imported.len() >= MAX_IMPORT_ENTRIES {
+        report.skipped.push(SkippedImportEntry {
+            label: name,
+            reason: format!("Exceeded maximum of {MAX_IMPORT_ENTRIES} imported sites"),
+        });
+        return;
+    }
+    if has_control_char(&name) {
+        report.skipped.push(SkippedImportEntry {
+            label: "invalid-name".to_string(),
+            reason: "Session name contains control characters".to_string(),
+        });
+        return;
+    }
+    let proto = blk
+        .protocol
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("ssh");
+    if !proto.eq_ignore_ascii_case("ssh") {
+        report.skipped.push(SkippedImportEntry {
+            label: name,
+            reason: format!("Unsupported PuTTY protocol '{proto}'"),
+        });
+        return;
+    }
+    let raw_host = blk.host_name.unwrap_or_default().trim().to_string();
+    if raw_host.is_empty() {
+        report.skipped.push(SkippedImportEntry {
+            label: name,
+            reason: "Missing HostName".to_string(),
+        });
+        return;
+    }
+    let mut username = blk.user_name.unwrap_or_default().trim().to_string();
+    let host = if let Some((u, h)) = raw_host.rsplit_once('@') {
+        if username.is_empty() && !u.trim().is_empty() {
+            username = u.trim().to_string();
+        }
+        h.trim().to_string()
+    } else {
+        raw_host
+    };
+    if host.is_empty() || has_control_char(&host) || has_control_char(&username) {
+        report.skipped.push(SkippedImportEntry {
+            label: name,
+            reason: "HostName or UserName is empty or contains control characters".to_string(),
+        });
+        return;
+    }
+    let port_u32 = blk.port_number.unwrap_or(22);
+    let port = if port_u32 == 0 {
+        22u16
+    } else if let Ok(p) = u16::try_from(port_u32) {
+        p
+    } else {
+        report.skipped.push(SkippedImportEntry {
+            label: name,
+            reason: format!("Invalid PortNumber {port_u32}"),
+        });
+        return;
+    };
+    let private_key = blk
+        .public_key_file
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && !has_control_char(s));
+    let proxy_command = if blk.proxy_method == Some(5) {
+        blk.proxy_telnet_command
+            .map(|cmd| expand_putty_proxy_command(cmd.trim(), &host, port, &username))
+            .filter(|cmd| !cmd.is_empty() && !has_control_char(cmd))
+    } else {
+        None
+    };
+
+    report.imported.push(ImportedSite {
+        source: "putty".to_string(),
+        name,
+        protocol: ProtocolScheme::Sftp,
+        host,
+        port,
+        username,
+        password: None,
+        private_key,
+        remote_directory: String::new(),
+        local_directory: String::new(),
+        tunnel_host: None,
+        tunnel_port: None,
+        tunnel_username: None,
+        tunnel_private_key: None,
+        proxy_command,
+    });
+}
+
+fn apply_putty_kv(blk: &mut PuttyBlock, key: &str, str_val: Option<String>, dword_val: Option<u32>) {
+    match key.to_ascii_lowercase().as_str() {
+        "protocol" => blk.protocol = str_val,
+        "hostname" => blk.host_name = str_val,
+        "username" => blk.user_name = str_val,
+        "publickeyfile" => blk.public_key_file = str_val,
+        "proxycommand" | "proxytelnetcommand" => blk.proxy_telnet_command = str_val,
+        "portnumber" => {
+            blk.port_number = dword_val.or_else(|| str_val.and_then(|v| v.trim().parse::<u32>().ok()));
+        }
+        "proxymethod" => {
+            blk.proxy_method =
+                dword_val.or_else(|| str_val.and_then(|v| v.trim().parse::<u32>().ok()));
+        }
+        _ => {}
+    }
+}
+
+/// Parses PuTTY sessions from either an exported `.reg` file (`\SimonTatham\PuTTY\Sessions\<name>`)
+/// or a single Unix `~/.putty/sessions/<name>` key=value session file.
+pub fn parse_putty_sessions(text: &str, fallback_name: Option<&str>) -> Result<ImportReport, String> {
+    if text.len() > MAX_XML_BYTES {
+        return Err("PuTTY session file exceeds 2 MiB limit.".to_string());
+    }
+    let clean = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let is_reg = clean.lines().any(|line| {
+        let trimmed = line.trim();
+        trimmed.starts_with("Windows Registry Editor")
+            || trimmed.starts_with("REGEDIT4")
+            || (trimmed.starts_with('[')
+                && trimmed.ends_with(']')
+                && trimmed
+                    .to_ascii_lowercase()
+                    .contains("\\simontatham\\putty\\sessions\\"))
+    });
+
+    let mut report = ImportReport::default();
+    if is_reg {
+        const MARKER: &str = "\\simontatham\\putty\\sessions\\";
+        let mut current: Option<PuttyBlock> = None;
+        let mut joined_lines: Vec<String> = Vec::new();
+        for raw_line in clean.lines() {
+            let line = raw_line.trim_end_matches('\r');
+            if let Some(prev) = joined_lines.last_mut() {
+                if prev.ends_with('\\') && !prev.ends_with("\\\\") {
+                    prev.pop();
+                    prev.push_str(line.trim_start());
+                    continue;
+                }
+            }
+            joined_lines.push(line.to_string());
+        }
+        for raw_line in &joined_lines {
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty() || trimmed.starts_with(';') {
+                continue;
+            }
+            if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                flush_putty_block(current.take(), &mut report);
+                let lower = inner.to_ascii_lowercase();
+                if let Some(pos) = lower.find(MARKER) {
+                    let encoded = &inner[pos + MARKER.len()..];
+                    if !encoded.is_empty() && !encoded.contains('\\') {
+                        current = Some(PuttyBlock {
+                            name: percent_decode_utf8(encoded),
+                            ..PuttyBlock::default()
+                        });
+                    }
+                }
+                continue;
+            }
+            let Some(blk) = current.as_mut() else {
+                continue;
+            };
+            if let Some(rest) = trimmed.strip_prefix('"') {
+                let Some((key, after_key)) = rest.split_once("\"=") else {
+                    continue;
+                };
+                let rhs = after_key.trim();
+                if let Some(dword_hex) = rhs.strip_prefix("dword:") {
+                    if let Ok(val) = u32::from_str_radix(dword_hex.trim(), 16) {
+                        apply_putty_kv(blk, key, None, Some(val));
+                    }
+                } else if let Some(str_inner) = rhs.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
+                {
+                    apply_putty_kv(blk, key, Some(unescape_reg_string(str_inner)), None);
+                }
+            }
+        }
+        flush_putty_block(current, &mut report);
+    } else {
+        let session_name = percent_decode_utf8(fallback_name.unwrap_or("putty-session").trim());
+        let mut blk = PuttyBlock {
+            name: session_name,
+            ..PuttyBlock::default()
+        };
+        let mut saw_kv = false;
+        for raw_line in clean.lines() {
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+                continue;
+            }
+            let Some((key, val)) = trimmed.split_once('=') else {
+                continue;
+            };
+            saw_kv = true;
+            apply_putty_kv(&mut blk, key.trim(), Some(val.trim().to_string()), None);
+        }
+        if !saw_kv {
+            return Err("Unrecognized PuTTY session format.".to_string());
+        }
+        flush_putty_block(Some(blk), &mut report);
+    }
+    Ok(report)
+}
+
+/// Reads all Unix PuTTY session files from `~/.putty/sessions` in deterministic
+/// order, returning the combined report and a SHA-256 hex digest over file names and contents.
+pub fn read_putty_sessions_dir(dir: &Path) -> Result<(ImportReport, String), String> {
+    use std::io::Read as _;
+    let entries = std::fs::read_dir(dir)
+        .map_err(|e| format!("Cannot open PuTTY sessions directory: {e}"))?;
+    let mut files: Vec<(String, std::path::PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if !ft.is_file() {
+            continue;
+        }
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        files.push((name, entry.path()));
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut report = ImportReport::default();
+    let mut digest_buf: Vec<u8> = Vec::new();
+    let mut total_bytes = 0usize;
+    for (file_name, path) in files.into_iter().take(MAX_IMPORT_ENTRIES + 16) {
+        let decoded_name = percent_decode_utf8(&file_name);
+        if decoded_name.eq_ignore_ascii_case("Default Settings") {
+            continue;
+        }
+        let Ok(file) = std::fs::File::open(&path) else {
+            continue;
+        };
+        let mut raw = Vec::new();
+        if file
+            .take(MAX_INCLUDE_FILE_BYTES + 1)
+            .read_to_end(&mut raw)
+            .is_err()
+            || raw.len() as u64 > MAX_INCLUDE_FILE_BYTES
+        {
+            report.skipped.push(SkippedImportEntry {
+                label: decoded_name,
+                reason: "Session file could not be read or exceeds 256 KiB".to_string(),
+            });
+            continue;
+        }
+        total_bytes = total_bytes.saturating_add(raw.len());
+        if total_bytes > MAX_XML_BYTES {
+            return Err("PuTTY sessions directory exceeds the 2 MiB limit.".to_string());
+        }
+        digest_buf.extend_from_slice(file_name.as_bytes());
+        digest_buf.push(0);
+        digest_buf.extend_from_slice(&(raw.len() as u64).to_le_bytes());
+        digest_buf.extend_from_slice(&raw);
+
+        match decode_import_text_bytes(&raw)
+            .and_then(|t| parse_putty_sessions(&t, Some(&file_name)))
+        {
+            Ok(sub) => {
+                report.imported.extend(sub.imported);
+                report.skipped.extend(sub.skipped);
+            }
+            Err(reason) => report.skipped.push(SkippedImportEntry {
+                label: decoded_name,
+                reason,
+            }),
+        }
+    }
+    let fingerprint = sshboss_crypto::digests::sha256_hex(&digest_buf);
+    Ok((report, fingerprint))
+}
+
+fn parse_webdav_url(raw_url: &str) -> Result<(ProtocolScheme, String, u16, String), String> {
+    let trimmed = raw_url.trim();
+    let (scheme, default_port, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+        (ProtocolScheme::Davs, 443u16, r)
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        (ProtocolScheme::Dav, 80u16, r)
+    } else {
+        return Err("WebDAV URL must start with http:// or https://".to_string());
+    };
+    let (authority, path_part) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+    let host_port = authority
+        .rsplit_once('@')
+        .map(|(_, hp)| hp)
+        .unwrap_or(authority);
+    let (host, port) = if let Some(bracket_rest) = host_port.strip_prefix('[') {
+        let Some((ipv6, after)) = bracket_rest.split_once(']') else {
+            return Err("Malformed IPv6 WebDAV host".to_string());
+        };
+        let port = if let Some(p_str) = after.strip_prefix(':') {
+            p_str
+                .parse::<u16>()
+                .ok()
+                .filter(|&p| p > 0)
+                .ok_or_else(|| "Invalid WebDAV port".to_string())?
+        } else if after.is_empty() {
+            default_port
+        } else {
+            return Err("Malformed WebDAV authority".to_string());
+        };
+        (ipv6.to_string(), port)
+    } else if let Some((h, p_str)) = host_port.rsplit_once(':') {
+        let port = p_str
+            .parse::<u16>()
+            .ok()
+            .filter(|&p| p > 0)
+            .ok_or_else(|| "Invalid WebDAV port".to_string())?;
+        (h.to_string(), port)
+    } else {
+        (host_port.to_string(), default_port)
+    };
+    if host.trim().is_empty() || has_control_char(&host) {
+        return Err("Empty or invalid WebDAV host".to_string());
+    }
+    let clean_path = path_part
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .to_string();
+    Ok((scheme, host, port, clean_path))
+}
+
+/// Parses SFTP, FTP/FTPS/FTPES, and WebDAV remotes from an `rclone.conf` INI file.
+pub fn parse_rclone_config(text: &str, home_dir: Option<&Path>) -> Result<ImportReport, String> {
+    if text.len() > MAX_XML_BYTES {
+        return Err("rclone configuration exceeds 2 MiB limit.".to_string());
+    }
+    #[derive(Default)]
+    struct RcloneSection {
+        name: String,
+        remote_type: Option<String>,
+        host: Option<String>,
+        port: Option<String>,
+        user: Option<String>,
+        key_file: Option<String>,
+        url: Option<String>,
+        tls: bool,
+        explicit_tls: bool,
+    }
+
+    fn flush_rclone(sec: Option<RcloneSection>, home_dir: Option<&Path>, report: &mut ImportReport) {
+        let Some(sec) = sec else {
+            return;
+        };
+        let name = sec.name.trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        if report.imported.len() >= MAX_IMPORT_ENTRIES {
+            report.skipped.push(SkippedImportEntry {
+                label: name,
+                reason: format!("Exceeded maximum of {MAX_IMPORT_ENTRIES} imported sites"),
+            });
+            return;
+        }
+        if has_control_char(&name) {
+            report.skipped.push(SkippedImportEntry {
+                label: "invalid-name".to_string(),
+                reason: "Remote name contains control characters".to_string(),
+            });
+            return;
+        }
+        let kind = sec.remote_type.unwrap_or_default().trim().to_ascii_lowercase();
+        let username = sec.user.unwrap_or_default().trim().to_string();
+        if has_control_char(&username) {
+            report.skipped.push(SkippedImportEntry {
+                label: name,
+                reason: "Username contains control characters".to_string(),
+            });
+            return;
+        }
+
+        match kind.as_str() {
+            "sftp" | "ftp" => {
+                let host = sec.host.unwrap_or_default().trim().to_string();
+                if host.is_empty() || has_control_char(&host) {
+                    report.skipped.push(SkippedImportEntry {
+                        label: name,
+                        reason: "Missing or invalid host".to_string(),
+                    });
+                    return;
+                }
+                let (protocol, default_port) = if kind == "sftp" {
+                    (ProtocolScheme::Sftp, 22u16)
+                } else if sec.explicit_tls {
+                    (ProtocolScheme::Ftpes, 21u16)
+                } else if sec.tls {
+                    (ProtocolScheme::Ftps, 990u16)
+                } else {
+                    (ProtocolScheme::Ftp, 21u16)
+                };
+                let port = match sec.port.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(raw_p) => match raw_p.parse::<u16>().ok().filter(|&p| p > 0) {
+                        Some(p) => p,
+                        None => {
+                            report.skipped.push(SkippedImportEntry {
+                                label: name,
+                                reason: format!("Invalid port '{raw_p}'"),
+                            });
+                            return;
+                        }
+                    },
+                    None => default_port,
+                };
+                let private_key = if kind == "sftp" {
+                    sec.key_file
+                        .map(|k| expand_tilde(k.trim(), home_dir))
+                        .filter(|k| !k.is_empty() && !has_control_char(k))
+                } else {
+                    None
+                };
+                report.imported.push(ImportedSite {
+                    source: "rclone".to_string(),
+                    name,
+                    protocol,
+                    host,
+                    port,
+                    username,
+                    password: None,
+                    private_key,
+                    remote_directory: String::new(),
+                    local_directory: String::new(),
+                    tunnel_host: None,
+                    tunnel_port: None,
+                    tunnel_username: None,
+                    tunnel_private_key: None,
+                    proxy_command: None,
+                });
+            }
+            "webdav" => {
+                let raw_url = sec.url.unwrap_or_default();
+                let (protocol, host, port, remote_dir) = match parse_webdav_url(&raw_url) {
+                    Ok(parsed) => parsed,
+                    Err(reason) => {
+                        report.skipped.push(SkippedImportEntry {
+                            label: name,
+                            reason,
+                        });
+                        return;
+                    }
+                };
+                report.imported.push(ImportedSite {
+                    source: "rclone".to_string(),
+                    name,
+                    protocol,
+                    host,
+                    port,
+                    username,
+                    password: None,
+                    private_key: None,
+                    remote_directory: if has_control_char(&remote_dir) {
+                        String::new()
+                    } else {
+                        remote_dir
+                    },
+                    local_directory: String::new(),
+                    tunnel_host: None,
+                    tunnel_port: None,
+                    tunnel_username: None,
+                    tunnel_private_key: None,
+                    proxy_command: None,
+                });
+            }
+            other => {
+                let reason = if other.is_empty() {
+                    "Missing rclone remote type".to_string()
+                } else {
+                    format!("Unsupported rclone remote type '{other}'")
+                };
+                report.skipped.push(SkippedImportEntry {
+                    label: name,
+                    reason,
+                });
+            }
+        }
+    }
+
+    let clean = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut report = ImportReport::default();
+    let mut current: Option<RcloneSection> = None;
+    for raw_line in clean.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+            continue;
+        }
+        if let Some(sec_name) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            flush_rclone(current.take(), home_dir, &mut report);
+            current = Some(RcloneSection {
+                name: sec_name.trim().to_string(),
+                ..RcloneSection::default()
+            });
+            continue;
+        }
+        let Some(sec) = current.as_mut() else {
+            continue;
+        };
+        let Some((raw_k, raw_v)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let key = raw_k.trim().to_ascii_lowercase();
+        let val_trimmed = raw_v.trim();
+        let val = val_trimmed
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .unwrap_or(val_trimmed)
+            .to_string();
+        match key.as_str() {
+            "type" => sec.remote_type = Some(val),
+            "host" => sec.host = Some(val),
+            "port" => sec.port = Some(val),
+            "user" => sec.user = Some(val),
+            "key_file" => sec.key_file = Some(val),
+            "url" => sec.url = Some(val),
+            "tls" => sec.tls = matches!(val.to_ascii_lowercase().as_str(), "true" | "1" | "yes"),
+            "explicit_tls" => {
+                sec.explicit_tls = matches!(val.to_ascii_lowercase().as_str(), "true" | "1" | "yes")
+            }
+            _ => {}
+        }
+    }
+    flush_rclone(current, home_dir, &mut report);
+    Ok(report)
+}
+
+/// Decodes `PWALG_SIMPLE` (`0xA3` / `0x5C` XOR) obfuscated
+/// `Password=` hex strings when no master password was used (`version == 0x00`).
+/// Master-password-protected (`version != 0x00`) or malformed values return `None`
+/// so the session still imports safely without a stored password.
+fn decode_ini_simple_password(hex: &str, username: &str, hostname: &str) -> Option<String> {
+    let trimmed = hex.trim();
+    if trimmed.len() < 8 || trimmed.len() > 2048 || trimmed.len() % 2 != 0 {
+        return None;
+    }
+    let raw_bytes = trimmed.as_bytes();
+    let mut decoded = zeroize::Zeroizing::new(Vec::with_capacity(raw_bytes.len() / 2));
+    let mut i = 0usize;
+    while i < raw_bytes.len() {
+        let hi = (raw_bytes[i] as char).to_digit(16)? as u8;
+        let lo = (raw_bytes[i + 1] as char).to_digit(16)? as u8;
+        let enc = (hi << 4) | lo;
+        decoded.push((!enc) ^ 0xA3);
+        i += 2;
+    }
+    let (len, offset) = if decoded[0] == 0xFF {
+        if decoded[1] != 0x00 {
+            return None;
+        }
+        let len = decoded[2] as usize;
+        let shift = decoded[3] as usize;
+        (len, 4usize.checked_add(shift)?)
+    } else {
+        let len = decoded[0] as usize;
+        let shift = decoded[1] as usize;
+        (len, 2usize.checked_add(shift)?)
+    };
+    let end = offset.checked_add(len)?;
+    if end > decoded.len() {
+        return None;
+    }
+    let clear = zeroize::Zeroizing::new(std::str::from_utf8(&decoded[offset..end]).ok()?.to_string());
+    let rest = clear.strip_prefix(username)?.strip_prefix(hostname)?;
+    if rest.is_empty() || has_control_char(rest) {
+        return None;
+    }
+    Some(rest.to_string())
+}
+
+#[derive(Default)]
+struct IniSessionBlock {
+    name: String,
+    fs_protocol: Option<u32>,
+    ftps: Option<u32>,
+    host_name: Option<String>,
+    port_number: Option<u32>,
+    user_name: Option<String>,
+    password_plain: Option<zeroize::Zeroizing<String>>,
+    password_obf: Option<zeroize::Zeroizing<String>>,
+    public_key_file: Option<String>,
+    remote_directory: Option<String>,
+    local_directory: Option<String>,
+    tunnel: bool,
+    tunnel_host_name: Option<String>,
+    tunnel_port_number: Option<u32>,
+    tunnel_user_name: Option<String>,
+    tunnel_public_key_file: Option<String>,
+}
+
+fn apply_ini_session_kv(blk: &mut IniSessionBlock, key: &str, raw_str: &str) {
+    let parse_u32 = || raw_str.trim().parse::<u32>().ok();
+    let decoded_str = || percent_decode_utf8(raw_str.trim());
+    match key.to_ascii_lowercase().as_str() {
+        "fsprotocol" => blk.fs_protocol = parse_u32(),
+        "ftps" => blk.ftps = parse_u32(),
+        "hostname" => blk.host_name = Some(decoded_str()),
+        "portnumber" => blk.port_number = parse_u32(),
+        "username" => blk.user_name = Some(decoded_str()),
+        "passwordplain" => blk.password_plain = Some(zeroize::Zeroizing::new(decoded_str())),
+        "password" => blk.password_obf = Some(zeroize::Zeroizing::new(raw_str.trim().to_string())),
+        "publickeyfile" => blk.public_key_file = Some(decoded_str()),
+        "remotedirectory" => blk.remote_directory = Some(decoded_str()),
+        "localdirectory" => blk.local_directory = Some(decoded_str()),
+        "tunnel" => {
+            blk.tunnel = matches!(raw_str.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true");
+        }
+        "tunnelhostname" => blk.tunnel_host_name = Some(decoded_str()),
+        "tunnelportnumber" => blk.tunnel_port_number = parse_u32(),
+        "tunnelusername" => blk.tunnel_user_name = Some(decoded_str()),
+        "tunnelpublickeyfile" => blk.tunnel_public_key_file = Some(decoded_str()),
+        _ => {}
+    }
+}
+
+fn flush_ini_session_block(
+    blk: Option<IniSessionBlock>,
+    home_dir: Option<&Path>,
+    report: &mut ImportReport,
+) {
+    let Some(blk) = blk else {
+        return;
+    };
+    let name = blk.name.trim().to_string();
+    if name.is_empty() || name.eq_ignore_ascii_case("Default Settings") {
+        return;
+    }
+    if report.imported.len() >= MAX_IMPORT_ENTRIES {
+        report.skipped.push(SkippedImportEntry {
+            label: name,
+            reason: format!("Exceeded maximum of {MAX_IMPORT_ENTRIES} imported sites"),
+        });
+        return;
+    }
+    if has_control_char(&name) {
+        report.skipped.push(SkippedImportEntry {
+            label: "invalid-name".to_string(),
+            reason: "Session name contains control characters".to_string(),
+        });
+        return;
+    }
+    let fs_proto = blk.fs_protocol.unwrap_or(0);
+    let ftps = blk.ftps.unwrap_or(0);
+    let (protocol, default_port) = match fs_proto {
+        0 | 5 => (ProtocolScheme::Sftp, 22u16),
+        1 => (ProtocolScheme::Scp, 22u16),
+        2 => match ftps {
+            1 => (ProtocolScheme::Ftps, 990u16),
+            2 | 3 => (ProtocolScheme::Ftpes, 21u16),
+            _ => (ProtocolScheme::Ftp, 21u16),
+        },
+        6 => {
+            if ftps != 0 {
+                (ProtocolScheme::Davs, 443u16)
+            } else {
+                (ProtocolScheme::Dav, 80u16)
+            }
+        }
+        7 => (ProtocolScheme::S3, 443u16),
+        other => {
+            report.skipped.push(SkippedImportEntry {
+                label: name,
+                reason: format!("Unsupported FSProtocol '{other}'"),
+            });
+            return;
+        }
+    };
+    let raw_host = blk.host_name.unwrap_or_default().trim().to_string();
+    let host = if raw_host.is_empty() && protocol == ProtocolScheme::S3 {
+        "s3.amazonaws.com".to_string()
+    } else {
+        raw_host.clone()
+    };
+    let username = blk.user_name.unwrap_or_default().trim().to_string();
+    if host.is_empty() || has_control_char(&host) || has_control_char(&username) {
+        report.skipped.push(SkippedImportEntry {
+            label: name,
+            reason: "HostName or UserName is empty or contains control characters".to_string(),
+        });
+        return;
+    }
+    let port_u32 = blk.port_number.unwrap_or(0);
+    let port = if port_u32 == 0 {
+        default_port
+    } else if let Ok(p) = u16::try_from(port_u32) {
+        p
+    } else {
+        report.skipped.push(SkippedImportEntry {
+            label: name,
+            reason: format!("Invalid PortNumber {port_u32}"),
+        });
+        return;
+    };
+
+    let password = blk
+        .password_plain
+        .as_ref()
+        .map(|s| s.as_str().to_string())
+        .filter(|s| !s.is_empty() && !has_control_char(s))
+        .or_else(|| {
+            blk.password_obf
+                .as_ref()
+                .and_then(|hex| decode_ini_simple_password(hex.as_str(), &username, &raw_host))
+        });
+
+    let private_key = if matches!(protocol, ProtocolScheme::Sftp | ProtocolScheme::Scp) {
+        blk.public_key_file
+            .map(|k| expand_tilde(k.trim(), home_dir))
+            .filter(|k| !k.is_empty() && !has_control_char(k))
+    } else {
+        None
+    };
+    let remote_directory = blk
+        .remote_directory
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let local_directory = blk
+        .local_directory
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+
+    let (tunnel_host, tunnel_port, tunnel_username, tunnel_private_key) = if blk.tunnel {
+        let th = blk
+            .tunnel_host_name
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && !has_control_char(s));
+        if let Some(th_val) = th {
+            let tp = match blk.tunnel_port_number.unwrap_or(0) {
+                0 => Some(22u16),
+                raw_tp => u16::try_from(raw_tp).ok(),
+            };
+            let tu = blk
+                .tunnel_user_name
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty() && !has_control_char(s));
+            let tk = blk
+                .tunnel_public_key_file
+                .map(|k| expand_tilde(k.trim(), home_dir))
+                .filter(|k| !k.is_empty() && !has_control_char(k));
+            (Some(th_val), tp, tu, tk)
+        } else {
+            (None, None, None, None)
+        }
+    } else {
+        (None, None, None, None)
+    };
+
+    report.imported.push(ImportedSite {
+        source: "ini".to_string(),
+        name,
+        protocol,
+        host,
+        port,
+        username,
+        password,
+        private_key,
+        remote_directory: if has_control_char(&remote_directory) {
+            String::new()
+        } else {
+            remote_directory
+        },
+        local_directory: if has_control_char(&local_directory) {
+            String::new()
+        } else {
+            local_directory
+        },
+        tunnel_host,
+        tunnel_port,
+        tunnel_username,
+        tunnel_private_key,
+        proxy_command: None,
+    });
+}
+
+/// Parses exported `[Sessions\<url-encoded-name>]` `.ini` session files.
+pub fn parse_ini_sessions(text: &str, home_dir: Option<&Path>) -> Result<ImportReport, String> {
+    if text.len() > MAX_XML_BYTES {
+        return Err("INI session file exceeds 2 MiB limit.".to_string());
+    }
+    let clean = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut report = ImportReport::default();
+    let mut current: Option<IniSessionBlock> = None;
+    let mut saw_known_section = false;
+    for raw_line in clean.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with(';') || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            flush_ini_session_block(current.take(), home_dir, &mut report);
+            let lower = inner.trim().to_ascii_lowercase();
+            if lower.starts_with("sessions\\") {
+                saw_known_section = true;
+                let encoded = &inner.trim()["Sessions\\".len()..];
+                if !encoded.is_empty() && !encoded.contains('\\') {
+                    current = Some(IniSessionBlock {
+                        name: percent_decode_utf8(encoded),
+                        ..IniSessionBlock::default()
+                    });
+                }
+            } else if lower.starts_with("configuration")
+                || lower.starts_with("bookmarks")
+                || lower.starts_with("sftpserver")
+            {
+                saw_known_section = true;
+            }
+            continue;
+        }
+        let Some(blk) = current.as_mut() else {
+            continue;
+        };
+        let Some((raw_k, raw_v)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let val_trimmed = raw_v.trim();
+        let unquoted = val_trimmed
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .unwrap_or(val_trimmed);
+        apply_ini_session_kv(blk, raw_k.trim(), unquoted);
+    }
+    flush_ini_session_block(current, home_dir, &mut report);
+    if !saw_known_section {
+        return Err("Unrecognized INI session export format.".to_string());
+    }
+    Ok(report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -845,4 +1822,225 @@ mod tests {
         assert_eq!(site.remote_directory, "/srv/my folder");
         assert_eq!(site.local_directory, "/tmp/uploads");
     }
+
+    #[test]
+    fn putty_importer_reads_utf16le_reg_exports_and_unix_session_directories() {
+        let reg = "\
+Windows Registry Editor Version 5.00\r\n\
+\r\n\
+[HKEY_CURRENT_USER\\Software\\SimonTatham\\PuTTY\\Sessions\\Default%20Settings]\r\n\
+\"HostName\"=\"\"\r\n\
+\"Protocol\"=\"ssh\"\r\n\
+\r\n\
+[HKEY_CURRENT_USER\\Software\\SimonTatham\\PuTTY\\Sessions\\Prod%20Bastion]\r\n\
+\"HostName\"=\"ops@bastion.example.com\"\r\n\
+\"Protocol\"=\"ssh\"\r\n\
+\"PortNumber\"=dword:000008ae\r\n\
+\"PublicKeyFile\"=\"/home/ops/.ssh/id_ed25519.ppk\"\r\n\
+\"ProxyMethod\"=dword:00000005\r\n\
+\"ProxyTelnetCommand\"=\"ssh -W %host:%port jump.example.com\\n\"\r\n\
+\r\n\
+[HKEY_CURRENT_USER\\Software\\SimonTatham\\PuTTY\\Sessions\\Serial%20Console]\r\n\
+\"HostName\"=\"ttyS0\"\r\n\
+\"Protocol\"=\"serial\"\r\n";
+
+        let mut utf16le = vec![0xFFu8, 0xFE];
+        for unit in reg.encode_utf16() {
+            utf16le.extend_from_slice(&unit.to_le_bytes());
+        }
+        let decoded = decode_import_text_bytes(&utf16le).expect("decode UTF-16LE");
+        let report = parse_putty_sessions(&decoded, None).expect("parse PuTTY .reg");
+        assert_eq!(report.imported.len(), 1);
+        assert_eq!(report.skipped.len(), 1);
+        assert_eq!(report.skipped[0].label, "Serial Console");
+        let site = &report.imported[0];
+        assert_eq!(site.name, "Prod Bastion");
+        assert_eq!(site.protocol, ProtocolScheme::Sftp);
+        assert_eq!(site.host, "bastion.example.com");
+        assert_eq!(site.port, 2222);
+        assert_eq!(site.username, "ops");
+        assert_eq!(site.private_key.as_deref(), Some("/home/ops/.ssh/id_ed25519.ppk"));
+        assert_eq!(
+            site.proxy_command.as_deref(),
+            Some("ssh -W bastion.example.com:2222 jump.example.com")
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        let sessions_dir = tmp.path().join("sessions");
+        std::fs::create_dir_all(&sessions_dir).unwrap();
+        std::fs::write(sessions_dir.join("Default%20Settings"), "Protocol=ssh\n").unwrap();
+        std::fs::write(
+            sessions_dir.join("Staging%20App"),
+            "Protocol=ssh\nHostName=stage.example.com\nPortNumber=2200\nUserName=deploy\n",
+        )
+        .unwrap();
+        let (dir_report, fp) = read_putty_sessions_dir(&sessions_dir).expect("read PuTTY dir");
+        assert_eq!(fp.len(), 64);
+        assert_eq!(dir_report.imported.len(), 1);
+        assert_eq!(dir_report.imported[0].name, "Staging App");
+        assert_eq!(dir_report.imported[0].port, 2200);
+        assert_eq!(dir_report.imported[0].username, "deploy");
+    }
+
+    #[test]
+    fn rclone_importer_parses_sftp_ftpes_and_webdav_and_skips_cloud_remotes() {
+        let cfg = "\
+[prod-sftp]\n\
+type = sftp\n\
+host = sftp.example.com\n\
+user = backup\n\
+port = 2222\n\
+key_file = ~/.ssh/id_ed25519\n\
+\n\
+[archive-ftpes]\n\
+type = ftp\n\
+host = ftp.example.com\n\
+user = archiver\n\
+explicit_tls = true\n\
+\n\
+[docs-davs]\n\
+type = webdav\n\
+url = https://dav.example.com:8443/remote.php/dav/files/alice\n\
+user = alice\n\
+\n\
+[gdrive]\n\
+type = drive\n";
+        let home = Path::new("/home/alice");
+        let report = parse_rclone_config(cfg, Some(home)).expect("parse rclone.conf");
+        assert_eq!(report.imported.len(), 3);
+        assert_eq!(report.skipped.len(), 1);
+        assert_eq!(report.skipped[0].label, "gdrive");
+
+        assert_eq!(report.imported[0].name, "prod-sftp");
+        assert_eq!(report.imported[0].protocol, ProtocolScheme::Sftp);
+        assert_eq!(report.imported[0].port, 2222);
+        let expected_key = home.join(".ssh/id_ed25519").to_string_lossy().into_owned();
+        assert_eq!(
+            report.imported[0].private_key.as_deref(),
+            Some(expected_key.as_str())
+        );
+
+        assert_eq!(report.imported[1].name, "archive-ftpes");
+        assert_eq!(report.imported[1].protocol, ProtocolScheme::Ftpes);
+        assert_eq!(report.imported[1].port, 21);
+
+        assert_eq!(report.imported[2].name, "docs-davs");
+        assert_eq!(report.imported[2].protocol, ProtocolScheme::Davs);
+        assert_eq!(report.imported[2].host, "dav.example.com");
+        assert_eq!(report.imported[2].port, 8443);
+        assert_eq!(
+            report.imported[2].remote_directory,
+            "/remote.php/dav/files/alice"
+        );
+    }
+
+    #[test]
+    fn ini_session_importer_parses_protocols_tunnels_and_simple_passwords() {
+        fn encode_simple_pw(user: &str, host: &str, pw: &str) -> String {
+            let combined = format!("{user}{host}{pw}");
+            let mut clear = vec![0xFFu8, 0x00u8, combined.len() as u8, 2u8, 0x11, 0x22];
+            clear.extend_from_slice(combined.as_bytes());
+            clear
+                .into_iter()
+                .map(|b| format!("{:02X}", (!b) ^ 0xA3))
+                .collect()
+        }
+
+        let obf = encode_simple_pw("alice", "sftp.example.com", "s3cr3t!");
+        assert!(obf.starts_with("A35C"), "{obf}");
+        // Master-password encrypted blob (version = 0x01) must be ignored safely.
+        let master_blob = [0xFFu8, 0x01, 0x08, 0x00, 1, 2, 3, 4, 5, 6, 7, 8]
+            .into_iter()
+            .map(|b| format!("{:02X}", (!b) ^ 0xA3))
+            .collect::<String>();
+
+        let ini = format!(
+            "\
+[Configuration\\Interface]\n\
+ConfirmExit=1\n\
+\n\
+[Sessions\\Default%20Settings]\n\
+FSProtocol=0\n\
+\n\
+[Sessions\\Prod%20SFTP]\n\
+HostName=sftp.example.com\n\
+PortNumber=2222\n\
+UserName=alice\n\
+Password={obf}\n\
+PublicKeyFile=~/.ssh/id_ed25519\n\
+RemoteDirectory=/var/www/my%20site\n\
+LocalDirectory=/tmp/local%20dir\n\
+Tunnel=1\n\
+TunnelHostName=bastion.example.com\n\
+TunnelPortNumber=2200\n\
+TunnelUserName=jump\n\
+TunnelPublicKeyFile=~/.ssh/jump_key\n\
+\n\
+[Sessions\\Master%20FTPES]\n\
+FSProtocol=2\n\
+Ftps=3\n\
+HostName=ftp.example.com\n\
+UserName=bob\n\
+Password={master_blob}\n\
+\n\
+[Sessions\\Bucket%20S3]\n\
+FSProtocol=7\n\
+UserName=AKIAIOSFODNN7EXAMPLE\n\
+\n\
+[Sessions\\Corp%20WebDAVS]\n\
+FSProtocol=6\n\
+Ftps=1\n\
+HostName=dav.corp.example\n\
+PortNumber=8443\n\
+UserName=carol\n\
+RemoteDirectory=/dav/docs\n\
+\n\
+[Sessions\\Unsupported]\n\
+FSProtocol=99\n\
+HostName=legacy.example.com\n"
+        );
+        let home = Path::new("/home/alice");
+        let report = parse_ini_sessions(&ini, Some(home)).expect("parse INI sessions");
+        assert_eq!(report.imported.len(), 4, "{:?}", report);
+        assert_eq!(report.skipped.len(), 1);
+        assert_eq!(report.skipped[0].label, "Unsupported");
+
+        let sftp = &report.imported[0];
+        assert_eq!(sftp.source, "ini");
+        assert_eq!(sftp.name, "Prod SFTP");
+        assert_eq!(sftp.protocol, ProtocolScheme::Sftp);
+        assert_eq!(sftp.host, "sftp.example.com");
+        assert_eq!(sftp.port, 2222);
+        assert_eq!(sftp.username, "alice");
+        assert_eq!(sftp.password.as_deref(), Some("s3cr3t!"));
+        assert_eq!(sftp.remote_directory, "/var/www/my site");
+        assert_eq!(sftp.local_directory, "/tmp/local dir");
+        assert_eq!(sftp.tunnel_host.as_deref(), Some("bastion.example.com"));
+        assert_eq!(sftp.tunnel_port, Some(2200));
+        assert_eq!(sftp.tunnel_username.as_deref(), Some("jump"));
+        let expected_tunnel_key = home.join(".ssh/jump_key").to_string_lossy().into_owned();
+        assert_eq!(
+            sftp.tunnel_private_key.as_deref(),
+            Some(expected_tunnel_key.as_str())
+        );
+
+        let ftpes = &report.imported[1];
+        assert_eq!(ftpes.name, "Master FTPES");
+        assert_eq!(ftpes.protocol, ProtocolScheme::Ftpes);
+        assert_eq!(ftpes.port, 21);
+        assert!(ftpes.password.is_none());
+
+        let s3 = &report.imported[2];
+        assert_eq!(s3.name, "Bucket S3");
+        assert_eq!(s3.protocol, ProtocolScheme::S3);
+        assert_eq!(s3.host, "s3.amazonaws.com");
+        assert_eq!(s3.port, 443);
+
+        let davs = &report.imported[3];
+        assert_eq!(davs.name, "Corp WebDAVS");
+        assert_eq!(davs.protocol, ProtocolScheme::Davs);
+        assert_eq!(davs.port, 8443);
+        assert_eq!(davs.remote_directory, "/dav/docs");
+    }
 }
+

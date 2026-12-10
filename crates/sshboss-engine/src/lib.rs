@@ -38,7 +38,11 @@ pub use config_stores::{
     MAX_CUSTOM_INSTALL_SCRIPT_BYTES,
 };
 pub use hostkeys::{format_host_port_key, CachedHostKeyEntry, HostKeyCache};
-pub use importers::{decode_filezilla_remote_dir, parse_filezilla_xml, parse_openssh_config};
+pub use importers::{
+    decode_filezilla_remote_dir, decode_import_text_bytes, parse_filezilla_xml,
+    parse_ini_sessions, parse_openssh_config, parse_putty_sessions, parse_rclone_config,
+    read_putty_sessions_dir,
+};
 pub use session_store::{escape_ini_value, unescape_ini_value, SessionStore, StoredSite};
 
 /// Standard partial-upload suffix used before atomic rename to destination.
