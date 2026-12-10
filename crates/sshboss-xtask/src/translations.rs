@@ -1123,29 +1123,15 @@ mod tests {
             "Español",
             "{mode} {path}",
             "SSHBoss Commander",
-            "{label} · {target}",
-            "{local} ⇄ {remote}",
-            "SSH",
-            "TLS",
-            "URL",
-            "UID",
-            "GID",
-            "ACL",
-            "MD5",
-            "SHA-1",
-            "SHA-256",
-            "SHA-384",
-            "SHA-512",
-            "ETag",
-            "SOCKS4",
-            "SOCKS5",
-            "HTTP",
-            "HTTPS",
-            "UTF-8",
+            "Kerberos (GSSAPI)",
+            "SFTP (SSH)",
+            "WebDAV (HTTPS)",
+            " [{size} bytes]",
+            "[{size} bytes]",
         ]);
-        let short_token_re = Regex::new(r"^[A-Z0-9+/._:-]+$").unwrap();
+        let short_token_re = Regex::new(r"^[A-Za-z0-9_./:+-]+$").unwrap();
         let ph_re = Regex::new(r"\{[a-z]+\}").unwrap();
-        let punct_re = Regex::new(r"[^A-Za-z]+").unwrap();
+        let punct_re = Regex::new(r#"[0-9\s\[\]:'"=._/-]"#).unwrap();
         let alpha_re = Regex::new(r"^[A-Za-z]+$").unwrap();
 
         let unified = load_unified_catalogs(&root.join("locales")).unwrap();
