@@ -198,9 +198,28 @@ pub fn run_cargo_ci(args: &[String]) -> i32 {
     let mut stdout = std::io::stdout();
     let mut stderr = std::io::stderr();
     run_cargo_ci_with(args, &mut stdout, &mut stderr, |cmd| {
-        let resolved = sshboss_platform::gui_os::resolve_command_program(&cmd[0]);
+        let direct_xtask = if cmd.len() >= 2
+            && matches!(cmd[0].as_str(), "cargo" | "cargo.exe")
+            && cmd[1] == "xtask"
+        {
+            std::env::current_exe().ok().filter(|exe| {
+                exe.file_stem()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| s.eq_ignore_ascii_case("sshboss-xtask"))
+            })
+        } else {
+            None
+        };
+        let (resolved, child_args) = if let Some(exe) = direct_xtask {
+            (exe, &cmd[2..])
+        } else {
+            (
+                sshboss_platform::gui_os::resolve_command_program(&cmd[0]),
+                &cmd[1..],
+            )
+        };
         let output = Command::new(&resolved)
-            .args(&cmd[1..])
+            .args(child_args)
             .env("CARGO_TERM_COLOR", "never")
             .output()
             .map_err(|e| format!("failed to execute {}: {e}", cmd[0]))?;

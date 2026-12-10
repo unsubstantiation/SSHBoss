@@ -292,15 +292,18 @@ pub fn strip_comments(path: &Path, text: &str) -> String {
                 rest.push(line);
             }
         }
-        let line_re = Regex::new(r"//[^\n]*").unwrap();
-        let block_re = Regex::new(r"(?s)/\*.*?\*/").unwrap();
+        static LINE_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        static BLOCK_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        let line_re = LINE_RE.get_or_init(|| Regex::new(r"//[^\n]*").unwrap());
+        let block_re = BLOCK_RE.get_or_init(|| Regex::new(r"(?s)/\*.*?\*/").unwrap());
         let rest_joined = rest.join("\n");
         let no_line = line_re.replace_all(&rest_joined, "");
         let no_block = block_re.replace_all(&no_line, "");
         return format!("{}\n{}", directives.join("\n"), no_block);
     }
     if matches!(ext, "py" | "psm1") {
-        let hash_re = Regex::new(r"(?m)^[ \t]*#[^\n]*$").unwrap();
+        static HASH_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        let hash_re = HASH_RE.get_or_init(|| Regex::new(r"(?m)^[ \t]*#[^\n]*$").unwrap());
         return hash_re.replace_all(text, "").into_owned();
     }
     text.to_string()

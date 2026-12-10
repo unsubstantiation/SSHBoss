@@ -56,7 +56,8 @@ jobs:
             echo "::error::git show did not name the commit epoch (got '${SOURCE_DATE_EPOCH}')"
             exit 1
           }
-          cargo xtask run-cargo-ci npm --prefix ui test
+          cargo build -q --locked -p sshboss-xtask
+          ./target/debug/sshboss-xtask run-cargo-ci npm --prefix ui test
 
       - name: Exercise selective recovery process-death boundaries
         timeout-minutes: 20
@@ -96,8 +97,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo xtask run-cargo-ci cargo test --workspace --exclude sshboss-proto --exclude sshboss-engine --exclude sshboss-service
-          cargo xtask run-cargo-ci cargo test -p sshboss-proto -p sshboss-engine -p sshboss-service -- --test-threads=1 \
+          ./target/debug/sshboss-xtask run-cargo-ci cargo test --workspace --exclude sshboss-proto --exclude sshboss-engine --exclude sshboss-service
+          ./target/debug/sshboss-xtask run-cargo-ci cargo test -p sshboss-proto -p sshboss-engine -p sshboss-service -- \
             --skip s3::cleanup_sampling_tests::vault_checkpoint_roundtrip_and_lock_failure \
             --skip s3_multipart_resumes_from_its_sidecar_and_refuses_a_hidden_completion_failure \
             --skip restore_journal::tests::selective_material_process_death_after_partial_write_recovers_on_reopen \
@@ -123,12 +124,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo xtask run-cargo-ci cargo xtask check-upstream-parity
-          cargo xtask run-cargo-ci cargo xtask check-repo-hygiene
-          cargo xtask run-cargo-ci cargo xtask check-platform-conversion
-          cargo xtask run-cargo-ci cargo xtask check-wayland-compatibility
-          cargo xtask run-cargo-ci cargo xtask check-ci-test-execution
-          cargo xtask run-cargo-ci cargo xtask check-shared-frontend
+          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-upstream-parity
+          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-repo-hygiene
+          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-platform-conversion
+          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-wayland-compatibility
+          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-ci-test-execution
+          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-shared-frontend
 
       - name: Record whether this runner can create a symbolic link
         shell: pwsh

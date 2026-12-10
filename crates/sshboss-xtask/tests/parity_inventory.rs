@@ -2876,17 +2876,21 @@ fn test_the_live_scp_case_on_the_android_host_is_pinned() {
     let start = workflow
         .find("Run the live SCP tree case against the real scp on this host")
         .unwrap();
-    let end = start
-        + workflow[start..]
-            .find("- name: Enable emulator acceleration")
-            .unwrap();
+    let end = workflow[start..]
+        .find("\n  build:")
+        .or_else(|| workflow[start..].find("- name: Enable emulator acceleration"))
+        .map(|i| start + i)
+        .unwrap();
     let step = &workflow[start..end];
     assert!(step.contains("SSHBOSS_LIVE_SCP: \"1\""));
     assert!(step.contains(
         "--require-one-test cargo test -p sshboss-service --lib tests::live_scp_recursive_streams_carry_trees_between_the_real_openssh_scp -- --exact"
     ));
-    let signed = &workflow[workflow.find("name: Signed Android release APK").unwrap()..];
-    assert!(!signed.contains("python3-paramiko"));
+    let host_and_signed = &workflow[workflow
+        .find("name: Android host Rust suites")
+        .or_else(|| workflow.find("name: Signed Android release APK"))
+        .unwrap()..];
+    assert!(!host_and_signed.contains("python3-paramiko"));
     let inventory = load_inventory();
     let row = inventory["capabilities"]
         .as_array()

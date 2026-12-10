@@ -608,6 +608,11 @@ impl CommanderService {
     /// because the drain is at the top of the dispatch: the page polls often
     /// enough that this is immediate in practice.
     fn report_unapplied_attributes(&self) {
+        #[cfg(test)]
+        let _drain_guard = match try_enter_global_report_drain() {
+            Some(guard) => guard,
+            None => return,
+        };
         let (examples, total) = sshboss_platform::terminal::take_unapplied_attributes();
         if total == 0 {
             return;
@@ -634,6 +639,11 @@ impl CommanderService {
     }
 
     fn report_unwiped_secret_material(&self) {
+        #[cfg(test)]
+        let _drain_guard = match try_enter_global_report_drain() {
+            Some(guard) => guard,
+            None => return,
+        };
         for (path, reason) in sshboss_engine::vault_material::take_unwiped_secret_material() {
             self.add_log(
                 &format!(
@@ -655,6 +665,11 @@ impl CommanderService {
     /// `SSH key 4f2a9c1b`, with nothing anywhere to tell that apart from a key
     /// whose comment happens to be empty.
     fn report_unrecorded_key_metadata(&self) {
+        #[cfg(test)]
+        let _drain_guard = match try_enter_global_report_drain() {
+            Some(guard) => guard,
+            None => return,
+        };
         let (total, examples) = sshboss_engine::vault_staging::take_unrecorded_key_metadata();
         if total == 0 {
             return;
@@ -696,6 +711,11 @@ impl CommanderService {
     /// next attempt starts from the beginning and the parts already handed to the
     /// server stay there with nothing here able to clear them.
     fn report_lost_records(&self) {
+        #[cfg(test)]
+        let _drain_guard = match try_enter_global_report_drain() {
+            Some(guard) => guard,
+            None => return,
+        };
         let (examples, total) = sshboss_platform::terminal::take_lost_records();
         if total == 0 {
             return;
@@ -15284,6 +15304,66 @@ fn percent_decode(input: &str) -> String {
     }
     String::from_utf8_lossy(&out).into_owned()
 }
+
+#[cfg(test)]
+static GLOBAL_REPORT_TEST_MUTEX: Mutex<()> = Mutex::new(());
+#[cfg(test)]
+static GLOBAL_REPORT_TEST_RWLOCK: std::sync::RwLock<()> = std::sync::RwLock::new(());
+#[cfg(test)]
+std::thread_local! {
+    static IN_GLOBAL_REPORT_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+enum GlobalReportDrainGuard {
+    TestOwner,
+    Shared(std::sync::RwLockReadGuard<'static, ()>),
+}
+
+#[cfg(test)]
+fn try_enter_global_report_drain() -> Option<GlobalReportDrainGuard> {
+    if IN_GLOBAL_REPORT_TEST.with(|flag| flag.get()) {
+        return Some(GlobalReportDrainGuard::TestOwner);
+    }
+    match GLOBAL_REPORT_TEST_RWLOCK.try_read() {
+        Ok(guard) => Some(GlobalReportDrainGuard::Shared(guard)),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+            Some(GlobalReportDrainGuard::Shared(poisoned.into_inner()))
+        }
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
+#[cfg(test)]
+struct GlobalReportTestScope {
+    _write_guard: std::sync::RwLockWriteGuard<'static, ()>,
+    _mutex_guard: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl GlobalReportTestScope {
+    fn acquire() -> Self {
+        let mutex_guard = GLOBAL_REPORT_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let write_guard = GLOBAL_REPORT_TEST_RWLOCK
+            .write()
+            .unwrap_or_else(|p| p.into_inner());
+        IN_GLOBAL_REPORT_TEST.with(|flag| flag.set(true));
+        Self {
+            _write_guard: write_guard,
+            _mutex_guard: mutex_guard,
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for GlobalReportTestScope {
+    fn drop(&mut self) {
+        IN_GLOBAL_REPORT_TEST.with(|flag| flag.set(false));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -28641,6 +28721,7 @@ mod tests {
     /// answer by fetching a file they already have.
     #[test]
     fn attributes_that_could_not_be_applied_are_reported_once_with_a_count() {
+        let _global_report_scope = GlobalReportTestScope::acquire();
         let tmp = tempfile::tempdir().unwrap();
         let svc = CommanderService::new(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
         let request = |method: &str, path: &str, body: Value| ApiEnvelope { method: method.into(), path: path.into(), body };
@@ -28694,6 +28775,7 @@ mod tests {
     /// what it bounded - one line per batch, not one per checkpoint.
     #[test]
     fn a_resume_record_that_could_not_be_kept_is_reported_once_with_a_count() {
+        let _global_report_scope = GlobalReportTestScope::acquire();
         let tmp = tempfile::tempdir().unwrap();
         let svc = CommanderService::new(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
         let request = |method: &str, path: &str, body: Value| ApiEnvelope { method: method.into(), path: path.into(), body };
@@ -28746,6 +28828,7 @@ mod tests {
 
     #[test]
     fn a_leftover_decrypted_key_is_reported_once_in_the_user_log() {
+        let _global_report_scope = GlobalReportTestScope::acquire();
         let tmp = tempfile::tempdir().unwrap();
         let svc = CommanderService::new(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
         let request = |method: &str, path: &str, body: Value| ApiEnvelope { method: method.into(), path: path.into(), body };
@@ -28783,6 +28866,7 @@ mod tests {
 
     #[test]
     fn key_metadata_that_could_not_be_recorded_is_reported_once_by_the_next_call() {
+        let _global_report_scope = GlobalReportTestScope::acquire();
         let tmp = tempfile::tempdir().unwrap();
         let svc = CommanderService::new(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
         let request = |method: &str, path: &str, body: Value| ApiEnvelope { method: method.into(), path: path.into(), body };

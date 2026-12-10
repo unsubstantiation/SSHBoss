@@ -107,19 +107,18 @@ jobs:
           RUST_MIN_STACK: "16777216"
         run: |
           set -euo pipefail
-          cargo xtask run-cargo-ci cargo test -p sshboss-platform -p sshboss-types -p sshboss-i18n -p sshboss-crypto -p sshboss-terminal -p sshboss-tauri -p sshboss-test-support -p sshboss-xtask -- --nocapture
-          cargo xtask run-cargo-ci cargo test -p sshboss-proto -p sshboss-engine -p sshboss-service -- --nocapture --test-threads=1
+          ./target/debug/sshboss-xtask run-cargo-ci cargo test -p sshboss-platform -p sshboss-types -p sshboss-i18n -p sshboss-crypto -p sshboss-terminal -p sshboss-tauri -p sshboss-test-support -p sshboss-xtask -p sshboss-proto -p sshboss-engine -p sshboss-service -- --nocapture
 
       - name: Check the parity ledger and repository gates
         run: |
           set -euo pipefail
-          cargo xtask run-cargo-ci cargo xtask check-upstream-parity
-          cargo xtask run-cargo-ci cargo xtask check-repo-hygiene
-          cargo xtask run-cargo-ci cargo xtask check-platform-conversion
-          cargo xtask run-cargo-ci cargo xtask check-wayland-compatibility
-          cargo xtask run-cargo-ci cargo xtask check-ci-test-execution
-          cargo xtask run-cargo-ci cargo xtask check-shared-frontend
-          cargo xtask run-cargo-ci cargo xtask check-xml-schema --require-xmllint
+          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-upstream-parity
+          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-repo-hygiene
+          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-platform-conversion
+          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-wayland-compatibility
+          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-ci-test-execution
+          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-shared-frontend
+          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-xml-schema --require-xmllint
 
   # The Android job compiles the Android target only on master, and nothing
   # from PR #206 had reached a compiler when that merged (audit 80f5367, F2).
