@@ -504,6 +504,7 @@ fn split_custom_sections<'a>(output: &'a str, nonce: &str, customs: &[MonitorCus
     (base, blocks)
 }
 
+#[cfg(test)]
 fn parse_snapshot(output: &str, state: &mut MonitorState) -> Result<MonitorSnapshot, String> {
     parse_snapshot_with_customs(output, state, &[], "", now_ms())
 }
