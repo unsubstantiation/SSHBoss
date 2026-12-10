@@ -404,36 +404,28 @@ pub fn resolve_command_program(program: &str) -> PathBuf {
     PathBuf::from(program)
 }
 
+#[cfg(not(windows))]
 fn find_program_on_path(name: &str) -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH")?;
-    #[cfg(windows)]
-    {
-        let dirs: Vec<PathBuf> = std::env::split_paths(&path_var).collect();
-        let pathext = std::env::var("PATHEXT").ok();
-        return resolve_windows_program_in_paths(name, &dirs, pathext.as_deref());
-    }
-    #[cfg(not(windows))]
-    {
-        for dir in std::env::split_paths(&path_var) {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    if let Ok(m) = std::fs::metadata(&candidate) {
-                        if (m.permissions().mode() & 0o111) != 0 {
-                            return Some(candidate);
-                        }
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if let Ok(m) = std::fs::metadata(&candidate) {
+                    if (m.permissions().mode() & 0o111) != 0 {
+                        return Some(candidate);
                     }
                 }
-                #[cfg(not(unix))]
-                {
-                    return Some(candidate);
-                }
+            }
+            #[cfg(not(unix))]
+            {
+                return Some(candidate);
             }
         }
-        None
     }
+    None
 }
 
 fn validate_browser_http_url(url: &str) -> Result<&str, String> {

@@ -311,6 +311,8 @@ pub fn generate_test_tls_pki(seed_offset: u8) -> GeneratedTlsPki {
     let pkcs8_doc = srv_key.to_pkcs8_der().expect("encode server PKCS#8 DER");
     let server_key_der = pkcs8_doc.as_bytes().to_vec();
 
+    // Intentional use of rustls's `ring` crypto provider rather than `aws-lc-rs`.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let server_config = ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()

@@ -390,6 +390,8 @@ fn select_protocol_versions(
 /// enforcing optional SPKI SHA-256 public-key pins, TLS 1.2/1.3 bounds,
 /// custom CA PEM certificates, and mTLS client certificates.
 pub fn build_rustls_client_config(settings: &TlsSettings) -> Result<ClientConfig, ProtoError> {
+    // Intentional use of rustls's `ring` crypto provider rather than `aws-lc-rs`.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let versions = select_protocol_versions(settings.min_version, settings.max_version)?;
 

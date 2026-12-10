@@ -815,9 +815,9 @@ async fn explicit_ftpes_and_implicit_ftps_enforce_spki_pinning_on_control_and_da
 async fn ftp_tls_version_bounds_are_enforced_on_the_control_connection() {
     let pki = common::generate_test_tls_pki(9);
     // A server that speaks TLS 1.3 only: anything below it has to fail.
-    let server_config = ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
+    #[allow(deprecated)]
+    let ring_provider = rustls::crypto::ring::default_provider();
+    let server_config = ServerConfig::builder_with_provider(Arc::new(ring_provider))
     .with_protocol_versions(&[&rustls::version::TLS13])
     .expect("server TLS versions")
     .with_no_client_auth()
