@@ -118,21 +118,26 @@ pub fn strip_comments(path: &Path, text: &str) -> String {
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
     let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
     if matches!(ext, "c" | "h" | "cpp" | "rs") {
-        let line_re = Regex::new(r"//[^\n]*").unwrap();
-        let block_re = Regex::new(r"(?s)/\*.*?\*/").unwrap();
+        static LINE_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        static BLOCK_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        let line_re = LINE_RE.get_or_init(|| Regex::new(r"//[^\n]*").unwrap());
+        let block_re = BLOCK_RE.get_or_init(|| Regex::new(r"(?s)/\*.*?\*/").unwrap());
         let no_line = line_re.replace_all(text, "");
         return blank_preserving_newlines(&no_line, &block_re);
     }
     if matches!(ext, "py" | "psm1") {
-        let hash_re = Regex::new(r"(?m)^[ \t]*#[^\n]*$").unwrap();
-        let doc_re = Regex::new(r#"(?s)""".*?""""#).unwrap();
+        static HASH_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        static DOC_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        let hash_re = HASH_RE.get_or_init(|| Regex::new(r"(?m)^[ \t]*#[^\n]*$").unwrap());
+        let doc_re = DOC_RE.get_or_init(|| Regex::new(r#"(?s)""".*?""""#).unwrap());
         let no_hash = hash_re.replace_all(text, "");
         return blank_preserving_newlines(&no_hash, &doc_re);
     }
     if matches!(ext, "desktop" | "sh")
         || matches!(fname, "sshboss-gui" | "rules" | "Makefile" | "CMakeLists.txt")
     {
-        let hash_re = Regex::new(r"(?m)^[ \t]*#[^\n]*$").unwrap();
+        static HASH_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        let hash_re = HASH_RE.get_or_init(|| Regex::new(r"(?m)^[ \t]*#[^\n]*$").unwrap());
         return hash_re.replace_all(text, "").into_owned();
     }
     text.to_string()

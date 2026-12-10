@@ -54,27 +54,28 @@ jobs:
       - name: Check native runtime smoke helpers and device listeners
         run: |
           set -euo pipefail
-          # Every line here runs through cargo xtask run-cargo-ci, which replays a
+          cargo build -q --locked -p sshboss-xtask
+          # Every line here runs through sshboss-xtask run-cargo-ci, which replays a
           # child's output and, when the child fails, turns the last 34,200
           # characters of it into chunked ::error annotations.
-          cargo xtask run-cargo-ci cargo test --locked -p sshboss-xtask --test native_chooser
+          ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked -p sshboss-xtask --test native_chooser
 
       - name: Install and test the shared frontend
         run: |
           set -euo pipefail
           npm --prefix ui ci --no-audit --no-fund
           npm --prefix ui test
-          cargo xtask run-cargo-ci cargo xtask update-translations --check
-          cargo xtask run-cargo-ci cargo xtask check-shared-frontend
+          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask update-translations --check
+          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-shared-frontend
 
       - name: Check the parity ledger and repository gates
         run: |
           set -euo pipefail
-          cargo xtask run-cargo-ci cargo xtask check-upstream-parity
-          cargo xtask run-cargo-ci cargo xtask check-repo-hygiene
-          cargo xtask run-cargo-ci cargo xtask check-platform-conversion
-          cargo xtask run-cargo-ci cargo xtask check-wayland-compatibility
-          cargo xtask run-cargo-ci cargo xtask check-ci-test-execution
+          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-upstream-parity
+          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-repo-hygiene
+          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-platform-conversion
+          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-wayland-compatibility
+          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-ci-test-execution
 
       - name: Exercise selective recovery process-death boundaries
         timeout-minutes: 20
@@ -110,8 +111,8 @@ jobs:
       - name: Exercise offline workspace unit tests
         run: |
           set -euo pipefail
-          cargo xtask run-cargo-ci cargo test -p sshboss-platform -p sshboss-types -p sshboss-i18n -p sshboss-crypto -p sshboss-terminal -p sshboss-tauri -p sshboss-test-support -p sshboss-xtask -- --nocapture
-          cargo xtask run-cargo-ci cargo test -p sshboss-proto -p sshboss-engine -p sshboss-service -- --nocapture --test-threads=1 --skip live_ \
+          ./target/debug/sshboss-xtask run-cargo-ci cargo test -p sshboss-platform -p sshboss-types -p sshboss-i18n -p sshboss-crypto -p sshboss-terminal -p sshboss-tauri -p sshboss-test-support -p sshboss-xtask -- --nocapture
+          ./target/debug/sshboss-xtask run-cargo-ci cargo test -p sshboss-proto -p sshboss-engine -p sshboss-service -- --nocapture --skip live_ \
             --skip s3::cleanup_sampling_tests::vault_checkpoint_roundtrip_and_lock_failure \
             --skip s3_multipart_resumes_from_its_sidecar_and_refuses_a_hidden_completion_failure \
             --skip restore_journal::tests::selective_material_process_death_after_partial_write_recovers_on_reopen \
@@ -138,7 +139,7 @@ jobs:
           cargo xtask run-cargo-ci --require-one-test cargo test -p sshboss-engine --test script_engine_cases test_xml_log_matches_the_session_schema -- --exact --nocapture
           export SSHBOSS_XML_SERVICE_OUTPUT="$RUNNER_TEMP/sshboss-gui-schema-test.xml"
           cargo xtask run-cargo-ci --require-one-test cargo test -p sshboss-service --lib tests::queue_and_gui_xml_records_share_a_lock_and_preserve_existing_log -- --exact --nocapture
-          cargo xtask run-cargo-ci cargo xtask check-xml-schema --require-xmllint
+          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-xml-schema --require-xmllint
 
       - name: Exercise live protocol integration tests
         env:
@@ -152,7 +153,7 @@ jobs:
           SSHBOSS_LIVE_S3: "1"
           SSHBOSS_LIVE_SCP: "1"
           RUST_MIN_STACK: "16777216"
-        run: cargo xtask run-cargo-ci cargo test -p sshboss-service live_ -- --nocapture --test-threads=1 --skip live_webdav_gui_upload_download
+        run: ./target/debug/sshboss-xtask run-cargo-ci cargo test -p sshboss-service live_ -- --nocapture --skip live_webdav_gui_upload_download
 
       - name: Validate live WebDAV action log against the pinned schema
         run: |

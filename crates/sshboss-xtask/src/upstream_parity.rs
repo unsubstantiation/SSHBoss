@@ -428,6 +428,133 @@ fn is_valid_rel_source(path_str: &str) -> bool {
     !path_str.split('/').any(|p| p == "..")
 }
 
+struct SuiteLineIndex {
+    text: String,
+    newlines: Vec<usize>,
+    first_line: BTreeMap<String, usize>,
+}
+
+impl SuiteLineIndex {
+    fn build(suite: &str, text: String) -> Self {
+        static GUI_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        static UI_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        static ANDROID_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        static FN_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+
+        let newlines: Vec<usize> = text
+            .bytes()
+            .enumerate()
+            .filter_map(|(i, b)| (b == b'\n').then_some(i))
+            .collect();
+        let line_of = |pos: usize| newlines.partition_point(|&nl| nl < pos) + 1;
+        let mut first_line = BTreeMap::new();
+
+        if suite == "gui" || suite == "gui-localization" {
+            let re = GUI_RE.get_or_init(|| {
+                Regex::new(r#"check\(\s*(?:'([^'\\]*)'|"([^"\\]*)")"#).unwrap()
+            });
+            for caps in re.captures_iter(&text) {
+                let pos = caps.get(0).unwrap().start();
+                if let Some(m) = caps.get(1).or_else(|| caps.get(2)) {
+                    first_line
+                        .entry(m.as_str().to_string())
+                        .or_insert_with(|| line_of(pos));
+                }
+            }
+        } else if suite.starts_with("ui-") {
+            let re = UI_RE.get_or_init(|| {
+                Regex::new(r#"\btest\(\s*(?:'([^'\\]*)'|"([^"\\]*)")"#).unwrap()
+            });
+            for caps in re.captures_iter(&text) {
+                let pos = caps.get(0).unwrap().start();
+                if let Some(m) = caps.get(1).or_else(|| caps.get(2)) {
+                    first_line
+                        .entry(m.as_str().to_string())
+                        .or_insert_with(|| line_of(pos));
+                }
+            }
+        } else if suite == "android-emulator" {
+            let re = ANDROID_RE
+                .get_or_init(|| Regex::new(r"\basync\s+function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(").unwrap());
+            for caps in re.captures_iter(&text) {
+                let pos = caps.get(0).unwrap().start();
+                first_line
+                    .entry(caps[1].to_string())
+                    .or_insert_with(|| line_of(pos));
+            }
+        } else {
+            let re = FN_RE
+                .get_or_init(|| Regex::new(r"\b(?:def|void|fn)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(").unwrap());
+            for caps in re.captures_iter(&text) {
+                let pos = caps.get(0).unwrap().start();
+                first_line
+                    .entry(caps[1].to_string())
+                    .or_insert_with(|| line_of(pos));
+            }
+        }
+
+        Self {
+            text,
+            newlines,
+            first_line,
+        }
+    }
+
+    fn line_for_offset(&self, pos: usize) -> usize {
+        self.newlines.partition_point(|&nl| nl < pos) + 1
+    }
+}
+
+fn index_suite_cases_for_check(suite: &str, file_rel: &str, text: &str) -> BTreeSet<String> {
+    static GUI_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static UI_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static ANDROID_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static RUST_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static OTHER_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+
+    let mut set = BTreeSet::new();
+    if suite == "gui" || suite == "gui-localization" {
+        let re = GUI_RE
+            .get_or_init(|| Regex::new(r#"check\(\s*(?:'([^'\\]*)'|"([^"\\]*)")"#).unwrap());
+        for caps in re.captures_iter(text) {
+            if let Some(m) = caps.get(1).or_else(|| caps.get(2)) {
+                set.insert(m.as_str().to_string());
+            }
+        }
+    } else if suite.starts_with("ui-") {
+        let re = UI_RE
+            .get_or_init(|| Regex::new(r#"\btest\(\s*(?:'([^'\\]*)'|"([^"\\]*)")"#).unwrap());
+        for caps in re.captures_iter(text) {
+            if let Some(m) = caps.get(1).or_else(|| caps.get(2)) {
+                set.insert(m.as_str().to_string());
+            }
+        }
+    } else if suite == "android-emulator" {
+        let re = ANDROID_RE
+            .get_or_init(|| Regex::new(r"\basync\s+function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(").unwrap());
+        for caps in re.captures_iter(text) {
+            set.insert(caps[1].to_string());
+        }
+    } else if file_rel.starts_with("crates/") {
+        let re = RUST_RE.get_or_init(|| {
+            Regex::new(
+                r"#\[(?:tokio::)?test[^\]]*\](?:\s*(?://[^\n]*|#\[[^\]]*\]))*\s*(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(",
+            )
+            .unwrap()
+        });
+        for caps in re.captures_iter(text) {
+            set.insert(caps[1].to_string());
+        }
+    } else {
+        let re = OTHER_RE
+            .get_or_init(|| Regex::new(r"\b(?:def|void|fn)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(").unwrap());
+        for caps in re.captures_iter(text) {
+            set.insert(caps[1].to_string());
+        }
+    }
+    set
+}
+
 pub fn check_capabilities(inventory: &Value, errors: &mut Vec<String>, root: &Path) -> Vec<Value> {
     let Some(rows) = inventory.get("capabilities").and_then(Value::as_array) else {
         errors.push("Inventory has no capability matrix".into());
@@ -450,6 +577,8 @@ pub fn check_capabilities(inventory: &Value, errors: &mut Vec<String>, root: &Pa
 
     let id_re = Regex::new(r"\A[a-z][a-z0-9-]*\.[a-z][a-z0-9-]*\z").unwrap();
     let sources_map = case_sources();
+    let mut suite_check_cache: BTreeMap<String, Option<(String, BTreeSet<String>)>> =
+        BTreeMap::new();
     let mut found_areas: BTreeSet<String> = BTreeSet::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
 
@@ -606,7 +735,13 @@ pub fn check_capabilities(inventory: &Value, errors: &mut Vec<String>, root: &Pa
                 errors.push(format!("{label}: {suite} names no test case"));
                 continue;
             }
-            let Ok(text) = crate::read_text_lf(&file_path) else {
+            let cached = suite_check_cache.entry(suite.clone()).or_insert_with(|| {
+                crate::read_text_lf(&file_path).ok().map(|text| {
+                    let cases = index_suite_cases_for_check(suite, file_rel, &text);
+                    (text, cases)
+                })
+            });
+            let Some((text, indexed_cases)) = cached.as_ref() else {
                 errors.push(format!("{label}: unknown test suite {suite}"));
                 continue;
             };
@@ -617,6 +752,9 @@ pub fn check_capabilities(inventory: &Value, errors: &mut Vec<String>, root: &Pa
                 };
                 if case.trim().is_empty() {
                     errors.push(format!("{label}: empty test case in {suite}"));
+                    continue;
+                }
+                if indexed_cases.contains(case) {
                     continue;
                 }
                 let esc = regex::escape(case);
@@ -634,7 +772,7 @@ pub fn check_capabilities(inventory: &Value, errors: &mut Vec<String>, root: &Pa
                     format!(r"\b(?:def|void|fn)\s+{esc}\s*\(")
                 };
                 let re = Regex::new(&pat).unwrap();
-                if !re.is_match(&text) {
+                if !re.is_match(text) {
                     errors.push(format!("{label}: {suite} has no test case {case}"));
                 }
             }
@@ -789,7 +927,12 @@ fn suite_links(entry: &Value, sources: &BTreeMap<String, String>) -> String {
     }
 }
 
-fn case_links(row: &Value, root: &Path, sources: &BTreeMap<String, String>) -> String {
+fn case_links(
+    row: &Value,
+    root: &Path,
+    sources: &BTreeMap<String, String>,
+    line_cache: &mut BTreeMap<String, SuiteLineIndex>,
+) -> String {
     let Some(checks) = row.get("checks").and_then(Value::as_object) else {
         return "—".to_string();
     };
@@ -798,27 +941,33 @@ fn case_links(row: &Value, root: &Path, sources: &BTreeMap<String, String>) -> S
     let mut links = Vec::new();
     for (suite, cases_val) in sorted_checks {
         let path = &sources[suite];
-        let text = crate::read_text_lf(root.join(path)).unwrap_or_default();
+        let index = line_cache.entry(suite.clone()).or_insert_with(|| {
+            let text = crate::read_text_lf(root.join(path)).unwrap_or_default();
+            SuiteLineIndex::build(suite, text)
+        });
         if let Some(arr) = cases_val.as_array() {
             for case_val in arr {
                 let Some(case) = case_val.as_str() else {
                     continue;
                 };
-                let esc = regex::escape(case);
-                let pat = if suite == "gui" || suite == "gui-localization" {
-                    format!(r#"check\(\s*['"]{esc}['"]"#)
-                } else if suite.starts_with("ui-") {
-                    format!(r#"\btest\(\s*['"]{esc}['"]"#)
-                } else if suite == "android-emulator" {
-                    format!(r"\basync\s+function\s+{esc}\s*\(")
+                let line = if let Some(&cached_line) = index.first_line.get(case) {
+                    cached_line
                 } else {
-                    format!(r"\b(?:def|void|fn)\s+{esc}\s*\(")
+                    let esc = regex::escape(case);
+                    let pat = if suite == "gui" || suite == "gui-localization" {
+                        format!(r#"check\(\s*['"]{esc}['"]"#)
+                    } else if suite.starts_with("ui-") {
+                        format!(r#"\btest\(\s*['"]{esc}['"]"#)
+                    } else if suite == "android-emulator" {
+                        format!(r"\basync\s+function\s+{esc}\s*\(")
+                    } else {
+                        format!(r"\b(?:def|void|fn)\s+{esc}\s*\(")
+                    };
+                    let re = Regex::new(&pat).unwrap();
+                    re.find(&index.text)
+                        .map(|m| index.line_for_offset(m.start()))
+                        .unwrap_or(1)
                 };
-                let re = Regex::new(&pat).unwrap();
-                let line = re
-                    .find(&text)
-                    .map(|m| text[..m.start()].bytes().filter(|&b| b == b'\n').count() + 1)
-                    .unwrap_or(1);
                 let label = markdown_cell(&format!("{suite}: {case}"));
                 links.push(format!("[{label}](../{path}#L{line})"));
             }
@@ -848,6 +997,7 @@ fn count_statuses(entries: &[Value]) -> (usize, usize, usize) {
 
 pub fn matrix_report(inventory: &Value, root: &Path) -> String {
     let sources = case_sources();
+    let mut line_cache: BTreeMap<String, SuiteLineIndex> = BTreeMap::new();
     let rows = inventory
         .get("capabilities")
         .and_then(Value::as_array)
@@ -1042,7 +1192,7 @@ pub fn matrix_report(inventory: &Value, root: &Path) -> String {
             lines.push(format!(
                 "| `{id}` | {st} | {} | {} | {} |",
                 source_links(&srcs),
-                case_links(row, root, &sources),
+                case_links(row, root, &sources, &mut line_cache),
                 markdown_cell(&note)
             ));
         }

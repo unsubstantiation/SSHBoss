@@ -57,8 +57,10 @@ const EXPRESSION_OPEN: &str = "${{";
 const EXPRESSION_CLOSE: &str = "}}";
 
 fn strip_code_comments(text: &str) -> String {
-    let block_re = Regex::new(r"(?s)/\*.*?\*/").unwrap();
-    let line_re = Regex::new(r"//[^\n]*").unwrap();
+    static BLOCK_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static LINE_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let block_re = BLOCK_RE.get_or_init(|| Regex::new(r"(?s)/\*.*?\*/").unwrap());
+    let line_re = LINE_RE.get_or_init(|| Regex::new(r"//[^\n]*").unwrap());
     let mut out = String::with_capacity(text.len());
     let mut last = 0usize;
     for m in block_re.find_iter(text) {

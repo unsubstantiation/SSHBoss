@@ -91,13 +91,13 @@ jobs:
             exit 1
           }
           npm ci --prefix ui --no-audit --no-fund
-          cargo xtask run-cargo-ci npm --prefix ui test
+          cargo build -q --locked -p sshboss-xtask
+          ./target/debug/sshboss-xtask run-cargo-ci npm --prefix ui test
 
       - name: Exercise the Rust workspace test suites
         run: |
           set -euo pipefail
-          cargo xtask run-cargo-ci cargo test -p sshboss-i18n -p sshboss-xtask -p sshboss-platform -p sshboss-terminal -- --nocapture
-          cargo xtask run-cargo-ci cargo test -p sshboss-proto -p sshboss-engine -p sshboss-service -- --nocapture --test-threads=1 --skip live_
+          ./target/debug/sshboss-xtask run-cargo-ci cargo test -p sshboss-i18n -p sshboss-xtask -p sshboss-platform -p sshboss-terminal -p sshboss-proto -p sshboss-engine -p sshboss-service -- --nocapture --skip live_
 
       - name: Check the Android application ID and signing configuration
         run: |
@@ -145,6 +145,37 @@ jobs:
           disable-animations: true
           script: |
             cargo xtask android-emulator-ci smoke
+
+  host-tests:
+    name: Android host Rust suites
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-host-tests
+          cache-on-failure: true
+
+      - name: Exercise the Rust workspace test suites
+        run: |
+          set -euo pipefail
+          cargo build -q --locked -p sshboss-xtask
+          ./target/debug/sshboss-xtask run-cargo-ci cargo test -p sshboss-i18n -p sshboss-xtask -p sshboss-platform -p sshboss-terminal -p sshboss-proto -p sshboss-engine -p sshboss-service -- --nocapture --skip live_
+
+      # The one live case this host can run for the SCP row: the host step
+      # above skips every live_ case, so the row cited no Android evidence
+      # for the recursive tree streams (audit 32e1974, N5). `SftpTestServer`
+      # in `sshboss-test-support` execs the real OpenSSH scp on this host.
+      # --require-one-test fails the step when the filter names nothing.
+      - name: Run the live SCP tree case against the real scp on this host
+        env:
+          SSHBOSS_LIVE_SCP: "1"
+        run: ./target/debug/sshboss-xtask run-cargo-ci --require-one-test cargo test -p sshboss-service --lib tests::live_scp_recursive_streams_carry_trees_between_the_real_openssh_scp -- --exact --nocapture
 
   build:
     name: Signed Android release APK
@@ -228,17 +259,12 @@ jobs:
             exit 1
           }
           npm ci --prefix ui --no-audit --no-fund
-          cargo xtask run-cargo-ci npm --prefix ui test
-
-      - name: Exercise the Rust workspace test suites
-        run: |
-          set -euo pipefail
-          cargo xtask run-cargo-ci cargo test -p sshboss-i18n -p sshboss-xtask -p sshboss-platform -p sshboss-terminal -- --nocapture
-          cargo xtask run-cargo-ci cargo test -p sshboss-proto -p sshboss-engine -p sshboss-service -- --nocapture --test-threads=1 --skip live_
+          cargo build -q --locked -p sshboss-xtask
+          ./target/debug/sshboss-xtask run-cargo-ci npm --prefix ui test
 
       - name: Check the Android application ID and signing configuration
         run: |
-          echo "applicationId: $(cargo xtask android-application-id)"
+          echo "applicationId: $(./target/debug/sshboss-xtask android-application-id)"
 
       - name: Cache Android SDK
         uses: actions/cache@v6
@@ -249,13 +275,13 @@ jobs:
           key: android-sdk-${{ runner.os }}-${{ hashFiles('crates/sshboss-xtask/src/android_sdk.rs') }}
 
       - name: Prepare Android SDK
-        run: cargo xtask run-cargo-ci cargo xtask prepare-android-sdk
+        run: ./target/debug/sshboss-xtask run-cargo-ci cargo xtask prepare-android-sdk
 
       - name: Generate Tauri Android project
         working-directory: crates/sshboss-tauri
         run: |
-          cargo xtask run-cargo-ci npm run tauri -- android init --ci --skip-targets-install
-          cargo xtask run-cargo-ci cargo xtask prepare-android-project
+          ../../target/debug/sshboss-xtask run-cargo-ci npm run tauri -- android init --ci --skip-targets-install
+          ../../target/debug/sshboss-xtask run-cargo-ci cargo xtask prepare-android-project
 
       - name: Configure release signing
         env:
@@ -343,17 +369,7 @@ jobs:
         run: cargo xtask run-cargo-ci cargo xtask verify-android-apk --build-type debug --abi x86_64
 
       - name: Build loopback test server for emulator smoke
-        run: cargo xtask run-cargo-ci cargo build --locked -p sshboss-test-support --bin sshboss-test-server
-
-      # The one live case this host can run for the SCP row: the host step
-      # above skips every live_ case, so the row cited no Android evidence
-      # for the recursive tree streams (audit 32e1974, N5). `SftpTestServer`
-      # in `sshboss-test-support` execs the real OpenSSH scp on this host.
-      # --require-one-test fails the step when the filter names nothing.
-      - name: Run the live SCP tree case against the real scp on this host
-        env:
-          SSHBOSS_LIVE_SCP: "1"
-        run: cargo xtask run-cargo-ci --require-one-test cargo test -p sshboss-service --lib tests::live_scp_recursive_streams_carry_trees_between_the_real_openssh_scp -- --exact --nocapture --test-threads=1
+        run: ./target/debug/sshboss-xtask run-cargo-ci cargo build --locked -p sshboss-test-support --bin sshboss-test-server
 
       - name: Enable emulator acceleration
         run: |
