@@ -1202,6 +1202,10 @@ fn test_no_python_files_or_pyatspi_remain_in_the_repository() {
         tools_scripts.is_empty(),
         "Shell, PowerShell, Python, and .mjs scripts under tools/ must be Rust xtask subcommands: {tools_scripts:?}"
     );
+    assert!(
+        !root.join("ui/scripts").exists(),
+        "ui/scripts must remain retired in favor of `cargo xtask ui-build` and `cargo xtask check-font-policy`"
+    );
 
     let script_ext_re = Regex::new(r"\.(?:sh|ps1|py)\b").unwrap();
     let python_re = Regex::new(r"\bpython3?\b").unwrap();

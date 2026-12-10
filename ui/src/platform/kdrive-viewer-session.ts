@@ -1,10 +1,7 @@
 import { DesktopFrameRenderer } from './desktop-frame-renderer.js';
-import { DesktopInput } from './desktop-input.js';
-import { kdriveGeometryEvent } from './kdrive-events.js';
+import { DesktopInput, type DesktopInputEvent } from './desktop-input.js';
 import { KDriveFramePipeline, type KDriveFrame } from './kdrive-frame-pipeline.js';
 import { KDriveImageDecoder, type KDriveDecodedImage } from './kdrive-image-decoder.js';
-import { KDriveInputTranslator } from './kdrive-input.js';
-import { KDriveInputQueue } from './kdrive-input-queue.js';
 import { decodeKDriveViewerMessage } from './kdrive-viewer-message.js';
 
 export interface KDriveCursorPayload {
@@ -43,17 +40,16 @@ export type KDriveViewerMessage =
   | { type: 'disconnect' };
 
 export interface KDriveViewerTransport {
-  /** Write one complete KDrive event on the authenticated graphics channel. */
-  write(packet: Uint8Array): Promise<void>;
+  /** Forward one structured desktop input event to the Rust KDrive bridge. */
+  sendInput(event: DesktopInputEvent): Promise<void>;
+  /** Request a dynamic remote desktop resize on the Rust KDrive bridge. */
+  resize?(width: number, height: number): Promise<void>;
   /** Close the graphics channel and arrange cleanup of the remote agent. */
   close(failed?: boolean): void;
   /** Request a main image after reinitialization; fail if this cannot be done. */
   requestMainImage(): Promise<void>;
 }
 export interface KDriveViewerOptions {
-  capsLock: boolean;
-  numLock: boolean;
-  rightAltIsAltGr: boolean;
   /** Receives only a generic error, never server content or credentials. */
   onError?: (error: Error) => void;
   /** Invoked when the remote server pushes UTF-8 clipboard/selection text. */
@@ -62,22 +58,22 @@ export interface KDriveViewerOptions {
   onSelectionDemand?: (selection: number) => void;
   /** Defaults to the WebView decoder; injectable for isolated tests. */
   decoder?: { decode(data: Uint8Array, width: number, height: number): Promise<KDriveDecodedImage> };
-  inputTimeoutMs?: number;
 }
 const MAX_PENDING_MESSAGES = 64;
+const MAX_PENDING_INPUTS = 1024;
 const MAX_PENDING_BYTES = 32 * 1024 * 1024;
 const MAX_FRAME_BYTES = 16 * 1024 * 1024;
 const MAX_CACHED_CURSORS = 256;
 const MAX_SELECTION_ACCUM = 2 * 1024 * 1024;
 
 /** Connects rendering and focused input to a supplied KDrive transport. This
- * does not start an agent, negotiate SSH, parse wire bytes, or implement a
- * window: the owner is responsible for those and for remote cleanup. */
+ * does not start an agent, negotiate SSH, parse wire bytes, or encode client
+ * wire packets: the Rust service owns XKB translation, barrier pacing, and
+ * wire packet construction. */
 export class KDriveViewerSession {
   private readonly renderer: DesktopFrameRenderer;
   private readonly input: DesktopInput;
   private readonly frames: KDriveFramePipeline;
-  private readonly queue: KDriveInputQueue;
   private readonly cursorCache = new Map<number, string>();
   private activeCursorSerial: number | null = null;
   private selectionChunks: Uint8Array[] = [];
@@ -85,48 +81,52 @@ export class KDriveViewerSession {
   private activeSelection: number | null = null;
   private closed = false;
   private chain: Promise<void> = Promise.resolve();
+  private inputChain: Promise<void> = Promise.resolve();
+  private pendingInputs = 0;
   private pendingMessages = 0;
   private pendingBytes = 0;
   private cancelMainRequest: ((error: Error) => void) | null = null;
 
   constructor(container: HTMLElement, private readonly transport: KDriveViewerTransport,
-              private readonly options: KDriveViewerOptions) {
+              private readonly options: KDriveViewerOptions = {}) {
     this.renderer = new DesktopFrameRenderer(container);
     this.frames = new KDriveFramePipeline(options.decoder ?? new KDriveImageDecoder(container.ownerDocument), this.renderer);
-    const translator = new KDriveInputTranslator(options);
-    this.queue = new KDriveInputQueue(packet => transport.write(packet), options.inputTimeoutMs);
     this.input = new DesktopInput(this.renderer, event => {
       if (this.closed) return;
-      try {
-        const actions = translator.translate(event);
-        void this.queue.enqueue(actions).catch(() => this.fail());
-      } catch { this.fail(); }
+      void this.enqueueTransport(() => transport.sendInput(event)).catch(() => {});
     });
     // Input is enabled only after a valid main image has been painted.
   }
 
   public get element(): HTMLCanvasElement { return this.renderer.element; }
 
-  /** Request a dynamic remote desktop resize using a KDrive geometry event. */
-  public resize(width: number, height: number): Promise<void> {
+  private enqueueTransport(op: () => Promise<void>): Promise<void> {
     if (this.closed) return Promise.reject(new Error('KDrive viewer is closed.'));
-    let packet: Uint8Array;
-    try {
-      packet = kdriveGeometryEvent(width, height);
-    } catch (err) {
-      return Promise.reject(err);
-    }
-    return this.queue.enqueue([{ type: 'packet', bytes: packet }]).catch(err => {
+    if (this.pendingInputs >= MAX_PENDING_INPUTS) {
       this.fail();
+      return Promise.reject(new Error('KDrive input queue limit exceeded.'));
+    }
+    this.pendingInputs++;
+    const next = this.inputChain.then(async () => {
+      if (this.closed) throw new Error('KDrive viewer is closed.');
+      await op();
+    }).catch(err => {
+      if (!this.closed) this.fail();
       throw err;
-    });
+    }).finally(() => { this.pendingInputs--; });
+    this.inputChain = next.catch(() => {});
+    return next;
   }
 
-  /** The transport must only acknowledge the response to the current barrier.
-   * Since the wire protocol has no request ID, the reader must account for
-   * unsolicited updates; misidentification may break keyboard ordering. */
-  public acknowledgeInputBarrier(): boolean {
-    return !this.closed && this.queue.acknowledgeBarrier();
+  /** Request a dynamic remote desktop resize via the backend KDrive bridge. */
+  public resize(width: number, height: number): Promise<void> {
+    if (this.closed) return Promise.reject(new Error('KDrive viewer is closed.'));
+    if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 || width > 8192 || height > 8192 || width * height > 16777216) {
+      return Promise.reject(new Error('Invalid KDrive geometry.'));
+    }
+    return this.enqueueTransport(async () => {
+      if (this.transport.resize) await this.transport.resize(width, height);
+    });
   }
 
   /** Accept the service JSON contract. A malformed message closes the viewer
@@ -319,7 +319,6 @@ export class KDriveViewerSession {
     if (this.closed) return;
     this.closed = true;
     this.cancelMainRequest?.(new Error('KDrive viewer is closed.'));
-    this.queue.close();
     this.input.destroy();
     // A decode already in progress will fail against the destroyed renderer
     // and clear its own cache; otherwise discard pixels immediately.

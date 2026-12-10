@@ -7,7 +7,7 @@
  * is the one that turns that modal into a CodeMirror 6 editor. The page
  * (source/gui/web/index.html) owns the dialog, the save/conflict rules
  * and the localisation; this module owns only the editing surface, and it
- * is bundled into the page by ui/scripts/build.mjs along with the rest of
+ * is bundled into the page by `cargo xtask ui-build` along with the rest of
  * the toolchain, so the desktop window, the Android app and a browser all
  * run the same code.
  *

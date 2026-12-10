@@ -28,6 +28,7 @@ pub mod repo_hygiene;
 pub mod run_cargo_ci;
 pub mod shared_frontend;
 pub mod translations;
+pub mod ui_build;
 pub mod upstream_parity;
 pub mod wayland_compatibility;
 pub mod windows_automation_smoke;

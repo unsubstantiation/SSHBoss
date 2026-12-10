@@ -10713,11 +10713,10 @@
         });
       }
     };
-    const write = packet => {
-      const bytes = Array.from(packet, byte => String.fromCharCode(byte)).join('');
+    const postInput = payload => {
       const next = run.writes.then(async () => {
         if (run.cancelled) throw new Error('X2Go viewer closed.');
-        const result = await apiPost('/api/x2go/input', {tab: run.tab, generation: run.generation, data: btoa(bytes)});
+        const result = await apiPost('/api/x2go/input', Object.assign({tab: run.tab, generation: run.generation}, payload));
         if (!result || !result.success) throw new Error('X2Go input failed.');
       });
       run.writes = next.catch(() => {});
@@ -10725,10 +10724,11 @@
     };
     try {
       run.viewer = new window.SSHBossCore.KDriveViewerSession($('x2goSurface'), {
-        write, close: closeRemote,
-        requestMainImage: () => write(window.SSHBossCore.kdriveGeometryEvent(width, height))
+        sendInput: event => postInput({event}),
+        resize: (w, h) => postInput({geometry: {width: w, height: h}}),
+        close: closeRemote,
+        requestMainImage: () => postInput({geometry: {width, height}})
       }, {
-        capsLock: false, numLock: false, rightAltIsAltGr: false,
         onSelection: allowClipboard ? text => { void receiveX2GoClipboard(text); } : undefined,
         onSelectionDemand: allowClipboard ? selection => { void sendX2GoClipboard(selection); } : undefined,
         onError: () => { if (!run.cancelled) { toast(t('The X2Go viewer session ended.'), true); closeX2GoViewer(true); } }
@@ -10757,9 +10757,6 @@
             if (message.type === 'frame') {
               const f = message.frame;
               if (f && f.cacheId === 0 && f.x === -1 && f.y === -1) $('x2goViewerStatus').textContent = t('X2Go desktop');
-              // KDrive has no request IDs; this one-pixel response is the
-              // protocol's barrier heuristic and needs live-server validation.
-              if (f && f.cacheId === 0 && f.x === 0 && f.y === 0 && f.width === 1 && f.height === 1) run.viewer.acknowledgeInputBarrier();
             }
           }
           // Drain queued frames promptly, but back off when the channel is idle.

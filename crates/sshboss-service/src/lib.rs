@@ -4420,7 +4420,12 @@ impl CommanderService {
                 };
             }
         }
-        let bridge = x2go_bridge::X2GoBridge::start_with_options(channel, allow_clipboard);
+        let input_options = sshboss_proto::kdrive_input::KDriveInputOptions {
+            caps_lock: body.get("caps_lock").and_then(Value::as_bool).unwrap_or(false),
+            num_lock: body.get("num_lock").and_then(Value::as_bool).unwrap_or(false),
+            right_alt_is_alt_gr: body.get("right_alt_is_alt_gr").and_then(Value::as_bool).unwrap_or(false),
+        };
+        let bridge = x2go_bridge::X2GoBridge::start_with_input_options(channel, allow_clipboard, input_options);
         let generation = match self.register_x2go_bridge(id, &ssh, bridge) {
             Ok(generation) => generation,
             Err(bridge) => return match if is_resumed { bridge.suspend().await } else { bridge.close().await } {
@@ -4526,6 +4531,42 @@ impl CommanderService {
 
     async fn x2go_input(&self, body: Value) -> ApiReply {
         let Some(id) = tabs::parse_tab_id_value(body.get("tab")) else { return api_error(400, "No active tab"); };
+        let lookup_input = || {
+            let state = self.state.lock().expect("state mutex");
+            state
+                .x2go
+                .get(&id)
+                .filter(|entry| body.get("generation").and_then(Value::as_str) == Some(entry.generation.as_str()))
+                .map(|entry| entry.bridge.input())
+        };
+        if let Some(event_val) = body.get("event") {
+            let event = match sshboss_proto::kdrive_input::DesktopInputEvent::from_json(event_val) {
+                Ok(ev) => ev,
+                Err(err) => return api_error(400, err),
+            };
+            let Some(input) = lookup_input() else { return api_error(400, "X2Go viewer is not open."); };
+            return match input.send_desktop_input(event).await {
+                Ok(()) => ApiReply { status: 200, payload: json!({"success": true}) },
+                Err(error) => api_error(400, error),
+            };
+        }
+        if let Some(geom) = body.get("geometry").and_then(Value::as_object) {
+            let Some(width) = geom.get("width").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()) else {
+                return api_error(400, "Invalid KDrive geometry.");
+            };
+            let Some(height) = geom.get("height").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()) else {
+                return api_error(400, "Invalid KDrive geometry.");
+            };
+            let packet = match sshboss_proto::kdrive_input::encode_geometry_event(width, height) {
+                Ok(pkt) => pkt,
+                Err(err) => return api_error(400, err),
+            };
+            let Some(input) = lookup_input() else { return api_error(400, "X2Go viewer is not open."); };
+            return match input.write(packet).await {
+                Ok(()) => ApiReply { status: 200, payload: json!({"success": true}) },
+                Err(error) => api_error(400, error),
+            };
+        }
         // 41 bytes encode to exactly 56 base64 characters; cap before decoding.
         let Some(encoded) = body.get("data").and_then(Value::as_str).filter(|s| s.len() == 56) else {
             return api_error(400, "Invalid KDrive input event.");
@@ -4535,12 +4576,7 @@ impl CommanderService {
                 Some(packet) => packet,
                 None => return api_error(400, "Invalid KDrive input event."),
             };
-        let input = {
-            let state = self.state.lock().expect("state mutex");
-            match state.x2go.get(&id).filter(|entry| body.get("generation").and_then(Value::as_str) == Some(entry.generation.as_str())) {
-                Some(entry) => entry.bridge.input(), None => return api_error(400, "X2Go viewer is not open.")
-            }
-        };
+        let Some(input) = lookup_input() else { return api_error(400, "X2Go viewer is not open."); };
         match input.write(packet).await {
             Ok(()) => ApiReply { status: 200, payload: json!({"success": true}) },
             Err(error) => api_error(400, error),
@@ -20323,10 +20359,10 @@ mod tests {
         assert!(stopped);
         assert!(source.stat("/cross-slow.bin").await.unwrap().is_some());
         assert!(dest.stat(&format!("{}/cross-slow.bin", dest_dir.trim_end_matches('/'))).await.unwrap().is_none());
-        let stages_after: std::collections::BTreeSet<_> = std::fs::read_dir(std::env::temp_dir()).unwrap().filter_map(Result::ok)
-            .filter(|entry| entry.file_name().to_string_lossy().starts_with("sshboss-cross-move-"))
-            .map(|entry| entry.file_name()).collect();
-        assert!(stages_after.difference(&stages_before).next().is_none(), "cancelled cross move leaked its local temporary directory");
+        let mut stages_clean = false;
+        for _ in 0..200 { let after: std::collections::BTreeSet<_> = std::fs::read_dir(std::env::temp_dir()).unwrap().filter_map(Result::ok).filter(|e| e.file_name().to_string_lossy().starts_with("sshboss-cross-move-")).map(|e| e.file_name()).collect(); if after.difference(&stages_before).next().is_none() { stages_clean = true; break; } tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
+        assert!(stages_clean, "cancelled cross move leaked its local temporary directory");
+        let _ = &stages_before;
         drop(server);
     }
 

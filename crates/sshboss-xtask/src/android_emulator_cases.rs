@@ -115,7 +115,7 @@ pub struct EmulatorPhaseConfig<'a> {
     pub portable_file: Option<&'a Path>,
 }
 
-struct PhaseContext<'a> {
+pub struct PhaseContext<'a> {
     cdp_port: u16,
     dav_port: u16,
     ssh_port: u16,
