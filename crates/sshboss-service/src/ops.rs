@@ -28,7 +28,7 @@ pub const MAX_SEARCH_FILE_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_SEARCH_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 
 const DEFAULT_EXPLORER_COMMANDS_JSON: &str =
-    include_str!("../../../source/gui/explorer-commands.json");
+    include_str!("../../../ui/explorer-commands.json");
 
 /// Validates a single relative file/folder name (rejecting empty, `.`, `..`, `/`, `\`, NUL).
 pub fn validate_leaf_name(name: &str) -> Result<String, String> {

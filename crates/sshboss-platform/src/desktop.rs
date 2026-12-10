@@ -137,7 +137,7 @@ fn is_executable_file(path: &Path) -> bool {
 ///   `mstsc.exe` / `open`, and neither platform defines `DISPLAY`.
 /// * **Android** (and any other target) — always no: there is no viewer binary to
 ///   start, and the page answers with a `rdp://`-style intent instead
-///   (`source/gui/web/index.html`, `caps.platform === 'android'`).
+///   (`ui/web/index.html`, `caps.platform === 'android'`).
 pub fn host_can_spawn_gui_viewer() -> bool {
     #[cfg(target_os = "linux")]
     {

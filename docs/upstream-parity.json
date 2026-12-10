@@ -51,9 +51,9 @@
           "engine-script": "crates/sshboss-engine/tests/script_engine_cases.rs - the script interpreter's own cases: the parameter, environment and timestamp expansion, the transfer presets and the resume modes, the stored sessions and their export, the raw session settings and the XML action log. The retired Python suite drove a `sshboss` binary this repository does not build, so these cases drive the same behaviour through the engine instead.",
           "engine-sftp": "crates/sshboss-engine/tests/sftp_live_cases.rs - the script engine end to end against the mock SSH/SFTP server: the live-sftp cases ported to Rust, plus the change-guards that pin the guarded-upload refusal until guarded SFTP uploads exist.",
           "engine-kerberos": "crates/sshboss-engine/tests/live_kerberos.rs - the live GSSAPI exchange, run by the Debian job's `Exercise isolated Kerberos and SSH delegation` step through cargo xtask live-kerberos-ci: a disposable loopback-only MIT realm (kdb5_util, krb5kdc, a host principal with ok_as_delegate) and an OpenSSH server that accepts GSSAPI and nothing else, with a disposable unlocked account because the runner's own is locked. The case is #[ignore]d and the script runs it with --ignored, so the fixture is what makes it evidence: a missing credential cache and a wrong service principal are refused, then a mutually authenticated login succeeds with delegation off by default and on only when the session asks for a forwarded TGT. One fixture realm on one Linux runner - not a production KDC, not expired tickets, not cross-realm trust.",
-          "gui": "source/gui/tests/ClientTest.js under node with jsdom - the real Commander page booted against a stubbed backend: rendering, selection, the editor, synchronization preview and run, filename and full-text search controls/results, the site manager, the embedded terminal (opened only once its modal is on screen, shell output reaching the screen, the poll using the id the backend answered with, a refused terminal reported instead of left black, and polling that stops rather than retrying for ever), queue, host-key verification, synchronized browsing (the counterpart probe, following and refusing when the other side has no such folder) and drag and drop between the panes (payload, drop-target highlight, queued upload with the dragged names, same-pane drop ignored), and browser file/folder drop enumeration with nested paths and explicit empty directories. It also checks the Explorer-style single-panel view (toggle, pane hiding, persisted choice) and the custom-commands dialog (persisted template list, save payload, explicit run confirmation and per-file run results).",
+          "gui": "ui/tests/ClientTest.cjs under node with jsdom - the real Commander page booted against a stubbed backend: rendering, selection, the editor, synchronization preview and run, filename and full-text search controls/results, the site manager, the embedded terminal (opened only once its modal is on screen, shell output reaching the screen, the poll using the id the backend answered with, a refused terminal reported instead of left black, and polling that stops rather than retrying for ever), queue, host-key verification, synchronized browsing (the counterpart probe, following and refusing when the other side has no such folder) and drag and drop between the panes (payload, drop-target highlight, queued upload with the dragged names, same-pane drop ignored), and browser file/folder drop enumeration with nested paths and explicit empty directories. It also checks the Explorer-style single-panel view (toggle, pane hiding, persisted choice) and the custom-commands dialog (persisted template list, save payload, explicit run confirmation and per-file run results).",
           "gui-cli": "crates/sshboss-platform/src/cli_args.rs - the native window's whole command line, decided without a window: --install-shell-integration, --uninstall-shell-integration, --shell-upload FILES... and --help, plus the guarantee that a bare launch, an unknown flag or a contradictory command line opens the window. Pure Rust, so the same tests decide the same way on every target.",
-          "gui-localization": "source/gui/tests/LocalizationTest.js under node/jsdom - boots the real English/Spanish page with persisted, server and browser language selection; checks static text and ARIA, queue statuses, plural forms, literal placeholders, host-key verification, editor saves, sync preview and transfer API payloads, and unsaved-edit protection on language changes.",
+          "gui-localization": "ui/tests/LocalizationTest.cjs under node/jsdom - boots the real English/Spanish page with persisted, server and browser language selection; checks static text and ARIA, queue statuses, plural forms, literal placeholders, host-key verification, editor saves, sync preview and transfer API payloads, and unsaved-edit protection on language changes.",
           "gui-shell-actions": "crates/sshboss-service/src/cli_actions.rs - what the actions do once the arguments are decided: a selection becomes a pending manifest the window reads back, a relative path resolves against the directory it was named in, an empty or vanished selection is refused with the reason on stderr and a failing exit code, and an install that cannot be carried out reports the reason instead of writing something wrong.",
           "gui-shell-definitions": "crates/sshboss-platform/src/gui_os.rs - the per-user file-manager definitions themselves: what install writes for Dolphin, GNOME Files and Nemo, that a launcher path with a space survives quoting, that the GNOME Files script is valid sh reading NAUTILUS_SCRIPT_SELECTED_FILE_PATHS, that a path no shell can carry is refused by name, and that uninstall removes exactly those three. Linux only: Windows writes one `.cmd` and every other platform refuses.",
           "platform-conversion": "crates/sshboss-xtask/src/platform_conversion.rs - the guard that keeps the Windows-to-Linux conversion complete: it reads the client's own sources and refuses a Windows API call, a Windows header, a Windows-only compilation branch, a Windows environment variable, a Windows executable, a Windows path, a file of another platform, an installer that does not ship what the other installers ship, and an error message whose wording contradicts the template it is filled into. Its own cases hold it to the same standard: it has to fail on the things it claims to catch and stay quiet about the ones it does not.",
@@ -126,9 +126,9 @@
           "engine-script": "crates/sshboss-engine/tests/script_engine_cases.rs - the script interpreter's own cases: the parameter, environment and timestamp expansion, the transfer presets and the resume modes, the stored sessions and their export, the raw session settings and the XML action log. The retired Python suite drove a `sshboss` binary this repository does not build, so these cases drive the same behaviour through the engine instead.",
           "engine-sftp": "crates/sshboss-engine/tests/sftp_live_cases.rs - the script engine end to end against the mock SSH/SFTP server: the live-sftp cases ported to Rust, plus the change-guards that pin the guarded-upload refusal until guarded SFTP uploads exist.",
           "engine-kerberos": "crates/sshboss-engine/tests/live_kerberos.rs - the live GSSAPI exchange, run by the Debian job's `Exercise isolated Kerberos and SSH delegation` step through cargo xtask live-kerberos-ci: a disposable loopback-only MIT realm (kdb5_util, krb5kdc, a host principal with ok_as_delegate) and an OpenSSH server that accepts GSSAPI and nothing else, with a disposable unlocked account because the runner's own is locked. The case is #[ignore]d and the script runs it with --ignored, so the fixture is what makes it evidence: a missing credential cache and a wrong service principal are refused, then a mutually authenticated login succeeds with delegation off by default and on only when the session asks for a forwarded TGT. One fixture realm on one Linux runner - not a production KDC, not expired tickets, not cross-realm trust.",
-          "gui": "source/gui/tests/ClientTest.js under node with jsdom - the real Commander page booted against a stubbed backend: rendering, selection, the editor, synchronization preview and run, filename and full-text search controls/results, the site manager, the embedded terminal (opened only once its modal is on screen, shell output reaching the screen, the poll using the id the backend answered with, a refused terminal reported instead of left black, and polling that stops rather than retrying for ever), queue, host-key verification, synchronized browsing (the counterpart probe, following and refusing when the other side has no such folder) and drag and drop between the panes (payload, drop-target highlight, queued upload with the dragged names, same-pane drop ignored), and browser file/folder drop enumeration with nested paths and explicit empty directories. It also checks the Explorer-style single-panel view (toggle, pane hiding, persisted choice) and the custom-commands dialog (persisted template list, save payload, explicit run confirmation and per-file run results).",
+          "gui": "ui/tests/ClientTest.cjs under node with jsdom - the real Commander page booted against a stubbed backend: rendering, selection, the editor, synchronization preview and run, filename and full-text search controls/results, the site manager, the embedded terminal (opened only once its modal is on screen, shell output reaching the screen, the poll using the id the backend answered with, a refused terminal reported instead of left black, and polling that stops rather than retrying for ever), queue, host-key verification, synchronized browsing (the counterpart probe, following and refusing when the other side has no such folder) and drag and drop between the panes (payload, drop-target highlight, queued upload with the dragged names, same-pane drop ignored), and browser file/folder drop enumeration with nested paths and explicit empty directories. It also checks the Explorer-style single-panel view (toggle, pane hiding, persisted choice) and the custom-commands dialog (persisted template list, save payload, explicit run confirmation and per-file run results).",
           "gui-cli": "cargo test --workspace on Windows runs the same `cli_args` tests the Linux job runs, and the Windows job then drives the built `sshboss-gui.exe` the way Explorer does: install into a redirected APPDATA, check the Send To `.cmd` names --shell-upload, run it with a selected file and read the manifest back, then uninstall.",
-          "gui-localization": "source/gui/tests/LocalizationTest.js under node/jsdom - boots the real English/Spanish page with persisted, server and browser language selection; checks static text and ARIA, queue statuses, plural forms, literal placeholders, host-key verification, editor saves, sync preview and transfer API payloads, and unsaved-edit protection on language changes.",
+          "gui-localization": "ui/tests/LocalizationTest.cjs under node/jsdom - boots the real English/Spanish page with persisted, server and browser language selection; checks static text and ARIA, queue statuses, plural forms, literal placeholders, host-key verification, editor saves, sync preview and transfer API payloads, and unsaved-edit protection on language changes.",
           "gui-shell-actions": "the same `cli_actions` tests, and the Windows job's Explorer smoke test, which runs the installed Send To shortcut on a real file and reads the manifest it produced.",
           "gui-shell-definitions": "crates/sshboss-platform/src/gui_os.rs - the per-user file-manager definitions themselves: what install writes for Dolphin, GNOME Files and Nemo, that a launcher path with a space survives quoting, that the GNOME Files script is valid sh reading NAUTILUS_SCRIPT_SELECTED_FILE_PATHS, that a path no shell can carry is refused by name, and that uninstall removes exactly those three. Linux only: Windows writes one `.cmd` and every other platform refuses. On Windows `cargo test` executes none of the four cases (they are Linux-only), so Windows cites other suites instead.",
           "platform-conversion": "crates/sshboss-xtask/src/platform_conversion.rs - the guard that keeps the Windows-to-Linux conversion complete: it reads the client's own sources and refuses a Windows API call, a Windows header, a Windows-only compilation branch, a Windows environment variable, a Windows executable, a Windows path, a file of another platform, an installer that does not ship what the other installers ship, and an error message whose wording contradicts the template it is filled into. Its own cases hold it to the same standard: it has to fail on the things it claims to catch and stay quiet about the ones it does not.",
@@ -207,9 +207,9 @@
           "engine-script": "crates/sshboss-engine/tests/script_engine_cases.rs - the script interpreter's own cases: the parameter, environment and timestamp expansion, the transfer presets and the resume modes, the stored sessions and their export, the raw session settings and the XML action log. The retired Python suite drove a `sshboss` binary this repository does not build, so these cases drive the same behaviour through the engine instead. The suite runs on the job's Linux host, so it proves the code the APK carries behaves correctly; it does not prove the Android runtime behaves like it.",
           "engine-sftp": "crates/sshboss-engine/tests/sftp_live_cases.rs - the script engine end to end against the mock SSH/SFTP server: the live-sftp cases ported to Rust, plus the change-guards that pin the guarded-upload refusal until guarded SFTP uploads exist.",
           "engine-kerberos": "crates/sshboss-engine/tests/live_kerberos.rs - the live GSSAPI exchange, run by the Debian job's `Exercise isolated Kerberos and SSH delegation` step through cargo xtask live-kerberos-ci: a disposable loopback-only MIT realm (kdb5_util, krb5kdc, a host principal with ok_as_delegate) and an OpenSSH server that accepts GSSAPI and nothing else, with a disposable unlocked account because the runner's own is locked. The case is #[ignore]d and the script runs it with --ignored, so the fixture is what makes it evidence: a missing credential cache and a wrong service principal are refused, then a mutually authenticated login succeeds with delegation off by default and on only when the session asks for a forwarded TGT. One fixture realm on one Linux runner - not a production KDC, not expired tickets, not cross-realm trust.",
-          "gui": "source/gui/tests/ClientTest.js under node with jsdom - the real Commander page booted against a stubbed backend: rendering, selection, the editor, synchronization preview and run, filename and full-text search controls/results, the site manager, the embedded terminal (opened only once its modal is on screen, shell output reaching the screen, the poll using the id the backend answered with, a refused terminal reported instead of left black, and polling that stops rather than retrying for ever), queue, host-key verification, synchronized browsing (the counterpart probe, following and refusing when the other side has no such folder) and drag and drop between the panes (payload, drop-target highlight, queued upload with the dragged names, same-pane drop ignored), and browser file/folder drop enumeration with nested paths and explicit empty directories. It also checks the Explorer-style single-panel view (toggle, pane hiding, persisted choice) and the custom-commands dialog (persisted template list, save payload, explicit run confirmation and per-file run results).",
+          "gui": "ui/tests/ClientTest.cjs under node with jsdom - the real Commander page booted against a stubbed backend: rendering, selection, the editor, synchronization preview and run, filename and full-text search controls/results, the site manager, the embedded terminal (opened only once its modal is on screen, shell output reaching the screen, the poll using the id the backend answered with, a refused terminal reported instead of left black, and polling that stops rather than retrying for ever), queue, host-key verification, synchronized browsing (the counterpart probe, following and refusing when the other side has no such folder) and drag and drop between the panes (payload, drop-target highlight, queued upload with the dragged names, same-pane drop ignored), and browser file/folder drop enumeration with nested paths and explicit empty directories. It also checks the Explorer-style single-panel view (toggle, pane hiding, persisted choice) and the custom-commands dialog (persisted template list, save payload, explicit run confirmation and per-file run results).",
           "gui-cli": "The `cli_args` parser is compiled for Android by the APK build, and Android's own entry point refuses shell integration by name instead of writing XDG directories inside the app sandbox. android-build.yml runs `cargo test -p sshboss-platform`, so the parser's cases execute in the Android job - but on its Linux host, where the entry point's own rules are not the ones exercised.",
-          "gui-localization": "source/gui/tests/LocalizationTest.js under node/jsdom - boots the real English/Spanish page with persisted, server and browser language selection; checks static text and ARIA, queue statuses, plural forms, literal placeholders, host-key verification, editor saves, sync preview and transfer API payloads, and unsaved-edit protection on language changes.",
+          "gui-localization": "ui/tests/LocalizationTest.cjs under node/jsdom - boots the real English/Spanish page with persisted, server and browser language selection; checks static text and ARIA, queue statuses, plural forms, literal placeholders, host-key verification, editor saves, sync preview and transfer API payloads, and unsaved-edit protection on language changes.",
           "gui-shell-actions": "The `cli_actions` behavior is Android-relevant (the share sheet records the same manifest the actions write). android-build.yml runs `cargo test -p sshboss-service`, so these cases execute in the Android job - but on its Linux host, where the shell-integration recording they test is what a desktop shell does, not what the Android share sheet does.",
           "gui-shell-definitions": "The per-user file-manager definitions (Dolphin, GNOME Files, Nemo on Linux; one `.cmd` on Windows; Android refuses by name). No Android step executes these tests, so Android cites other suites instead.",
           "platform-conversion": "crates/sshboss-xtask/src/platform_conversion.rs - the guard that keeps the Windows-to-Linux conversion complete: it reads the client's own sources and refuses a Windows API call, a Windows header, a Windows-only compilation branch, a Windows environment variable, a Windows executable, a Windows path, a file of another platform, an installer that does not ship what the other installers ship, and an error message whose wording contradicts the template it is filled into. Its own cases hold it to the same standard: it has to fail on the things it claims to catch and stay quiet about the ones it does not.",
@@ -1655,7 +1655,7 @@
       "source": [
         "crates/sshboss-engine/src/script.rs",
         "crates/sshboss-service/src/lib.rs",
-        "source/gui/web/index.html"
+        "ui/web/index.html"
       ],
       "verified_on": {
         "linux": [
@@ -2226,7 +2226,7 @@
         "crates/sshboss-proto/src/webdav.rs",
         "crates/sshboss-engine/src/script.rs",
         "crates/sshboss-service/src/lib.rs",
-        "source/gui/web/index.html",
+        "ui/web/index.html",
         "crates/sshboss-proto/tests/webdav_and_s3.rs"
       ],
       "checks": {
@@ -2548,7 +2548,7 @@
         "crates/sshboss-proto/src/webdav.rs",
         "crates/sshboss-proto/src/s3.rs",
         "crates/sshboss-service/src/lib.rs",
-        "source/gui/web/index.html",
+        "ui/web/index.html",
         "crates/sshboss-xtask/src/android_emulator_cases.rs",
         "crates/sshboss-test-support/src/sftp_server.rs"
       ],
@@ -2735,7 +2735,7 @@
         "crates/sshboss-engine/src/script.rs",
         "crates/sshboss-service/src/lib.rs",
         "crates/sshboss-types/src/lib.rs",
-        "source/gui/web/index.html",
+        "ui/web/index.html",
         "crates/sshboss-xtask/src/android_emulator_cases.rs"
       ],
       "checks": {
@@ -2836,9 +2836,9 @@
       "source": [
         "ui/src/platform/transfer-status.ts",
         "ui/src/platform/terminal-window.ts",
-        "source/gui/web/index.html",
+        "ui/web/index.html",
         "ui/tests/TransferStatus.test.mjs",
-        "source/gui/tests/ClientTest.js"
+        "ui/tests/ClientTest.cjs"
       ],
       "checks": {
         "ui-transfer-status": [
@@ -2880,7 +2880,7 @@
         "crates/sshboss-engine/src/sync_planner.rs",
         "crates/sshboss-engine/src/script.rs",
         "crates/sshboss-service/src/lib.rs",
-        "source/gui/web/index.html"
+        "ui/web/index.html"
       ],
       "checks": {
         "engine-sftp": [
@@ -3115,7 +3115,7 @@
       "source": [
         "crates/sshboss-engine/src/session_store.rs",
         "crates/sshboss-service/src/lib.rs",
-        "source/gui/web/index.html",
+        "ui/web/index.html",
         "crates/sshboss-xtask/src/android_emulator_cases.rs"
       ],
       "checks": {
@@ -3455,7 +3455,7 @@
         "crates/sshboss-proto/src/ssh.rs",
         "crates/sshboss-platform/src/lib.rs",
         "ui/src/platform/capabilities.ts",
-        "source/gui/web/index.html",
+        "ui/web/index.html",
         "crates/sshboss-xtask/src/android_emulator_cases.rs",
         "crates/sshboss-xtask/src/android_smoke.rs",
         "crates/sshboss-test-support/src/sftp_server.rs"
@@ -3596,7 +3596,7 @@
       "source": [
         "crates/sshboss-tauri/src/lib.rs",
         "crates/sshboss-service/src/lib.rs",
-        "source/gui/web/index.html",
+        "ui/web/index.html",
         "crates/sshboss-xtask/src/android_emulator_cases.rs",
         "crates/sshboss-xtask/src/native_listeners.rs",
         "crates/sshboss-xtask/tests/native_listeners.rs",
@@ -3734,7 +3734,7 @@
         "crates/sshboss-service/src/lib.rs",
         "crates/sshboss-service/src/tabs.rs",
         "ui/src/platform/capabilities.ts",
-        "source/gui/web/index.html",
+        "ui/web/index.html",
         "crates/sshboss-platform/src/gssapi_sys.rs",
         "crates/sshboss-engine/src/url_and_raw.rs"
       ],
@@ -3956,7 +3956,7 @@
       "notes": "Dragging a selected item (a file or a folder) between panes queues exactly those names; same-pane drops do nothing. The gesture is pointer-driven because the packaged window consumes HTML5 drag-and-drop; an operating-system drop onto the window keeps the native path entry below. What the gesture queues is also driven by service on Linux and Windows: a local copy is queued with the names the page sent, and a destination that is taken answers with a conflict instead of overwriting. The Android job does not run the service suite, so the gesture's own evidence there is the page.",
       "source": [
         "ui/src/index.ts",
-        "source/gui/web/index.html"
+        "ui/web/index.html"
       ],
       "checks": {
         "gui": [
@@ -4025,7 +4025,7 @@
         "crates/sshboss-tauri/src/lib.rs",
         "crates/sshboss-service/src/lib.rs",
         "ui/src/platform/drops.ts",
-        "source/gui/web/index.html",
+        "ui/web/index.html",
         "crates/sshboss-xtask/src/android_project.rs",
         "docs/native-android-integration.md"
       ],
@@ -4350,7 +4350,7 @@
         "crates/sshboss-engine/src/editor.rs",
         "crates/sshboss-engine/src/script.rs",
         "crates/sshboss-service/src/lib.rs",
-        "source/gui/web/index.html"
+        "ui/web/index.html"
       ],
       "checks": {
         "engine-editor": [
@@ -4705,8 +4705,8 @@
         "crates/sshboss-platform/src/lib.rs",
         "crates/sshboss-tauri/src/lib.rs",
         "crates/sshboss-tauri/src/main.rs",
-        "source/gui/web/index.html",
-        "source/gui/tests/ClientTest.js",
+        "ui/web/index.html",
+        "ui/tests/ClientTest.cjs",
         "crates/sshboss-engine/src/url_and_raw.rs",
         "crates/sshboss-service/src/lib.rs",
         "crates/sshboss-xtask/src/desktop_uri_smoke.rs"
@@ -4929,7 +4929,6 @@
           "unsaved editor prevents language reload"
         ],
         "translation-tests": [
-          "test_checked_in_table_is_current",
           "test_gui_is_current_and_all_source_messages_have_catalogs",
           "test_non_english_catalogs_are_not_left_in_english",
           "test_cli_literals_survive_translation",
@@ -5163,7 +5162,7 @@
       "source": [
         "crates/sshboss-terminal/src/lib.rs",
         "crates/sshboss-service/src/terminal_bridge.rs",
-        "source/gui/web/index.html",
+        "ui/web/index.html",
         "ui/src/platform/terminal.ts",
         "ui/src/platform/terminal-input.ts",
         "ui/src/platform/terminal-session.ts",
@@ -5234,7 +5233,7 @@
           "ui-terminal-renderer"
         ]
       },
-      "gap": "No case drives a real shell end to end. The terminal crate is the screen model, the bridge cases are the dispatch side, the page cases run in jsdom against a stubbed backend, and the bundle's renderer and input cases paint synthetic frames through the real renderer and encode real keys - so the screen, the key path and the polling are each covered on their own, and since audit 8d1cbc6 (G6) one case reads a PTY's own output into the rendered screen: util-linux's `script` runs `sh` under a fresh PTY and relays the master's bytes - newlines turned to CR LF by the line discipline, not by the case - through `TerminalScreen::advance`, and the screen shows the line as written and a 200-column line wrapped over three rows with the cursor on the row after; Linux jobs only, the pull request lane included. Since audit b09a993 (H6) an interactive shell is on the screen too: `sh -i` under the same `script` prints its `$ ` prompt and the line discipline echoes the typed command, and the case asserts the two facts that hold whichever comes first - the command's output as a line that is not the echo, and the prompt - since prompt and echo race each other; the cursor is not asserted. A resize's repaint was the page's half until audit 6908e41 (M6): `a resize repaints the last frame at the new size before any new frame arrives` drives the page's own `TerminalSession` in jsdom from a window resize to what is on the screen - the PTY request carries the new grid, the canvas is the new width, and the calls the resize handler made synchronously are the last frame's glyphs drawn again and a clear as wide as the new container and never the old one, so the prompt stays visible while the shell catches up (`ui-terminal-renderer`, Linux, Windows and Android). Since audit a94e9f8 (I2) a real remote shell runs end to end as far as the service: `live_sftp_terminal_relays_a_real_shell_end_to_end` opens an SFTP tab through the host-key flow, opens a terminal on it, writes `hello` and `pwd` through `/api/terminal/input`, and both the relayed bytes and the rendered screen rebuilt from the frame's cells show the fixture's `TEST-SHELL> ` prompts and its answers - the bridge's own `cd` into the tab's directory first, then the two the case typed (the fixture's root for `pwd`) - with the cursor past them; the fixture echoes nothing, so prompt and answer share a row. It runs in the pull request lane and the Debian job's live step, on Linux. Android's citation is host-side - the terminal crate, the service bridge cases (`service-terminal`) and the bundle's suites all run in the Android job, on its Linux host - so it proves the code the APK carries behaves, not the device's own PTY. Mosh is the exception on the same screen: it needs direct UDP reachability, so it refuses SSH jump tunnels and TCP proxies rather than quietly falling back (`crates/sshboss-engine/src/url_and_raw.rs`), and the page states the limit before one is opened (`source/gui/web/index.html`).",
+      "gap": "No case drives a real shell end to end. The terminal crate is the screen model, the bridge cases are the dispatch side, the page cases run in jsdom against a stubbed backend, and the bundle's renderer and input cases paint synthetic frames through the real renderer and encode real keys - so the screen, the key path and the polling are each covered on their own, and since audit 8d1cbc6 (G6) one case reads a PTY's own output into the rendered screen: util-linux's `script` runs `sh` under a fresh PTY and relays the master's bytes - newlines turned to CR LF by the line discipline, not by the case - through `TerminalScreen::advance`, and the screen shows the line as written and a 200-column line wrapped over three rows with the cursor on the row after; Linux jobs only, the pull request lane included. Since audit b09a993 (H6) an interactive shell is on the screen too: `sh -i` under the same `script` prints its `$ ` prompt and the line discipline echoes the typed command, and the case asserts the two facts that hold whichever comes first - the command's output as a line that is not the echo, and the prompt - since prompt and echo race each other; the cursor is not asserted. A resize's repaint was the page's half until audit 6908e41 (M6): `a resize repaints the last frame at the new size before any new frame arrives` drives the page's own `TerminalSession` in jsdom from a window resize to what is on the screen - the PTY request carries the new grid, the canvas is the new width, and the calls the resize handler made synchronously are the last frame's glyphs drawn again and a clear as wide as the new container and never the old one, so the prompt stays visible while the shell catches up (`ui-terminal-renderer`, Linux, Windows and Android). Since audit a94e9f8 (I2) a real remote shell runs end to end as far as the service: `live_sftp_terminal_relays_a_real_shell_end_to_end` opens an SFTP tab through the host-key flow, opens a terminal on it, writes `hello` and `pwd` through `/api/terminal/input`, and both the relayed bytes and the rendered screen rebuilt from the frame's cells show the fixture's `TEST-SHELL> ` prompts and its answers - the bridge's own `cd` into the tab's directory first, then the two the case typed (the fixture's root for `pwd`) - with the cursor past them; the fixture echoes nothing, so prompt and answer share a row. It runs in the pull request lane and the Debian job's live step, on Linux. Android's citation is host-side - the terminal crate, the service bridge cases (`service-terminal`) and the bundle's suites all run in the Android job, on its Linux host - so it proves the code the APK carries behaves, not the device's own PTY. Mosh is the exception on the same screen: it needs direct UDP reachability, so it refuses SSH jump tunnels and TCP proxies rather than quietly falling back (`crates/sshboss-engine/src/url_and_raw.rs`), and the page states the limit before one is opened (`ui/web/index.html`).",
       "acceptance": [
         "Open the embedded terminal against a real shell in a desktop session and show that what the shell wrote is what the screen renders, including a prompt the bridge recognizes (chunk 9).",
         "Repeat it on a physical Android device, where the PTY and the foreground service are the device's own (chunk 11).",
@@ -5326,7 +5325,7 @@
       "source": [
         "crates/sshboss-service/src/lib.rs",
         "ui/src/platform/capabilities.ts",
-        "source/gui/web/index.html",
+        "ui/web/index.html",
         "crates/sshboss-tauri/android/SSHBossAndroidPlugin.kt",
         "crates/sshboss-xtask/src/android_emulator_cases.rs",
         "crates/sshboss-xtask/src/android_smoke.rs",
@@ -5384,7 +5383,7 @@
         "crates/sshboss-service/src/lib.rs",
         "crates/sshboss-service/src/ops.rs",
         "ui/src/platform/capabilities.ts",
-        "source/gui/web/index.html",
+        "ui/web/index.html",
         "crates/sshboss-tauri/android/SSHBossAndroidPlugin.kt",
         "crates/sshboss-xtask/src/android_emulator_cases.rs",
         "crates/sshboss-xtask/src/android_smoke.rs",
@@ -5443,7 +5442,7 @@
         "crates/sshboss-service/src/lib.rs",
         "crates/sshboss-service/src/queue.rs",
         "ui/src/platform/capabilities.ts",
-        "source/gui/web/index.html",
+        "ui/web/index.html",
         "crates/sshboss-platform/src/android.rs",
         "crates/sshboss-tauri/android/SSHBossAndroidPlugin.kt",
         "crates/sshboss-xtask/src/android_emulator_cases.rs",
@@ -5499,7 +5498,7 @@
         "crates/sshboss-service/src/lib.rs",
         "crates/sshboss-service/src/queue.rs",
         "ui/src/platform/capabilities.ts",
-        "source/gui/web/index.html",
+        "ui/web/index.html",
         "crates/sshboss-platform/src/android.rs",
         "crates/sshboss-tauri/android/SSHBossAndroidPlugin.kt",
         "crates/sshboss-xtask/src/android_emulator_cases.rs",
@@ -5634,7 +5633,7 @@
         "crates/sshboss-proto/src/s3.rs",
         "crates/sshboss-engine/src/script.rs",
         "crates/sshboss-service/src/lib.rs",
-        "source/gui/web/index.html",
+        "ui/web/index.html",
         "crates/sshboss-proto/tests/webdav_and_s3.rs"
       ],
       "checks": {
@@ -5742,7 +5741,7 @@
       "source": [
         "crates/sshboss-engine/src/sync_planner.rs",
         "crates/sshboss-service/src/lib.rs",
-        "source/gui/web/index.html",
+        "ui/web/index.html",
         "ui/src/index.ts"
       ],
       "checks": {
@@ -5795,7 +5794,7 @@
       "notes": "Symbolic links can be created in a local pane, not just over SFTP: the other pane of a local tab goes through a new local branch in link_remote_async, the main pane through a new /api/local/link endpoint, and both share one helper (create_local_link) that validates two different single-leaf names, refuses a taken link name, and calls gui_os.create_local_symlink after resolve_contained. The page dialog is one pane-aware promptLink(side), offered from the Local menu for the local pane and the Commands menu for the remote pane with no new translatable strings; a granted folder is refused by the shared app-storage message in both layers. On Windows the shared helper chooses symlink_dir or symlink_file by what the target is and returns the requirement behind a refusal (crates/sshboss-platform/src/gui_os.rs): ERROR_PRIVILEGE_NOT_HELD becomes a sentence naming SeCreateSymbolicLinkPrivilege, the local security policy, Developer Mode and running as an administrator, with the operating system's own error kept at the end, while every other refusal stays the filesystem error it is, so a taken link name still reads as one. The service still turns that into a string for the page, so the wording a user sees for a missing privilege is now the client's rather than Windows'. The one Windows case that creates a symlink (directory_sync_refuses_directory_symlinks_when_supported) tolerates os error 1314 because the link is only a fixture for the directory sync it asserts, so its passing has never said whether the runner could create one; the probe step in windows-build.yml now reports that as an annotation on either outcome, without failing the job and without claiming anything about create_local_symlink.",
       "source": [
         "crates/sshboss-service/src/lib.rs",
-        "source/gui/web/index.html",
+        "ui/web/index.html",
         "ui/src/platform/capabilities.ts",
         "crates/sshboss-platform/src/gui_os.rs",
         ".github/workflows/windows-build.yml"
@@ -5928,7 +5927,7 @@
       "source": [
         "crates/sshboss-service/src/lib.rs",
         "ui/src/index.ts",
-        "source/gui/web/index.html"
+        "ui/web/index.html"
       ],
       "checks": {
         "gui": [
@@ -6413,7 +6412,7 @@
         "crates/sshboss-service/src/lib.rs",
         "ui/src/platform/kdrive-viewer-session.ts",
         "ui/src/platform/native.ts",
-        "source/gui/web/index.html",
+        "ui/web/index.html",
         "crates/sshboss-tauri/android/SSHBossAndroidPlugin.kt",
         "crates/sshboss-xtask/src/android_emulator_cases.rs",
         "ui/src/platform/desktop-frame-renderer.ts",
@@ -6549,7 +6548,7 @@
         "crates/sshboss-service/src/lib.rs",
         "crates/sshboss-service/src/queue.rs",
         "ui/src/platform/capabilities.ts",
-        "source/gui/web/index.html",
+        "ui/web/index.html",
         "crates/sshboss-xtask/src/android_emulator_cases.rs",
         "crates/sshboss-xtask/src/android_smoke.rs",
         "crates/sshboss-xtask/src/android_ui_driver.rs",
@@ -6621,7 +6620,7 @@
         "crates/sshboss-service/src/share_export.rs",
         "crates/sshboss-service/src/ops.rs",
         "ui/src/transport/tauri.ts",
-        "source/gui/web/index.html",
+        "ui/web/index.html",
         "crates/sshboss-xtask/src/android_emulator_cases.rs"
       ],
       "checks": {

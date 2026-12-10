@@ -1,5 +1,5 @@
-//! Translation catalog loader, validator, CLI/GUI source coverage scanner,
-//! unified `locales/*.json` builder, and `source/gui/web/index.html` synchronizer.
+//! Single-source localization catalog loader and validator (`locales/*.json`),
+//! CLI/GUI source coverage scanner, and build-time `GUI_CATALOGS` HTML injector.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -8,8 +8,6 @@ use std::path::{Path, PathBuf};
 use regex::Regex;
 use serde::de::{MapAccess, Visitor};
 use serde::Deserialize;
-
-pub const DOMAINS: &[(&str, &str)] = &[("cli", "source/linux/locales"), ("gui", "source/gui/locales")];
 
 pub const BEGIN_GUI: &str = "  /* BEGIN GENERATED GUI CATALOGS */";
 pub const END_GUI: &str = "  /* END GENERATED GUI CATALOGS */";
@@ -66,20 +64,65 @@ impl<'de> Deserialize<'de> for UniqueStringMap {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawUnifiedCatalog {
+    cli: UniqueStringMap,
+    gui: UniqueStringMap,
+}
+
 pub fn placeholders(text: &str) -> Result<Vec<String>, String> {
     let valid_re = Regex::new(r"\{[a-z]+\}").unwrap();
     let stripped = valid_re.replace_all(text, "");
     if stripped.contains('{') || stripped.contains('}') {
         return Err(format!("Invalid placeholder: {text}"));
     }
-    let mut names: Vec<String> = valid_re.find_iter(text).map(|m| m.as_str().to_string()).collect();
+    let mut names: Vec<String> = valid_re
+        .find_iter(text)
+        .map(|m| m.as_str().to_string())
+        .collect();
     names.sort();
     Ok(names)
 }
 
-pub fn load_catalogs(
+fn validate_domain_map(
+    domain: &str,
+    by_lang: &BTreeMap<String, BTreeMap<String, String>>,
+) -> Result<(), String> {
+    for data in by_lang.values() {
+        for (source, translated) in data {
+            let src_ph = placeholders(source)?;
+            let dst_ph = placeholders(translated)?;
+            if src_ph != dst_ph {
+                return Err(format!("Placeholder mismatch in {domain}: {source}"));
+            }
+        }
+    }
+    let Some(english) = by_lang.get("en") else {
+        return Err("en.json must contain identity translations".to_string());
+    };
+    if english.is_empty() || english.iter().any(|(k, v)| k != v) {
+        return Err(format!(
+            "en.json ({domain}) must contain identity translations"
+        ));
+    }
+    let expected: BTreeSet<&String> = english.keys().collect();
+    for (language, data) in by_lang {
+        let keys: BTreeSet<&String> = data.keys().collect();
+        if keys != expected {
+            return Err(format!(
+                "Message set differs from English in {domain}: {language}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Load and validate unified catalogs (`locales/{de,en,es,fr}.json`).
+/// Returns `language -> domain ("cli" | "gui") -> source -> translation`.
+pub fn load_unified_catalogs(
     directory: &Path,
-) -> Result<BTreeMap<String, BTreeMap<String, String>>, String> {
+) -> Result<BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>>, String> {
     let mut paths: Vec<PathBuf> = std::fs::read_dir(directory)
         .map_err(|e| format!("failed to read {}: {e}", directory.display()))?
         .flatten()
@@ -89,7 +132,9 @@ pub fn load_catalogs(
     paths.sort();
 
     let lang_re = Regex::new(r"^[a-z]{2,3}(?:_[A-Z]{2})?$").unwrap();
-    let mut catalogs = BTreeMap::new();
+    let mut cli_by_lang = BTreeMap::new();
+    let mut gui_by_lang = BTreeMap::new();
+
     for path in paths {
         let language = path
             .file_stem()
@@ -101,54 +146,44 @@ pub fn load_catalogs(
         }
         let raw = crate::read_text_lf(&path)
             .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-        let UniqueStringMap(data) =
+        let parsed: RawUnifiedCatalog =
             serde_json::from_str(&raw).map_err(|e| format!("{}: {e}", path.display()))?;
-        for (source, translated) in &data {
-            let src_ph = placeholders(source)?;
-            let dst_ph = placeholders(translated)?;
-            if src_ph != dst_ph {
-                return Err(format!("Placeholder mismatch: {source}"));
-            }
-        }
-        catalogs.insert(language, data);
+        cli_by_lang.insert(language.clone(), parsed.cli.0);
+        gui_by_lang.insert(language, parsed.gui.0);
     }
-    let Some(english) = catalogs.get("en") else {
-        return Err("en.json must contain identity translations".to_string());
-    };
-    if english.is_empty() || english.iter().any(|(k, v)| k != v) {
-        return Err("en.json must contain identity translations".to_string());
+
+    validate_domain_map("cli", &cli_by_lang)?;
+    validate_domain_map("gui", &gui_by_lang)?;
+
+    let mut unified = BTreeMap::new();
+    for (lang, cli_map) in cli_by_lang {
+        let gui_map = gui_by_lang.remove(&lang).unwrap_or_default();
+        unified.insert(
+            lang,
+            BTreeMap::from([("cli".to_string(), cli_map), ("gui".to_string(), gui_map)]),
+        );
     }
-    let expected: BTreeSet<&String> = english.keys().collect();
-    for (language, data) in &catalogs {
-        let keys: BTreeSet<&String> = data.keys().collect();
-        if keys != expected {
-            return Err(format!("Message set differs from English: {language}"));
-        }
-    }
-    Ok(catalogs)
+    Ok(unified)
 }
 
-pub fn generate_c_table(directory: &Path) -> Result<String, String> {
-    let catalogs = load_catalogs(directory)?;
-    let mut lines = vec![
-        "// Generated by sshboss-xtask compile-translations; do not edit.".to_string(),
-        "struct Translation { const char * locale; const char * message; const char * text; };"
-            .to_string(),
-        "static const Translation translations[] = {".to_string(),
-    ];
-    for (locale, catalog) in &catalogs {
-        for (key, value) in catalog {
-            lines.push(format!(
-                "    {{{}, {}, {}}},",
-                serde_json::to_string(locale).unwrap(),
-                serde_json::to_string(key).unwrap(),
-                serde_json::to_string(value).unwrap(),
-            ));
-        }
-    }
-    lines.push("};".to_string());
-    lines.push(String::new());
-    Ok(lines.join("\n"))
+pub fn domain_catalogs(
+    unified: &BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>>,
+    domain: &str,
+) -> BTreeMap<String, BTreeMap<String, String>> {
+    unified
+        .iter()
+        .map(|(lang, doms)| (lang.clone(), doms.get(domain).cloned().unwrap_or_default()))
+        .collect()
+}
+
+pub fn load_gui_catalogs(root: &Path) -> Result<BTreeMap<String, BTreeMap<String, String>>, String> {
+    let unified = load_unified_catalogs(&root.join("locales"))?;
+    Ok(domain_catalogs(&unified, "gui"))
+}
+
+pub fn load_cli_catalogs(root: &Path) -> Result<BTreeMap<String, BTreeMap<String, String>>, String> {
+    let unified = load_unified_catalogs(&root.join("locales"))?;
+    Ok(domain_catalogs(&unified, "cli"))
 }
 
 /// Format a string identically to Python's `json.dumps(s, ensure_ascii=True)` with
@@ -341,7 +376,7 @@ fn find_tag_end(html: &str, start_after_lt: usize) -> Option<usize> {
     None
 }
 
-/// Extract static translatable GUI strings from HTML (`StaticMessages` equivalent).
+/// Extract static translatable GUI strings from HTML.
 pub fn extract_html_static_messages(source: &str) -> BTreeSet<String> {
     let mut messages = BTreeSet::new();
     let mut excluded_stack: Vec<String> = Vec::new();
@@ -731,26 +766,14 @@ pub fn check_cli_coverage(
     root: &Path,
     catalogs: &BTreeMap<String, BTreeMap<String, String>>,
 ) -> Result<(), String> {
-    let mut messages = BTreeSet::new();
-    let cpp_paths: Vec<PathBuf> = std::fs::read_dir(root.join("source/linux"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("cpp"))
-        .collect();
     let rust_paths = rust_cli_paths(root)?;
-    if cpp_paths.is_empty() && rust_paths.is_empty() {
+    if rust_paths.is_empty() {
         if !root.join("crates").is_dir() {
-            // A checkout of the tools and catalogs alone (the round-trip test's
-            // isolated clone) has no console to read; nothing to check here.
             return Ok(());
         }
-        return Err("No CLI sources to check: neither a C++ script nor a Rust catalog user".to_string());
+        return Err("No CLI sources to check: no Rust catalog user found".to_string());
     }
-    for message in rust_cli_messages(root)? {
-        messages.insert(message);
-    }
+    let messages = rust_cli_messages(root)?;
     let english = &catalogs["en"];
     let missing: Vec<&String> = messages
         .iter()
@@ -764,41 +787,8 @@ pub fn check_cli_coverage(
 }
 
 // ---------------------------------------------------------------------------
-// Unified Locales (`locales/*.json`) and Subcommands
+// Single-Source `locales/*.json` Canonicalization & Coverage Check
 // ---------------------------------------------------------------------------
-
-pub fn build_unified_catalogs(
-    root: &Path,
-) -> Result<BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>>, String> {
-    let mut domain_catalogs = BTreeMap::new();
-    let mut languages: Option<BTreeSet<String>> = None;
-    for &(domain, rel_dir) in DOMAINS {
-        let loaded = load_catalogs(&root.join(rel_dir))?;
-        let current: BTreeSet<String> = loaded.keys().cloned().collect();
-        if let Some(ref exp) = languages {
-            if &current != exp {
-                return Err(format!(
-                    "Language set mismatch in {domain}: {current:?} != {exp:?}"
-                ));
-            }
-        } else {
-            languages = Some(current);
-        }
-        domain_catalogs.insert(domain.to_string(), loaded);
-    }
-    let mut unified = BTreeMap::new();
-    for language in languages.unwrap_or_default() {
-        let mut by_domain = BTreeMap::new();
-        for &(domain, _) in DOMAINS {
-            by_domain.insert(
-                domain.to_string(),
-                domain_catalogs[domain][&language].clone(),
-            );
-        }
-        unified.insert(language, by_domain);
-    }
-    Ok(unified)
-}
 
 pub fn format_unified_catalog(
     payload: &BTreeMap<String, BTreeMap<String, String>>,
@@ -808,228 +798,28 @@ pub fn format_unified_catalog(
     Ok(s)
 }
 
-pub fn run_compile_translations(root: &Path, check: bool) -> Result<(), String> {
-    let cli_dir = root.join("source/linux/locales");
-    let gui_dir = root.join("source/gui/locales");
-    let gui_html_path = root.join("source/gui/web/index.html");
-    let cli_out = root.join("source/linux/Translations.inc");
+pub fn run_update_translations(root: &Path, check: bool) -> Result<(), String> {
+    let locales_dir = root.join("locales");
+    let unified = load_unified_catalogs(&locales_dir)?;
+    let cli_catalogs = domain_catalogs(&unified, "cli");
+    let gui_catalogs = domain_catalogs(&unified, "gui");
 
-    let gui_catalogs = load_catalogs(&gui_dir)?;
+    check_cli_coverage(root, &cli_catalogs)?;
+    let gui_html_path = root.join("ui/web/index.html");
     let gui_source = crate::read_text_lf(&gui_html_path)
         .map_err(|e| format!("failed to read {}: {e}", gui_html_path.display()))?;
     check_gui_coverage(root, &gui_catalogs, &gui_source)?;
-    check_cli_coverage(root, &load_catalogs(&cli_dir)?)?;
-    let gui_generated = gui_page(&gui_catalogs, &gui_source)?;
-
-    if check {
-        if cli_out.is_file() {
-            let generated = generate_c_table(&cli_dir)?;
-            let existing = crate::read_text_lf(&cli_out).map_err(|e| e.to_string())?;
-            if existing != generated {
-                return Err(format!(
-                    "{} is out of date; run sshboss-xtask compile-translations",
-                    cli_out.display()
-                ));
-            }
-        }
-        if gui_source != gui_generated {
-            return Err(format!(
-                "{} is out of date; run sshboss-xtask compile-translations",
-                gui_html_path.display()
-            ));
-        }
-        return Ok(());
-    }
-
-    if cli_out.is_file() {
-        std::fs::write(&cli_out, generate_c_table(&cli_dir)?).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(&gui_html_path, gui_generated).map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-pub fn run_build_unified_locales(root: &Path, check: bool) -> Result<(), String> {
-    let out_dir = root.join("locales");
-    let unified = build_unified_catalogs(root)?;
-    if !check {
-        std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
-    }
-    let mut expected_files = BTreeSet::new();
-    for (language, payload) in &unified {
-        let filename = format!("{language}.json");
-        expected_files.insert(filename.clone());
-        let target = out_dir.join(&filename);
-        let formatted = format_unified_catalog(payload)?;
-        if check {
-            if !target.is_file() {
-                return Err(format!("Missing unified catalog: {}", target.display()));
-            }
-            let existing = crate::read_text_lf(&target).map_err(|e| e.to_string())?;
-            if existing != formatted {
-                return Err(format!(
-                    "{} is out of date; run sshboss-xtask build-unified-locales",
-                    target.display()
-                ));
-            }
-        } else {
-            std::fs::write(&target, formatted).map_err(|e| e.to_string())?;
-        }
-    }
-    if out_dir.is_dir() {
-        let actual: BTreeSet<String> = std::fs::read_dir(&out_dir)
-            .map_err(|e| e.to_string())?
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
-            .filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(String::from))
-            .collect();
-        let unexpected: Vec<&String> = actual.difference(&expected_files).collect();
-        if !unexpected.is_empty() {
-            return Err(format!("Unexpected unified locale files: {unexpected:?}"));
-        }
-    }
-    if !check {
-        let sample = unified.values().next().unwrap();
-        println!(
-            "Wrote {} unified catalogs ({} cli + {} gui keys each) to {}",
-            unified.len(),
-            sample["cli"].len(),
-            sample["gui"].len(),
-            out_dir.display()
-        );
-    }
-    Ok(())
-}
-
-fn render_rust_i18n(
-    unified: &BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>>,
-) -> String {
-    let mut lines = vec![
-        "//! Generated by sshboss-xtask update-translations from locales/*.json; do not edit."
-            .to_string(),
-        String::new(),
-        "pub struct CatalogEntry {".to_string(),
-        "    pub source: &'static str,".to_string(),
-        "    pub translation: &'static str,".to_string(),
-        "}".to_string(),
-        String::new(),
-        "pub struct LanguageCatalog {".to_string(),
-        "    pub language: &'static str,".to_string(),
-        "    pub cli: &'static [CatalogEntry],".to_string(),
-        "    pub gui: &'static [CatalogEntry],".to_string(),
-        "}".to_string(),
-        String::new(),
-    ];
-    for (lang, doms) in unified {
-        let ident = lang.to_ascii_uppercase().replace('-', "_");
-        for &(domain, _) in DOMAINS {
-            lines.push(format!(
-                "static {}_{ident}: &[CatalogEntry] = &[",
-                domain.to_ascii_uppercase()
-            ));
-            for (src, trn) in &doms[domain] {
-                lines.push(format!(
-                    "    CatalogEntry {{ source: {}, translation: {} }},",
-                    serde_json::to_string(src).unwrap(),
-                    serde_json::to_string(trn).unwrap()
-                ));
-            }
-            lines.push("];".to_string());
-            lines.push(String::new());
-        }
-    }
-    lines.push("pub static CATALOGS: &[LanguageCatalog] = &[".to_string());
-    for lang in unified.keys() {
-        let ident = lang.to_ascii_uppercase().replace('-', "_");
-        lines.push(format!(
-            "    LanguageCatalog {{ language: {}, cli: CLI_{ident}, gui: GUI_{ident} }},",
-            serde_json::to_string(lang).unwrap()
-        ));
-    }
-    lines.push("];".to_string());
-    lines.push(String::new());
-    lines.join("\n")
-}
-
-fn render_js_locales(
-    unified: &BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>>,
-) -> String {
-    let mut gui_only = BTreeMap::new();
-    for (lang, doms) in unified {
-        gui_only.insert(lang.clone(), doms["gui"].clone());
-    }
-    let payload = encode_gui_catalogs_json(&gui_only);
-    format!(
-        "// Generated by sshboss-xtask update-translations from locales/*.json; do not edit.\n(function (root) {{\n  root.SSHBOSS_GUI_CATALOGS = {payload};\n}})(typeof globalThis !== \"undefined\" ? globalThis : window);\n"
-    )
-}
-
-pub fn render_all(root: &Path) -> Result<BTreeMap<PathBuf, String>, String> {
-    let unified = build_unified_catalogs(root)?;
-    check_cli_coverage(root, &load_catalogs(&root.join("source/linux/locales"))?)?;
-    let gui_catalogs = load_catalogs(&root.join("source/gui/locales"))?;
-    let gui_html_path = root.join("source/gui/web/index.html");
-    let gui_source = crate::read_text_lf(&gui_html_path).map_err(|e| e.to_string())?;
-    check_gui_coverage(root, &gui_catalogs, &gui_source)?;
-
-    let mut outputs = BTreeMap::new();
-    let out_dir = root.join("locales");
-    for (lang, payload) in &unified {
-        outputs.insert(
-            out_dir.join(format!("{lang}.json")),
-            format_unified_catalog(payload)?,
-        );
-    }
-
-    let c_inc = root.join("source/linux/Translations.inc");
-    if c_inc.is_file() {
-        outputs.insert(c_inc, generate_c_table(&root.join("source/linux/locales"))?);
-    }
-    outputs.insert(gui_html_path, gui_page(&gui_catalogs, &gui_source)?);
-
-    let rust_gen = root.join("crates/sshboss-i18n/src/generated.rs");
-    if rust_gen.is_file() {
-        outputs.insert(rust_gen, render_rust_i18n(&unified));
-    }
-    let js_rendered = render_js_locales(&unified);
-    for cand in [
-        root.join("source/gui/web/locales.js"),
-        root.join("ui/public/locales.js"),
-    ] {
-        if cand.is_file() {
-            outputs.insert(cand, js_rendered.clone());
-        }
-    }
-    Ok(outputs)
-}
-
-pub fn run_update_translations(root: &Path, check: bool) -> Result<(), String> {
-    let outputs = render_all(root)?;
-    let out_dir = root.join("locales");
-    let expected_locales: BTreeSet<PathBuf> = outputs
-        .keys()
-        .filter(|p| p.parent() == Some(out_dir.as_path()))
-        .cloned()
-        .collect();
 
     let mut stale = Vec::new();
-    if out_dir.is_dir() {
-        let mut actual: Vec<PathBuf> = std::fs::read_dir(&out_dir)
-            .map_err(|e| e.to_string())?
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
-            .collect();
-        actual.sort();
-        for existing in actual {
-            if !expected_locales.contains(&existing) {
-                stale.push(existing);
+    for (lang, payload) in &unified {
+        let path = locales_dir.join(format!("{lang}.json"));
+        let formatted = format_unified_catalog(payload)?;
+        if crate::read_text_lf(&path).ok().as_ref() != Some(&formatted) {
+            if check {
+                stale.push(path);
+            } else {
+                std::fs::write(&path, formatted).map_err(|e| e.to_string())?;
             }
-        }
-    }
-    for (path, content) in &outputs {
-        if !path.is_file() || crate::read_text_lf(path).ok().as_ref() != Some(content) {
-            stale.push(path.clone());
         }
     }
     if check {
@@ -1044,24 +834,16 @@ pub fn run_update_translations(root: &Path, check: bool) -> Result<(), String> {
                 })
                 .collect();
             return Err(format!(
-                "Out-of-date localization artifacts: {}; run `cargo run --locked -p sshboss-xtask -- update-translations`",
+                "Out-of-date localization files: {}; run `cargo run --locked -p sshboss-xtask -- update-translations`",
                 names.join(", ")
             ));
         }
         return Ok(());
     }
-    for (path, content) in &outputs {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        std::fs::write(path, content).map_err(|e| e.to_string())?;
-    }
-    for extra in &stale {
-        if !outputs.contains_key(extra) && extra.is_file() {
-            std::fs::remove_file(extra).map_err(|e| e.to_string())?;
-        }
-    }
-    println!("Updated {} localization artifact(s).", outputs.len());
+    println!(
+        "Validated and formatted {} unified locale catalog(s).",
+        unified.len()
+    );
     Ok(())
 }
 
@@ -1198,7 +980,7 @@ mod tests {
             "  SFTP needs 'option sftpriskypublish on' and over FTP 'option\n",
             "  ftpriskypublish on', as a 'put' does."
         )));
-        let catalogs = load_catalogs(&root.join("source/linux/locales")).unwrap();
+        let catalogs = load_cli_catalogs(&root).unwrap();
         for locale in ["es", "de", "fr"] {
             for message in &messages {
                 assert!(
@@ -1210,22 +992,17 @@ mod tests {
     }
 
     #[test]
-    fn test_checked_in_table_is_current() {
-        let root = repo_root();
-        let generated = generate_c_table(&root.join("source/linux/locales")).unwrap();
-        assert!(generated.contains("static const Translation translations[] = {"));
-        let inc = root.join("source/linux/Translations.inc");
-        if inc.is_file() {
-            assert_eq!(generated, crate::read_text_lf(inc).unwrap());
-        }
-    }
-
-    #[test]
     fn test_gui_is_current_and_all_source_messages_have_catalogs() {
         let root = repo_root();
-        let catalogs = load_catalogs(&root.join("source/gui/locales")).unwrap();
-        let page = crate::read_text_lf(root.join("source/gui/web/index.html")).unwrap();
-        assert_eq!(page, gui_page(&catalogs, &page).unwrap());
+        assert!(!root.join("source/gui").exists());
+        assert!(!root.join("source/linux/locales").exists());
+
+        let catalogs = load_gui_catalogs(&root).unwrap();
+        let page = crate::read_text_lf(root.join("ui/web/index.html")).unwrap();
+        assert!(
+            page.contains("const GUI_CATALOGS = {};"),
+            "ui/web/index.html must keep an empty GUI_CATALOGS placeholder in source control"
+        );
 
         let scripts: Vec<String> = crate::shared_frontend::collect_ui_ts_sources(&root)
             .unwrap()
@@ -1238,8 +1015,7 @@ mod tests {
         extra.push("t('Uncatalogued extracted message')".to_string());
         assert!(check_gui_coverage_with_scripts(&catalogs, &page, &extra).is_err());
 
-        check_cli_coverage(&root, &load_catalogs(&root.join("source/linux/locales")).unwrap())
-            .unwrap();
+        check_cli_coverage(&root, &load_cli_catalogs(&root).unwrap()).unwrap();
         assert!(check_gui_coverage_with_scripts(
             &catalogs,
             &page.replace("Site Manager", "Uncatalogued UI label"),
@@ -1347,20 +1123,35 @@ mod tests {
             "Español",
             "{mode} {path}",
             "SSHBoss Commander",
-            "Kerberos (GSSAPI)",
-            "SFTP (SSH)",
-            "WebDAV (HTTPS)",
-            " [{size} bytes]",
-            "[{size} bytes]",
+            "{label} · {target}",
+            "{local} ⇄ {remote}",
+            "SSH",
+            "TLS",
+            "URL",
+            "UID",
+            "GID",
+            "ACL",
+            "MD5",
+            "SHA-1",
+            "SHA-256",
+            "SHA-384",
+            "SHA-512",
+            "ETag",
+            "SOCKS4",
+            "SOCKS5",
+            "HTTP",
+            "HTTPS",
+            "UTF-8",
         ]);
-        let short_token_re = Regex::new(r"^[A-Za-z0-9_./:+-]+$").unwrap();
+        let short_token_re = Regex::new(r"^[A-Z0-9+/._:-]+$").unwrap();
         let ph_re = Regex::new(r"\{[a-z]+\}").unwrap();
-        let punct_re = Regex::new(r#"[0-9\s\[\]:'"=._/-]"#).unwrap();
+        let punct_re = Regex::new(r"[^A-Za-z]+").unwrap();
         let alpha_re = Regex::new(r"^[A-Za-z]+$").unwrap();
 
+        let unified = load_unified_catalogs(&root.join("locales")).unwrap();
         let mut leftover = Vec::new();
-        for rel_dir in ["source/linux/locales", "source/gui/locales"] {
-            let catalogs = load_catalogs(&root.join(rel_dir)).unwrap();
+        for domain in ["cli", "gui"] {
+            let catalogs = domain_catalogs(&unified, domain);
             for (locale, catalog) in &catalogs {
                 if locale == "en" {
                     continue;
@@ -1386,11 +1177,14 @@ mod tests {
                 }
             }
         }
-        assert!(leftover.is_empty(), "{:?}", &leftover[..leftover.len().min(20)]);
+        assert!(
+            leftover.is_empty(),
+            "{:?}",
+            &leftover[..leftover.len().min(20)]
+        );
 
-        // Also enforce reviewed single-word capitalized labels and sync_reason_for_page keys.
         let cap_word_re = Regex::new(r"^[A-Z][a-z]+$").unwrap();
-        let gui_catalogs = load_catalogs(&root.join("source/gui/locales")).unwrap();
+        let gui_catalogs = domain_catalogs(&unified, "gui");
         let reviewed: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::from([
             (
                 "de",
@@ -1433,7 +1227,10 @@ mod tests {
                 .map(|(k, _)| k.as_str())
                 .collect();
             let diff: Vec<&&str> = identical.difference(&allowed).collect();
-            assert!(diff.is_empty(), "{locale} unreviewed identical labels: {diff:?}");
+            assert!(
+                diff.is_empty(),
+                "{locale} unreviewed identical labels: {diff:?}"
+            );
         }
         for locale in ["de", "fr"] {
             for label in ["Sparkline", "Swap"] {
@@ -1441,8 +1238,7 @@ mod tests {
             }
         }
 
-        let service_src =
-            crate::read_text_lf(root.join("crates/sshboss-service/src/lib.rs")).unwrap();
+        let service_src = crate::shared_frontend::collect_service_sources(&root).unwrap();
         let start = service_src.find("fn sync_reason_for_page").unwrap();
         let block = &service_src[start..start + service_src[start..].find("\n}\n").unwrap()];
         let pair_re = Regex::new(r#""([^"]+)"\s*=>\s*(?:\{\s*)?"([^"]+)""#).unwrap();
@@ -1492,7 +1288,7 @@ mod tests {
         ]);
 
         let mut problems = Vec::new();
-        for (locale, catalog) in load_catalogs(&root.join("source/linux/locales")).unwrap() {
+        for (locale, catalog) in load_cli_catalogs(&root).unwrap() {
             if locale == "en" {
                 continue;
             }
@@ -1531,7 +1327,11 @@ mod tests {
                 }
             }
         }
-        assert!(problems.is_empty(), "{:?}", &problems[..problems.len().min(10)]);
+        assert!(
+            problems.is_empty(),
+            "{:?}",
+            &problems[..problems.len().min(10)]
+        );
     }
 
     #[test]
@@ -1545,7 +1345,7 @@ mod tests {
                 .map(|line| head_re.find(&line[2..]).unwrap().as_str().to_string())
                 .collect()
         };
-        let catalogs = load_catalogs(&root.join("source/linux/locales")).unwrap();
+        let catalogs = load_cli_catalogs(&root).unwrap();
         let key = catalogs["en"]
             .keys()
             .find(|k| k.starts_with("SSHBoss {version} - "))
@@ -1562,7 +1362,7 @@ mod tests {
     fn test_yes_no_prompts_offer_one_yes_letter() {
         let root = repo_root();
         let yn_re = Regex::new(r"^ \[(.)/(.)\]: $").unwrap();
-        for (locale, catalog) in load_catalogs(&root.join("source/linux/locales")).unwrap() {
+        for (locale, catalog) in load_cli_catalogs(&root).unwrap() {
             let upper = yn_re
                 .captures(&catalog[" [Y/n]: "])
                 .unwrap_or_else(|| panic!("{locale} malformed [Y/n]"));
@@ -1577,53 +1377,63 @@ mod tests {
 
     #[test]
     fn catalog_validation_rejects_mismatch_duplicates_and_untranslated_strings() {
-        let write_pair = |en: &str, es: &str| {
+        let write_pair = |en_gui: &str, es_gui: &str| {
             let dir = tempfile::tempdir().unwrap();
-            std::fs::write(dir.path().join("en.json"), en).unwrap();
-            std::fs::write(dir.path().join("es.json"), es).unwrap();
+            std::fs::write(
+                dir.path().join("en.json"),
+                format!("{{\"cli\": {{\"ok\": \"ok\"}}, \"gui\": {en_gui}}}"),
+            )
+            .unwrap();
+            std::fs::write(
+                dir.path().join("es.json"),
+                format!("{{\"cli\": {{\"ok\": \"vale\"}}, \"gui\": {es_gui}}}"),
+            )
+            .unwrap();
             dir
         };
         let d1 = write_pair(
             "{\"Hello {name}\": \"Hello {name}\"}",
             "{\"Hello {name}\": \"Hola {nombre}\"}",
         );
-        assert!(load_catalogs(d1.path()).unwrap_err().contains("Placeholder"));
+        assert!(load_unified_catalogs(d1.path())
+            .unwrap_err()
+            .contains("Placeholder"));
 
         let d2 = write_pair(
             "{\"Hello\": \"Hello\", \"Bye\": \"Bye\"}",
             "{\"Hello\": \"Hola\"}",
         );
-        assert!(load_catalogs(d2.path()).unwrap_err().contains("es"));
+        assert!(load_unified_catalogs(d2.path()).unwrap_err().contains("es"));
 
         let d3 = tempfile::tempdir().unwrap();
         std::fs::write(
             d3.path().join("en.json"),
-            "{\"Hello\": \"Hello\", \"Hello\": \"Hello\"}",
+            "{\"cli\": {\"ok\": \"ok\"}, \"gui\": {\"Hello\": \"Hello\", \"Hello\": \"Hello\"}}",
         )
         .unwrap();
-        assert!(load_catalogs(d3.path()).unwrap_err().contains("Duplicate"));
+        assert!(load_unified_catalogs(d3.path())
+            .unwrap_err()
+            .contains("Duplicate"));
 
         let d4 = tempfile::tempdir().unwrap();
-        std::fs::write(d4.path().join("en.json"), "{\"Hello\": \"Other\"}").unwrap();
-        assert!(load_catalogs(d4.path()).unwrap_err().contains("en.json"));
+        std::fs::write(
+            d4.path().join("en.json"),
+            "{\"cli\": {\"ok\": \"ok\"}, \"gui\": {\"Hello\": \"Other\"}}",
+        )
+        .unwrap();
+        assert!(load_unified_catalogs(d4.path())
+            .unwrap_err()
+            .contains("en.json"));
     }
 
     #[test]
-    fn unified_locales_match_domain_catalogs_and_round_trip_in_check_mode() {
+    fn unified_locales_round_trip_in_check_mode() {
         let root = repo_root();
-        run_build_unified_locales(&root, true).unwrap();
         run_update_translations(&root, true).unwrap();
-
-        let unified = build_unified_catalogs(&root).unwrap();
+        let unified = load_unified_catalogs(&root.join("locales")).unwrap();
         assert_eq!(
             unified.keys().map(String::as_str).collect::<BTreeSet<_>>(),
             BTreeSet::from(["de", "en", "es", "fr"])
         );
-        for (domain, rel_dir) in DOMAINS {
-            let legacy = load_catalogs(&root.join(rel_dir)).unwrap();
-            for (lang, entries) in &legacy {
-                assert_eq!(&unified[lang][*domain], entries);
-            }
-        }
     }
 }

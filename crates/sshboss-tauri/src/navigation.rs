@@ -230,7 +230,7 @@ mod tests {
     #[test]
     fn shipped_pages_do_not_open_windows_or_navigate_from_data() {
         let root = repo_root();
-        for rel in ["source/gui/web/index.html", "ui/dist/index.html"] {
+        for rel in ["ui/web/index.html", "ui/dist/index.html"] {
             let path = root.join(rel);
             if !path.exists() {
                 continue;

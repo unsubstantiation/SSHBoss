@@ -220,15 +220,39 @@ pub fn mask_rust_non_code(text: &str) -> String {
     String::from_utf8(out).expect("masked rust text preserves valid UTF-8")
 }
 
+fn newline_offsets(text: &str) -> Vec<usize> {
+    text.bytes()
+        .enumerate()
+        .filter_map(|(i, b)| (b == b'\n').then_some(i))
+        .collect()
+}
+
+fn line_at(newlines: &[usize], offset: usize) -> usize {
+    newlines.partition_point(|&nl| nl < offset) + 1
+}
+
+fn is_test_only_source_file(path: &Path) -> bool {
+    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    stem == "tests" || stem.ends_with("_tests")
+}
+
 fn test_module_line_ranges(text: &str) -> Vec<(usize, usize)> {
+    static CFG_TEST_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static MOD_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let stripped = mask_rust_non_code(text);
-    let cfg_test_re = Regex::new(r"#\s*\[\s*cfg\(\s*test\s*\)\s*\]").unwrap();
-    let mod_re =
-        Regex::new(r"\A\s*(?:#\s*\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{").unwrap();
+    let newlines = newline_offsets(&stripped);
+    let cfg_test_re =
+        CFG_TEST_RE.get_or_init(|| Regex::new(r"#\s*\[\s*cfg\(\s*test\s*\)\s*\]").unwrap());
+    let mod_re = MOD_RE.get_or_init(|| {
+        Regex::new(r"\A\s*(?:#\s*\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{")
+            .unwrap()
+    });
     let mut ranges = Vec::new();
     let bytes = stripped.as_bytes();
     for m in cfg_test_re.find_iter(&stripped) {
-        let start = stripped[..m.start()].bytes().filter(|&b| b == b'\n').count() + 1;
+        let start = line_at(&newlines, m.start());
         let Some(mod_m) = mod_re.find(&stripped[m.end()..]) else {
             continue;
         };
@@ -241,7 +265,7 @@ fn test_module_line_ranges(text: &str) -> Vec<(usize, usize)> {
             } else if b == b'}' {
                 depth -= 1;
                 if depth == 0 {
-                    let end = stripped[..abs_idx].bytes().filter(|&c| c == b'\n').count() + 1;
+                    let end = line_at(&newlines, abs_idx);
                     ranges.push((start, end));
                     break;
                 }
@@ -252,6 +276,11 @@ fn test_module_line_ranges(text: &str) -> Vec<(usize, usize)> {
 }
 
 pub fn check_crate_boundaries(root: &Path) -> Vec<Finding> {
+    static TOML_COMMENT_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static CARGO_OS_DEP_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static RUST_OS_CFG_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static RUST_OS_USE_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+
     let mut findings = Vec::new();
     let crates_dir = root.join("crates");
     let Ok(entries) = std::fs::read_dir(&crates_dir) else {
@@ -263,19 +292,25 @@ pub fn check_crate_boundaries(root: &Path) -> Vec<Finding> {
         .collect();
     crate_dirs.sort();
 
-    let toml_comment_re = Regex::new(r"(?m)#[^\n]*$").unwrap();
-    let cargo_os_dep_re = Regex::new(
-        r"(?m)^\s*(?:windows-sys|windows|jni|ndk|ndk-context|libc|nix)\s*=|^\s*\[target\.[^\]]+\.dependencies\]",
-    )
-    .unwrap();
-    let rust_os_cfg_re = Regex::new(
-        r"#\s*!\s*\[\s*cfg|#\s*\[\s*cfg(?:_attr)?\s*\([^\]]*\b(?:windows|unix|target_os|target_family)\b[^\]]*\)\s*\]",
-    )
-    .unwrap();
-    let rust_os_use_re = Regex::new(
-        r"\b(?:use|extern\s+crate)\s+(?:windows_sys|windows|jni|ndk|ndk_context|libc|nix)\b",
-    )
-    .unwrap();
+    let toml_comment_re = TOML_COMMENT_RE.get_or_init(|| Regex::new(r"(?m)#[^\n]*$").unwrap());
+    let cargo_os_dep_re = CARGO_OS_DEP_RE.get_or_init(|| {
+        Regex::new(
+            r"(?m)^\s*(?:windows-sys|windows|jni|ndk|ndk-context|libc|nix)\s*=|^\s*\[target\.[^\]]+\.dependencies\]",
+        )
+        .unwrap()
+    });
+    let rust_os_cfg_re = RUST_OS_CFG_RE.get_or_init(|| {
+        Regex::new(
+            r"#\s*!\s*\[\s*cfg|#\s*\[\s*cfg(?:_attr)?\s*\([^\]]*\b(?:windows|unix|target_os|target_family)\b[^\]]*\)\s*\]",
+        )
+        .unwrap()
+    });
+    let rust_os_use_re = RUST_OS_USE_RE.get_or_init(|| {
+        Regex::new(
+            r"\b(?:use|extern\s+crate)\s+(?:windows_sys|windows|jni|ndk|ndk_context|libc|nix)\b",
+        )
+        .unwrap()
+    });
 
     for crate_dir in crate_dirs {
         let crate_name = crate_dir.file_name().unwrap().to_string_lossy().into_owned();
@@ -285,8 +320,9 @@ pub fn check_crate_boundaries(root: &Path) -> Vec<Finding> {
         let manifest = crate_dir.join("Cargo.toml");
         if let Ok(raw) = crate::read_text_lf(&manifest) {
             let cleaned = toml_comment_re.replace_all(&raw, "");
+            let newlines = newline_offsets(&cleaned);
             for m in cargo_os_dep_re.find_iter(&cleaned) {
-                let line = cleaned[..m.start()].bytes().filter(|&b| b == b'\n').count() + 1;
+                let line = line_at(&newlines, m.start());
                 findings.push((
                     manifest.clone(),
                     line,
@@ -304,7 +340,9 @@ pub fn check_crate_boundaries(root: &Path) -> Vec<Finding> {
             continue;
         }
         for rs_path in walk_all_files(&src_dir, root) {
-            if rs_path.extension().and_then(|s| s.to_str()) != Some("rs") {
+            if rs_path.extension().and_then(|s| s.to_str()) != Some("rs")
+                || is_test_only_source_file(&rs_path)
+            {
                 continue;
             }
             if rs_path.components().any(|c| {
@@ -317,25 +355,26 @@ pub fn check_crate_boundaries(root: &Path) -> Vec<Finding> {
                 continue;
             };
             let cleaned = mask_rust_non_code(&original);
+            let newlines = newline_offsets(&cleaned);
             let test_ranges = test_module_line_ranges(&original);
             for (rule_name, re, desc) in [
                 (
                     "crate-os-cfg",
-                    &rust_os_cfg_re,
+                    rust_os_cfg_re,
                     format!(
                         "OS-specific #[cfg] in {crate_name}; isolate OS branches in sshboss-platform"
                     ),
                 ),
                 (
                     "crate-os-import",
-                    &rust_os_use_re,
+                    rust_os_use_re,
                     format!(
                         "OS-specific crate import in {crate_name}; isolate OS bindings in sshboss-platform"
                     ),
                 ),
             ] {
                 for m in re.find_iter(&cleaned) {
-                    let line = cleaned[..m.start()].bytes().filter(|&b| b == b'\n').count() + 1;
+                    let line = line_at(&newlines, m.start());
                     if test_ranges
                         .iter()
                         .any(|&(start, end)| start <= line && line <= end)
@@ -358,15 +397,18 @@ pub fn check_crate_boundaries(root: &Path) -> Vec<Finding> {
 }
 
 pub fn check_ui_transport_boundary(root: &Path) -> Vec<Finding> {
+    static RAW_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let mut findings = Vec::new();
     let ui_src = root.join("ui").join("src");
     if !ui_src.is_dir() {
         return findings;
     }
-    let raw_re = Regex::new(
-        r"(?:\bwindow\s*\.\s*fetch\s*\(|\bglobalThis\s*\.\s*fetch\s*\(|\bfetch\s*\(|\b__TAURI_INTERNALS__\b)",
-    )
-    .unwrap();
+    let raw_re = RAW_RE.get_or_init(|| {
+        Regex::new(
+            r"(?:\bwindow\s*\.\s*fetch\s*\(|\bglobalThis\s*\.\s*fetch\s*\(|\bfetch\s*\(|\b__TAURI_INTERNALS__\b)",
+        )
+        .unwrap()
+    });
     for ts_path in walk_all_files(&ui_src, root) {
         if ts_path.extension().and_then(|s| s.to_str()) != Some("ts") {
             continue;
@@ -382,6 +424,7 @@ pub fn check_ui_transport_boundary(root: &Path) -> Vec<Finding> {
             continue;
         };
         let cleaned = strip_code_comments(&raw);
+        let newlines = newline_offsets(&cleaned);
         let bytes = cleaned.as_bytes();
         for m in raw_re.find_iter(&cleaned) {
             if m.as_str().starts_with("fetch")
@@ -390,7 +433,7 @@ pub fn check_ui_transport_boundary(root: &Path) -> Vec<Finding> {
             {
                 continue;
             }
-            let line = cleaned[..m.start()].bytes().filter(|&b| b == b'\n').count() + 1;
+            let line = line_at(&newlines, m.start());
             findings.push((
                 ts_path.clone(),
                 line,
@@ -413,6 +456,11 @@ fn normalized_refusal(value: &str) -> String {
 }
 
 pub fn check_refusal_wording(root: &Path) -> Vec<Finding> {
+    static RUST_TOKEN_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static RUST_STR_CONST_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static REFUSAL_WORDING_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static REFUSAL_CMP_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+
     let mut findings = Vec::new();
     let sources = root.join("crates").join("sshboss-service").join("src");
     let Ok(entries) = std::fs::read_dir(&sources) else {
@@ -420,22 +468,32 @@ pub fn check_refusal_wording(root: &Path) -> Vec<Finding> {
     };
     let mut rust_files: Vec<PathBuf> = entries
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("rs"))
+        .filter(|p| {
+            p.is_file()
+                && p.extension().and_then(|s| s.to_str()) == Some("rs")
+                && !is_test_only_source_file(p)
+        })
         .collect();
     rust_files.sort();
 
-    let rust_token_re =
-        Regex::new(r#"(?s)//[^\n]*|/\*.*?\*/|"(?:[^"\\]|\\.)*"|'(?:\\.|[^'\\])*'"#).unwrap();
-    let rust_str_const_re = Regex::new(
-        r#"(?:pub(?:\([^)]*\))?\s+)?const\s+(\w+)\s*:\s*&str\s*=\s*"((?:[^"\\]|\\.)*)""#,
-    )
-    .unwrap();
-    let refusal_wording_re = Regex::new(
-        r"(?i)not supported|unsupported|cannot|not applicable|is not available|not allowed|refus",
-    )
-    .unwrap();
-    let refusal_cmp_re =
-        Regex::new(r"assert|\.contains\(|\.starts_with\(|\.ends_with\(|==").unwrap();
+    let rust_token_re = RUST_TOKEN_RE.get_or_init(|| {
+        Regex::new(r#"(?s)//[^\n]*|/\*.*?\*/|"(?:[^"\\]|\\.)*"|'(?:\\.|[^'\\])*'"#).unwrap()
+    });
+    let rust_str_const_re = RUST_STR_CONST_RE.get_or_init(|| {
+        Regex::new(
+            r#"(?:pub(?:\([^)]*\))?\s+)?const\s+(\w+)\s*:\s*&str\s*=\s*"((?:[^"\\]|\\.)*)""#,
+        )
+        .unwrap()
+    });
+    let refusal_wording_re = REFUSAL_WORDING_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)not supported|unsupported|cannot|not applicable|is not available|not allowed|refus",
+        )
+        .unwrap()
+    });
+    let refusal_cmp_re = REFUSAL_CMP_RE.get_or_init(|| {
+        Regex::new(r"assert|\.contains\(|\.starts_with\(|\.ends_with\(|==").unwrap()
+    });
 
     let mut spellings: BTreeMap<String, BTreeMap<String, Vec<(PathBuf, usize)>>> = BTreeMap::new();
     let mut constants: BTreeMap<String, (String, PathBuf, usize)> = BTreeMap::new();
@@ -444,12 +502,13 @@ pub fn check_refusal_wording(root: &Path) -> Vec<Finding> {
         let Ok(text) = crate::read_text_lf(&rust) else {
             continue;
         };
+        let newlines = newline_offsets(&text);
         let lines: Vec<&str> = text.split('\n').collect();
         let test_ranges = test_module_line_ranges(&text);
         let mut defined = Vec::new();
         for caps in rust_str_const_re.captures_iter(&text) {
             let m = caps.get(0).unwrap();
-            let line = text[..m.start()].bytes().filter(|&b| b == b'\n').count() + 1;
+            let line = line_at(&newlines, m.start());
             if test_ranges
                 .iter()
                 .any(|&(start, end)| start <= line && line <= end)
@@ -487,7 +546,7 @@ pub fn check_refusal_wording(root: &Path) -> Vec<Finding> {
             {
                 continue;
             }
-            let line = text[..m.start()].bytes().filter(|&b| b == b'\n').count() + 1;
+            let line = line_at(&newlines, m.start());
             if test_ranges
                 .iter()
                 .any(|&(first, last)| first <= line && line <= last)
@@ -617,14 +676,19 @@ pub fn check_cargo_lockfile(root: &Path) -> Vec<Finding> {
 }
 
 pub fn expression_problems(text: &str) -> Vec<(usize, String)> {
+    static SYNTAX_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static CHAR_SYNTAX_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let mut problems = Vec::new();
     let mut cursor = 0usize;
-    let syntax_re = Regex::new(r"\A[A-Za-z0-9_.+*/%()\[\]!<>=&|,' \t\n-]*\z").unwrap();
-    let char_syntax_re = Regex::new(r"\A[A-Za-z0-9_.+*/%()\[\]!<>=&|,' \t\n-]\z").unwrap();
+    let newlines = newline_offsets(text);
+    let syntax_re = SYNTAX_RE
+        .get_or_init(|| Regex::new(r"\A[A-Za-z0-9_.+*/%()\[\]!<>=&|,' \t\n-]*\z").unwrap());
+    let char_syntax_re = CHAR_SYNTAX_RE
+        .get_or_init(|| Regex::new(r"\A[A-Za-z0-9_.+*/%()\[\]!<>=&|,' \t\n-]\z").unwrap());
 
     while let Some(rel_start) = text[cursor..].find(EXPRESSION_OPEN) {
         let start = cursor + rel_start;
-        let line = text[..start].bytes().filter(|&b| b == b'\n').count() + 1;
+        let line = line_at(&newlines, start);
         let mut index = start + EXPRESSION_OPEN.len();
         let mut close = None;
         let mut outside = String::new();

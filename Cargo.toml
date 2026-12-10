@@ -78,6 +78,10 @@ zeroize = { version = "1.8", features = ["derive"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
+unused_imports = "deny"
+unused_must_use = "deny"
+dead_code = "deny"
+deprecated = "deny"
 
 [workspace.lints.clippy]
 dbg_macro = "warn"

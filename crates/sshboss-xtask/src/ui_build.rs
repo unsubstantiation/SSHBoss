@@ -191,7 +191,7 @@ pub fn verify_theme_css_policy(css: &str) -> Result<(), String> {
 
 /// Verify bundled `InterVariable.ttf` 4.1 digest + OpenType metadata and `theme.css` font policy.
 pub fn check_font_policy(root: &Path, require_dist: bool) -> Result<(), String> {
-    let src_font_path = root.join("source/gui/web/InterVariable.ttf");
+    let src_font_path = root.join("ui/web/InterVariable.ttf");
     let src_font = std::fs::read(&src_font_path)
         .map_err(|e| format!("failed to read {}: {e}", src_font_path.display()))?;
     let digest = sha256_hex(&src_font);
@@ -214,7 +214,7 @@ pub fn check_font_policy(root: &Path, require_dist: bool) -> Result<(), String> 
         ));
     }
 
-    let src_css_path = root.join("source/gui/web/theme.css");
+    let src_css_path = root.join("ui/web/theme.css");
     let src_css = crate::read_text_lf(&src_css_path)
         .map_err(|e| format!("failed to read {}: {e}", src_css_path.display()))?;
     verify_theme_css_policy(&src_css)?;
@@ -224,16 +224,13 @@ pub fn check_font_policy(root: &Path, require_dist: bool) -> Result<(), String> 
         let dist_font = std::fs::read(&dist_font_path)
             .map_err(|e| format!("failed to read {}: {e}", dist_font_path.display()))?;
         if src_font != dist_font {
-            return Err(
-                "ui/dist/InterVariable.ttf does not match source/gui/web/InterVariable.ttf"
-                    .to_string(),
-            );
+            return Err("ui/dist/InterVariable.ttf does not match ui/web/InterVariable.ttf".to_string());
         }
         let dist_css_path = root.join("ui/dist/theme.css");
         let dist_css = crate::read_text_lf(&dist_css_path)
             .map_err(|e| format!("failed to read {}: {e}", dist_css_path.display()))?;
         if src_css != dist_css {
-            return Err("ui/dist/theme.css does not match source/gui/web/theme.css".to_string());
+            return Err("ui/dist/theme.css does not match ui/web/theme.css".to_string());
         }
     }
     Ok(())
@@ -244,7 +241,7 @@ fn contains_script_terminator(code: &str) -> bool {
 }
 
 /// Inline `SSHBossBuildVersion`, `SSHBossCore`, and `SSHBossEditor` into
-/// `source/gui/web/index.html`.
+/// `ui/web/index.html`.
 pub fn assemble_dist_html(
     raw_html: &str,
     build_stamp: &str,
@@ -350,7 +347,7 @@ pub fn run_ui_build(root: &Path) -> Result<(), String> {
 
     let ui_root = root.join("ui");
     let dist_dir = ui_root.join("dist");
-    let legacy_web_dir = root.join("source/gui/web");
+    let web_dir = ui_root.join("web");
 
     if dist_dir.exists() {
         std::fs::remove_dir_all(&dist_dir)
@@ -406,7 +403,7 @@ pub fn run_ui_build(root: &Path) -> Result<(), String> {
     )?;
 
     for asset in ["theme.css", "icon.svg", "InterVariable.ttf"] {
-        let src = legacy_web_dir.join(asset);
+        let src = web_dir.join(asset);
         let dst = dist_dir.join(asset);
         std::fs::copy(&src, &dst).map_err(|e| {
             format!("failed to copy {} -> {}: {e}", src.display(), dst.display())
@@ -419,11 +416,13 @@ pub fn run_ui_build(root: &Path) -> Result<(), String> {
         .map_err(|e| format!("failed to read {}: {e}", core_iife_out.display()))?;
     let editor_iife_code = std::fs::read_to_string(&editor_iife_out)
         .map_err(|e| format!("failed to read {}: {e}", editor_iife_out.display()))?;
-    let raw_html = std::fs::read_to_string(legacy_web_dir.join("index.html"))
-        .map_err(|e| format!("failed to read source/gui/web/index.html: {e}"))?;
+    let raw_html = std::fs::read_to_string(web_dir.join("index.html"))
+        .map_err(|e| format!("failed to read ui/web/index.html: {e}"))?;
+    let gui_catalogs = crate::translations::load_gui_catalogs(root)?;
+    let localized_html = crate::translations::gui_page(&gui_catalogs, &raw_html)?;
 
     let dist_html = assemble_dist_html(
-        &raw_html,
+        &localized_html,
         &build_stamp,
         &iife_code,
         &editor_iife_code,
@@ -476,7 +475,7 @@ mod tests {
         check_font_policy(&root, false).expect("source font and theme.css must satisfy policy");
 
         assert!(read_opentype_windows_names(&[0, 0, 0, 0]).is_err());
-        let real_css = crate::read_text_lf(root.join("source/gui/web/theme.css")).unwrap();
+        let real_css = crate::read_text_lf(root.join("ui/web/theme.css")).unwrap();
         let polluted = format!("{real_css}\nbody {{ font-family: sans-serif; }}\n");
         assert!(verify_theme_css_policy(&polluted).is_err());
     }
@@ -484,12 +483,13 @@ mod tests {
     #[test]
     fn assemble_dist_html_embeds_typed_bundles_and_rejects_script_terminator() {
         let root = repo_root();
-        let raw_html =
-            std::fs::read_to_string(root.join("source/gui/web/index.html")).unwrap();
-        assert!(!root.join("source/gui/web/key-session.js").exists());
+        let raw_html = std::fs::read_to_string(root.join("ui/web/index.html")).unwrap();
+        assert!(!root.join("ui/web/key-session.js").exists());
         assert!(!raw_html.contains("key-session.js"));
+        let gui_catalogs = crate::translations::load_gui_catalogs(&root).unwrap();
+        let localized_html = crate::translations::gui_page(&gui_catalogs, &raw_html).unwrap();
         let assembled = assemble_dist_html(
-            &raw_html,
+            &localized_html,
             "V2026-12-06-00-00",
             "window.SSHBossCore = {};",
             "window.SSHBossEditor = {};",
@@ -499,6 +499,7 @@ mod tests {
         assert!(assembled.contains("window.SSHBossBuildVersion = \"V2026-12-06-00-00\";"));
         assert!(assembled.contains("window.SSHBossCore = {};"));
         assert!(assembled.contains("window.SSHBossEditor = {};"));
+        assert!(assembled.contains("\"Site Manager\""));
 
         assert!(assemble_dist_html(
             &raw_html,

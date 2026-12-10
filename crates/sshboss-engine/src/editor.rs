@@ -474,7 +474,7 @@ mod tests {
     fn remote_file(root: &Path, name: &str, content: &[u8]) -> PathBuf {
         let path = root.join(name);
         std::fs::write(&path, content).expect("remote file");
-        filetime::set_file_mtime(&path, filetime::FileTime::from_unix_time(1_600_000_000, 0))
+        sshboss_platform::terminal::set_local_file_mtime(&path, 1_600_000_000)
             .expect("fixed timestamp");
         path
     }

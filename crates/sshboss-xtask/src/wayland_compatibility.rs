@@ -9,7 +9,7 @@ use crate::platform_conversion::{rel_posix, walk_all_files, Finding};
 
 const SCAN_ROOTS: &[&str] = &[
     "source/linux",
-    "source/gui",
+    "ui",
     "crates/sshboss-platform",
     "automation",
     "debian",
@@ -486,7 +486,7 @@ mod tests {
             let root = tmp.path().to_path_buf();
             for d in [
                 "source/linux",
-                "source/gui",
+                "ui",
                 "crates/sshboss-platform/src",
                 "automation",
                 "debian",

@@ -23,7 +23,6 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-use filetime::FileTime;
 use sshboss_engine::filemask::mode_from_permissions_str;
 use sshboss_engine::text_mode::EolStyle;
 use sshboss_engine::script::{BatchMode, ScriptInterpreter, ScriptRunConfig};
@@ -353,7 +352,7 @@ async fn test_timestamps_survive_in_both_directions() {
 
     let local_up = tmp.path().join("up.txt");
     fs::write(&local_up, &local_payload).unwrap();
-    filetime::set_file_mtime(&local_up, FileTime::from_unix_time(when, 0)).unwrap();
+    sshboss_platform::terminal::set_local_file_mtime(&local_up, when).unwrap();
 
     let local_stamp = tmp.path().join("stamp.txt");
     let script = format!(
@@ -368,7 +367,12 @@ async fn test_timestamps_survive_in_both_directions() {
     assert!(ok, "both halves run: {out}");
     let downloaded = fs::metadata(&local_stamp).unwrap();
     assert_eq!(
-        FileTime::from_last_modification_time(&downloaded).unix_seconds(),
+        downloaded
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64,
         when,
         "the download keeps the remote stamp"
     );
@@ -407,8 +411,8 @@ async fn test_transfer_speed_append_and_preservetime_all() {
     fs::create_dir_all(&src_dir).unwrap();
     let src_file = src_dir.join("item.txt");
     fs::write(&src_file, b"dated\n").unwrap();
-    filetime::set_file_mtime(&src_file, FileTime::from_unix_time(fixed_mtime, 0)).unwrap();
-    filetime::set_file_mtime(&src_dir, FileTime::from_unix_time(fixed_mtime, 0)).unwrap();
+    sshboss_platform::terminal::set_local_file_mtime(&src_file, fixed_mtime).unwrap();
+    sshboss_platform::terminal::set_local_file_mtime(&src_dir, fixed_mtime).unwrap();
     let dated_out = tmp.path().join("dated-out");
 
     let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
@@ -431,7 +435,12 @@ async fn test_transfer_speed_append_and_preservetime_all() {
     assert_eq!(fs::read(dated_out.join("item.txt")).unwrap(), b"dated\n");
     let out_dir_meta = fs::metadata(&dated_out).unwrap();
     assert_eq!(
-        FileTime::from_last_modification_time(&out_dir_meta).unix_seconds(),
+        out_dir_meta
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64,
         fixed_mtime,
         "the downloaded tree keeps its directory stamp"
     );
@@ -821,7 +830,7 @@ async fn test_synchronize_by_checksum_sees_what_the_timestamp_hides() {
         divergent
     })
     .unwrap();
-    filetime::set_file_mtime(&local_copy, FileTime::from_unix_time(stamp, 0)).unwrap();
+    sshboss_platform::terminal::set_local_file_mtime(&local_copy, stamp).unwrap();
 
     let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
     adopt(&mut interp, Arc::clone(&sftp), tmp.path());
@@ -878,7 +887,7 @@ async fn test_synchronize_conflict_policy_and_keepuptodate() {
     fs::create_dir_all(&local).unwrap();
 
     let stamp = |path: &Path, secs: i64| {
-        filetime::set_file_mtime(path, FileTime::from_unix_time(secs, 0)).unwrap();
+        sshboss_platform::terminal::set_local_file_mtime(path, secs).unwrap();
     };
 
     let (sftp, _fp) = connect_mock(0x5b, 0x5c).await;

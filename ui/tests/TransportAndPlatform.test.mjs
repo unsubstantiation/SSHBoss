@@ -554,7 +554,7 @@ test('the page gates each Android-only bridge on the capability it needs', () =>
   // The page asks the bundle what this host can do instead of probing the
   // native bridge at each call site. A bridge that is not offered here is one
   // the host cannot serve, and the difference is explained rather than hidden.
-  const html = fs.readFileSync(path.join(repoRoot, 'source', 'gui', 'web', 'index.html'), 'utf8');
+  const html = fs.readFileSync(path.join(repoRoot, 'ui', 'web', 'index.html'), 'utf8');
   assert.match(html, /function hostCaps\(\)/, 'the page asks the bundle for capabilities');
   assert.match(html, /typeof window\.SSHBossCore\.hostCapabilities !== 'function'/);
   assert.match(html, /hostDifferenceReason/);
@@ -666,7 +666,7 @@ test('Built ui/dist/index.html boots inside Tauri IPC mode with zero HTTP calls'
  */
 function loadApprovalDecision(apiPost, preferences, confirm, t) {
   const html = fs
-    .readFileSync(path.join(repoRoot, 'source', 'gui', 'web', 'index.html'), 'utf8')
+    .readFileSync(path.join(repoRoot, 'ui', 'web', 'index.html'), 'utf8')
     .replace(/\r\n/g, '\n');
   const approvals = html.match(/async function applyDropApprovals\(send, options\) \{[\s\S]*?\n  \}\n/);
   const pane = html.match(/async function queueWithOverwriteDecision\(endpoint, payload\) \{[\s\S]*?\n  \}\n/);
@@ -748,7 +748,7 @@ test('FTP uploads require risk confirmation and separately confirm existing file
 });
 
 test('same-session WebDAV move uses explicit move operation', async () => {
-  const html = fs.readFileSync(path.join(repoRoot, 'source/gui/web/index.html'), 'utf8').replace(/\r\n/g, '\n');
+  const html = fs.readFileSync(path.join(repoRoot, 'ui/web/index.html'), 'utf8').replace(/\r\n/g, '\n');
   const match = html.match(/async function runRemoteTransfer\(moveItem\) \{[\s\S]*?\n  \}\n\n  \/\*/);
   assert.ok(match);
   const source = match[0].replace(/\n\n  \/\*$/, '');
@@ -763,7 +763,7 @@ test('same-session WebDAV move uses explicit move operation', async () => {
 });
 
 test('remote moves require separate confirmation for non-transactional and directory risks', async () => {
-  const html = fs.readFileSync(path.join(repoRoot, 'source/gui/web/index.html'), 'utf8').replace(/\r\n/g, '\n');
+  const html = fs.readFileSync(path.join(repoRoot, 'ui/web/index.html'), 'utf8').replace(/\r\n/g, '\n');
   const match = html.match(/async function runRemoteTransfer\(moveItem\) \{[\s\S]*?\n  \}\n\n  \/\*/);
   assert.ok(match);
   const source = match[0].replace(/\n\n  \/\*$/, '');
@@ -785,7 +785,7 @@ test('remote moves require separate confirmation for non-transactional and direc
 });
 
 test('SFTP remote copy requires explicit source-race confirmation', async () => {
-  const html = fs.readFileSync(path.join(repoRoot, 'source/gui/web/index.html'), 'utf8').replace(/\r\n/g, '\n');
+  const html = fs.readFileSync(path.join(repoRoot, 'ui/web/index.html'), 'utf8').replace(/\r\n/g, '\n');
   const match = html.match(/async function runRemoteTransfer\(moveItem\) \{[\s\S]*?\n  \}\n\n  \/\*/);
   assert.ok(match);
   const source = match[0].replace(/\n\n  \/\*$/, '');
@@ -806,7 +806,7 @@ test('SFTP remote copy requires explicit source-race confirmation', async () => 
 });
 
 test('WebDAV directory copy requires explicit non-snapshot confirmation', async () => {
-  const html = fs.readFileSync(path.join(repoRoot, 'source/gui/web/index.html'), 'utf8').replace(/\r\n/g, '\n');
+  const html = fs.readFileSync(path.join(repoRoot, 'ui/web/index.html'), 'utf8').replace(/\r\n/g, '\n');
   const match = html.match(/async function runRemoteTransfer\(moveItem\) \{[\s\S]*?\n  \}\n\n  \/\*/);
   assert.ok(match);
   const source = match[0].replace(/\n\n  \/\*$/, '');
@@ -826,7 +826,7 @@ test('WebDAV directory copy requires explicit non-snapshot confirmation', async 
 });
 
 test('reconnect surfaces host-key challenges instead of reporting success', async () => {
-  const html = fs.readFileSync(path.join(repoRoot, 'source/gui/web/index.html'), 'utf8').replace(/\r\n/g, '\n');
+  const html = fs.readFileSync(path.join(repoRoot, 'ui/web/index.html'), 'utf8').replace(/\r\n/g, '\n');
   const match = html.match(/async function reconnectTab\(\) \{[\s\S]*?\n  \}\n\n  \/\*/);
   assert.ok(match);
   const source = match[0].replace(/\n\n  \/\*$/, '');

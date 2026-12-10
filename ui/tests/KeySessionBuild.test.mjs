@@ -6,12 +6,12 @@ import test from 'node:test';
 import { JSDOM } from 'jsdom';
 
 const uiRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const sourceDir = path.resolve(uiRoot, '../source/gui/web');
+const sourceDir = path.join(uiRoot, 'web');
 
 test('the packaged page embeds the exact shared dialog script', () => {
   assert.ok(
     !fs.existsSync(path.join(sourceDir, 'key-session.js')),
-    'standalone source/gui/web/key-session.js must stay retired in favor of ui/src/components/key-session.ts',
+    'standalone key-session.js must stay retired in favor of ui/src/components/key-session.ts',
   );
   const sourceHtml = fs.readFileSync(path.join(sourceDir, 'index.html'), 'utf8');
   assert.ok(!sourceHtml.includes('key-session.js'));

@@ -358,7 +358,7 @@ pub fn run_desktop_prefix_smoke(args: &[String]) -> Result<(), String> {
     let prefix_s = prefix_dir.to_string_lossy().into_owned();
     let prebuilt_ready = file_is_executable(Path::new("target/release/sshboss-gui"))
         && file_is_executable(Path::new("target/release/sshboss-xtask"))
-        && Path::new("source/gui/web/index.html").is_file();
+        && Path::new("ui/web/index.html").is_file();
 
     if mode == "make" {
         let mut make_cmd = Command::new("make");
