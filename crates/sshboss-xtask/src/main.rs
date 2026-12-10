@@ -69,6 +69,7 @@ Subcommands:
   check-workflow-load [<REPO_ROOT>]
   check-xml-schema [--require-xmllint] [--root <DIR>]
   ui-build [--root <DIR>]
+  tauri <ARGS...>
   check-font-policy [--require-dist] [--root <DIR>]
 "
 }
@@ -561,6 +562,10 @@ fn run(args: &[String]) -> i32 {
                 i += 1;
             }
             result_to_code(ui_build::run_ui_build(&root))
+        }
+        "tauri" => {
+            let root = repo_root();
+            result_to_code(ui_build::run_tauri_cli(&root, rest))
         }
         "check-font-policy" => {
             let mut root = repo_root();

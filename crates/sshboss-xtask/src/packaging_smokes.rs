@@ -663,7 +663,14 @@ pub fn run_debian_lifecycle_smoke(args: &[String]) -> Result<(), String> {
 }
 
 pub fn run_windows_explorer_smoke(args: &[String]) -> Result<(), String> {
-    let exe = parse_binary_arg("windows-explorer-smoke", args)?;
+    let exe_arg = parse_binary_arg("windows-explorer-smoke", args)?;
+    let exe = if exe_arg.is_relative() {
+        std::env::current_dir()
+            .map_err(|e| format!("resolve cwd: {e}"))?
+            .join(exe_arg)
+    } else {
+        exe_arg
+    };
     if !exe.is_file() {
         return Err(format!("GUI binary not found: {}", exe.display()));
     }

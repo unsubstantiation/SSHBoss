@@ -355,7 +355,11 @@ pub fn probe_webview_debugging_with<W: Write>(
 }
 
 pub fn run_probe_webview_debugging_cli(args: &[String]) -> Result<(), String> {
-    let mut tauri_dir = PathBuf::from(".");
+    let mut tauri_dir = if Path::new("gen/android").exists() {
+        PathBuf::from(".")
+    } else {
+        crate::repo_root().join("crates/sshboss-tauri")
+    };
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {

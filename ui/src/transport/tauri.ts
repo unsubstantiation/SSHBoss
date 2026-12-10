@@ -6,8 +6,30 @@ import type {
 } from '../types/api.js';
 import { TransportError, type TransportClient } from './client.js';
 
+export interface TauriWindowMetadata {
+  currentWindow?: {
+    label?: unknown;
+  };
+}
+
 export interface TauriInternalsLike {
   invoke<T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T>;
+  metadata?: TauriWindowMetadata;
+}
+
+/**
+ * Read the current Tauri window label from `__TAURI_INTERNALS__.metadata`, or
+ * return `null` when unavailable. Kept inside `ui/src/transport/` so the
+ * shell-internals boundary remains enforced in one place.
+ */
+export function readTauriWindowLabel(host: unknown = globalThis): string | null {
+  try {
+    const candidate = host as { __TAURI_INTERNALS__?: TauriInternalsLike } | null | undefined;
+    const label = candidate?.__TAURI_INTERNALS__?.metadata?.currentWindow?.label;
+    return typeof label === 'string' && label ? label : null;
+  } catch {
+    return null;
+  }
 }
 
 interface ErrorPayload {

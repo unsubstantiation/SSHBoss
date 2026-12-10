@@ -273,7 +273,7 @@ pub mod commands {
         // the terminal from the window's own label, so a window cannot end up
         // showing a shell another window is already drawing.
         // The page usually reads its window's own label from the Tauri JS
-        // internals (see the terminalWindowLabel shim in sshboss-xtask ui_build.rs).
+        // internals (see terminalWindowLabel in ui/src/platform/page-bridge.ts).
         // That path depends on the internals' shape, so the label is also
         // injected before any page script runs; terminalWindowId() in the page
         // prefers the shim and falls back to this. The label is reduced to

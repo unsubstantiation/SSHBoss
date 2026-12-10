@@ -7,27 +7,48 @@ import { JSDOM } from 'jsdom';
 
 const uiRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sourceDir = path.resolve(uiRoot, '../source/gui/web');
-const source = fs.readFileSync(path.join(sourceDir, 'key-session.js'), 'utf8');
 
 test('the packaged page embeds the exact shared dialog script', () => {
+  assert.ok(
+    !fs.existsSync(path.join(sourceDir, 'key-session.js')),
+    'standalone source/gui/web/key-session.js must stay retired in favor of ui/src/components/key-session.ts',
+  );
+  const sourceHtml = fs.readFileSync(path.join(sourceDir, 'index.html'), 'utf8');
+  assert.ok(!sourceHtml.includes('key-session.js'));
+
+  const coreIife = fs.readFileSync(path.join(uiRoot, 'dist/sshboss-core.iife.js'), 'utf8');
   const page = fs.readFileSync(path.join(uiRoot, 'dist/index.html'), 'utf8');
-  assert.ok(page.includes(source));
+  assert.ok(page.includes(coreIife));
   assert.ok(!page.includes('<script src="key-session.js"></script>'));
-  assert.equal(page.split('window.SSHBossKeySession = {').length - 1, 1);
+  assert.ok(coreIife.includes('createKeySessionController'));
 });
 
-test('controller instances keep import scan state private and expose only dialog actions', () => {
-  const dom = new JSDOM('<!doctype html>', { runScripts: 'outside-only' });
-  dom.window.eval(source);
-  const factory = dom.window.SSHBossKeySession.create;
-  const first = factory({});
-  const second = factory({});
-  assert.deepEqual(Object.keys(first).sort(), [
-    'exportKeySession', 'importKeySession', 'keyImportFileChanged',
-    'openKeySessionExport', 'openKeySessionImport', 'scanKeySessionBackup',
-    'setKeyExportSelection', 'setKeyImportSelection',
-  ].sort());
+test('controller instances keep import scan state private and expose only dialog actions', async () => {
+  const { SSHBossKeySession } = await import('../dist/sshboss-core.mjs');
+  const first = SSHBossKeySession.create({});
+  const second = SSHBossKeySession.create({});
+  assert.deepEqual(
+    Object.keys(first).sort(),
+    [
+      'exportKeySession',
+      'importKeySession',
+      'keyImportFileChanged',
+      'openKeySessionExport',
+      'openKeySessionImport',
+      'scanKeySessionBackup',
+      'setKeyExportSelection',
+      'setKeyImportSelection',
+    ].sort(),
+  );
   assert.notEqual(first.scanKeySessionBackup, second.scanKeySessionBackup);
   assert.equal(first.keyImportScanState, undefined);
+
+  const coreIife = fs.readFileSync(path.join(uiRoot, 'dist/sshboss-core.iife.js'), 'utf8');
+  const dom = new JSDOM(`<!doctype html><script>${coreIife}</script>`, {
+    runScripts: 'dangerously',
+  });
+  assert.equal(typeof dom.window.SSHBossKeySession?.create, 'function');
+  assert.equal(typeof dom.window.SSHBossCore?.terminalWindowLabel, 'function');
+  assert.equal(typeof dom.window.SSHBossCore?.localRootSwitcher, 'function');
   dom.window.close();
 });
