@@ -296,14 +296,17 @@ export interface MonitorGpu {
   percent: number | null;
   memory_used_bytes: number | null;
   memory_total_bytes: number | null;
+  vram_percent?: number | null;
   power_watts: number | null;
   power_limit_watts: number | null;
   temperature_c: number | null;
   temperature_limit_c: number | null;
+  thermal_fill_percent?: number | null;
   temperature_sensor: string;
   driver: string;
   pcie_generation: number | null;
   pcie_width: number | null;
+  pcie_quality_percent?: number | null;
 }
 export interface MonitorSwap {
   total_bytes: number;
@@ -316,6 +319,8 @@ export interface MonitorNetwork {
   tx_bytes_total: number;
   rx_bytes_per_sec: number | null;
   tx_bytes_per_sec: number | null;
+  rx_rate_text?: string;
+  tx_rate_text?: string;
 }
 export type MonitorMetricParse = 'number' | 'regex' | 'text';
 export type MonitorMetricDisplay = 'sparkline' | 'big_number' | 'text';
@@ -349,7 +354,10 @@ export interface MonitorSnapshot {
   swap?: MonitorSwap | null;
   network?: MonitorNetwork | null;
   disks: MonitorDisk[];
+  disk_max_percent?: number | null;
   gpus: MonitorGpu[];
+  gpu_mean_percent?: number | null;
+  gpu_total_power_watts?: number | null;
   cuda_version: string;
   custom?: MonitorCustomReading[];
   warnings: string[];
@@ -368,6 +376,7 @@ export interface MonitorSample {
   snapshot: MonitorSnapshot | null;
   consecutive_failures?: number;
   outage_since_ms?: number | null;
+  outage_duration_text?: string | null;
   outage?: boolean;
   outage_started?: boolean;
   recovered?: boolean;

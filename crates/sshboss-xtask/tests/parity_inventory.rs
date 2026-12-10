@@ -928,7 +928,7 @@ fn test_the_monitor_module_own_cases_are_registered_and_every_one_is_cited() {
     let tail = &module[module.find("#[cfg(test)]").unwrap()..];
     let re = Regex::new(r"#\[test\]\s+fn (\w+)\(").unwrap();
     let mut declared: Vec<String> = re.captures_iter(tail).map(|c| c[1].to_string()).collect();
-    assert_eq!(declared.len(), 10);
+    assert_eq!(declared.len(), 11);
     declared.sort();
 
     let inventory = load_inventory();

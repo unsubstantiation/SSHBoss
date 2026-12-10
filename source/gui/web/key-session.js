@@ -3,26 +3,6 @@
 window.SSHBossKeySession = {
   create({ $, t, state, openModal, apiPost, loadLocal, loadSessions,
     refreshSshKeyVaultPicker, readFileAsArrayBuffer, bytesToBase64 }) {
-    function startsWithMagic(bytes, magic) {
-      if (bytes.length < magic.length) return false;
-      for (let i = 0; i < magic.length; i++) {
-        if (bytes[i] !== magic[i]) return false;
-      }
-      return true;
-    }
-    const KEY_SESSION_MAGIC = [83, 83, 72, 66, 86, 76, 84, 50]; // 'SSHBVLT2' 
-    function siteSubline(site) {
-      const proto = site.protocol || 'sftp';
-      if (proto === 'local') {
-        const left = site.local_dir || '';
-        const right = site.other_local_dir || '';
-        return left && right ? 'local · ' + left + ' ↔ ' + right : (left ? 'local · ' + left : 'local');
-      }
-      const host = site.host || '';
-      const port = site.port ? ':' + site.port : '';
-      const user = site.username ? site.username + '@' : '';
-      return host ? proto + '://' + user + host + port : proto;
-    }
     function renderKeySessionRows(list, entries, emptyText) {
       list.innerHTML = '';
       if (!entries.length) {
@@ -47,7 +27,7 @@ window.SSHBossKeySession = {
         const detail = document.createElement('span');
         detail.className = 'hint';
         detail.style.marginLeft = 'auto';
-        const bits = [siteSubline(entry)];
+        const bits = [entry.subline || entry.protocol || 'sftp'];
         if (entry.has_password) bits.push(t('Password'));
         if (entry.has_key_passphrase) bits.push(t('Key password'));
         if (entry.has_ssh_key) bits.push(t('SSH key'));
@@ -77,24 +57,15 @@ window.SSHBossKeySession = {
       list.innerHTML = '';
       openModal('keySessionExportModal');
       await loadSessions();
-      const entries = (state.sessions || []).map(site => ({
+      const summary = await apiPost('/api/vault/summarize-sessions', { sessions: state.sessions || [] });
+      const sessions = (summary && Array.isArray(summary.sessions)) ? summary.sessions : (state.sessions || []);
+      const entries = sessions.map(site => ({
         name: site.name,
+        subline: site.subline,
         protocol: site.protocol,
-        host: site.host,
-        port: site.port,
-        username: site.username,
-        local_dir: site.local_dir || '',
-        other_local_dir: site.other_local_dir || '',
-        has_password: !!(site.has_password || site.has_proxy_password || site.has_tunnel_password),
-        has_key_passphrase: !!(site.has_key_passphrase || site.has_tunnel_passphrase),
-        has_ssh_key: !!(
-          site.private_key ||
-          site.keyfile ||
-          site.tunnel_private_key ||
-          site.sshboss_public_key_file ||
-          site.sshboss_tunnel_public_key_file ||
-          (site.tunnel && site.tunnel.keyfile)
-        ),
+        has_password: !!(site.export_has_password ?? site.has_password),
+        has_key_passphrase: !!(site.export_has_key_passphrase ?? site.has_key_passphrase),
+        has_ssh_key: !!(site.export_has_ssh_key ?? site.has_ssh_key),
       }));
       renderKeySessionRows(list, entries, t('There are no saved sessions to export.'));
     }
@@ -157,11 +128,13 @@ window.SSHBossKeySession = {
       $('keyImportVaultKeys').textContent = '';
       try {
         const { bytes, base64 } = await readKeyImportBackup();
-        const encrypted = startsWithMagic(bytes, KEY_SESSION_MAGIC);
         bytes.fill(0);
-        if (encrypted && !password) {
-          $('keyImportStatus').textContent = t('This is an encrypted backup. Enter its password, then choose Read backup.');
-          return;
+        if (!password) {
+          const inspected = await apiPost('/api/vault/inspect-backup', { data_base64: base64 });
+          if (inspected && inspected.encrypted) {
+            $('keyImportStatus').textContent = t('This is an encrypted backup. Enter its password, then choose Read backup.');
+            return;
+          }
         }
         const data = await apiPost('/api/vault/scan', { password, data_base64: base64 });
         if (!data || !data.success) { $('keyImportStatus').textContent = data && data.error || t('The backup could not be read.'); return; }

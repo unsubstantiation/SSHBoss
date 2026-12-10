@@ -575,9 +575,10 @@ export class ServerMonitor {
       title.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); detail(); } });
     }
     card.append(header);
-    if (outage && sample?.outage_since_ms) {
+    if (outage && (sample?.outage_duration_text || sample?.outage_since_ms)) {
+      const duration = sample.outage_duration_text ?? formatDuration(Date.now() - (sample.outage_since_ms ?? Date.now()));
       card.append(this.element('p', 'monitor-outage-strip', this.t('Offline for {duration}: {error}', {
-        duration: formatDuration(Date.now() - sample.outage_since_ms), error: sample.error || this.t('No error reported'),
+        duration, error: sample.error || this.t('No error reported'),
       })));
     } else if (sample?.error) card.append(this.element('p', 'monitor-error', sample.error));
     if (paused) card.append(this.element('p', 'hint', this.t('Monitoring paused for this server.')));
@@ -601,7 +602,9 @@ export class ServerMonitor {
         ? `${formatBytes(snapshot.swap.used_bytes)} / ${formatBytes(snapshot.swap.total_bytes)}` : this.t('Unavailable'), undefined, history.swap));
     }
     if (this.enabled(id, 'disk')) {
-      const diskPercent = snapshot.disks.length ? Math.max(...snapshot.disks.map(disk => disk.percent)) : null;
+      const diskPercent = snapshot.disk_max_percent !== undefined
+        ? snapshot.disk_max_percent
+        : (snapshot.disks.length ? Math.max(...snapshot.disks.map(disk => disk.percent)) : null);
       card.append(this.metric('Disk', diskPercent, snapshot.disks.length ? this.t('Fullest of {count} mounts', { count: snapshot.disks.length }) : this.t('Unavailable'), undefined, history.disk));
     }
     if (this.enabled(id, 'load')) {
@@ -611,18 +614,29 @@ export class ServerMonitor {
     }
     if (this.enabled(id, 'net')) {
       const network = snapshot.network;
-      card.append(this.scalarMetric('Net in', formatBitsPerSec(network?.rx_bytes_per_sec ?? null), history.net_in,
+      const rxText = network?.rx_rate_text || formatBitsPerSec(network?.rx_bytes_per_sec ?? null);
+      const txText = network?.tx_rate_text || formatBitsPerSec(network?.tx_bytes_per_sec ?? null);
+      card.append(this.scalarMetric('Net in', rxText, history.net_in,
         network ? this.t('Total received: {bytes}', { bytes: formatBytes(network.rx_bytes_total) }) : this.t('Unavailable')));
-      card.append(this.scalarMetric('Net out', formatBitsPerSec(network?.tx_bytes_per_sec ?? null), history.net_out,
+      card.append(this.scalarMetric('Net out', txText, history.net_out,
         network ? this.t('Total sent: {bytes}', { bytes: formatBytes(network.tx_bytes_total) }) : this.t('Unavailable')));
     }
     const gpus = snapshot.gpus;
     if (this.enabled(id, 'gpu')) {
-      const usages = gpus.map(gpu => gpu.percent).filter((n): n is number => n !== null);
-      const gpuPercent = usages.length ? usages.reduce((sum, n) => sum + n, 0) / usages.length : null;
+      const gpuPercent = snapshot.gpu_mean_percent !== undefined
+        ? snapshot.gpu_mean_percent
+        : (() => {
+            const usages = gpus.map(gpu => gpu.percent).filter((n): n is number => n !== null);
+            return usages.length ? usages.reduce((sum, n) => sum + n, 0) / usages.length : null;
+          })();
       card.append(this.metric('GPU', gpuPercent, gpus.length ? this.t('{count} GPUs · mean reported usage', { count: gpus.length }) : this.t('No GPU telemetry'), undefined, history.gpu));
-      const power = gpus.map(gpu => gpu.power_watts).filter((n): n is number => n !== null);
-      if (power.length) card.append(this.element('p', 'monitor-power', this.t('GPU power: {watts} W reported', { watts: power.reduce((sum, n) => sum + n, 0).toFixed(1) })));
+      const totalPower = snapshot.gpu_total_power_watts !== undefined
+        ? snapshot.gpu_total_power_watts
+        : (() => {
+            const power = gpus.map(gpu => gpu.power_watts).filter((n): n is number => n !== null);
+            return power.length ? power.reduce((sum, n) => sum + n, 0) : null;
+          })();
+      if (totalPower !== null) card.append(this.element('p', 'monitor-power', this.t('GPU power: {watts} W reported', { watts: totalPower.toFixed(1) })));
     }
     for (const reading of snapshot.custom ?? []) card.append(this.customReading(reading, history));
     if (!this.overview) this.renderDetail(card, snapshot, id);
@@ -738,7 +752,7 @@ export class ServerMonitor {
     const header = this.element('div', 'monitor-gpu-heading');
     header.append(this.element('strong', '', `${gpu.vendor} ${gpu.index} · ${gpu.name || this.t('GPU')}`));
     if (gpu.pcie_generation !== null && gpu.pcie_width !== null) {
-      const quality = pcieQuality(gpu.pcie_generation, gpu.pcie_width);
+      const quality = gpu.pcie_quality_percent !== undefined ? gpu.pcie_quality_percent : pcieQuality(gpu.pcie_generation, gpu.pcie_width);
       const link = this.element('span', 'monitor-pcie', `PCIe Gen${gpu.pcie_generation} ×${gpu.pcie_width}`);
       link.style.color = `hsl(${quality ?? 0} 65% 55%)`;
       link.title = this.t('Current link quality heuristic; the device maximum is not reported.');
@@ -746,11 +760,12 @@ export class ServerMonitor {
     }
     card.append(header);
     card.append(this.metric('GPU', gpu.percent, gpu.driver ? `${this.t('Driver')} ${gpu.driver}` : this.t('Driver unavailable')));
-    if (!this.compact) card.append(this.metric('VRAM', memoryPercent(gpu.memory_used_bytes, gpu.memory_total_bytes),
+    const vramPct = gpu.vram_percent !== undefined ? gpu.vram_percent : memoryPercent(gpu.memory_used_bytes, gpu.memory_total_bytes);
+    if (!this.compact) card.append(this.metric('VRAM', vramPct,
       gpu.memory_used_bytes !== null && gpu.memory_total_bytes !== null ? `${formatBytes(gpu.memory_used_bytes)} / ${formatBytes(gpu.memory_total_bytes)}` : this.t('Unavailable')));
     const temperature = this.element('p', 'monitor-gpu-stat', `${this.t('Temperature')} (${this.t(gpu.temperature_sensor)}): ${gpu.temperature_c === null ? this.t('N/A') : `${gpu.temperature_c.toFixed(1)} °C`}${gpu.temperature_limit_c === null ? '' : ` / ${gpu.temperature_limit_c} °C`}`);
     card.append(temperature);
-    const fill = thermalFill(gpu.temperature_c, gpu.temperature_limit_c);
+    const fill = gpu.thermal_fill_percent !== undefined ? gpu.thermal_fill_percent : thermalFill(gpu.temperature_c, gpu.temperature_limit_c);
     if (fill !== null) {
       const track = this.element('div', 'monitor-meter monitor-thermal');
       track.setAttribute('role', 'img');
@@ -879,12 +894,17 @@ export class ServerMonitor {
     push('cpu', snapshot.cpu.percent);
     push('mem', snapshot.memory?.percent);
     push('swap', snapshot.swap?.percent);
-    push('disk', snapshot.disks.length ? Math.max(...snapshot.disks.map(disk => disk.percent)) : null);
+    push('disk', snapshot.disk_max_percent !== undefined ? snapshot.disk_max_percent : (snapshot.disks.length ? Math.max(...snapshot.disks.map(disk => disk.percent)) : null));
     push('load', snapshot.load_average[0]);
     push('net_in', snapshot.network?.rx_bytes_per_sec);
     push('net_out', snapshot.network?.tx_bytes_per_sec);
-    const usages = snapshot.gpus.map(gpu => gpu.percent).filter((n): n is number => n !== null);
-    push('gpu', usages.length ? usages.reduce((sum, n) => sum + n, 0) / usages.length : null);
+    const gpuMean = snapshot.gpu_mean_percent !== undefined
+      ? snapshot.gpu_mean_percent
+      : (() => {
+          const usages = snapshot.gpus.map(gpu => gpu.percent).filter((n): n is number => n !== null);
+          return usages.length ? usages.reduce((sum, n) => sum + n, 0) / usages.length : null;
+        })();
+    push('gpu', gpuMean);
     for (const reading of snapshot.custom ?? []) push(`custom:${reading.id}`, reading.value);
   }
 

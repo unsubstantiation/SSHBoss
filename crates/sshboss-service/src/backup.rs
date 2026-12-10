@@ -412,6 +412,20 @@ impl CommanderService {
                 .sites
                 .iter()
                 .map(|candidate| {
+                    let other_local_dir = candidate
+                        .site
+                        .extra_fields
+                        .get("other_local_dir")
+                        .cloned()
+                        .unwrap_or_default();
+                    let subline = crate::commander_logic::format_site_subline(
+                        candidate.site.protocol.as_str(),
+                        &candidate.site.host,
+                        candidate.site.port,
+                        &candidate.site.username,
+                        &candidate.site.local_directory,
+                        &other_local_dir,
+                    );
                     json!({
                         "name": candidate.site.name,
                         "exists_in_store": existing_names.contains(&candidate.site.name),
@@ -420,7 +434,8 @@ impl CommanderService {
                         "port": candidate.site.port,
                         "username": candidate.site.username,
                         "local_dir": candidate.site.local_directory,
-                        "other_local_dir": candidate.site.extra_fields.get("other_local_dir").cloned().unwrap_or_default(),
+                        "other_local_dir": other_local_dir,
+                        "subline": subline,
                         "has_password": candidate.site.password.as_ref().is_some_and(|p| !p.is_empty())
                             || candidate.site.proxy_password.as_ref().is_some_and(|p| !p.is_empty())
                             || (candidate.site.tunnel.enabled
@@ -449,6 +464,57 @@ impl CommanderService {
         match result {
             Ok(reply) => reply,
             Err(reply) => reply,
+        }
+    }
+
+    /// Inspects the backup header (magic marker) in Rust without attempting to
+    /// decrypt or scan entries, so the UI knows whether an encryption password
+    /// is required before invoking `/api/vault/scan`.
+    pub(super) fn handle_inspect_key_session_backup(&self, mut body: Value) -> ApiReply {
+        let result = (|| -> Result<ApiReply, ApiReply> {
+            let encoded = body.get("data_base64").and_then(Value::as_str).unwrap_or("");
+            if encoded.len() > 22 * 1024 * 1024 {
+                return Err(api_error(413, "The key/session backup exceeds the 16 MiB limit."));
+            }
+            let bytes = zeroize::Zeroizing::new(
+                BASE64_STD
+                    .decode(encoded.as_bytes())
+                    .map_err(|_| api_error(400, "The selected file is not valid base64 data."))?,
+            );
+            let encrypted = offlineotp_vault::is_encrypted_backup(&bytes);
+            Ok(ApiReply {
+                status: 200,
+                payload: json!({
+                    "success": true,
+                    "encrypted": encrypted,
+                }),
+            })
+        })();
+        zeroize_json_secret_fields(&mut body, &["data_base64"]);
+        match result {
+            Ok(reply) => reply,
+            Err(reply) => reply,
+        }
+    }
+
+    /// Summarizes session objects for the export tick-list (`subline`,
+    /// `export_has_password`, `export_has_key_passphrase`, `export_has_ssh_key`).
+    pub(super) fn handle_summarize_vault_sessions(&self, body: Value) -> ApiReply {
+        let sessions = body
+            .get("sessions")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let summarized: Vec<Value> = sessions
+            .into_iter()
+            .map(crate::commander_logic::enrich_gui_session_export_summary)
+            .collect();
+        ApiReply {
+            status: 200,
+            payload: json!({
+                "success": true,
+                "sessions": summarized,
+            }),
         }
     }
 

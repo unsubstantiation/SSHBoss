@@ -93,12 +93,18 @@ impl TabRuntime {
         let protocol = self.spec.as_ref().map(|s| s.session.protocol.as_str().to_string()).unwrap_or_else(|| {
             redacted.get("protocol").and_then(|v| v.as_str()).unwrap_or("").to_string()
         });
+        let can_install_ssh_key = crate::commander_logic::can_install_ssh_key_for_protocol(
+            self.connected,
+            self.is_local,
+            &protocol,
+        );
         json!({
             "id": self.id,
             "name": self.name,
             "connected": self.connected,
             "is_local": self.is_local,
             "is_desktop": is_desktop,
+            "can_install_ssh_key": can_install_ssh_key,
             "protocol": protocol,
             "session": redacted,
             "remote_dir": if self.is_local { &self.other_local_dir } else { &self.remote_dir },
@@ -253,7 +259,7 @@ pub fn stored_site_to_gui_json(site: &StoredSite) -> Value {
     if let Some(kms) = site.extra_fields.get("s3_sse_kms_key_id") {
         obj.entry("s3_kms_key").or_insert_with(|| json!(kms));
     }
-    Value::Object(obj)
+    crate::commander_logic::enrich_gui_session_export_summary(Value::Object(obj))
 }
 
 fn str_field(obj: &Value, keys: &[&str]) -> String {

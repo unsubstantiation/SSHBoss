@@ -109,6 +109,7 @@ const DOTNET_CSPROJ: &str = r#"<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0</TargetFramework>
+    <RollForward>LatestMajor</RollForward>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
@@ -118,17 +119,31 @@ const DOTNET_CSPROJ: &str = r#"<Project Sdk="Microsoft.NET.Sdk">
 
 const DOTNET_PROGRAM_CS: &str = r#"using System;
 using System.Text.Json;
+using System.Threading;
 using SshBoss.Automation;
 
 public static class Program
 {
+    private static AutomationReply SendWhenReady(string configDir, string method, string path, string bodyJson = "null")
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(60);
+        while (true)
+        {
+            var reply = AutomationClient.Send(configDir, method, path, bodyJson);
+            if (reply.Status != 503 || DateTime.UtcNow > deadline) return reply;
+            Thread.Sleep(500);
+        }
+    }
+
     public static int Main(string[] args)
     {
-        var status = AutomationClient.Send(args[0], "GET", "/api/status");
+        try
+        {
+        var status = SendWhenReady(args[0], "GET", "/api/status");
         Console.WriteLine("status=" + status.Status);
         if (status.Status != 200 || status.PayloadJson.Length == 0) { return 1; }
 
-        var vault = AutomationClient.Send(args[0], "GET", "/api/vault/status");
+        var vault = SendWhenReady(args[0], "GET", "/api/vault/status");
         using var document = JsonDocument.Parse(vault.PayloadJson);
         if (!document.RootElement.TryGetProperty("payload", out var payload)) {
             Console.WriteLine("envelope=" + vault.PayloadJson);
@@ -151,7 +166,7 @@ public static class Program
                 initial_dir = "/",
             },
         };
-        var open = AutomationClient.Send(args[0], "POST", "/api/tabs/open", JsonSerializer.Serialize(session));
+        var open = SendWhenReady(args[0], "POST", "/api/tabs/open", JsonSerializer.Serialize(session));
         Console.WriteLine("open=" + open.Status);
         if (open.Status != 200) { Console.WriteLine("payload=" + open.PayloadJson); return 1; }
         using var opened = JsonDocument.Parse(open.PayloadJson);
@@ -163,7 +178,7 @@ public static class Program
             return 1;
         }
         var tabId = tabIdValue.GetInt64();
-        var list = AutomationClient.Send(args[0], "GET", "/api/remote/list?tab=" + tabId + "&path=%2F");
+        var list = SendWhenReady(args[0], "GET", "/api/remote/list?tab=" + tabId + "&path=%2F");
         Console.WriteLine("list=" + list.Status);
         if (list.Status != 200) { Console.WriteLine("payload=" + list.PayloadJson); return 1; }
         using var listed = JsonDocument.Parse(list.PayloadJson);
@@ -183,6 +198,12 @@ public static class Program
         var close = AutomationClient.Send(args[0], "POST", "/api/tabs/close", "{\"tab\":" + tabId + "}");
         Console.WriteLine("close=" + close.Status);
         return close.Status == 200 ? 0 : 1;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine(ex.ToString());
+            return 2;
+        }
     }
 }
 "#;
@@ -463,12 +484,12 @@ fn run_automation_inner(
     fs::write(project_dir.join("Program.cs"), DOTNET_PROGRAM_CS)
         .map_err(|e| format!("write Program.cs: {e}"))?;
 
-    let dotnet_st = Command::new("dotnet")
+    let csproj_path = project_dir.join("automation-client.csproj");
+    let dotnet_out = Command::new("dotnet")
         .args([
             "run",
-            "--nologo",
             "--project",
-            &project_dir.to_string_lossy(),
+            &csproj_path.to_string_lossy(),
             "--configuration",
             "Release",
             "--",
@@ -476,12 +497,22 @@ fn run_automation_inner(
             &fixture_port.to_string(),
             &working_dir.to_string_lossy(),
         ])
-        .status()
+        .output()
         .map_err(|e| format!("spawn dotnet run: {e}"))?;
-    if !dotnet_st.success() {
-        let code = dotnet_st.code().unwrap_or(1);
+    let dotnet_stdout = String::from_utf8_lossy(&dotnet_out.stdout);
+    let dotnet_stderr = String::from_utf8_lossy(&dotnet_out.stderr);
+    if !dotnet_stdout.trim().is_empty() {
+        println!("{}", dotnet_stdout.trim_end());
+    }
+    if !dotnet_stderr.trim().is_empty() {
+        eprintln!("{}", dotnet_stderr.trim_end());
+    }
+    if !dotnet_out.status.success() {
+        let code = dotnet_out.status.code().unwrap_or(1);
         return Err(format!(
-            "The .NET client exited {code} without seeing the vault and the WebDAV session it expected; see the status=, vault=, open=, list=, entries= and close= lines above."
+            "The .NET client exited {code} without seeing the vault and the WebDAV session it expected; stdout={} stderr={}",
+            dotnet_stdout.trim(),
+            dotnet_stderr.trim()
         ));
     }
 
