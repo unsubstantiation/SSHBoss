@@ -2271,6 +2271,26 @@ fn execute_local_item_with_flags(
     )
 }
 
+#[cfg(test)]
+fn execute_local_item(
+    source: &Path,
+    target: &Path,
+    move_item: bool,
+    policy: ConflictPolicy,
+    cancel: &AtomicBool,
+    progress: &ProgressCallback,
+) -> Result<(), String> {
+    execute_local_item_with_flags(
+        source,
+        target,
+        move_item,
+        policy,
+        &TransferFlags::default(),
+        cancel,
+        progress,
+    )
+}
+
 fn local_copy_recursive_with_flags(
     source: &Path,
     target: &Path,

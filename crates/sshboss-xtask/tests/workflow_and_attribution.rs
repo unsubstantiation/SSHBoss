@@ -1053,8 +1053,7 @@ fn test_the_decision_it_sends_is_one_the_service_accepts() {
         root.join("crates/sshboss-xtask/src/android_emulator_cases.rs"),
     )
     .unwrap();
-    let service =
-        sshboss_xtask::read_text_lf(root.join("crates/sshboss-service/src/lib.rs")).unwrap();
+    let service = sshboss_xtask::shared_frontend::collect_service_sources(&root).unwrap();
     assert!(harness.contains("\"/api/transfer/conflict-decision\""));
     assert!(harness.contains("\"operation_id\": op_id"));
     assert!(harness.contains("\"decision\": \"cancel\""));
@@ -1068,8 +1067,7 @@ fn test_the_decision_it_sends_is_one_the_service_accepts() {
 
 #[test]
 fn test_a_destination_that_exists_is_answered_202_not_409() {
-    let service =
-        sshboss_xtask::read_text_lf(repo_root().join("crates/sshboss-service/src/lib.rs")).unwrap();
+    let service = sshboss_xtask::shared_frontend::collect_service_sources(&repo_root()).unwrap();
     assert!(service.contains("\"pending_conflict_operation\": op_id"));
     assert!(Regex::new(
         r#"ApiReply \{ status: 202, payload: json!\(\{"success": true, "pending_conflict_operation""#

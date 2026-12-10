@@ -3027,7 +3027,7 @@ fn test_the_synchronize_acknowledgement_is_pinned() {
     let engine = read_repo("crates/sshboss-engine/src/transfer.rs");
     let service = format!(
         "{}\n{}",
-        read_repo("crates/sshboss-service/src/lib.rs"),
+        sshboss_xtask::shared_frontend::collect_service_sources(&repo_root()).unwrap(),
         read_repo("crates/sshboss-service/src/service_tests.rs")
     );
     let gui = read_repo("ui/web/index.html");

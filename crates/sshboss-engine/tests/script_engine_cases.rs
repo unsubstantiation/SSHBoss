@@ -2077,7 +2077,7 @@ async fn get_and_rm_honour_versionid_and_two_versions_keep_separate_resume_stage
     assert!(ok, "the newest version is deleted alone: {out}");
     let left = versions_of(&mut interp, "notes.txt").await;
     assert_eq!(left, vec![older.clone()], "the other version remains");
-    let (ok, out) = run_line(&mut interp, "versions /photos/notes.txt").await;
+    let (_ok, out) = run_line(&mut interp, "versions /photos/notes.txt").await;
     assert!(out.lines().any(|row| row.starts_with("latest") && row.contains(&older)), "and is now the latest: {out}");
     let (ok, out) = run_line(&mut interp, &format!("get /photos/notes.txt -versionid={older} {tmp_text}/after-rm.txt")).await;
     assert!(ok, "it still downloads: {out}");
@@ -2136,7 +2136,7 @@ async fn test_etag_conditions_and_locks_reach_requests_and_a_server_without_lock
     // it, and -clear forgets the whole thing.
     let (ok, out) = run_line(&mut interp, "etag /cond.txt -get").await;
     assert!(ok, "etag get: {out}");
-    let tag = out
+    let _tag = out
         .lines()
         .map(str::trim)
         .find(|l| l.starts_with('"') && l.ends_with('"') && l.len() > 2)
