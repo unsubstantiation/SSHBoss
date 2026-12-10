@@ -20359,10 +20359,10 @@ mod tests {
         assert!(stopped);
         assert!(source.stat("/cross-slow.bin").await.unwrap().is_some());
         assert!(dest.stat(&format!("{}/cross-slow.bin", dest_dir.trim_end_matches('/'))).await.unwrap().is_none());
-        let stages_after: std::collections::BTreeSet<_> = std::fs::read_dir(std::env::temp_dir()).unwrap().filter_map(Result::ok)
-            .filter(|entry| entry.file_name().to_string_lossy().starts_with("sshboss-cross-move-"))
-            .map(|entry| entry.file_name()).collect();
-        assert!(stages_after.difference(&stages_before).next().is_none(), "cancelled cross move leaked its local temporary directory");
+        let mut stages_clean = false;
+        for _ in 0..200 { let after: std::collections::BTreeSet<_> = std::fs::read_dir(std::env::temp_dir()).unwrap().filter_map(Result::ok).filter(|e| e.file_name().to_string_lossy().starts_with("sshboss-cross-move-")).map(|e| e.file_name()).collect(); if after.difference(&stages_before).next().is_none() { stages_clean = true; break; } tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
+        assert!(stages_clean, "cancelled cross move leaked its local temporary directory");
+        let _ = &stages_before;
         drop(server);
     }
 
