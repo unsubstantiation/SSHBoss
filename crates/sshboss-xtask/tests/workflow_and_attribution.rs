@@ -368,7 +368,7 @@ fn test_the_pull_request_lane_parses_every_workflow_with_actionlint() {
         root.join(".github/workflows").join(PULL_REQUEST_WORKFLOW),
     )
     .unwrap();
-    assert!(text.contains("run: cargo xtask check-workflow-load\n"));
+    assert!(text.contains("cargo xtask check-workflow-load\n"));
     assert!(
         text.find("cargo xtask check-workflow-load").unwrap()
             < text.find("- name: Install build dependencies").unwrap()

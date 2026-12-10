@@ -660,7 +660,7 @@ mod tests {
                 source_id: 5,
                 source_x: 1,
                 source_y: 0,
-                x: 0,
+                x: 1,
                 y: 0,
                 width: 1,
                 height: 1,
@@ -676,69 +676,51 @@ impl FrameCache {
     /// Decodes every compressed PNG region in `frame` in pure Rust and composes
     /// `frame` against cached source tiles, storing the result when `cache_id != 0`.
     pub fn apply_png_frame(&mut self, frame: &crate::kdrive_wire::Frame) -> Result<Image, CacheError> {
-        if frame.regions.is_empty() && frame.cache_id != 0 {
-            let cached = self.get(frame.cache_id).ok_or(CacheError::MissingSource)?;
-            if cached.width != frame.width || cached.height != frame.height {
-                return Err(CacheError::InvalidDimensions);
-            }
-            return Ok(Image {
-                width: cached.width,
-                height: cached.height,
-                rgba: cached.rgba.clone(),
-            });
-        }
-        let mut decoded_buffers: Vec<Vec<u8>> = Vec::with_capacity(frame.regions.len());
+        let mut decoded_regions = Vec::with_capacity(frame.regions.len());
         for r in &frame.regions {
-            if r.source_id == 0 {
-                let (w, h, rgba) = crate::kdrive_image::decode_png_rgba(&r.data)
+            let rgba = if r.source_id == 0 {
+                let (w, h, pixels) = crate::kdrive_image::decode_png_rgba(&r.data)
                     .map_err(|_| CacheError::InvalidPixelLength)?;
                 if w != r.width || h != r.height {
                     return Err(CacheError::InvalidDimensions);
                 }
-                decoded_buffers.push(rgba);
-            } else {
-                decoded_buffers.push(Vec::new());
-            }
-        }
-        let mut patches = Vec::with_capacity(frame.regions.len());
-        for (r, buf) in frame.regions.iter().zip(decoded_buffers.iter()) {
-            if r.source_id == 0 {
-                patches.push(Patch::Pixels {
-                    destination: Rect {
-                        x: r.x,
-                        y: r.y,
-                        width: r.width,
-                        height: r.height,
-                    },
-                    rgba: buf,
-                });
+                pixels
             } else {
                 if !r.data.is_empty() {
                     return Err(CacheError::InvalidPixelLength);
                 }
-                patches.push(Patch::Copy {
-                    source_id: r.source_id,
-                    source: Rect {
-                        x: r.source_x,
-                        y: r.source_y,
-                        width: r.width,
-                        height: r.height,
-                    },
-                    x: r.x,
-                    y: r.y,
-                });
-            }
+                Vec::new()
+            };
+            decoded_regions.push(crate::kdrive_wire::Region {
+                source_id: r.source_id,
+                source_x: r.source_x,
+                source_y: r.source_y,
+                x: r.x,
+                y: r.y,
+                width: r.width,
+                height: r.height,
+                data: rgba,
+            });
         }
-        if frame.cache_id != 0 {
-            let stored = self.compose(frame.cache_id, frame.width, frame.height, &patches)?;
-            Ok(Image {
-                width: stored.width,
-                height: stored.height,
-                rgba: stored.rgba.clone(),
-            })
-        } else {
-            self.compose_transient(frame.width, frame.height, &patches)
+        let decoded_frame = crate::kdrive_wire::Frame {
+            width: frame.width,
+            height: frame.height,
+            x: frame.x,
+            y: frame.y,
+            cache_id: frame.cache_id,
+            window_id: frame.window_id,
+            regions: decoded_regions,
+        };
+        let composed = self.compose_wire_rgba_frame(&decoded_frame)?;
+        let out = Image {
+            width: composed.width,
+            height: composed.height,
+            rgba: composed.rgba.clone(),
+        };
+        if frame.cache_id == 0 {
+            self.remove(0);
         }
+        Ok(out)
     }
 }
 

@@ -5,9 +5,9 @@ use sshboss_xtask::{
     android_listeners, android_project, android_sdk, android_signing, android_smoke,
     android_ui_driver, build_version, cargo_resolution, ci_test_execution, desktop_entry,
     desktop_smokes, desktop_uri_smoke, desktop_vault_smoke, live_kerberos_ci, native_listeners,
-    platform_conversion, repo_hygiene, repo_root, run_cargo_ci, shared_frontend, translations,
-    ui_build, upstream_parity, wayland_compatibility, windows_automation_smoke,
-    windows_container_gui_smoke, windows_native_listeners, xml_schema,
+    packaging_smokes, platform_conversion, repo_hygiene, repo_root, run_cargo_ci, shared_frontend,
+    translations, ui_build, upstream_parity, wayland_compatibility, windows_automation_smoke,
+    windows_container_gui_smoke, windows_native_listeners, workflow_load, xml_schema,
 };
 
 fn usage() -> &'static str {

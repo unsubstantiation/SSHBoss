@@ -285,15 +285,16 @@ mod tests {
             bad_json.to_text()
         );
 
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let rt_handle = rt.handle().clone();
         let svc = crate::CommanderService::new(
-            &config,
+            config.clone(),
             std::sync::Arc::new(sshboss_platform::NativeLocalFs::new()),
-            std::sync::Arc::new(sshboss_platform::NativeSecretVault::new()),
         );
         let server = sshboss_platform::SingleInstanceServer::start_with_automation(
             &config,
             |_url| true,
-            move |envelope| svc.dispatch_automation(envelope),
+            move |envelope| rt_handle.block_on(svc.dispatch_automation_async(envelope)),
         )
         .expect("start automation server");
 
