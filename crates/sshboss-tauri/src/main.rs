@@ -90,20 +90,40 @@ impl Output {
             let _ = writeln!(std::io::stderr(), "{text}");
             return;
         }
-        // Left as `print!`, which panics when stdout cannot be written: a panic is
-        // loud, and this is the branch with a real stdout to write to.
-        print!("{text}");
-        let _ = std::io::stdout().flush();
+        let _ = std::io::stdout()
+            .write_all(text.as_bytes())
+            .and_then(|()| std::io::stdout().flush());
+    }
+
+    fn write_stderr(&mut self, text: &str) {
+        #[cfg(windows)]
+        {
+            let err_raw = std::os::windows::io::AsRawHandle::as_raw_handle(&std::io::stderr());
+            if !err_raw.is_null() && (err_raw as isize) != -1 {
+                let _ = std::io::stderr()
+                    .write_all(text.as_bytes())
+                    .and_then(|()| std::io::stderr().flush());
+                return;
+            }
+            if let Some(console) = self.console.as_mut() {
+                let _ = match console.write_all(text.replace('\n', "\r\n").as_bytes()) {
+                    Ok(()) => console.flush(),
+                    Err(error) => Err(error),
+                };
+                return;
+            }
+        }
+        let _ = std::io::stderr()
+            .write_all(text.as_bytes())
+            .and_then(|()| std::io::stderr().flush());
     }
 
     fn write_outcome(&mut self, outcome: &ActionOutcome) {
         for line in &outcome.stdout {
             self.write_stdout(&format!("{line}\n"));
         }
-        // Diagnostic text goes to the same place; a windowing process has no
-        // separate error stream to give it to.
         for line in &outcome.stderr {
-            self.write_stdout(&format!("{line}\n"));
+            self.write_stderr(&format!("{line}\n"));
         }
     }
 }

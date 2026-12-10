@@ -436,7 +436,7 @@ fn run_automation_inner(binary: &Path, timeout_seconds: u64) -> Result<(), Strin
     })?;
 
     // 2. Drive shipped Rust CLI (`sshboss-gui.exe --automation-request` and `--automation-run`).
-    let (bad_code, _bad_out, bad_err) = invoke_cli(
+    let (bad_code, bad_out, bad_err) = invoke_cli(
         &exe,
         &config_dir,
         &["--automation-request", "GET", "/etc/passwd"],
@@ -444,9 +444,14 @@ fn run_automation_inner(binary: &Path, timeout_seconds: u64) -> Result<(), Strin
     if bad_code == 0 {
         return Err("CLI --automation-request accepted /etc/passwd".into());
     }
+    if !bad_out.is_empty() {
+        return Err(format!(
+            "CLI /etc/passwd refusal wrote unexpected stdout={bad_out} (stderr={bad_err})"
+        ));
+    }
     if !bad_err.contains("/api/") {
         return Err(format!(
-            "CLI /etc/passwd refusal did not mention /api/: stderr={bad_err}"
+            "CLI /etc/passwd refusal did not mention /api/: stderr={bad_err} stdout={bad_out}"
         ));
     }
 

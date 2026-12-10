@@ -51,6 +51,13 @@ fn test_the_clients_keep_the_guards_the_ledger_claims() {
             .unwrap();
     assert!(cli_actions.contains("sshboss_platform::automation_send_raw"));
     assert!(cli_actions.contains("\"/api/automation/run\""));
+
+    let tauri_main =
+        sshboss_xtask::read_text_lf(root.join("crates/sshboss-tauri/src/main.rs")).unwrap();
+    assert!(
+        tauri_main.contains("self.write_stderr("),
+        "sshboss-gui CLI must route ActionOutcome.stderr to stderr rather than stdout"
+    );
 }
 
 #[test]
