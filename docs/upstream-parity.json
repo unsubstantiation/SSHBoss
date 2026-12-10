@@ -246,7 +246,7 @@
           "vault-password": "crates/sshboss-platform/src/password_vault.rs - the password-only vault: setup/unlock/lock round-trip under Argon2id and AES-256-GCM (SSHBVLT1), local blob sealing that fails closed when locked, and rejection of the retired dpapi1$/aks1$ hardware-key prefixes. android-build.yml runs `cargo test -p sshboss-platform`, so these cases execute in the Android job on its Linux host; the device's own Keystore-backed wrap is the emulator smoke's evidence.",
           "wayland-compatibility": "crates/sshboss-xtask/src/wayland_compatibility.rs - the Wayland compatibility guard and its own regressions: it has to find a display-session decision that reads DISPLAY alone, a terminal candidate that does not say which display server it draws on, an X11-only or Wayland-only helper program, a desktop entry no compositor can complete, and the console and graphical detections disagreeing - and it has to stay quiet about the same constructs when the other half of the answer is in view. The real tree is one of its cases.",
           "platform-linux": "Host-side Linux tests of private files and directories and configuration lookup; these do not execute the Android implementation.",
-          "android-emulator": "tools/android_emulator_smoke.mjs - packaged debug APK on an Android emulator; tests granted-folder editing, properties, WebDAV transfers and synchronization and ungranted SAF refusals, WebView rendering, Android full-backup restore, Keystore-backed vault restart, WebDAV and SFTP verified-resume refusals, real SSH agent refusal and native unsafe external viewer URI refusals. It also sends an explicit SEND intent, verifies staging cleanup, failed manifest retry and restart recovery, and force-stops the application mid-restore - once for a selective transaction and once for a full one - before recovering each; it does not exercise the share-sheet resolver or SEND_MULTIPLE.",
+          "android-emulator": "crates/sshboss-xtask/src/android_emulator_cases.rs - packaged debug APK on an Android emulator; tests granted-folder editing, properties, WebDAV transfers and synchronization and ungranted SAF refusals, WebView rendering, Android full-backup restore, Keystore-backed vault restart, WebDAV and SFTP verified-resume refusals, real SSH agent refusal and native unsafe external viewer URI refusals. It also sends an explicit SEND intent, verifies staging cleanup, failed manifest retry and restart recovery, and force-stops the application mid-restore - once for a selective transaction and once for a full one - before recovering each; it does not exercise the share-sheet resolver or SEND_MULTIPLE.",
           "platform-saf": "crates/sshboss-platform/src/lib.rs - the platform crate's own cases, including the granted-folder LocalFs and the DocumentsProvider fixture with opaque ids, revocation and duplicate display names. They run on the Android job's Linux host, so they prove the code the APK carries rather than the Android runtime; the emulator smoke is what exercises a real provider.",
           "engine-sync": "crates/sshboss-engine/src/sync_planner.rs - the synchronization planner's own cases, run on the Android job's Linux host, so they prove the code the APK carries rather than the Android runtime.",
           "shell-bridge": "crates/sshboss-tauri/src/lib.rs - the shell's own IPC bridge, including the incoming-share hand-off order and the desktop no-ops. No Android step executes these cases: android-build.yml tests sshboss-platform, -proto, -engine and -service, and the installed app's own dispatch is driven by the emulator smoke instead.",
@@ -2555,7 +2555,7 @@
         "crates/sshboss-proto/src/s3.rs",
         "crates/sshboss-service/src/lib.rs",
         "source/gui/web/index.html",
-        "tools/android_emulator_smoke.mjs",
+        "crates/sshboss-xtask/src/android_emulator_cases.rs",
         "crates/sshboss-test-support/src/sftp_server.rs"
       ],
       "checks": {
@@ -2628,7 +2628,7 @@
       "notes": "The internal interpreter parses automatic/on/off and per-transfer -resumesupport thresholds. Mock SFTP tests drive the interpreter through resume-off, a per-transfer off override, below/at-threshold staging, and an on-mode refusal when an existing unapproved checkpoint is present. They also verify an existing checkpoint is never altered. FTP/SFTP continuation without an atomic snapshot is refused by default; explicit per-transfer best-effort approval is required where exposed. The GUI-only distribution does not expose the historical script CLI. The packaged Android emulator exercises GUI SFTP resume with a disposable server: risk confirmation, explicit opt-in, successful continuation and stale-prefix refusal. The retired live-sftp CLI suite has been removed now that engine-script and engine-sftp exercise resume-off without a staging file; what this row claims comes from engine-script, engine-sftp and, on Android, the packaged emulator smoke.",
       "source": [
         "crates/sshboss-engine/src/script.rs",
-        "tools/android_emulator_smoke.mjs"
+        "crates/sshboss-xtask/src/android_emulator_cases.rs"
       ],
       "checks": {
         "engine-script": [
@@ -2742,7 +2742,7 @@
         "crates/sshboss-service/src/lib.rs",
         "crates/sshboss-types/src/lib.rs",
         "source/gui/web/index.html",
-        "tools/android_emulator_smoke.mjs"
+        "crates/sshboss-xtask/src/android_emulator_cases.rs"
       ],
       "checks": {
         "engine-script": [
@@ -3122,7 +3122,7 @@
         "crates/sshboss-engine/src/session_store.rs",
         "crates/sshboss-service/src/lib.rs",
         "source/gui/web/index.html",
-        "tools/android_emulator_smoke.mjs"
+        "crates/sshboss-xtask/src/android_emulator_cases.rs"
       ],
       "checks": {
         "engine-script": [
@@ -3180,7 +3180,7 @@
         "crates/sshboss-service/src/lib.rs",
         "crates/sshboss-platform/src/windows.rs",
         "crates/sshboss-tauri/android/SSHBossAndroidPlugin.kt",
-        "tools/android_emulator_smoke.mjs",
+        "crates/sshboss-xtask/src/android_emulator_cases.rs",
         "crates/sshboss-xtask/src/android_smoke.rs"
       ],
       "checks": {
@@ -3462,7 +3462,7 @@
         "crates/sshboss-platform/src/lib.rs",
         "ui/src/platform/capabilities.ts",
         "source/gui/web/index.html",
-        "tools/android_emulator_smoke.mjs",
+        "crates/sshboss-xtask/src/android_emulator_cases.rs",
         "crates/sshboss-xtask/src/android_smoke.rs",
         "crates/sshboss-test-support/src/sftp_server.rs"
       ],
@@ -3603,7 +3603,7 @@
         "crates/sshboss-tauri/src/lib.rs",
         "crates/sshboss-service/src/lib.rs",
         "source/gui/web/index.html",
-        "tools/android_emulator_smoke.mjs",
+        "crates/sshboss-xtask/src/android_emulator_cases.rs",
         "crates/sshboss-xtask/src/native_listeners.rs",
         "crates/sshboss-xtask/tests/native_listeners.rs",
         ".github/workflows/debian-build.yml"
@@ -5334,7 +5334,7 @@
         "ui/src/platform/capabilities.ts",
         "source/gui/web/index.html",
         "crates/sshboss-tauri/android/SSHBossAndroidPlugin.kt",
-        "tools/android_emulator_smoke.mjs",
+        "crates/sshboss-xtask/src/android_emulator_cases.rs",
         "crates/sshboss-xtask/src/android_smoke.rs",
         "crates/sshboss-platform/src/lib.rs"
       ],
@@ -5392,7 +5392,7 @@
         "ui/src/platform/capabilities.ts",
         "source/gui/web/index.html",
         "crates/sshboss-tauri/android/SSHBossAndroidPlugin.kt",
-        "tools/android_emulator_smoke.mjs",
+        "crates/sshboss-xtask/src/android_emulator_cases.rs",
         "crates/sshboss-xtask/src/android_smoke.rs",
         "crates/sshboss-xtask/src/android_ui_driver.rs",
         "crates/sshboss-platform/src/lib.rs",
@@ -5452,7 +5452,7 @@
         "source/gui/web/index.html",
         "crates/sshboss-platform/src/android.rs",
         "crates/sshboss-tauri/android/SSHBossAndroidPlugin.kt",
-        "tools/android_emulator_smoke.mjs",
+        "crates/sshboss-xtask/src/android_emulator_cases.rs",
         "crates/sshboss-platform/src/lib.rs"
       ],
       "checks": {
@@ -5508,7 +5508,7 @@
         "source/gui/web/index.html",
         "crates/sshboss-platform/src/android.rs",
         "crates/sshboss-tauri/android/SSHBossAndroidPlugin.kt",
-        "tools/android_emulator_smoke.mjs",
+        "crates/sshboss-xtask/src/android_emulator_cases.rs",
         "crates/sshboss-xtask/src/android_smoke.rs",
         "crates/sshboss-xtask/src/android_ui_driver.rs",
         "crates/sshboss-platform/src/lib.rs"
@@ -6332,7 +6332,7 @@
         "crates/sshboss-platform/src/lib.rs",
         "crates/sshboss-types/src/lib.rs",
         "crates/sshboss-service/src/lib.rs",
-        "tools/android_emulator_smoke.mjs",
+        "crates/sshboss-xtask/src/android_emulator_cases.rs",
         "crates/sshboss-xtask/src/android_smoke.rs"
       ],
       "checks": {
@@ -6409,7 +6409,7 @@
         "ui/src/platform/native.ts",
         "source/gui/web/index.html",
         "crates/sshboss-tauri/android/SSHBossAndroidPlugin.kt",
-        "tools/android_emulator_smoke.mjs",
+        "crates/sshboss-xtask/src/android_emulator_cases.rs",
         "ui/src/platform/desktop-frame-renderer.ts",
         "ui/src/platform/desktop-input.ts",
         "ui/src/platform/kdrive-events.ts",
@@ -6556,7 +6556,7 @@
         "crates/sshboss-service/src/queue.rs",
         "ui/src/platform/capabilities.ts",
         "source/gui/web/index.html",
-        "tools/android_emulator_smoke.mjs",
+        "crates/sshboss-xtask/src/android_emulator_cases.rs",
         "crates/sshboss-xtask/src/android_smoke.rs",
         "crates/sshboss-xtask/src/android_ui_driver.rs",
         "crates/sshboss-platform/src/lib.rs"
@@ -6628,7 +6628,7 @@
         "crates/sshboss-service/src/ops.rs",
         "ui/src/transport/tauri.ts",
         "source/gui/web/index.html",
-        "tools/android_emulator_smoke.mjs"
+        "crates/sshboss-xtask/src/android_emulator_cases.rs"
       ],
       "checks": {
         "gui": [
