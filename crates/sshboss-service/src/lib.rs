@@ -19272,13 +19272,13 @@ mod tests {
         assert_eq!(batch3[0]["payload"]["success"], true, "{batch3:?}");
         assert_eq!(batch3[1]["payload"]["success"], true, "{batch3:?}");
 
-        wait_for_task(&svc, "Completed").await;
-        for _ in 0..200 {
-            if !svc.queue.has_unfinished_work() {
-                break;
-            }
+        for _ in 0..500 {
+            if !svc.queue.has_unfinished_work() { break; }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
+        let (done_tasks, _) = svc.queue.snapshot();
+        assert_eq!(done_tasks[0]["status"], "Completed", "{done_tasks:?}");
+        assert_eq!(done_tasks[1]["status"], "Cancelled", "{done_tasks:?}");
 
         // 3b. Exercise local/remote folder management, rename, download, and sync actions.
         let dl_dir = tmp.path().join("downloads");
