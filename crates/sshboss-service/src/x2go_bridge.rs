@@ -413,7 +413,7 @@ impl X2GoBridge {
     ) -> Self {
         let (reader, writer, agent) = session.into_parts();
         let on_failure = if agent.preserves_session_on_failure() { ExitMode::Suspend } else { ExitMode::Terminate };
-        Self::spawn_with_mode(reader, writer, allow_clipboard, input_options, on_failure, move |mode| async move {
+        Self::spawn_with_options(reader, writer, allow_clipboard, input_options, on_failure, move |mode| async move {
             match mode {
                 ExitMode::Terminate => agent.close().await.map_err(|_| "X2Go agent cleanup failed."),
                 ExitMode::Suspend => agent.suspend().await.map_err(|_| "X2Go session suspend failed."),
@@ -421,12 +421,22 @@ impl X2GoBridge {
         })
     }
 
+    #[cfg(test)]
     fn spawn<F>(reader: KDriveReader, writer: KDriveWriter, cleanup: F) -> Self
     where F: Future<Output = Result<(), &'static str>> + Send + 'static {
-        Self::spawn_with_mode(reader, writer, false, KDriveInputOptions::default(), ExitMode::Terminate, move |_| cleanup)
+        Self::spawn_with_mode(reader, writer, false, ExitMode::Terminate, move |_| cleanup)
     }
 
-    fn spawn_with_mode<C, F>(
+    #[cfg(test)]
+    fn spawn_with_mode<C, F>(reader: KDriveReader, writer: KDriveWriter, allow_clipboard: bool, on_failure: ExitMode, cleanup: C) -> Self
+    where
+        C: FnOnce(ExitMode) -> F + Send + 'static,
+        F: Future<Output = Result<(), &'static str>> + Send + 'static,
+    {
+        Self::spawn_with_options(reader, writer, allow_clipboard, KDriveInputOptions::default(), on_failure, cleanup)
+    }
+
+    fn spawn_with_options<C, F>(
         reader: KDriveReader,
         writer: KDriveWriter,
         allow_clipboard: bool,
