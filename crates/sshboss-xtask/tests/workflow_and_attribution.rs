@@ -1068,13 +1068,17 @@ fn test_signed_apk_envelope_preserves_bytes_and_rejects_corruption() {
 
 #[test]
 fn test_an_existing_granted_destination_is_a_pending_decision() {
-    let harness =
-        sshboss_xtask::read_text_lf(repo_root().join("tools/android_emulator_smoke.mjs")).unwrap();
-    let start = harness.find("async function verifyAndroidGrantedSafTransfers").unwrap();
-    let end = start + harness[start..].find("\n  async function ").unwrap();
+    let harness = sshboss_xtask::read_text_lf(
+        repo_root().join("crates/sshboss-xtask/src/android_emulator_cases.rs"),
+    )
+    .unwrap();
+    let start = harness
+        .find("pub fn verifyAndroidGrantedSafTransfers(")
+        .unwrap();
+    let end = start + harness[start..].find("\npub fn ").unwrap();
     let body = &harness[start..end];
     assert!(body.contains("pending_conflict_operation"));
-    assert!(body.contains("pending.conflicts"));
+    assert!(body.contains("pending\n        .get(\"conflicts\")") || body.contains("\"conflicts\""));
     assert!(!body.contains("conflict = error.status === 409"));
     assert!(body.contains("Pending SAF conflict published provider bytes"));
     assert!(body.contains("Existing SAF destination was not protected"));
@@ -1083,12 +1087,15 @@ fn test_an_existing_granted_destination_is_a_pending_decision() {
 #[test]
 fn test_the_decision_it_sends_is_one_the_service_accepts() {
     let root = repo_root();
-    let harness = sshboss_xtask::read_text_lf(root.join("tools/android_emulator_smoke.mjs")).unwrap();
+    let harness = sshboss_xtask::read_text_lf(
+        root.join("crates/sshboss-xtask/src/android_emulator_cases.rs"),
+    )
+    .unwrap();
     let service =
         sshboss_xtask::read_text_lf(root.join("crates/sshboss-service/src/lib.rs")).unwrap();
-    assert!(harness.contains("'POST', '/api/transfer/conflict-decision'"));
-    assert!(harness.contains("operation_id: pending.pending_conflict_operation"));
-    assert!(harness.contains("decision: 'cancel'"));
+    assert!(harness.contains("\"/api/transfer/conflict-decision\""));
+    assert!(harness.contains("\"operation_id\": op_id"));
+    assert!(harness.contains("\"decision\": \"cancel\""));
     assert!(service.contains("(\"POST\", \"/api/transfer/conflict-decision\")"));
     assert!(service.contains("body.get(\"operation_id\")"));
     assert!(Regex::new(r#""overwrite" \| "skip" \| "rename" \| "cancel""#)
@@ -1186,10 +1193,14 @@ fn test_no_python_files_or_pyatspi_remain_in_the_repository() {
     );
 
     let mut tools_scripts = Vec::new();
-    walk_ext(&root.join("tools"), &["sh", "ps1", "py"], &mut tools_scripts);
+    walk_ext(
+        &root.join("tools"),
+        &["sh", "ps1", "py", "mjs"],
+        &mut tools_scripts,
+    );
     assert!(
         tools_scripts.is_empty(),
-        "Shell, PowerShell, and Python scripts under tools/ must be Rust xtask subcommands: {tools_scripts:?}"
+        "Shell, PowerShell, Python, and .mjs scripts under tools/ must be Rust xtask subcommands: {tools_scripts:?}"
     );
 
     let script_ext_re = Regex::new(r"\.(?:sh|ps1|py)\b").unwrap();

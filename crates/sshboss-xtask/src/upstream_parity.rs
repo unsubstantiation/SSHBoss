@@ -93,7 +93,10 @@ pub fn case_sources() -> BTreeMap<String, String> {
         ("ui-terminal-input", "ui/tests/TerminalInput.test.mjs"),
         ("ui-terminal-renderer", "ui/tests/TerminalRenderer.test.mjs"),
         ("ui-transfer-status", "ui/tests/TransferStatus.test.mjs"),
-        ("android-emulator", "tools/android_emulator_smoke.mjs"),
+        (
+            "android-emulator",
+            "crates/sshboss-xtask/src/android_emulator_cases.rs",
+        ),
         ("service", "crates/sshboss-service/src/lib.rs"),
         ("service-monitor", "crates/sshboss-service/src/monitor.rs"),
         ("service-queue", "crates/sshboss-service/src/queue.rs"),
@@ -475,7 +478,7 @@ impl SuiteLineIndex {
             }
         } else if suite == "android-emulator" {
             let re = ANDROID_RE
-                .get_or_init(|| Regex::new(r"\basync\s+function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(").unwrap());
+                .get_or_init(|| Regex::new(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(").unwrap());
             for caps in re.captures_iter(&text) {
                 let pos = caps.get(0).unwrap().start();
                 first_line
@@ -531,7 +534,7 @@ fn index_suite_cases_for_check(suite: &str, file_rel: &str, text: &str) -> BTree
         }
     } else if suite == "android-emulator" {
         let re = ANDROID_RE
-            .get_or_init(|| Regex::new(r"\basync\s+function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(").unwrap());
+            .get_or_init(|| Regex::new(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(").unwrap());
         for caps in re.captures_iter(text) {
             set.insert(caps[1].to_string());
         }
@@ -763,7 +766,7 @@ pub fn check_capabilities(inventory: &Value, errors: &mut Vec<String>, root: &Pa
                 } else if suite.starts_with("ui-") {
                     format!(r#"\btest\(\s*['"]{esc}['"]"#)
                 } else if suite == "android-emulator" {
-                    format!(r"\basync\s+function\s+{esc}\s*\(")
+                    format!(r"\bfn\s+{esc}\s*\(")
                 } else if file_rel.starts_with("crates/") {
                     format!(
                         r"#\[(?:tokio::)?test[^\]]*\](?:\s*(?://[^\n]*|#\[[^\]]*\]))*\s*(?:async\s+)?fn\s+{esc}\s*\("
@@ -959,7 +962,7 @@ fn case_links(
                     } else if suite.starts_with("ui-") {
                         format!(r#"\btest\(\s*['"]{esc}['"]"#)
                     } else if suite == "android-emulator" {
-                        format!(r"\basync\s+function\s+{esc}\s*\(")
+                        format!(r"\bfn\s+{esc}\s*\(")
                     } else {
                         format!(r"\b(?:def|void|fn)\s+{esc}\s*\(")
                     };

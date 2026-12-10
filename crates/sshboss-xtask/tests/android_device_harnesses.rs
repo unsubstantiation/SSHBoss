@@ -360,7 +360,7 @@ fn test_the_suite_ships_both_a_driver_and_a_harness() {
     let root = repo_root();
     for rel in [
         "crates/sshboss-xtask/src/android_smoke.rs",
-        "tools/android_saf_smoke.mjs",
+        "crates/sshboss-xtask/src/android_saf_harness.rs",
     ] {
         let path = root.join(rel);
         assert!(path.is_file(), "{rel}");
@@ -374,11 +374,12 @@ fn test_the_suite_ships_both_a_driver_and_a_harness() {
 #[test]
 fn test_every_route_the_harness_calls_exists_in_the_service() {
     let root = repo_root();
-    let text = read_text_lf(root.join("tools/android_saf_smoke.mjs")).unwrap();
+    let full = read_text_lf(root.join("crates/sshboss-xtask/src/android_saf_harness.rs")).unwrap();
+    let text = full.split("#[cfg(test)]").next().unwrap();
     let service = read_text_lf(root.join("crates/sshboss-service/src/lib.rs")).unwrap();
-    let route_re = Regex::new(r#"['"](/api/[a-z0-9/?=&-]+)"#).unwrap();
+    let route_re = Regex::new(r#""(/api/[a-z0-9/?=&-]+)""#).unwrap();
     let routes: BTreeSet<String> = route_re
-        .captures_iter(&text)
+        .captures_iter(text)
         .map(|c| c[1].split('?').next().unwrap().to_string())
         .collect();
     assert!(!routes.is_empty(), "the harness calls no API route at all");
@@ -393,8 +394,9 @@ fn test_every_route_the_harness_calls_exists_in_the_service() {
 #[test]
 fn test_the_suite_skips_instead_of_failing_without_a_grant() {
     let root = repo_root();
-    let text = read_text_lf(root.join("tools/android_saf_smoke.mjs")).unwrap();
-    assert!(text.contains("skip:"));
+    let text = read_text_lf(root.join("crates/sshboss-xtask/src/android_saf_harness.rs")).unwrap();
+    assert!(text.contains("SafSmokeOutcome::Skipped"));
+    assert!(text.contains("no granted folder"));
     let driver = read_text_lf(root.join("crates/sshboss-xtask/src/android_smoke.rs")).unwrap();
     assert!(driver.contains("run_android_saf_smoke"));
     assert!(driver.to_ascii_lowercase().contains("granted"));
@@ -402,12 +404,14 @@ fn test_the_suite_skips_instead_of_failing_without_a_grant() {
 
 #[test]
 fn test_every_write_it_makes_is_namespaced_by_the_run_id() {
-    let text = read_text_lf(repo_root().join("tools/android_saf_smoke.mjs")).unwrap();
+    let full =
+        read_text_lf(repo_root().join("crates/sshboss-xtask/src/android_saf_harness.rs")).unwrap();
+    let text = full.split("#[cfg(test)]").next().unwrap();
     assert!(text.contains("sshboss-saf-"));
 
-    let decl_re = Regex::new(r"const (\w+) = ([^;]*);").unwrap();
+    let decl_re = Regex::new(r"let (\w+) = format!\(([^;]*)\);").unwrap();
     let mut derived: BTreeSet<String> = BTreeSet::new();
-    for caps in decl_re.captures_iter(&text) {
+    for caps in decl_re.captures_iter(text) {
         let name = &caps[1];
         let expr = &caps[2];
         if expr.contains("run") && name != "run" {
@@ -420,34 +424,41 @@ fn test_every_write_it_makes_is_namespaced_by_the_run_id() {
     );
     derived.insert("run".to_string());
 
-    let attempt_re = Regex::new(r"(?s)attempt\('[A-Z]+',\s*'[^']+',\s*\{([^}]*)\}").unwrap();
+    let attempt_re =
+        Regex::new(r#"(?s)attempt_route\(\s*cdp,\s*"[A-Z]+",\s*"[^"]+",\s*[^,]+,\s*json!\(\{([^}]*)\}\)"#)
+            .unwrap();
     let field_re =
-        Regex::new(r"\b(?:path|names?)\s*:\s*(\[[^\]]*\]|[A-Za-z_$][\w$]*)").unwrap();
+        Regex::new(r#""(?:path|names?)"\s*:\s*(\[[^\]]*\]|&?[A-Za-z_]\w*)"#).unwrap();
     let mut writes = Vec::new();
-    for caps in attempt_re.captures_iter(&text) {
+    for caps in attempt_re.captures_iter(text) {
         for fcaps in field_re.captures_iter(&caps[1]) {
             let raw = fcaps[1].trim_matches(['[', ']']);
             for part in raw.split(',') {
-                let p = part.trim();
+                let p = part.trim().trim_start_matches('&');
                 if !p.is_empty() {
                     writes.push(p.to_string());
                 }
             }
         }
     }
-    assert!(!writes.is_empty(), "the harness performs no write to a granted folder");
+    assert!(
+        !writes.is_empty(),
+        "the harness performs no write to a granted folder"
+    );
     for val in writes {
         assert!(
             derived.contains(&val),
             "a write uses {val:?}, which is not derived from the run id"
         );
     }
-    assert!(text.contains("names: [run]"));
+    assert!(text.contains("\"names\": [&run]"));
 }
 
 #[test]
 fn test_the_suite_addresses_a_content_uri_root() {
-    let text = read_text_lf(repo_root().join("tools/android_saf_smoke.mjs")).unwrap();
+    let full =
+        read_text_lf(repo_root().join("crates/sshboss-xtask/src/android_saf_harness.rs")).unwrap();
+    let text = full.split("#[cfg(test)]").next().unwrap();
     assert!(text.contains("saf_tree"));
     assert!(text.contains("content://"));
 }

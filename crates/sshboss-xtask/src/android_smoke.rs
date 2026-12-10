@@ -772,7 +772,7 @@ pub fn run_android_saf_smoke(args: &[String]) -> i32 {
     }
 
     // Drive a granted folder on the attached device; a missing folder grant is
-    // reported as `skip:` by tools/android_saf_smoke.mjs and exits 0.
+    // reported as `skip:` by android_saf_harness and exits 0.
     let packages = adb_stdout_lf(&["shell", "pm", "list", "packages", "--user", "0"]);
     let installed = packages
         .lines()
@@ -838,18 +838,7 @@ pub fn run_android_saf_smoke(args: &[String]) -> i32 {
     }
     let _fwd = AdbForwardGuard;
 
-    let script = repo_root().join("tools/android_saf_smoke.mjs");
-    match Command::new("node")
-        .arg(&script)
-        .arg(&application)
-        .status()
-    {
-        Ok(st) => st.code().unwrap_or(1),
-        Err(e) => {
-            eprintln!("failed to run node {}: {e}", script.display());
-            1
-        }
-    }
+    crate::android_saf_harness::run_saf_smoke_over_cdp(9222, None)
 }
 
 // ---------------------------------------------------------------------------
@@ -947,7 +936,6 @@ struct SmokeRunner {
     ssh_port: u16,
     ssh_key_b64: String,
     app_root_file: PathBuf,
-    smoke_script: PathBuf,
 }
 
 impl SmokeRunner {
@@ -979,52 +967,27 @@ impl SmokeRunner {
         Ok(pid)
     }
 
-    fn run_node_phase(
+    fn run_phase(
         &self,
         phase: Option<&str>,
         portable_file: Option<&Path>,
         capture: bool,
     ) -> Result<String, String> {
-        let mut cmd = Command::new("node");
-        cmd.arg(&self.smoke_script)
-            .arg(self.dav_port.to_string())
-            .arg(&self.application)
-            .arg(&self.app_root_file)
-            .env("SSHBOSS_ANDROID_SSH_PORT", self.ssh_port.to_string())
-            .env("SSHBOSS_ANDROID_SSH_KEY_B64", &self.ssh_key_b64);
-        if let Some(ph) = phase {
-            cmd.arg(ph);
-            cmd.arg(
-                portable_file
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-            );
-        }
+        let cfg = crate::android_emulator_cases::EmulatorPhaseConfig {
+            cdp_port: 9222,
+            dav_port: self.dav_port,
+            ssh_port: self.ssh_port,
+            ssh_key_b64: &self.ssh_key_b64,
+            application: &self.application,
+            root_file: Some(&self.app_root_file),
+            phase: phase.unwrap_or("initial"),
+            portable_file,
+        };
+        let out = crate::android_emulator_cases::run_emulator_phase(&cfg)?;
         if capture {
-            let out = cmd
-                .output()
-                .map_err(|e| format!("spawn node {}: {e}", self.smoke_script.display()))?;
-            let combined = format!(
-                "{}{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
-            if !out.status.success() {
-                return Err(combined);
-            }
-            Ok(combined)
+            Ok(out)
         } else {
-            let st = cmd
-                .status()
-                .map_err(|e| format!("spawn node {}: {e}", self.smoke_script.display()))?;
-            if !st.success() {
-                return Err(format!(
-                    "node {} {:?} exited {}",
-                    self.smoke_script.display(),
-                    phase,
-                    st.code().unwrap_or(1)
-                ));
-            }
+            print!("{out}");
             Ok(String::new())
         }
     }
@@ -1043,7 +1006,7 @@ impl SmokeRunner {
             &format!("{}/.MainActivity", self.application),
         ])?;
         let pid = self.wait_for_webview_and_forward()?;
-        match self.run_node_phase(Some(phase), portable_file, true) {
+        match self.run_phase(Some(phase), portable_file, true) {
             Ok(output) => Ok(output),
             Err(output) => {
                 let _ = Command::new("adb")
@@ -1068,7 +1031,7 @@ impl SmokeRunner {
         android_ui_driver::run_enroll_emulator_fingerprint(&[])?;
         self.restart_and_run("bio-enroll-start", None)?;
         android_ui_driver::run_confirm_emulator_biometric(&["1".to_string()])?;
-        if let Err(e) = self.run_node_phase(Some("bio-enroll-finish"), None, false) {
+        if let Err(e) = self.run_phase(Some("bio-enroll-finish"), None, false) {
             let _ = Command::new("adb")
                 .args(["logcat", "-d", "-s", "SSHBossBiometric:W"])
                 .status();
@@ -1076,9 +1039,9 @@ impl SmokeRunner {
         }
         self.restart_and_run("bio-unlock-start", None)?;
         android_ui_driver::run_confirm_emulator_biometric(&["2".to_string()])?;
-        self.run_node_phase(Some("bio-wrong-check"), None, false)?;
+        self.run_phase(Some("bio-wrong-check"), None, false)?;
         android_ui_driver::run_confirm_emulator_biometric(&["1".to_string()])?;
-        if let Err(e) = self.run_node_phase(Some("bio-unlock-finish"), None, false) {
+        if let Err(e) = self.run_phase(Some("bio-unlock-finish"), None, false) {
             let _ = Command::new("adb")
                 .args(["logcat", "-d", "-s", "SSHBossBiometric:W"])
                 .status();
@@ -1086,12 +1049,12 @@ impl SmokeRunner {
         }
         self.restart_and_run("bio-enroll-start", None)?;
         android_ui_driver::run_confirm_emulator_biometric(&["1".to_string()])?;
-        self.run_node_phase(Some("bio-enroll-finish"), None, false)?;
+        self.run_phase(Some("bio-enroll-finish"), None, false)?;
         android_ui_driver::run_enroll_emulator_fingerprint(&["--additional".to_string()])?;
         self.restart_and_run("bio-invalidated", None)
     }
 
-    fn interrupt_and_recover(&self, phase: &str) -> Result<(), String> {
+    fn interrupt_and_recover(&self, phase: &str, portable_file: &Path) -> Result<(), String> {
         adb_checked(&["shell", "am", "force-stop", &self.application])?;
         if adb_stdout_trimmed(&["shell", "pm", "clear", &self.application]) != "Success" {
             return Err(format!("pm clear {} did not answer Success", self.application));
@@ -1121,7 +1084,7 @@ impl SmokeRunner {
         ])?;
 
         let (watch_result, import_res) = thread::scope(|s| {
-            let import_handle = s.spawn(|| self.restart_and_run_quiet(phase, None));
+            let import_handle = s.spawn(|| self.restart_and_run_quiet(phase, Some(portable_file)));
             let (_, watch_out) = adb_pipe_stdin(
                 &[
                     "shell",
@@ -1232,7 +1195,6 @@ pub fn run_android_emulator_smoke(args: &[String]) -> Result<(), String> {
         return Err(format!("unexpected android-emulator-smoke arguments: {args:?}"));
     }
 
-    let root = repo_root();
     let work_dir = create_temp_dir("sshboss-android-smoke")?;
     let mut guard = EmulatorSmokeGuard {
         work_dir: work_dir.clone(),
@@ -1364,7 +1326,6 @@ pub fn run_android_emulator_smoke(args: &[String]) -> Result<(), String> {
         ssh_port,
         ssh_key_b64,
         app_root_file: app_root_file.clone(),
-        smoke_script: root.join("tools/android_emulator_smoke.mjs"),
     };
 
     let initial_pid = runner.wait_for_webview_and_forward()?;
@@ -1375,7 +1336,7 @@ pub fn run_android_emulator_smoke(args: &[String]) -> Result<(), String> {
     ])?;
 
     if std::env::var("SSHBOSS_BACKUP_ONLY").as_deref() == Ok("1") {
-        runner.run_node_phase(Some("backup-setup"), None, false)?;
+        runner.run_phase(Some("backup-setup"), None, false)?;
         runner.restart_and_run("backup-restore", None)?;
         runner.restart_and_run("backup-roundtrip", None)?;
         let portable_file = work_dir.join("portable-backup.json");
@@ -1394,18 +1355,19 @@ pub fn run_android_emulator_smoke(args: &[String]) -> Result<(), String> {
         runner.restart_and_run("portable-setup", Some(&portable_file))?;
         runner.restart_and_run("portable-import", Some(&portable_file))?;
         runner.restart_and_run("portable-reopen", Some(&portable_file))?;
-        runner.restart_and_run("interruption-export", None)?;
-        runner.interrupt_and_recover("interruption-import")?;
-        runner.interrupt_and_recover("full-interruption-import")?;
+        let interruption_file = work_dir.join("interruption-backup.json");
+        runner.restart_and_run("interruption-export", Some(&interruption_file))?;
+        runner.interrupt_and_recover("interruption-import", &interruption_file)?;
+        runner.interrupt_and_recover("full-interruption-import", &interruption_file)?;
         return Ok(());
     }
 
     if std::env::var("SSHBOSS_BIOMETRIC_ONLY").as_deref() == Ok("1") {
-        runner.run_node_phase(Some("bio-setup"), None, false)?;
+        runner.run_phase(Some("bio-setup"), None, false)?;
         return runner.exercise_biometrics();
     }
 
-    match runner.run_node_phase(None, None, true) {
+    match runner.run_phase(None, None, true) {
         Ok(out) => print!("{out}"),
         Err(out) => {
             let _ = Command::new("adb")
@@ -1747,7 +1709,7 @@ pub fn run_android_emulator_smoke(args: &[String]) -> Result<(), String> {
     ])?;
     runner.restart_and_run("portable-reopen", Some(&portable_file))?;
 
-    runner.run_node_phase(Some("saf-pick-start"), None, false)?;
+    runner.run_phase(Some("saf-pick-start"), None, false)?;
     let saf_rc = android_ui_driver::run_select_saf_folder();
     if saf_rc != 0 {
         return Err(format!("android-select-saf-folder exited {saf_rc}"));
@@ -1789,7 +1751,7 @@ pub fn run_android_emulator_smoke(args: &[String]) -> Result<(), String> {
         "shell",
         "dd if=/dev/zero of=/sdcard/Documents/SSHBoss-Ungranted-Smoke/cap-fixture/oversize.bin bs=1048576 count=64 && printf x >> /sdcard/Documents/SSHBoss-Ungranted-Smoke/cap-fixture/oversize.bin",
     ])?;
-    runner.run_node_phase(Some("saf-pick-finish"), None, false)?;
+    runner.run_phase(Some("saf-pick-finish"), None, false)?;
     adb_checked(&[
         "shell",
         "rm",
@@ -1851,7 +1813,7 @@ pub fn run_android_emulator_smoke(args: &[String]) -> Result<(), String> {
         "android.intent.extra.STREAM",
         share_uri,
     ])?;
-    runner.run_node_phase(Some("share-fail"), None, false)?;
+    runner.run_phase(Some("share-fail"), None, false)?;
     adb_checked(&["shell", "am", "force-stop", &application])?;
     adb_checked(&[
         "shell",

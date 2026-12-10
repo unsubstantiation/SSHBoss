@@ -1043,12 +1043,12 @@ fn test_the_queue_module_own_cases_are_cited_or_deliberately_left_out() {
 
 #[test]
 fn test_the_android_share_phases_are_cases_the_ledger_can_cite() {
-    let smoke = read_repo("tools/android_emulator_smoke.mjs");
+    let smoke = read_repo("crates/sshboss-xtask/src/android_emulator_cases.rs");
     for case in ["verifyAndroidFailedShareRetained", "verifyAndroidIncomingShareIntent"] {
-        assert!(smoke.contains(&format!("async function {case}(")));
+        assert!(smoke.contains(&format!("pub fn {case}(")));
     }
-    assert!(smoke.contains("'share-fail') return await verifyAndroidFailedShareRetained();"));
-    assert!(smoke.contains("'share-intent') return await verifyAndroidIncomingShareIntent();"));
+    assert!(smoke.contains("\"share-fail\" => verifyAndroidFailedShareRetained(cdp),"));
+    assert!(smoke.contains("\"share-intent\" => verifyAndroidIncomingShareIntent(cdp),"));
     let inventory = load_inventory();
     let share = inventory["capabilities"]
         .as_array()
@@ -1080,10 +1080,10 @@ fn test_the_android_share_phases_are_cases_the_ledger_can_cite() {
 
 #[test]
 fn test_the_interrupted_restore_recovery_the_emulator_runs_is_cited() {
-    let smoke = read_repo("tools/android_emulator_smoke.mjs");
-    assert!(smoke.contains("async function verifyAndroidInterruptedImportRecovered("));
+    let smoke = read_repo("crates/sshboss-xtask/src/android_emulator_cases.rs");
+    assert!(smoke.contains("pub fn verifyAndroidInterruptedImportRecovered("));
     assert!(smoke.contains(
-        "'interruption-recover') return await verifyAndroidInterruptedImportRecovered();"
+        "\"interruption-recover\" => verifyAndroidInterruptedImportRecovered(cdp),"
     ));
     let inventory = load_inventory();
     let backup = inventory["capabilities"]
@@ -1115,9 +1115,10 @@ fn test_the_interrupted_restore_recovery_the_emulator_runs_is_cited() {
 
 #[test]
 fn test_the_site_manager_phase_drives_filter_sort_and_openssh_import() {
-    let smoke = read_repo("tools/android_emulator_smoke.mjs");
-    let phase = &smoke[smoke.find("async function verifyAndroidSiteManager()").unwrap()
-        ..smoke.find("await verifyAndroidSiteManager();").unwrap()];
+    let smoke = read_repo("crates/sshboss-xtask/src/android_emulator_cases.rs");
+    let sm_start = smoke.find("pub fn verifyAndroidSiteManager(").unwrap();
+    let sm_end = sm_start + smoke[sm_start..].find("\nfn verifyNavigationGuard(").unwrap();
+    let phase = &smoke[sm_start..sm_end];
     for needle in [
         "await loadSessions();",
         "renderSites();",
@@ -1126,40 +1127,45 @@ fn test_the_site_manager_phase_drives_filter_sort_and_openssh_import() {
         "sortBox.value = 'recent'",
         "filterBox.value = 'teamwork'",
         "'No matching sessions.'",
-        "scan_only: true",
-        "fingerprint: record.fingerprint",
-        "names: ['imported-alpha', 'imported-beta']",
-        "error.status === 409",
+        "\"scan_only\": true",
+        "\"fingerprint\": fingerprint",
+        "\"names\": [\"imported-alpha\", \"imported-beta\"]",
+        "stale_err.status != Some(409)",
     ] {
         assert!(phase.contains(needle), "{needle}");
     }
-    assert!(!phase.contains("'/api/vault/import'"));
-    assert!(!phase.contains("'/api/vault/export'"));
-    assert!(smoke.contains("siteFilterSort: true, siteImport: true"));
+    assert!(!phase.contains("\"/api/vault/import\""));
+    assert!(!phase.contains("\"/api/vault/export\""));
+    assert!(smoke.contains("\"siteFilterSort\": true"));
+    assert!(smoke.contains("\"siteImport\": true"));
     let rt_start = smoke
-        .find("async function verifyAndroidKeySessionRoundTrip()")
+        .find("pub fn verifyAndroidKeySessionRoundTrip(")
         .unwrap();
-    let roundtrip = &smoke[rt_start..rt_start + smoke[rt_start..].find("\n  }\n").unwrap()];
+    let rt_end = rt_start
+        + smoke[rt_start..]
+            .find("\npub fn verifyAndroidBackupAcrossVaults(")
+            .unwrap();
+    let roundtrip = &smoke[rt_start..rt_end];
     for needle in [
-        "vault !== 'locked'",
-        "'/api/vault/export'",
-        "'/api/vault/import'",
-        "plain_text: false",
-        "error.status === 400",
-        "'/api/tabs/open'",
-        "error.status === 409",
-        "'/api/tabs/close'",
-        "restored.imported !== 2",
-        "restoredAlpha.port) !== 2222",
-        "restoredBeta.port) !== 22",
-        "importRefusedWhileConnected: true",
+        "vault_state(cdp)? != \"locked\"",
+        "\"/api/vault/export\"",
+        "\"/api/vault/import\"",
+        "\"plain_text\": false",
+        "wrong_pw.status != Some(400)",
+        "\"/api/tabs/open\"",
+        "active_refusal.status != Some(409)",
+        "\"/api/tabs/close\"",
+        "Some(2)",
+        "port_of(alpha) != Some(2222)",
+        "port_of(beta) != Some(22)",
+        "\"importRefusedWhileConnected\": true",
     ] {
         assert!(roundtrip.contains(needle), "{needle}");
     }
-    assert!(!roundtrip.contains("JSON.stringify(exported)"));
-    assert!(smoke.contains("=== 'backup-roundtrip') return await verifyAndroidKeySessionRoundTrip();"));
-    assert!(smoke.contains("['backup-restore', 'backup-roundtrip', 'portable-export'"));
-    assert!(smoke.lines().nth(16).unwrap().contains("'backup-roundtrip'"));
+    assert!(!roundtrip.contains("{exported}"));
+    assert!(smoke.contains("\"backup-roundtrip\" => verifyAndroidKeySessionRoundTrip(cdp),"));
+    assert!(smoke.contains("\"backup-restore\",\n    \"backup-roundtrip\",\n    \"portable-export\""));
+    assert!(sshboss_xtask::android_emulator_cases::DECLARED_PHASES.contains(&"backup-roundtrip"));
     assert!(read_repo("crates/sshboss-xtask/src/android_smoke.rs")
         .contains("runner.restart_and_run(\"backup-roundtrip\", None)"));
     let inventory = load_inventory();
@@ -1397,39 +1403,34 @@ fn test_live_webdav_on_windows_the_watch_window_and_the_s3_drop_case_are_pinned(
 
 #[test]
 fn test_an_emulator_phase_no_row_can_cite_is_declared_a_fixture() {
-    let text = read_repo("tools/android_emulator_smoke.mjs");
-    let decl_re = Regex::new(r"(?s)assert\.ok\(\[(.*?)\]\.includes\(phase\)").unwrap();
-    let declared = &decl_re.captures(&text).unwrap()[1];
-    let phase_re = Regex::new(r"'([a-z0-9-]+)'").unwrap();
-    let phases: Vec<String> = phase_re
-        .captures_iter(declared)
-        .map(|c| c[1].to_string())
-        .collect();
+    let text = read_repo("crates/sshboss-xtask/src/android_emulator_cases.rs");
+    let phases = sshboss_xtask::android_emulator_cases::DECLARED_PHASES;
     assert!(phases.len() > 20);
-    let fixtures: BTreeSet<&str> = [
-        "initial",
-        "backup-setup",
-        "interruption-export",
-        "interruption-import",
-        "full-interruption-import",
-    ]
-    .into_iter()
-    .collect();
-    let dispatch: String = text
-        .lines()
-        .filter(|l| l.contains("return await verify"))
+    let fixtures: BTreeSet<&str> = sshboss_xtask::android_emulator_cases::FIXTURE_PHASES
+        .iter()
+        .copied()
+        .collect();
+    let disp_start = text.find("fn dispatch_emulator_phase(").unwrap();
+    let disp_end = disp_start + text[disp_start..].find("\npub fn run_emulator_phase(").unwrap();
+    let dispatch = &text[disp_start..disp_end];
+    let verify_arms: String = dispatch
+        .split("=>")
+        .collect::<Vec<_>>()
+        .windows(2)
+        .filter(|pair| pair[1].contains("verifyAndroid"))
+        .map(|pair| pair[0])
         .collect::<Vec<_>>()
         .join("\n");
-    for phase in phases {
-        if fixtures.contains(phase.as_str()) {
-            assert!(!dispatch.contains(&format!("'{phase}'")), "{phase}");
+    for &phase in phases {
+        if fixtures.contains(phase) {
+            assert!(!verify_arms.contains(&format!("\"{phase}\"")), "{phase}");
             continue;
         }
         if phase.starts_with("bio-") {
-            assert!(dispatch.contains(".startsWith('bio-')"));
+            assert!(verify_arms.contains("starts_with(\"bio-\")"));
             continue;
         }
-        assert!(dispatch.contains(&format!("'{phase}'")), "{phase}");
+        assert!(verify_arms.contains(&format!("\"{phase}\"")), "{phase}");
     }
 }
 

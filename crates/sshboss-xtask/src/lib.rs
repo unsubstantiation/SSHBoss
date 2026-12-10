@@ -3,8 +3,11 @@
 
 use std::path::{Path, PathBuf};
 
+pub mod android_cdp;
+pub mod android_emulator_cases;
 pub mod android_listeners;
 pub mod android_project;
+pub mod android_saf_harness;
 pub mod android_sdk;
 pub mod android_signing;
 pub mod android_smoke;
