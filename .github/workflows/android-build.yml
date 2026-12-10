@@ -34,34 +34,6 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v6
 
-      - name: Configure Maven Central mirror to avoid HTTP 429 rate limits
-        run: |
-          mkdir -p ~/.gradle/init.d
-          H1="repo.maven"
-          H2="apache.org/maven2"
-          M1="maven-central.storage-download"
-          M2="googleapis.com/maven2/"
-          cat << EOF > ~/.gradle/init.d/maven-mirror.gradle
-          allprojects {
-            buildscript {
-              repositories {
-                all { ArtifactRepository repo ->
-                  if (repo instanceof MavenArtifactRepository && repo.url.toString().startsWith("https://${H1}.${H2}")) {
-                    repo.url = uri("https://${M1}.${M2}")
-                  }
-                }
-              }
-            }
-            repositories {
-              all { ArtifactRepository repo ->
-                if (repo instanceof MavenArtifactRepository && repo.url.toString().startsWith("https://${H1}.${H2}")) {
-                  repo.url = uri("https://${M1}.${M2}")
-                }
-              }
-            }
-          }
-          EOF
-
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,x86_64-linux-android
@@ -93,6 +65,9 @@ jobs:
           npm ci --prefix ui --no-audit --no-fund
           cargo build -q --locked -p sshboss-xtask
           ./target/debug/sshboss-xtask run-cargo-ci npm --prefix ui test
+
+      - name: Configure Maven Central mirror to avoid HTTP 429 rate limits
+        run: ./target/debug/sshboss-xtask configure-gradle-mirror
 
       - name: Exercise the Rust workspace test suites
         run: |
@@ -202,34 +177,6 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v6
 
-      - name: Configure Maven Central mirror to avoid HTTP 429 rate limits
-        run: |
-          mkdir -p ~/.gradle/init.d
-          H1="repo.maven"
-          H2="apache.org/maven2"
-          M1="maven-central.storage-download"
-          M2="googleapis.com/maven2/"
-          cat << EOF > ~/.gradle/init.d/maven-mirror.gradle
-          allprojects {
-            buildscript {
-              repositories {
-                all { ArtifactRepository repo ->
-                  if (repo instanceof MavenArtifactRepository && repo.url.toString().startsWith("https://${H1}.${H2}")) {
-                    repo.url = uri("https://${M1}.${M2}")
-                  }
-                }
-              }
-            }
-            repositories {
-              all { ArtifactRepository repo ->
-                if (repo instanceof MavenArtifactRepository && repo.url.toString().startsWith("https://${H1}.${H2}")) {
-                  repo.url = uri("https://${M1}.${M2}")
-                }
-              }
-            }
-          }
-          EOF
-
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,x86_64-linux-android
@@ -261,6 +208,9 @@ jobs:
           npm ci --prefix ui --no-audit --no-fund
           cargo build -q --locked -p sshboss-xtask
           ./target/debug/sshboss-xtask run-cargo-ci npm --prefix ui test
+
+      - name: Configure Maven Central mirror to avoid HTTP 429 rate limits
+        run: ./target/debug/sshboss-xtask configure-gradle-mirror
 
       - name: Check the Android application ID and signing configuration
         run: |

@@ -53,7 +53,7 @@ const responses = {
       hostname: 'worker', primary_ip: '127.0.0.1', uptime_seconds: 10, load_average: [0.1],
       cpu: { model: 'Test CPU', logical_count: 1, percent: 25, cores: [] }, memory: null,
       swap: { total_bytes: 1000, used_bytes: 250, free_bytes: 750, percent: 25 },
-      network: { rx_bytes_total: 1000, tx_bytes_total: 2000, rx_bytes_per_sec: 125000, tx_bytes_per_sec: 250000 },
+      network: { rx_bytes_total: 1000, tx_bytes_total: 2000, rx_bytes_per_sec: 125000, tx_bytes_per_sec: 250000, rx_rate_text: '1.00 Mbps', tx_rate_text: '2.00 Mbps' },
       disks: [], gpus: [], cuda_version: '', custom: [], warnings: [] } }] },
   '/api/session/terminal': { success: true, terminal: 77, cols: 80, rows: 24 },
   '/api/terminal/output': { success: true, data: '', offset: 0, alive: true },

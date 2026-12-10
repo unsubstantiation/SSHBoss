@@ -290,7 +290,11 @@ fn test_build_artifacts_are_uploaded_as_single_files() {
     }
     let debian =
         sshboss_xtask::read_text_lf(root.join(".github/workflows/debian-build.yml")).unwrap();
-    assert!(debian.contains("test \"${#debs[@]}\" -eq 1"));
+    assert!(debian.contains("cargo xtask check-deb-contents"));
+    let packaging =
+        sshboss_xtask::read_text_lf(root.join("crates/sshboss-xtask/src/packaging_smokes.rs"))
+            .unwrap();
+    assert!(packaging.contains("Expected exactly one .deb, found"));
 }
 
 #[test]

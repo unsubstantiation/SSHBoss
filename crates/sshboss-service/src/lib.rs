@@ -4275,9 +4275,9 @@ impl CommanderService {
         }
         let settings = match monitor::load_settings_with_vault(&self.config_root(), self.secret_vault.as_ref()) { Ok(value) => value, Err(error) => return api_error(500, error) };
         let threshold = settings.settings.outage_threshold;
-        let targets = {
+        let (monitors_registry, targets) = {
             let state = self.state.lock().expect("state mutex");
-            ids.iter().map(|id| {
+            let targets = ids.iter().map(|id| {
                 let tab = state.tabs.get(id);
                 let session = tab.and_then(|tab| tab.spec.as_ref()).map(|spec| &spec.session);
                 let key = session.map(|s| monitor::config_key_for_session(
@@ -4293,7 +4293,8 @@ impl CommanderService {
                     tab.filter(|tab| tab.connected).and_then(|tab| tab.remote.as_ref())
                         .and_then(|remote| remote.ssh_connection()).cloned(),
                     customs)
-            }).collect::<Vec<_>>()
+            }).collect::<Vec<_>>();
+            (state.monitors.clone(), targets)
         };
         let mut jobs = tokio::task::JoinSet::new();
         for (monitors, id, key, name, host, port, protocol, connected, ssh, customs) in targets {
@@ -4314,6 +4315,7 @@ impl CommanderService {
             }
         }
         samples.sort_by_key(|sample: &sshboss_types::MonitorSample| ids.iter().position(|id| *id == sample.tab).unwrap_or(usize::MAX));
+        monitors_registry.evaluate_alerts(&mut samples, &settings.settings, monitor::now_ms());
         for sample in &samples {
             if sample.outage_started {
                 self.add_log(&format!("[Monitor] {} ({}) is offline after {} failed polls: {}",

@@ -111,6 +111,339 @@ pub fn find_built_deb_in_dir(parent_dir: &Path) -> Result<PathBuf, String> {
         .ok_or_else(|| format!("no sshboss_*.deb found under {}", parent_dir.display()))
 }
 
+pub fn find_exactly_one_deb_in_dir(parent_dir: &Path) -> Result<PathBuf, String> {
+    let entries = fs::read_dir(parent_dir)
+        .map_err(|e| format!("read {}: {e}", parent_dir.display()))?;
+    let mut candidates: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                    n.starts_with("sshboss_")
+                        && n.ends_with(".deb")
+                        && n["sshboss_".len()..n.len() - ".deb".len()].contains('_')
+                })
+        })
+        .collect();
+    candidates.sort();
+    if candidates.len() != 1 {
+        let msg = format!("Expected exactly one .deb, found {}", candidates.len());
+        eprintln!("::error::{msg}");
+        return Err(msg);
+    }
+    Ok(candidates.remove(0))
+}
+
+pub fn verify_deb_contents_listing(dpkg_contents: &str) -> Result<(), String> {
+    let mut paths = std::collections::BTreeSet::new();
+    for line in dpkg_contents.lines() {
+        if let Some(last) = line.split_whitespace().last() {
+            let normalized = last.strip_prefix("./").unwrap_or(last);
+            paths.insert(normalized.to_string());
+        }
+    }
+    for required in [
+        "usr/bin/sshboss-gui",
+        "usr/share/applications/sshboss.desktop",
+        "usr/share/pixmaps/sshboss.png",
+        "usr/share/icons/hicolor/scalable/apps/sshboss.svg",
+    ] {
+        if !paths.contains(required) {
+            let msg = format!("{required} is missing from the package");
+            eprintln!("::error::{msg}");
+            return Err(msg);
+        }
+    }
+    if paths.contains("usr/bin/sshboss") {
+        let msg = "The retired console executable must not be packaged".to_string();
+        eprintln!("::error::{msg}");
+        return Err(msg);
+    }
+    Ok(())
+}
+
+pub fn run_check_deb_contents(args: &[String]) -> Result<(), String> {
+    let mut parent_dir = PathBuf::from("..");
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--dir" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err("check-deb-contents: --dir requires a path".into());
+                };
+                parent_dir = PathBuf::from(val);
+            }
+            other => return Err(format!("unknown check-deb-contents flag: {other}")),
+        }
+        i += 1;
+    }
+    let deb = find_exactly_one_deb_in_dir(&parent_dir)?;
+    println!("Built {}", deb.display());
+    let deb_s = deb.to_string_lossy().into_owned();
+    let mut cmd = Command::new("dpkg-deb");
+    cmd.args(["--contents", &deb_s]);
+    let (code, stdout, stderr) =
+        run_bounded(cmd, "dpkg-deb --contents", Duration::from_secs(60))?;
+    if code != 0 {
+        return Err(format!("dpkg-deb --contents exited {code}: {stdout} {stderr}"));
+    }
+    print!("{stdout}");
+    verify_deb_contents_listing(&stdout)?;
+
+    let workspace = std::env::var_os("GITHUB_WORKSPACE")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let dest = workspace.join(
+        deb.file_name()
+            .ok_or_else(|| format!("invalid .deb filename: {}", deb.display()))?,
+    );
+    fs::copy(&deb, &dest)
+        .map_err(|e| format!("copy {} -> {}: {e}", deb.display(), dest.display()))?;
+    Ok(())
+}
+
+fn run_inherited(mut cmd: Command, label: &str) -> Result<(), String> {
+    let status = cmd.status().map_err(|e| format!("spawn {label}: {e}"))?;
+    if !status.success() {
+        return Err(format!(
+            "{label} exited with status {}",
+            status.code().unwrap_or(1)
+        ));
+    }
+    Ok(())
+}
+
+fn file_is_executable(path: &Path) -> bool {
+    path.is_file()
+        && sshboss_platform::harness_os::file_unix_mode(path).is_ok_and(|m| (m & 0o111) != 0)
+}
+
+pub fn run_desktop_make_cmake_vault_smoke(args: &[String]) -> Result<(), String> {
+    if !args.is_empty() {
+        return Err(format!(
+            "unexpected desktop-make-cmake-vault-smoke arguments: {args:?}"
+        ));
+    }
+    let test_home = TempDirGuard::new("sshboss-user-home")?;
+    let build_dir = TempDirGuard::new("sshboss-cmake-user-build")?;
+    let orig_home = std::env::var("HOME").unwrap_or_default();
+    let cargo_home = std::env::var("CARGO_HOME")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("{orig_home}/.cargo"));
+    let rustup_home = std::env::var("RUSTUP_HOME")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("{orig_home}/.rustup"));
+    let xtask_exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+
+    let make_home = test_home.path().join("make home");
+    fs::create_dir_all(&make_home).map_err(|e| format!("create {}: {e}", make_home.display()))?;
+    let mut make_cmd = Command::new("make");
+    make_cmd
+        .args(["-C", "source/linux", "-o", "all", "install"])
+        .env("HOME", &make_home)
+        .env("CARGO_HOME", &cargo_home)
+        .env("RUSTUP_HOME", &rustup_home);
+    run_inherited(make_cmd, "make -C source/linux -o all install")?;
+
+    let make_gui = make_home.join(".local/bin/sshboss-gui");
+    let mut make_smoke = Command::new(&xtask_exe);
+    make_smoke
+        .args([
+            "desktop-container-gui-smoke",
+            &make_gui.to_string_lossy(),
+            "--in-place",
+        ])
+        .env("HOME", &make_home)
+        .env("CARGO_HOME", &cargo_home)
+        .env("RUSTUP_HOME", &rustup_home);
+    run_inherited(make_smoke, "desktop-container-gui-smoke (make user install)")?;
+
+    let cmake_home = test_home.path().join("cmake home");
+    fs::create_dir_all(&cmake_home).map_err(|e| format!("create {}: {e}", cmake_home.display()))?;
+    let build_s = build_dir.path().to_string_lossy().into_owned();
+    let mut cmake_cfg = Command::new("cmake");
+    cmake_cfg
+        .args(["-S", ".", "-B", &build_s])
+        .env("HOME", &cmake_home)
+        .env("CARGO_HOME", &cargo_home)
+        .env("RUSTUP_HOME", &rustup_home);
+    run_inherited(cmake_cfg, "cmake -S . -B <build>")?;
+
+    let mut cmake_inst = Command::new("cmake");
+    cmake_inst
+        .args(["--install", &build_s])
+        .env("HOME", &cmake_home)
+        .env("CARGO_HOME", &cargo_home)
+        .env("RUSTUP_HOME", &rustup_home);
+    run_inherited(cmake_inst, "cmake --install <build>")?;
+
+    let cmake_gui = cmake_home.join(".local/bin/sshboss-gui");
+    let mut cmake_smoke = Command::new(&xtask_exe);
+    cmake_smoke
+        .args([
+            "desktop-container-gui-smoke",
+            &cmake_gui.to_string_lossy(),
+            "--in-place",
+        ])
+        .env("HOME", &cmake_home)
+        .env("CARGO_HOME", &cargo_home)
+        .env("RUSTUP_HOME", &rustup_home);
+    run_inherited(cmake_smoke, "desktop-container-gui-smoke (cmake user install)")?;
+    Ok(())
+}
+
+pub fn run_check_cmake_ctest(args: &[String]) -> Result<(), String> {
+    if !args.is_empty() {
+        return Err(format!("unexpected check-cmake-ctest arguments: {args:?}"));
+    }
+    let build = TempDirGuard::new("sshboss-ctest-build")?;
+    let stubs = TempDirGuard::new("sshboss-ctest-stubs")?;
+    let invocations = stubs.path().join("invocations");
+    let shim_body = format!(
+        "#!/bin/sh\nprintf \"%s\\n\" \"$*\" >> \"{}\"\n",
+        invocations.display()
+    );
+    let cargo_stub = stubs.path().join("cargo");
+    let npm_stub = stubs.path().join("npm");
+    for stub in [&cargo_stub, &npm_stub] {
+        fs::write(stub, &shim_body).map_err(|e| format!("write {}: {e}", stub.display()))?;
+        sshboss_platform::terminal::set_local_permissions(stub, 0o755)
+            .map_err(|e| format!("chmod 0755 {}: {e}", stub.display()))?;
+    }
+    let build_s = build.path().to_string_lossy().into_owned();
+    let mut cfg = Command::new("cmake");
+    cfg.args([
+        "-S",
+        ".",
+        "-B",
+        &build_s,
+        &format!("-DCARGO={}", cargo_stub.display()),
+        &format!("-DNPM={}", npm_stub.display()),
+    ]);
+    run_inherited(cfg, "cmake -S . -B <build> (ctest stubs)")?;
+
+    let mut ctest = Command::new("ctest");
+    ctest.args(["--test-dir", &build_s, "--output-on-failure"]);
+    run_inherited(ctest, "ctest --test-dir <build> --output-on-failure")?;
+
+    let recorded = fs::read_to_string(&invocations)
+        .map_err(|e| format!("read {}: {e}", invocations.display()))?;
+    for expected in ["test --locked --workspace --all-targets", "--prefix ui test"] {
+        if !recorded.lines().any(|line| line == expected) {
+            return Err(format!(
+                "CTest did not invoke expected command {expected:?}; recorded:\n{recorded}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn run_desktop_prefix_smoke(args: &[String]) -> Result<(), String> {
+    let [mode] = args else {
+        return Err("usage: cargo xtask desktop-prefix-smoke <make|cmake>".into());
+    };
+    if mode != "make" && mode != "cmake" {
+        return Err(format!(
+            "desktop-prefix-smoke expects 'make' or 'cmake', got {mode:?}"
+        ));
+    }
+
+    let stage = TempDirGuard::new("sshboss-prefix-stage")?;
+    let prefix_dir = stage.path().join("custom prefix");
+    let prefix_s = prefix_dir.to_string_lossy().into_owned();
+    let prebuilt_ready = file_is_executable(Path::new("target/release/sshboss-gui"))
+        && file_is_executable(Path::new("target/release/sshboss-xtask"))
+        && Path::new("source/gui/web/index.html").is_file();
+
+    if mode == "make" {
+        let mut make_cmd = Command::new("make");
+        make_cmd.args(["-C", "source/linux"]);
+        if prebuilt_ready {
+            make_cmd.args(["-o", "all"]);
+        }
+        make_cmd.args(["install", &format!("PREFIX={prefix_s}")]);
+        run_inherited(make_cmd, "make install PREFIX=<custom prefix>")?;
+    } else {
+        let build = TempDirGuard::new("sshboss-prefix-cmake-build")?;
+        let build_s = build.path().to_string_lossy().into_owned();
+        let mut cfg = Command::new("cmake");
+        cfg.args(["-S", ".", "-B", &build_s, "-DCMAKE_INSTALL_PREFIX=/opt/sshboss"]);
+        run_inherited(cfg, "cmake -S . -B <build> -DCMAKE_INSTALL_PREFIX=/opt/sshboss")?;
+        if !prebuilt_ready {
+            let mut bld = Command::new("cmake");
+            bld.args(["--build", &build_s]);
+            run_inherited(bld, "cmake --build <build>")?;
+        }
+        let mut inst = Command::new("cmake");
+        inst.args(["--install", &build_s, "--prefix", &prefix_s]);
+        run_inherited(inst, "cmake --install <build> --prefix <custom prefix>")?;
+    }
+
+    let gui_bin = prefix_dir.join("bin/sshboss-gui");
+    if !file_is_executable(&gui_bin) {
+        return Err(format!(
+            "installed GUI binary is missing or not executable: {}",
+            gui_bin.display()
+        ));
+    }
+    let desktop_file = prefix_dir.join("share/applications/sshboss.desktop");
+    if !desktop_file.is_file() {
+        return Err(format!(
+            "installed desktop entry is missing: {}",
+            desktop_file.display()
+        ));
+    }
+
+    let xtask_exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+    let mut container_smoke = Command::new(&xtask_exe);
+    container_smoke.args([
+        "desktop-container-gui-smoke",
+        &gui_bin.to_string_lossy(),
+        "--in-place",
+    ]);
+    run_inherited(container_smoke, "desktop-container-gui-smoke (custom prefix)")?;
+
+    let mut uri_smoke = Command::new(&xtask_exe);
+    uri_smoke
+        .args(["desktop-uri-smoke", &prefix_s, mode.as_str()])
+        .env("PREFIX_DIR", &prefix_dir)
+        .env("WEBKIT_DISABLE_COMPOSITING_MODE", "1")
+        .env("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
+        .env("LIBGL_ALWAYS_SOFTWARE", "1");
+    run_inherited(uri_smoke, "desktop-uri-smoke")?;
+    Ok(())
+}
+
+pub fn format_windows_symlink_probe_notice(probe_result: &Result<PathBuf, String>) -> String {
+    match probe_result {
+        Ok(reads) => format!(
+            "::notice::this Windows runner created a directory symbolic link in a plain directory, and it reads back as {}",
+            reads.display()
+        ),
+        Err(err) => format!(
+            "::notice::this Windows runner refused a directory symbolic link in a plain directory: {err}"
+        ),
+    }
+}
+
+pub fn run_windows_symlink_probe(args: &[String]) -> Result<(), String> {
+    if !args.is_empty() {
+        return Err(format!("unexpected windows-symlink-probe arguments: {args:?}"));
+    }
+    let scratch = TempDirGuard::new("sshboss-symlink-probe")?;
+    let target = scratch.path().join("sshboss-symlink-probe-target");
+    let link = scratch.path().join("sshboss-symlink-probe-link");
+    fs::create_dir_all(&target).map_err(|e| format!("create {}: {e}", target.display()))?;
+    let outcome = sshboss_platform::harness_os::windows_probe_directory_symlink(&target, &link);
+    println!("{}", format_windows_symlink_probe_notice(&outcome));
+    Ok(())
+}
+
 fn parse_binary_arg(subcmd: &str, args: &[String]) -> Result<PathBuf, String> {
     let mut binary: Option<PathBuf> = None;
     let mut i = 0usize;
@@ -477,5 +810,45 @@ mod tests {
             PathBuf::from("target/release/sshboss-gui.exe")
         );
         assert!(parse_binary_arg("windows-url-smoke", &[]).is_err());
+    }
+
+    #[test]
+    fn enforces_single_deb_and_expected_package_paths() {
+        let tmp = TempDirGuard::new("sshboss-deb-contents").unwrap();
+        assert!(find_exactly_one_deb_in_dir(tmp.path()).is_err());
+
+        let deb1 = tmp.path().join("sshboss_1.0.0_amd64.deb");
+        fs::write(&deb1, b"deb").unwrap();
+        assert_eq!(find_exactly_one_deb_in_dir(tmp.path()).unwrap(), deb1);
+
+        let deb2 = tmp.path().join("sshboss_1.0.1_amd64.deb");
+        fs::write(&deb2, b"deb2").unwrap();
+        assert!(find_exactly_one_deb_in_dir(tmp.path()).is_err());
+
+        let valid_listing = "\
+drwxr-xr-x root/root         0 2026-01-01 00:00 ./\n\
+-rwxr-xr-x root/root   1234567 2026-01-01 00:00 ./usr/bin/sshboss-gui\n\
+-rw-r--r-- root/root       512 2026-01-01 00:00 ./usr/share/applications/sshboss.desktop\n\
+-rw-r--r-- root/root      4096 2026-01-01 00:00 ./usr/share/pixmaps/sshboss.png\n\
+-rw-r--r-- root/root      2048 2026-01-01 00:00 ./usr/share/icons/hicolor/scalable/apps/sshboss.svg\n";
+        verify_deb_contents_listing(valid_listing).unwrap();
+
+        let missing_icon = valid_listing.replace("./usr/share/pixmaps/sshboss.png", "./usr/share/doc/readme");
+        assert!(verify_deb_contents_listing(&missing_icon).is_err());
+
+        let retired_cli = format!("{valid_listing}-rwxr-xr-x root/root 10 2026-01-01 00:00 ./usr/bin/sshboss\n");
+        assert!(verify_deb_contents_listing(&retired_cli).is_err());
+    }
+
+    #[test]
+    fn formats_windows_symlink_probe_notices_for_both_outcomes() {
+        let ok_msg = format_windows_symlink_probe_notice(&Ok(PathBuf::from(r"C:\tmp\target")));
+        assert!(ok_msg.starts_with(
+            "::notice::this Windows runner created a directory symbolic link in a plain directory"
+        ));
+        let err_msg = format_windows_symlink_probe_notice(&Err("os error 1314".into()));
+        assert!(err_msg.starts_with(
+            "::notice::this Windows runner refused a directory symbolic link in a plain directory"
+        ));
     }
 }

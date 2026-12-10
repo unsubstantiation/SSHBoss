@@ -591,6 +591,8 @@ pub struct MonitorCustomReading {
     pub unit: String,
     pub value: Option<f64>,
     pub text: String,
+    #[serde(default)]
+    pub display_text: String,
     pub error: String,
 }
 
@@ -621,7 +623,7 @@ pub struct MonitorSnapshot {
     pub warnings: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MonitorSample {
     pub tab: u64,
     /// Stable settings key for the saved site or unsaved SSH identity.
@@ -637,6 +639,18 @@ pub struct MonitorSample {
     pub latency_ms: u64,
     pub error: String,
     pub snapshot: Option<MonitorSnapshot>,
+    /// Retained last good telemetry when the latest poll did not succeed.
+    #[serde(default)]
+    pub stale_snapshot: Option<MonitorSnapshot>,
+    /// Timestamp (ms) of the last successful sample for this server.
+    #[serde(default)]
+    pub last_good_sampled_at: Option<u64>,
+    /// Rolling 60-sample history series maintained by the backend engine.
+    #[serde(default)]
+    pub history: std::collections::BTreeMap<String, Vec<f64>>,
+    /// Precomputed 400x48 SVG polyline coordinate lists per series key.
+    #[serde(default)]
+    pub sparklines: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub consecutive_failures: u32,
     #[serde(default)]
@@ -649,6 +663,12 @@ pub struct MonitorSample {
     pub outage_started: bool,
     #[serde(default)]
     pub recovered: bool,
+    /// `"warn"` on outage start or `"success"` on recovery when notices are enabled.
+    #[serde(default)]
+    pub notice_tone: Option<String>,
+    /// Cooldown-gated audible alert decision computed by the backend registry.
+    #[serde(default)]
+    pub should_beep: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

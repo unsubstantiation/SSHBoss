@@ -14,13 +14,14 @@ use sshboss_proto::ssh::SshConnection;
 use sshboss_types::{
     MonitorCpu, MonitorCpuCore, MonitorCpuThread, MonitorCustomMetric, MonitorCustomReading,
     MonitorDisk, MonitorGpu, MonitorHostConfig, MonitorMemory, MonitorMetricDisplay,
-    MonitorMetricParse, MonitorNetwork, MonitorSample, MonitorSettingsDocument, MonitorSnapshot,
-    MonitorSwap,
+    MonitorMetricParse, MonitorNetwork, MonitorSample, MonitorSettings, MonitorSettingsDocument,
+    MonitorSnapshot, MonitorSwap,
 };
 use rand::Rng;
 use serde_json::Value;
 
 pub const MAX_HOSTS: usize = 32;
+pub const HISTORY_POINTS: usize = 60;
 pub const DEFAULT_INTERVAL_SECS: f64 = 5.0;
 pub const DEFAULT_TIMEOUT_SECS: f64 = 10.0;
 pub const MAX_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
@@ -165,7 +166,7 @@ pub fn validate_settings(mut doc: MonitorSettingsDocument) -> Result<MonitorSett
     Ok(doc)
 }
 
-fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
 }
 
@@ -189,6 +190,7 @@ pub fn build_probe_command(customs: &[MonitorCustomMetric], nonce: &str) -> Stri
 #[derive(Default)]
 struct MonitorRegistry {
     hosts: BTreeMap<u64, Arc<tokio::sync::Mutex<MonitorState>>>,
+    last_beep_ms: Option<u64>,
 }
 
 #[derive(Default)]
@@ -200,6 +202,9 @@ struct MonitorState {
     last_sample_ms: Option<u64>,
     consecutive_failures: u32,
     outage_since_ms: Option<u64>,
+    last_good_snapshot: Option<MonitorSnapshot>,
+    last_good_sampled_at: Option<u64>,
+    history: BTreeMap<String, Vec<f64>>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -235,15 +240,46 @@ impl Monitors {
         self.inner.lock().expect("monitor registry").hosts.retain(|id, _| live.contains(id));
     }
 
+    pub fn evaluate_alerts(
+        &self,
+        samples: &mut [MonitorSample],
+        settings: &MonitorSettings,
+        at_ms: u64,
+    ) {
+        let mut reg = self.inner.lock().expect("monitor registry");
+        let cooldown_ms = u64::from(settings.beep_cooldown_secs).saturating_mul(1000);
+        for sample in samples {
+            if sample.outage_started {
+                if settings.notify_on_outage {
+                    sample.notice_tone = Some("warn".to_string());
+                }
+                if settings.beep_on_outage
+                    && reg
+                        .last_beep_ms
+                        .is_none_or(|prev| at_ms.saturating_sub(prev) >= cooldown_ms)
+                {
+                    reg.last_beep_ms = Some(at_ms);
+                    sample.should_beep = true;
+                }
+            } else if sample.recovered && settings.notify_on_outage {
+                sample.notice_tone = Some("success".to_string());
+            }
+        }
+    }
+
     pub async fn sample(&self, request: MonitorRequest<'_>) -> MonitorSample {
         let start = Instant::now();
         let sampled_at = now_ms();
         let mut sample = MonitorSample {
-            tab: request.tab, key: request.key.to_string(), name: request.name.to_string(),
-            host: request.host.to_string(), port: request.port, protocol: request.protocol.to_string(),
-            status: "ok".into(), sampled_at, latency_ms: 0, error: String::new(), snapshot: None,
-            consecutive_failures: 0, outage_since_ms: None, outage_duration_text: None,
-            outage: false, outage_started: false, recovered: false,
+            tab: request.tab,
+            key: request.key.to_string(),
+            name: request.name.to_string(),
+            host: request.host.to_string(),
+            port: request.port,
+            protocol: request.protocol.to_string(),
+            status: "ok".into(),
+            sampled_at,
+            ..Default::default()
         };
         let state = self.inner.lock().expect("monitor registry").hosts.entry(request.tab).or_default().clone();
         let Ok(mut state) = state.try_lock() else {
@@ -259,11 +295,13 @@ impl Monitors {
                 "This server is disconnected. Reconnect its session before monitoring.".into()
             };
             if !request.connected { record_failure(&mut state, &mut sample, request.outage_threshold, sampled_at); }
+            populate_sample_history_and_stale(&state, &mut sample);
             sample.sampled_at = now_ms();
             return sample;
         };
         if !state.connection.as_ref().and_then(Weak::upgrade).is_some_and(|old| Arc::ptr_eq(&old, &ssh)) {
-            *state = MonitorState { connection: Some(Arc::downgrade(&ssh)), ..Default::default() };
+            reset_rates(&mut state);
+            state.connection = Some(Arc::downgrade(&ssh));
         }
         let nonce = probe_nonce();
         let command = build_probe_command(request.custom_metrics, &nonce);
@@ -271,6 +309,7 @@ impl Monitors {
             Ok(output) if output.exit_code == Some(0) => {
                 match parse_snapshot_with_customs(&String::from_utf8_lossy(&output.stdout), &mut state, request.custom_metrics, &nonce, sampled_at) {
                     Ok(snapshot) => {
+                        record_snapshot_history(&mut state, &snapshot, sampled_at);
                         sample.snapshot = Some(snapshot);
                         record_recovery(&mut state, &mut sample, request.outage_threshold);
                     }
@@ -294,9 +333,85 @@ impl Monitors {
                 sample.error = error.to_string();
             }
         }
+        populate_sample_history_and_stale(&state, &mut sample);
         sample.latency_ms = start.elapsed().as_millis() as u64;
         sample
     }
+}
+
+fn push_history_point(history: &mut BTreeMap<String, Vec<f64>>, key: &str, value: Option<f64>) {
+    let Some(v) = value.filter(|n| n.is_finite()) else {
+        return;
+    };
+    let series = history.entry(key.to_string()).or_default();
+    series.push(v);
+    if series.len() > HISTORY_POINTS {
+        series.drain(0..(series.len() - HISTORY_POINTS));
+    }
+}
+
+fn record_snapshot_history(state: &mut MonitorState, snapshot: &MonitorSnapshot, sampled_at: u64) {
+    state.last_good_snapshot = Some(snapshot.clone());
+    state.last_good_sampled_at = Some(sampled_at);
+    push_history_point(&mut state.history, "cpu", snapshot.cpu.percent);
+    push_history_point(
+        &mut state.history,
+        "mem",
+        snapshot.memory.as_ref().map(|m| m.percent),
+    );
+    push_history_point(
+        &mut state.history,
+        "swap",
+        snapshot.swap.as_ref().map(|s| s.percent),
+    );
+    push_history_point(&mut state.history, "disk", snapshot.disk_max_percent);
+    push_history_point(
+        &mut state.history,
+        "load",
+        snapshot.load_average.first().copied(),
+    );
+    push_history_point(
+        &mut state.history,
+        "net_in",
+        snapshot.network.as_ref().and_then(|n| n.rx_bytes_per_sec),
+    );
+    push_history_point(
+        &mut state.history,
+        "net_out",
+        snapshot.network.as_ref().and_then(|n| n.tx_bytes_per_sec),
+    );
+    push_history_point(&mut state.history, "gpu", snapshot.gpu_mean_percent);
+
+    let active_custom: BTreeSet<String> = snapshot
+        .custom
+        .iter()
+        .map(|item| format!("custom:{}", item.id))
+        .collect();
+    state
+        .history
+        .retain(|key, _| !key.starts_with("custom:") || active_custom.contains(key));
+    for item in &snapshot.custom {
+        push_history_point(&mut state.history, &format!("custom:{}", item.id), item.value);
+    }
+}
+
+fn populate_sample_history_and_stale(state: &MonitorState, sample: &mut MonitorSample) {
+    sample.last_good_sampled_at = state.last_good_sampled_at;
+    if sample.snapshot.is_none() {
+        sample.stale_snapshot = state.last_good_snapshot.clone();
+    }
+    sample.history = state.history.clone();
+    let mut sparklines = BTreeMap::new();
+    for (key, series) in &state.history {
+        let (min, max) = match key.as_str() {
+            "cpu" | "mem" | "swap" | "disk" | "gpu" => (Some(0.0), Some(100.0)),
+            _ => (None, None),
+        };
+        if let Some(points) = compute_sparkline_points(series, min, max) {
+            sparklines.insert(key.clone(), points);
+        }
+    }
+    sample.sparklines = sparklines;
 }
 
 fn reset_rates(state: &mut MonitorState) {
@@ -565,10 +680,11 @@ fn parse_custom_metrics(customs: &[MonitorCustomMetric], blocks: &BTreeMap<usize
         let mut reading = MonitorCustomReading {
             id: metric.id.clone(), name: metric.name.clone(), parse: metric.parse,
             display: metric.display, unit: metric.unit.clone(), value: None,
-            text: String::new(), error: String::new(),
+            text: String::new(), display_text: String::new(), error: String::new(),
         };
         let Some(raw) = blocks.get(&idx) else {
             reading.error = "The custom command returned no complete output block.".into();
+            reading.display_text = format_custom_reading(&reading);
             return reading;
         };
         let raw = raw.trim();
@@ -595,6 +711,7 @@ fn parse_custom_metrics(customs: &[MonitorCustomMetric], blocks: &BTreeMap<usize
                 if raw.chars().count() > MAX_CUSTOM_TEXT_CHARS { reading.error = "Custom text output was truncated for display.".into(); }
             }
         }
+        reading.display_text = format_custom_reading(&reading);
         reading
     }).collect()
 }
@@ -823,6 +940,63 @@ pub fn format_duration_ms(ms: u64) -> String {
     }
 }
 
+pub fn format_custom_number(value: f64) -> String {
+    if !value.is_finite() {
+        return "N/A".to_string();
+    }
+    let abs = value.abs();
+    if abs >= 100.0 {
+        format!("{value:.0}")
+    } else if abs >= 1.0 {
+        format!("{value:.2}")
+    } else {
+        format!("{value:.3}")
+    }
+}
+
+pub fn format_custom_reading(reading: &MonitorCustomReading) -> String {
+    if reading.parse != MonitorMetricParse::Text {
+        if let Some(value) = reading.value.filter(|n| n.is_finite()) {
+            let num = format_custom_number(value);
+            return if reading.unit.is_empty() {
+                num
+            } else {
+                format!("{num} {}", reading.unit)
+            };
+        }
+        return "N/A".to_string();
+    }
+    if !reading.text.is_empty() {
+        reading.text.clone()
+    } else {
+        "N/A".to_string()
+    }
+}
+
+pub fn compute_sparkline_points(
+    values: &[f64],
+    fixed_min: Option<f64>,
+    fixed_max: Option<f64>,
+) -> Option<String> {
+    let finite: Vec<f64> = values.iter().copied().filter(|n| n.is_finite()).collect();
+    if finite.len() < 2 {
+        return None;
+    }
+    let low = fixed_min.unwrap_or_else(|| finite.iter().copied().fold(f64::INFINITY, f64::min));
+    let raw_high =
+        fixed_max.unwrap_or_else(|| finite.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+    let high = if raw_high > low { raw_high } else { low + 1.0 };
+    let span = (HISTORY_POINTS.saturating_sub(1)).max(1) as f64;
+    let offset = HISTORY_POINTS.saturating_sub(finite.len());
+    let mut coords = Vec::with_capacity(finite.len());
+    for (idx, value) in finite.iter().enumerate() {
+        let x = ((offset + idx) as f64 / span) * 400.0;
+        let y = 47.0 - ((value - low) / (high - low)).clamp(0.0, 1.0) * 46.0;
+        coords.push(format!("{x:.1},{y:.1}"));
+    }
+    Some(coords.join(" "))
+}
+
 fn enrich_gpu(mut gpu: MonitorGpu) -> MonitorGpu {
     gpu.vram_percent = compute_memory_percent(gpu.memory_used_bytes, gpu.memory_total_bytes);
     gpu.thermal_fill_percent = compute_thermal_fill_percent(gpu.temperature_c, gpu.temperature_limit_c);
@@ -863,6 +1037,11 @@ fn populate_snapshot_derived_metrics(snapshot: &mut MonitorSnapshot) {
     }
     snapshot.gpu_mean_percent = (gpu_count > 0).then(|| gpu_sum / gpu_count as f64);
     snapshot.gpu_total_power_watts = (power_count > 0).then_some(power_sum);
+    for item in &mut snapshot.custom {
+        if item.display_text.is_empty() {
+            item.display_text = format_custom_reading(item);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -997,10 +1176,10 @@ mod tests {
     fn outage_threshold_fires_once_and_recovery_clears_it() {
         let mut state = MonitorState::default();
         let mut sample = MonitorSample {
-            tab: 1, key: String::new(), name: String::new(), host: String::new(), port: 22,
-            protocol: "ssh".into(), status: "error".into(), sampled_at: 0, latency_ms: 0,
-            error: String::new(), snapshot: None, consecutive_failures: 0, outage_since_ms: None,
-            outage_duration_text: None, outage: false, outage_started: false, recovered: false,
+            tab: 1,
+            protocol: "ssh".into(),
+            status: "error".into(),
+            ..Default::default()
         };
         for i in 1..=3u32 {
             sample.outage_started = false;
@@ -1020,16 +1199,109 @@ mod tests {
     fn derived_scales_aggregates_rates_and_outage_durations() {
         assert_eq!(compute_thermal_fill_percent(None, Some(90.0)), None);
         assert_eq!(compute_thermal_fill_percent(Some(45.0), Some(90.0)).map(|v| v.round()), Some(13.0));
+        assert_eq!(compute_thermal_fill_percent(Some(67.5), Some(90.0)), Some(20.0));
         assert_eq!(compute_thermal_fill_percent(Some(90.0), Some(90.0)), Some(100.0));
+        assert!((compute_thermal_fill_percent(Some(50.0), None).unwrap() - 13.3333333333).abs() < 1e-8);
         assert_eq!(compute_pcie_quality_percent(None, Some(16)), None);
         assert_eq!(compute_pcie_quality_percent(Some(4), Some(16)), Some(88.0));
+        assert_eq!(compute_memory_percent(Some(1), Some(0)), None);
         assert_eq!(compute_memory_percent(Some(512), Some(1024)), Some(50.0));
         assert_eq!(format_bits_per_sec(None), "N/A");
         assert_eq!(format_bits_per_sec(Some(0.0)), "0 bps");
         assert_eq!(format_bits_per_sec(Some(125.0)), "1.0 Kbps");
+        assert_eq!(format_bits_per_sec(Some(125_000.0)), "1.00 Mbps");
         assert_eq!(format_bits_per_sec(Some(12_500_000.0)), "100.00 Mbps");
         assert_eq!(format_duration_ms(9_000), "9s");
+        assert_eq!(format_duration_ms(61_000), "1m 1s");
         assert_eq!(format_duration_ms(125_000), "2m 5s");
+        assert_eq!(format_custom_number(142.4), "142");
+        assert_eq!(format_custom_number(7.0), "7.00");
+        assert_eq!(format_custom_number(0.125), "0.125");
+    }
+
+    #[test]
+    fn rolling_history_stale_snapshot_sparklines_and_beep_cooldown() {
+        let mut state = MonitorState::default();
+        let customs = vec![MonitorCustomMetric {
+            id: "sessions".into(),
+            name: "Sessions".into(),
+            command: "printf 7".into(),
+            parse: MonitorMetricParse::Number,
+            regex: None,
+            display: MonitorMetricDisplay::Sparkline,
+            unit: "users".into(),
+        }];
+        let nonce = "histnonce";
+        for tick in 0..65u64 {
+            let total_user = 100 + tick * 20;
+            let total_idle = 800 + tick * 80;
+            let stat = format!("cpu {total_user} 0 0 {total_idle} 0 0 0 0\ncpu0 {total_user} 0 0 {total_idle} 0 0 0 0\n");
+            let out = format!(
+                "{}\n{CUSTOM_BEGIN}{nonce}_0\n{}\n{CUSTOM_END}{nonce}_0\n",
+                probe(&stat, ""),
+                7 + (tick % 3)
+            );
+            let snap = parse_snapshot_with_customs(&out, &mut state, &customs, nonce, 1000 + tick * 1000).unwrap();
+            record_snapshot_history(&mut state, &snap, 1000 + tick * 1000);
+        }
+        assert_eq!(state.history["mem"].len(), HISTORY_POINTS);
+        assert_eq!(state.history["cpu"].len(), HISTORY_POINTS);
+        assert_eq!(state.history["custom:sessions"].len(), HISTORY_POINTS);
+        assert_eq!(
+            state.last_good_snapshot.as_ref().unwrap().custom[0].display_text,
+            "9.00 users"
+        );
+
+        let mut failed = MonitorSample {
+            tab: 1,
+            status: "error".into(),
+            sampled_at: 70_000,
+            ..Default::default()
+        };
+        record_failure(&mut state, &mut failed, 1, 70_000);
+        populate_sample_history_and_stale(&state, &mut failed);
+        assert!(failed.stale_snapshot.is_some());
+        assert_eq!(failed.last_good_sampled_at, Some(65_000));
+        assert!(failed.sparklines.contains_key("cpu"));
+        assert!(failed.sparklines.contains_key("custom:sessions"));
+
+        let monitors = Monitors::default();
+        let settings = MonitorSettings {
+            notify_on_outage: true,
+            beep_on_outage: true,
+            beep_cooldown_secs: 60,
+            ..MonitorSettings::default()
+        };
+        let mut s2 = MonitorSample {
+            tab: 2,
+            status: "error".into(),
+            outage_started: true,
+            ..Default::default()
+        };
+        let mut batch = vec![failed, s2];
+        monitors.evaluate_alerts(&mut batch, &settings, 70_000);
+        assert_eq!(batch[0].notice_tone.as_deref(), Some("warn"));
+        assert!(batch[0].should_beep);
+        assert_eq!(batch[1].notice_tone.as_deref(), Some("warn"));
+        assert!(!batch[1].should_beep, "beep cooldown suppresses rapid repeat");
+
+        let mut recovered = MonitorSample {
+            tab: 1,
+            status: "ok".into(),
+            recovered: true,
+            ..Default::default()
+        };
+        let mut s3 = MonitorSample {
+            tab: 3,
+            status: "error".into(),
+            outage_started: true,
+            ..Default::default()
+        };
+        let mut later = vec![recovered, s3];
+        monitors.evaluate_alerts(&mut later, &settings, 131_000);
+        assert_eq!(later[0].notice_tone.as_deref(), Some("success"));
+        assert!(!later[0].should_beep);
+        assert!(later[1].should_beep, "beep re-arms after cooldown window");
     }
 
     #[test]
