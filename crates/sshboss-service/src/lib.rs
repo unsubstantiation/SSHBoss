@@ -4110,4 +4110,5 @@ impl Drop for GlobalReportTestScope {
 
 
 #[cfg(test)]
-mod service_tests;
+#[path = "service_tests.rs"]
+mod tests;
