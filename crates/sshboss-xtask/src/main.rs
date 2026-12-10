@@ -6,8 +6,8 @@ use sshboss_xtask::{
     android_ui_driver, build_version, cargo_resolution, ci_test_execution, desktop_entry,
     desktop_smokes, desktop_uri_smoke, desktop_vault_smoke, live_kerberos_ci, native_listeners,
     platform_conversion, repo_hygiene, repo_root, run_cargo_ci, shared_frontend, translations,
-    upstream_parity, wayland_compatibility, windows_automation_smoke, windows_container_gui_smoke,
-    windows_native_listeners, xml_schema,
+    ui_build, upstream_parity, wayland_compatibility, windows_automation_smoke,
+    windows_container_gui_smoke, windows_native_listeners, xml_schema,
 };
 
 fn usage() -> &'static str {
@@ -56,6 +56,8 @@ Subcommands:
   windows-container-gui-smoke --binary <EXE>
   windows-automation-smoke --binary <EXE> [--module <PATH>] [--client <PATH>] [--timeout-seconds <SEC>]
   check-xml-schema [--require-xmllint] [--root <DIR>]
+  ui-build [--root <DIR>]
+  check-font-policy [--require-dist] [--root <DIR>]
 "
 }
 
@@ -498,6 +500,52 @@ fn run(args: &[String]) -> i32 {
         }
         "windows-automation-smoke" => result_to_code(windows_automation_smoke::run_cli(rest)),
         "check-xml-schema" => result_to_code(xml_schema::run_cli(rest)),
+        "ui-build" => {
+            let mut root = repo_root();
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--root" => {
+                        i += 1;
+                        let Some(val) = rest.get(i) else {
+                            eprintln!("--root requires a path");
+                            return 2;
+                        };
+                        root = PathBuf::from(val);
+                    }
+                    other => {
+                        eprintln!("unknown ui-build flag: {other}");
+                        return 2;
+                    }
+                }
+                i += 1;
+            }
+            result_to_code(ui_build::run_ui_build(&root))
+        }
+        "check-font-policy" => {
+            let mut root = repo_root();
+            let mut require_dist = false;
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--require-dist" => require_dist = true,
+                    "--root" => {
+                        i += 1;
+                        let Some(val) = rest.get(i) else {
+                            eprintln!("--root requires a path");
+                            return 2;
+                        };
+                        root = PathBuf::from(val);
+                    }
+                    other => {
+                        eprintln!("unknown check-font-policy flag: {other}");
+                        return 2;
+                    }
+                }
+                i += 1;
+            }
+            result_to_code(ui_build::check_font_policy(&root, require_dist))
+        }
         other => {
             eprintln!("unknown subcommand: {other}\n\n{}", usage());
             2

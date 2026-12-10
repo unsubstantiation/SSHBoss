@@ -3,52 +3,69 @@ import test from 'node:test';
 import { JSDOM } from 'jsdom';
 import { KDriveViewerSession } from '../dist/sshboss-core.mjs';
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
-const packetType = p => new DataView(p.buffer, p.byteOffset, p.byteLength).getUint32(0, true);
+
 function setup(options = {}) {
   const dom = new JSDOM('<div id="view"></div>');
-  const painted = [], writes = [], errors = [];
+  const painted = [], inputs = [], resizes = [], errors = [];
   let closes = 0, mainRequests = 0;
   const closeReasons = [];
   dom.window.HTMLCanvasElement.prototype.getContext = () => ({
     createImageData: (w,h) => ({data: new Uint8ClampedArray(w*h*4)}),
     putImageData: (image,x,y) => painted.push({pixels:[...image.data], x, y}),
   });
-  const transport = { async write(p) { writes.push(packetType(p)); }, close(failed) { closes++; closeReasons.push(failed); },
-    async requestMainImage() { mainRequests++; } };
+  const transport = {
+    async sendInput(event) { inputs.push(event); },
+    async resize(w, h) { resizes.push([w, h]); },
+    close(failed) { closes++; closeReasons.push(failed); },
+    async requestMainImage() { mainRequests++; }
+  };
   const decoder = { async decode(_b,w,h) { return {width:w,height:h,pixels:new Uint8ClampedArray(w*h*4).fill(42)}; } };
   const viewer = new KDriveViewerSession(dom.window.document.getElementById('view'), transport,
-    {capsLock:false,numLock:false,rightAltIsAltGr:false,decoder,onError:e => errors.push(e.message),...options});
+    {decoder,onError:e => errors.push(e.message),...options});
   function key(code, down) { viewer.element.dispatchEvent(new dom.window.KeyboardEvent(down ? 'keydown' : 'keyup', {code, key:code, bubbles:true, cancelable:true})); }
-  return {dom, viewer, transport, painted, writes, errors, key, closeReasons, get closes() {return closes;}, get mainRequests() {return mainRequests;}};
+  return {dom, viewer, transport, painted, inputs, resizes, errors, key, closeReasons, get closes() {return closes;}, get mainRequests() {return mainRequests;}};
 }
 const region = {sourceId:0,sourceX:0,sourceY:0,x:0,y:0,width:2,height:1,data:Uint8Array.of(1)};
 const main = () => ({type:'frame',frame:{width:2,height:1,x:-1,y:-1,cacheId:0,windowId:0,regions:[region]}});
 
 test('a main image enables captured input and paints the desktop', async () => {
   const s = setup(); s.viewer.element.focus(); s.key('KeyA', true); await tick();
-  assert.deepEqual(s.writes, []);
+  assert.deepEqual(s.inputs, []);
   await s.viewer.receive(main());
   assert.deepEqual(s.painted[0].pixels, Array(8).fill(42));
   s.viewer.element.focus(); s.key('KeyA', true); s.key('KeyA', false); await tick();
-  assert.deepEqual(s.writes, [2,3]);
+  assert.deepEqual(s.inputs.map(e => [e.code, e.down]), [['KeyA', true], ['KeyA', false]]);
   s.viewer.close(); s.viewer.close(); assert.equal(s.closes, 1); assert.deepEqual(s.closeReasons, [false]); s.dom.window.close();
 });
 
-test('input packets stop at the barrier until the reader acknowledges', async () => {
+test('input events serialize in order and transport failure closes the session', async () => {
   const s = setup(); await s.viewer.receive(main()); s.viewer.element.focus();
-  s.key('ShiftLeft',true); s.key('KeyA',true); s.key('KeyA',false); s.key('ShiftLeft',false); s.key('KeyB',true);
-  await tick(); assert.deepEqual(s.writes, [2,3,3,8]);
-  assert.equal(s.viewer.acknowledgeInputBarrier(), true); await tick();
-  assert.deepEqual(s.writes, [2,3,3,8,2]);
-  s.viewer.close(); s.dom.window.close();
+  let unblock;
+  const order = [];
+  s.transport.sendInput = async event => {
+    if (event.code === 'KeyA') await new Promise(resolve => { unblock = resolve; });
+    order.push(`${event.code}:${event.down}`);
+  };
+  s.key('KeyA', true); s.key('KeyB', true);
+  await tick();
+  assert.deepEqual(order, []);
+  unblock();
+  await tick(); await tick();
+  assert.deepEqual(order, ['KeyA:true', 'KeyB:true']);
+  s.transport.sendInput = async () => { throw new Error('bridge closed'); };
+  s.key('KeyC', true);
+  await tick(); await tick();
+  assert.equal(s.closes, 1);
+  assert.deepEqual(s.closeReasons, [true]);
+  s.dom.window.close();
 });
 
 test('reinitialize disables input until a fresh main image', async () => {
   const s = setup(); await s.viewer.receive(main());
   await s.viewer.receive({type:'reinitialize'}); assert.equal(s.mainRequests, 1);
-  s.viewer.element.focus(); s.key('KeyA',true); await tick(); assert.deepEqual(s.writes, []);
+  s.viewer.element.focus(); s.key('KeyA',true); await tick(); assert.deepEqual(s.inputs, []);
   await s.viewer.receive(main()); s.viewer.element.focus(); s.key('KeyB',true); await tick();
-  assert.deepEqual(s.writes, [2]); s.viewer.close(); s.dom.window.close();
+  assert.deepEqual(s.inputs.map(e => e.code), ['KeyB']); s.viewer.close(); s.dom.window.close();
 });
 
 test('bad or missed frames fail closed and notify once', async () => {
@@ -85,7 +102,7 @@ test('resize enqueues geometry event and selection/cursor messages update state'
   s.dom.window.HTMLCanvasElement.prototype.toDataURL = () => 'data:image/png;base64,iVBORw0KGgo=';
   await s.viewer.receive(main());
   await s.viewer.resize(1280, 720);
-  assert.deepEqual(s.writes, [7]);
+  assert.deepEqual(s.resizes, [[1280, 720]]);
   await s.viewer.receive({
     type: 'cursor',
     cursor: { serial: 11, width: 1, height: 1, hotX: 0, hotY: 0, foreground: [255, 255, 255], background: [0, 0, 0], data: new Uint8Array([0, 0, 255, 255]) }

@@ -524,7 +524,7 @@ const dom = new JSDOM(html, {
       throw new Error('the page must not use fetch(): there is no HTTP host');
     };
     /* The build stamps the Alaska Standard Time version (VYYYY-MM-DD-HH-MM)
-     * into the page; a page built by ui/scripts/build.mjs overrides this
+     * into the page; a page built by `cargo xtask ui-build` overrides this
      * seed with the real stamp. Seeding it keeps this suite runnable against
      * the bare source page as well. */
     window.SSHBossBuildVersion = 'V2000-01-02-03-04';

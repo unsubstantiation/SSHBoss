@@ -4,14 +4,21 @@
 //! generation. It preserves ordered messages and performs guarded cleanup.
 //! Authentication and API routing are the service owner's responsibility.
 
+use std::collections::VecDeque;
 use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use sshboss_proto::desktop_frame_cache::WireFrameTracker;
+use sshboss_proto::kdrive_input::{
+    encode_control_event, encode_update_event, DesktopInputEvent, KDriveControlEvent,
+    KDriveInputAction, KDriveInputOptions, KDriveInputTranslator,
+};
 use sshboss_proto::kdrive_wire::{Message, CLIENT_EVENT_SIZE};
 use sshboss_proto::x2go_transport::{viewer_message_extended, GuardedKDriveSession, KDriveReader, KDriveWriter};
 use serde_json::Value;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, Notify};
 use tokio::task::JoinHandle;
 
 const INPUT_QUEUE: usize = 64;
@@ -68,6 +75,260 @@ pub fn validate_input(packet: &[u8; CLIENT_EVENT_SIZE]) -> bool {
 
 const MAX_CLIPBOARD_BYTES: usize = 64 * 1024;
 
+type PacketWriteFuture = Pin<Box<dyn Future<Output = Result<(), &'static str>> + Send>>;
+type PacketWriter = Arc<dyn Fn([u8; CLIENT_EVENT_SIZE]) -> PacketWriteFuture + Send + Sync>;
+
+struct PendingBatch {
+    actions: Vec<KDriveInputAction>,
+    reply: oneshot::Sender<Result<(), &'static str>>,
+}
+
+struct InputQueueState {
+    pending: VecDeque<PendingBatch>,
+    outstanding: usize,
+    active: bool,
+    stopped: Option<&'static str>,
+    waiting: Option<oneshot::Sender<Result<(), &'static str>>>,
+    cancel_current: Option<oneshot::Sender<&'static str>>,
+}
+
+/// Ordered, bounded writer for translated KDrive input actions.
+///
+/// A [`KDriveInputAction::Barrier`] writes a `(0, 0, 1, 1)` update request and
+/// waits for [`Self::acknowledge_barrier`] before sending subsequent actions.
+/// Any write error, timeout, overflow, or explicit [`Self::close`] permanently
+/// stops the queue and rejects active and queued batches.
+pub struct KDriveInputQueue {
+    writer: PacketWriter,
+    timeout: Duration,
+    max_actions: usize,
+    state: Mutex<InputQueueState>,
+    notify: Notify,
+}
+
+impl KDriveInputQueue {
+    pub fn new<W, Fut>(writer: W) -> Arc<Self>
+    where
+        W: Fn([u8; CLIENT_EVENT_SIZE]) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), &'static str>> + Send + 'static,
+    {
+        Self::with_limits(writer, WRITE_TIMEOUT, 1024).expect("default queue limits are valid")
+    }
+
+    pub fn with_limits<W, Fut>(
+        writer: W,
+        timeout: Duration,
+        max_actions: usize,
+    ) -> Result<Arc<Self>, &'static str>
+    where
+        W: Fn([u8; CLIENT_EVENT_SIZE]) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), &'static str>> + Send + 'static,
+    {
+        if timeout < Duration::from_millis(1)
+            || timeout > Duration::from_secs(120)
+            || !(1..=16_384).contains(&max_actions)
+        {
+            return Err("Invalid KDrive input queue limits.");
+        }
+        let boxed: PacketWriter = Arc::new(move |pkt| Box::pin(writer(pkt)));
+        Ok(Arc::new(Self {
+            writer: boxed,
+            timeout,
+            max_actions,
+            state: Mutex::new(InputQueueState {
+                pending: VecDeque::new(),
+                outstanding: 0,
+                active: false,
+                stopped: None,
+                waiting: None,
+                cancel_current: None,
+            }),
+            notify: Notify::new(),
+        }))
+    }
+
+    pub async fn enqueue(
+        self: &Arc<Self>,
+        actions: &[KDriveInputAction],
+    ) -> Result<(), &'static str> {
+        let (rx, start_pump) = {
+            let mut st = self.state.lock().expect("input queue mutex");
+            if let Some(reason) = st.stopped {
+                return Err(reason);
+            }
+            if actions.len() > self.max_actions
+                || st.outstanding.saturating_add(actions.len()) > self.max_actions
+            {
+                let reason = "KDrive input queue limit exceeded.";
+                Self::stop_locked(&mut st, reason);
+                return Err(reason);
+            }
+            if actions.is_empty() {
+                return Ok(());
+            }
+            st.outstanding += actions.len();
+            let (tx, rx) = oneshot::channel();
+            st.pending.push_back(PendingBatch {
+                actions: actions.to_vec(),
+                reply: tx,
+            });
+            let start = !st.active;
+            if start {
+                st.active = true;
+            }
+            (rx, start)
+        };
+        if start_pump {
+            let this = Arc::clone(self);
+            tokio::spawn(async move {
+                this.pump().await;
+            });
+        } else {
+            self.notify.notify_one();
+        }
+        rx.await.map_err(|_| "KDrive input queue closed.")?
+    }
+
+    pub fn acknowledge_barrier(&self) -> bool {
+        let mut st = self.state.lock().expect("input queue mutex");
+        if st.stopped.is_some() {
+            return false;
+        }
+        if let Some(tx) = st.waiting.take() {
+            let _ = tx.send(Ok(()));
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn close(&self) {
+        let mut st = self.state.lock().expect("input queue mutex");
+        Self::stop_locked(&mut st, "KDrive input queue closed.");
+    }
+
+    fn stop_locked(st: &mut InputQueueState, reason: &'static str) {
+        if st.stopped.is_some() {
+            return;
+        }
+        st.stopped = Some(reason);
+        if let Some(waiter) = st.waiting.take() {
+            let _ = waiter.send(Err(reason));
+        }
+        if let Some(cancel) = st.cancel_current.take() {
+            let _ = cancel.send(reason);
+        }
+        while let Some(batch) = st.pending.pop_front() {
+            st.outstanding = st.outstanding.saturating_sub(batch.actions.len());
+            let _ = batch.reply.send(Err(reason));
+        }
+    }
+
+    async fn timed<F>(&self, work: F) -> Result<(), &'static str>
+    where
+        F: Future<Output = Result<(), &'static str>>,
+    {
+        let (cancel_tx, cancel_rx) = oneshot::channel();
+        {
+            let mut st = self.state.lock().expect("input queue mutex");
+            if let Some(reason) = st.stopped {
+                return Err(reason);
+            }
+            st.cancel_current = Some(cancel_tx);
+        }
+        let outcome = tokio::select! {
+            res = work => res,
+            cancelled = cancel_rx => match cancelled {
+                Ok(reason) => Err(reason),
+                Err(_) => Err("KDrive input queue closed."),
+            },
+            _ = tokio::time::sleep(self.timeout) => Err("KDrive input timed out."),
+        };
+        let mut st = self.state.lock().expect("input queue mutex");
+        st.cancel_current = None;
+        if let Some(reason) = st.stopped {
+            return Err(reason);
+        }
+        outcome
+    }
+
+    async fn send_packet(&self, packet: [u8; CLIENT_EVENT_SIZE]) -> Result<(), &'static str> {
+        {
+            let st = self.state.lock().expect("input queue mutex");
+            if let Some(reason) = st.stopped {
+                return Err(reason);
+            }
+        }
+        let fut = (self.writer)(packet);
+        self.timed(fut).await
+    }
+
+    async fn send_barrier(&self) -> Result<(), &'static str> {
+        let (wait_tx, wait_rx) = oneshot::channel();
+        {
+            let mut st = self.state.lock().expect("input queue mutex");
+            if let Some(reason) = st.stopped {
+                return Err(reason);
+            }
+            st.waiting = Some(wait_tx);
+        }
+        let probe = encode_update_event(0, 0, 1, 1).expect("1x1 barrier probe is valid");
+        let write_fut = (self.writer)(probe);
+        let res = self
+            .timed(async move {
+                let wait_fut = async move {
+                    wait_rx.await.map_err(|_| "KDrive input queue closed.")?
+                };
+                tokio::try_join!(write_fut, wait_fut).map(|_| ())
+            })
+            .await;
+        self.state.lock().expect("input queue mutex").waiting = None;
+        res
+    }
+
+    async fn pump(self: Arc<Self>) {
+        loop {
+            let next_batch = {
+                let mut st = self.state.lock().expect("input queue mutex");
+                if st.stopped.is_some() {
+                    st.active = false;
+                    return;
+                }
+                match st.pending.pop_front() {
+                    Some(batch) => batch,
+                    None => {
+                        st.active = false;
+                        return;
+                    }
+                }
+            };
+
+            let batch_len = next_batch.actions.len();
+            let mut batch_err: Option<&'static str> = None;
+            for action in &next_batch.actions {
+                let step = match action {
+                    KDriveInputAction::Packet(pkt) => self.send_packet(*pkt).await,
+                    KDriveInputAction::Barrier => self.send_barrier().await,
+                };
+                if let Err(err) = step {
+                    batch_err = Some(err);
+                    break;
+                }
+            }
+
+            let mut st = self.state.lock().expect("input queue mutex");
+            st.outstanding = st.outstanding.saturating_sub(batch_len);
+            if let Some(reason) = batch_err.or(st.stopped) {
+                let _ = next_batch.reply.send(Err(reason));
+                Self::stop_locked(&mut st, reason);
+                st.active = false;
+                return;
+            }
+            let _ = next_batch.reply.send(Ok(()));
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExitMode {
     Terminate,
@@ -88,6 +349,8 @@ enum Command {
 pub struct X2GoInput {
     commands: mpsc::Sender<Command>,
     allow_clipboard: bool,
+    translator: Arc<Mutex<KDriveInputTranslator>>,
+    queue: Arc<KDriveInputQueue>,
 }
 
 impl X2GoInput {
@@ -96,6 +359,17 @@ impl X2GoInput {
         let (reply, answer) = oneshot::channel();
         self.commands.send(Command::Write(packet, reply)).await.map_err(|_| "KDrive bridge is closed.")?;
         answer.await.map_err(|_| "KDrive bridge is closed.")?
+    }
+
+    pub async fn send_desktop_input(&self, event: DesktopInputEvent) -> Result<(), &'static str> {
+        let actions = {
+            let mut translator = self.translator.lock().expect("input translator mutex");
+            translator.translate(&event)?
+        };
+        if actions.is_empty() {
+            return Ok(());
+        }
+        self.queue.enqueue(&actions).await
     }
 
     pub async fn write_clipboard(&self, selection: u32, text: &str) -> Result<(), &'static str> {
@@ -119,6 +393,8 @@ pub struct X2GoBridge {
     messages: mpsc::Receiver<Value>,
     task: JoinHandle<Result<ExitMode, &'static str>>,
     allow_clipboard: bool,
+    translator: Arc<Mutex<KDriveInputTranslator>>,
+    queue: Arc<KDriveInputQueue>,
 }
 
 impl X2GoBridge {
@@ -127,9 +403,17 @@ impl X2GoBridge {
     }
 
     pub fn start_with_options(session: GuardedKDriveSession, allow_clipboard: bool) -> Self {
+        Self::start_with_input_options(session, allow_clipboard, KDriveInputOptions::default())
+    }
+
+    pub fn start_with_input_options(
+        session: GuardedKDriveSession,
+        allow_clipboard: bool,
+        input_options: KDriveInputOptions,
+    ) -> Self {
         let (reader, writer, agent) = session.into_parts();
         let on_failure = if agent.preserves_session_on_failure() { ExitMode::Suspend } else { ExitMode::Terminate };
-        Self::spawn_with_mode(reader, writer, allow_clipboard, on_failure, move |mode| async move {
+        Self::spawn_with_mode(reader, writer, allow_clipboard, input_options, on_failure, move |mode| async move {
             match mode {
                 ExitMode::Terminate => agent.close().await.map_err(|_| "X2Go agent cleanup failed."),
                 ExitMode::Suspend => agent.suspend().await.map_err(|_| "X2Go session suspend failed."),
@@ -139,18 +423,51 @@ impl X2GoBridge {
 
     fn spawn<F>(reader: KDriveReader, writer: KDriveWriter, cleanup: F) -> Self
     where F: Future<Output = Result<(), &'static str>> + Send + 'static {
-        Self::spawn_with_mode(reader, writer, false, ExitMode::Terminate, move |_| cleanup)
+        Self::spawn_with_mode(reader, writer, false, KDriveInputOptions::default(), ExitMode::Terminate, move |_| cleanup)
     }
 
-    fn spawn_with_mode<C, F>(reader: KDriveReader, writer: KDriveWriter, allow_clipboard: bool, on_failure: ExitMode, cleanup: C) -> Self
+    fn spawn_with_mode<C, F>(
+        reader: KDriveReader,
+        writer: KDriveWriter,
+        allow_clipboard: bool,
+        input_options: KDriveInputOptions,
+        on_failure: ExitMode,
+        cleanup: C,
+    ) -> Self
     where
         C: FnOnce(ExitMode) -> F + Send + 'static,
         F: Future<Output = Result<(), &'static str>> + Send + 'static,
     {
         let (commands, input) = mpsc::channel(INPUT_QUEUE);
         let (output, messages) = mpsc::channel(OUTPUT_QUEUE);
-        let task = tokio::spawn(run(reader, writer, input, output, allow_clipboard, on_failure, cleanup, SERVER_SILENCE));
-        Self { commands, messages, task, allow_clipboard }
+        let cmd_for_queue = commands.clone();
+        let queue = KDriveInputQueue::new(move |packet| {
+            let tx = cmd_for_queue.clone();
+            async move {
+                if !validate_input(&packet) {
+                    return Err("Invalid KDrive input event.");
+                }
+                let (reply, answer) = oneshot::channel();
+                tx.send(Command::Write(packet, reply))
+                    .await
+                    .map_err(|_| "KDrive bridge is closed.")?;
+                answer.await.map_err(|_| "KDrive bridge is closed.")?
+            }
+        });
+        let translator = Arc::new(Mutex::new(KDriveInputTranslator::new(input_options)));
+        let queue_for_run = Arc::clone(&queue);
+        let task = tokio::spawn(run(
+            reader,
+            writer,
+            input,
+            output,
+            allow_clipboard,
+            on_failure,
+            cleanup,
+            SERVER_SILENCE,
+            queue_for_run,
+        ));
+        Self { commands, messages, task, allow_clipboard, translator, queue }
     }
 
     /// Returns the next frame/control message or None when the bridge has ended.
@@ -159,7 +476,12 @@ impl X2GoBridge {
     /// A successful write means bytes were flushed, not that the remote server
     /// processed the event or barrier. Calls must be serialized by the viewer.
     pub fn input(&self) -> X2GoInput {
-        X2GoInput { commands: self.commands.clone(), allow_clipboard: self.allow_clipboard }
+        X2GoInput {
+            commands: self.commands.clone(),
+            allow_clipboard: self.allow_clipboard,
+            translator: Arc::clone(&self.translator),
+            queue: Arc::clone(&self.queue),
+        }
     }
 
     /// A finished actor has completed its remote cleanup attempt. The service
@@ -240,7 +562,8 @@ pub(crate) fn test_blocked_bridge(client: tokio::io::DuplexStream, started: ones
 
 async fn run<C, F>(mut reader: KDriveReader, mut writer: KDriveWriter,
                    mut commands: mpsc::Receiver<Command>, output: mpsc::Sender<Value>,
-                   allow_clipboard: bool, on_failure: ExitMode, cleanup: C, server_silence: Duration) -> Result<ExitMode, &'static str>
+                   allow_clipboard: bool, on_failure: ExitMode, cleanup: C, server_silence: Duration,
+                   input_queue: Arc<KDriveInputQueue>) -> Result<ExitMode, &'static str>
 where
     C: FnOnce(ExitMode) -> F,
     F: Future<Output = Result<(), &'static str>>,
@@ -296,8 +619,7 @@ where
                 break;
             },
             _ = tokio::time::sleep_until(keepalive) => {
-                let mut packet = [0u8; CLIENT_EVENT_SIZE];
-                packet[..4].copy_from_slice(&12u32.to_le_bytes());
+                let packet = encode_control_event(KDriveControlEvent::Keepalive);
                 if writer.write_event(&packet, WRITE_TIMEOUT).await.is_err() {
                     result = Err("KDrive keepalive failed.");
                     break;
@@ -309,6 +631,11 @@ where
                     Ok(message) => {
                         last_server_message = tokio::time::Instant::now();
                         remote_closed = matches!(&message, Message::Disconnect);
+                        if let Message::Frame(f) = &message {
+                            if f.cache_id == 0 && f.x == 0 && f.y == 0 && f.width == 1 && f.height == 1 {
+                                let _ = input_queue.acknowledge_barrier();
+                            }
+                        }
                         if frame_tracker.observe_message(&message).is_err() {
                             result = Err("Invalid KDrive frame cache reference or geometry.");
                             break;
@@ -324,6 +651,7 @@ where
             }
         }
     }
+    input_queue.close();
     // Drop both halves before termination/suspend, without holding any service mutex.
     drop(reader);
     drop(writer);
@@ -537,8 +865,9 @@ mod tests {
         let (output, _messages) = mpsc::channel(OUTPUT_QUEUE);
         let (signal, observed) = oneshot::channel();
         let cleanup = move |_| async move { let _ = signal.send(()); Ok(()) };
+        let queue = KDriveInputQueue::new(|_| async { Ok(()) });
         let result = tokio::time::timeout(Duration::from_secs(1),
-            run(reader, writer, input, output, false, ExitMode::Terminate, cleanup, Duration::from_millis(20))).await.unwrap();
+            run(reader, writer, input, output, false, ExitMode::Terminate, cleanup, Duration::from_millis(20), queue)).await.unwrap();
         assert_eq!(result, Err("KDrive server is not responding."));
         assert!(observed.await.is_ok());
     }
@@ -575,5 +904,214 @@ mod tests {
         assert!(bridge.next_message().await.is_none());
         assert!(observed.await.is_ok());
         assert!(bridge.close().await.is_err());
+    }
+
+    fn action_packet(kind: u32) -> KDriveInputAction {
+        KDriveInputAction::Packet(event(kind, 0, 0))
+    }
+
+    fn packet_type(bytes: &[u8; CLIENT_EVENT_SIZE]) -> u32 {
+        u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+    }
+
+    #[tokio::test]
+    async fn writes_batches_in_order_and_waits_for_a_barrier_acknowledgement() {
+        let writes: Arc<Mutex<Vec<[u8; CLIENT_EVENT_SIZE]>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&writes);
+        let queue = KDriveInputQueue::new(move |pkt| {
+            let sink = Arc::clone(&sink);
+            async move {
+                sink.lock().unwrap().push(pkt);
+                Ok(())
+            }
+        });
+        let q1 = Arc::clone(&queue);
+        let first = tokio::spawn(async move {
+            q1.enqueue(&[action_packet(2), KDriveInputAction::Barrier, action_packet(3)])
+                .await
+        });
+        let q2 = Arc::clone(&queue);
+        let second = tokio::spawn(async move { q2.enqueue(&[action_packet(4)]).await });
+
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        {
+            let seen: Vec<u32> = writes.lock().unwrap().iter().map(packet_type).collect();
+            assert_eq!(seen, vec![2, 8]);
+        }
+        assert!(queue.acknowledge_barrier());
+        assert!(!queue.acknowledge_barrier());
+        assert!(first.await.unwrap().is_ok());
+        assert!(second.await.unwrap().is_ok());
+        let recorded = writes.lock().unwrap().clone();
+        let seen: Vec<u32> = recorded.iter().map(packet_type).collect();
+        assert_eq!(seen, vec![2, 8, 3, 4]);
+        assert_eq!(
+            &recorded[1][..20],
+            &[8, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
+    }
+
+    #[tokio::test]
+    async fn accepts_a_response_received_before_a_barrier_write_resolves() {
+        let (finish_tx, finish_rx) = oneshot::channel::<()>();
+        let finish_holder = Arc::new(Mutex::new(Some(finish_rx)));
+        let holder = Arc::clone(&finish_holder);
+        let queue = KDriveInputQueue::new(move |pkt| {
+            let holder = Arc::clone(&holder);
+            async move {
+                if packet_type(&pkt) == 8 {
+                    let rx = holder.lock().unwrap().take().unwrap();
+                    let _ = rx.await;
+                }
+                Ok(())
+            }
+        });
+        let done = Arc::new(Mutex::new(false));
+        let done_flag = Arc::clone(&done);
+        let q = Arc::clone(&queue);
+        let work = tokio::spawn(async move {
+            q.enqueue(&[KDriveInputAction::Barrier, action_packet(3)])
+                .await
+                .unwrap();
+            *done_flag.lock().unwrap() = true;
+        });
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        assert!(queue.acknowledge_barrier());
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        assert!(!*done.lock().unwrap());
+        let _ = finish_tx.send(());
+        work.await.unwrap();
+        assert!(*done.lock().unwrap());
+    }
+
+    #[tokio::test]
+    async fn timeout_rejects_the_active_and_queued_batches_and_permanently_stops_writes() {
+        let writes: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&writes);
+        let queue = KDriveInputQueue::with_limits(
+            move |pkt| {
+                let sink = Arc::clone(&sink);
+                async move {
+                    sink.lock().unwrap().push(packet_type(&pkt));
+                    Ok(())
+                }
+            },
+            Duration::from_millis(20),
+            1024,
+        )
+        .unwrap();
+        let qa = Arc::clone(&queue);
+        let a = tokio::spawn(async move {
+            qa.enqueue(&[KDriveInputAction::Barrier, action_packet(2)])
+                .await
+        });
+        tokio::task::yield_now().await;
+        let qb = Arc::clone(&queue);
+        let b = tokio::spawn(async move { qb.enqueue(&[action_packet(3)]).await });
+        let ra = a.await.unwrap();
+        let rb = b.await.unwrap();
+        assert_eq!(ra, Err("KDrive input timed out."));
+        assert!(rb.is_err());
+        assert_eq!(*writes.lock().unwrap(), vec![8]);
+        assert_eq!(
+            queue.enqueue(&[action_packet(4)]).await,
+            Err("KDrive input timed out.")
+        );
+        assert!(!queue.acknowledge_barrier());
+    }
+
+    #[tokio::test]
+    async fn close_interrupts_a_stuck_write_and_rejects_queued_work() {
+        let written = Arc::new(Mutex::new(0usize));
+        let counter = Arc::clone(&written);
+        let queue = KDriveInputQueue::with_limits(
+            move |_| {
+                let counter = Arc::clone(&counter);
+                async move {
+                    *counter.lock().unwrap() += 1;
+                    std::future::pending::<Result<(), &'static str>>().await
+                }
+            },
+            Duration::from_secs(1),
+            1024,
+        )
+        .unwrap();
+        let qa = Arc::clone(&queue);
+        let a = tokio::spawn(async move { qa.enqueue(&[action_packet(2)]).await });
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        let qb = Arc::clone(&queue);
+        let b = tokio::spawn(async move { qb.enqueue(&[action_packet(3)]).await });
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        queue.close();
+        assert_eq!(a.await.unwrap(), Err("KDrive input queue closed."));
+        assert_eq!(b.await.unwrap(), Err("KDrive input queue closed."));
+        assert_eq!(*written.lock().unwrap(), 1);
+        assert_eq!(
+            queue.enqueue(&[action_packet(4)]).await,
+            Err("KDrive input queue closed.")
+        );
+    }
+
+    #[tokio::test]
+    async fn overflow_fails_closed_rather_than_silently_losing_a_translated_event() {
+        let queue = KDriveInputQueue::with_limits(
+            |_| std::future::pending::<Result<(), &'static str>>(),
+            Duration::from_secs(1),
+            1,
+        )
+        .unwrap();
+        let qa = Arc::clone(&queue);
+        let first = tokio::spawn(async move { qa.enqueue(&[action_packet(2)]).await });
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        let overflow = queue.enqueue(&[action_packet(3)]).await;
+        assert_eq!(overflow, Err("KDrive input queue limit exceeded."));
+        assert_eq!(
+            first.await.unwrap(),
+            Err("KDrive input queue limit exceeded.")
+        );
+        assert_eq!(
+            queue.enqueue(&[action_packet(4)]).await,
+            Err("KDrive input queue limit exceeded.")
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_limits_are_rejected_and_translator_actions_flow_in_order() {
+        assert!(KDriveInputQueue::with_limits(|_| async { Ok(()) }, Duration::ZERO, 1).is_err());
+        assert!(
+            KDriveInputQueue::with_limits(|_| async { Ok(()) }, Duration::from_secs(1), 0).is_err()
+        );
+
+        let mut translator = KDriveInputTranslator::new(KDriveInputOptions::default());
+        let key = |code: &str, down: bool| DesktopInputEvent::Key {
+            code: code.to_string(),
+            down,
+        };
+        let mut actions = Vec::new();
+        for ev in [
+            key("ShiftLeft", true),
+            key("KeyA", true),
+            key("KeyA", false),
+            key("ShiftLeft", false),
+            key("KeyB", true),
+        ] {
+            actions.extend(translator.translate(&ev).unwrap());
+        }
+        let writes: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&writes);
+        let queue = KDriveInputQueue::new(move |pkt| {
+            let sink = Arc::clone(&sink);
+            async move {
+                sink.lock().unwrap().push(packet_type(&pkt));
+                Ok(())
+            }
+        });
+        let q = Arc::clone(&queue);
+        let work = tokio::spawn(async move { q.enqueue(&actions).await.unwrap() });
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        assert_eq!(*writes.lock().unwrap(), vec![2, 3, 3, 8]);
+        assert!(queue.acknowledge_barrier());
+        work.await.unwrap();
+        assert_eq!(*writes.lock().unwrap(), vec![2, 3, 3, 8, 2]);
     }
 }

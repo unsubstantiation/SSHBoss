@@ -117,44 +117,40 @@ region references and evictions on the incoming KDrive wire stream, while
 
 ## Input capture
 
-`ui/src/platform/kdrive-events.ts` encodes fixed-size key, button, motion and
-update-request packets with checked fields. A key press is not equivalent to
-blindly forwarding a DOM keydown; the server handles modifier masks and key
-strokes differently. Packet layouts are based on the public KDrive client linked
-above; tests use synthetic data. Live server behavior remains unverified.
+`crates/sshboss-proto/src/kdrive_input.rs` encodes fixed-size 41-byte key,
+button, motion, geometry, control and update-request packets with checked
+fields, and implements `KDriveInputTranslator` (physical XKB evdev keycodes,
+modifier/lock masks, AltGr, pointer motion and bounded wheel notches). Packet
+layouts are based on the public KDrive client linked above; tests use synthetic
+data. Live server behavior remains unverified.
 
-`KDriveInputQueue` serializes translator actions, copies packets, bounds queued
-work, and waits at barriers after sending a one-pixel update request. The
-page uses a one-pixel response heuristic to acknowledge it;
+`KDriveInputQueue` in `crates/sshboss-service/src/x2go_bridge.rs` serializes
+translated actions on the backend bridge, bounds queued work, and waits at
+barriers after sending a `(0, 0, 1, 1)` update request until the incoming
+`KDriveReader` stream delivers the matching `(0, 0, 1, 1)` non-cached frame;
 this protocol has no unique request identifier, so correlation with unsolicited
 one-pixel updates must be tested and handled conservatively. A timeout, write
-failure, overflow or close stops the queue and the owning session must close
-its SSH graphics stream. The queue cannot cancel a write already in progress.
-It is tested with fake writers and is not connected to a live session.
+failure, overflow or close stops the queue and the owning session closes its
+SSH graphics stream.
 
-`KDriveViewerSession` ties the frame pipeline, renderer, input capture,
-translator and queue together behind an injected transport. It serializes and
-bounds parsed incoming messages, enables input only after a main image, and
-closes on overflow, decode errors or disconnect. A supplied transport must write
-packets, request a new main image on reinitialization, and arrange remote agent
-cleanup; the reader delivers messages and uses a heuristic to identify barrier replies.
+`KDriveViewerSession` ties the frame pipeline, renderer and `DesktopInput`
+capture together behind an injected transport (`sendInput`, `resize`, `close`,
+`requestMainImage`). It serializes and bounds parsed incoming messages, enables
+input only after a main image, forwards structured `DesktopInputEvent`s to
+`/api/x2go/input`, and closes on overflow, decode errors, input transport
+failure or disconnect.
 The page connects the opted-in text clipboard callbacks to native clipboard APIs, falling back to WebView clipboard access where available; malformed or interleaved selection chunks are discarded, and selection-demand replies preserve the requested selection (0 or 1). Server start and resume commands request clipboard mode `both` only when this viewer opts in, otherwise `none`. Clipboard permissions, provider behavior and actual protocol interoperability remain platform-dependent. Tests exercise this wiring with a simulated transport and WebView. The page
 uses `/api/x2go/open`, poll, input and close; this page path has not been tested against an
 actual X2Go server. Generic desktop launch/ticket requests still reject X2Go.
 
 `DesktopInput` captures keyboard, mouse buttons, motion and wheel events on the
 focused canvas, and releases held keys and buttons on focus loss or teardown.
-It starts disabled. `KDriveInputTranslator` now maps common browser physical
-keys to XKB evdev keycodes and creates KDrive packets, tracks modifiers and
-locks, and emits required ordering barriers. The caller must serialize all
-input actions and perform a real server round trip for each barrier before
-sending later actions; the input queue above provides that ordering once a
-session connects its writer and barrier-response reader. The translator requires explicit initial remote lock
-states and AltGr configuration; unsupported keys, IME, horizontal scrolling and
-Windows' synthetic Ctrl preceding AltGr are not handled. It is connected to
-the SSH bridge but has not been tested with a live viewer. On transport failure the backend must
-reset its remote key/button state; local synthetic releases cannot guarantee
-that a disconnected peer receives them.
+It starts disabled. On `/api/x2go/open` the backend bridge initializes
+`KDriveInputTranslator` with the session's initial remote lock states and AltGr
+configuration; unsupported keys, IME, horizontal scrolling and Windows'
+synthetic Ctrl preceding AltGr are not handled. On transport failure the backend
+closes the session; local synthetic releases cannot guarantee that a
+disconnected peer receives them.
 
 ## NX implementation investigation
 
