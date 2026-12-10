@@ -4061,7 +4061,7 @@ std::thread_local! {
 #[cfg(test)]
 enum GlobalReportDrainGuard {
     TestOwner,
-    Shared(std::sync::RwLockReadGuard<'static, ()>),
+    Shared(#[allow(dead_code)] std::sync::RwLockReadGuard<'static, ()>),
 }
 
 #[cfg(test)]

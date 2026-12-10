@@ -1,4 +1,3 @@
-#[cfg(target_os = "linux")]
 use std::collections::BTreeMap;
 #[cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
@@ -9,7 +8,6 @@ use std::process::Command;
 use sshboss_xtask::desktop_entry;
 use sshboss_xtask::{read_text_lf, repo_root};
 
-#[cfg(target_os = "linux")]
 fn stubs() -> BTreeMap<&'static str, &'static str> {
     BTreeMap::from([
         ("xvfb-run", "#!/bin/sh\nshift\nexec \"$@\"\n"),
