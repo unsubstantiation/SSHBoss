@@ -274,7 +274,7 @@ The optional GUI XML action log uses SSHBoss's own urn:sshboss:session:1.0 names
 
 **Area:** Automation · **Status:** partial
 
-automation/SshbossAutomationClient.cs implements the same channel for .NET: `AutomationClient.Send(configDir, method, path, bodyJson)` (docs/automation-channel.md).
+The shipped Rust CLI (`sshboss-gui --automation-request` / `sshboss-gui --automation-run`) and native Rust client (`sshboss_platform::automation_send_raw`) replace the retired C# wrapper so .NET callers invoke the single executable directly over `.instance-ipc` (docs/automation-channel.md).
 
 **Next:** Session-backed automation through this channel has run on one host only, the Windows runner the harness is a step of (below): a route that needs a grant or a real remote server is still unproven through it. The channel itself has three runs: Windows run 47466723414 on master `5aadf51` passed the step; 47480044437 on `add6ce9` reached the module's `/api/status` read and then failed at the vault-setup POST, with an annotation that named only the exit code because the step's log is on a blob host; and 47552612139 on `287704f` - the last master commit whose Windows job loaded before audit 80f5367 - passed the step with the write covered: the .NET client compiled under dotnet, read `/api/status` and saw in `/api/vault/status` the vault state the module had written. The harness reports the service's own status and payload and retries only a `Configuration is busy` answer against a deadline; the cases that pin that wiring are `crates/sshboss-xtask/tests/automation_wrappers.rs`, which runs on the Linux job only, so this row claims no Windows observation by it. Since audit 6908e41 (M5) the Windows harness drives a route that needs a session through this client: it starts the portable WebDAV fixture the Rust step of the same job starts (`source/linux/tests/TestDavServer.py`, port 0, `READY <port>`), seeds one file into it, and the client opens a `dav` tab to it with the live case's own body, lists the root through the tab - the seeded file's name has to be among the entries - and closes the tab; the .NET half prints `open=`, `list=`, `entries=` and `close=` before it decides. The harness runs in the Windows job only; that half has run there in master's Windows jobs 47859375766 on `32e1974` (its first) and 47884354281 on `376d5f5`, both green at the step `Run both automation clients against the running window` - the script throws when the fixture does not report READY or a client does not see the session, so a pass is the half having run. The pin is `test_the_harness_drives_a_session_backed_route_through_both_clients`.
 
@@ -287,7 +287,7 @@ automation/SshbossAutomationClient.cs implements the same channel for .NET: `Aut
 
 **Area:** Automation · **Status:** partial
 
-automation/SSHBoss.Automation.psm1 implements the channel in PowerShell: read the endpoint file, present the token, send one base64 envelope, decode the reply payload (docs/automation-channel.md).
+The shipped Rust CLI (`sshboss-gui --automation-request` / `sshboss-gui --automation-run`) and native Rust client (`sshboss_platform::automation_send_raw`) replace the retired PowerShell module so PowerShell scripts invoke the single executable directly over `.instance-ipc` (docs/automation-channel.md).
 
 **Next:** Session-backed automation through this channel has run on one host only, the Windows runner the harness is a step of (below): a route that needs a grant or a real remote server is still unproven through it. The channel itself has three runs: Windows run 47466723414 on master `5aadf51` passed the step; 47480044437 on `add6ce9` reached the module's `/api/status` read and then failed at the vault-setup POST, with an annotation that named only the exit code because the step's log is on a blob host; and 47552612139 on `287704f` - the last master commit whose Windows job loaded before audit 80f5367 - passed the step with the write covered: the PowerShell module read `/api/status` with a payload, set the vault up by POST, had a path outside `/api/` refused, and the other client then read the vault state the module had written. The harness reports the service's own status and payload and retries only a `Configuration is busy` answer against a deadline; the cases that pin that wiring are `crates/sshboss-xtask/tests/automation_wrappers.rs`, which runs on the Linux job only, so this row claims no Windows observation by it. Since audit 6908e41 (M5) the Windows harness drives a route that needs a session through this client: it starts the portable WebDAV fixture the Rust step of the same job starts (`source/linux/tests/TestDavServer.py`, port 0, `READY <port>`), seeds one file into it, and the client opens a `dav` tab to it with the live case's own body, lists the root through the tab - the seeded file's name has to be among the entries - and closes the tab; the .NET half prints `open=`, `list=`, `entries=` and `close=` before it decides. The harness runs in the Windows job only; that half has run there in master's Windows jobs 47859375766 on `32e1974` (its first) and 47884354281 on `376d5f5`, both green at the step `Run both automation clients against the running window` - the script throws when the fixture does not report READY or a client does not see the session, so a pass is the half having run. The pin is `test_the_harness_drives_a_session_backed_route_through_both_clients`.
 
@@ -616,15 +616,15 @@ A row cites a case through a suite key that names its file. A case in a file no 
 | `sshboss-crypto` | 15 | 0 | 15 (5) |
 | `sshboss-engine` | 261 | 173 | 88 (17) |
 | `sshboss-i18n` | 6 | 6 | 0 (0) |
-| `sshboss-platform` | 105 | 64 | 41 (8) |
-| `sshboss-proto` | 155 | 75 | 80 (14) |
-| `sshboss-service` | 332 | 325 | 7 (2) |
+| `sshboss-platform` | 107 | 66 | 41 (8) |
+| `sshboss-proto` | 161 | 80 | 81 (14) |
+| `sshboss-service` | 333 | 326 | 7 (2) |
 | `sshboss-tauri` | 19 | 7 | 12 (2) |
 | `sshboss-terminal` | 34 | 34 | 0 (0) |
 | `sshboss-test-support` | 1 | 0 | 1 (1) |
 | `sshboss-types` | 3 | 0 | 3 (1) |
-| `sshboss-xtask` | 412 | 135 | 277 (24) |
-| **Total** | 1343 | 819 | 524 (74) |
+| `sshboss-xtask` | 418 | 135 | 283 (26) |
+| **Total** | 1358 | 827 | 531 (76) |
 
 ## Cross-cutting release gate
 

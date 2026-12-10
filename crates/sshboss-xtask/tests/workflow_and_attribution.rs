@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use regex::Regex;
-use serde_json::Value;
 use sshboss_xtask::ci_test_execution::walk_rs_files;
 use sshboss_xtask::repo_root;
 use sshboss_xtask::run_cargo_ci::build_emulator_ci_plan;
@@ -164,19 +163,6 @@ fn job_runs_on_master_push(block: &str) -> bool {
                 | "github.event_name != 'pull_request'"
         )
     })
-}
-
-fn find_node() -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        for name in ["node", "node.exe"] {
-            let p = dir.join(name);
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-    }
-    None
 }
 
 // --- WorkflowTriggerTests ---------------------------------------------------
@@ -382,46 +368,18 @@ fn test_the_pull_request_lane_parses_every_workflow_with_actionlint() {
         root.join(".github/workflows").join(PULL_REQUEST_WORKFLOW),
     )
     .unwrap();
-    assert!(text.contains(
-        "          npm ci --prefix tools/workflow-lint --no-audit --no-fund\n          node tools/check_workflow_load.js\n"
-    ));
+    assert!(text.contains("cargo xtask check-workflow-load\n"));
     assert!(
-        text.find("node tools/check_workflow_load.js").unwrap()
-            < text.find("dtolnay/rust-toolchain").unwrap()
+        text.find("cargo xtask check-workflow-load").unwrap()
+            < text.find("- name: Install build dependencies").unwrap()
     );
-    let lock: Value = serde_json::from_str(
-        &sshboss_xtask::read_text_lf(root.join("tools/workflow-lint/package-lock.json")).unwrap(),
-    )
-    .unwrap();
-    let pkg_keys: BTreeSet<String> = lock["packages"]
-        .as_object()
-        .unwrap()
-        .keys()
-        .filter(|k| !k.is_empty())
-        .cloned()
-        .collect();
-    assert_eq!(
-        pkg_keys,
-        ["node_modules/actionlint".to_string()].into_iter().collect()
-    );
-    let pkg: Value = serde_json::from_str(
-        &sshboss_xtask::read_text_lf(root.join("tools/workflow-lint/package.json")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(
-        pkg["dependencies"]["actionlint"],
-        lock["packages"]["node_modules/actionlint"]["version"]
+    assert!(
+        !root.join("tools").exists(),
+        "tools/check_workflow_load.js and tools/workflow-lint must remain retired in favor of Rust workflow_load"
     );
 
-    let Some(node) = find_node() else {
-        return;
-    };
-    if !root.join("tools/workflow-lint/node_modules/actionlint").is_dir() {
-        return;
-    }
-    let script = root.join("tools/check_workflow_load.js");
-    let out = Command::new(&node)
-        .arg(&script)
+    let out = Command::new(env!("CARGO_BIN_EXE_sshboss-xtask"))
+        .arg("check-workflow-load")
         .current_dir(&root)
         .output()
         .unwrap();
@@ -438,17 +396,17 @@ fn test_the_pull_request_lane_parses_every_workflow_with_actionlint() {
         "name: Broken\non:\n  push:\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: |\n          # a ${{ }} in a comment\n          echo hi\n",
     )
     .unwrap();
-    let bad = Command::new(&node)
-        .arg(&script)
+    let bad = Command::new(env!("CARGO_BIN_EXE_sshboss-xtask"))
+        .arg("check-workflow-load")
         .arg(tmp.path())
         .current_dir(&root)
         .output()
         .unwrap();
     let bad_out = String::from_utf8_lossy(&bad.stdout);
     assert_eq!(bad.status.code(), Some(1));
-    assert!(bad_out.contains("FAIL broken.yml:8:"));
-    assert!(bad_out.contains("[expression]"));
-    assert!(bad_out.contains("expecting \"IDENT\""));
+    assert!(bad_out.contains("FAIL broken.yml:9:"), "{bad_out}");
+    assert!(bad_out.contains("[expression]"), "{bad_out}");
+    assert!(bad_out.contains("expecting \"IDENT\""), "{bad_out}");
 }
 
 #[test]
@@ -1185,22 +1143,19 @@ fn test_no_python_files_or_pyatspi_remain_in_the_repository() {
     }
 
     let root = repo_root();
-    let mut py_files = Vec::new();
-    walk_ext(&root, &["py"], &mut py_files);
+    let mut forbidden_files = Vec::new();
+    walk_ext(&root, &["py", "psm1", "cs"], &mut forbidden_files);
     assert!(
-        py_files.is_empty(),
-        "Python files must not remain in the repository: {py_files:?}"
-    );
-
-    let mut tools_scripts = Vec::new();
-    walk_ext(
-        &root.join("tools"),
-        &["sh", "ps1", "py", "mjs"],
-        &mut tools_scripts,
+        forbidden_files.is_empty(),
+        "Python (.py), PowerShell module (.psm1), and C# (.cs) files must not remain in the repository: {forbidden_files:?}"
     );
     assert!(
-        tools_scripts.is_empty(),
-        "Shell, PowerShell, Python, and .mjs scripts under tools/ must be Rust xtask subcommands: {tools_scripts:?}"
+        !root.join("tools").exists(),
+        "tools/ must remain retired in favor of Rust xtask subcommands"
+    );
+    assert!(
+        !root.join("automation").exists(),
+        "automation/ must remain retired in favor of Rust automation CLI and client"
     );
     assert!(
         !root.join("ui/scripts").exists(),

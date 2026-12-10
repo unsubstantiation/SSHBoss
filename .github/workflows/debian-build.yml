@@ -523,74 +523,10 @@ jobs:
           cargo xtask desktop-uri-smoke "$PREFIX_DIR" cmake
 
       - name: Smoke test the file-manager actions
-        run: |
-          set -euo pipefail
-          export SSHBOSS_CONFIG_DIR=$(mktemp -d)
-          export XDG_DATA_HOME=$(mktemp -d)
-          trap 'rm -rf "$SSHBOSS_CONFIG_DIR" "$XDG_DATA_HOME"' EXIT
-
-          sshboss-gui --install-shell-integration
-          for path in "kio/servicemenus/sshboss-upload.desktop" \
-                      "nautilus/scripts/Upload with SSHBoss" \
-                      "nemo/actions/sshboss-upload.nemo_action"; do
-            test -f "$XDG_DATA_HOME/$path" || { echo "::error::$path was not written"; exit 1; }
-          done
-          grep -q -- '--shell-upload' "$XDG_DATA_HOME/kio/servicemenus/sshboss-upload.desktop" ||
-            { echo "::error::the Dolphin action does not call --shell-upload"; exit 1; }
-
-          selection=$(mktemp)
-          timeout 60 sshboss-gui --shell-upload "$selection"
-          cargo xtask check-shell-upload-manifest "$SSHBOSS_CONFIG_DIR"
-
-          first="$PWD/first file&odd.txt"
-          second="$PWD/second*.glob"
-          : > "$first"
-          : > "$second"
-          rm -rf "$SSHBOSS_CONFIG_DIR"/shell-manifests
-          selected=$(printf '%s\n%s' "$first" "$second")
-          NAUTILUS_SCRIPT_SELECTED_FILE_PATHS="$selected" \
-            timeout 60 "$XDG_DATA_HOME/nautilus/scripts/Upload with SSHBoss"
-          cargo xtask check-shell-upload-manifest "$SSHBOSS_CONFIG_DIR" 'first file&odd.txt' 'second*.glob'
-          rm -f "$first" "$second" "$selection"
-
-          sshboss-gui --uninstall-shell-integration
-          test ! -f "$XDG_DATA_HOME/kio/servicemenus/sshboss-upload.desktop" ||
-            { echo "::error::uninstall left the Dolphin action behind"; exit 1; }
-
-          usage=$(sshboss-gui --help)
-          case "$usage" in
-            *--shell-upload*) ;;
-            *) echo "::error::--help did not document --shell-upload"; exit 1 ;;
-          esac
+        run: cargo xtask desktop-file-manager-smoke
 
       - name: Exercise Debian upgrade and removal
-        run: |
-          set -euo pipefail
-          deb=$(find .. -maxdepth 1 -name 'sshboss_*_*.deb' -print -quit)
-          test -n "$deb"
-          work=$(mktemp -d)
-          trap 'rm -rf "$work"' EXIT
-          dpkg-deb -R "$deb" "$work/old"
-          # Same payload with an older synthetic version tests dpkg lifecycle,
-          # not migration from a historically released package.
-          sed -i 's/^Version:.*/Version: 0.0.0~chunk8/' "$work/old/DEBIAN/control"
-          dpkg-deb -b "$work/old" "$work/old.deb"
-          sudo dpkg -i --force-downgrade "$work/old.deb"
-          test "$(dpkg-query -W -f='${Version}' sshboss)" = '0.0.0~chunk8'
-          export SSHBOSS_CONFIG_DIR="$work/config" XDG_DATA_HOME="$work/data"
-          mkdir -p "$SSHBOSS_CONFIG_DIR"
-          echo preserve-user-data > "$SSHBOSS_CONFIG_DIR/sentinel"
-          sshboss-gui --install-shell-integration
-          sudo dpkg -i "$deb"
-          test "$(cat "$SSHBOSS_CONFIG_DIR/sentinel")" = preserve-user-data
-          test -x /usr/bin/sshboss-gui
-          sudo dpkg --remove sshboss
-          test ! -e /usr/bin/sshboss-gui
-          test "$(cat "$SSHBOSS_CONFIG_DIR/sentinel")" = preserve-user-data
-          # Integration is per-user and is not a dpkg-managed file.
-          test -f "$XDG_DATA_HOME/kio/servicemenus/sshboss-upload.desktop"
-          sudo dpkg --purge sshboss
-          test "$(cat "$SSHBOSS_CONFIG_DIR/sentinel")" = preserve-user-data
+        run: cargo xtask debian-lifecycle-smoke
 
       - name: Upload the portable Linux executable
         uses: actions/upload-artifact@v7

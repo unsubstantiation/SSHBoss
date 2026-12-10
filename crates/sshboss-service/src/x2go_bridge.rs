@@ -583,6 +583,7 @@ where
     let mut exit_mode = on_failure;
     let mut result = Ok(());
     let mut frame_tracker = WireFrameTracker::default();
+    let mut selection_assembler = sshboss_proto::kdrive_image::KDriveSelectionAssembler::new();
     let mut lease = tokio::time::Instant::now() + VIEWER_LEASE;
     let mut keepalive = tokio::time::Instant::now() + Duration::from_secs(5);
     let mut last_server_message = tokio::time::Instant::now();
@@ -649,6 +650,31 @@ where
                         if frame_tracker.observe_message(&message).is_err() {
                             result = Err("Invalid KDrive frame cache reference or geometry.");
                             break;
+                        }
+                        if allow_clipboard {
+                            if let Message::Selection(sel) = &message {
+                                if let Some((sel_id, text)) = selection_assembler.push(sel) {
+                                    let b64 = base64::Engine::encode(
+                                        &base64::engine::general_purpose::STANDARD,
+                                        text.as_bytes(),
+                                    );
+                                    pending = Some(serde_json::json!({
+                                        "type": "selection",
+                                        "selection": {
+                                            "selection": sel_id,
+                                            "format": 0,
+                                            "chunkSize": text.len(),
+                                            "first": true,
+                                            "last": true,
+                                            "compressedSize": 0,
+                                            "total": text.len(),
+                                            "data": b64,
+                                            "text": text,
+                                        }
+                                    }));
+                                }
+                                continue;
+                            }
                         }
                         match viewer_message_extended(message, allow_clipboard) {
                             Ok(Some(value)) => pending = Some(value),

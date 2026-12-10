@@ -1,5 +1,5 @@
-//! Drives both shipped Windows automation clients (`automation/SSHBoss.Automation.psm1`
-//! via `pwsh` and `automation/SshbossAutomationClient.cs` compiled with `dotnet`)
+//! Drives both Rust automation entry points (`sshboss_platform::automation_send_raw`
+//! and the shipped `sshboss-gui.exe --automation-request` / `--automation-run` CLI)
 //! against a running `sshboss-gui.exe` window and a live `sshboss-test-server dav`
 //! fixture (`windows-automation-smoke`).
 
@@ -13,200 +13,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
+use serde_json::{json, Value};
 use sshboss_platform::harness_os::{
     windows_close_main_window, windows_find_main_window, windows_terminate_process_tree,
 };
 
 use crate::repo_root;
-
-const PWSH_DRIVER_SCRIPT: &str = r#"
-$ErrorActionPreference = 'Stop'
-$Module = $env:SSHBOSS_SMOKE_MODULE
-$configDir = $env:SSHBOSS_SMOKE_CONFIG
-$fixturePort = [int]$env:SSHBOSS_SMOKE_PORT
-$workingDir = $env:SSHBOSS_SMOKE_WORKDIR
-
-function Format-Reply($Reply) {
-    $text = '<unreadable payload>'
-    try { $text = $Reply.Payload | ConvertTo-Json -Compress -Depth 8 } catch { }
-    return "status $($Reply.Status): $text"
-}
-
-function Get-ServicePayload($Reply) {
-    if ($null -eq $Reply.Payload) {
-        throw "The client received an empty payload: $(Format-Reply $Reply)"
-    }
-    if ($null -eq $Reply.Payload.PSObject.Properties['payload']) {
-        throw "The reply carried no payload member: $(Format-Reply $Reply)"
-    }
-    return $Reply.Payload.payload
-}
-
-function Invoke-WhenReady([scriptblock]$Call, [int]$Seconds = 60) {
-    $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
-    while ($true) {
-        $reply = & $Call
-        if ($reply.Status -ne 503) { return $reply }
-        $text = ''
-        try { $text = $reply.Payload | ConvertTo-Json -Compress -Depth 8 } catch { }
-        if ($text -notmatch '(?i)busy|try again') { return $reply }
-        if ([DateTime]::UtcNow -gt $deadline) { return $reply }
-        Start-Sleep -Milliseconds 500
-    }
-}
-
-Import-Module $Module -Force
-$reply = Invoke-WhenReady { Invoke-SshBossRequest -ConfigDir $configDir -Method 'GET' -Path '/api/status' }
-if ($reply.Status -ne 200) {
-    throw "The PowerShell module reached /api/status and it answered $(Format-Reply $reply)."
-}
-$statusPayload = Get-ServicePayload $reply
-if ($null -eq $statusPayload) {
-    throw 'The PowerShell module received an empty payload.'
-}
-Write-Output '::notice::the PowerShell module reached /api/status and read a payload'
-
-$setup = Invoke-WhenReady {
-    Invoke-SshBossRequest -ConfigDir $configDir -Method 'POST' -Path '/api/vault/unlock' `
-        -Body @{ password = 'automation smoke vault password' }
-}
-if ($setup.Status -ne 200 -or -not (Get-ServicePayload $setup).success) {
-    throw "The PowerShell module could not set up the vault: $(Format-Reply $setup)."
-}
-Write-Output '::notice::the PowerShell module carried a state-changing POST and the vault was set up'
-
-$refused = $false
-try {
-    Invoke-SshBossRequest -ConfigDir $configDir -Method 'GET' -Path '/etc/passwd' | Out-Null
-} catch {
-    $refused = $true
-}
-if (-not $refused) { throw 'The PowerShell module accepted a path outside /api/.' }
-
-$sessionBody = @{ session = @{
-    protocol = 'dav'; host = '127.0.0.1'; port = $fixturePort
-    username = 'testuser'; password = 'testpass'
-    local_dir = $workingDir; initial_dir = '/'
-} }
-$opened = Invoke-WhenReady { Invoke-SshBossRequest -ConfigDir $configDir -Method 'POST' -Path '/api/tabs/open' -Body $sessionBody }
-$openPayload = Get-ServicePayload $opened
-if ($opened.Status -ne 200 -or $null -eq $openPayload.tab -or $null -eq $openPayload.tab.id) {
-    throw "The PowerShell module could not open a WebDAV session through the channel: $(Format-Reply $opened)."
-}
-$moduleTab = $openPayload.tab.id
-$listed = Invoke-WhenReady { Invoke-SshBossRequest -ConfigDir $configDir -Method 'GET' -Path "/api/remote/list?tab=$moduleTab&path=%2F" }
-$listPayload = Get-ServicePayload $listed
-$names = @($listPayload.entries | ForEach-Object { $_.name })
-if ($listed.Status -ne 200 -or $names -notcontains 'automation-smoke.txt') {
-    throw "The WebDAV session's root as listed through the PowerShell module did not show the seeded file: $(Format-Reply $listed)."
-}
-$closed = Invoke-SshBossRequest -ConfigDir $configDir -Method 'POST' -Path '/api/tabs/close' -Body @{ tab = $moduleTab }
-if ($closed.Status -ne 200) { throw "The PowerShell module could not close the tab it opened: $(Format-Reply $closed)." }
-Write-Output "::notice::the PowerShell module opened a WebDAV session (tab $moduleTab), listed its root ($($names -join ', ')) and closed it, all through the channel"
-"#;
-
-const DOTNET_CSPROJ: &str = r#"<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0</TargetFramework>
-    <RollForward>LatestMajor</RollForward>
-    <Nullable>enable</Nullable>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-  </PropertyGroup>
-</Project>
-"#;
-
-const DOTNET_PROGRAM_CS: &str = r#"using System;
-using System.Text.Json;
-using System.Threading;
-using SshBoss.Automation;
-
-public static class Program
-{
-    private static AutomationReply SendWhenReady(string configDir, string method, string path, string bodyJson = "null")
-    {
-        var deadline = DateTime.UtcNow.AddSeconds(60);
-        while (true)
-        {
-            var reply = AutomationClient.Send(configDir, method, path, bodyJson);
-            if (reply.Status != 503 || DateTime.UtcNow > deadline) return reply;
-            Thread.Sleep(500);
-        }
-    }
-
-    public static int Main(string[] args)
-    {
-        try
-        {
-        var status = SendWhenReady(args[0], "GET", "/api/status");
-        Console.WriteLine("status=" + status.Status);
-        if (status.Status != 200 || status.PayloadJson.Length == 0) { return 1; }
-
-        var vault = SendWhenReady(args[0], "GET", "/api/vault/status");
-        using var document = JsonDocument.Parse(vault.PayloadJson);
-        if (!document.RootElement.TryGetProperty("payload", out var payload)) {
-            Console.WriteLine("envelope=" + vault.PayloadJson);
-            return 1;
-        }
-        var state = payload.TryGetProperty("vault", out var value) ? value.GetString() : null;
-        Console.WriteLine("vault=" + state);
-        if (state != "unlocked") { Console.WriteLine("payload=" + payload.GetRawText()); return 1; }
-
-        var session = new
-        {
-            session = new
-            {
-                protocol = "dav",
-                host = "127.0.0.1",
-                port = int.Parse(args[1]),
-                username = "testuser",
-                password = "testpass",
-                local_dir = args[2],
-                initial_dir = "/",
-            },
-        };
-        var open = SendWhenReady(args[0], "POST", "/api/tabs/open", JsonSerializer.Serialize(session));
-        Console.WriteLine("open=" + open.Status);
-        if (open.Status != 200) { Console.WriteLine("payload=" + open.PayloadJson); return 1; }
-        using var opened = JsonDocument.Parse(open.PayloadJson);
-        if (!opened.RootElement.TryGetProperty("payload", out var openPayload)
-            || !openPayload.TryGetProperty("tab", out var tab)
-            || !tab.TryGetProperty("id", out var tabIdValue))
-        {
-            Console.WriteLine("envelope=" + open.PayloadJson);
-            return 1;
-        }
-        var tabId = tabIdValue.GetInt64();
-        var list = SendWhenReady(args[0], "GET", "/api/remote/list?tab=" + tabId + "&path=%2F");
-        Console.WriteLine("list=" + list.Status);
-        if (list.Status != 200) { Console.WriteLine("payload=" + list.PayloadJson); return 1; }
-        using var listed = JsonDocument.Parse(list.PayloadJson);
-        if (!listed.RootElement.TryGetProperty("payload", out var listPayload)
-            || !listPayload.TryGetProperty("entries", out var entries))
-        {
-            Console.WriteLine("envelope=" + list.PayloadJson);
-            return 1;
-        }
-        var names = new System.Collections.Generic.List<string?>();
-        foreach (var entry in entries.EnumerateArray())
-        {
-            names.Add(entry.TryGetProperty("name", out var name) ? name.GetString() : null);
-        }
-        Console.WriteLine("entries=" + string.Join(",", names));
-        if (!names.Contains("automation-smoke.txt")) { return 1; }
-        var close = AutomationClient.Send(args[0], "POST", "/api/tabs/close", "{\"tab\":" + tabId + "}");
-        Console.WriteLine("close=" + close.Status);
-        return close.Status == 200 ? 0 : 1;
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine(ex.ToString());
-            return 2;
-        }
-    }
-}
-"#;
 
 struct AutomationGuard {
     root: PathBuf,
@@ -280,23 +92,174 @@ fn escape_github_workflow_error(msg: &str) -> String {
         .replace('\n', "%0A")
 }
 
-fn run_automation_inner(
-    binary: &Path,
-    module_path: &Path,
-    client_path: &Path,
-    timeout_seconds: u64,
-) -> Result<(), String> {
-    if !binary.is_file() {
-        return Err(format!("GUI binary not found: {}", binary.display()));
+pub fn format_reply(status: u16, payload_text: &str) -> String {
+    format!("status {status}: {}", payload_text.trim())
+}
+
+pub fn unwrap_service_payload(envelope_text: &str) -> Result<Value, String> {
+    let parsed: Value = serde_json::from_str(envelope_text)
+        .map_err(|e| format!("unreadable automation envelope ({e}): {envelope_text}"))?;
+    parsed
+        .get("payload")
+        .cloned()
+        .ok_or_else(|| format!("envelope has no payload member: {envelope_text}"))
+}
+
+fn is_transient_busy(status: u16, payload: &Value) -> bool {
+    if status != 503 && status != 409 && status != 400 {
+        return false;
     }
-    if !module_path.is_file() {
+    let err = payload
+        .get("error")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    err.contains("busy") || err.contains("try again")
+}
+
+fn invoke_library_when_ready(
+    config_dir: &Path,
+    method: &str,
+    path: &str,
+    body_json: Option<&str>,
+    seconds: u64,
+) -> Result<(u16, String, Value), String> {
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    loop {
+        let (status, raw) =
+            sshboss_platform::automation_send_raw(config_dir, method, path, body_json)
+                .map_err(|e| format!("automation_send_raw {method} {path}: {e}"))?;
+        let payload = unwrap_service_payload(&raw)?;
+        if !is_transient_busy(status, &payload) || Instant::now() > deadline {
+            return Ok((status, raw, payload));
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+}
+
+fn invoke_cli(
+    exe: &Path,
+    config_dir: &Path,
+    args: &[&str],
+) -> Result<(i32, String, String), String> {
+    let out = Command::new(exe)
+        .args(args)
+        .env("SSHBOSS_CONFIG_DIR", config_dir)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("spawn {} {args:?}: {e}", exe.display()))?;
+    Ok((
+        out.status.code().unwrap_or(1),
+        String::from_utf8_lossy(&out.stdout).trim().to_string(),
+        String::from_utf8_lossy(&out.stderr).trim().to_string(),
+    ))
+}
+
+fn invoke_cli_when_ready(
+    exe: &Path,
+    config_dir: &Path,
+    method: &str,
+    path: &str,
+    body_json: Option<&str>,
+    seconds: u64,
+) -> Result<(u16, String, Value), String> {
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    loop {
+        let mut cli_args = vec!["--automation-request", method, path];
+        if let Some(b) = body_json {
+            cli_args.push(b);
+        }
+        let (code, stdout, stderr) = invoke_cli(exe, config_dir, &cli_args)?;
+        if stdout.is_empty() {
+            return Err(format!(
+                "CLI --automation-request {method} {path} exited {code} with no JSON stdout; stderr={stderr}"
+            ));
+        }
+        let parsed: Value = serde_json::from_str(&stdout)
+            .map_err(|e| format!("CLI envelope parse error ({e}): {stdout}"))?;
+        let status = parsed
+            .get("status")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as u16;
+        let payload = unwrap_service_payload(&stdout)?;
+        if !is_transient_busy(status, &payload) || Instant::now() > deadline {
+            return Ok((status, stdout, payload));
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+}
+
+fn verify_webdav_session_round_trip(
+    label: &str,
+    fixture_port: u16,
+    working_dir: &Path,
+    mut call: impl FnMut(&str, &str, Option<&str>) -> Result<(u16, String, Value), String>,
+) -> Result<(), String> {
+    let session_body = json!({
+        "session": {
+            "protocol": "dav",
+            "host": "127.0.0.1",
+            "port": fixture_port,
+            "username": "testuser",
+            "password": "testpass",
+            "local_dir": working_dir.to_string_lossy(),
+            "initial_dir": "/",
+        }
+    })
+    .to_string();
+
+    let (open_status, open_raw, open_payload) =
+        call("POST", "/api/tabs/open", Some(&session_body))?;
+    println!("{label} open={}", format_reply(open_status, &open_raw));
+    if open_status != 200 || open_payload.get("success").and_then(Value::as_bool) != Some(true) {
         return Err(format!(
-            "PowerShell module not found: {}",
-            module_path.display()
+            "{label} failed to open WebDAV tab: {}",
+            format_reply(open_status, &open_raw)
         ));
     }
-    if !client_path.is_file() {
-        return Err(format!(".NET client not found: {}", client_path.display()));
+    let tab_id = open_payload
+        .get("tab")
+        .and_then(|t| t.get("id").or(Some(t)))
+        .and_then(Value::as_u64)
+        .ok_or_else(|| format!("{label} /api/tabs/open returned no tab id: {open_raw}"))?;
+
+    let list_path = format!("/api/remote/list?tab={tab_id}&path=%2F");
+    let (list_status, list_raw, list_payload) = call("GET", &list_path, None)?;
+    println!("{label} list={}", format_reply(list_status, &list_raw));
+    let names: Vec<&str> = list_payload
+        .get("entries")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|e| e.get("name").and_then(Value::as_str))
+                .collect()
+        })
+        .unwrap_or_default();
+    println!("{label} entries={names:?}");
+    if list_status != 200 || !names.contains(&"automation-smoke.txt") {
+        return Err(format!(
+            "{label} did not list seeded automation-smoke.txt: {}",
+            format_reply(list_status, &list_raw)
+        ));
+    }
+
+    let close_body = json!({ "tab": tab_id }).to_string();
+    let (close_status, close_raw, close_payload) =
+        call("POST", "/api/tabs/close", Some(&close_body))?;
+    println!("{label} close={}", format_reply(close_status, &close_raw));
+    if close_status != 200 || close_payload.get("success").and_then(Value::as_bool) != Some(true) {
+        return Err(format!(
+            "{label} failed to close WebDAV tab {tab_id}: {}",
+            format_reply(close_status, &close_raw)
+        ));
+    }
+    Ok(())
+}
+
+fn run_automation_inner(binary: &Path, timeout_seconds: u64) -> Result<(), String> {
+    if !binary.is_file() {
+        return Err(format!("GUI binary not found: {}", binary.display()));
     }
 
     let base = std::env::var_os("RUNNER_TEMP")
@@ -436,97 +399,97 @@ fn run_automation_inner(
         "/automation-smoke.txt",
         b"written by the Windows automation smoke",
     )?;
-    println!("::notice::the WebDAV fixture listens on {fixture_port} and holds automation-smoke.txt");
+    println!(
+        "::notice::the WebDAV fixture listens on {fixture_port} and holds automation-smoke.txt"
+    );
 
-    // 1. Drive shipped PowerShell SDK (`automation/SSHBoss.Automation.psm1`).
-    let mut pwsh = Command::new("pwsh")
-        .args(["-NoProfile", "-NonInteractive", "-Command", "-"])
-        .env("SSHBOSS_SMOKE_MODULE", module_path)
-        .env("SSHBOSS_SMOKE_CONFIG", &config_dir)
-        .env("SSHBOSS_SMOKE_PORT", fixture_port.to_string())
-        .env("SSHBOSS_SMOKE_WORKDIR", &working_dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("spawn pwsh: {e}"))?;
-    if let Some(mut stdin) = pwsh.stdin.take() {
-        stdin
-            .write_all(PWSH_DRIVER_SCRIPT.as_bytes())
-            .map_err(|e| format!("write pwsh script: {e}"))?;
-    }
-    let pwsh_out = pwsh
-        .wait_with_output()
-        .map_err(|e| format!("wait pwsh: {e}"))?;
-    if !pwsh_out.status.success() {
-        let err_text = String::from_utf8_lossy(&pwsh_out.stderr).trim().to_string();
-        return Err(if err_text.is_empty() {
-            format!(
-                "PowerShell automation client exited {}",
-                pwsh_out.status.code().unwrap_or(1)
-            )
-        } else {
-            err_text
-        });
-    }
-
-    // 2. Compile and run shipped C# SDK (`automation/SshbossAutomationClient.cs`).
-    let project_dir = root.join("dotnet client");
-    fs::create_dir_all(&project_dir)
-        .map_err(|e| format!("create {}: {e}", project_dir.display()))?;
-    fs::copy(
-        client_path,
-        project_dir.join("SshbossAutomationClient.cs"),
-    )
-    .map_err(|e| format!("copy SshbossAutomationClient.cs: {e}"))?;
-    fs::write(project_dir.join("automation-client.csproj"), DOTNET_CSPROJ)
-        .map_err(|e| format!("write csproj: {e}"))?;
-    fs::write(project_dir.join("Program.cs"), DOTNET_PROGRAM_CS)
-        .map_err(|e| format!("write Program.cs: {e}"))?;
-
-    let csproj_path = project_dir.join("automation-client.csproj");
-    let dotnet_out = Command::new("dotnet")
-        .args([
-            "run",
-            "--project",
-            &csproj_path.to_string_lossy(),
-            "--configuration",
-            "Release",
-            "--",
-            &config_dir.to_string_lossy(),
-            &fixture_port.to_string(),
-            &working_dir.to_string_lossy(),
-        ])
-        .output()
-        .map_err(|e| format!("spawn dotnet run: {e}"))?;
-    let dotnet_stdout = String::from_utf8_lossy(&dotnet_out.stdout);
-    let dotnet_stderr = String::from_utf8_lossy(&dotnet_out.stderr);
-    if !dotnet_stdout.trim().is_empty() {
-        println!("{}", dotnet_stdout.trim_end());
-    }
-    if !dotnet_stderr.trim().is_empty() {
-        eprintln!("{}", dotnet_stderr.trim_end());
-    }
-    if !dotnet_out.status.success() {
-        let code = dotnet_out.status.code().unwrap_or(1);
+    // 1. Drive native Rust automation client library (`sshboss_platform::automation_send_raw`).
+    let (st_code, st_raw, _st_payload) =
+        invoke_library_when_ready(&config_dir, "GET", "/api/status", None, 30)?;
+    if st_code != 200 {
         return Err(format!(
-            "The .NET client exited {code} without seeing the vault and the WebDAV session it expected; stdout={} stderr={}",
-            dotnet_stdout.trim(),
-            dotnet_stderr.trim()
+            "Rust library GET /api/status refused: {}",
+            format_reply(st_code, &st_raw)
+        ));
+    }
+    if sshboss_platform::automation_send_raw(&config_dir, "GET", "/etc/passwd", None).is_ok() {
+        return Err("Rust library client accepted /etc/passwd instead of refusing non-API path".into());
+    }
+
+    let unlock_body = json!({ "password": "automation smoke vault password" }).to_string();
+    let (setup_code, setup_raw, setup_payload) = invoke_library_when_ready(
+        &config_dir,
+        "POST",
+        "/api/vault/unlock",
+        Some(&unlock_body),
+        30,
+    )?;
+    if setup_code != 200 || setup_payload.get("success").and_then(Value::as_bool) != Some(true) {
+        return Err(format!(
+            "Rust library POST /api/vault/unlock refused: {}",
+            format_reply(setup_code, &setup_raw)
+        ));
+    }
+
+    verify_webdav_session_round_trip("rust-lib", fixture_port, &working_dir, |m, p, b| {
+        invoke_library_when_ready(&config_dir, m, p, b, 30)
+    })?;
+
+    // 2. Drive shipped Rust CLI (`sshboss-gui.exe --automation-request` and `--automation-run`).
+    let (bad_code, _bad_out, bad_err) = invoke_cli(
+        &exe,
+        &config_dir,
+        &["--automation-request", "GET", "/etc/passwd"],
+    )?;
+    if bad_code == 0 {
+        return Err("CLI --automation-request accepted /etc/passwd".into());
+    }
+    if !bad_err.contains("/api/") {
+        return Err(format!(
+            "CLI /etc/passwd refusal did not mention /api/: stderr={bad_err}"
+        ));
+    }
+
+    let (vault_code, vault_raw, vault_payload) =
+        invoke_cli_when_ready(&exe, &config_dir, "GET", "/api/vault/status", None, 30)?;
+    println!("envelope={vault_raw}");
+    if vault_code != 200 || vault_payload.get("vault").and_then(Value::as_str) != Some("unlocked")
+    {
+        return Err(format!(
+            "CLI GET /api/vault/status did not observe unlocked vault: {}",
+            format_reply(vault_code, &vault_raw)
+        ));
+    }
+
+    verify_webdav_session_round_trip("rust-cli", fixture_port, &working_dir, |m, p, b| {
+        invoke_cli_when_ready(&exe, &config_dir, m, p, b, 30)
+    })?;
+
+    let (run_code, run_stdout, run_stderr) = invoke_cli(
+        &exe,
+        &config_dir,
+        &["--automation-run", "status\nvault-status"],
+    )?;
+    if run_code != 0 {
+        return Err(format!(
+            "CLI --automation-run exited {run_code}: stdout={run_stdout} stderr={run_stderr}"
+        ));
+    }
+    let run_payload = unwrap_service_payload(&run_stdout)?;
+    if run_payload.get("success").and_then(Value::as_bool) != Some(true) {
+        return Err(format!(
+            "CLI --automation-run did not report success: {run_stdout}"
         ));
     }
 
     println!(
-        "::notice::the .NET client compiled, reached /api/status, and opened, listed and closed a WebDAV session through the channel"
+        "::notice::both Rust automation entry points reached /api/status, unlocked the vault, ran /api/automation/run, and opened, listed and closed a WebDAV session through the channel"
     );
     Ok(())
 }
 
 pub fn run_cli(args: &[String]) -> Result<(), String> {
-    let root = repo_root();
     let mut binary: Option<PathBuf> = None;
-    let mut module_path = root.join("automation/SSHBoss.Automation.psm1");
-    let mut client_path = root.join("automation/SshbossAutomationClient.cs");
     let mut timeout_seconds: u64 = 180;
 
     let mut i = 0usize;
@@ -538,20 +501,6 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
                     return Err("--binary requires an executable path".to_string());
                 };
                 binary = Some(PathBuf::from(val));
-            }
-            "--module" => {
-                i += 1;
-                let Some(val) = args.get(i) else {
-                    return Err("--module requires a path".to_string());
-                };
-                module_path = PathBuf::from(val);
-            }
-            "--client" => {
-                i += 1;
-                let Some(val) = args.get(i) else {
-                    return Err("--client requires a path".to_string());
-                };
-                client_path = PathBuf::from(val);
             }
             "--timeout-seconds" => {
                 i += 1;
@@ -565,9 +514,7 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
             other if !other.starts_with('-') && binary.is_none() => {
                 binary = Some(PathBuf::from(other));
             }
-            other => {
-                return Err(format!("unknown windows-automation-smoke flag: {other}"))
-            }
+            other => return Err(format!("unknown windows-automation-smoke flag: {other}")),
         }
         i += 1;
     }
@@ -575,7 +522,7 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
     let Some(binary) = binary else {
         return Err("windows-automation-smoke requires --binary <EXE>".to_string());
     };
-    if let Err(err) = run_automation_inner(&binary, &module_path, &client_path, timeout_seconds) {
+    if let Err(err) = run_automation_inner(&binary, timeout_seconds) {
         println!(
             "::error title=Windows automation smoke::{}",
             escape_github_workflow_error(&err)
@@ -604,5 +551,19 @@ mod tests {
             escape_github_workflow_error("100%\r\nbad"),
             "100%25%0D%0Abad"
         );
+    }
+
+    #[test]
+    fn unwraps_documented_envelope_and_detects_busy_replies() {
+        let payload =
+            unwrap_service_payload(r#"{"status":200,"payload":{"success":true,"vault":"unlocked"}}"#)
+                .unwrap();
+        assert_eq!(payload["vault"], "unlocked");
+        assert!(unwrap_service_payload(r#"{"success":true}"#).is_err());
+        assert!(is_transient_busy(
+            503,
+            &json!({"error": "Configuration is busy; try again."})
+        ));
+        assert!(!is_transient_busy(400, &json!({"error": "Invalid path"})));
     }
 }

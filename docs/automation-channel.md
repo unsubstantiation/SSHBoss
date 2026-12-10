@@ -82,15 +82,24 @@ and cannot tell whether it is there.
 
 ## Using it
 
-- `automation/SSHBoss.Automation.psm1` — `Invoke-SshBossRequest -ConfigDir … -Method GET -Path /api/status`
-- `automation/SshbossAutomationClient.cs` — `AutomationClient.Send(configDir, "GET", "/api/status")`
+- Native Rust client API (`crates/sshboss-platform/src/lib.rs`) — `sshboss_platform::automation_send_raw(config_dir, "GET", "/api/status", None)`
+- Shipped one-shot CLI actions on `sshboss-gui` (`crates/sshboss-platform/src/cli_args.rs`, `crates/sshboss-service/src/cli_actions.rs`) —
+  - `sshboss-gui --automation-request GET /api/status`
+  - `sshboss-gui --automation-request POST /api/vault/unlock '{"password":"..."}'`
+  - `sshboss-gui --automation-run "status"`
 
-Both are wrappers over the three steps above; neither needs a build of this
-repository. Both are **unexecuted**: this workspace has neither `pwsh` nor
-`dotnet`. The transport is covered by cases in `crates/sshboss-platform`
+The former `automation/SSHBoss.Automation.psm1` (PowerShell) and
+`automation/SshbossAutomationClient.cs` (C#) wrappers have been retired in favor
+of the native Rust client and the shipped `sshboss-gui` binary, which any shell,
+PowerShell script, or .NET process can invoke directly without compiling C# or
+maintaining parallel protocol implementations. The transport is covered by cases
+in `crates/sshboss-platform`
 (`automation_requests_round_trip_and_refuse_a_wrong_token`,
 `a_server_without_a_handler_reports_unsupported_instead_of_dropping`,
-`an_unreadable_envelope_never_reaches_the_handler`) and the reachability rules by
+`an_unreadable_envelope_never_reaches_the_handler`,
+`automation_send_raw_enforces_method_path_and_size_guards_before_opening_a_socket`),
+CLI dispatch by `automation_cli_actions_validate_arguments_and_round_trip_against_a_live_server`
+in `crates/sshboss-service`, and the reachability rules by
 `automation_envelopes_reach_the_local_api_and_nothing_else` in
 `crates/sshboss-service`.
 
@@ -100,11 +109,13 @@ repository. Both are **unexecuted**: this workspace has neither `pwsh` nor
 packaged executable is built. It launches that executable into a disposable
 configuration directory, waits for `.instance-ipc`, and then:
 
-- calls `/api/status` through `automation/SSHBoss.Automation.psm1`, and asserts
-  that the module refuses a path outside `/api/` before opening a socket;
-- copies `automation/SshbossAutomationClient.cs` into a throwaway `net8.0`
-  console project, builds it with warnings as errors, and runs it against the
-  same route.
+- drives `sshboss_platform::automation_send_raw` against `/api/status`, verifies
+  that a path outside `/api/` (`/etc/passwd`) is refused before opening a socket,
+  unlocks the vault via `POST /api/vault/unlock`, and opens/lists/closes a live
+  WebDAV session;
+- invokes `sshboss-gui.exe --automation-request` and `sshboss-gui.exe --automation-run`
+  against the same live window, verifying `/etc/passwd` refusal, `/api/vault/status`
+  (`unlocked`), `/api/automation/run`, and a full WebDAV session round-trip.
 
 Both files are copied unmodified; the harness adds only the caller. A failing
 step fails the Windows job, so the run is the evidence the ledger rows cite.

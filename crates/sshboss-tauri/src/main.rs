@@ -137,6 +137,14 @@ fn run_action(action: Action) -> ActionOutcome {
                 &cwd,
             )
         }
+        Action::AutomationRequest(args) => sshboss_service::cli_actions::automation_request(
+            &sshboss_platform::config_dir(),
+            &args,
+        ),
+        Action::AutomationRun(args) => sshboss_service::cli_actions::automation_run(
+            &sshboss_platform::config_dir(),
+            &args,
+        ),
         // Already handled above; kept so this function cannot silently do nothing
         // if a future action is added without a branch here.
         Action::OpenWindow | Action::OpenSessionUrl(_) | Action::Help => ActionOutcome {

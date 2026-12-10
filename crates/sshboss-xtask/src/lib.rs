@@ -23,6 +23,7 @@ pub mod desktop_vault_smoke;
 pub mod live_kerberos_ci;
 pub mod native_chooser;
 pub mod native_listeners;
+pub mod packaging_smokes;
 pub mod platform_conversion;
 pub mod repo_hygiene;
 pub mod run_cargo_ci;
@@ -34,6 +35,7 @@ pub mod wayland_compatibility;
 pub mod windows_automation_smoke;
 pub mod windows_container_gui_smoke;
 pub mod windows_native_listeners;
+pub mod workflow_load;
 pub mod xml_schema;
 
 /// Default repository root resolved from `CARGO_MANIFEST_DIR`.
