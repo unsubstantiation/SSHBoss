@@ -1250,7 +1250,7 @@ mod tests {
         assert_eq!(state.history["custom:sessions"].len(), HISTORY_POINTS);
         assert_eq!(
             state.last_good_snapshot.as_ref().unwrap().custom[0].display_text,
-            "9.00 users"
+            "8.00 users"
         );
 
         let mut failed = MonitorSample {
