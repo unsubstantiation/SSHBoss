@@ -24737,8 +24737,8 @@ TunnelUserName=jumpuser\n";
         assert_eq!(ini_site.port, 2202);
         assert_eq!(ini_site.username, "deploy");
         assert_eq!(ini_site.remote_directory, "/srv/app");
-        assert_eq!(ini_site.tunnel_host.as_deref(), Some("jump.example.test"));
-        assert_eq!(ini_site.tunnel_port, Some(2222));
+        assert!(ini_site.tunnel.enabled);
+        assert_eq!((ini_site.tunnel.host.as_str(), ini_site.tunnel.port), ("jump.example.test", 2222));
     }
 
     #[test]
