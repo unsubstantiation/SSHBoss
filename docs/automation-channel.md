@@ -202,9 +202,20 @@ skipped, and a script is capped at 64 lines.
 | `list-remote` | `GET` | `/api/remote/list` | one remote directory through an open tab |
 | `open-tab` | `POST` | `/api/tabs/open` | Open, with the site or URL the tab is for |
 | `close-tab` | `POST` | `/api/tabs/close` | closing a tab, which also cancels a dial it is still making |
+| `mkdir-local` | `POST` | `/api/local/mkdir` | creating a folder in the local pane |
+| `delete-local` | `POST` | `/api/local/delete` | deleting selected entries in the local pane |
+| `rename-local` | `POST` | `/api/local/rename` | renaming one entry in the local pane |
+| `mkdir-remote` | `POST` | `/api/remote/mkdir` | creating a folder on the remote server |
+| `delete-remote` | `POST` | `/api/remote/delete` | deleting selected entries on the remote server |
+| `rename-remote` | `POST` | `/api/remote/rename` | renaming one entry on the remote server |
+| `upload` | `POST` | `/api/transfer/upload` | queueing an upload from the local pane to the remote directory |
+| `download` | `POST` | `/api/transfer/download` | queueing a download from the remote directory to the local pane |
+| `sync-preview` | `POST` | `/api/sync/preview` | previewing a directory synchronization plan without writing |
+| `sync-run` | `POST` | `/api/sync/run` | queueing a directory synchronization task |
 | `transfers` | `GET` | `/api/transfers` | the transfer queue the bottom panel polls |
 | `queue-pause` | `POST` | `/api/queue/pause` | Pause on the queue |
 | `queue-resume` | `POST` | `/api/queue/resume` | Continue on the queue |
+| `queue-cancel` | `POST` | `/api/queue/cancel` | cancelling a queued or active transfer by task ID |
 | `queue-clear` | `POST` | `/api/queue/clear` | clearing finished transfers |
 | `logs` | `GET` | `/api/logs` | the Logs panel |
 | `vault-status` | `GET` | `/api/vault/status` | whether the vault is `setup_required`, `locked` or `unlocked` |

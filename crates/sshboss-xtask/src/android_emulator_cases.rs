@@ -205,7 +205,7 @@ fn run_saf_transfer_task(cdp: &mut CdpSession, path: &str, body: Value) -> Resul
     if reply.get("success").and_then(Value::as_bool) != Some(true) {
         return Err("SAF transfer was not queued".to_string());
     }
-    for _ in 0..120 {
+    for _ in 0..240 {
         let listed = invoke_ok(cdp, "GET", "/api/transfers", json!({}))?;
         if let Some(task) = listed
             .get("transfers")
@@ -4267,7 +4267,7 @@ pub fn verifyAndroidSftpResume(
     cdp: &mut CdpSession,
     ctx: &PhaseContext<'_>,
     root: &str,
-) -> Result<(), String> {
+) -> Result<i64, String> {
     let open_err = invoke_err(
         cdp,
         "POST",
@@ -4475,6 +4475,150 @@ pub fn verifyAndroidSftpResume(
         != Some("wrong prefix")
     {
         return Err("Rejected SFTP resume changed the checkpoint".to_string());
+    }
+    Ok(sftp_tab)
+}
+
+pub fn verifyAndroidLocalSymlinks(cdp: &mut CdpSession, root: &str) -> Result<(), String> {
+    let base_tab = invoke_ok(
+        cdp,
+        "POST",
+        "/api/tabs/local",
+        json!({ "local_dir": root, "remote_dir": root }),
+    )?["tab"]["id"]
+        .as_i64()
+        .ok_or_else(|| "missing symlink base_tab".to_string())?;
+    invoke_ok(
+        cdp,
+        "POST",
+        "/api/local/mkdir",
+        json!({ "tab": base_tab, "name": "symlink-smoke" }),
+    )?;
+    let sym_dir = format!("{root}/symlink-smoke");
+    let sym_tab = invoke_ok(
+        cdp,
+        "POST",
+        "/api/tabs/local",
+        json!({ "local_dir": sym_dir, "remote_dir": root }),
+    )?["tab"]["id"]
+        .as_i64()
+        .ok_or_else(|| "missing sym_tab".to_string())?;
+    invoke_ok(
+        cdp,
+        "POST",
+        "/api/local/save",
+        json!({
+            "path": format!("{sym_dir}/target.txt"),
+            "content": "android symlink target",
+        }),
+    )?;
+    invoke_ok(
+        cdp,
+        "POST",
+        "/api/local/mkdir",
+        json!({ "tab": sym_tab, "name": "subdir" }),
+    )?;
+    invoke_ok(
+        cdp,
+        "POST",
+        "/api/local/link",
+        json!({ "tab": sym_tab, "target": "target.txt", "name": "file-link.txt" }),
+    )?;
+    invoke_ok(
+        cdp,
+        "POST",
+        "/api/local/link",
+        json!({ "tab": sym_tab, "target": "subdir", "name": "dir-link" }),
+    )?;
+    let listing = invoke_ok(
+        cdp,
+        "GET",
+        &format!("/api/local/list?path={}", encode_uri_component(&sym_dir)),
+        json!({}),
+    )?;
+    let entries = listing
+        .get("entries")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("missing symlink listing entries: {listing}"))?;
+    let find_link = |name: &str, expected_target: &str| -> Result<(), String> {
+        let entry = entries
+            .iter()
+            .find(|e| e.get("name").and_then(Value::as_str) == Some(name))
+            .ok_or_else(|| format!("missing symlink {name} in {listing}"))?;
+        if entry.get("is_symlink").and_then(Value::as_bool) != Some(true)
+            || entry.get("link_target").and_then(Value::as_str) != Some(expected_target)
+        {
+            return Err(format!("unexpected symlink metadata for {name}: {entry}"));
+        }
+        Ok(())
+    };
+    find_link("file-link.txt", "target.txt")?;
+    find_link("dir-link", "subdir")?;
+
+    let read_via_link = invoke_ok(
+        cdp,
+        "GET",
+        &format!("/api/local/edit?tab={sym_tab}&path=file-link.txt"),
+        json!({}),
+    )?;
+    if read_via_link.get("content").and_then(Value::as_str) != Some("android symlink target") {
+        return Err(format!("reading file symlink returned unexpected content: {read_via_link}"));
+    }
+    Ok(())
+}
+
+pub fn verifyAndroidServerMonitor(cdp: &mut CdpSession, sftp_tab: i64) -> Result<(), String> {
+    let hosts = invoke_ok(cdp, "GET", "/api/monitor/hosts", json!({}))?;
+    let tabs = hosts
+        .get("tabs")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("missing monitor tabs array: {hosts}"))?;
+    if !tabs
+        .iter()
+        .any(|t| t.get("tab").and_then(Value::as_i64) == Some(sftp_tab))
+    {
+        return Err(format!("monitor hosts did not list connected sftp_tab {sftp_tab}: {hosts}"));
+    }
+    let settings = invoke_ok(cdp, "GET", "/api/monitor/settings", json!({}))?;
+    if settings.get("success").and_then(Value::as_bool) != Some(true) {
+        return Err(format!("monitor settings query failed: {settings}"));
+    }
+    let sample = invoke_ok(
+        cdp,
+        "POST",
+        "/api/monitor/sample",
+        json!({ "tabs": [sftp_tab] }),
+    )?;
+    let reading = sample
+        .get("samples")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .ok_or_else(|| format!("missing monitor sample reading: {sample}"))?;
+    if reading.get("status").and_then(Value::as_str) != Some("ok") {
+        return Err(format!("Android monitor sample did not return ok: {sample}"));
+    }
+    let snapshot = reading
+        .get("snapshot")
+        .ok_or_else(|| format!("missing monitor snapshot: {reading}"))?;
+    let total_mem = snapshot
+        .get("memory")
+        .and_then(|m| m.get("total_bytes"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let logical_cpus = snapshot
+        .get("cpu")
+        .and_then(|c| c.get("logical_count"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let hostname = snapshot
+        .get("hostname")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if total_mem == 0 || logical_cpus == 0 || hostname.is_empty() {
+        return Err(format!(
+            "Android monitor snapshot missing metrics: mem={total_mem} cpus={logical_cpus} host={hostname:?}"
+        ));
     }
     Ok(())
 }
@@ -5424,7 +5568,8 @@ fn run_fixture_initial(cdp: &mut CdpSession, ctx: &PhaseContext<'_>) -> Result<V
     }
 
     verifyAndroidWebDavResumeRefusals(cdp, tab, &root)?;
-    verifyAndroidSftpResume(cdp, ctx, &root)?;
+    let sftp_tab = verifyAndroidSftpResume(cdp, ctx, &root)?;
+    verifyAndroidLocalSymlinks(cdp, &root)?;
 
     let local = invoke_ok(
         cdp,
@@ -5465,6 +5610,7 @@ fn run_fixture_initial(cdp: &mut CdpSession, ctx: &PhaseContext<'_>) -> Result<V
         "/api/vault/unlock",
         json!({ "password": "android smoke vault password" }),
     )?;
+    verifyAndroidServerMonitor(cdp, sftp_tab)?;
     let bio_status = cdp.native_invoke("sshboss_biometric_status", None)?;
     if bio_status.get("enabled").and_then(Value::as_bool) != Some(false)
         || !bio_status.get("available").is_some_and(Value::is_boolean)

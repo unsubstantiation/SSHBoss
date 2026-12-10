@@ -2,7 +2,7 @@
 //!
 //! The channel dispatches envelopes. Every script written against it therefore
 //! had to know a method, a path and the body shape of the route it wanted, and
-//! the sixteen actions the channel documents were a table in a markdown file -
+//! the named actions the channel documents were a table in a markdown file -
 //! useful to a reader, invisible to the runtime. This module is the resolver that
 //! table described: one line of a script in, one envelope out.
 //!
@@ -56,9 +56,20 @@ pub const ACTIONS: &[Action] = &[
     Action::new("list-remote", "GET", "/api/remote/list"),
     Action::new("open-tab", "POST", "/api/tabs/open"),
     Action::new("close-tab", "POST", "/api/tabs/close"),
+    Action::new("mkdir-local", "POST", "/api/local/mkdir"),
+    Action::new("delete-local", "POST", "/api/local/delete"),
+    Action::new("rename-local", "POST", "/api/local/rename"),
+    Action::new("mkdir-remote", "POST", "/api/remote/mkdir"),
+    Action::new("delete-remote", "POST", "/api/remote/delete"),
+    Action::new("rename-remote", "POST", "/api/remote/rename"),
+    Action::new("upload", "POST", "/api/transfer/upload"),
+    Action::new("download", "POST", "/api/transfer/download"),
+    Action::new("sync-preview", "POST", "/api/sync/preview"),
+    Action::new("sync-run", "POST", "/api/sync/run"),
     Action::new("transfers", "GET", "/api/transfers"),
     Action::new("queue-pause", "POST", "/api/queue/pause"),
     Action::new("queue-resume", "POST", "/api/queue/resume"),
+    Action::new("queue-cancel", "POST", "/api/queue/cancel"),
     Action::new("queue-clear", "POST", "/api/queue/clear"),
     Action::new("logs", "GET", "/api/logs"),
     Action::new("vault-status", "GET", "/api/vault/status"),

@@ -1122,6 +1122,7 @@ mod tests {
         let key = |code: &str, down: bool| DesktopInputEvent::Key {
             code: code.to_string(),
             down,
+            alt_graph: false,
         };
         let mut actions = Vec::new();
         for ev in [

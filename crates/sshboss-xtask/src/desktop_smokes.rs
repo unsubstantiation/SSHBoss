@@ -298,7 +298,89 @@ fn run_container_smoke_inside_xvfb(
     if config_dir.join("sessions.key").exists() || config_dir.join("sessions.ini").exists() {
         return Err("unexpected legacy sessions.key or sessions.ini in config dir".to_string());
     }
-    println!("Native GUI setup, wrong-password refusal and correct unlock passed.");
+
+    // Exercise the packaged window's `.instance-ipc` automation channel and script runner.
+    let ipc_file = config_dir.join(".instance-ipc");
+    if !ipc_file.is_file() {
+        return Err(format!("packaged GUI did not publish {}", ipc_file.display()));
+    }
+    let ipc_mode = file_unix_mode(&ipc_file)?;
+    if ipc_mode != 0o600 {
+        return Err(format!(
+            "expected .instance-ipc mode 0600, got {ipc_mode:04o}"
+        ));
+    }
+    let marker = cwd.join("automation-local.txt");
+    fs::write(&marker, b"listed over .instance-ipc")
+        .map_err(|e| format!("write {}: {e}", marker.display()))?;
+
+    let bad_out = Command::new(&app_bin)
+        .current_dir(cwd)
+        .env("SSHBOSS_CONFIG_DIR", config_dir)
+        .args(["--automation-request", "GET", "/etc/passwd"])
+        .output()
+        .map_err(|e| format!("invoke --automation-request: {e}"))?;
+    if bad_out.status.success() {
+        return Err("--automation-request accepted /etc/passwd".to_string());
+    }
+    let bad_stderr = String::from_utf8_lossy(&bad_out.stderr);
+    if !bad_out.stdout.is_empty() || !bad_stderr.contains("/api/") {
+        return Err(format!(
+            "--automation-request /etc/passwd unexpected output: stdout={:?} stderr={bad_stderr:?}",
+            String::from_utf8_lossy(&bad_out.stdout)
+        ));
+    }
+
+    let script = format!("status\nvault-status\nlist-local path='{}'", cwd.display());
+    let run_out = Command::new(&app_bin)
+        .current_dir(cwd)
+        .env("SSHBOSS_CONFIG_DIR", config_dir)
+        .args(["--automation-run", &script])
+        .output()
+        .map_err(|e| format!("invoke --automation-run: {e}"))?;
+    let run_stdout = String::from_utf8_lossy(&run_out.stdout);
+    let run_stderr = String::from_utf8_lossy(&run_out.stderr);
+    if !run_out.status.success() {
+        return Err(format!(
+            "--automation-run failed ({:?}): stdout={run_stdout} stderr={run_stderr}",
+            run_out.status.code()
+        ));
+    }
+    let run_json: Value = serde_json::from_str(run_stdout.trim())
+        .map_err(|e| format!("invalid --automation-run JSON ({e}): {run_stdout}"))?;
+    let run_results = run_json
+        .get("payload")
+        .and_then(|p| p.get("results"))
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("--automation-run missing payload.results: {run_stdout}"))?;
+    if run_json.get("status").and_then(Value::as_u64) != Some(200)
+        || run_results
+            .get(1)
+            .and_then(|r| r.get("payload"))
+            .and_then(|p| p.get("vault"))
+            .and_then(Value::as_str)
+            != Some("unlocked")
+    {
+        return Err(format!("--automation-run did not observe unlocked vault: {run_stdout}"));
+    }
+    let local_names: Vec<&str> = run_results
+        .get(2)
+        .and_then(|r| r.get("payload"))
+        .and_then(|p| p.get("entries"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|e| e.get("name").and_then(Value::as_str))
+                .collect()
+        })
+        .unwrap_or_default();
+    if !local_names.contains(&"automation-local.txt") {
+        return Err(format!(
+            "--automation-run list-local missed automation-local.txt: {run_stdout}"
+        ));
+    }
+
+    println!("Native GUI setup, wrong-password refusal, correct unlock, and .instance-ipc automation script execution passed.");
     Ok(())
 }
 

@@ -454,6 +454,16 @@ pub fn confirm_emulator_biometric_with<D: AdbDriver, W: Write>(
             .collect();
         history.push(labels.clone());
 
+        if labels
+            .iter()
+            .any(|l| l.to_ascii_lowercase().contains(ANR_TEXT))
+        {
+            if let Some(wait_btn) = matching(&nodes, &["Wait", "WAIT"]) {
+                driver.click(wait_btn)?;
+                driver.sleep(Duration::from_millis(500));
+                continue;
+            }
+        }
         if let Some(got_it) = nodes
             .iter()
             .find(|n| n.text.to_ascii_lowercase() == "got it")
@@ -748,12 +758,13 @@ mod tests {
     #[test]
     fn test_confirm_emulator_biometric_dismisses_got_it_and_touches_sensor() {
         let mut driver = MockAdb::new(vec![
+            multi_screen(&["SSHBoss isn't responding", "Close app", "Wait"]),
             multi_screen(&["Got it"]),
             multi_screen(&["Verify identity", "Use password"]),
         ]);
         let mut out = Vec::new();
         confirm_emulator_biometric_with(&mut driver, "1", &mut out).unwrap();
-        assert_eq!(driver.clicks, vec!["Got it"]);
+        assert_eq!(driver.clicks, vec!["Wait", "Got it"]);
         assert!(driver
             .calls
             .contains(&vec!["emu".into(), "finger".into(), "touch".into(), "1".into()]));

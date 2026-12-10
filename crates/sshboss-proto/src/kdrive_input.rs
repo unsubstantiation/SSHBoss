@@ -144,6 +144,7 @@ pub enum DesktopInputEvent {
     Key {
         code: String,
         down: bool,
+        alt_graph: bool,
     },
     Pointer {
         x: i64,
@@ -209,9 +210,14 @@ impl DesktopInputEvent {
                 let Some(down) = obj.get("down").and_then(Value::as_bool) else {
                     return Err("Invalid KDrive input event.");
                 };
+                let alt_graph = obj
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .is_some_and(|k| k == "AltGraph");
                 Ok(Self::Key {
                     code: code.to_string(),
                     down,
+                    alt_graph,
                 })
             }
             "pointer" => Ok(Self::Pointer {
@@ -335,6 +341,7 @@ fn xkb_keycode(code: &str) -> Option<u32> {
         "F8" => 74,
         "F9" => 75,
         "F10" => 76,
+        "ScrollLock" => 78,
         "Numpad7" => 79,
         "Numpad8" => 80,
         "Numpad9" => 81,
@@ -351,6 +358,10 @@ fn xkb_keycode(code: &str) -> Option<u32> {
         "IntlBackslash" => 94,
         "F11" => 95,
         "F12" => 96,
+        "IntlRo" => 97,
+        "Convert" => 100,
+        "KanaMode" => 101,
+        "NonConvert" => 102,
         "NumpadEnter" => 104,
         "NumpadDivide" => 106,
         "PrintScreen" => 107,
@@ -364,8 +375,23 @@ fn xkb_keycode(code: &str) -> Option<u32> {
         "PageDown" => 117,
         "Insert" => 118,
         "Delete" => 119,
+        "NumpadEqual" => 125,
         "Pause" => 127,
+        "NumpadComma" => 129,
+        "IntlYen" => 132,
         "ContextMenu" => 135,
+        "F13" => 191,
+        "F14" => 192,
+        "F15" => 193,
+        "F16" => 194,
+        "F17" => 195,
+        "F18" => 196,
+        "F19" => 197,
+        "F20" => 198,
+        "F21" => 199,
+        "F22" => 200,
+        "F23" => 201,
+        "F24" => 202,
         _ => return None,
     })
 }
@@ -416,6 +442,7 @@ pub struct KDriveInputTranslator {
     pending_tap: Option<String>,
     position: Option<(i64, i64)>,
     alt_gr: bool,
+    suppressed_altgr_ctrl: bool,
 }
 
 impl KDriveInputTranslator {
@@ -431,6 +458,7 @@ impl KDriveInputTranslator {
             pending_tap: None,
             position: None,
             alt_gr: options.right_alt_is_alt_gr,
+            suppressed_altgr_ctrl: false,
         }
     }
 
@@ -487,9 +515,29 @@ impl KDriveInputTranslator {
     ) -> Result<Vec<KDriveInputAction>, &'static str> {
         let mut out = Vec::new();
         match input {
-            DesktopInputEvent::Key { code, down } => {
+            DesktopInputEvent::Key {
+                code,
+                down,
+                alt_graph,
+            } => {
                 if let Some(base_mod) = modifier_for_code(code) {
-                    let actual = if code == "AltRight" && self.alt_gr {
+                    let is_alt_gr = code == "AltRight" && (self.alt_gr || *alt_graph);
+                    if code == "ControlLeft" {
+                        if *down {
+                            if self.suppressed_altgr_ctrl
+                                && self.held_modifiers.contains_key("AltRight")
+                            {
+                                return Ok(out);
+                            }
+                            self.suppressed_altgr_ctrl = false;
+                        } else if !self.held_modifiers.contains_key("ControlLeft")
+                            && self.suppressed_altgr_ctrl
+                        {
+                            self.suppressed_altgr_ctrl = false;
+                            return Ok(out);
+                        }
+                    }
+                    let actual = if is_alt_gr {
                         Modifier {
                             bit: 128,
                             keycode: base_mod.keycode,
@@ -498,6 +546,14 @@ impl KDriveInputTranslator {
                         base_mod
                     };
                     if *down {
+                        if is_alt_gr
+                            && self.pending_tap.as_deref() == Some("ControlLeft")
+                            && (self.sent_mask & 4) == 0
+                            && !self.held_modifiers.contains_key("ControlRight")
+                        {
+                            self.held_modifiers.remove("ControlLeft");
+                            self.suppressed_altgr_ctrl = true;
+                        }
                         if !self.held_modifiers.contains_key(code) {
                             self.held_modifiers.insert(code.clone(), actual);
                             self.pending_tap = Some(code.clone());
@@ -603,16 +659,26 @@ impl KDriveInputTranslator {
                     return Ok(out);
                 }
                 self.push_move(&mut out, *x, *y)?;
+                let scale = match *delta_mode {
+                    0 => 100.0,
+                    1 => 3.0,
+                    _ => 1.0,
+                };
                 if *delta_y != 0.0 {
                     self.pending_tap = None;
-                    let scale = match *delta_mode {
-                        0 => 100.0,
-                        1 => 3.0,
-                        _ => 1.0,
-                    };
                     let rounded = (delta_y.abs() / scale).round() as usize;
                     let count = rounded.clamp(1, 10);
                     let btn = if *delta_y < 0.0 { 4 } else { 5 };
+                    for _ in 0..count {
+                        self.push_button(&mut out, true, btn)?;
+                        self.push_button(&mut out, false, btn)?;
+                    }
+                }
+                if *delta_x != 0.0 {
+                    self.pending_tap = None;
+                    let rounded = (delta_x.abs() / scale).round() as usize;
+                    let count = rounded.clamp(1, 10);
+                    let btn = if *delta_x < 0.0 { 6 } else { 7 };
                     for _ in 0..count {
                         self.push_button(&mut out, true, btn)?;
                         self.push_button(&mut out, false, btn)?;
@@ -662,6 +728,7 @@ mod tests {
         DesktopInputEvent::Key {
             code: code.to_string(),
             down,
+            alt_graph: false,
         }
     }
 
@@ -890,5 +957,126 @@ mod tests {
         );
         assert!(DesktopInputEvent::from_json(&json!({"type": "pointer", "x": 1.5, "y": 0})).is_err());
         assert!(DesktopInputEvent::from_json(&json!({"type": "scroll", "x": 0, "y": 0, "deltaX": 0, "deltaY": 1, "deltaMode": 7})).is_err());
+    }
+
+    #[test]
+    fn horizontal_scroll_and_extended_xkb_keys_translate_to_evdev_and_x_buttons() {
+        let mut t = KDriveInputTranslator::new(KDriveInputOptions::default());
+        let left = t
+            .translate(&DesktopInputEvent::Scroll {
+                x: 10,
+                y: 20,
+                delta_x: -200.0,
+                delta_y: 0.0,
+                delta_mode: 0,
+            })
+            .unwrap();
+        assert_eq!(
+            unpack(&left),
+            vec![
+                Unpacked::Packet([6, 10, 20]),
+                Unpacked::Packet([4, 0, 6]),
+                Unpacked::Packet([5, 0, 6]),
+                Unpacked::Packet([4, 0, 6]),
+                Unpacked::Packet([5, 0, 6]),
+            ]
+        );
+        let right = t
+            .translate(&DesktopInputEvent::Scroll {
+                x: 10,
+                y: 20,
+                delta_x: 3.0,
+                delta_y: 0.0,
+                delta_mode: 1,
+            })
+            .unwrap();
+        assert_eq!(
+            unpack(&right),
+            vec![Unpacked::Packet([4, 0, 7]), Unpacked::Packet([5, 0, 7])]
+        );
+
+        for (code, expected) in [
+            ("ScrollLock", 78),
+            ("IntlRo", 97),
+            ("KanaMode", 101),
+            ("NumpadEqual", 125),
+            ("NumpadComma", 129),
+            ("IntlYen", 132),
+            ("F13", 191),
+            ("F24", 202),
+        ] {
+            assert_eq!(
+                unpack(&t.translate(&key(code, true)).unwrap()),
+                vec![Unpacked::Packet([2, 0, expected])]
+            );
+            assert_eq!(
+                unpack(&t.translate(&key(code, false)).unwrap()),
+                vec![Unpacked::Packet([3, 0, expected])]
+            );
+        }
+    }
+
+    #[test]
+    fn windows_synthetic_control_left_before_altgr_is_suppressed_without_breaking_real_chords() {
+        // Browser reporting key="AltGraph" even when remote XKB did not set right_alt_is_alt_gr.
+        let mut t = KDriveInputTranslator::new(KDriveInputOptions::default());
+        let altgr_down = DesktopInputEvent::from_json(
+            &json!({"type": "key", "code": "AltRight", "key": "AltGraph", "down": true}),
+        )
+        .unwrap();
+        let altgr_up = DesktopInputEvent::from_json(
+            &json!({"type": "key", "code": "AltRight", "key": "AltGraph", "down": false}),
+        )
+        .unwrap();
+
+        assert!(t.translate(&key("ControlLeft", true)).unwrap().is_empty());
+        assert!(t.translate(&altgr_down).unwrap().is_empty());
+        // Synthetic ControlLeft repeat while AltGr is held is absorbed.
+        assert!(t.translate(&key("ControlLeft", true)).unwrap().is_empty());
+        // KeyQ pressed under AltGr sends ISO_Level3_Shift (128) without ControlMask (4).
+        assert_eq!(
+            unpack(&t.translate(&key("KeyQ", true)).unwrap()),
+            vec![Unpacked::Packet([2, 128, 24])]
+        );
+        assert_eq!(
+            unpack(&t.translate(&key("KeyQ", false)).unwrap()),
+            vec![Unpacked::Packet([3, 128, 24])]
+        );
+        // Synthetic ControlLeft release emits no spurious Control_L tap.
+        assert!(t.translate(&key("ControlLeft", false)).unwrap().is_empty());
+        assert_eq!(
+            unpack(&t.translate(&altgr_up).unwrap()),
+            vec![Unpacked::Packet([3, 128, 92]), Unpacked::Barrier]
+        );
+
+        // Reverse release order (focus-loss releaseAll: AltRight up, then ControlLeft up).
+        let mut t2 = KDriveInputTranslator::new(KDriveInputOptions {
+            right_alt_is_alt_gr: true,
+            ..Default::default()
+        });
+        assert!(t2.translate(&key("ControlLeft", true)).unwrap().is_empty());
+        assert!(t2.translate(&key("AltRight", true)).unwrap().is_empty());
+        assert_eq!(
+            unpack(&t2.translate(&key("Digit7", true)).unwrap()),
+            vec![Unpacked::Packet([2, 128, 16])]
+        );
+        assert_eq!(
+            unpack(&t2.translate(&key("Digit7", false)).unwrap()),
+            vec![Unpacked::Packet([3, 128, 16])]
+        );
+        assert_eq!(
+            unpack(&t2.translate(&key("AltRight", false)).unwrap()),
+            vec![Unpacked::Packet([3, 128, 92]), Unpacked::Barrier]
+        );
+        assert!(t2.translate(&key("ControlLeft", false)).unwrap().is_empty());
+
+        // Real Ctrl+Alt chord on non-AltGr layout keeps both Control (4) and Mod1 (8).
+        let mut us = KDriveInputTranslator::new(KDriveInputOptions::default());
+        assert!(us.translate(&key("ControlLeft", true)).unwrap().is_empty());
+        assert!(us.translate(&key("AltRight", true)).unwrap().is_empty());
+        assert_eq!(
+            unpack(&us.translate(&key("Delete", true)).unwrap()),
+            vec![Unpacked::Packet([2, 12, 119])]
+        );
     }
 }

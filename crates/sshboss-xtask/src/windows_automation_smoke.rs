@@ -487,6 +487,75 @@ fn run_automation_inner(binary: &Path, timeout_seconds: u64) -> Result<(), Strin
         ));
     }
 
+    let open_script = format!(
+        "open-tab session='{{\"protocol\":\"dav\",\"host\":\"127.0.0.1\",\"port\":{fixture_port},\"username\":\"testuser\",\"password\":\"testpass\",\"initial_dir\":\"/\"}}'"
+    );
+    let (open_run_code, open_run_out, open_run_err) = invoke_cli(
+        &exe,
+        &config_dir,
+        &["--automation-run", &open_script],
+    )?;
+    if open_run_code != 0 {
+        return Err(format!(
+            "CLI --automation-run open-tab exited {open_run_code}: stdout={open_run_out} stderr={open_run_err}"
+        ));
+    }
+    let open_run_payload = unwrap_service_payload(&open_run_out)?;
+    let scripted_tab_id = open_run_payload
+        .get("results")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|step| step.get("payload"))
+        .and_then(|p| p.get("tab"))
+        .and_then(|t| t.get("id"))
+        .and_then(Value::as_u64)
+        .ok_or_else(|| format!("--automation-run open-tab returned no tab id: {open_run_out}"))?;
+
+    let list_close_script =
+        format!("list-remote tab={scripted_tab_id} path=/\nclose-tab tab={scripted_tab_id}");
+    let (lc_code, lc_out, lc_err) = invoke_cli(
+        &exe,
+        &config_dir,
+        &["--automation-run", &list_close_script],
+    )?;
+    if lc_code != 0 {
+        return Err(format!(
+            "CLI --automation-run list-remote/close-tab exited {lc_code}: stdout={lc_out} stderr={lc_err}"
+        ));
+    }
+    let lc_payload = unwrap_service_payload(&lc_out)?;
+    let lc_results = lc_payload
+        .get("results")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("--automation-run missing results array: {lc_out}"))?;
+    let scripted_names: Vec<&str> = lc_results
+        .first()
+        .and_then(|step| step.get("payload"))
+        .and_then(|p| p.get("entries"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|e| e.get("name").and_then(Value::as_str))
+                .collect()
+        })
+        .unwrap_or_default();
+    if !scripted_names.contains(&"automation-smoke.txt") {
+        return Err(format!(
+            "--automation-run list-remote did not return automation-smoke.txt: {lc_out}"
+        ));
+    }
+    if lc_results
+        .get(1)
+        .and_then(|step| step.get("payload"))
+        .and_then(|p| p.get("success"))
+        .and_then(Value::as_bool)
+        != Some(true)
+    {
+        return Err(format!(
+            "--automation-run close-tab did not report success: {lc_out}"
+        ));
+    }
+
     println!(
         "::notice::both Rust automation entry points reached /api/status, unlocked the vault, ran /api/automation/run, and opened, listed and closed a WebDAV session through the channel"
     );

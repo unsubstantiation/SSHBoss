@@ -6587,6 +6587,61 @@ function options(id) {
       pickedImportPost.fingerprint === 'fp-picked-xml' &&
       typeof pickedImportPost.content === 'string' &&
       doc.getElementById('importStatus').textContent.includes('fz-mobile'));
+
+    const regAscii = 'Windows Registry Editor Version 5.00\r\n[HKEY_CURRENT_USER\\Software\\SimonTatham\\PuTTY\\Sessions\\Edge]\r\n"HostName"="edge.example.test"\r\n';
+    const regUtf16 = new Uint8Array(2 + regAscii.length * 2);
+    regUtf16[0] = 0xff;
+    regUtf16[1] = 0xfe;
+    for (let i = 0; i < regAscii.length; i++) {
+      const code = regAscii.charCodeAt(i);
+      regUtf16[2 + i * 2] = code & 0xff;
+      regUtf16[2 + i * 2 + 1] = (code >> 8) & 0xff;
+    }
+    await window.handleImportFilePicked({
+      target: {
+        value: 'putty.reg',
+        files: [{
+          name: 'putty.reg',
+          size: regUtf16.byteLength,
+          arrayBuffer: async () => regUtf16.buffer
+        }]
+      }
+    });
+    const pickedPuttyScan = JSON.parse(calls.filter(c => c.path === '/api/sessions/import').pop().options.body);
+    check('Picking a UTF-16LE PuTTY .reg file decodes BOM text and auto-selects PuTTY source',
+      doc.getElementById('importSource').value === 'putty' &&
+      pickedPuttyScan.source === 'putty' &&
+      pickedPuttyScan.content.includes('SimonTatham\\PuTTY\\Sessions\\Edge'));
+
+    await window.handleImportFilePicked({
+      target: {
+        value: 'rclone.conf',
+        files: [{
+          name: 'rclone.conf',
+          size: 64,
+          text: async () => '[prod]\ntype = sftp\nhost = sftp.example.test\n'
+        }]
+      }
+    });
+    const pickedRcloneScan = JSON.parse(calls.filter(c => c.path === '/api/sessions/import').pop().options.body);
+    check('Picking an rclone.conf file auto-selects rclone source',
+      doc.getElementById('importSource').value === 'rclone' &&
+      pickedRcloneScan.source === 'rclone');
+
+    await window.handleImportFilePicked({
+      target: {
+        value: 'sessions.ini',
+        files: [{
+          name: 'sessions.ini',
+          size: 96,
+          text: async () => '[Sessions\\Prod%20SFTP]\nHostName=sftp.example.test\nUserName=deploy\n'
+        }]
+      }
+    });
+    const pickedIniScan = JSON.parse(calls.filter(c => c.path === '/api/sessions/import').pop().options.body);
+    check('Picking a sessions.ini file auto-selects INI session export source',
+      doc.getElementById('importSource').value === 'ini' &&
+      pickedIniScan.source === 'ini');
     window.__TAURI_INTERNALS__.invoke = origInvokeImport;
 
     // 4. Transfer Queue full reordering controls (Top, Up, Down, Bottom).

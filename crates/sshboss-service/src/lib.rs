@@ -12,8 +12,10 @@ use std::sync::{Arc, Mutex};
 
 use rand::RngCore;
 use sshboss_engine::{
-    filemask::FileMask, offlineotp_vault::{self, CredentialEntry, LoginRecord, SshKeyRecord},
-    parse_filezilla_xml, parse_openssh_config, PreferencesStore, SessionStore, StoredSite,
+    decode_import_text_bytes, filemask::FileMask,
+    offlineotp_vault::{self, CredentialEntry, LoginRecord, SshKeyRecord},
+    parse_filezilla_xml, parse_ini_sessions, parse_openssh_config, parse_putty_sessions,
+    parse_rclone_config, read_putty_sessions_dir, PreferencesStore, SessionStore, StoredSite,
 };
 use sshboss_engine::vault_material::materialize_vault_key_paths;
 use sshboss_engine::vault_staging::{derive_public_ssh_key_or_note, note_unrecorded_key_metadata, stage_session_ssh_keys, stage_session_tls_material, StagedSessionKey, StagedTlsMaterial};
@@ -7413,7 +7415,7 @@ impl CommanderService {
         let has_content = body.get("content").is_some();
         let (display_path, report, fingerprint) = if has_content {
             let parsed = match body.get("content").and_then(Value::as_str) {
-                Some(content_str) => parse_session_import_content(&source, content_str),
+                Some(content_str) => parse_session_import_content(&source, Some(&file_name), content_str),
                 None => Err("The import content must be UTF-8 text.".to_string()),
             };
             zeroize_json_secret_fields(&mut body, &["content"]);
@@ -12760,46 +12762,73 @@ fn read_session_import(source: &str, raw_path: &str) -> Result<(PathBuf, sshboss
     use std::io::Read as _;
     let home = std::env::var_os("HOME").filter(|value| !value.is_empty())
         .or_else(|| std::env::var_os("USERPROFILE").filter(|value| !value.is_empty())).map(PathBuf::from);
+    let config_base = || -> Result<PathBuf, String> {
+        std::env::var_os(if cfg!(windows) { "APPDATA" } else { "XDG_CONFIG_HOME" })
+            .filter(|value| !value.is_empty()).map(PathBuf::from)
+            .or_else(|| home.as_ref().map(|home| home.join(".config")))
+            .ok_or_else(|| "Cannot determine the configuration directory.".to_string())
+    };
     let path = if raw_path.trim().is_empty() {
         match source {
             "openssh" => home.as_ref().ok_or(HOME_DIRECTORY_UNDETERMINED)?.join(".ssh").join("config"),
-            "filezilla" => {
-                let base = std::env::var_os(if cfg!(windows) { "APPDATA" } else { "XDG_CONFIG_HOME" })
-                    .filter(|value| !value.is_empty()).map(PathBuf::from)
-                    .or_else(|| home.as_ref().map(|home| home.join(".config")))
-                    .ok_or("Cannot determine the configuration directory.")?;
-                base.join("filezilla").join("sitemanager.xml")
-            },
+            "filezilla" => config_base()?.join("filezilla").join("sitemanager.xml"),
+            "ini" => config_base()?.join("sshboss").join("sessions.ini"),
+            "putty" => home.as_ref().ok_or(HOME_DIRECTORY_UNDETERMINED)?.join(".putty").join("sessions"),
+            "rclone" => config_base()?.join("rclone").join("rclone.conf"),
             _ => return Err("Unknown session import source.".to_string()),
         }
     } else {
-        if source != "openssh" && source != "filezilla" { return Err("Unknown session import source.".to_string()); }
+        if !matches!(source, "openssh" | "filezilla" | "ini" | "putty" | "rclone") {
+            return Err("Unknown session import source.".to_string());
+        }
         PathBuf::from(sshboss_platform::terminal::expand_tilde(raw_path.trim()))
     };
+    if source == "putty" && path.is_dir() {
+        let (report, fingerprint) = read_putty_sessions_dir(&path)?;
+        return Ok((path, report, fingerprint));
+    }
     let file = std::fs::File::open(&path).map_err(|error| format!("Cannot open import source: {error}"))?;
     if !file.metadata().map_err(|error| error.to_string())?.is_file() { return Err("The import source must be a regular file.".to_string()); }
     let mut bytes = zeroize::Zeroizing::new(Vec::new());
     file.take(2 * 1024 * 1024 + 1).read_to_end(&mut bytes).map_err(|error| format!("Cannot read import source: {error}"))?;
     if bytes.len() > 2 * 1024 * 1024 { return Err("The import source exceeds the 2 MiB limit.".to_string()); }
-    let text = std::str::from_utf8(&bytes).map_err(|_| "The import source is not UTF-8.".to_string())?;
     let fingerprint = sshboss_crypto::digests::sha256_hex(&bytes);
-    let report = if source == "openssh" { parse_openssh_config(text, home.as_deref()) }
-        else { parse_filezilla_xml(text)? };
+    let text = if matches!(source, "putty" | "ini") {
+        decode_import_text_bytes(&bytes)?
+    } else {
+        let s = std::str::from_utf8(&bytes).map_err(|_| "The import source is not UTF-8.".to_string())?;
+        zeroize::Zeroizing::new(s.to_string())
+    };
+    let report = match source {
+        "openssh" => parse_openssh_config(&text, home.as_deref()),
+        "filezilla" => parse_filezilla_xml(&text)?,
+        "ini" => parse_ini_sessions(&text, home.as_deref())?,
+        "putty" => parse_putty_sessions(&text, path.file_name().and_then(|n| n.to_str()))?,
+        "rclone" => parse_rclone_config(&text, home.as_deref())?,
+        _ => return Err("Unknown session import source.".to_string()),
+    };
     Ok((path, report, fingerprint))
 }
 
-fn parse_session_import_content(source: &str, text: &str) -> Result<(sshboss_types::ImportReport, String), String> {
-    if source != "openssh" && source != "filezilla" {
+fn parse_session_import_content(
+    source: &str,
+    file_name: Option<&str>,
+    text: &str,
+) -> Result<(sshboss_types::ImportReport, String), String> {
+    if !matches!(source, "openssh" | "filezilla" | "ini" | "putty" | "rclone") {
         return Err("Unknown session import source.".to_string());
     }
     if text.len() > 2 * 1024 * 1024 {
         return Err("The import source exceeds the 2 MiB limit.".to_string());
     }
     let fingerprint = sshboss_crypto::digests::sha256_hex(text.as_bytes());
-    let report = if source == "openssh" {
-        parse_openssh_config(text, None)
-    } else {
-        parse_filezilla_xml(text)?
+    let report = match source {
+        "openssh" => parse_openssh_config(text, None),
+        "filezilla" => parse_filezilla_xml(text)?,
+        "ini" => parse_ini_sessions(text, None)?,
+        "putty" => parse_putty_sessions(text, file_name.filter(|s| !s.is_empty()))?,
+        "rclone" => parse_rclone_config(text, None)?,
+        _ => return Err("Unknown session import source.".to_string()),
     };
     Ok((report, fingerprint))
 }
@@ -19148,15 +19177,26 @@ mod tests {
         assert_eq!(added_key.status, 200, "{}", added_key.payload);
 
         // 2. sessions, hostkeys, list-local, open-tab (live WebDAV), queue-pause.
+        // 2. sessions, hostkeys, list-local, open-tab (live WebDAV), queue-pause,
+        // and scripted `upload` actions (one kept, one cancelled via `queue-cancel`).
+        let cancel_file = local_dir.join("cancel-me.txt");
+        std::fs::write(&cancel_file, b"cancelled task").unwrap();
+        let open_session_json = serde_json::to_string(&json!({
+            "protocol": "dav",
+            "host": "127.0.0.1",
+            "port": port,
+            "username": "testuser",
+            "password": "testpass",
+            "local_dir": local_dir,
+        }))
+        .unwrap();
         let batch2 = run_lines(
             svc.clone(),
             vec![
                 "sessions".into(),
                 "hostkeys".into(),
                 format!("list-local path='{}'", local_dir.to_string_lossy()),
-                format!(
-                    "open-tab session='{{\"protocol\":\"dav\",\"host\":\"127.0.0.1\",\"port\":{port},\"username\":\"testuser\",\"password\":\"testpass\"}}'"
-                ),
+                format!("open-tab session='{open_session_json}'"),
                 "queue-pause".into(),
             ],
         )
@@ -19188,33 +19228,48 @@ mod tests {
         let tab_id = batch2[3]["payload"]["tab"]["id"].as_u64().expect("open tab id");
         assert_eq!(batch2[4]["payload"]["success"], true, "{batch2:?}");
 
-        // Queue a real upload to the live WebDAV server while the queue is paused.
-        let queued = svc
-            .dispatch_async(ApiEnvelope {
-                method: "POST".into(),
-                path: "/api/transfer/upload".into(),
-                body: json!({
-                    "tab": tab_id,
-                    "local_dir": local_dir,
-                    "remote_dir": "/",
-                    "names": ["staged-share.txt"]
-                }),
-            })
-            .await;
-        assert_eq!(queued.status, 200, "{}", queued.payload);
+        // Queue two real uploads via the `upload` action while the queue is paused,
+        // then cancel the second via `queue-cancel` and let the first finish via `queue-resume`.
+        let batch_uploads = run_lines(
+            svc.clone(),
+            vec![
+                format!(
+                    "upload tab={tab_id} local_dir='{}' remote_dir=/ names='[\"staged-share.txt\"]'",
+                    local_dir.to_string_lossy()
+                ),
+                format!(
+                    "upload tab={tab_id} local_dir='{}' remote_dir=/ names='[\"cancel-me.txt\"]'",
+                    local_dir.to_string_lossy()
+                ),
+                "transfers".into(),
+            ],
+        )
+        .await;
+        for r in &batch_uploads {
+            seen_actions.insert(r["action"].as_str().unwrap().to_string());
+        }
+        assert_eq!(batch_uploads[2]["payload"]["paused"], true, "{batch_uploads:?}");
+        let queued_rows = batch_uploads[2]["payload"]["transfers"].as_array().unwrap();
+        assert_eq!(queued_rows.len(), 2, "{batch_uploads:?}");
+        let cancel_task_id = queued_rows
+            .iter()
+            .find(|row| row["source"].as_str().is_some_and(|s| s.contains("cancel-me.txt")))
+            .and_then(|row| row["id"].as_u64())
+            .expect("cancel-me task id");
 
-        // 3. transfers (observing the paused queued task), then queue-resume.
+        // 3. queue-cancel + queue-resume.
         let batch3 = run_lines(
             svc.clone(),
-            vec!["transfers".into(), "queue-resume".into()],
+            vec![
+                format!("queue-cancel task_id={cancel_task_id}"),
+                "queue-resume".into(),
+            ],
         )
         .await;
         for r in &batch3 {
             seen_actions.insert(r["action"].as_str().unwrap().to_string());
         }
-        assert_eq!(batch3[0]["payload"]["paused"], true, "{batch3:?}");
-        assert_eq!(batch3[0]["payload"]["transfers"].as_array().unwrap().len(), 1, "{batch3:?}");
-        assert_eq!(batch3[0]["payload"]["transfers"][0]["status"], "Queued", "{batch3:?}");
+        assert_eq!(batch3[0]["payload"]["success"], true, "{batch3:?}");
         assert_eq!(batch3[1]["payload"]["success"], true, "{batch3:?}");
 
         wait_for_task(&svc, "Completed").await;
@@ -19225,12 +19280,80 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
 
-        // 4. list-remote (reading back the uploaded file over live WebDAV),
+        // 3b. Exercise local/remote folder management, rename, download, and sync actions.
+        let dl_dir = tmp.path().join("downloads");
+        std::fs::create_dir_all(&dl_dir).unwrap();
+        let sync_local = tmp.path().join("sync-src");
+        std::fs::create_dir_all(&sync_local).unwrap();
+        std::fs::write(sync_local.join("synced.txt"), b"synced via automation").unwrap();
+
+        let batch_ops = run_lines(
+            svc.clone(),
+            vec![
+                format!("mkdir-local tab={tab_id} name=local-sub"),
+                format!("rename-local tab={tab_id} old_name=local-sub new_name=local-sub-2"),
+                format!("delete-local tab={tab_id} names='[\"local-sub-2\"]'"),
+                format!("mkdir-remote tab={tab_id} name=remote-sub"),
+                format!("rename-remote tab={tab_id} old_name=staged-share.txt new_name=renamed-share.txt"),
+                format!(
+                    "download tab={tab_id} local_dir='{}' remote_dir=/ names='[\"renamed-share.txt\"]'",
+                    dl_dir.to_string_lossy()
+                ),
+                format!(
+                    "sync-preview tab={tab_id} mode=remote local_dir='{}' remote_dir=/remote-sub",
+                    sync_local.to_string_lossy()
+                ),
+                format!(
+                    "sync-run tab={tab_id} mode=remote local_dir='{}' remote_dir=/remote-sub",
+                    sync_local.to_string_lossy()
+                ),
+            ],
+        )
+        .await;
+        for r in &batch_ops {
+            seen_actions.insert(r["action"].as_str().unwrap().to_string());
+        }
+        assert!(!local_dir.join("local-sub-2").exists());
+        assert_eq!(batch_ops[6]["payload"]["success"], true, "{batch_ops:?}");
+        assert!(
+            batch_ops[6]["payload"]["plan"].to_string().contains("synced.txt"),
+            "{batch_ops:?}"
+        );
+
+        for _ in 0..300 {
+            if !svc.queue.has_unfinished_work() && dl_dir.join("renamed-share.txt").is_file() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            std::fs::read(dl_dir.join("renamed-share.txt")).unwrap(),
+            b"automation upload bytes"
+        );
+
+        let batch_del_remote = run_lines(
+            svc.clone(),
+            vec![format!(
+                "delete-remote tab={tab_id} remote_dir=/ names='[\"renamed-share.txt\"]'"
+            )],
+        )
+        .await;
+        for r in &batch_del_remote {
+            seen_actions.insert(r["action"].as_str().unwrap().to_string());
+        }
+        for _ in 0..200 {
+            if !svc.queue.has_unfinished_work() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        // 4. list-remote (reading back the synced file over live WebDAV),
         // queue-clear, transfers, logs, close-tab, status, vault-lock, vault-status.
         let batch4 = run_lines(
             svc.clone(),
             vec![
-                format!("list-remote tab={tab_id} path=/"),
+                format!("list-remote tab={tab_id} path=/remote-sub"),
                 "queue-clear".into(),
                 "transfers".into(),
                 "logs".into(),
@@ -19247,8 +19370,8 @@ mod tests {
         assert!(
             batch4[0]["payload"]["entries"]
                 .to_string()
-                .contains("staged-share.txt"),
-            "live WebDAV listing holds the uploaded file: {batch4:?}"
+                .contains("synced.txt"),
+            "live WebDAV listing holds the synced file: {batch4:?}"
         );
         assert_eq!(batch4[1]["payload"]["success"], true, "{batch4:?}");
         assert_eq!(batch4[2]["payload"]["paused"], false, "{batch3:?}");
@@ -24480,6 +24603,142 @@ mod tests {
         assert_eq!(site.host, "prod.example.test");
         assert_eq!(site.username, "ops");
         assert!(site.private_key.is_none());
+    }
+
+    #[test]
+    fn session_import_supports_putty_reg_and_rclone_configs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let service = CommanderService::new(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+        unlock_for_test(&service);
+
+        let reg_text = "\
+Windows Registry Editor Version 5.00\r\n\
+\r\n\
+[HKEY_CURRENT_USER\\Software\\SimonTatham\\PuTTY\\Sessions\\Edge%20Gateway]\r\n\
+\"HostName\"=\"admin@edge.example.test\"\r\n\
+\"Protocol\"=\"ssh\"\r\n\
+\"PortNumber\"=dword:000008ae\r\n";
+        let mut utf16le = vec![0xFFu8, 0xFE];
+        for unit in reg_text.encode_utf16() {
+            utf16le.extend_from_slice(&unit.to_le_bytes());
+        }
+        let reg_file = tmp.path().join("putty-sessions.reg");
+        std::fs::write(&reg_file, &utf16le).unwrap();
+        let reg_path = reg_file.to_string_lossy().into_owned();
+
+        let scan_putty = service.dispatch(ApiEnvelope {
+            method: "GET".into(),
+            path: format!("/api/sessions/import?source=putty&path={reg_path}"),
+            body: json!({}),
+        });
+        assert_eq!(scan_putty.status, 200, "{}", scan_putty.payload);
+        let fp_putty = scan_putty.payload["sources"][0]["fingerprint"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let import_putty = service.dispatch(ApiEnvelope {
+            method: "POST".into(),
+            path: "/api/sessions/import".into(),
+            body: json!({
+                "source": "putty",
+                "path": reg_path,
+                "names": ["Edge Gateway"],
+                "fingerprint": fp_putty,
+            }),
+        });
+        assert_eq!(import_putty.status, 200, "{}", import_putty.payload);
+
+        let rclone_text = "\
+[docs-davs]\n\
+type = webdav\n\
+url = https://dav.example.test:8443/files\n\
+user = alice\n";
+        let scan_rclone = service.dispatch(ApiEnvelope {
+            method: "POST".into(),
+            path: "/api/sessions/import".into(),
+            body: json!({
+                "source": "rclone",
+                "file_name": "rclone.conf",
+                "content": rclone_text,
+                "scan_only": true,
+            }),
+        });
+        assert_eq!(scan_rclone.status, 200, "{}", scan_rclone.payload);
+        let fp_rclone = scan_rclone.payload["sources"][0]["fingerprint"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let import_rclone = service.dispatch(ApiEnvelope {
+            method: "POST".into(),
+            path: "/api/sessions/import".into(),
+            body: json!({
+                "source": "rclone",
+                "file_name": "rclone.conf",
+                "content": rclone_text,
+                "fingerprint": fp_rclone,
+                "names": ["docs-davs"],
+            }),
+        });
+        assert_eq!(import_rclone.status, 200, "{}", import_rclone.payload);
+
+        let store = SessionStore::load_from_dir(tmp.path(), service.secret_vault.as_ref()).unwrap();
+        let edge = store.find("Edge Gateway").unwrap();
+        assert_eq!(edge.host, "edge.example.test");
+        assert_eq!(edge.port, 2222);
+        assert_eq!(edge.username, "admin");
+        let dav = store.find("docs-davs").unwrap();
+        assert_eq!(dav.host, "dav.example.test");
+        assert_eq!(dav.port, 8443);
+        assert_eq!(dav.remote_directory, "/files");
+
+        let ini_text = "\
+[Sessions\\Bastion%20App]\n\
+FSProtocol=0\n\
+HostName=app.internal.test\n\
+PortNumber=2202\n\
+UserName=deploy\n\
+PasswordPlain=my%20secret\n\
+RemoteDirectory=/srv/app\n\
+Tunnel=1\n\
+TunnelHostName=jump.example.test\n\
+TunnelPortNumber=2222\n\
+TunnelUserName=jumpuser\n";
+        let scan_ini = service.dispatch(ApiEnvelope {
+            method: "POST".into(),
+            path: "/api/sessions/import".into(),
+            body: json!({
+                "source": "ini",
+                "file_name": "sessions.ini",
+                "content": ini_text,
+                "scan_only": true,
+            }),
+        });
+        assert_eq!(scan_ini.status, 200, "{}", scan_ini.payload);
+        let fp_ini = scan_ini.payload["sources"][0]["fingerprint"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let import_ini = service.dispatch(ApiEnvelope {
+            method: "POST".into(),
+            path: "/api/sessions/import".into(),
+            body: json!({
+                "source": "ini",
+                "file_name": "sessions.ini",
+                "content": ini_text,
+                "fingerprint": fp_ini,
+                "names": ["Bastion App"],
+            }),
+        });
+        assert_eq!(import_ini.status, 200, "{}", import_ini.payload);
+
+        let store2 = SessionStore::load_from_dir(tmp.path(), service.secret_vault.as_ref()).unwrap();
+        let ini_site = store2.find("Bastion App").unwrap();
+        assert_eq!(ini_site.host, "app.internal.test");
+        assert_eq!(ini_site.port, 2202);
+        assert_eq!(ini_site.username, "deploy");
+        assert_eq!(ini_site.remote_directory, "/srv/app");
+        assert_eq!(ini_site.tunnel_host.as_deref(), Some("jump.example.test"));
+        assert_eq!(ini_site.tunnel_port, Some(2222));
     }
 
     #[test]
