@@ -1352,7 +1352,7 @@ mod tests {
                         let held = loop {
                             match CredentialContainer::acquire(&path) {
                                 Ok(held) => break held,
-                                Err(error) if attempts < 500 => {
+                                Err(_error) if attempts < 500 => {
                                     attempts += 1;
                                     std::thread::sleep(std::time::Duration::from_millis(2));
                                 }

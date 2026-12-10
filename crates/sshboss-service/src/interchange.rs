@@ -1075,22 +1075,22 @@ pub(crate) fn read_bounded_key_optional(path: &Path, limit: u64) -> Result<Strin
 }
 
 pub(crate) struct OfflineOtpImportSite {
-    site: StoredSite,
-    ssh_key_label: Option<String>,
-    tunnel_key_label: Option<String>,
-    ssh_key: Option<SshKeyRecord>,
-    tunnel_key: Option<SshKeyRecord>,
-    ca_cert_b64: Option<String>,
-    tls_cert_b64: Option<String>,
-    tls_key_b64: Option<String>,
-    cached_hostkeys: Vec<sshboss_engine::hostkeys::CachedHostKeyEntry>,
-    transfer_preset: Option<sshboss_engine::presets::TransferPreset>,
+    pub(crate) site: StoredSite,
+    pub(crate) ssh_key_label: Option<String>,
+    pub(crate) tunnel_key_label: Option<String>,
+    pub(crate) ssh_key: Option<SshKeyRecord>,
+    pub(crate) tunnel_key: Option<SshKeyRecord>,
+    pub(crate) ca_cert_b64: Option<String>,
+    pub(crate) tls_cert_b64: Option<String>,
+    pub(crate) tls_key_b64: Option<String>,
+    pub(crate) cached_hostkeys: Vec<sshboss_engine::hostkeys::CachedHostKeyEntry>,
+    pub(crate) transfer_preset: Option<sshboss_engine::presets::TransferPreset>,
 }
 
 pub(crate) struct OfflineOtpImportPlan {
-    sites: Vec<OfflineOtpImportSite>,
-    vault_keys: Vec<SshKeyRecord>,
-    ignored: usize,
+    pub(crate) sites: Vec<OfflineOtpImportSite>,
+    pub(crate) vault_keys: Vec<SshKeyRecord>,
+    pub(crate) ignored: usize,
 }
 
 pub(crate) fn decode_imported_tls_b64(encoded: &str, label: &str) -> Result<Vec<u8>, String> {

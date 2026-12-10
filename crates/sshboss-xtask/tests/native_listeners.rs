@@ -4,9 +4,9 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::thread;
 
-use sshboss_xtask::native_listeners::{
-    assert_no_reply, audit_tree, check, process_tree,
-};
+use sshboss_xtask::native_listeners::{assert_no_reply, audit_tree, process_tree};
+#[cfg(unix)]
+use sshboss_xtask::native_listeners::check;
 
 #[allow(dead_code)]
 const HEADER: &str = "  sl  local_address rem_address st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
