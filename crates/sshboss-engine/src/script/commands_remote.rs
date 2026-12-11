@@ -1,8 +1,7 @@
 //! Remote directory, file management, permission, checksum, and SSH key script commands.
 
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::path::Path;
-use zeroize::Zeroizing;
 use sshboss_platform::SecretVault;
 use sshboss_platform::terminal::expand_tilde;
 use sshboss_proto::TransferRequest;

@@ -5,7 +5,6 @@
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 use zeroize::Zeroizing;
 use sshboss_i18n::{CatalogDomain, translate, translate_with};
 use sshboss_platform::SecretVault;
@@ -372,7 +371,7 @@ pub struct ScriptRunConfig {
 }
 
 impl Default for ScriptRunConfig {
-    pub(super) fn default() -> Self {
+    fn default() -> Self {
         Self {
             config_dir: sshboss_platform::default_config_dir(),
             locale: select_cli_locale_from_env(),
