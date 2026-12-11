@@ -1245,12 +1245,17 @@ pub async fn upload_single_file(
                 }
             }
         }
+        let seq = {
+            static STAGE_SEQ: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(0);
+            STAGE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        };
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let stage = resumable_stage
-            .unwrap_or_else(|| format!("{directory}/.{leaf}.sshboss-sftp-stage-{nanos}"));
+            .unwrap_or_else(|| format!("{directory}/.{leaf}.sshboss-sftp-stage-{nanos}-{seq}"));
         // A resume is binary (ASCII is refused with it above), so the wire
         // bytes are the local bytes and the reader starts at the stage's end.
         let (input, upload_size) = if resume_offset > 0 {

@@ -156,8 +156,13 @@ where
         ));
     }
 
+    let seq = {
+        static EDIT_WORK_DIR_SEQ: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(0);
+        EDIT_WORK_DIR_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    };
     let work_dir = std::env::temp_dir().join(format!(
-        "sshboss-edit-{}-{}",
+        "sshboss-edit-{}-{}-{seq}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1124,5 +1129,55 @@ mod tests {
             .await
             .expect("-force edits the file anyway");
         assert_eq!(std::fs::read(&path).unwrap(), b"caf\xc3\xa9\nn\xc3\xa9w\n", "the editor appended its line");
+    }
+
+    #[cfg(any(unix, windows))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn edit_concurrent_invocations_do_not_collide_on_work_dir() {
+        let root = scratch("concurrent-work-dir");
+        let editor = appending_editor();
+        let mut handles = Vec::new();
+        for idx in 0..12usize {
+            let root_clone = root.clone();
+            let editor_clone = editor.clone();
+            let file_name = format!("concurrent-{idx}.txt");
+            let is_utf16 = idx % 2 == 1;
+            let initial: Vec<u8> = if is_utf16 {
+                b"\xFF\xFEc\x00a\x00f\x00\xe9\x00\r\x00\n\x00".to_vec()
+            } else {
+                format!("row-{idx}\nb\n").into_bytes()
+            };
+            let local_target = remote_file(&root_clone, &file_name, &initial);
+            handles.push(tokio::spawn(async move {
+                let opts = if is_utf16 {
+                    EditOptions {
+                        editor: editor_clone,
+                        encoding: "utf-16le".to_string(),
+                        ..EditOptions::default()
+                    }
+                } else {
+                    EditOptions {
+                        editor: editor_clone,
+                        eol: "crlf".to_string(),
+                        ..EditOptions::default()
+                    }
+                };
+                let remote_name = format!("/{file_name}");
+                edit_remote_file(&session(&root_clone), &remote_name, &opts, &mut logger(), |_| {})
+                    .await
+                    .expect("concurrent edit succeeds");
+                let actual = std::fs::read(&local_target).unwrap();
+                let expected: Vec<u8> = if is_utf16 {
+                    b"\xFF\xFEc\x00a\x00f\x00\xe9\x00\r\x00\n\x00x\x00".to_vec()
+                } else {
+                    format!("row-{idx}\r\nb\r\nx").into_bytes()
+                };
+                assert_eq!(actual, expected, "concurrent slot {idx} preserved its own staged bytes");
+            }));
+        }
+        for handle in handles {
+            handle.await.unwrap();
+        }
+        let _ = std::fs::remove_dir_all(root);
     }
 }

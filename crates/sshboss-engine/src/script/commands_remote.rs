@@ -718,8 +718,13 @@ impl ScriptInterpreter {
         src_entry: &FileEntry,
         dest_path: &str,
     ) -> Result<(), String> {
+        let seq = {
+            static STREAM_COPY_SEQ: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(0);
+            STREAM_COPY_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        };
         let tmp_dir = std::env::temp_dir().join(format!(
-            "sshboss-cp-{}-{}",
+            "sshboss-cp-{}-{}-{seq}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
