@@ -1273,7 +1273,7 @@ mod tests {
             beep_cooldown_secs: 60,
             ..MonitorSettings::default()
         };
-        let mut s2 = MonitorSample {
+        let s2 = MonitorSample {
             tab: 2,
             status: "error".into(),
             outage_started: true,
@@ -1286,13 +1286,13 @@ mod tests {
         assert_eq!(batch[1].notice_tone.as_deref(), Some("warn"));
         assert!(!batch[1].should_beep, "beep cooldown suppresses rapid repeat");
 
-        let mut recovered = MonitorSample {
+        let recovered = MonitorSample {
             tab: 1,
             status: "ok".into(),
             recovered: true,
             ..Default::default()
         };
-        let mut s3 = MonitorSample {
+        let s3 = MonitorSample {
             tab: 3,
             status: "error".into(),
             outage_started: true,

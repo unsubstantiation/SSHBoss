@@ -1101,7 +1101,7 @@ fn offlineotp_vault_round_trip_restores_login_and_ssh_key_without_source_paths()
     site.local_directory = temp.path().join("local-source").to_string_lossy().into_owned();
     source.upsert(site);
 
-    let source_path = source_key.to_string_lossy().into_owned();
+    let _source_path = source_key.to_string_lossy().into_owned();
     let local_path = temp.path().join("local-source").to_string_lossy().into_owned();
     let config_root = temp.path().join("config");
     std::fs::create_dir_all(&config_root).unwrap();

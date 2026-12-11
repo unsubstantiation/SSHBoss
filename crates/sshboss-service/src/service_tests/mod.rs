@@ -1245,7 +1245,7 @@ async fn exercise_remote_delete(svc: &CommanderService, id: u64) {
 }
 
 #[cfg(target_os = "linux")]
-async fn exercise_webdav_local_trees(svc: &CommanderService, id: u64, local: &Path, downloaded: &Path, session: &dyn sshboss_proto::RemoteSession) {
+async fn exercise_webdav_local_trees(svc: &CommanderService, id: u64, _local: &Path, downloaded: &Path, session: &dyn sshboss_proto::RemoteSession) {
     let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     // MKCOL must not follow redirects or treat an ambiguous 207 as a
     // confirmed creation of the requested directory.

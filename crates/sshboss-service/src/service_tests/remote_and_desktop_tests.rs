@@ -2050,7 +2050,7 @@ async fn copyid_and_keep_up_to_date_refuse_without_a_connection() {
 #[test]
 fn every_plan_reason_has_a_gui_translation() {
     let catalog: Value =
-        serde_json::from_str(include_str!("../../../locales/en.json")).expect("catalog parses");
+        serde_json::from_str(include_str!("../../../../locales/en.json")).expect("catalog parses");
     let gui = &catalog["gui"];
     // The planner's own vocabulary, as `sync_planner.rs` writes it.
     let planner = [
