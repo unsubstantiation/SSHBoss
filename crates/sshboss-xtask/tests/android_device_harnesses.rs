@@ -1,14 +1,20 @@
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
 use std::process::{Child, Command, Stdio};
+#[cfg(target_os = "linux")]
 use std::time::Instant;
 
 use regex::Regex;
 use serde_json::Value;
 use sshboss_xtask::{read_text_lf, repo_root};
 
+#[cfg(target_os = "linux")]
 const PACKAGE: &str = "com.example.app";
+#[cfg(target_os = "linux")]
 const JOURNAL: &str = "config/.full-restore-journal";
+#[cfg(target_os = "linux")]
 const KEY: &str = "config/keys/0123456789abcdef0123456789abcdef.key.vault";
 
 #[cfg(target_os = "linux")]

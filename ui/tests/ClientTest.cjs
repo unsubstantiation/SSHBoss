@@ -16,11 +16,11 @@ function loadJsdom() {
 }
 const { JSDOM } = loadJsdom();
 
-/* Usage: node ClientTest.js [path/to/index.html]
+/* Usage: node ClientTest.cjs [path/to/index.html]
  *
  * Needs jsdom:  npm install jsdom   (in any directory on NODE_PATH or above
  * the page). The backend is stubbed, so no SSHBoss build is required. */
-const PAGE = process.argv[2] || path.join(__dirname, '..', '..', 'ui', 'dist', 'index.html');
+const PAGE = process.argv[2] || path.join(__dirname, '..', 'dist', 'index.html');
   const html = fs.readFileSync(PAGE, 'utf8');
   const themeCss = fs.readFileSync(path.join(__dirname, '..', 'web', 'theme.css'), 'utf8');
   const iconSvg = fs.readFileSync(path.join(__dirname, '..', 'web', 'icon.svg'), 'utf8');

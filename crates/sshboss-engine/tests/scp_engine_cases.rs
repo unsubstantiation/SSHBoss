@@ -739,8 +739,8 @@ async fn test_symlink_times_and_upload_permissions_are_set_on_the_server() {
     // An upload that carries permissions and the local timestamp.
     let local = tmp.path().join("stamped.txt");
     std::fs::write(&local, b"stamped\n").expect("write the local file");
-    let stamp = filetime::FileTime::from_unix_time(1_600_000_000, 0);
-    filetime::set_file_mtime(&local, stamp).expect("pin the local timestamp");
+    sshboss_platform::terminal::set_local_file_mtime(&local, 1_600_000_000)
+        .expect("pin the local timestamp");
 
     let (ok, out) = run_line(
         &mut interp,

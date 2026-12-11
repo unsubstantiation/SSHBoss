@@ -15,8 +15,6 @@ fn usage() -> &'static str {
 Usage: sshboss-xtask <subcommand> [options]
 
 Subcommands:
-  compile-translations [--check] [--root <DIR>]
-  build-unified-locales [--check] [--root <DIR>]
   update-translations [--check] [--root <DIR>]
   install-desktop-entry --prefix <PREFIX> [--destdir <DESTDIR>] --template <FILE>
   android-application-id [--config <FILE>]
@@ -95,54 +93,6 @@ fn run(args: &[String]) -> i32 {
         "-h" | "--help" | "help" => {
             print!("{}", usage());
             0
-        }
-        "compile-translations" => {
-            let mut check = false;
-            let mut root = repo_root();
-            let mut i = 0;
-            while i < rest.len() {
-                match rest[i].as_str() {
-                    "--check" => check = true,
-                    "--root" => {
-                        i += 1;
-                        let Some(val) = rest.get(i) else {
-                            eprintln!("--root requires a path");
-                            return 2;
-                        };
-                        root = PathBuf::from(val);
-                    }
-                    other => {
-                        eprintln!("unknown compile-translations flag: {other}");
-                        return 2;
-                    }
-                }
-                i += 1;
-            }
-            result_to_code(translations::run_compile_translations(&root, check))
-        }
-        "build-unified-locales" => {
-            let mut check = false;
-            let mut root = repo_root();
-            let mut i = 0;
-            while i < rest.len() {
-                match rest[i].as_str() {
-                    "--check" => check = true,
-                    "--root" => {
-                        i += 1;
-                        let Some(val) = rest.get(i) else {
-                            eprintln!("--root requires a path");
-                            return 2;
-                        };
-                        root = PathBuf::from(val);
-                    }
-                    other => {
-                        eprintln!("unknown build-unified-locales flag: {other}");
-                        return 2;
-                    }
-                }
-                i += 1;
-            }
-            result_to_code(translations::run_build_unified_locales(&root, check))
         }
         "update-translations" => {
             let mut check = false;

@@ -2271,6 +2271,7 @@ fn execute_local_item_with_flags(
     )
 }
 
+#[cfg(test)]
 fn execute_local_item(
     source: &Path,
     target: &Path,
@@ -2375,7 +2376,7 @@ fn local_copy_recursive_with_flags(
         }
     }
     let bytes_before = *copied;
-    local_copy_recursive(source, target, policy, cancel, copied, total, progress)?;
+    local_copy_leaf(source, target, policy, cancel, copied, total, progress)?;
     if let PresetPermissions::Mode(mode) = flags.permissions {
         apply_local_permissions(target, mode);
     }
@@ -2394,8 +2395,6 @@ fn local_copy_recursive_with_flags(
     }
     Ok(())
 }
-
-fn _keep_legacy_local_anchor() {}
 
 fn compute_local_size(path: &Path) -> u64 {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
@@ -2416,7 +2415,7 @@ fn compute_local_size(path: &Path) -> u64 {
     sum
 }
 
-fn local_copy_recursive(
+fn local_copy_leaf(
     source: &Path,
     target: &Path,
     policy: ConflictPolicy,
@@ -2439,7 +2438,7 @@ fn local_copy_recursive(
                     ConflictPolicy::Overwrite => remove_path_any(target)?,
                     ConflictPolicy::Rename => {
                         let alt = unique_local_target(target);
-                        return local_copy_recursive(source, &alt, policy, cancel, copied, total, progress);
+                        return local_copy_leaf(source, &alt, policy, cancel, copied, total, progress);
                     }
                     ConflictPolicy::Ask => {
                         return Err(format!("Destination '{}' already exists.", target.display()));
@@ -2459,42 +2458,6 @@ fn local_copy_recursive(
         return Ok(());
     }
 
-    if ft.is_dir() {
-        match local_destination_state(target) {
-            LocalDestinationState::Present(existing) => {
-                if existing.file_type().is_symlink() || !existing.is_dir() {
-                    match policy {
-                        ConflictPolicy::Skip => return Ok(()),
-                        ConflictPolicy::Overwrite => remove_path_any(target)?,
-                        ConflictPolicy::Rename => {
-                            let alt = unique_local_target(target);
-                            return local_copy_recursive(source, &alt, policy, cancel, copied, total, progress);
-                        }
-                        ConflictPolicy::Ask => {
-                            return Err("Destination is not a directory.".to_string());
-                        }
-                    }
-                }
-            }
-            LocalDestinationState::Missing => {}
-            LocalDestinationState::Unknown(reason) => {
-                return Err(unchecked_destination(target.display(), &reason));
-            }
-        }
-        std::fs::create_dir_all(target).map_err(|e| e.to_string())?;
-        let mut children: Vec<_> = std::fs::read_dir(source)
-            .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
-        children.sort_by_key(|e| e.file_name());
-        for child in children {
-            let child_src = child.path();
-            let child_dst = target.join(child.file_name());
-            local_copy_recursive(&child_src, &child_dst, policy, cancel, copied, total, progress)?;
-        }
-        return Ok(());
-    }
-
     match local_destination_state(target) {
         LocalDestinationState::Present(existing) => {
             match policy {
@@ -2503,7 +2466,7 @@ fn local_copy_recursive(
                 ConflictPolicy::Overwrite => return Err(crate::SYMLINK_OR_NON_FILE_OVERWRITE_REFUSED.to_string()),
                 ConflictPolicy::Rename => {
                     let alt = unique_local_target(target);
-                    return local_copy_recursive(source, &alt, policy, cancel, copied, total, progress);
+                    return local_copy_leaf(source, &alt, policy, cancel, copied, total, progress);
                 }
                 ConflictPolicy::Ask => {
                     return Err(format!("Destination '{}' already exists.", target.display()));
@@ -2661,6 +2624,7 @@ fn compute_fs_size(fs: &dyn LocalFs, path: &str) -> u64 {
     sum
 }
 
+#[cfg(test)]
 fn execute_local_item_fs(
     fs: &dyn LocalFs,
     source: &str,

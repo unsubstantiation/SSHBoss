@@ -1,9 +1,12 @@
 use std::collections::BTreeMap;
+#[cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
 use std::process::Command;
 
-use regex::Regex;
-use sshboss_xtask::{desktop_entry, read_text_lf, repo_root};
+#[cfg(target_os = "linux")]
+use sshboss_xtask::desktop_entry;
+use sshboss_xtask::{read_text_lf, repo_root};
 
 fn stubs() -> BTreeMap<&'static str, &'static str> {
     BTreeMap::from([

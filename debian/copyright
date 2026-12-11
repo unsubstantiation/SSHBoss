@@ -28,8 +28,8 @@ License: PolyForm-Noncommercial-1.0.0
  This crate is licensed under the PolyForm Noncommercial License 1.0.0;
  see the LICENSE file.
 
-Files: logo/* debian/sshboss.png debian/sshboss.svg source/gui/web/favicon.png
- source/gui/web/icon.svg
+Files: logo/* debian/sshboss.png debian/sshboss.svg ui/web/favicon.png
+ ui/web/icon.svg
 Copyright: 2026 unsubstantiation (https://fairuniversal.com)
 License: LicenseRef-SSHBoss-Logo
  This original artwork is not licensed under the PolyForm Noncommercial
@@ -49,7 +49,7 @@ License: LicenseRef-SSHBoss-Logo
  See the License for the specific language governing permissions and
  limitations under the License.
 
-Files: source/gui/web/InterVariable.ttf
+Files: ui/web/InterVariable.ttf
 Copyright: 2016 The Inter Project Authors (https://github.com/rsms/inter)
 License: OFL-1.1
  This Font Software is licensed under the SIL Open Font License, Version 1.1.

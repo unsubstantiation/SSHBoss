@@ -17,7 +17,6 @@ use std::time::{Duration, SystemTime};
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
-use filetime::{set_file_mtime, FileTime};
 use rand::RngCore;
 use sshboss_types::{FileEntry, LocalRootEntry};
 use zeroize::Zeroizing;
@@ -797,7 +796,9 @@ impl OutgoingExportStore {
         }
         let mime = export_mime_for_names(names);
         launch_chooser(&files, mime)?;
-        let _ = set_file_mtime(&canon_batch, FileTime::now());
+        if let Ok(handle) = crate::terminal::open_path_for_set_times(&canon_batch) {
+            let _ = handle.set_times(std::fs::FileTimes::new().set_modified(SystemTime::now()));
+        }
         self.active.lock().unwrap().remove(&canon_batch);
         Ok(())
     }

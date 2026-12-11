@@ -1,7 +1,7 @@
 //! Shared WebView frontend route and inline-handler checks (`check-shared-frontend`).
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use regex::Regex;
 
@@ -137,6 +137,43 @@ pub fn collect_ui_ts_sources(root: &Path) -> Result<Vec<(String, String)>, Strin
     Ok(sources)
 }
 
+/// Concatenate all production `.rs` files in `crates/sshboss-service/src/` so route
+/// and helper checks remain agnostic to internal module splits inside `sshboss-service`.
+pub fn collect_service_sources(root: &Path) -> Result<String, String> {
+    let dir = root.join("crates/sshboss-service/src");
+    let mut paths = Vec::new();
+    collect_rs_files(&dir, &mut paths)?;
+    paths.sort();
+    let mut combined = String::new();
+    for path in paths {
+        if path.file_name().and_then(|n| n.to_str()) == Some("service_tests.rs") {
+            continue;
+        }
+        let text = crate::read_text_lf(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        combined.push_str(&text);
+        combined.push('\n');
+    }
+    Ok(combined)
+}
+
+fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    let entries =
+        std::fs::read_dir(dir).map_err(|e| format!("failed to read {}: {e}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("failed to read {}: {e}", dir.display()))?;
+        let path = entry.path();
+        if path.is_dir() {
+            collect_rs_files(&path, out)?;
+        } else if path.extension().and_then(|s| s.to_str()) == Some("rs") {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
 pub fn undefined_handlers(page_text: &str, script_texts: &[&str]) -> Vec<String> {
     let mut defined = BTreeSet::new();
     for s in script_texts {
@@ -149,15 +186,13 @@ pub fn undefined_handlers(page_text: &str, script_texts: &[&str]) -> Vec<String>
 }
 
 pub fn check_all(root: &Path) -> Result<(), String> {
-    let page_rel = "source/gui/web/index.html";
+    let page_rel = "ui/web/index.html";
     let page_path = root.join(page_rel);
-    let service_path = root.join("crates/sshboss-service/src/lib.rs");
 
     let index_text = crate::read_text_lf(&page_path)
         .map_err(|e| format!("{}: {e}", page_path.display()))?;
     let ui_sources = collect_ui_ts_sources(root)?;
-    let service = crate::read_text_lf(&service_path)
-        .map_err(|e| format!("{}: {e}", service_path.display()))?;
+    let service = collect_service_sources(root)?;
 
     let mut combined_page = index_text.clone();
     for (_, ts_text) in &ui_sources {
@@ -266,16 +301,21 @@ mod tests {
     #[test]
     fn test_commander_workflow_contracts() {
         let root = repo_root();
-        let lib_rs =
-            crate::read_text_lf(root.join("crates/sshboss-service/src/lib.rs")).unwrap();
+        let lib_rs = collect_service_sources(&root).unwrap();
         let queue_rs =
             crate::read_text_lf(root.join("crates/sshboss-service/src/queue.rs")).unwrap();
         let tabs_rs =
             crate::read_text_lf(root.join("crates/sshboss-service/src/tabs.rs")).unwrap();
         let hostkeys_rs =
             crate::read_text_lf(root.join("crates/sshboss-engine/src/hostkeys.rs")).unwrap();
-        let index_html =
-            crate::read_text_lf(root.join("source/gui/web/index.html")).unwrap();
+        let index_html = crate::read_text_lf(root.join("ui/web/index.html")).unwrap();
+        let ui_ts: String = collect_ui_ts_sources(&root)
+            .unwrap()
+            .into_iter()
+            .map(|(_, t)| t)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let all_gui = format!("{index_html}\n{ui_ts}");
 
         assert!(lib_rs.contains("(\"POST\", \"/api/local/properties\") => self.handle_local_properties(req.body)"));
         assert!(lib_rs.contains("(\"GET\", \"/api/hostkeys\") => self.handle_hostkeys_get()"));
@@ -296,9 +336,9 @@ mod tests {
         assert!(!tabs_rs.contains("\"has_unreadable_secret\""));
         assert!(hostkeys_rs.contains("pub fn remove(&mut self, host_port: &str, key_type: &str) -> bool"));
         assert!(hostkeys_rs.contains("pub fn clear(&mut self)"));
-        assert!(index_html.contains("newFilePrompt('remote')"));
-        assert!(index_html.contains("openHostKeysManager"));
-        assert!(index_html.contains("openPasteSessionUrl"));
+        assert!(all_gui.contains("newFilePrompt('remote')"));
+        assert!(all_gui.contains("openHostKeysManager"));
+        assert!(all_gui.contains("openPasteSessionUrl"));
         for elem_id in [
             "paneCtxCustomCmdBtn",
             "paneCtxNewFileBtn",
@@ -351,7 +391,7 @@ mod tests {
             "appendMtimeEditor",
             "applyPropertiesMtime",
         ] {
-            assert!(index_html.contains(&format!("function {fn_name}(")), "{fn_name}");
+            assert!(all_gui.contains(&format!("function {fn_name}(")), "{fn_name}");
         }
         for route in [
             "\"/api/local/touch\"",
@@ -381,8 +421,7 @@ mod tests {
             crate::read_text_lf(root.join("ui/src/platform/terminal-session.ts")).unwrap();
         let term_canvas =
             crate::read_text_lf(root.join("ui/src/platform/terminal.ts")).unwrap();
-        let index_html =
-            crate::read_text_lf(root.join("source/gui/web/index.html")).unwrap();
+        let index_html = crate::read_text_lf(root.join("ui/web/index.html")).unwrap();
 
         let open_fn = tauri_lib
             .split("pub async fn sshboss_open_terminal_window")
@@ -408,8 +447,7 @@ mod tests {
     #[test]
     fn test_every_inline_handler_names_a_function_the_page_defines() {
         let root = repo_root();
-        let index_html =
-            crate::read_text_lf(root.join("source/gui/web/index.html")).unwrap();
+        let index_html = crate::read_text_lf(root.join("ui/web/index.html")).unwrap();
         let ui_sources = collect_ui_ts_sources(&root).unwrap();
         let mut refs: Vec<&str> = vec![&index_html];
         for (_, ts_text) in &ui_sources {
@@ -430,7 +468,7 @@ mod tests {
     #[test]
     fn test_the_page_loads_only_the_scripts_it_is_checked_against() {
         let root = repo_root();
-        let page = crate::read_text_lf(root.join("source/gui/web/index.html")).unwrap();
+        let page = crate::read_text_lf(root.join("ui/web/index.html")).unwrap();
         let src_re = Regex::new(r#"<script[^>]*\bsrc="([^"]+)""#).unwrap();
         let loaded: Vec<String> = src_re
             .captures_iter(&page)
@@ -438,7 +476,7 @@ mod tests {
             .collect();
         assert!(
             loaded.is_empty(),
-            "source/gui/web/index.html must not load standalone external JS files (found {loaded:?}); shared modules belong in ui/src/"
+            "ui/web/index.html must not load standalone external JS files (found {loaded:?}); shared modules belong in ui/src/"
         );
     }
 

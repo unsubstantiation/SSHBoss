@@ -60,8 +60,8 @@ pub fn required_gap_ids() -> BTreeSet<&'static str> {
 
 pub fn case_sources() -> BTreeMap<String, String> {
     [
-        ("gui", "source/gui/tests/ClientTest.js"),
-        ("gui-localization", "source/gui/tests/LocalizationTest.js"),
+        ("gui", "ui/tests/ClientTest.cjs"),
+        ("gui-localization", "ui/tests/LocalizationTest.cjs"),
         ("translation-tests", "crates/sshboss-xtask/src/translations.rs"),
         ("platform-conversion", "crates/sshboss-xtask/src/platform_conversion.rs"),
         ("gui-distribution", "crates/sshboss-xtask/tests/gui_distribution.rs"),
@@ -95,7 +95,7 @@ pub fn case_sources() -> BTreeMap<String, String> {
             "android-emulator",
             "crates/sshboss-xtask/src/android_emulator_cases.rs",
         ),
-        ("service", "crates/sshboss-service/src/lib.rs"),
+        ("service", "crates/sshboss-service/src/service_tests.rs"),
         ("service-monitor", "crates/sshboss-service/src/monitor.rs"),
         ("service-queue", "crates/sshboss-service/src/queue.rs"),
         ("gui-cli", "crates/sshboss-platform/src/cli_args.rs"),
@@ -172,14 +172,7 @@ pub fn upstream_commands(script: &str, header: &str) -> Result<BTreeSet<String>,
 }
 
 pub fn command_table(source: &str) -> BTreeSet<String> {
-    let cpp_re = Regex::new(r"(?s)const char \* const kCommandNames\[\] = \{(.*?)\};").unwrap();
     let quote_re = Regex::new(r#""([^"]+)""#).unwrap();
-    if let Some(caps) = cpp_re.captures(source) {
-        return quote_re
-            .captures_iter(&caps[1])
-            .map(|c| c[1].to_string())
-            .collect();
-    }
     let rust_re =
         Regex::new(r"(?s)(?:kCommandNames|COMMAND_NAMES)\s*[^=]*=\s*[^\[]*\[([^\]]+)\]").unwrap();
     let cmd_re = Regex::new(r"\A[a-z?\-]+\z").unwrap();
@@ -1529,8 +1522,7 @@ pub fn run_parity_cli_with_paths(
     }
 
     let script_rs = root.join("crates/sshboss-engine/src/script.rs");
-    let script_cpp = root.join("source/linux/Script.cpp");
-    if !script_rs.is_file() && !script_cpp.is_file() {
+    if !script_rs.is_file() {
         return (
             1,
             String::new(),

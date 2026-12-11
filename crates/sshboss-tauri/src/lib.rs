@@ -92,6 +92,7 @@ impl TauriBridge {
         }
     }
 
+    #[cfg(any(test, all(not(target_os = "android"), feature = "native-shell")))]
     fn enqueue_launch_url(&self, url: String) -> bool {
         if !sshboss_platform::cli_args::is_session_url(&url) { return false; }
         let Ok(mut queue) = self.launch_urls.lock() else { return false; };

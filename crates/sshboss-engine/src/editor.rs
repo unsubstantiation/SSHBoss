@@ -474,7 +474,7 @@ mod tests {
     fn remote_file(root: &Path, name: &str, content: &[u8]) -> PathBuf {
         let path = root.join(name);
         std::fs::write(&path, content).expect("remote file");
-        filetime::set_file_mtime(&path, filetime::FileTime::from_unix_time(1_600_000_000, 0))
+        sshboss_platform::terminal::set_local_file_mtime(&path, 1_600_000_000)
             .expect("fixed timestamp");
         path
     }
@@ -875,9 +875,9 @@ mod tests {
         // The same text with the BOM, which the upload has to put back.
         let with_bom = remote_file(&root, "bom.txt", b"\xFF\xFEc\x00a\x00f\x00\xe9\x00\r\x00\n\x00");
         // A NUL under an 8-bit encoding is a NUL: still binary, still refused.
-        let latin1 = remote_file(&root, "latin1.txt", b"a\x00b\n");
+        let _latin1 = remote_file(&root, "latin1.txt", b"a\x00b\n");
         // An odd number of bytes is not UTF-16 at all: the decode says so.
-        let odd = remote_file(&root, "odd.txt", b"\x00\x01\x02");
+        let _odd = remote_file(&root, "odd.txt", b"\x00\x01\x02");
         let editor = appending_editor();
 
         edit(&root, &editor, "/plain.txt", "utf-16le")
@@ -963,7 +963,6 @@ mod tests {
     /// tests run.
     #[tokio::test]
     async fn edit_round_trips_a_windows_1252_file_through_sftp() {
-        use sshboss_proto::RemoteSession;
         use sshboss_proto::sftp::SftpClientSession;
         use sshboss_proto::ssh::SshConnectConfig;
         use sshboss_test_support::{generate_ed25519_ssh_key, start_mock_ssh_server_with};

@@ -1102,6 +1102,7 @@ pub fn set_local_permissions(path: &Path, mode: u32) -> Result<(), PlatformError
     }
 }
 
+#[cfg(not(windows))]
 fn find_executable_on_path(name: &str) -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path_var) {
@@ -1109,17 +1110,11 @@ fn find_executable_on_path(name: &str) -> Option<PathBuf> {
         if is_executable_file(&candidate) {
             return Some(candidate);
         }
-        #[cfg(windows)]
-        {
-            let exe = dir.join(format!("{name}.exe"));
-            if exe.is_file() {
-                return Some(exe);
-            }
-        }
     }
     None
 }
 
+#[cfg(not(windows))]
 fn is_executable_file(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;

@@ -7,7 +7,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "cargo run --locked --quiet --manifest-path ../Cargo.toml -p sshboss-xtask -- ui-build",
-    "test": "npm run typecheck && npm run build && node --test tests/*.test.mjs && node ../source/gui/tests/ClientTest.js dist/index.html && node ../source/gui/tests/LocalizationTest.js dist/index.html"
+    "test": "npm run typecheck && npm run build && node --test tests/*.test.mjs && node tests/ClientTest.cjs dist/index.html && node tests/LocalizationTest.cjs dist/index.html"
   },
   "devDependencies": {
     "@codemirror/autocomplete": "^6.20.4",

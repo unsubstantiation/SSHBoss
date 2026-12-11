@@ -139,7 +139,7 @@ fn test_the_native_application_is_the_only_thing_built_and_installed() {
     assert!(upload.contains("archive: false"));
 
     // Also guard against duplicate top-level JS function declarations in index.html.
-    let page = sshboss_xtask::read_text_lf(root.join("source/gui/web/index.html")).unwrap();
+    let page = sshboss_xtask::read_text_lf(root.join("ui/web/index.html")).unwrap();
     let fn_re = Regex::new(r"(?m)^  (?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(").unwrap();
     let mut declared: BTreeMap<String, usize> = BTreeMap::new();
     for caps in fn_re.captures_iter(&page) {

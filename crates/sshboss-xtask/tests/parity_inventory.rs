@@ -1286,8 +1286,8 @@ fn test_the_windows_and_android_tree_audits_the_gui_api_token_row_names_exist() 
 
 #[test]
 fn test_live_webdav_on_windows_the_watch_window_and_the_s3_drop_case_are_pinned() {
-    let lib = read_repo("crates/sshboss-service/src/lib.rs");
-    let tests_tail = &lib[lib.find("\nmod tests {").unwrap()..];
+    let lib = read_repo("crates/sshboss-service/src/service_tests.rs");
+    let tests_tail = lib.as_str();
     let def_re = Regex::new(r"(?m)^((?:    #\[[^\n]*\]\n)*)    (?:async )?fn ([a-z_0-9]+)\(").unwrap();
     let mut definitions = BTreeMap::new();
     for caps in def_re.captures_iter(tests_tail) {
@@ -1812,8 +1812,8 @@ fn test_the_ftp_console_acknowledgement_is_pinned() {
 
     for loc in ["en", "es", "de", "fr"] {
         let catalog: Value =
-            serde_json::from_str(&read_repo(&format!("source/linux/locales/{loc}.json"))).unwrap();
-        let obj = catalog.as_object().unwrap();
+            serde_json::from_str(&read_repo(&format!("locales/{loc}.json"))).unwrap();
+        let obj = catalog["cli"].as_object().unwrap();
         let keys: Vec<&String> = obj
             .keys()
             .filter(|k| k.starts_with("edit <file>") && k.contains("uploads it back when it changed."))
@@ -1905,15 +1905,13 @@ fn test_the_rust_cli_coverage_check_is_pinned() {
     let check = &translations_rs[start..end];
     assert!(!check.contains("skip CLI coverage"));
     assert!(check.contains("if !root.join(\"crates\").is_dir() {"));
-    assert!(check.contains("for message in rust_cli_messages(root)? {"));
+    assert!(check.contains("let messages = rust_cli_messages(root)?;"));
     assert!(check.contains("let rust_paths = rust_cli_paths(root)?;"));
-    assert!(check.contains("if cpp_paths.is_empty() && rust_paths.is_empty() {"));
+    assert!(check.contains("if rust_paths.is_empty() {"));
     assert!(translations_rs.contains(r"\bself\.trp?\("));
     assert!(translations_rs.contains(r"CatalogDomain::Cli\s*,\s*[^,]+"));
     assert!(translations_rs.contains(r#"Regex::new(r"\n#\[cfg\(test\)\]\s*\n(?:pub )?mod ")"#));
-    assert!(translations_rs.contains(
-        "check_cli_coverage(root, &load_catalogs(&root.join(\"source/linux/locales\"))?)?;"
-    ));
+    assert!(translations_rs.contains("check_cli_coverage(root, &cli_catalogs)?;"));
     let ledger = load_inventory();
     let row = ledger["capabilities"]
         .as_array()
@@ -1935,9 +1933,8 @@ fn test_the_rust_cli_coverage_check_is_pinned() {
         .contains("### O13 - the CLI coverage check reads the Rust console"));
     for locale in ["en", "es", "de", "fr"] {
         let catalog: Value =
-            serde_json::from_str(&read_repo(&format!("source/linux/locales/{locale}.json")))
-                .unwrap();
-        let obj = catalog.as_object().unwrap();
+            serde_json::from_str(&read_repo(&format!("locales/{locale}.json"))).unwrap();
+        let obj = catalog["cli"].as_object().unwrap();
         assert!(obj
             .keys()
             .any(|k| k.starts_with("backup export <file> | import <file>\n  Encrypts portable backups")));
@@ -2022,7 +2019,7 @@ fn test_the_container_lock_release_measurement_is_pinned() {
     for needle in [
         "const THREADS: usize = 8;",
         "const CYCLES: usize = 2_000;",
-        "Err(error) if attempts < 500 =>",
+        "Err(_error) if attempts < 500 =>",
         "panic!(\"the lock was still held after {attempts} attempts: {error}\")",
         "eprintln!(\"thread {thread}: the lock was released only after {attempts} attempts ({delay:?})\");",
         "assert_eq!(lagging, 0, \"{lagging} of {} releases lagged behind their guard's drop\"",
@@ -2040,7 +2037,7 @@ fn test_the_recursive_scp_stream_is_pinned() {
     let proto = read_repo("crates/sshboss-proto/src/lib.rs");
     let queue = read_repo("crates/sshboss-service/src/queue.rs");
     let engine = read_repo("crates/sshboss-engine/src/transfer.rs");
-    let service = read_repo("crates/sshboss-service/src/lib.rs");
+    let service = read_repo("crates/sshboss-service/src/service_tests.rs");
     let attr_re = Regex::new(r"((?:#\[[^\n]*\]\s*)+)(?:async )?fn ").unwrap();
     let test_re = Regex::new(r"#\[(?:tokio::)?test").unwrap();
     for name in [
@@ -2141,7 +2138,7 @@ fn test_the_socks4_proxy_server_is_pinned() {
         assert!(fixture.contains(needle), "{needle}");
     }
     assert_eq!(fixture.matches("async fn handle_socks4(").count(), 1);
-    let service = read_repo("crates/sshboss-service/src/lib.rs");
+    let service = read_repo("crates/sshboss-service/src/service_tests.rs");
     let name = "live_proxy_sessions_are_carried_through_socks4_and_socks4a";
     let attr_re = Regex::new(r"((?:#\[[^\n]*\]\s*)+)(?:async )?fn ").unwrap();
     let pos = service.find(&format!("async fn {name}(")).unwrap();
@@ -2188,7 +2185,7 @@ fn test_the_action_log_redaction_is_pinned() {
     let params = read_repo("crates/sshboss-engine/src/script_params.rs");
     let xml_log = read_repo("crates/sshboss-engine/src/xml_log.rs");
     let store = read_repo("crates/sshboss-engine/src/session_store.rs");
-    let service = read_repo("crates/sshboss-service/src/lib.rs");
+    let service = read_repo("crates/sshboss-service/src/interchange.rs");
     assert!(!params.contains("SECRET_SWITCH_PREFIXES"));
     let rule = &params[params.find("fn secret_key_words(").unwrap()
         ..params.find("struct SecretSetting").unwrap()];
@@ -3028,8 +3025,12 @@ fn test_the_proxy_isolation_end_to_end_is_pinned() {
 #[test]
 fn test_the_synchronize_acknowledgement_is_pinned() {
     let engine = read_repo("crates/sshboss-engine/src/transfer.rs");
-    let service = read_repo("crates/sshboss-service/src/lib.rs");
-    let gui = read_repo("source/gui/web/index.html");
+    let service = format!(
+        "{}\n{}",
+        sshboss_xtask::shared_frontend::collect_service_sources(&repo_root()).unwrap(),
+        read_repo("crates/sshboss-service/src/service_tests.rs")
+    );
+    let gui = read_repo("ui/web/index.html");
     assert!(engine.contains("pub enum StagedPublish {\n    Sftp,\n    Ftp,\n}"));
     assert!(engine.contains("pub fn staged_publish_for(scheme: ProtocolScheme) -> Option<StagedPublish> {"));
     assert!(engine.contains(
@@ -3071,8 +3072,8 @@ fn test_the_synchronize_acknowledgement_is_pinned() {
     assert_eq!(run.matches("apiPost('/api/sync/run', settings)").count(), 3);
     for loc in ["en", "es", "fr", "de"] {
         let catalog: Value =
-            serde_json::from_str(&read_repo(&format!("source/gui/locales/{loc}.json"))).unwrap();
-        assert!(catalog.as_object().unwrap().contains_key(
+            serde_json::from_str(&read_repo(&format!("locales/{loc}.json"))).unwrap();
+        assert!(catalog["gui"].as_object().unwrap().contains_key(
             "Publishing over SFTP, SCP, SSH or FTP replaces existing files through the server's staged mode; another file may be overwritten. Continue?"
         ));
     }
@@ -3192,7 +3193,7 @@ fn test_o12_webdav_preset_round_trip_and_option_verified_are_pinned() {
 
 #[test]
 fn test_o11_every_named_automation_action_case_is_pinned() {
-    let service_rs = read_repo("crates/sshboss-service/src/lib.rs");
+    let service_rs = read_repo("crates/sshboss-service/src/service_tests.rs");
     for needle in [
         "async fn every_named_automation_action_runs_against_its_fixture_and_answers_its_route()",
         "svc.dispatch_automation_async(&wire)",
@@ -3233,7 +3234,11 @@ fn test_o10_saf_chunked_append_and_resume_refusal_are_pinned() {
     }
     assert!(read_repo("crates/sshboss-engine/src/transfer.rs")
         .contains("pub fn append_staged_file_to_saf("));
-    let service_rs = read_repo("crates/sshboss-service/src/lib.rs");
+    let service_rs = format!(
+        "{}\n{}",
+        read_repo("crates/sshboss-service/src/lib.rs"),
+        read_repo("crates/sshboss-service/src/service_tests.rs")
+    );
     assert!(service_rs.contains(
         "async fn saf_session_append_downloads_in_binary_and_ascii_uploads_from_saf_and_enforces_risk_and_caps()"
     ));

@@ -9,7 +9,7 @@ pub type Finding = (PathBuf, usize, String, String, String);
 
 const SCAN_ROOTS: &[&str] = &[
     "source/linux",
-    "source/gui",
+    "locales",
     "crates",
     "ui",
     "automation",
@@ -670,7 +670,7 @@ mod tests {
             let root = tmp.path().to_path_buf();
             for d in [
                 "source/linux",
-                "source/gui",
+                "ui",
                 "automation",
                 "debian",
                 "docs",
@@ -868,7 +868,7 @@ mod tests {
     #[test]
     fn test_a_windows_environment_variable_is_found() {
         let fx = Fixture::new();
-        let path = fx.write("source/gui/sshboss_gui.py", "root = os.environ[\"APPDATA\"]\n");
+        let path = fx.write("ui/sshboss_gui.py", "root = os.environ[\"APPDATA\"]\n");
         let text = crate::read_text_lf(&path).unwrap();
         let findings = find_windows_constructs(&path, &strip_comments(&path, &text), &fx.root);
         assert!(names(&findings).iter().any(|n| n == "win32-env"));
