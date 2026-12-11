@@ -1,4 +1,3 @@
-#![allow(clippy::too_many_arguments, clippy::all)]
 //! Transport-neutral Commander backend service (`CommanderService`).
 //!
 //! `sshboss-tauri` (native Linux, Windows, and Android shell) routes every UI
@@ -559,9 +558,7 @@ impl CommanderService {
     /// succeeded, and the XML log is not a tamper-proof audit trail - it is a
     /// best-effort record a local user can edit, truncate or point anywhere, so
     /// its absence proves nothing about the operation and its presence proves
-    /// only that a write succeeded at the time. See
-    /// `docs/remaining-parity-priorities.md`, which states the same limit for
-    /// anyone reading the log as evidence.
+    /// only that a write succeeded at the time.
     fn report_xml_log_failure(&self, path: &Path, reason: &str) {
         {
             let Ok(mut reported) = self.xml_log_failure_reported.lock() else { return };

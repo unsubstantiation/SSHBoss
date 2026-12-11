@@ -1,4 +1,3 @@
-#![allow(clippy::all)]
 //! Priority transfer queue (`QueueManager`) with background Tokio worker,
 //! pause/resume/cancel/retry/prioritize/clear, remote upload/download/move,
 //! local-to-local copy/move (`ask`/`overwrite`/`skip`/`rename`), remote-to-remote

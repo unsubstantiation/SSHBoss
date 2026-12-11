@@ -726,7 +726,7 @@ pub fn rust_cli_paths(root: &Path) -> Result<Vec<PathBuf>, String> {
     if !crates_dir.is_dir() {
         return Ok(Vec::new());
     }
-    let use_re = Regex::new(r"CatalogDomain::Cli|\bfn trp?(?:<[^>]*>)?\(").unwrap();
+    let use_re = Regex::new(r"CatalogDomain::Cli|\bfn trp?(?:<[^>]*>)?\(|\bself\.trp?\(").unwrap();
     let mut crate_dirs: Vec<PathBuf> = std::fs::read_dir(&crates_dir)
         .map_err(|e| e.to_string())?
         .flatten()

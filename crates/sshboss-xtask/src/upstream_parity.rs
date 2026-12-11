@@ -120,7 +120,7 @@ pub fn case_sources() -> BTreeMap<String, String> {
         ("service-commands", "crates/sshboss-service/src/ops.rs"),
         ("platform-windows-acl", "crates/sshboss-platform/src/windows.rs"),
         ("platform-linux", "crates/sshboss-platform/src/linux.rs"),
-        ("platform-saf", "crates/sshboss-platform/src/lib.rs"),
+        ("platform-saf", "crates/sshboss-platform/src/saf_tests.rs"),
         ("engine-sync", "crates/sshboss-engine/src/sync_planner.rs"),
         ("platform-signals", "crates/sshboss-platform/tests/signal_handling.rs"),
         ("i18n-plurals", "crates/sshboss-i18n/src/lib.rs"),

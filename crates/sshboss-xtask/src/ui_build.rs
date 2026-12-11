@@ -302,6 +302,11 @@ pub fn run_tauri_cli(root: &Path, args: &[String]) -> Result<(), String> {
     if !status.success() {
         return Err(format!("tauri CLI exited with {status}"));
     }
+    if args.first().map(String::as_str) == Some("android")
+        && args.get(1).map(String::as_str) == Some("init")
+    {
+        crate::android_project::patch_android_build_task(root)?;
+    }
     Ok(())
 }
 

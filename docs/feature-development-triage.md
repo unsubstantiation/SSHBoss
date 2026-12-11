@@ -62,6 +62,4 @@ Historical CLI-dependent suites and generic all-platform criteria in the generat
 - Retired interfaces: `desktop.launcher-prefix` and `platform.prefix-lookup` are recorded scope decisions. Both describe a surface of the retired CLI - a separate core to locate beside a running binary, a PREFIX/bin lookup - that the GUI-only distribution does not ship, and each names the rows that carry the behaviour which does exist. `transfer.curl-progress` is *not* one of them: the percentage line moved into the one terminal this product has, so it is evidence work (see its row above), and the four automation rows that used to sit beside these are implemented behind the local automation channel and are evidence work too. `platform.terminal-and-console` was re-scoped instead of retired: the console entry point is gone, but the embedded terminal that replaced it is cited from the terminal crate, the service bridge and the page.
 - These classifications are planning aids. New tests may uncover implementation defects, and a user/product decision may change optional scope.
 
-See [remaining parity priorities](remaining-parity-priorities.md) for the localization, XML and recursive SCP assessment.
-
-See the [final parity review](final-parity-review.md) for the cross-platform test runs and outstanding limitations.
+See the [remaining parity plan](remaining-parity-plan.md) and [feature inventory](linux-feature-inventory.md) for capability status and cross-platform evidence.

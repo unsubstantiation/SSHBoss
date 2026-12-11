@@ -21,9 +21,7 @@ generated [ledger view](linux-feature-inventory.md) contains scoped status,
 evidence and limitations, including historical script registrations and Linux
 extensions. These inventory entries do not mean that a standalone CLI is shipped.
 The generated [remaining plan](remaining-parity-plan.md) records acceptance
-criteria for partial or missing capabilities. The
-[final parity review](final-parity-review.md) summarizes recent cross-platform
-evidence and unresolved risks.
+criteria for partial or missing capabilities.
 
 Run `python3 tools/check_upstream_parity.py` to check inventory consistency and
 `python3 tools/check_upstream_parity.py --write-report` to regenerate the views.

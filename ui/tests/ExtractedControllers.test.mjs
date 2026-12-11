@@ -6,6 +6,10 @@ import {
   createSessionInterchangeController,
   createSearchAndKudController,
   createCustomCommandsController,
+  createSynchronizationController,
+  createEditorModalController,
+  createRemoteDesktopController,
+  createVaultAndBackupController,
 } from '../dist/sshboss-core.mjs';
 
 test('createWorkspacesBookmarksController opens bookmarks, filters rows, and reorders entries', async () => {
@@ -290,3 +294,237 @@ test('createCustomCommandsController renders templates and posts explicit confir
   assert.ok(posts.some(([, body]) => body?.action === 'run' && body?.name === 'Checksum'));
   assert.ok(doc.getElementById('customCommandsResult').textContent.includes('deadbeef'));
 });
+
+test('createSynchronizationController toggles child/ancestor exclusions and queues remaining items', async () => {
+  const dom = new JSDOM(`<!doctype html>
+    <input id="syncLocal" value="/local" />
+    <input id="syncRemote" value="/remote" />
+    <select id="syncMode"><option value="remote" selected>remote</option><option value="both">both</option></select>
+    <select id="syncCriteria"><option value="either" selected>either</option><option value="checksum">checksum</option></select>
+    <select id="syncConflict"><option value="skip" selected>skip</option></select>
+    <input id="syncMask" value="" />
+    <select id="syncTransferMode"><option value="binary" selected>binary</option></select>
+    <input id="syncSpeed" value="0" />
+    <input id="syncPreserveTime" type="checkbox" checked />
+    <input id="syncRecursive" type="checkbox" checked />
+    <input id="syncDelete" type="checkbox" />
+    <input id="syncMirror" type="checkbox" />
+    <select id="syncPermissions"><option value="" selected></option><option value="mode">mode</option></select>
+    <input id="syncPermissionsOctal" value="0644" />
+    <div id="syncHint"></div>
+    <div id="syncSummary"></div>
+    <div id="syncPreview"></div>
+    <div id="syncPreviewBox"></div>
+  `);
+  const doc = dom.window.document;
+  const $ = (id) => doc.getElementById(id);
+  const state = {
+    local: { path: '/local' },
+    remote: { path: '/remote' },
+    syncPlan: null,
+    syncExcludedPaths: new Set(),
+    syncPreviewSignature: '',
+  };
+  let runPayload = null;
+  const ctrl = createSynchronizationController({
+    $,
+    doc,
+    t: (k) => k,
+    translateReason: (r) => String(r ?? ''),
+    escapeHtml: (s) => String(s ?? ''),
+    state,
+    tabId: () => 5,
+    openModal: () => {},
+    closeModal: () => {},
+    switchTab: () => {},
+    refreshQueue: () => {},
+    toast: () => {},
+    errorMessage: (r, fb) => String(r || fb),
+    confirmDialog: () => true,
+    apiPost: async (url, body) => {
+      if (url === '/api/sync/preview') {
+        return {
+          success: true,
+          plan: {
+            summary: { upload: 2, download: 0, unchanged: 0, conflict: 0 },
+            items: [
+              { path: 'sub', action: 'upload', is_dir: true, reason: 'missing' },
+              { path: 'sub/a.txt', action: 'upload', is_dir: false, reason: 'missing' },
+              { path: 'keep.txt', action: 'upload', is_dir: false, reason: 'newer' },
+            ],
+          },
+        };
+      }
+      runPayload = body;
+      return { success: true };
+    },
+  });
+
+  ctrl.openSynchronize();
+  await ctrl.previewSynchronization();
+  ctrl.toggleSyncPreviewItem('sub', false);
+  assert.ok(state.syncExcludedPaths.has('sub'));
+  assert.ok(state.syncExcludedPaths.has('sub/a.txt'));
+  await ctrl.runSynchronization();
+  assert.ok(runPayload);
+  assert.deepEqual(runPayload.excluded_paths.sort(), ['sub', 'sub/a.txt']);
+});
+
+test('createEditorModalController opens remote file, tracks dirty flag, and saves changes', async () => {
+  const dom = new JSDOM(`<!doctype html>
+    <div id="editorModal" class="open"></div>
+    <div id="editorTitle"></div>
+    <div id="editorHost"></div>
+    <div id="editorStatus"></div>
+    <div id="editorCursorPos"></div>
+    <select id="editorEncoding"></select>
+    <select id="searchEncoding"></select>
+    <select id="editorRetryEncoding"></select>
+    <select id="editorEol"><option value="lf">lf</option><option value="crlf">crlf</option></select>
+    <input id="editorBom" type="checkbox" />
+    <button id="editorReloadBtn"></button>
+    <button id="editorSaveBtn"></button>
+    <button id="editorSaveAsBtn"></button>
+  `);
+  const doc = dom.window.document;
+  const $ = (id) => doc.getElementById(id);
+  let buf = '';
+  const fakeWin = {
+    SSHBossEditor: {
+      mount(_host, opts) {
+        buf = opts.value;
+        return {
+          readOnly: opts.readOnly,
+          destroy() {},
+          focus() {},
+          getValue: () => buf,
+          setValue: (v) => { buf = v; },
+        };
+      },
+    },
+  };
+  const state = {
+    focusPane: 'remote',
+    editor: null,
+    local: { path: '/tmp', entries: [] },
+    remote: { path: '/etc', entries: [{ name: 'app.conf', is_dir: false }] },
+  };
+  let savedPayload = null;
+  const ctrl = createEditorModalController({
+    $,
+    doc,
+    win: fakeWin,
+    t: (k) => k,
+    languageTag: 'en-US',
+    state,
+    activeTab: () => ({ id: 2, is_local: false }),
+    tabId: () => 2,
+    selectedNames: () => ['app.conf'],
+    sideLabel: (s) => s,
+    joinPath: (b, c) => `${b}/${c}`,
+    localParentPath: (p) => p,
+    parentPath: (p) => p,
+    isSafPath: () => false,
+    encodePath: (p) => encodeURIComponent(p),
+    loadLocal: async () => {},
+    loadRemote: async () => {},
+    refreshPanes: async () => {},
+    openModal: () => {},
+    closeModal: () => {},
+    toast: () => {},
+    errorMessage: (r, fb) => String(r || fb),
+    apiGet: async () => ({
+      success: true,
+      content: 'port=8080\n',
+      info: { size: 10, mtime: 1700000000, mtime_ns: '1700000000000000000', etag: '"v1"', encoding: 'UTF-8', eol: 'lf', bom: false },
+    }),
+    apiPost: async (_url, body) => {
+      savedPayload = body;
+      return { success: true, info: { mtime: 1700000001, mtime_ns: '1700000001000000000' } };
+    },
+  });
+
+  await ctrl.editSelected('remote');
+  ctrl.setEditorValue('port=9090\n');
+  ctrl.markDirty();
+  assert.equal(state.editor.dirty, true);
+  await ctrl.saveEditorFile();
+  assert.equal(savedPayload.content, 'port=9090\n');
+  assert.equal(savedPayload.base_etag, '"v1"');
+  await ctrl.closeEditor();
+});
+
+test('createRemoteDesktopController and createVaultAndBackupController validate inputs and round-trip binary base64', async () => {
+  const dom = new JSDOM(`<!doctype html>
+    <select id="remoteDesktopKind"><option value="rdp" selected>rdp</option><option value="x2go">x2go</option></select>
+    <select id="remoteDesktopTab"></select>
+    <input id="remoteDesktopHost" value="" />
+    <input id="remoteDesktopPort" value="" />
+    <input id="remoteDesktopTunnel" type="checkbox" checked />
+    <div id="remoteDesktopTunnelRow"></div>
+    <div id="x2goSessionRow"></div>
+    <div id="remoteDesktopStatus"></div>
+    <div id="remoteDesktopPrompt"></div>
+    <div id="remoteDesktopPromptTitle"></div>
+    <div id="remoteDesktopPromptBody"></div>
+    <div id="remoteDesktopInstallStatus"></div>
+    <button id="remoteDesktopInstallBtn"></button>
+    <div id="remoteDesktopXfceChoice"></div>
+    <input id="remoteDesktopXfce" type="checkbox" />
+    <span id="remoteDesktopScriptState"></span>
+    <button id="remoteDesktopSaveScriptBtn"></button>
+    <button id="remoteDesktopResetScriptBtn"></button>
+    <input id="vaultCurrentPassword" value="oldpass" />
+    <input id="vaultNewPassword" value="short" />
+    <input id="vaultNewPasswordConfirm" value="short" />
+    <div id="vaultChangeStatus"></div>
+    <button id="vaultChangeSubmit"></button>
+  `);
+  const doc = dom.window.document;
+  const $ = (id) => doc.getElementById(id);
+  let scriptBuf = '';
+  const rd = createRemoteDesktopController({
+    $,
+    doc,
+    t: (k) => k,
+    state: { tabs: [{ id: 4, name: 'Prod', session: { protocol: 'sftp', host: '10.0.0.4', port: 22 } }], activeTab: 4 },
+    hostCaps: () => ({ platform: 'linux', desktopLaunchers: true }),
+    setScriptEditorValue: (_id, v) => { scriptBuf = v; },
+    getScriptEditorValue: () => scriptBuf,
+    normalizeScriptText: (s) => s.trim(),
+    utf8ToBase64: (s) => Buffer.from(s, 'utf8').toString('base64'),
+    openTerminal: async () => true,
+    openModal: () => {},
+    closeModal: () => {},
+    toast: () => {},
+    errorMessage: (r, fb) => String(r || fb),
+    apiGet: async () => ({ success: true }),
+    apiPost: async () => ({ success: true, available: true }),
+  });
+  rd.openRemoteDesktop(4);
+  assert.equal(doc.getElementById('remoteDesktopPort').value, '3389');
+  assert.equal(rd.isAndroidDesktopTunnelKeepaliveRunning(), false);
+
+  const vb = createVaultAndBackupController({
+    $,
+    doc,
+    t: (k) => k,
+    state: { local: { path: '/tmp' }, remote: { path: '/' } },
+    openModal: () => {},
+    closeModal: () => {},
+    apiPost: async () => ({ success: true }),
+    requireLocalVaultUnlock: async () => {},
+    loadTransferSettings: async () => {},
+    loadSessions: async () => {},
+    loadWorkspaces: async () => {},
+    loadCustomCommands: async () => {},
+    refreshStatus: async () => {},
+    loadLocal: async () => {},
+    loadRemote: async () => {},
+    refreshQueue: async () => {},
+  });
+  assert.equal(vb.bytesToBase64(new Uint8Array([1, 2, 3])), 'AQID');
+  await vb.changeVaultPassword();
+  assert.equal(doc.getElementById('vaultChangeStatus').textContent, 'Vault password must be 6 to 1024 characters.');
+});
+
