@@ -64,7 +64,16 @@ fn publication_failure(error: PlatformError, stage: &Path, cleanup: std::io::Res
 pub struct ContainerFile {
     path: PathBuf,
     parent: PathBuf,
-    _lock: File,
+    lock: File,
+}
+
+impl Drop for ContainerFile {
+    fn drop(&mut self) {
+        // Explicit `unlock()` (`flock(LOCK_UN)` / `UnlockFileEx`) releases the
+        // kernel open-file-description lock synchronously even if a concurrent
+        // thread is between `fork()` and `execve()` with an inherited FD.
+        let _ = self.lock.unlock();
+    }
 }
 
 impl ContainerFile {
@@ -84,7 +93,7 @@ impl ContainerFile {
             Err(e) => return Err(creation_error(e, &parent)),
         };
         lock.try_lock().map_err(|e| invalid(&format!("Cannot acquire container lock: {e}")))?;
-        Ok(Self { path, parent, _lock: lock })
+        Ok(Self { path, parent, lock })
     }
 
     fn read_envelope(&self) -> Result<Vec<u8>, PlatformError> {

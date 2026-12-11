@@ -10,6 +10,9 @@ import {
   createEditorModalController,
   createRemoteDesktopController,
   createVaultAndBackupController,
+  createSiteManagerController,
+  createTransferAndPreferencesController,
+  createPropertiesAndRemoteOpsController,
 } from '../dist/sshboss-core.mjs';
 
 test('createWorkspacesBookmarksController opens bookmarks, filters rows, and reorders entries', async () => {
@@ -527,4 +530,155 @@ test('createRemoteDesktopController and createVaultAndBackupController validate 
   await vb.changeVaultPassword();
   assert.equal(doc.getElementById('vaultChangeStatus').textContent, 'Vault password must be 6 to 1024 characters.');
 });
+
+test('createSiteManagerController, createTransferAndPreferencesController, and createPropertiesAndRemoteOpsController work in isolation', async () => {
+  const dom = new JSDOM(`<!doctype html>
+    <main class="commander-main">
+      <div id="localPane"></div>
+      <div id="remotePane"></div>
+    </main>
+    <button id="explorerModeBtn"></button>
+    <div id="siteList"></div>
+    <input id="siteSearchInput" value="" />
+    <select id="siteSortSelect"><option value="folder" selected>folder</option><option value="recent">recent</option></select>
+    <div id="siteSessionsFile"></div>
+    <input id="siteName" value="" />
+    <select id="siteProtocol"><option value="sftp" selected>sftp</option><option value="s3">s3</option><option value="rdp">rdp</option></select>
+    <input id="siteHost" value="" />
+    <input id="sitePort" value="22" />
+    <input id="siteUser" value="" />
+    <input id="sitePassword" value="" />
+    <input id="siteRememberPassword" type="checkbox" checked />
+    <input id="siteKeyfile" value="" />
+    <input id="siteHostkey" value="" />
+    <input id="siteInitialDir" value="" />
+    <input id="siteLocalDir" value="" />
+  `);
+  const doc = dom.window.document;
+  const $ = (id) => doc.getElementById(id);
+
+  const siteState = {
+    sessions: [],
+    selectedSite: null,
+    sessionsFile: '',
+    tabs: [],
+    activeTab: 1,
+    explorer: false,
+    focusPane: 'local',
+    local: { path: '/tmp', entries: [] },
+    remote: { path: '/', entries: [] },
+  };
+
+  const sm = createSiteManagerController({
+    $,
+    doc,
+    t: (k) => k,
+    state: siteState,
+    activeTab: () => null,
+    canInstallVaultKey: () => false,
+    escapeHtml: (s) => String(s),
+    openModal: () => {},
+    closeModal: () => {},
+    toast: () => {},
+    errorMessage: (r, fb) => String(r || fb),
+    addClientLog: () => {},
+    switchTab: () => {},
+    renderRemoteEmptyHub: () => {},
+    refreshStatus: async () => {},
+    refreshLogs: async () => {},
+    loadLocal: async () => {},
+    loadRemote: async () => {},
+    loadTransferPresets: async () => {},
+    openRemoteDesktop: () => {},
+    showHostKeyChallenge: () => {},
+    apiGet: async () => ({
+      file: '/tmp/sessions.ini',
+      sessions: [
+        { name: 'Alpha', protocol: 'sftp', host: 'alpha.test', port: 22, last_used: 100 },
+        { name: 'Beta', protocol: 's3', host: 's3.amazonaws.com', port: 443, last_used: 500 },
+      ],
+    }),
+    apiPost: async () => ({ success: true }),
+  });
+
+  assert.equal(sm.defaultPort('s3'), 443);
+  assert.equal(sm.defaultPort('rdp'), 3389);
+  await sm.loadSessions();
+  assert.equal(siteState.sessions.length, 2);
+  doc.getElementById('siteSortSelect').value = 'recent';
+  sm.renderSites();
+  const siteLabels = Array.from(doc.querySelectorAll('#siteList .site-item > span')).map((el) => el.textContent);
+  assert.deepEqual(siteLabels, ['Beta', 'Alpha']);
+
+  const tp = createTransferAndPreferencesController({
+    $,
+    doc,
+    t: (k) => k,
+    state: siteState,
+    tabId: () => 1,
+    activeTab: () => ({ id: 1, connected: true }),
+    selectedNames: () => [],
+    openModal: () => {},
+    closeModal: () => {},
+    toast: () => {},
+    errorMessage: (r, fb) => String(r || fb),
+    formatBytes: (n) => `${n} B`,
+    switchTab: () => {},
+    refreshQueue: () => {},
+    getScriptEditorValue: () => '',
+    setScriptEditorValue: () => {},
+    normalizeScriptText: (s) => s,
+    apiGet: async () => ({
+      success: true,
+      preferences: { preset: 'off', resume: true, filemask: '*.rs', preset_overrides: ['transfer'], transfer: 'ascii' },
+    }),
+    apiPost: async () => ({ success: true }),
+  });
+  await tp.loadTransferSettings();
+  assert.deepEqual(tp.transferOptions(), {
+    resume: true,
+    recursive: true,
+    filemask: '*.rs',
+    append: false,
+    resumesupport: '',
+    priority: false,
+    transfer: 'ascii',
+    preset: 'off',
+  });
+
+  const pr = createPropertiesAndRemoteOpsController({
+    $,
+    doc,
+    t: (k) => k,
+    tn: (s) => s,
+    getLanguageTag: () => 'en',
+    sideLabel: (s) => s,
+    state: siteState,
+    tabId: () => 1,
+    activeTab: () => null,
+    selectedNames: () => [],
+    hostCaps: () => ({}),
+    safGap: () => null,
+    isSymlinkEntry: () => false,
+    isBrokenEntry: () => false,
+    formatBytes: (n) => `${n} B`,
+    formatEntryDate: () => '',
+    escapeHtml: (s) => String(s),
+    openModal: () => {},
+    closeModal: () => {},
+    toast: () => {},
+    errorMessage: (r, fb) => String(r || fb),
+    addClientLog: () => {},
+    switchTab: () => {},
+    refreshQueue: () => {},
+    refreshPanes: async () => {},
+    apiGet: async () => ({ success: true, pending: [] }),
+    apiPost: async () => ({ success: true }),
+  });
+  siteState.explorer = true;
+  pr.applyExplorerMode();
+  assert.equal(doc.getElementById('localPane').style.display, '');
+  assert.equal(doc.getElementById('remotePane').style.display, 'none');
+});
+
 

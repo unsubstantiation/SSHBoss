@@ -5,9 +5,9 @@ use sshboss_xtask::{
     android_listeners, android_project, android_sdk, android_signing, android_smoke,
     android_ui_driver, build_version, cargo_resolution, ci_test_execution, desktop_entry,
     desktop_smokes, desktop_uri_smoke, desktop_vault_smoke, live_kerberos_ci, native_listeners,
-    packaging_smokes, platform_conversion, repo_hygiene, repo_root, run_cargo_ci, shared_frontend,
-    translations, ui_build, upstream_parity, wayland_compatibility, windows_automation_smoke,
-    windows_container_gui_smoke, windows_native_listeners, workflow_load, xml_schema,
+    packaging_smokes, repo_hygiene, repo_root, run_cargo_ci, shared_frontend, translations,
+    ui_build, wayland_compatibility, windows_automation_smoke, windows_container_gui_smoke,
+    windows_native_listeners, workflow_load, xml_schema,
 };
 
 fn usage() -> &'static str {
@@ -35,12 +35,8 @@ Subcommands:
   review-cargo-resolutions --commit <SHA> --input <PLATFORM> <DIR> <RUN_ID> ...
   check-shared-frontend [--root <DIR>]
   check-ci-test-execution [--root <DIR>]
-  check-platform-conversion [--list]
   check-wayland-compatibility [--list]
   check-repo-hygiene
-  check-upstream-parity [--write-report] [--require-full] [--list-gaps] [--upstream-script <PATH> --upstream-header <PATH>]
-  uncitable-rust-cases [--all] [--limit <N>]
-  report-test-evidence [--root <DIR>] [--json]
   android-select-saf-folder
   android-enroll-emulator-fingerprint [--additional]
   android-confirm-emulator-biometric <1|2>
@@ -451,12 +447,8 @@ fn run(args: &[String]) -> i32 {
             }
             result_to_code(ci_test_execution::check_all(&root))
         }
-        "check-platform-conversion" => platform_conversion::run_cli(&repo_root(), rest),
         "check-wayland-compatibility" => wayland_compatibility::run_cli(&repo_root(), rest),
         "check-repo-hygiene" => repo_hygiene::run_cli(&repo_root(), rest),
-        "check-upstream-parity" => upstream_parity::run_parity_cli(&repo_root(), rest),
-        "uncitable-rust-cases" => upstream_parity::run_uncitable_cli(&repo_root(), rest),
-        "report-test-evidence" => upstream_parity::run_evidence_cli(&repo_root(), rest),
         "android-select-saf-folder" => {
             if !rest.is_empty() {
                 eprintln!("android-select-saf-folder takes no arguments");

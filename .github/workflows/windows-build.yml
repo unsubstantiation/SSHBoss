@@ -118,15 +118,12 @@ jobs:
 
       # Repository-state gates and distribution checks run through sshboss-xtask
       # (whose unit and integration suites already executed in `cargo test
-      # --workspace` above), keeping Windows evidence recorded in
-      # docs/upstream-parity.json without invoking Python.
+      # --workspace` above).
       - name: Run the xtask repository gates
         shell: bash
         run: |
           set -euo pipefail
-          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-upstream-parity
           ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-repo-hygiene
-          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-platform-conversion
           ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-wayland-compatibility
           ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-ci-test-execution
           ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-shared-frontend
@@ -153,23 +150,23 @@ jobs:
         # window; this runs the audit's own checks against stand-in processes
         # it starts itself, so a refusal there is the product's and not the
         # audit's.
-        run: cargo xtask check-windows-native-listeners --self-test
+        run: cargo xtask run-cargo-ci cargo xtask check-windows-native-listeners --self-test
 
       - name: Smoke test native vault placement, permissions and unlock
         shell: bash
-        run: cargo xtask windows-container-gui-smoke --binary target/release/sshboss-gui.exe
+        run: cargo xtask run-cargo-ci cargo xtask windows-container-gui-smoke --binary target/release/sshboss-gui.exe
 
       - name: Run both automation clients against the running window
         shell: bash
-        run: cargo xtask windows-automation-smoke --binary target/release/sshboss-gui.exe
+        run: cargo xtask run-cargo-ci cargo xtask windows-automation-smoke --binary target/release/sshboss-gui.exe
 
       - name: Smoke test the Explorer action
         shell: bash
-        run: cargo xtask windows-explorer-smoke --binary target/release/sshboss-gui.exe
+        run: cargo xtask run-cargo-ci cargo xtask windows-explorer-smoke --binary target/release/sshboss-gui.exe
 
       - name: Smoke test Windows URL registration
         shell: bash
-        run: cargo xtask windows-url-smoke --binary target/release/sshboss-gui.exe
+        run: cargo xtask run-cargo-ci cargo xtask windows-url-smoke --binary target/release/sshboss-gui.exe
 
       - name: Upload the portable application
         uses: actions/upload-artifact@v7

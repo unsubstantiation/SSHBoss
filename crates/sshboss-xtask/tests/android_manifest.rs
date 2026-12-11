@@ -104,6 +104,9 @@ fn application_id_matches_checked_in_tauri_config_and_rejects_invalid_identifier
     for reader in [
         "crates/sshboss-xtask/src/android_smoke.rs",
         "crates/sshboss-xtask/src/android_emulator_cases.rs",
+        "crates/sshboss-xtask/src/android_emulator_cases/vault_and_backup.rs",
+        "crates/sshboss-xtask/src/android_emulator_cases/saf_cases.rs",
+        "crates/sshboss-xtask/src/android_emulator_cases/protocol_and_ui_cases.rs",
         "crates/sshboss-xtask/src/android_saf_harness.rs",
         "crates/sshboss-xtask/src/android_project.rs",
         "crates/sshboss-xtask/src/android_signing.rs",

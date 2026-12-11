@@ -44,8 +44,8 @@ and cannot be decrypted, so those are asked for again.
   lifecycle rule for abandoned uploads.
 
 See [transfer details](docs/transfer-safety.md) for protocol and cleanup
-boundaries, and the [remaining parity plan](docs/remaining-parity-plan.md) for test
-scope and remaining gaps.
+boundaries, and [capabilities and verification](docs/capabilities.md) for
+supported protocols and CI test coverage.
 
 ## Build the desktop application
 

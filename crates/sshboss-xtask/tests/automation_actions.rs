@@ -104,8 +104,7 @@ fn test_the_document_and_the_resolver_name_the_same_actions() {
 #[test]
 fn test_every_resolved_action_is_a_route_the_service_dispatches() {
     let root = repo_root();
-    let service =
-        sshboss_xtask::read_text_lf(root.join("crates/sshboss-service/src/lib.rs")).unwrap();
+    let service = sshboss_xtask::shared_frontend::collect_service_sources(&root).unwrap();
     for (action, method, path) in
         parse_vocabulary(&root.join("crates/sshboss-service/src/automation_script.rs"))
     {
@@ -128,8 +127,7 @@ fn test_the_runner_route_exists_and_runs_the_vocabulary() {
 fn test_every_named_action_is_a_route_the_service_serves() {
     let root = repo_root();
     let doc = sshboss_xtask::read_text_lf(root.join("docs/automation-channel.md")).unwrap();
-    let service =
-        sshboss_xtask::read_text_lf(root.join("crates/sshboss-service/src/lib.rs")).unwrap();
+    let service = sshboss_xtask::shared_frontend::collect_service_sources(&root).unwrap();
     let rows = parse_table(&doc);
     assert_eq!(verify(&rows, &service), Vec::<String>::new());
 }
@@ -138,8 +136,7 @@ fn test_every_named_action_is_a_route_the_service_serves() {
 fn test_a_route_that_was_withdrawn_fails_the_check() {
     let root = repo_root();
     let doc = sshboss_xtask::read_text_lf(root.join("docs/automation-channel.md")).unwrap();
-    let service =
-        sshboss_xtask::read_text_lf(root.join("crates/sshboss-service/src/lib.rs")).unwrap();
+    let service = sshboss_xtask::shared_frontend::collect_service_sources(&root).unwrap();
     let withdrawn = service.replacen(
         "(\"POST\", \"/api/tabs/close\") =>",
         "(\"POST\", \"/api/tabs/close-v2\") =>",
@@ -165,7 +162,7 @@ fn test_a_table_that_stopped_parsing_is_a_failure_not_an_empty_pass() {
 #[test]
 fn test_a_duplicate_or_descriptionless_row_is_refused() {
     let service =
-        sshboss_xtask::read_text_lf(repo_root().join("crates/sshboss-service/src/lib.rs")).unwrap();
+        sshboss_xtask::shared_frontend::collect_service_sources(&repo_root()).unwrap();
     let rows = vec![
         ActionRow {
             action: "status".into(),

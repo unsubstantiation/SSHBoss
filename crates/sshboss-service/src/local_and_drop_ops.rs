@@ -4,10 +4,9 @@ use super::*;
 
 impl CommanderService {
     pub(crate) fn handle_local_mkdir(&self, body: Value) -> ApiReply {
-        let tab_id = body.get("tab").and_then(|v| if v.is_number() { v.as_u64()} else { v.as_str().and_then(|s| s.parse().ok()) });
-        let base = self.active_local_dir(tab_id);
-        let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let target = match resolve_contained(&base, &name) {
+        let req = parse_api_request::<LocalMkdirRequest>(body);
+        let base = self.active_local_dir(req.tab);
+        let target = match resolve_contained(&base, &req.name) {
             Ok(p) => p, Err(e) => return ApiReply{ status: 400, payload: json!({"success": false, "error": e})},
         };
         // `LocalFs`, not `std::fs`: a granted Android folder has no pathname,
@@ -18,11 +17,9 @@ impl CommanderService {
         }
     }
     pub(crate) fn handle_local_link(&self, body: Value) -> ApiReply {
-        let tab_id = body.get("tab").and_then(|v| if v.is_number() { v.as_u64()} else { v.as_str().and_then(|s| s.parse().ok()) });
-        let base = self.active_local_dir(tab_id);
-        let target = body.get("target").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        match create_local_link(&base, &target, &name) {
+        let req = parse_api_request::<LocalLinkRequest>(body);
+        let base = self.active_local_dir(req.tab);
+        match create_local_link(&base, &req.target, &req.name) {
             Ok(_) => ApiReply{ status: 200, payload: json!({"success": true})},
             Err(e) => ApiReply{ status: 400, payload: json!({"success": false, "error": e})},
         }
@@ -73,19 +70,19 @@ impl CommanderService {
         ApiReply{ status: 200, payload: json!({"success": true, "deleted": deleted, "failed": failed}) }
     }
     pub(crate) fn handle_local_delete(&self, body: Value) -> ApiReply {
-        let tab_id = body.get("tab").and_then(|v| if v.is_number() { v.as_u64()} else { v.as_str().and_then(|s| s.parse().ok()) });
-        let base = self.active_local_dir(tab_id);
-        let names: Vec<String> = body.get("names").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|e| e.as_str().map(|s| s.to_string())).collect()).unwrap_or_else(|| body.get("name").and_then(|v| v.as_str()).map(|s| vec![s.to_string()]).unwrap_or_default());
+        let req = parse_api_request::<LocalDeleteRequest>(body);
+        let base = self.active_local_dir(req.tab);
+        let names = req.selected_names();
         if names.is_empty() { return ApiReply{ status: 400, payload: json!({"success": false, "error": "Select an item first."})}; }
         self.delete_local_batch(&base, names)
     }
     pub(crate) fn handle_local_rename(&self, body: Value) -> ApiReply {
-        let tab_id = body.get("tab").and_then(|v| if v.is_number() { v.as_u64()} else { v.as_str().and_then(|s| s.parse().ok()) });
-        let base = self.active_local_dir(tab_id);
-        let old = body.get("old_name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let new = body.get("new_name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let req = parse_api_request::<LocalRenameRequest>(body);
+        let base = self.active_local_dir(req.tab);
+        let old = req.old_name;
+        let new = req.new_name;
         if old.is_empty() || new.is_empty() { return ApiReply{ status:400, payload: json!({"success": false, "error": "Both names are required"})}; }
-        let overwrite = body.get("overwrite").and_then(Value::as_bool).unwrap_or(false);
+        let overwrite = req.overwrite;
         let src = match resolve_contained(&base, &old) { Ok(p)=>p, Err(e)=> return ApiReply{ status:400, payload: json!({"success": false, "error": e})},};
         let dst = match resolve_contained(&base, &new) { Ok(p)=>p, Err(e)=> return ApiReply{ status:400, payload: json!({"success": false, "error": e})},};
         // A rename is not an overwrite: replacing the destination would destroy
@@ -3254,7 +3251,7 @@ impl CommanderService {
     pub(crate) fn handle_queue_pause(&self) -> ApiReply { self.queue.pause(); ApiReply{ status:200, payload: json!({"success": true})}}
     pub(crate) fn handle_queue_resume(&self) -> ApiReply { self.queue.resume(); ApiReply{ status:200, payload: json!({"success": true})}}
     pub(crate) fn handle_queue_cancel(&self, body: Value) -> ApiReply {
-        let id = body.get("task_id").and_then(Value::as_u64).unwrap_or(0);
+        let id = parse_api_request::<QueueTaskIdRequest>(body).task_id;
         if self.queue.cancel(id) { ApiReply{ status:200, payload: json!({"success": true})} } else { api_error(400, "Task cannot be cancelled") }
     }
     pub(crate) fn handle_queue_clear(&self) -> ApiReply {
@@ -3271,19 +3268,19 @@ impl CommanderService {
                 Err(error) => return api_error(500, error.to_string()),
             }
         }
-        if body.get("all").and_then(Value::as_bool).unwrap_or(false) {
+        let req = parse_api_request::<QueueRetryRequest>(body);
+        if req.all {
             let retried = self.queue.retry_all_failed();
             return ApiReply {
                 status: 200,
                 payload: json!({"success": true, "retried": retried}),
             };
         }
-        let id = body.get("task_id").and_then(Value::as_u64).unwrap_or(0);
-        if self.queue.retry(id) { ApiReply{ status:200, payload: json!({"success": true})} } else { api_error(400, "Task cannot be retried") }
+        if self.queue.retry(req.task_id) { ApiReply{ status:200, payload: json!({"success": true})} } else { api_error(400, "Task cannot be retried") }
     }
     pub(crate) fn handle_queue_priority(&self, body: Value) -> ApiReply {
-        let id = body.get("task_id").and_then(Value::as_u64).unwrap_or(0);
-        if self.queue.prioritize(id, body.get("position").and_then(Value::as_str).unwrap_or("top")) { ApiReply{ status:200, payload: json!({"success": true})} } else { api_error(400, "Task cannot be prioritized") }
+        let req = parse_api_request::<QueuePriorityRequest>(body);
+        if self.queue.prioritize(req.task_id, req.position.as_deref().unwrap_or("top")) { ApiReply{ status:200, payload: json!({"success": true})} } else { api_error(400, "Task cannot be prioritized") }
     }
     pub(crate) fn handle_custom_commands(&self, body: Value) -> ApiReply {
         let action = body.get("action").and_then(|v| v.as_str()).unwrap_or("list");
@@ -3344,7 +3341,8 @@ impl CommanderService {
         }
     }
     pub(crate) fn handle_command_exec(&self, body: Value) -> ApiReply {
-        let cmd = body.get("command").and_then(|v| v.as_str()).unwrap_or("");
+        let req = parse_api_request::<CommandExecRequest>(body);
+        let cmd = req.command.as_str();
         if cmd.is_empty() { return ApiReply{ status:400, payload: json!({"success": false, "error": "Empty command"})}; }
         if cmd.contains('\n') || cmd.contains('\r') { return ApiReply{ status:400, payload: json!({"success": false, "error": "A command with a newline is never written"})}; }
         // The panel's console runs through `exec_cli_command_async`; a caller

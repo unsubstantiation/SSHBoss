@@ -533,7 +533,7 @@ mod tests {
         for untouched in [
             vec_s(&["cargo", "generate-lockfile"]),
             vec_s(&["cargo", "clean"]),
-            vec_s(&["cargo", "xtask", "check-upstream-parity"]),
+            vec_s(&["cargo", "xtask", "check-repo-hygiene"]),
             vec_s(&["cargo", "test", "--locked", "--workspace"]),
             vec_s(&["cargo", "build", "--frozen", "--release"]),
             vec_s(&["cargo", "metadata", "--offline"]),
