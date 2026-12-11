@@ -7,7 +7,6 @@ use std::process::{Child, Command, Stdio};
 use std::time::Instant;
 
 use regex::Regex;
-use serde_json::Value;
 use sshboss_xtask::{read_text_lf, repo_root};
 
 #[cfg(target_os = "linux")]
@@ -356,11 +355,6 @@ fn test_the_harness_feeds_the_watcher_and_reports_its_reason() {
 
 // --- Android on-device SAF suite tests (ported from test_android_saf_smoke.py) ---
 
-const DEVICE_ROWS: &[&str] = &[
-    "platform.android-saf-editing",
-    "platform.android-saf-local-copy-move",
-];
-
 #[test]
 fn test_the_suite_ships_both_a_driver_and_a_harness() {
     let root = repo_root();
@@ -615,24 +609,6 @@ fn test_the_plugin_resolves_before_it_builds_a_document_uri() {
         assert!(
             body.contains("resolve_saf_document_id("),
             "{method} operates on a SAF URI without resolving through parent listings"
-        );
-    }
-}
-
-#[test]
-fn test_the_rows_it_evidences_are_still_the_ones_missing_device_proof() {
-    let raw = read_text_lf(repo_root().join("docs/upstream-parity.json")).unwrap();
-    let ledger: Value = serde_json::from_str(&raw).unwrap();
-    let mut rows: BTreeMap<String, &Value> = BTreeMap::new();
-    for row in ledger["capabilities"].as_array().unwrap() {
-        rows.insert(row["id"].as_str().unwrap().to_string(), row);
-    }
-    for &row_id in DEVICE_ROWS {
-        let row = rows.get(row_id).unwrap_or_else(|| panic!("{row_id} is gone"));
-        let gap = row.get("gap").and_then(Value::as_str).unwrap_or("");
-        assert!(
-            gap.contains("DocumentsProvider") || gap.contains("in-memory mock"),
-            "{row_id} no longer has the provider gap this suite answers: {gap:?}"
         );
     }
 }

@@ -68,12 +68,10 @@ jobs:
           ./target/debug/sshboss-xtask run-cargo-ci cargo xtask update-translations --check
           ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-shared-frontend
 
-      - name: Check the parity ledger and repository gates
+      - name: Check repository gates
         run: |
           set -euo pipefail
-          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-upstream-parity
           ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-repo-hygiene
-          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-platform-conversion
           ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-wayland-compatibility
           ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-ci-test-execution
 

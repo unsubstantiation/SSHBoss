@@ -550,11 +550,16 @@ test('the foreground bridge drops duplicate percentages and stops cleanly', asyn
   assert.equal(await absent.stop(), false);
 });
 
-test('the page gates each Android-only bridge on the capability it needs', () => {
+test('the page gates each Android-only bridge on the capability it needs', async () => {
   // The page asks the bundle what this host can do instead of probing the
   // native bridge at each call site. A bridge that is not offered here is one
   // the host cannot serve, and the difference is explained rather than hidden.
   const html = fs.readFileSync(path.join(repoRoot, 'ui', 'web', 'index.html'), 'utf8');
+  const propsTs = fs.readFileSync(
+    path.join(repoRoot, 'ui', 'src', 'components', 'properties-and-remote-ops.ts'),
+    'utf8',
+  );
+  const combinedUi = `${html}\n${propsTs}`;
   assert.match(html, /function hostCaps\(\)/, 'the page asks the bundle for capabilities');
   assert.match(html, /typeof window\.SSHBossCore\.hostCapabilities !== 'function'/);
   assert.match(html, /hostDifferenceReason/);
@@ -565,9 +570,39 @@ test('the page gates each Android-only bridge on the capability it needs', () =>
   assert.ok(canGrant, 'the SAF control is gated');
   assert.match(canGrant[0], /safTrees/);
 
-  const share = html.match(/async function queueSharedFiles\(item\) \{[\s\S]*?\n  \}/);
-  assert.ok(share, 'the share hand-off exists');
-  assert.match(share[0], /shareIntents/);
+  const { createPropertiesAndRemoteOpsController } = await import('../dist/sshboss-core.mjs');
+  let consumed = false;
+  const noShareCtrl = createPropertiesAndRemoteOpsController({
+    $: () => null,
+    t: s => s,
+    tn: s => s,
+    getLanguageTag: () => 'en',
+    sideLabel: s => s,
+    state: { focusPane: 'local', activeTab: 1, local: { path: '/', entries: [] }, remote: { path: '/' } },
+    tabId: () => 1,
+    activeTab: () => ({ id: 1, connected: true, is_local: false }),
+    selectedNames: () => [],
+    hostCaps: () => ({ shareIntents: false }),
+    safGap: () => null,
+    isSymlinkEntry: () => false,
+    isBrokenEntry: () => false,
+    formatBytes: () => '0 B',
+    formatEntryDate: () => '',
+    escapeHtml: s => s,
+    openModal: () => {},
+    closeModal: () => {},
+    toast: () => {},
+    errorMessage: s => String(s),
+    addClientLog: () => {},
+    switchTab: () => {},
+    refreshQueue: () => {},
+    refreshPanes: async () => {},
+    apiGet: async () => ({}),
+    apiPost: async () => { consumed = true; return { success: true }; },
+    win: { __TAURI_INTERNALS__: {} },
+  });
+  assert.equal(await noShareCtrl.queueSharedFiles({ id: 'offer-1' }), false);
+  assert.equal(consumed, false, 'shareIntents:false prevents /api/shell/consume');
 
   const foreground = html.match(/function foregroundService\(\) \{[\s\S]*?\n  \}/);
   assert.ok(foreground, 'the foreground service is started from the queue');
@@ -583,7 +618,7 @@ test('the page gates each Android-only bridge on the capability it needs', () =>
   const caps = hostCapabilities({ transport: 'tauri', platform: 'android' });
   for (const name of ['safTrees', 'shareIntents', 'foregroundTransfers', 'nativeFileDrop']) {
     assert.equal(typeof caps[name], 'boolean', `${name} is reported`);
-    assert.ok(html.includes(name), `${name} is consulted by the page`);
+    assert.ok(combinedUi.includes(name), `${name} is consulted by the UI`);
   }
 });
 
@@ -748,25 +783,37 @@ test('FTP uploads require risk confirmation and separately confirm existing file
 });
 
 test('same-session WebDAV move uses explicit move operation', async () => {
-  const html = fs.readFileSync(path.join(repoRoot, 'ui/web/index.html'), 'utf8').replace(/\r\n/g, '\n');
-  const match = html.match(/async function runRemoteTransfer\(moveItem\) \{[\s\S]*?\n  \}\n\n  \/\*/);
-  assert.ok(match);
-  const source = match[0].replace(/\n\n  \/\*$/, '');
+  const { createTransferAndPreferencesController } = await import('../dist/sshboss-core.mjs');
   const values = { remoteTransferDirectory: { value: '/archive' }, remoteTransferTarget: { value: 'tab:8' }, remoteTransferMask: { value: '' }, remoteTransferStatus: { textContent: '' } };
   let call;
-  const run = new Function('$', 'remoteTransferState', 'apiPost', 't', 'errorMessage', 'closeModal', 'toast', 'switchTab', 'refreshQueue', `${source}; return runRemoteTransfer;`)(
-    id => values[id], { tab: 8, names: ['data'] }, async (path, payload) => { call = { path, payload }; return { success: true }; },
-    s => s, s => s, () => {}, () => {}, () => {}, () => {});
-  await run(true);
+  const ctrl = createTransferAndPreferencesController({
+    $: id => values[id] ?? null,
+    t: s => s,
+    state: { focusPane: 'remote', local: { path: '/' }, remote: { path: '/' } },
+    tabId: () => 8,
+    activeTab: () => ({ id: 8, connected: true }),
+    selectedNames: () => ['data'],
+    openModal: () => {},
+    closeModal: () => {},
+    toast: () => {},
+    errorMessage: s => String(s),
+    formatBytes: () => '0 B',
+    switchTab: () => {},
+    refreshQueue: () => {},
+    getScriptEditorValue: () => '',
+    setScriptEditorValue: () => {},
+    normalizeScriptText: s => s,
+    apiGet: async () => ({}),
+    apiPost: async (path, payload) => { call = { path, payload }; return { success: true }; },
+    initialRemoteTransferState: { tab: 8, names: ['data'], targets: [] },
+  });
+  await ctrl.runRemoteTransfer(true);
   assert.equal(call.path, '/api/remote/transfer');
   assert.deepEqual(call.payload, { tab: 8, names: ['data'], target: 'tab:8', directory: '/archive', filemask: '', operation: 'move' });
 });
 
 test('remote moves require separate confirmation for non-transactional and directory risks', async () => {
-  const html = fs.readFileSync(path.join(repoRoot, 'ui/web/index.html'), 'utf8').replace(/\r\n/g, '\n');
-  const match = html.match(/async function runRemoteTransfer\(moveItem\) \{[\s\S]*?\n  \}\n\n  \/\*/);
-  assert.ok(match);
-  const source = match[0].replace(/\n\n  \/\*$/, '');
+  const { createTransferAndPreferencesController } = await import('../dist/sshboss-core.mjs');
   const values = { remoteTransferDirectory: { value: '/archive' }, remoteTransferTarget: { value: 'tab:9' }, remoteTransferMask: { value: '' }, remoteTransferStatus: { textContent: '' } };
   const calls = []; let confirmations = 0;
   const post = async (_path, payload) => {
@@ -775,9 +822,29 @@ test('remote moves require separate confirmation for non-transactional and direc
     if (!payload.accept_directory_move_risk) return { success: false, directory_move_risk: true };
     return { success: true };
   };
-  const run = new Function('$', 'remoteTransferState', 'apiPost', 't', 'errorMessage', 'closeModal', 'toast', 'switchTab', 'refreshQueue', 'confirm', `${source}; return runRemoteTransfer;`)(
-    id => values[id], { tab: 8, names: ['data'] }, post, s => s, s => s, () => {}, () => {}, () => {}, () => {}, () => { confirmations++; return true; });
-  await run(true);
+  const ctrl = createTransferAndPreferencesController({
+    $: id => values[id] ?? null,
+    t: s => s,
+    state: { focusPane: 'remote', local: { path: '/' }, remote: { path: '/' } },
+    tabId: () => 8,
+    activeTab: () => ({ id: 8, connected: true }),
+    selectedNames: () => ['data'],
+    openModal: () => {},
+    closeModal: () => {},
+    toast: () => {},
+    errorMessage: s => String(s),
+    formatBytes: () => '0 B',
+    switchTab: () => {},
+    refreshQueue: () => {},
+    getScriptEditorValue: () => '',
+    setScriptEditorValue: () => {},
+    normalizeScriptText: s => s,
+    apiGet: async () => ({}),
+    apiPost: post,
+    confirmFn: () => { confirmations++; return true; },
+    initialRemoteTransferState: { tab: 8, names: ['data'], targets: [] },
+  });
+  await ctrl.runRemoteTransfer(true);
   assert.equal(confirmations, 2);
   assert.equal(calls[1].accept_cross_move_risk, true);
   assert.equal(calls[2].accept_directory_move_risk, true);
@@ -785,10 +852,7 @@ test('remote moves require separate confirmation for non-transactional and direc
 });
 
 test('SFTP remote copy requires explicit source-race confirmation', async () => {
-  const html = fs.readFileSync(path.join(repoRoot, 'ui/web/index.html'), 'utf8').replace(/\r\n/g, '\n');
-  const match = html.match(/async function runRemoteTransfer\(moveItem\) \{[\s\S]*?\n  \}\n\n  \/\*/);
-  assert.ok(match);
-  const source = match[0].replace(/\n\n  \/\*$/, '');
+  const { createTransferAndPreferencesController } = await import('../dist/sshboss-core.mjs');
   for (const accepted of [false, true]) {
     const values = { remoteTransferDirectory: { value: '/archive' }, remoteTransferTarget: { value: 'tab:9' }, remoteTransferMask: { value: '' }, remoteTransferStatus: { textContent: '' } };
     const calls = []; let confirmations = 0;
@@ -796,9 +860,29 @@ test('SFTP remote copy requires explicit source-race confirmation', async () => 
       calls.push({ ...payload });
       return payload.accept_sftp_copy_risk ? { success: true } : { success: false, sftp_copy_risk: true, error: 'Confirmation required' };
     };
-    const run = new Function('$', 'remoteTransferState', 'apiPost', 't', 'errorMessage', 'closeModal', 'toast', 'switchTab', 'refreshQueue', 'confirm', `${source}; return runRemoteTransfer;`)(
-      id => values[id], { tab: 8, names: ['tree'] }, post, s => s, s => s, () => {}, () => {}, () => {}, () => {}, () => { confirmations++; return accepted; });
-    await run(false);
+    const ctrl = createTransferAndPreferencesController({
+      $: id => values[id] ?? null,
+      t: s => s,
+      state: { focusPane: 'remote', local: { path: '/' }, remote: { path: '/' } },
+      tabId: () => 8,
+      activeTab: () => ({ id: 8, connected: true }),
+      selectedNames: () => ['tree'],
+      openModal: () => {},
+      closeModal: () => {},
+      toast: () => {},
+      errorMessage: s => String(s),
+      formatBytes: () => '0 B',
+      switchTab: () => {},
+      refreshQueue: () => {},
+      getScriptEditorValue: () => '',
+      setScriptEditorValue: () => {},
+      normalizeScriptText: s => s,
+      apiGet: async () => ({}),
+      apiPost: post,
+      confirmFn: () => { confirmations++; return accepted; },
+      initialRemoteTransferState: { tab: 8, names: ['tree'], targets: [] },
+    });
+    await ctrl.runRemoteTransfer(false);
     assert.equal(confirmations, 1);
     assert.equal(calls.length, accepted ? 2 : 1);
     if (accepted) assert.equal(calls[1].accept_sftp_copy_risk, true);
@@ -806,10 +890,7 @@ test('SFTP remote copy requires explicit source-race confirmation', async () => 
 });
 
 test('WebDAV directory copy requires explicit non-snapshot confirmation', async () => {
-  const html = fs.readFileSync(path.join(repoRoot, 'ui/web/index.html'), 'utf8').replace(/\r\n/g, '\n');
-  const match = html.match(/async function runRemoteTransfer\(moveItem\) \{[\s\S]*?\n  \}\n\n  \/\*/);
-  assert.ok(match);
-  const source = match[0].replace(/\n\n  \/\*$/, '');
+  const { createTransferAndPreferencesController } = await import('../dist/sshboss-core.mjs');
   for (const accepted of [false, true]) {
     const values = { remoteTransferDirectory: { value: '/' }, remoteTransferTarget: { value: 'tab:9' }, remoteTransferMask: { value: '' }, remoteTransferStatus: { textContent: '' } };
     const calls = [];
@@ -817,9 +898,29 @@ test('WebDAV directory copy requires explicit non-snapshot confirmation', async 
       calls.push({ ...payload });
       return payload.accept_directory_copy_risk ? { success: true } : { success: false, directory_copy_risk: true, error: 'Confirmation required' };
     };
-    const run = new Function('$', 'remoteTransferState', 'apiPost', 't', 'errorMessage', 'closeModal', 'toast', 'switchTab', 'refreshQueue', 'confirm', `${source}; return runRemoteTransfer;`)(
-      id => values[id], { tab: 8, names: ['tree'] }, post, s => s, s => s, () => {}, () => {}, () => {}, () => {}, () => accepted);
-    await run(false);
+    const ctrl = createTransferAndPreferencesController({
+      $: id => values[id] ?? null,
+      t: s => s,
+      state: { focusPane: 'remote', local: { path: '/' }, remote: { path: '/' } },
+      tabId: () => 8,
+      activeTab: () => ({ id: 8, connected: true }),
+      selectedNames: () => ['tree'],
+      openModal: () => {},
+      closeModal: () => {},
+      toast: () => {},
+      errorMessage: s => String(s),
+      formatBytes: () => '0 B',
+      switchTab: () => {},
+      refreshQueue: () => {},
+      getScriptEditorValue: () => '',
+      setScriptEditorValue: () => {},
+      normalizeScriptText: s => s,
+      apiGet: async () => ({}),
+      apiPost: post,
+      confirmFn: () => accepted,
+      initialRemoteTransferState: { tab: 8, names: ['tree'], targets: [] },
+    });
+    await ctrl.runRemoteTransfer(false);
     assert.equal(calls.length, accepted ? 2 : 1);
     if (accepted) assert.equal(calls[1].accept_directory_copy_risk, true);
   }

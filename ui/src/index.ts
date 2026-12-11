@@ -27,5 +27,8 @@ export * from './components/synchronization.js';
 export * from './components/editor-modal.js';
 export * from './components/remote-desktop-ui.js';
 export * from './components/vault-and-backup.js';
+export * from './components/transfer-and-preferences.js';
+export * from './components/properties-and-remote-ops.js';
+export * from './components/site-manager.js';
 export * from './platform/kdrive-frame-pipeline.js';
 export * from './platform/kdrive-viewer-session.js';

@@ -5,6 +5,9 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod api;
+pub use api::*;
+
 /// Supported transport schemes, keeping explicit (`ftpes`) and implicit
 /// (`ftps`) FTP-over-TLS distinct as well as local-to-local tabs (`local`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -409,6 +412,15 @@ pub struct ApiEnvelope {
 pub struct ApiReply {
     pub status: u16,
     pub payload: serde_json::Value,
+}
+
+impl ApiReply {
+    pub fn ok<T: Serialize>(dto: T) -> Self {
+        Self {
+            status: 200,
+            payload: serde_json::to_value(dto).unwrap_or_else(|_| serde_json::json!({})),
+        }
+    }
 }
 
 #[cfg(test)]

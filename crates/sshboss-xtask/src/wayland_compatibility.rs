@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use regex::Regex;
 
-use crate::platform_conversion::{rel_posix, walk_all_files, Finding};
+use crate::repo_hygiene::{rel_posix, walk_all_files, Finding};
 
 const SCAN_ROOTS: &[&str] = &[
     "source/linux",

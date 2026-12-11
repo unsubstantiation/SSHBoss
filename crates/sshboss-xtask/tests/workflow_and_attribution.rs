@@ -1031,7 +1031,7 @@ fn test_signed_apk_envelope_preserves_bytes_and_rejects_corruption() {
 #[test]
 fn test_an_existing_granted_destination_is_a_pending_decision() {
     let harness = sshboss_xtask::read_text_lf(
-        repo_root().join("crates/sshboss-xtask/src/android_emulator_cases.rs"),
+        repo_root().join("crates/sshboss-xtask/src/android_emulator_cases/saf_cases.rs"),
     )
     .unwrap();
     let start = harness
@@ -1050,7 +1050,7 @@ fn test_an_existing_granted_destination_is_a_pending_decision() {
 fn test_the_decision_it_sends_is_one_the_service_accepts() {
     let root = repo_root();
     let harness = sshboss_xtask::read_text_lf(
-        root.join("crates/sshboss-xtask/src/android_emulator_cases.rs"),
+        root.join("crates/sshboss-xtask/src/android_emulator_cases/saf_cases.rs"),
     )
     .unwrap();
     let service = sshboss_xtask::shared_frontend::collect_service_sources(&root).unwrap();
@@ -1058,7 +1058,7 @@ fn test_the_decision_it_sends_is_one_the_service_accepts() {
     assert!(harness.contains("\"operation_id\": op_id"));
     assert!(harness.contains("\"decision\": \"cancel\""));
     assert!(service.contains("(\"POST\", \"/api/transfer/conflict-decision\")"));
-    assert!(service.contains("body.get(\"operation_id\")"));
+    assert!(service.contains("ConflictDecisionRequest"));
     assert!(Regex::new(r#""overwrite" \| "skip" \| "rename" \| "cancel""#)
         .unwrap()
         .is_match(&service));

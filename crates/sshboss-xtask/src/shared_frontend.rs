@@ -273,8 +273,7 @@ mod tests {
             crate::read_text_lf(root.join("ui/src/components/s3-dav-tools.ts")).unwrap();
         let checksum =
             crate::read_text_lf(root.join("ui/src/components/checksum-tools.ts")).unwrap();
-        let service =
-            crate::read_text_lf(root.join("crates/sshboss-service/src/lib.rs")).unwrap();
+        let service = collect_service_sources(&root).unwrap();
         assert!(page_endpoints(&script).iter().any(|s| s == "/api/vault/scan"));
         assert!(page_endpoints(&s3_dav).iter().any(|s| s == "/api/s3/versions"));
         assert!(page_endpoints(&checksum).iter().any(|s| s == "/api/checksum/verify"));

@@ -4,11 +4,9 @@
   urn:sshboss:session:1.0, which names this writer: a log produced here says so,
   and a log produced by another program is not claimed as ours.
 
-  The schema's shape follows the action-log design this project descends from -
-  the emitter whose record and log types live in the pinned upstream tree named
-  in docs/upstream-parity.json - and the acknowledgement in NOTICE records that
-  history. It is written from those sources, not copied from a published schema,
-  so tests can validate logs offline:
+  The schema's shape follows the action-log design this project descends from,
+  and the acknowledgement in NOTICE records that history. It is written so tests
+  can validate logs offline:
 
     - '<session>' holds operations directly, or '<group>' elements (one
       per script command; this client always groups), each holding

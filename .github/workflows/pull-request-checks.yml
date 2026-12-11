@@ -114,12 +114,10 @@ jobs:
           set -euo pipefail
           ./target/debug/sshboss-xtask run-cargo-ci cargo test -p sshboss-platform -p sshboss-types -p sshboss-i18n -p sshboss-crypto -p sshboss-terminal -p sshboss-tauri -p sshboss-test-support -p sshboss-xtask -p sshboss-proto -p sshboss-engine -p sshboss-service -- --nocapture
 
-      - name: Check the parity ledger and repository gates
+      - name: Check repository gates
         run: |
           set -euo pipefail
-          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-upstream-parity
           ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-repo-hygiene
-          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-platform-conversion
           ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-wayland-compatibility
           ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-ci-test-execution
           ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-shared-frontend

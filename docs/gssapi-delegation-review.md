@@ -32,7 +32,7 @@ persistence and revocation) is recorded in
 The Linux CI isolated MIT Kerberos/OpenSSH fixture exercises missing
 credentials, wrong service identity, mutual authentication and opt-in
 delegation. `cargo xtask live-kerberos-ci` runs it when its dependencies are
-installed; see the [feature inventory](linux-feature-inventory.md) for the relevant
+installed; see [capabilities and verification](capabilities.md) for the relevant
 CI scope. Historical `source/linux/tests/LiveSftpTest.py` cases used a
 retired executable and are not current-runtime evidence.
 

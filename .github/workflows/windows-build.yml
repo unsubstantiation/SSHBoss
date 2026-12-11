@@ -118,15 +118,12 @@ jobs:
 
       # Repository-state gates and distribution checks run through sshboss-xtask
       # (whose unit and integration suites already executed in `cargo test
-      # --workspace` above), keeping Windows evidence recorded in
-      # docs/upstream-parity.json without invoking Python.
+      # --workspace` above).
       - name: Run the xtask repository gates
         shell: bash
         run: |
           set -euo pipefail
-          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-upstream-parity
           ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-repo-hygiene
-          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-platform-conversion
           ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-wayland-compatibility
           ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-ci-test-execution
           ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-shared-frontend

@@ -7,10 +7,7 @@ use std::process::{Command, Stdio};
 
 use regex::Regex;
 
-use crate::platform_conversion::{
-    check_brand_references, check_former_name_absent, check_removed_artefacts, rel_posix,
-    walk_all_files, Finding,
-};
+pub type Finding = (PathBuf, usize, String, String, String);
 
 const PLATFORM_ALLOWED_CRATES: &[&str] = &["sshboss-platform", "sshboss-tauri"];
 const SKIP_DIRS: &[&str] = &[
@@ -24,6 +21,190 @@ const SKIP_DIRS: &[&str] = &[
     "target",
     "dist",
 ];
+
+const REMOVED_ARTEFACTS: &[(&str, &str)] = &[
+    (
+        "source/linux/libsshboss.h",
+        "the C ABI header of the Windows automation API; it declared a library that no build produces",
+    ),
+    (
+        "debian/sshboss-nautilus.py",
+        "the half-translated Nautilus extension; it ran no session, so it uploaded nothing",
+    ),
+];
+
+fn upstream_product() -> String {
+    ["win", "scp"].concat()
+}
+
+fn former_product() -> String {
+    ["lin", "scp"].concat()
+}
+
+fn former_short() -> String {
+    ["ls", "cp"].concat()
+}
+
+fn former_short_fragment() -> String {
+    ["TF", "ND"].concat()
+}
+
+pub fn rel_posix(path: &Path, root: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn should_skip_rel(path: &Path, root: &Path) -> bool {
+    let Ok(rel) = path.strip_prefix(root) else {
+        return false;
+    };
+    rel.components().any(|c| {
+        let s = c.as_os_str().to_string_lossy();
+        SKIP_DIRS.contains(&s.as_ref())
+    })
+}
+
+pub fn walk_all_files(base: &Path, root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    fn visit(dir: &Path, root: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        paths.sort();
+        for p in paths {
+            if should_skip_rel(&p, root) {
+                continue;
+            }
+            if p.is_dir() {
+                visit(&p, root, out);
+            } else if p.is_file() {
+                out.push(p);
+            }
+        }
+    }
+    visit(base, root, &mut out);
+    out.sort();
+    out
+}
+
+pub fn check_brand_references(root: &Path) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let up = upstream_product();
+    let brand_re = Regex::new(&format!("(?i){}", regex::escape(&up))).unwrap();
+    let allow_1 = Regex::new(&format!(
+        "(?i){}",
+        regex::escape(&format!("SSHBoss began as a fork of {up}."))
+    ))
+    .unwrap();
+    let allow_2 = Regex::new(&format!(
+        "(?i){}",
+        regex::escape(&format!("https://github.com/{up}/{up}/tree/"))
+    ))
+    .unwrap();
+
+    for path in walk_all_files(root, root) {
+        let Ok(text) = crate::read_text_lf(&path) else {
+            continue;
+        };
+        if !brand_re.is_match(&text) {
+            continue;
+        }
+        let mut allowed = Vec::new();
+        for span in allow_1.find_iter(&text) {
+            allowed.push((span.start(), span.end()));
+        }
+        for span in allow_2.find_iter(&text) {
+            allowed.push((span.start(), span.end()));
+        }
+        for m in brand_re.find_iter(&text) {
+            if allowed
+                .iter()
+                .any(|&(start, end)| start <= m.start() && m.end() <= end)
+            {
+                continue;
+            }
+            let line = text[..m.start()].bytes().filter(|&b| b == b'\n').count() + 1;
+            findings.push((
+                path.clone(),
+                line,
+                "brand-reference".to_string(),
+                "an upstream name outside the allowlist".to_string(),
+                m.as_str().to_string(),
+            ));
+        }
+    }
+    findings
+}
+
+pub fn check_former_name_absent(root: &Path) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let long_re = Regex::new(&format!("(?i){}", regex::escape(&former_product()))).unwrap();
+    let short_re = Regex::new(&format!("(?i){}", regex::escape(&former_short()))).unwrap();
+    let frag_re = Regex::new(&regex::escape(&former_short_fragment())).unwrap();
+
+    for path in walk_all_files(root, root) {
+        let Ok(text) = crate::read_text_lf(&path) else {
+            continue;
+        };
+        for m in long_re.find_iter(&text) {
+            let line = text[..m.start()].bytes().filter(|&b| b == b'\n').count() + 1;
+            findings.push((
+                path.clone(),
+                line,
+                "former-name".to_string(),
+                "the retired program name".to_string(),
+                m.as_str().to_string(),
+            ));
+        }
+        let bytes = text.as_bytes();
+        for m in short_re.find_iter(&text) {
+            if matches!(bytes.get(m.end()), Some(b'u' | b'U')) {
+                continue;
+            }
+            let line = text[..m.start()].bytes().filter(|&b| b == b'\n').count() + 1;
+            findings.push((
+                path.clone(),
+                line,
+                "former-name".to_string(),
+                "the retired short form".to_string(),
+                m.as_str().to_string(),
+            ));
+        }
+        for m in frag_re.find_iter(&text) {
+            let line = text[..m.start()].bytes().filter(|&b| b == b'\n').count() + 1;
+            findings.push((
+                path.clone(),
+                line,
+                "former-name".to_string(),
+                "base64 of the retired header".to_string(),
+                m.as_str().to_string(),
+            ));
+        }
+    }
+    findings
+}
+
+pub fn check_removed_artefacts(root: &Path) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for &(name, reason) in REMOVED_ARTEFACTS {
+        let path = root.join(name);
+        if path.exists() {
+            findings.push((
+                path,
+                0,
+                "windows-artefact".to_string(),
+                format!("a leftover of the Windows port: {reason}"),
+                name.to_string(),
+            ));
+        }
+    }
+    findings
+}
 const LOCKED_SITES: &[&str] = &["debian/rules"];
 const LOCKED_FLAGS: &[&str] = &["--locked", "--frozen", "--offline"];
 const EXPRESSION_HEADS: &[&str] = &[
