@@ -1993,9 +1993,3 @@ impl QueueManager {
         result
     }
 }
-
-/// The hazard a per-destination existence check cannot see: a directory that
-/// would be copied or moved into itself or into one of its own subdirectories,
-/// which the copy would follow into its own output until cancelled.
-/// `canon_dest` is the canonicalized path the operation writes into, so the
-/// comparison is by identity and not by spelling.

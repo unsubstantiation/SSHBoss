@@ -137,7 +137,7 @@ impl CommanderService {
             let failed = reply.status >= 400;
             results.push(AutomationStepResult {
                 line: index + 1,
-                action: invocation.action,
+                action: invocation.action.to_string(),
                 status: reply.status,
                 payload: reply.payload,
             });

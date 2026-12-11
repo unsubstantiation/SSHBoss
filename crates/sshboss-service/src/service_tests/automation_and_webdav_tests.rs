@@ -1829,21 +1829,3 @@ async fn live_proxy_sessions_are_carried_through_socks4_and_socks4a() {
     }
     let _ = std::fs::remove_dir_all(tmp);
 }
-
-/// A directory copied over an SCP tab in one `scp -r` stream each way,
-/// against the real OpenSSH `scp` in both roles - the upstream suite's
-/// `TestSftpServer.py` execs the binary for `scp -f` and `scp -t` as real
-/// subprocesses, so the tab's remote directory is the fixture root's own
-/// absolute path on this host, and under `SSHBOSS_TEST_EXEC_LOG` it
-/// reports every exec, which is how this case tells the stream from the
-/// listing walk: one `find` and one `scp -r -f` for the download, one
-/// `scp -r -t` and no `mkdir` for the upload. Nested directories, a
-/// file spanning several chunks and the `-p` time records land. A
-/// local symbolic link refuses the upload
-/// before a byte moves; a remote one keeps the download on the walk,
-/// which refuses it in its own words (`scp -r` would follow it
-/// silently). And straight against the session: a directory record the
-/// sink refuses - its name is taken by a file - makes the real source
-/// skip the whole subtree and go on with the rest; an upload into an
-/// existing destination is refused before it starts, since the peer's
-/// sink would replace what it finds (audit 49700ea, L1).

@@ -3,6 +3,10 @@
 use super::*;
 
 impl CommanderService {
+    /// Reads the request a `sync/preview` or `sync/run` call carries into the
+    /// planner's options. The page's three-way `mode` is the console's
+    /// `-direction`, and the criteria string is `-criteria`.
+    #[cfg(test)]
     pub(crate) fn sync_options_from(body: &Value) -> Result<(std::path::PathBuf, String, sshboss_engine::sync_planner::SyncOptions), String> {
         Self::sync_options_for_tab(body, false)
     }

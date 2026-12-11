@@ -9,6 +9,11 @@ use sshboss_platform::{saf_document_too_large, MAX_SAF_DOCUMENT_BYTES};
 
 use super::*;
 
+/// The hazard a per-destination existence check cannot see: a directory that
+/// would be copied or moved into itself or into one of its own subdirectories,
+/// which the copy would follow into its own output until cancelled.
+/// `canon_dest` is the canonicalized path the operation writes into, so the
+/// comparison is by identity and not by spelling.
 fn local_directory_into_itself(source: &Path, canon_dest: &Path) -> bool {
     match std::fs::canonicalize(source) {
         Ok(canon_src) => canon_src.is_dir() && canon_dest.starts_with(&canon_src),

@@ -508,11 +508,6 @@ impl CommanderService {
         ApiReply { status: 200, payload: json!({"success": true, "attempted": name, "result": result.payload}) }
     }
 
-    /// Reads the request a `sync/preview` or `sync/run` call carries into the
-    /// planner's options. The page's three-way `mode` is the console's
-    /// `-direction`, and the criteria string is `-criteria`.
-    #[cfg(test)]
-
     pub(crate) fn default_local_dir(&self) -> String {
         if let Ok(roots) = self.local_fs.list_roots() {
             if let Some(preferred) = roots.iter().find(|r| r.label.starts_with("Home")) {
