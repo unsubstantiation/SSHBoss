@@ -376,7 +376,7 @@ fn test_every_route_the_harness_calls_exists_in_the_service() {
     let root = repo_root();
     let full = read_text_lf(root.join("crates/sshboss-xtask/src/android_saf_harness.rs")).unwrap();
     let text = full.split("#[cfg(test)]").next().unwrap();
-    let service = read_text_lf(root.join("crates/sshboss-service/src/lib.rs")).unwrap();
+    let service = sshboss_xtask::shared_frontend::collect_service_sources(&root).unwrap();
     let route_re = Regex::new(r#""(/api/[a-z0-9/?=&-]+)""#).unwrap();
     let routes: BTreeSet<String> = route_re
         .captures_iter(text)

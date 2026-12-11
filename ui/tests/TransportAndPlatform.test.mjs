@@ -599,7 +599,7 @@ test('the page gates each Android-only bridge on the capability it needs', async
     refreshPanes: async () => {},
     apiGet: async () => ({}),
     apiPost: async () => { consumed = true; return { success: true }; },
-    win: { __TAURI_INTERNALS__: {} },
+    win: { __TAURI_INTERNALS__: { invoke: async () => ({}) } },
   });
   assert.equal(await noShareCtrl.queueSharedFiles({ id: 'offer-1' }), false);
   assert.equal(consumed, false, 'shareIntents:false prevents /api/shell/consume');

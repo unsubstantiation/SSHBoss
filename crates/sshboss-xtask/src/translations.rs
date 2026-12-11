@@ -967,7 +967,7 @@ mod tests {
         assert!(paths.iter().any(|p| p == "crates/sshboss-engine/src/script.rs"));
         assert!(paths
             .iter()
-            .any(|p| p == "crates/sshboss-engine/src/url_and_raw.rs"));
+            .any(|p| p == "crates/sshboss-engine/src/url_and_raw/connect.rs"));
         assert!(!paths.iter().any(|p| p == "crates/sshboss-i18n/src/lib.rs"));
 
         let messages = rust_cli_messages(&root).unwrap();

@@ -34,7 +34,7 @@ use tokio::sync::{broadcast, Notify};
 
 mod local_copy;
 #[cfg(test)]
-mod tests_ext;
+mod queue_tests;
 
 pub use local_copy::{
     check_local_conflicts_and_overlap, delete_remote_recursive_quiet, remove_path_any,

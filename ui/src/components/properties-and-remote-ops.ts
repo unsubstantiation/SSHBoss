@@ -7,6 +7,8 @@
  * TypeScript bundle (`SSHBossCore`).
  */
 
+import { nativeInvoker } from '../transport/index.js';
+
 export interface PropertiesDomElement {
   value: string;
   checked: boolean;
@@ -81,7 +83,7 @@ export interface PropertiesAndRemoteOpsDeps {
   apiGet<T = Record<string, unknown>>(path: string): Promise<T>;
   apiPost<T = Record<string, unknown>>(path: string, body?: Record<string, unknown>): Promise<T>;
   doc?: Document;
-  win?: Window & { __TAURI_INTERNALS__?: unknown };
+  win?: unknown;
 }
 
 export function createPropertiesAndRemoteOpsController(deps: PropertiesAndRemoteOpsDeps) {
@@ -93,8 +95,7 @@ export function createPropertiesAndRemoteOpsController(deps: PropertiesAndRemote
     refreshPanes, apiGet, apiPost,
   } = deps;
   const getDoc = (): Document => deps.doc ?? document;
-  const getWin = (): Window & { __TAURI_INTERNALS__?: unknown } =>
-    deps.win ?? (window as Window & { __TAURI_INTERNALS__?: unknown });
+  const getWin = (): unknown => deps.win ?? window;
 
   function propertyRow(label: string, value: unknown): HTMLTableRowElement {
     const d = getDoc();
@@ -719,7 +720,7 @@ export function createPropertiesAndRemoteOpsController(deps: PropertiesAndRemote
     const caps = hostCaps();
     if (!item || !item.id) return false;
     if (caps && !caps.shareIntents) return false;
-    if (!getWin().__TAURI_INTERNALS__) return false;
+    if (!nativeInvoker(getWin())) return false;
     const tab = activeTab();
     if (!tab || tab.is_local || !tab.connected) return false;
     handlingShare = true;

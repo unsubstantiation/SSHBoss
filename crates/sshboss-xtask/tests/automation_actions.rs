@@ -104,8 +104,7 @@ fn test_the_document_and_the_resolver_name_the_same_actions() {
 #[test]
 fn test_every_resolved_action_is_a_route_the_service_dispatches() {
     let root = repo_root();
-    let service =
-        sshboss_xtask::read_text_lf(root.join("crates/sshboss-service/src/lib.rs")).unwrap();
+    let service = sshboss_xtask::shared_frontend::collect_service_sources(&root).unwrap();
     for (action, method, path) in
         parse_vocabulary(&root.join("crates/sshboss-service/src/automation_script.rs"))
     {
