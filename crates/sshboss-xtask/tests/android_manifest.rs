@@ -425,7 +425,9 @@ fn test_outgoing_share_provider_is_private_and_prepare_is_idempotent() {
 
     // Generated Gradle BuildTask.kt must resolve @tauri-apps/cli inside ui/node_modules
     // relative to crates/sshboss-tauri (and remain idempotent across repeat runs).
-    let build_task = tmp
+    let t_task = tempfile::tempdir().unwrap();
+    write_project(t_task.path(), EXPECTED, None, "", None, None, None);
+    let build_task = t_task
         .path()
         .join("crates/sshboss-tauri/gen/android/buildSrc/src/main/java/com/fairuniversal/sshboss/kotlin/BuildTask.kt");
     std::fs::create_dir_all(build_task.parent().unwrap()).unwrap();
@@ -440,20 +442,20 @@ fn test_outgoing_share_provider_is_private_and_prepare_is_idempotent() {
         ),
     )
     .unwrap();
-    prepare_android_project(tmp.path()).unwrap();
+    prepare_android_project(t_task.path()).unwrap();
     let patched_task = sshboss_xtask::read_text_lf(&build_task).unwrap();
     assert!(patched_task.contains(
         "listOf(\"../../ui/node_modules/@tauri-apps/cli/tauri.js\", \"android\", \"android-studio-script\")"
     ));
     assert!(!patched_task.contains("listOf(\"tauri\","));
-    prepare_android_project(tmp.path()).unwrap();
+    prepare_android_project(t_task.path()).unwrap();
     assert_eq!(
         sshboss_xtask::read_text_lf(&build_task).unwrap(),
         patched_task
     );
 
     std::fs::write(&build_task, "open class BuildTask : DefaultTask() {}\n").unwrap();
-    assert!(prepare_android_project(tmp.path())
+    assert!(prepare_android_project(t_task.path())
         .unwrap_err()
         .contains("BuildTask.kt"));
 }

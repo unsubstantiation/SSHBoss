@@ -3091,7 +3091,15 @@ mod cleanup_sampling_tests {
         let other = super::ConditionalUploadJournal::create(&dir, &record, Some(&object)).unwrap();
         assert_eq!(other.vault_record.as_ref().unwrap().1, path);
         drop(other);
-        assert!(super::try_open_journal(&path).is_some());
+        // Parallel tests calling `Command::spawn` briefly hold inherited `FD_CLOEXEC`
+        // descriptors between `fork()` and `execve()`, so allow a brief window.
+        let reopened = (0..50).find_map(|_| {
+            super::try_open_journal(&path).or_else(|| {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                None
+            })
+        });
+        assert!(reopened.is_some());
         assert_eq!(vault.records.lock().unwrap().len(), 1);
     }
 
