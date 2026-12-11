@@ -1468,8 +1468,14 @@ pub fn create_private_file(target: &Path) -> Result<std::fs::File, PlatformError
 /// processes must lock the same file for the full duration of their access.
 /// This does not protect against older clients or arbitrary external writers.
 pub struct ConfigDirectoryLock {
-    _file: std::fs::File,
+    file: std::fs::File,
     root: PathBuf,
+}
+
+impl Drop for ConfigDirectoryLock {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
 }
 
 impl ConfigDirectoryLock {
@@ -1507,7 +1513,7 @@ impl ConfigDirectoryLock {
         file.try_lock().map_err(|error| PlatformError::Io(std::io::Error::other(
             format!("Cannot acquire configuration directory lock: {error}"))))?;
         let root = std::fs::canonicalize(config_dir).map_err(PlatformError::Io)?;
-        Ok(Self { _file: file, root })
+        Ok(Self { file, root })
     }
 
     /// Check that this guard was acquired for this configuration directory.
