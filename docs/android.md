@@ -182,7 +182,7 @@ npm run build --prefix ui
 cargo xtask tauri android init --ci --skip-targets-install
 cargo xtask prepare-android-project
 cargo xtask android-release-signing     # reads the signing environment above
-cargo xtask tauri android build --ci --apk true --aab false --target aarch64 x86_64 --features native-shell
+cargo xtask tauri android build --ci --apk --target aarch64 x86_64 --features native-shell
 cargo xtask verify-android-apk --build-type release
 ```
 
@@ -203,7 +203,7 @@ Adding `--debug` to the build command instead produces the debuggable APK the
 emulator smoke test runs against, signed with the development key:
 
 ```sh
-cargo xtask tauri android build --ci --debug --apk true --aab false --target aarch64 x86_64 --features native-shell
+cargo xtask tauri android build --ci --debug --apk --target aarch64 x86_64 --features native-shell
 ```
 
 The Android GitHub Actions workflow runs on every push to `master` - and by
