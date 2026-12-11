@@ -150,23 +150,23 @@ jobs:
         # window; this runs the audit's own checks against stand-in processes
         # it starts itself, so a refusal there is the product's and not the
         # audit's.
-        run: cargo xtask check-windows-native-listeners --self-test
+        run: cargo xtask run-cargo-ci cargo xtask check-windows-native-listeners --self-test
 
       - name: Smoke test native vault placement, permissions and unlock
         shell: bash
-        run: cargo xtask windows-container-gui-smoke --binary target/release/sshboss-gui.exe
+        run: cargo xtask run-cargo-ci cargo xtask windows-container-gui-smoke --binary target/release/sshboss-gui.exe
 
       - name: Run both automation clients against the running window
         shell: bash
-        run: cargo xtask windows-automation-smoke --binary target/release/sshboss-gui.exe
+        run: cargo xtask run-cargo-ci cargo xtask windows-automation-smoke --binary target/release/sshboss-gui.exe
 
       - name: Smoke test the Explorer action
         shell: bash
-        run: cargo xtask windows-explorer-smoke --binary target/release/sshboss-gui.exe
+        run: cargo xtask run-cargo-ci cargo xtask windows-explorer-smoke --binary target/release/sshboss-gui.exe
 
       - name: Smoke test Windows URL registration
         shell: bash
-        run: cargo xtask windows-url-smoke --binary target/release/sshboss-gui.exe
+        run: cargo xtask run-cargo-ci cargo xtask windows-url-smoke --binary target/release/sshboss-gui.exe
 
       - name: Upload the portable application
         uses: actions/upload-artifact@v7

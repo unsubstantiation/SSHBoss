@@ -55,6 +55,26 @@ fn test_lock_held(lock_path: &Path) -> bool {
     matches!(file.try_lock(), Err(TryLockError::WouldBlock))
 }
 
+fn wait_lock_released(lock_path: &Path, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if !test_lock_held(lock_path) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn escape_github_workflow_error(message: &str) -> String {
+    message
+        .replace('%', "%25")
+        .replace('\r', "%0D")
+        .replace('\n', "%0A")
+}
+
 fn is_only_mask_chars(value: &str) -> bool {
     value
         .chars()
@@ -354,7 +374,7 @@ fn run_smoke_inner(binary: &Path) -> Result<(), String> {
     let before_hash = sha256_upper_hex(&vault)?;
 
     session.stop_app();
-    if test_lock_held(&lock) {
+    if !wait_lock_released(&lock, Duration::from_secs(10)) {
         return Err("Vault lock was not released after exit".to_string());
     }
 
@@ -366,7 +386,16 @@ fn run_smoke_inner(binary: &Path) -> Result<(), String> {
             if let Some((_, p_str)) = parts[0].rsplit_once(':') {
                 if let Ok(stale_port) = p_str.parse::<u16>() {
                     let addr = SocketAddr::from(([127, 0, 0, 1], stale_port));
-                    if TcpStream::connect_timeout(&addr, Duration::from_secs(3)).is_ok() {
+                    let port_deadline = Instant::now() + Duration::from_secs(5);
+                    let mut closed = false;
+                    while Instant::now() < port_deadline {
+                        if TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_err() {
+                            closed = true;
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(150));
+                    }
+                    if !closed {
                         return Err(format!(
                             "The exited instance still accepts activation on port {stale_port}"
                         ));
@@ -382,6 +411,16 @@ fn run_smoke_inner(binary: &Path) -> Result<(), String> {
     };
 
     session.start_app(&exe, &working_dir, &config_dir, &appdata_dir)?;
+
+    if let Some(stale) = &stale_fields {
+        let stale_token = stale[1].clone();
+        let record_ref = record.clone();
+        session.wait_condition("restarted activation token publication", 30, |_| {
+            let fresh_raw = fs::read_to_string(&record_ref).unwrap_or_default();
+            let fresh: Vec<&str> = fresh_raw.split_whitespace().collect();
+            fresh.len() >= 2 && fresh[1] != stale_token
+        })?;
+    }
 
     // Audit 2 of 3: restarted instance listener must still be private across a 3s window.
     let v2 = windows_native_listeners::assert_gui_listeners(
@@ -627,6 +666,9 @@ fn run_smoke_inner(binary: &Path) -> Result<(), String> {
     })?;
 
     session.stop_app();
+    if !wait_lock_released(&lock, Duration::from_secs(10)) {
+        return Err("Vault lock was not released after password change exit".to_string());
+    }
     session.start_app(&exe, &working_dir, &config_dir, &appdata_dir)?;
 
     session.set_control_text("Vault password", "correctVaultPass9")?;
@@ -645,6 +687,9 @@ fn run_smoke_inner(binary: &Path) -> Result<(), String> {
     println!("Native Windows GUI: saved sites, backup restore and password change passed.");
 
     session.stop_app();
+    if !wait_lock_released(&lock, Duration::from_secs(10)) {
+        return Err("Vault lock was not released before portable move".to_string());
+    }
     let original_vault = vault.clone();
     let original_hash = sha256_upper_hex(&original_vault)?;
 
@@ -721,8 +766,11 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
         binary_arg
     };
     if let Err(err) = run_smoke_inner(&binary) {
-        let one_line = err.replace(['\r', '\n'], " ");
-        println!("::error title=Windows portable vault smoke::{one_line}");
+        use std::io::Write as _;
+        let escaped = escape_github_workflow_error(&err);
+        println!("::error title=Windows portable vault smoke::{escaped}");
+        let _ = std::io::stdout().flush();
+        let _ = std::io::stderr().flush();
         return Err(err);
     }
     Ok(())
@@ -737,10 +785,15 @@ mod tests {
         assert!(is_only_mask_chars("\u{2022}\u{2022}\u{2022}"));
         assert!(is_only_mask_chars("****"));
         assert!(!is_only_mask_chars("secret"));
+        assert_eq!(
+            escape_github_workflow_error("pct%and\r\nline"),
+            "pct%25and%0D%0Aline"
+        );
 
         let tmp = tempfile::tempdir().unwrap();
         let lock_path = tmp.path().join("sshboss.dat.lock");
         assert!(!test_lock_held(&lock_path));
+        assert!(wait_lock_released(&lock_path, Duration::from_millis(50)));
         let holder = OpenOptions::new()
             .create(true)
             .read(true)
@@ -751,7 +804,9 @@ mod tests {
         assert!(!test_lock_held(&lock_path));
         holder.lock().unwrap();
         assert!(test_lock_held(&lock_path));
+        assert!(!wait_lock_released(&lock_path, Duration::from_millis(120)));
         drop(holder);
         assert!(!test_lock_held(&lock_path));
+        assert!(wait_lock_released(&lock_path, Duration::from_millis(50)));
     }
 }

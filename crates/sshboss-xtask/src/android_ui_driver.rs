@@ -361,9 +361,12 @@ pub fn enroll_emulator_fingerprint_with<D: AdbDriver, W: Write>(
     driver.adb(&["shell", "am", "start", "-a", "android.settings.FINGERPRINT_ENROLL"])?;
 
     let mut history: Vec<Vec<String>> = Vec::new();
-    for _ in 0..65 {
+    let mut polls = 0usize;
+    let mut anr_answers = 0usize;
+    while polls < 65 {
         driver.sleep(Duration::from_secs(1));
         let Ok(nodes) = driver.dump().and_then(|raw| parse_ui_nodes(&raw)) else {
+            polls += 1;
             continue;
         };
         let labels: Vec<String> = nodes
@@ -373,6 +376,19 @@ pub fn enroll_emulator_fingerprint_with<D: AdbDriver, W: Write>(
             .map(str::to_string)
             .collect();
         history.push(labels.clone());
+
+        if labels
+            .iter()
+            .any(|l| l.to_ascii_lowercase().contains(ANR_TEXT))
+            && anr_answers < ANR_ANSWERS
+        {
+            if let Some(wait_btn) = matching(&nodes, &["Wait", "WAIT"]) {
+                driver.click(wait_btn)?;
+                anr_answers += 1;
+                continue;
+            }
+        }
+        polls += 1;
 
         if labels.iter().any(|l| {
             l.contains("Re-enter your PIN") || l.contains("Enter your PIN") || l == "Enter PIN"
@@ -441,8 +457,11 @@ pub fn confirm_emulator_biometric_with<D: AdbDriver, W: Write>(
         ));
     }
     let mut history: Vec<Vec<String>> = Vec::new();
-    for _ in 0..30 {
+    let mut polls = 0usize;
+    let mut anr_answers = 0usize;
+    while polls < 45 {
         let Ok(nodes) = driver.dump().and_then(|raw| parse_ui_nodes(&raw)) else {
+            polls += 1;
             driver.sleep(Duration::from_secs(1));
             continue;
         };
@@ -457,13 +476,16 @@ pub fn confirm_emulator_biometric_with<D: AdbDriver, W: Write>(
         if labels
             .iter()
             .any(|l| l.to_ascii_lowercase().contains(ANR_TEXT))
+            && anr_answers < ANR_ANSWERS
         {
             if let Some(wait_btn) = matching(&nodes, &["Wait", "WAIT"]) {
                 driver.click(wait_btn)?;
+                anr_answers += 1;
                 driver.sleep(Duration::from_millis(500));
                 continue;
             }
         }
+        polls += 1;
         if let Some(got_it) = nodes
             .iter()
             .find(|n| n.text.to_ascii_lowercase() == "got it")
@@ -768,6 +790,32 @@ mod tests {
         assert!(driver
             .calls
             .contains(&vec!["emu".into(), "finger".into(), "touch".into(), "1".into()]));
+    }
+
+    #[test]
+    fn test_repeated_anr_waits_do_not_exhaust_biometric_or_enroll_polls() {
+        let mut screens = Vec::new();
+        for _ in 0..35 {
+            screens.push(multi_screen(&["SSHBoss isn't responding", "Close app", "Wait"]));
+        }
+        screens.push(multi_screen(&["Verify identity", "Use password"]));
+        let mut bio_driver = MockAdb::new(screens);
+        let mut bio_out = Vec::new();
+        confirm_emulator_biometric_with(&mut bio_driver, "2", &mut bio_out).unwrap();
+        assert_eq!(bio_driver.clicks.len(), 35);
+        assert!(bio_driver
+            .calls
+            .contains(&vec!["emu".into(), "finger".into(), "touch".into(), "2".into()]));
+
+        let mut enroll_screens = vec![
+            multi_screen(&["System UI isn't responding", "Close app", "Wait"]),
+            multi_screen(&["Touch the sensor"]),
+            multi_screen(&["DONE"]),
+        ];
+        let mut enroll_driver = MockAdb::new(std::mem::take(&mut enroll_screens));
+        let mut enroll_out = Vec::new();
+        enroll_emulator_fingerprint_with(&mut enroll_driver, false, &mut enroll_out).unwrap();
+        assert_eq!(enroll_driver.clicks, vec!["Wait", "DONE"]);
     }
 
     #[test]
