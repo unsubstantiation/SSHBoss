@@ -1204,3 +1204,16 @@ fn test_no_python_files_or_pyatspi_remain_in_the_repository() {
     assert!(debian_wf.contains("desktop-vault-lifecycle-smoke"));
 }
 
+
+#[test]
+fn kdrive_workflows_use_the_same_fixture_scripts() {
+    let root = repo_root();
+    for script in ["update-apt", "install-server", "install-desktop", "provision"] {
+        let path = format!(".github/scripts/kdrive/{script}.sh");
+        assert!(root.join(&path).is_file(), "missing {path}");
+        for workflow in ["pull-request-checks.yml", "x2go-integration.yml"] {
+            let text = std::fs::read_to_string(root.join(".github/workflows").join(workflow)).unwrap();
+            assert!(text.contains(&format!("run: bash {path}")), "{workflow} must use {path}");
+        }
+    }
+}

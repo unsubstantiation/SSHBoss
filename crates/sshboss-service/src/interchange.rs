@@ -136,42 +136,7 @@ pub(crate) fn looks_like_public_ssh_key(raw_key_text: &str) -> bool {
     false
 }
 
-pub(crate) fn sanitize_vault_key_label(raw: &str) -> String {
-    let without_suffix = raw
-        .strip_suffix(OFFLINEOTP_SSH_SUFFIX)
-        .or_else(|| raw.strip_suffix(OFFLINEOTP_TUNNEL_SUFFIX))
-        .unwrap_or(raw);
-    without_suffix
-        .chars()
-        .filter(|character| !character.is_control())
-        .collect::<String>()
-        .trim()
-        .chars()
-        .take(128)
-        .collect::<String>()
-}
-
-pub(crate) fn derive_vault_key_label(explicit_label: &str, public_key: &str, id: &str) -> String {
-    let explicit = sanitize_vault_key_label(explicit_label);
-    if !explicit.is_empty() {
-        return explicit;
-    }
-    if !public_key.is_empty() {
-        let mut fields = public_key.split_whitespace();
-        if let Some(algorithm) = fields.next() {
-            let _blob = fields.next();
-            let comment = sanitize_vault_key_label(&fields.collect::<Vec<_>>().join(" "));
-            if !comment.is_empty() {
-                return comment;
-            }
-            let alg_clean = sanitize_vault_key_label(algorithm);
-            if !alg_clean.is_empty() {
-                return alg_clean;
-            }
-        }
-    }
-    format!("SSH key {}", &id[..id.len().min(8)])
-}
+pub(crate) use sshboss_engine::vault_staging::{derive_vault_key_label, sanitize_vault_key_label, OFFLINEOTP_SSH_SUFFIX, OFFLINEOTP_TUNNEL_SUFFIX};
 
 pub(crate) fn read_vault_key_label(key_dir: &Path, id: &str) -> String {
     let label_path = key_dir.join(format!("{id}.label"));
@@ -400,8 +365,6 @@ pub(crate) const OFFLINEOTP_TLS_CERT_B64: &str = "sshboss_tls_cert_b64";
 pub(crate) const OFFLINEOTP_TLS_KEY_B64: &str = "sshboss_tls_key_b64";
 pub(crate) const OFFLINEOTP_CACHED_HOSTKEYS_B64: &str = "sshboss_cached_hostkeys_b64";
 pub(crate) const OFFLINEOTP_TRANSFER_PRESET_B64: &str = "sshboss_transfer_preset_b64";
-pub(crate) const OFFLINEOTP_SSH_SUFFIX: &str = " [SSHBoss SSH key]";
-pub(crate) const OFFLINEOTP_TUNNEL_SUFFIX: &str = " [SSHBoss jump-host key]";
 pub(crate) const TLS_VAULT_BLOB_LIMIT: u64 = 384 * 1024;
 
 pub(crate) fn build_offlineotp_key_label(site_name: &str, suffix: &str) -> String {

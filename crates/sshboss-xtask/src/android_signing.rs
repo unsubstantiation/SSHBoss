@@ -124,7 +124,7 @@ fn find_executable_on_path(name: &str) -> Option<PathBuf> {
 
 fn run_keytool(arguments: &[&str], password: &str) -> Result<std::process::Output, String> {
     let executable = find_executable_on_path("keytool").ok_or_else(|| {
-        "keytool is not on PATH; Android release signing needs a JDK (CI installs Java 17 with setup-java)"
+        "keytool is not on PATH; Android release signing needs a JDK (CI installs Java 25 with setup-java)"
             .to_string()
     })?;
     std::process::Command::new(executable)

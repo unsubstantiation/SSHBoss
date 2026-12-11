@@ -29,6 +29,7 @@
 //!   used to answer the host question itself (from `DISPLAY`) and pass the result
 //!   here, which is how a Windows desktop came to be called headless.
 
+use crate::is_executable_file;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -104,23 +105,6 @@ fn find_executable_on_path(name: &str) -> Option<PathBuf> {
     None
 }
 
-fn is_executable_file(path: &Path) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return false;
-    };
-    if !meta.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        (meta.permissions().mode() & 0o111) != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
-}
 
 /// Whether this host can start a GUI viewer process at all.
 ///

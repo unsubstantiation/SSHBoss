@@ -7,13 +7,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use sshboss_crypto::digests::{DigestAlgorithm, DigestHasher};
 use sshboss_platform::terminal::LocalMetadataInfo;
 use sshboss_types::{FileEntry, ProtocolScheme};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::listing::{civil_from_days, parse_full_time_columns, parse_unix_listing_line};
-use crate::sftp::HasherAsyncSink;
 use crate::ssh::{SshConnectConfig, SshConnection};
 use crate::tunnel::SshJumpTunnel;
 use crate::{ProgressCallback, ProtoError, RateLimiter, RemoteSession, TransferRequest};
@@ -630,16 +628,7 @@ impl RemoteSession for ScpSession {
     }
 
     async fn checksum(&self, algorithm: &str, remote_path: &str) -> Result<String, ProtoError> {
-        let alg = DigestAlgorithm::parse(algorithm).ok_or_else(|| {
-            ProtoError::Transport(format!("Unsupported checksum algorithm '{algorithm}'."))
-        })?;
-        let mut hasher = DigestHasher::new(alg);
-        let mut sink = HasherAsyncSink {
-            hasher: &mut hasher,
-        };
-        self.download(remote_path, TransferRequest::default(), &mut sink, None)
-            .await?;
-        Ok(hasher.finalize_hex())
+        crate::sftp::checksum_by_download(self, algorithm, remote_path).await
     }
 
     async fn download(

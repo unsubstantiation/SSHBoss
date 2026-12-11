@@ -346,6 +346,9 @@ fn run_esbuild(ui_root: &Path, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+// Kept in sync with ui/tsconfig.json; esbuild does not polyfill runtime APIs.
+const UI_JS_TARGET: &str = "es2025";
+
 pub fn run_ui_build(root: &Path) -> Result<(), String> {
     let configured_epoch = std::env::var("SOURCE_DATE_EPOCH").ok();
     let build_stamp = resolve_build_stamp(configured_epoch.as_deref())?;
@@ -375,7 +378,7 @@ pub fn run_ui_build(root: &Path) -> Result<(), String> {
             "--bundle".to_string(),
             "--format=esm".to_string(),
             "--platform=browser".to_string(),
-            "--target=es2022".to_string(),
+            format!("--target={UI_JS_TARGET}"),
         ],
     )?;
 
@@ -389,7 +392,7 @@ pub fn run_ui_build(root: &Path) -> Result<(), String> {
             "--global-name=SSHBossCore".to_string(),
             "--footer:js=if(typeof window!==\"undefined\")SSHBossCore=SSHBossCore.installWindowGlobals(window,SSHBossCore);".to_string(),
             "--platform=browser".to_string(),
-            "--target=es2022".to_string(),
+            format!("--target={UI_JS_TARGET}"),
         ],
     )?;
 
@@ -402,7 +405,7 @@ pub fn run_ui_build(root: &Path) -> Result<(), String> {
             "--format=iife".to_string(),
             "--global-name=SSHBossEditor".to_string(),
             "--platform=browser".to_string(),
-            "--target=es2022".to_string(),
+            format!("--target={UI_JS_TARGET}"),
             "--minify".to_string(),
         ],
     )?;
@@ -472,6 +475,17 @@ mod tests {
             );
         }
         assert!(resolve_build_stamp(None).unwrap().starts_with("V20"));
+    }
+
+    #[test]
+    fn javascript_target_matches_typescript_configuration() {
+        let config = std::fs::read_to_string(repo_root().join("ui/tsconfig.json")).unwrap();
+        let config: serde_json::Value = serde_json::from_str(&config).unwrap();
+        let options = &config["compilerOptions"];
+        assert_eq!(options["target"].as_str().unwrap().to_ascii_lowercase(), UI_JS_TARGET);
+        assert!(options["lib"].as_array().unwrap().iter().any(|lib| {
+            lib.as_str().is_some_and(|name| name.eq_ignore_ascii_case(UI_JS_TARGET))
+        }));
     }
 
     #[test]

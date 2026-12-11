@@ -171,8 +171,8 @@ the run.
 
 ## Build
 
-Install Node.js 22, Rust stable, Java 17, Android SDK platform 36/build-tools
-36.0.0, and the Android NDK. Set `ANDROID_HOME` and `NDK_HOME` to the SDK and
+Install Node.js 22.22.2 or newer in the Node 22 line, Rust stable, Java 25,
+Android SDK platform 37/build-tools 37.0.0, and the Android NDK. Set `ANDROID_HOME` and `NDK_HOME` to the SDK and
 NDK directories. From the repository root:
 
 ```sh
@@ -191,7 +191,9 @@ and ignored; the pinned Tauri CLI version is in `ui/package-lock.json` and
 invoked from `crates/sshboss-tauri` by `cargo xtask tauri`. The preparation script
 turns off Android backup so the app-private session key and settings are not
 silently included in Android backups. Generate a fresh project when changing
-Tauri CLI versions. The signed APK is the `universal` flavor Tauri's Gradle
+Tauri CLI versions. Tauri CLI 2.13.0 generates Gradle 9.9.2, Android Gradle
+Plugin 9.5.2 and Kotlin 2.2.10; keep the SDK and JDK in sync when upgrading it.
+The signed APK is the `universal` flavor Tauri's Gradle
 plugin defines for the requested ABIs:
 `crates/sshboss-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk`.
 

@@ -778,6 +778,9 @@ async fn test_checksum_fallback_supports_all_documented_algorithms() {
         );
     }
 
+    let error = sftp.checksum("not-a-digest", "/home/tester/fallback-checksum.bin").await.unwrap_err();
+    assert!(error.to_string().contains("Unsupported checksum algorithm"));
+
     sftp.remove_file("/home/tester/fallback-checksum.bin").await.unwrap();
     sftp.close().await.unwrap();
 }

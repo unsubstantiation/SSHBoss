@@ -30,7 +30,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "25"
 
       - uses: gradle/actions/setup-gradle@v6
 
@@ -93,6 +93,9 @@ jobs:
         run: |
           cargo xtask run-cargo-ci cargo xtask tauri android init --ci --skip-targets-install
           cargo xtask run-cargo-ci cargo xtask prepare-android-project
+
+      - name: Verify generated Android toolchain versions
+        run: bash .github/scripts/check-android-toolchain.sh
 
       - name: Build unsigned debug APK for both ABIs
         run: cargo xtask run-cargo-ci cargo xtask tauri android build --ci --debug --apk true --aab false --target aarch64 x86_64 --features native-shell
@@ -171,7 +174,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "25"
 
       - uses: gradle/actions/setup-gradle@v6
 
@@ -229,6 +232,9 @@ jobs:
         run: |
           ./target/debug/sshboss-xtask run-cargo-ci cargo xtask tauri android init --ci --skip-targets-install
           ./target/debug/sshboss-xtask run-cargo-ci cargo xtask prepare-android-project
+
+      - name: Verify generated Android toolchain versions
+        run: bash .github/scripts/check-android-toolchain.sh
 
       - name: Configure release signing
         env:
