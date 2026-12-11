@@ -554,22 +554,22 @@ impl ScriptInterpreter {
         self.should_exit
     }
 
-    pub(super) fn tr<'a>(&self, msg: &'a str) -> &'a str {
+    fn tr<'a>(&self, msg: &'a str) -> &'a str {
         translate(CatalogDomain::Cli, &self.cfg.locale, msg)
     }
 
-    pub(super) fn trp(&self, msg: &str, values: &[(&str, &str)]) -> String {
+    fn trp(&self, msg: &str, values: &[(&str, &str)]) -> String {
         translate_with(CatalogDomain::Cli, &self.cfg.locale, msg, values)
     }
 
-    pub(super) fn wrong_args(&self, cmd: &str, hint: &str) -> String {
+    fn wrong_args(&self, cmd: &str, hint: &str) -> String {
         self.trp(
             "Wrong arguments of '{command}' command. {hint}",
             &[("command", cmd), ("hint", hint)],
         )
     }
 
-    pub(super) fn remote_error(&self, operation: &str, path: &str, reason: &str) -> String {
+    fn remote_error(&self, operation: &str, path: &str, reason: &str) -> String {
         let op_tr = self.tr(operation);
         self.trp(
             "Cannot {operation} '{path}'. {reason}",
@@ -577,7 +577,7 @@ impl ScriptInterpreter {
         )
     }
 
-    pub(super) fn transfer_failed(&self, name: &str, reason: &str) -> String {
+    fn transfer_failed(&self, name: &str, reason: &str) -> String {
         self.trp(
             "Transfer of '{name}' failed. {reason}",
             &[("name", name), ("reason", reason)],
@@ -611,7 +611,7 @@ impl ScriptInterpreter {
         }
     }
 
-    pub(super) fn emit_error(&mut self, msg: &str) {
+    fn emit_error(&mut self, msg: &str) {
         if let Some(console) = self.console.clone() {
             console(&format!("{msg}\n"), true);
             self.logger.record_group_failure(msg);
@@ -624,7 +624,7 @@ impl ScriptInterpreter {
         self.errors += 1;
     }
 
-    pub(super) fn emit_status(&self, msg: &str) {
+    fn emit_status(&self, msg: &str) {
         if let Some(console) = self.console.as_ref() {
             if self.cfg.log_level >= 0 {
                 console(&format!("{msg}\n"), false);
@@ -639,7 +639,7 @@ impl ScriptInterpreter {
 
     /// Writes a command's normal output to whoever consumes it: the GUI's
     /// output panel when one is attached, otherwise stdout as before.
-    pub(super) fn out(&self, message: &str) {
+    fn out(&self, message: &str) {
         match self.console.as_ref() {
             Some(console) => console(&format!("{message}\n"), false),
             None => println!("{message}"),
@@ -647,7 +647,7 @@ impl ScriptInterpreter {
     }
 
     /// Writes an error line the same way, keeping it on the error channel.
-    pub(super) fn err(&self, message: &str) {
+    fn err(&self, message: &str) {
         match self.console.as_ref() {
             Some(console) => console(&format!("{message}\n"), true),
             None => eprintln!("{message}"),
@@ -656,7 +656,7 @@ impl ScriptInterpreter {
 
     /// A status line from a callback that runs while the interpreter's logger
     /// is borrowed: the same routing as `out`, without needing `&self`.
-    pub(super) fn status_to(console: Option<&ScriptConsoleSink>, message: &str) {
+    fn status_to(console: Option<&ScriptConsoleSink>, message: &str) {
         match console {
             Some(console) => console(&format!("{message}\n"), false),
             None => {
@@ -670,7 +670,7 @@ impl ScriptInterpreter {
     /// the terminal's own progress meter when not. A free function because
     /// the progress callback runs inside a `move` closure that must not hold
     /// the whole interpreter.
-    pub(super) fn progress_to(console: Option<&ScriptConsoleSink>, message: &str) {
+    fn progress_to(console: Option<&ScriptConsoleSink>, message: &str) {
         match console {
             Some(console) => console(message, false),
             None => {
@@ -681,7 +681,7 @@ impl ScriptInterpreter {
     }
 
     /// Writes part of a line (progress bars, prompts) with no trailing newline.
-    pub(super) fn out_raw(&self, message: &str) {
+    fn out_raw(&self, message: &str) {
         match self.console.as_ref() {
             Some(console) => console(message, false),
             None => {
@@ -692,7 +692,7 @@ impl ScriptInterpreter {
     }
 
     /// Writes part of a line to the error channel.
-    pub(super) fn err_raw(&self, message: &str) {
+    fn err_raw(&self, message: &str) {
         match self.console.as_ref() {
             Some(console) => console(message, true),
             None => {
@@ -702,20 +702,20 @@ impl ScriptInterpreter {
         }
     }
 
-    pub(super) fn is_interactive_confirm(&self) -> bool {
+    fn is_interactive_confirm(&self) -> bool {
         !self.cfg.server_mode
             && !self.cfg.batch_mode.is_non_interactive()
             && self.cfg.confirm
             && stdin_is_terminal()
     }
 
-    pub(super) fn is_interactive_auth(&self) -> bool {
+    fn is_interactive_auth(&self) -> bool {
         !self.cfg.server_mode
             && !self.cfg.batch_mode.is_non_interactive()
             && stdin_is_terminal()
     }
 
-    pub(super) fn apply_cli_defaults(&self, spec: &mut ParsedSiteSpec) -> Result<(), String> {
+    fn apply_cli_defaults(&self, spec: &mut ParsedSiteSpec) -> Result<(), String> {
         let d = &self.cfg.cli_defaults;
         if let Some(hk) = d.hostkey.as_deref().filter(|s| !s.is_empty()) {
             if spec.session.hostkey.is_empty() {
@@ -787,7 +787,7 @@ impl ScriptInterpreter {
         log_res
     }
 
-    pub(super) async fn open_slot_from_spec(&mut self, mut spec: ParsedSiteSpec) -> Result<(), String> {
+    async fn open_slot_from_spec(&mut self, mut spec: ParsedSiteSpec) -> Result<(), String> {
         if !spec.session.local_dir.is_empty() {
             let expanded = PathBuf::from(expand_tilde(&spec.session.local_dir));
             if expanded.is_dir() {
@@ -926,7 +926,7 @@ impl ScriptInterpreter {
         Ok(())
     }
 
-    pub(super) async fn open_desktop_slot_from_spec(&mut self, spec: ParsedSiteSpec) -> Result<(), String> {
+    async fn open_desktop_slot_from_spec(&mut self, spec: ParsedSiteSpec) -> Result<(), String> {
         use sshboss_platform::desktop::{launch_remote_desktop, DesktopTicket};
         use sshboss_proto::remote_desktop::{DesktopOptions, RemoteDesktopConnectConfig, RemoteDesktopKind, ticket_from_config};
 
@@ -1294,7 +1294,7 @@ impl ScriptInterpreter {
         Ok(())
     }
 
-    pub(super) fn active_slot(&self) -> Result<&ConnectedSlot, String> {
+    fn active_slot(&self) -> Result<&ConnectedSlot, String> {
         self.slots.get(self.active_slot).ok_or_else(|| {
             self.tr("Not connected. Use 'open' to connect to a site first.")
                 .to_string()
@@ -1441,7 +1441,7 @@ impl ScriptInterpreter {
         self.execute_line_with_mode(raw_line, literal).await
     }
 
-    pub(super) async fn execute_line_with_mode(&mut self, raw_line: &str, literal: bool) -> bool {
+    async fn execute_line_with_mode(&mut self, raw_line: &str, literal: bool) -> bool {
         let effective_line = if literal || self.cfg.server_mode {
             raw_line.to_string()
         } else {
