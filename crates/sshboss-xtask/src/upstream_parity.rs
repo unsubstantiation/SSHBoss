@@ -95,7 +95,23 @@ pub fn case_sources() -> BTreeMap<String, String> {
             "android-emulator",
             "crates/sshboss-xtask/src/android_emulator_cases.rs",
         ),
-        ("service", "crates/sshboss-service/src/service_tests.rs"),
+        ("service", "crates/sshboss-service/src/service_tests/mod.rs"),
+        (
+            "service-sessions",
+            "crates/sshboss-service/src/service_tests/sessions_vault_tests.rs",
+        ),
+        (
+            "service-live",
+            "crates/sshboss-service/src/service_tests/live_protocol_tests.rs",
+        ),
+        (
+            "service-saf-local",
+            "crates/sshboss-service/src/service_tests/saf_and_local_tests.rs",
+        ),
+        (
+            "service-remote-desktop",
+            "crates/sshboss-service/src/service_tests/remote_and_desktop_tests.rs",
+        ),
         ("service-monitor", "crates/sshboss-service/src/monitor.rs"),
         ("service-queue", "crates/sshboss-service/src/queue.rs"),
         ("gui-cli", "crates/sshboss-platform/src/cli_args.rs"),
@@ -1411,7 +1427,7 @@ pub fn plan_report(inventory: &Value, root: &Path) -> String {
     lines.extend([
         "## Cross-cutting release gate".into(),
         String::new(),
-        "Preserve Linux Makefile/CMake and packaging workflows, add positive and negative tests, report dependency skips, and update the ledger and generated reports. `cargo xtask check-upstream-parity --require-full` fails while any tracked gap remains. The normal checker validates consistency, not behavioral parity.".into(),
+        "Preserve Linux packaging workflows, add positive and negative tests, report dependency skips, and update the ledger and generated reports. `cargo xtask check-upstream-parity --require-full` fails while any tracked gap remains. The normal checker validates consistency, not behavioral parity.".into(),
         String::new(),
     ]);
     lines.join("\n")

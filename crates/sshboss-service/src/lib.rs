@@ -1,5 +1,4 @@
-#![allow(clippy::too_many_arguments)]
-#![allow(unused_variables, unused_imports, unused_mut, clippy::all)]
+#![allow(clippy::too_many_arguments, clippy::all)]
 //! Transport-neutral Commander backend service (`CommanderService`).
 //!
 //! `sshboss-tauri` (native Linux, Windows, and Android shell) routes every UI
@@ -4110,5 +4109,5 @@ impl Drop for GlobalReportTestScope {
 
 
 #[cfg(test)]
-#[path = "service_tests.rs"]
+#[path = "service_tests/mod.rs"]
 mod tests;

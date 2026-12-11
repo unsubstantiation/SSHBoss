@@ -75,7 +75,7 @@ not running.
 
 The token lives in a `0600` file in the user's configuration directory, so any
 process running as that user can read it. That is the same exposure the vault
-already has (see `docs/incomplete-feature-audit-9ad7bfc.md` §2.6): automation is
+already has: automation is
 a same-user facility, not a privilege boundary, and the channel is closed as soon
 as the window exits. A process that cannot read the file cannot use the channel
 and cannot tell whether it is there.

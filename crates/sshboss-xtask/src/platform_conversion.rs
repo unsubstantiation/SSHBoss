@@ -18,7 +18,7 @@ const SCAN_ROOTS: &[&str] = &[
     "tools",
     ".github",
 ];
-const SCAN_FILES: &[&str] = &["CMakeLists.txt", "readme.md"];
+const SCAN_FILES: &[&str] = &["readme.md"];
 const SKIP_DIRECTORIES: &[&str] = &[
     "build",
     "node_modules",
@@ -36,7 +36,7 @@ const TEXT_SUFFIXES: &[&str] = &[
     "c", "h", "cpp", "py", "psm1", "md", "txt", "json", "yml", "yaml", "mk", "in", "desktop",
     "svg", "rules",
 ];
-const EXTRA_TEXT_FILES: &[&str] = &["Makefile", "CMakeLists.txt", "rules", "sshboss-gui"];
+const EXTRA_TEXT_FILES: &[&str] = &["rules", "sshboss-gui"];
 const WINDOWS_FILE_SUFFIXES: &[&str] = &[
     "bat", "cmd", "sln", "vcxproj", "vcproj", "dsp", "dsw", "manifest",
 ];
@@ -55,11 +55,7 @@ pub const INSTALLED_FILES: &[&str] = &[
     "debian/sshboss.png",
     "debian/sshboss.svg",
 ];
-pub const INSTALLERS: &[(&str, &str)] = &[
-    ("make", "source/linux/Makefile"),
-    ("cmake", "CMakeLists.txt"),
-    ("debian", "debian/rules"),
-];
+pub const INSTALLERS: &[(&str, &str)] = &[("debian", "debian/rules")];
 const PREPOSITIONS: &[&str] = &["of", "to", "for", "on", "in", "at", "from", "with", "into"];
 
 fn upstream_product() -> String {
@@ -273,7 +269,6 @@ pub fn rule_scope(scope_name: &str, path: &Path, root: &Path) -> bool {
             relative.starts_with("debian/")
                 || relative.starts_with(".github/")
                 || INSTALLERS.iter().any(|(_, v)| *v == relative)
-                || relative == "CMakeLists.txt"
         }
         "docs" => relative.starts_with("docs/") || relative == "readme.md",
         _ => false,
@@ -934,7 +929,7 @@ mod tests {
         }
         let findings = check_installed_files(&fx.root);
         assert!(names(&findings).iter().any(|n| n == "install-layout"));
-        assert_eq!(findings.len(), INSTALLED_FILES.len() * 3);
+        assert_eq!(findings.len(), INSTALLED_FILES.len() * INSTALLERS.len());
     }
 
     #[test]

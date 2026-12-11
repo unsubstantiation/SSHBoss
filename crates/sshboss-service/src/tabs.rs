@@ -1,4 +1,4 @@
-#![allow(unused_variables, unused_imports, clippy::all)]
+#![allow(clippy::all)]
 //! Connection-pooled Commander tabs (`TabRuntime`), local-to-local tabs,
 //! session JSON <-> `ParsedSiteSpec` conversion, and SSH host-key challenges.
 

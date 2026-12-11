@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 //! Shared in-memory and loopback fixtures for SSHBoss's integration tests:
 //! `DavTestServer`, `S3TestServer`, `FtpTestServer`, `SftpTestServer`,
 //! `ProxyTestServer`, an in-memory mock SSH/SFTP/SCP server, and the TLS/SSH

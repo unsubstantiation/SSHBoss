@@ -110,7 +110,11 @@
           "engine-script-unit": "crates/sshboss-engine/src/script.rs - the script interpreter's own unit cases (the `console_sink_tests` module): the console sink and the option parsing, including `option ftpriskypublish` taking on/off, reading back and keeping its value on a refused input. No case is platform-gated, so the same cases run in the Windows and Android jobs. The option case is `option_ftpriskypublish_takes_on_and_off_and_reads_back`.",
           "i18n-plurals": "crates/sshboss-i18n/src/lib.rs - the catalog crate's own cases for the four shipped locales (de, en, es, fr): locale normalization across BCP-47 and POSIX variants, the CLI/GUI domain split, French zero singular rule, single-pass literal interpolation, placeholder and key parity across all four catalogs, and localized yes/no confirmation letters.",
           "engine-cross-language": "crates/sshboss-engine/tests/cross_language_sessions.rs - cross-language sessions.ini and base64 sessions.key fixture round-trip through NativeSecretVault and SessionStore, preserving encrypted site and jump-host passwords, host-key pins, escaped paths and protocol-specific fields.",
-          "proto-kdrive-image": "crates/sshboss-proto/src/kdrive_image.rs - KDrive compressed image header inspection (PNG IHDR and JPEG SOF/SOS), pure-Rust 8-bit PNG RGBA decoding across all five scanline filters, 32-bit BGRA and X11 1-bit cursor RGBA decoding, multi-chunk selection reassembly, and viewer JSON message contract validation."
+          "proto-kdrive-image": "crates/sshboss-proto/src/kdrive_image.rs - KDrive compressed image header inspection (PNG IHDR and JPEG SOF/SOS), pure-Rust 8-bit PNG RGBA decoding across all five scanline filters, 32-bit BGRA and X11 1-bit cursor RGBA decoding, multi-chunk selection reassembly, and viewer JSON message contract validation.",
+          "service-sessions": "crates/sshboss-service/src/service_tests/sessions_vault_tests.rs - session store, encrypted container, vault, backup/restore, and cross-OS interchange tests.",
+          "service-live": "crates/sshboss-service/src/service_tests/live_protocol_tests.rs - loopback protocol integration tests across SFTP, SCP, FTP, FTPS, WebDAV, S3, and proxy sessions.",
+          "service-saf-local": "crates/sshboss-service/src/service_tests/saf_and_local_tests.rs - Android SAF provider, local filesystem, symlink, drag-and-drop, and shell-upload tests.",
+          "service-remote-desktop": "crates/sshboss-service/src/service_tests/remote_and_desktop_tests.rs - remote operations, transfer queue, synchronize, editor, search, terminal, X2Go, monitor, and automation tests."
         },
         "not_runnable": {
           "platform-windows-acl": "Windows-only suite (`#[cfg(target_os = \"windows\")]`); no Linux step can execute it"
@@ -186,7 +190,11 @@
           "engine-script-unit": "crates/sshboss-engine/src/script.rs - the script interpreter's own unit cases (the `console_sink_tests` module): the console sink and the option parsing, including `option ftpriskypublish` taking on/off, reading back and keeping its value on a refused input. No case is platform-gated, so the same cases run in the Windows and Android jobs. The option case is `option_ftpriskypublish_takes_on_and_off_and_reads_back`.",
           "i18n-plurals": "crates/sshboss-i18n/src/lib.rs - the catalog crate's own cases for the four shipped locales (de, en, es, fr): locale normalization across BCP-47 and POSIX variants, the CLI/GUI domain split, French zero singular rule, single-pass literal interpolation, placeholder and key parity across all four catalogs, and localized yes/no confirmation letters.",
           "engine-cross-language": "crates/sshboss-engine/tests/cross_language_sessions.rs - cross-language sessions.ini and base64 sessions.key fixture round-trip through NativeSecretVault and SessionStore, preserving encrypted site and jump-host passwords, host-key pins, escaped paths and protocol-specific fields.",
-          "proto-kdrive-image": "crates/sshboss-proto/src/kdrive_image.rs - KDrive compressed image header inspection (PNG IHDR and JPEG SOF/SOS), pure-Rust 8-bit PNG RGBA decoding across all five scanline filters, 32-bit BGRA and X11 1-bit cursor RGBA decoding, multi-chunk selection reassembly, and viewer JSON message contract validation."
+          "proto-kdrive-image": "crates/sshboss-proto/src/kdrive_image.rs - KDrive compressed image header inspection (PNG IHDR and JPEG SOF/SOS), pure-Rust 8-bit PNG RGBA decoding across all five scanline filters, 32-bit BGRA and X11 1-bit cursor RGBA decoding, multi-chunk selection reassembly, and viewer JSON message contract validation.",
+          "service-sessions": "crates/sshboss-service/src/service_tests/sessions_vault_tests.rs - session store, encrypted container, vault, backup/restore, and cross-OS interchange tests run in `cargo test --workspace`.",
+          "service-live": "crates/sshboss-service/src/service_tests/live_protocol_tests.rs - cross-platform WebDAV, proxy, and loopback protocol tests run in `cargo test --workspace`; Linux-gated fixture cases skip on Windows.",
+          "service-saf-local": "crates/sshboss-service/src/service_tests/saf_and_local_tests.rs - local filesystem, SAF provider unit cases, drag-and-drop, and shell-upload tests run in `cargo test --workspace`.",
+          "service-remote-desktop": "crates/sshboss-service/src/service_tests/remote_and_desktop_tests.rs - remote operations, transfer queue, synchronize, editor, search, monitor, and automation tests run in `cargo test --workspace`."
         },
         "not_runnable": {
           "engine-kerberos": "Linux-only: the test file is `#![cfg(target_os = \"linux\")]`, so it compiles to zero tests in the Windows job's `cargo test --workspace`, and no Windows step builds the KDC and privileged sshd fixture the case needs",
@@ -265,7 +273,11 @@
           "engine-script-unit": "crates/sshboss-engine/src/script.rs - the script interpreter's own unit cases (the `console_sink_tests` module): the console sink and the option parsing, including `option ftpriskypublish` taking on/off, reading back and keeping its value on a refused input. No case is platform-gated, so the same cases run in the Windows and Android jobs. The option case is `option_ftpriskypublish_takes_on_and_off_and_reads_back`.",
           "i18n-plurals": "crates/sshboss-i18n/src/lib.rs - the catalog crate's own cases for the four shipped locales (de, en, es, fr): locale normalization across BCP-47 and POSIX variants, the CLI/GUI domain split, French zero singular rule, single-pass literal interpolation, placeholder and key parity across all four catalogs, and localized yes/no confirmation letters. Runs in the job's Linux host step alongside the platform crate; it does not prove the Android runtime behaves like it.",
           "engine-cross-language": "crates/sshboss-engine/tests/cross_language_sessions.rs - cross-language sessions.ini and base64 sessions.key fixture round-trip through NativeSecretVault and SessionStore, preserving encrypted site and jump-host passwords, host-key pins, escaped paths and protocol-specific fields.",
-          "proto-kdrive-image": "crates/sshboss-proto/src/kdrive_image.rs - KDrive compressed image header inspection (PNG IHDR and JPEG SOF/SOS), pure-Rust 8-bit PNG RGBA decoding across all five scanline filters, 32-bit BGRA and X11 1-bit cursor RGBA decoding, multi-chunk selection reassembly, and viewer JSON message contract validation."
+          "proto-kdrive-image": "crates/sshboss-proto/src/kdrive_image.rs - KDrive compressed image header inspection (PNG IHDR and JPEG SOF/SOS), pure-Rust 8-bit PNG RGBA decoding across all five scanline filters, 32-bit BGRA and X11 1-bit cursor RGBA decoding, multi-chunk selection reassembly, and viewer JSON message contract validation.",
+          "service-sessions": "crates/sshboss-service/src/service_tests/sessions_vault_tests.rs - host-side session/vault/backup tests run on the Android job's Linux host; installed-app dispatch is covered by android-emulator.",
+          "service-live": "crates/sshboss-service/src/service_tests/live_protocol_tests.rs - host-side protocol integration tests (`--skip live_`); installed-app dispatch is covered by android-emulator.",
+          "service-saf-local": "crates/sshboss-service/src/service_tests/saf_and_local_tests.rs - host-side SAF/local unit cases run on the Android job's Linux host; installed-app dispatch is covered by android-emulator.",
+          "service-remote-desktop": "crates/sshboss-service/src/service_tests/remote_and_desktop_tests.rs - host-side remote/queue/editor/automation tests run on the Android job's Linux host; installed-app dispatch is covered by android-emulator."
         },
         "not_runnable": {
           "engine-kerberos": "the case is #[ignore]d and only cargo xtask live-kerberos-ci runs it, after building a KDC and a privileged sshd; no Android step does, so the Android job's `cargo test -p sshboss-engine` compiles the file and skips the case, and a device has no realm to talk to",
@@ -278,7 +290,11 @@
           "service": "the service suite's own cases include the desktop hosts' (the Linux-only ones are not a device's); the Android build's own dispatch is driven by the emulator smoke instead",
           "shell-bridge": "android-build.yml runs `cargo test -p sshboss-platform -p sshboss-proto -p sshboss-engine -p sshboss-terminal -p sshboss-service` only; the shell crate's own cases execute on the desktop hosts, and the installed app's dispatch path is the emulator smoke's evidence",
           "translation-tests": "locale-catalog check; no Android step runs it",
-          "wayland-compatibility": "Linux display-server guard; no Android step runs it"
+          "wayland-compatibility": "Linux display-server guard; no Android step runs it",
+          "service-sessions": "the service suite's own cases include the desktop hosts' (the Linux-only ones are not a device's); the Android build's own dispatch is driven by the emulator smoke instead",
+          "service-live": "the service suite's own cases include the desktop hosts' (the Linux-only ones are not a device's); the Android build's own dispatch is driven by the emulator smoke instead",
+          "service-saf-local": "the service suite's own cases include the desktop hosts' (the Linux-only ones are not a device's); the Android build's own dispatch is driven by the emulator smoke instead",
+          "service-remote-desktop": "the service suite's own cases include the desktop hosts' (the Linux-only ones are not a device's); the Android build's own dispatch is driven by the emulator smoke instead"
         }
       }
     }
@@ -1199,7 +1215,7 @@
     {
       "name": "Desktop integration",
       "status": "partial",
-      "notes": "The GUI can review pasted or desktop-launched session URLs. The Debian desktop entry advertises transfer URI handlers, Windows has opt-in per-user handler registration, and the native launcher delivers a URL in memory to the primary window for explicit review. Live desktop behavior requires separate validation; a launcher/core lookup is not part of the GUI-only distribution (desktop.launcher-prefix records that decision), and menu discovery and scheme selection from a custom prefix belong to platform.make-linux, platform.cmake-linux and desktop.scheme-handlers. Local and remote pane desktop drops are tested using browser API fixtures, and a display-session decision that ignores Wayland is refused by the compatibility check. File-manager integration is per-user opt-in and, since the audit's A3 item, reachable: 'sshboss-gui --install-shell-integration' writes 'Upload with SSHBoss' actions for Dolphin, GNOME Files and Nemo, or the Explorer Send To shortcut on Windows, which hold a validated selection for the Commander's confirmation dialog instead of transferring anything; the shipped binary now reads its own command line (it did not, so none of this could run), and both desktop CI jobs drive the built binary through install, upload and uninstall. Covered by the runnable gui, gui-cli, gui-shell-actions, gui-shell-definitions, service, ui-transport, platform-linux, android-emulator and wayland-compatibility cases; real browser/desktop combinations and a live compositor still need acceptance validation, which no fixture here certifies.",
+      "notes": "The GUI can review pasted or desktop-launched session URLs. The Debian desktop entry advertises transfer URI handlers, Windows has opt-in per-user handler registration, and the native launcher delivers a URL in memory to the primary window for explicit review. Live desktop behavior requires separate validation; a launcher/core lookup is not part of the GUI-only distribution (desktop.launcher-prefix records that decision), and menu discovery and scheme selection from a custom prefix belong to platform.linux-prefix-install and desktop.scheme-handlers. Local and remote pane desktop drops are tested using browser API fixtures, and a display-session decision that ignores Wayland is refused by the compatibility check. File-manager integration is per-user opt-in and, since the audit's A3 item, reachable: 'sshboss-gui --install-shell-integration' writes 'Upload with SSHBoss' actions for Dolphin, GNOME Files and Nemo, or the Explorer Send To shortcut on Windows, which hold a validated selection for the Commander's confirmation dialog instead of transferring anything; the shipped binary now reads its own command line (it did not, so none of this could run), and both desktop CI jobs drive the built binary through install, upload and uninstall. Covered by the runnable gui, gui-cli, gui-shell-actions, gui-shell-definitions, service, ui-transport, platform-linux, android-emulator and wayland-compatibility cases; real browser/desktop combinations and a live compositor still need acceptance validation, which no fixture here certifies.",
       "verified_on": {
         "linux": [
           "gui-cli",
@@ -1241,7 +1257,7 @@
     {
       "name": "Packaging/platforms",
       "status": "partial",
-      "notes": "Linux-only build and packaging across source/linux/Makefile (including DESTDIR/PREFIX install), CMakeLists.txt/CTest, and Debian packaging files, with PREFIX and DESTDIR install staging, POSIX runtime services, the embedded terminal's screen, display-session detection for Wayland and X11, and inotify file events, covered by the runnable gui-distribution, terminal, service-terminal, engine-watcher, engine-sftp, engine-script, engine-sync, platform-linux, platform-saf, platform-signals, platform-conversion, service, service-share, shell-bridge, gui, ui-transport, proto-ssh and wayland-compatibility cases. A separate PREFIX/bin core to look up is not part of the GUI-only distribution (platform.prefix-lookup records that decision), and the retired console entry point is named in platform.terminal-and-console, whose evidence is the shipped embedded terminal. (live-dav and script need a `sshboss` binary this repo does not build; unit has no build target and cannot be compiled; the retired GUI harness fails against the shipped service; see the suite registry. This area is partial until runnable evidence exists.)",
+      "notes": "Linux-only build and packaging across cargo xtask install-linux (including DESTDIR/PREFIX install) and Debian packaging files, with PREFIX and DESTDIR install staging, POSIX runtime services, the embedded terminal's screen, display-session detection for Wayland and X11, and inotify file events, covered by the runnable gui-distribution, terminal, service-terminal, engine-watcher, engine-sftp, engine-script, engine-sync, platform-linux, platform-saf, platform-signals, platform-conversion, service, service-share, shell-bridge, gui, ui-transport, proto-ssh and wayland-compatibility cases. A separate PREFIX/bin core to look up is not part of the GUI-only distribution (platform.prefix-lookup records that decision), and the retired console entry point is named in platform.terminal-and-console, whose evidence is the shipped embedded terminal. (live-dav and script need a `sshboss` binary this repo does not build; unit has no build target and cannot be compiled; the retired GUI harness fails against the shipped service; see the suite registry. This area is partial until runnable evidence exists.)",
       "verified_on": {
         "linux": [
           "platform-linux",
@@ -1260,7 +1276,7 @@
           "platform-linux"
         ]
       },
-      "gap": "platform.cmake-linux, platform.conversion-completeness, platform.debian-package, platform.linux-file-events, platform.make-linux, platform.posix-runtime-services, platform.prefix-lookup, and platform.terminal-and-console in this area are partial for lack of runnable evidence; runnable residue in this area is wayland-compatibility."
+      "gap": "platform.conversion-completeness, platform.debian-package, platform.linux-file-events, platform.linux-prefix-install, platform.posix-runtime-services, platform.prefix-lookup, and platform.terminal-and-console in this area are partial for lack of runnable evidence; runnable residue in this area is wayland-compatibility."
     }
   ],
   "sshboss_additions": [
@@ -2573,9 +2589,6 @@
           "s3_version_verified_resume_uses_version_scoped_checkpoint",
           "webdav_conditional_downloads_reject_unconfirmed_response_etags"
         ],
-        "service": [
-          "sftp_resume_requires_explicit_per_request_risk_approval"
-        ],
         "gui": [
           "best-effort resume refusal does not retry",
           "best-effort resume approval is explicit",
@@ -2586,6 +2599,9 @@
         "android-emulator": [
           "verifyAndroidWebDavResumeRefusals",
           "verifyAndroidSftpResume"
+        ],
+        "service-live": [
+          "sftp_resume_requires_explicit_per_request_risk_approval"
         ]
       },
       "verified_on": {
@@ -2593,14 +2609,14 @@
           "engine-sftp",
           "engine-ftp-ascii",
           "engine-conditional-resume",
-          "service",
+          "service-live",
           "gui"
         ],
         "windows": [
           "engine-sftp",
           "engine-ftp-ascii",
           "engine-conditional-resume",
-          "service"
+          "service-live"
         ],
         "android": [
           "android-emulator",
@@ -2746,12 +2762,6 @@
           "test_preset_describes_a_smart_resume",
           "test_transfer_preset_drives_ascii_and_loads_with_the_site_over_webdav"
         ],
-        "service": [
-          "transfer_presets_fail_closed_on_corrupt_store_and_missing_site_preset",
-          "selected_transfer_preset_filters_queued_files",
-          "automatic_transfer_presets_match_each_file_and_session",
-          "preferences_keep_the_permission_mode_and_the_directory_timestamps"
-        ],
         "gui": [
           "manual preset opt-out sends off to the backend",
           "manual preset opt-out survives reloading presets",
@@ -2765,17 +2775,23 @@
         ],
         "android-emulator": [
           "verifyAndroidTransferPreset"
+        ],
+        "service-remote-desktop": [
+          "transfer_presets_fail_closed_on_corrupt_store_and_missing_site_preset",
+          "selected_transfer_preset_filters_queued_files",
+          "automatic_transfer_presets_match_each_file_and_session",
+          "preferences_keep_the_permission_mode_and_the_directory_timestamps"
         ]
       },
       "verified_on": {
         "linux": [
           "engine-script",
-          "service",
+          "service-remote-desktop",
           "gui"
         ],
         "windows": [
           "engine-script",
-          "service",
+          "service-remote-desktop",
           "gui"
         ],
         "android": [
@@ -2802,25 +2818,33 @@
         "gui": [
           "prioritizeTask posts to /api/queue/priority"
         ],
-        "service": [
-          "queue_priority_reorders_queued_tasks_and_refuses_the_rest",
-          "queue_cancel_cleanup_failure_remains_visible_and_cannot_retry_partial_stage",
-          "drop_batch_isolation_saf_source_uri_and_external_editor_close_and_teardown",
-          "live_sftp_queued_download_retries_on_the_reconnected_session"
-        ],
         "service-queue": [
           "a_reconnect_rebinds_every_side_of_the_tabs_jobs"
+        ],
+        "service-live": [
+          "live_sftp_queued_download_retries_on_the_reconnected_session"
+        ],
+        "service-remote-desktop": [
+          "queue_priority_reorders_queued_tasks_and_refuses_the_rest",
+          "queue_cancel_cleanup_failure_remains_visible_and_cannot_retry_partial_stage"
+        ],
+        "service-saf-local": [
+          "drop_batch_isolation_saf_source_uri_and_external_editor_close_and_teardown"
         ]
       },
       "verified_on": {
         "linux": [
           "gui",
-          "service",
+          "service-live",
+          "service-remote-desktop",
+          "service-saf-local",
           "service-queue"
         ],
         "windows": [
           "gui",
-          "service",
+          "service-live",
+          "service-remote-desktop",
+          "service-saf-local",
           "service-queue"
         ],
         "android": [
@@ -2887,6 +2911,10 @@
           "test_synchronize_conflict_policy_and_keepuptodate",
           "test_synchronize_filemask_prunes_excluded_subtrees"
         ],
+        "android-emulator": [
+          "verifyAndroidGrantedSafSync",
+          "verifyAndroidGrantedSafNestedSync"
+        ],
         "service": [
           "live_webdav_sync_encoding_and_interrupted_delete",
           "saf_sync_preview_and_run_moves_bytes_both_ways",
@@ -2895,10 +2923,6 @@
           "sync_preview_refuses_windows_case_aliases_before_deletion",
           "a_synchronize_acknowledgement_follows_the_guards_scheme_list",
           "a_gui_synchronize_over_sftp_is_acknowledged_once_then_publishes_through_the_guard"
-        ],
-        "android-emulator": [
-          "verifyAndroidGrantedSafSync",
-          "verifyAndroidGrantedSafNestedSync"
         ]
       },
       "verified_on": {
@@ -3129,25 +3153,29 @@
           "Site Manager filter narrows #siteList by host/name",
           "fillSiteForm displays Last connected timestamp when last_used is present"
         ],
-        "service": [
-          "touch_local_copy_session_rename_workspaces_sync_perms_and_cleanup_work",
-          "dual_local_sync_s3_restore_dav_property_remove_and_last_used_round_trip"
-        ],
         "android-emulator": [
           "verifyAndroidSiteManager",
           "verifyAndroidKeySessionRoundTrip",
           "verifyAndroidVaultRestart"
+        ],
+        "service-live": [
+          "dual_local_sync_s3_restore_dav_property_remove_and_last_used_round_trip"
+        ],
+        "service-saf-local": [
+          "touch_local_copy_session_rename_workspaces_sync_perms_and_cleanup_work"
         ]
       },
       "verified_on": {
         "linux": [
           "engine-script",
-          "service",
+          "service-live",
+          "service-saf-local",
           "gui"
         ],
         "windows": [
           "engine-script",
-          "service",
+          "service-live",
+          "service-saf-local",
           "gui"
         ],
         "android": [
@@ -3182,12 +3210,6 @@
           "a_private_dir_carries_only_the_owner_ace",
           "locking_a_private_dir_twice_changes_nothing"
         ],
-        "service": [
-          "a_leftover_decrypted_key_is_reported_once_in_the_user_log",
-          "saved_site_vault_reopens_and_rejects_wrong_password_and_tampering",
-          "sessions_save_round_trip_stores_and_reports_the_key_password",
-          "vault_migrates_and_encrypts_full_session_and_reconnect_state"
-        ],
         "android-emulator": [
           "verifyAndroidVaultRestart",
           "verifyAndroidVaultTampering"
@@ -3198,25 +3220,36 @@
         ],
         "engine-cross-language": [
           "python_and_cpp_sessions_ini_opens_and_round_trips_in_rust"
+        ],
+        "service-remote-desktop": [
+          "a_leftover_decrypted_key_is_reported_once_in_the_user_log",
+          "sessions_save_round_trip_stores_and_reports_the_key_password"
+        ],
+        "service-sessions": [
+          "saved_site_vault_reopens_and_rejects_wrong_password_and_tampering",
+          "vault_migrates_and_encrypts_full_session_and_reconnect_state"
         ]
       },
       "verified_on": {
         "linux": [
           "engine-vault-material",
           "engine-cross-language",
-          "service"
+          "service-remote-desktop",
+          "service-sessions"
         ],
         "windows": [
           "engine-vault-material",
           "engine-cross-language",
           "platform-windows-acl",
-          "service"
+          "service-remote-desktop",
+          "service-sessions"
         ],
         "android": [
           "android-emulator",
           "engine-vault-material",
           "engine-cross-language",
-          "service"
+          "service-remote-desktop",
+          "service-sessions"
         ]
       },
       "gap": "Linux and Windows host tests cover vault sealing, reopen, wrong-password and tamper refusal and preservation, migration, and redaction. The Android emulator covers setup, lock, restart, wrong-password refusal, Keystore wrapping, separate key and site-store corruption refusals with file preservation, and saved-site credential recovery. Physical-device behavior remains unverified; legacy `sessions.ini` / `sessions.key` round-trip compatibility is covered at the Rust engine level (`engine-cross-language`), while the retired CLI `live-sftp` suite has been removed. The stage-material report is pinned by two cases that run in every job - `material_that_cannot_be_removed_is_kept_for_the_service_to_report` records a path that cannot be removed once with its reason and shows that taking the record empties it, and `a_leftover_decrypted_key_is_reported_once_in_the_user_log` turns one into a single error-level line naming the file. Until these keys existed no row could cite either file, which is why this paragraph used to say the report had run nowhere. What they cannot pin is a filesystem refusing a removal it is entitled to make on a real host, or that a user sees the line before the 500-entry ring moves on. `a_stage_dropped_without_a_coordinator_still_removes_its_material` runs too, and retargets the stage root under a regular file to make the coordinator fail because no runner can make the real one unreadable; what it cannot pin is a tampered `.coordinator.lock` on a host that is actually being attacked.",
@@ -3273,12 +3306,12 @@
           "invalid_proxy_policy_does_not_silently_choose_bypass_or_default_port",
           "proxy_bypass_uses_real_loopback_and_actual_jump_endpoint"
         ],
+        "engine-sftp": [
+          "test_an_sftp_session_runs_through_a_local_command_proxy"
+        ],
         "service": [
           "live_proxy_sessions_are_carried_through_socks4_and_socks4a",
           "live_proxy_sessions_are_carried_through_socks5_and_http_connect"
-        ],
-        "engine-sftp": [
-          "test_an_sftp_session_runs_through_a_local_command_proxy"
         ]
       },
       "verified_on": {
@@ -3330,7 +3363,7 @@
           "mosh_raw_settings_and_direct_udp_constraints_validate_cleanly",
           "a_davs_site_connects_through_the_ca_directory_and_file_raw_settings"
         ],
-        "service": [
+        "service-live": [
           "live_sftp_session_connects_with_the_client_key_raw_setting_in_force"
         ]
       },
@@ -3338,7 +3371,7 @@
         "linux": [
           "engine-script",
           "engine-url-raw",
-          "service"
+          "service-live"
         ],
         "windows": [
           "engine-script",
@@ -3371,18 +3404,18 @@
           "site manager renders folder header for slash-delimited site",
           "deleting a site folder posts folder:true"
         ],
-        "service": [
+        "service-sessions": [
           "session_folder_deletion_keeps_same_named_site_and_other_folders"
         ]
       },
       "verified_on": {
         "linux": [
           "gui",
-          "service"
+          "service-sessions"
         ],
         "windows": [
           "gui",
-          "service"
+          "service-sessions"
         ],
         "android": [
           "gui"
@@ -3693,7 +3726,7 @@
           "local_forward_relay_is_not_an_open_proxy",
           "tunnel_spec_parser_enforces_strict_ports_and_ipv6_brackets"
         ],
-        "service": [
+        "service-remote-desktop": [
           "copied_session_preserves_secrets_and_blocks_tunnel_key_deletion"
         ]
       },
@@ -3701,12 +3734,12 @@
         "linux": [
           "gui",
           "proto-tunnel",
-          "service"
+          "service-remote-desktop"
         ],
         "windows": [
           "gui",
           "proto-tunnel",
-          "service"
+          "service-remote-desktop"
         ],
         "android": [
           "gui",
@@ -3790,7 +3823,7 @@
         "crates/sshboss-service/src/lib.rs"
       ],
       "checks": {
-        "service": [
+        "service-remote-desktop": [
           "native_account_endpoints_do_not_enable_account_isolation"
         ]
       },
@@ -3800,10 +3833,10 @@
       ],
       "verified_on": {
         "linux": [
-          "service"
+          "service-remote-desktop"
         ],
         "windows": [
-          "service"
+          "service-remote-desktop"
         ]
       }
     },
@@ -3822,19 +3855,23 @@
           "boot listed the remote pane",
           "function-key strip exposes all ten Commander actions"
         ],
-        "service": [
-          "service_dispatches_status_roots_sessions_and_importers",
+        "service-remote-desktop": [
           "workspace_round_trip_and_unavailable_actions_fail_closed"
+        ],
+        "service-sessions": [
+          "service_dispatches_status_roots_sessions_and_importers"
         ]
       },
       "verified_on": {
         "linux": [
           "gui",
-          "service"
+          "service-remote-desktop",
+          "service-sessions"
         ],
         "windows": [
           "gui",
-          "service"
+          "service-remote-desktop",
+          "service-sessions"
         ],
         "android": [
           "gui"
@@ -3891,28 +3928,32 @@
           "a mirror is one-way",
           "the mirror choice reaches the backend"
         ],
-        "service": [
-          "search_and_sync_refuse_unsafe_server_entries_and_bound_remote_reads",
-          "unsupported_operations_never_report_success_or_write_files"
-        ],
         "engine-sync": [
           "unsafe_sync_entry_names_are_refused",
           "an_unreported_timestamp_is_not_the_epoch_in_a_bidirectional_plan"
         ],
         "engine-sftp": [
           "test_synchronize_conflict_policy_and_keepuptodate"
+        ],
+        "service": [
+          "search_and_sync_refuse_unsafe_server_entries_and_bound_remote_reads"
+        ],
+        "service-remote-desktop": [
+          "unsupported_operations_never_report_success_or_write_files"
         ]
       },
       "verified_on": {
         "linux": [
           "gui",
           "service",
+          "service-remote-desktop",
           "engine-sync",
           "engine-sftp"
         ],
         "windows": [
           "gui",
           "service",
+          "service-remote-desktop",
           "engine-sync",
           "engine-sftp"
         ],
@@ -3966,18 +4007,18 @@
           "Escape cancels the drag and queues nothing",
           "a same-pane drop does not queue anything"
         ],
-        "service": [
+        "service-saf-local": [
           "local_file_copy_is_queued_and_conflicts_are_not_overwritten"
         ]
       },
       "verified_on": {
         "linux": [
           "gui",
-          "service"
+          "service-saf-local"
         ],
         "windows": [
           "gui",
-          "service"
+          "service-saf-local"
         ],
         "android": [
           "gui"
@@ -3997,19 +4038,23 @@
         "gui": [
           "desktop file bytes are queued for remote upload"
         ],
-        "service": [
-          "desktop_drops_are_saved_by_the_same_endpoint_in_every_app",
+        "service-remote-desktop": [
+          "desktop_drops_are_saved_by_the_same_endpoint_in_every_app"
+        ],
+        "service-saf-local": [
           "drop_staging_preserves_protocol_refusals_without_orphaning_batch"
         ]
       },
       "verified_on": {
         "linux": [
           "gui",
-          "service"
+          "service-remote-desktop",
+          "service-saf-local"
         ],
         "windows": [
           "gui",
-          "service"
+          "service-remote-desktop",
+          "service-saf-local"
         ],
         "android": [
           "gui"
@@ -4038,15 +4083,17 @@
         "ui-transport": [
           "an operating-system drop names paths once and the queue answers once"
         ],
-        "service": [
-          "a_native_window_drop_names_paths_and_the_backend_reads_them",
-          "drop_staging_bounds_search_filters_custom_prompts_and_bookmark_reorder"
-        ],
         "android-emulator": [
           "verifyAndroidGrantedSafEditing"
         ],
         "shell-bridge": [
           "a_refused_drop_hand_off_is_reported_with_the_count_and_the_reason_and_never_a_path"
+        ],
+        "service-remote-desktop": [
+          "a_native_window_drop_names_paths_and_the_backend_reads_them"
+        ],
+        "service-saf-local": [
+          "drop_staging_bounds_search_filters_custom_prompts_and_bookmark_reorder"
         ]
       },
       "gap": "Real desktop OS drag delivery, Android share-sheet resolution and SEND_MULTIPLE, upload conflict behavior, files larger than memory and physical devices remain unverified. The hand-off failing has a case since audit 32e1974 (N7): the delivery and its warning are one function that takes the emit as an argument, and `a_refused_drop_hand_off_is_reported_with_the_count_and_the_reason_and_never_a_path` refuses it - the warning names the count and the reason and never a path, and a willing emit receives the lossy paths with the position (`shell-bridge`, Linux and Windows); no run has made a real webview refuse one, and no desktop run has dragged anything into a real window. Whether a failed drop should be recoverable rather than reported - through the pending shell-upload manifest the file-manager action already uses, which would lose the pane the user aimed at, or through a retry - is an open decision and not a small one. The share hand-off is not transactional or exactly once; local and SAF drop copies may buffer complete files.",
@@ -4059,11 +4106,13 @@
         "linux": [
           "gui",
           "ui-transport",
-          "service",
+          "service-remote-desktop",
+          "service-saf-local",
           "shell-bridge"
         ],
         "windows": [
-          "service",
+          "service-remote-desktop",
+          "service-saf-local",
           "shell-bridge"
         ],
         "android": [
@@ -4086,19 +4135,23 @@
           "desktop folders and empty subfolders are queued in order",
           "file system handles retain the directory of their file"
         ],
-        "service": [
-          "desktop_drops_are_saved_by_the_same_endpoint_in_every_app",
+        "service-remote-desktop": [
+          "desktop_drops_are_saved_by_the_same_endpoint_in_every_app"
+        ],
+        "service-saf-local": [
           "drop_batch_isolation_saf_source_uri_and_external_editor_close_and_teardown"
         ]
       },
       "verified_on": {
         "linux": [
           "gui",
-          "service"
+          "service-remote-desktop",
+          "service-saf-local"
         ],
         "windows": [
           "gui",
-          "service"
+          "service-remote-desktop",
+          "service-saf-local"
         ],
         "android": [
           "gui"
@@ -4120,19 +4173,23 @@
           "file system handles retain the directory of their file",
           "dropping a folder on the local pane calls /api/local/drop-dir and /api/local/drop"
         ],
-        "service": [
-          "desktop_drops_are_saved_by_the_same_endpoint_in_every_app",
+        "service-remote-desktop": [
+          "desktop_drops_are_saved_by_the_same_endpoint_in_every_app"
+        ],
+        "service-saf-local": [
           "drop_batch_isolation_saf_source_uri_and_external_editor_close_and_teardown"
         ]
       },
       "verified_on": {
         "linux": [
           "gui",
-          "service"
+          "service-remote-desktop",
+          "service-saf-local"
         ],
         "windows": [
           "gui",
-          "service"
+          "service-remote-desktop",
+          "service-saf-local"
         ],
         "android": [
           "gui"
@@ -4152,7 +4209,7 @@
         "gui": [
           "dropping a folder on the local pane calls /api/local/drop-dir and /api/local/drop"
         ],
-        "service": [
+        "service-remote-desktop": [
           "desktop_drops_are_saved_by_the_same_endpoint_in_every_app",
           "a_native_window_drop_names_paths_and_the_backend_reads_them"
         ]
@@ -4160,11 +4217,11 @@
       "verified_on": {
         "linux": [
           "gui",
-          "service"
+          "service-remote-desktop"
         ],
         "windows": [
           "gui",
-          "service"
+          "service-remote-desktop"
         ],
         "android": [
           "gui"
@@ -4193,10 +4250,6 @@
           "customTemplateNamesFile distinguishes interactive prompts from !* and !. file tokens",
           "runCustomCommand prompts for !?label?default! and posts prompt_values without requiring file selection"
         ],
-        "service": [
-          "the_custom_command_run_button_answers_for_each_selected_file",
-          "drop_staging_bounds_search_filters_custom_prompts_and_bookmark_reorder"
-        ],
         "service-commands": [
           "a_hostile_name_stays_one_operand_of_the_command_line",
           "the_group_placeholder_quotes_every_member",
@@ -4206,17 +4259,25 @@
           "every_shipped_template_is_a_command_the_interpreter_knows",
           "a_side_mismatch_is_refused_rather_than_guessed",
           "a_saved_template_is_the_one_that_runs"
+        ],
+        "service-remote-desktop": [
+          "the_custom_command_run_button_answers_for_each_selected_file"
+        ],
+        "service-saf-local": [
+          "drop_staging_bounds_search_filters_custom_prompts_and_bookmark_reorder"
         ]
       },
       "verified_on": {
         "linux": [
           "gui",
-          "service",
+          "service-remote-desktop",
+          "service-saf-local",
           "service-commands"
         ],
         "windows": [
           "gui",
-          "service",
+          "service-remote-desktop",
+          "service-saf-local",
           "service-commands"
         ],
         "android": [
@@ -4241,23 +4302,23 @@
           "the editor mounts with line numbers and a code surface",
           "Ctrl+S in the editor saves the file"
         ],
-        "service": [
-          "editor_conditional_versions_refuse_stale_recreated_weak_and_unsupported_replacements",
-          "editor_create_only_refuses_racing_destination_and_deleted_original"
-        ],
         "engine-editor": [
           "edit_monitor_refuses_to_overwrite_a_file_that_changed_on_the_server"
+        ],
+        "service-remote-desktop": [
+          "editor_conditional_versions_refuse_stale_recreated_weak_and_unsupported_replacements",
+          "editor_create_only_refuses_racing_destination_and_deleted_original"
         ]
       },
       "verified_on": {
         "linux": [
           "gui",
-          "service",
+          "service-remote-desktop",
           "engine-editor"
         ],
         "windows": [
           "gui",
-          "service"
+          "service-remote-desktop"
         ],
         "android": [
           "gui",
@@ -4281,23 +4342,27 @@
           "the editor mounts with line numbers and a code surface",
           "Ctrl+S in the editor saves the file"
         ],
-        "service": [
-          "local_and_dual_local_navigation_editor_conflict_rename_overwrite_and_backup_save_dir",
-          "saf_editor_reads_and_saves_through_the_bridge"
-        ],
         "ui-editor": [
           "SSHBossEditor mounts, reports initial cursor, jumps to lines, and opens Go-to-line / Search panels"
+        ],
+        "service-saf-local": [
+          "saf_editor_reads_and_saves_through_the_bridge"
+        ],
+        "service-sessions": [
+          "local_and_dual_local_navigation_editor_conflict_rename_overwrite_and_backup_save_dir"
         ]
       },
       "verified_on": {
         "linux": [
           "gui",
-          "service",
+          "service-saf-local",
+          "service-sessions",
           "ui-editor"
         ],
         "windows": [
           "gui",
-          "service",
+          "service-saf-local",
+          "service-sessions",
           "ui-editor"
         ],
         "android": [
@@ -4323,18 +4388,22 @@
         ],
         "service": [
           "search_and_sync_refuse_unsafe_server_entries_and_bound_remote_reads",
-          "remote_search_charges_failed_oversized_reads_to_total_budget",
+          "remote_search_charges_failed_oversized_reads_to_total_budget"
+        ],
+        "service-saf-local": [
           "local_and_saf_search_prune_excluded_subtrees_and_dav_rename_logs_mv_xml"
         ]
       },
       "verified_on": {
         "linux": [
           "gui",
-          "service"
+          "service",
+          "service-saf-local"
         ],
         "windows": [
           "gui",
-          "service"
+          "service",
+          "service-saf-local"
         ],
         "android": [
           "gui"
@@ -4476,21 +4545,25 @@
           "test_the_harness_is_not_hidden_behind_a_pull_request"
         ],
         "service": [
-          "the_channel_carries_a_session_round_trip",
-          "an_automation_envelope_reaches_a_route_that_needs_a_session",
           "a_script_runs_through_the_same_dispatch_as_the_page",
           "a_script_line_becomes_the_request_it_names"
+        ],
+        "service-remote-desktop": [
+          "the_channel_carries_a_session_round_trip",
+          "an_automation_envelope_reaches_a_route_that_needs_a_session"
         ]
       },
       "verified_on": {
         "linux": [
           "automation-actions",
           "automation-wrappers",
-          "service"
+          "service",
+          "service-remote-desktop"
         ],
         "windows": [
           "automation-actions",
-          "service"
+          "service",
+          "service-remote-desktop"
         ]
       }
     },
@@ -4596,13 +4669,15 @@
           "secret_settings_are_redacted_by_their_key_name_in_every_spelling",
           "a_bare_secret_switch_censors_the_next_word"
         ],
-        "service": [
-          "queue_and_gui_xml_records_share_a_lock_and_preserve_existing_log",
-          "xml_log_preview_reads_only_bounded_tail",
-          "a_queue_record_that_cannot_be_written_reaches_the_same_user_log"
-        ],
         "service-queue": [
           "a_queue_record_that_cannot_be_written_is_kept_for_the_service_to_report"
+        ],
+        "service": [
+          "queue_and_gui_xml_records_share_a_lock_and_preserve_existing_log"
+        ],
+        "service-remote-desktop": [
+          "xml_log_preview_reads_only_bounded_tail",
+          "a_queue_record_that_cannot_be_written_reaches_the_same_user_log"
         ]
       },
       "verified_on": {
@@ -4610,12 +4685,14 @@
           "engine-script",
           "engine-xml",
           "service",
+          "service-remote-desktop",
           "service-queue"
         ],
         "windows": [
           "engine-script",
           "engine-xml",
           "service",
+          "service-remote-desktop",
           "service-queue"
         ]
       },
@@ -4712,10 +4789,6 @@
         "crates/sshboss-xtask/src/desktop_uri_smoke.rs"
       ],
       "checks": {
-        "service": [
-          "pasted_url_errors_do_not_expose_credentials",
-          "hostkeys_session_url_paired_bookmarks_and_create_only_save_work"
-        ],
         "gui-cli": [
           "a_staged_launch_url_take_reviews_one_and_retires_the_unreviewable_rest",
           "startup_session_url_is_reviewed_not_executed",
@@ -4736,6 +4809,10 @@
         "android-manifest": [
           "test_android_native_bridge_is_copied_and_registered",
           "test_outgoing_share_provider_is_private_and_prepare_is_idempotent"
+        ],
+        "service-sessions": [
+          "pasted_url_errors_do_not_expose_credentials",
+          "hostkeys_session_url_paired_bookmarks_and_create_only_save_work"
         ]
       },
       "gap": "The Debian entry declares transfer URI handlers and the native launcher offers URLs for review. Selection and delivery through the desktop's own database are asserted headlessly on a custom prefix - the mime cache lists the entry, the database makes it the scheme's default, and both a named launch and an unnamed `gio open` end in a window that /proc attributes to the prefix's executable - and that step has run: run 47466723284, steps 17 and 18, green against both the Make and the CMake prefix installs. What remains is the desktop session's own defaults, because a runner is not a desktop with the user's choices. Android deep links and comprehensive untrusted-URL security validation remain unverified; Windows registration is opt-in rather than a default change.",
@@ -4749,13 +4826,13 @@
           "desktop-uri-smoke",
           "gui",
           "gui-cli",
-          "service"
+          "service-sessions"
         ],
         "windows": [
           "android-manifest",
           "gui",
           "gui-cli",
-          "service"
+          "service-sessions"
         ]
       }
     },
@@ -4763,13 +4840,13 @@
       "id": "desktop.launcher-prefix",
       "area": "Desktop integration",
       "status": "missing",
-      "notes": "Not applicable to this distribution: the native GUI embeds its frontend and its engine in one executable, so there is no separate core to locate beside a running binary and no source tree to find from a build directory. The launcher lookup this row described has nothing to look up, and the CSV column that matched upstream's row is recorded as absent rather than empty. What remains of the subject is owned elsewhere: platform.make-linux and platform.cmake-linux cover the desktop entry naming the runtime prefix and a launch without a PATH lookup, and desktop.scheme-handlers covers handler selection.",
+      "notes": "Not applicable to this distribution: the native GUI embeds its frontend and its engine in one executable, so there is no separate core to locate beside a running binary and no source tree to find from a build directory. The launcher lookup this row described has nothing to look up, and the CSV column that matched upstream's row is recorded as absent rather than empty. What remains of the subject is owned elsewhere: platform.linux-prefix-install covers the desktop entry naming the runtime prefix and a launch without a PATH lookup, and desktop.scheme-handlers covers handler selection.",
       "source": [],
       "checks": {},
       "gap": "A separate-core launcher is not a behaviour of this product, and no case of this row can ever run: the Python cases that drove it need the retired CLI. This is an exclusion, not debt; the prefix behaviour that does ship is cited by the installer rows.",
       "acceptance": [
         "No restoration is planned for the GUI-only distribution.",
-        "Validate desktop menu discovery and scheme-handler selection from a custom-prefix install under platform.make-linux, platform.cmake-linux and desktop.scheme-handlers, which cite runnable cases."
+        "Validate desktop menu discovery and scheme-handler selection from a custom-prefix install under platform.linux-prefix-install and desktop.scheme-handlers, which cite runnable cases."
       ]
     },
     {
@@ -4785,7 +4862,7 @@
         "gui": [
           "dropping a folder on the local pane calls /api/local/drop-dir and /api/local/drop"
         ],
-        "service": [
+        "service-remote-desktop": [
           "desktop_drops_are_saved_by_the_same_endpoint_in_every_app",
           "a_native_window_drop_names_paths_and_the_backend_reads_them"
         ]
@@ -4793,11 +4870,11 @@
       "verified_on": {
         "linux": [
           "gui",
-          "service"
+          "service-remote-desktop"
         ],
         "windows": [
           "gui",
-          "service"
+          "service-remote-desktop"
         ],
         "android": [
           "gui"
@@ -4994,19 +5071,19 @@
       }
     },
     {
-      "id": "platform.make-linux",
+      "id": "platform.linux-prefix-install",
       "area": "Packaging/platforms",
       "status": "partial",
-      "notes": "source/linux/Makefile wraps the native Tauri build and installs the GUI, desktop entry and icons under PREFIX (default /usr), optionally staged under DESTDIR. The Debian CI distribution suite runs the install recipe with an isolated stub binary and checks custom paths, default paths and permissions. A Linux CI run built via Make, staged under a custom prefix and opened the resulting GUI under Xvfb; the Debian workflow repeats this smoke. There is no CLI in this distribution. The desktop entry now names the runtime prefix, not DESTDIR or the session PATH; GIO launches a stub from a prefix with spaces and special characters. Linux CI also launched the real custom-prefix GUI via its desktop entry using GIO and an SFTP URL, with the prefix absent from PATH. An isolated XDG configuration selects the generated entry as the default SFTP handler; GIO discovers it and passes the URL to a stub without PATH lookup. The prefix install is now driven end to end by cargo xtask desktop-uri-smoke in the Debian job: the entry it installed has to name the prefix executable in Exec and TryExec rather than relying on PATH, take a URL argument, advertise the scheme and survive desktop-file-validate; update-desktop-database has to list it in the prefix's own mimeinfo.cache; xdg-mime has to make it the scheme's default and say so when asked; and a delivery by name and a delivery through that selection each have to end in a visible window whose /proc/<pid>/exe is the prefix's executable, which is what a name search alone cannot tell from a system-wide install. Every refusal names the fact it turned on. None of this has run in a workflow yet, and the regressions cited here drive the same script against stand-ins for update-desktop-database, xdg-mime, gio and xdotool.",
+      "notes": "cargo xtask install-linux installs the native GUI executable, generated desktop entry, and icons under PREFIX (default /usr), optionally staged under DESTDIR. The Debian CI distribution suite runs the installer with an isolated stub binary and checks custom paths (including spaces and special characters), default paths, and permissions. There is no CLI in this distribution. The desktop entry names the effective runtime prefix rather than DESTDIR or the session PATH; an isolated XDG configuration selects the generated entry as the default SFTP handler and GIO launches it without PATH lookup. The custom-prefix install is driven end to end by cargo xtask desktop-prefix-smoke and desktop-uri-smoke in the Debian job: Exec and TryExec must name the prefix executable, desktop-file-validate must pass, update-desktop-database must index the prefix's mimeinfo.cache, xdg-mime must select it as default, and both direct and scheme-dispatched launches must produce a visible window whose /proc/<pid>/exe matches the prefix binary.",
       "source": [
-        "source/linux/Makefile",
-        "crates/sshboss-xtask/tests/gui_distribution.rs",
         "crates/sshboss-xtask/src/desktop_entry.rs",
-        "crates/sshboss-xtask/src/desktop_uri_smoke.rs"
+        "crates/sshboss-xtask/tests/gui_distribution.rs",
+        "crates/sshboss-xtask/src/desktop_uri_smoke.rs",
+        ".github/workflows/debian-build.yml"
       ],
       "checks": {
         "gui-distribution": [
-          "test_make_install_honors_prefix_and_destdir",
+          "test_install_linux_honors_prefix_and_destdir",
           "test_custom_prefix_desktop_entry_launches_uri_without_path_lookup"
         ],
         "desktop-uri-smoke": [
@@ -5022,46 +5099,10 @@
           "desktop-uri-smoke"
         ]
       },
-      "gap": "The supported Linux GUI build and staged launch are exercised. Menu discovery and scheme-handler selection from a custom prefix are asserted twice over - by cargo xtask desktop-uri-smoke, which the Debian job runs against the prefix it just installed, and by regressions that drive that smoke against stand-in desktop tools - and the first of those now runs in CI: run 47466723284, step 17, installs the custom prefix and runs the smoke against it, green. What a headless runner still cannot show is a desktop session - no compositor, file manager or user preference takes part in that selection. The former console client is not shipped. This row is Linux-only by nature, so the ledger's rule that a verified row cites every platform it ships on cannot be met here and it stays partial for that reason alone.",
+      "gap": "The supported Linux GUI build, custom-prefix install, and headless desktop-uri-smoke run in the Debian CI workflow, and unit regressions exercise desktop-uri-smoke against stand-in desktop tools. What a headless runner still cannot show is a real interactive desktop session with a compositor, file manager, and user preference store. The former console client is not shipped. This row is Linux-only by nature, so the ledger's rule that a verified row cites every platform it ships on cannot be met here and it stays partial for that reason alone.",
       "acceptance": [
         "Validate desktop menu discovery and scheme-handler selection from a custom-prefix install.",
         "Do not claim the retired console client is installed."
-      ]
-    },
-    {
-      "id": "platform.cmake-linux",
-      "area": "Packaging/platforms",
-      "status": "partial",
-      "notes": "CMake wraps the native Tauri build, registers Rust and UI CTest entries, and installs the GUI, desktop entry and icons using CMAKE_INSTALL_PREFIX and DESTDIR. A Linux CI run built with CMake and opened the staged GUI under Xvfb; the Debian workflow repeats this smoke. A distribution test also exercises a custom prefix containing spaces with a stub executable. The retired CLI and man page are not installed, and CMake does not explicitly reject non-Linux hosts. The desktop entry is generated at install time using the effective runtime prefix, including cmake --install --prefix, independent of DESTDIR or the session PATH. Linux CI also launched the real custom-prefix GUI via its desktop entry using GIO and an SFTP URL, with the prefix absent from PATH. An isolated XDG configuration selects the generated entry as the default SFTP handler; GIO discovers it and passes the URL to a stub without PATH lookup. The CTest entries CMake registers are executed by a Debian step: it configures the project with recording shims and runs `ctest --output-on-failure`, asserting that CTest invokes `cargo test --locked --workspace --all-targets` and `npm --prefix ui test` without re-executing the suites the test job already ran. The prefix install is then driven end to end by cargo xtask desktop-uri-smoke as described under platform.make-linux.",
-      "source": [
-        "CMakeLists.txt",
-        "crates/sshboss-xtask/tests/gui_distribution.rs",
-        ".github/workflows/debian-build.yml",
-        "crates/sshboss-xtask/src/desktop_entry.rs",
-        "crates/sshboss-xtask/src/desktop_uri_smoke.rs"
-      ],
-      "checks": {
-        "gui-distribution": [
-          "test_cmake_install_honors_prefix_and_destdir",
-          "test_custom_prefix_desktop_entry_launches_uri_without_path_lookup"
-        ],
-        "desktop-uri-smoke": [
-          "test_a_custom_prefix_is_discovered_selected_and_delivered",
-          "test_an_entry_that_relies_on_path_is_refused_before_any_launch",
-          "test_a_window_owned_by_another_executable_is_not_the_prefix_install",
-          "test_the_debian_job_runs_the_ctest_entries_cmake_registers"
-        ]
-      },
-      "verified_on": {
-        "linux": [
-          "gui-distribution",
-          "desktop-uri-smoke"
-        ]
-      },
-      "gap": "The native Linux build and staged GUI launch are covered. A Debian step configures the CMake build and runs both registered CTest entries (rust-tests, ui-tests), and the custom-prefix install is discovered, selected and delivered through the desktop's own database by cargo xtask desktop-uri-smoke; both have run - run 47466723284, step 16 for the CTest entries and step 18 for the CMake prefix, green - and what has not happened is a real desktop session doing the selecting. The upstream console client is not shipped. This row is Linux-only by nature, so the ledger's rule that a verified row cites every platform it ships on cannot be met here and it stays partial for that reason alone.",
-      "acceptance": [
-        "Exercise desktop menu discovery and scheme-handler selection for a custom-prefix install and run the registered CTest entries.",
-        "Do not claim the retired CLI is installed."
       ]
     },
     {
@@ -5099,13 +5140,13 @@
       "id": "platform.prefix-lookup",
       "area": "Packaging/platforms",
       "status": "missing",
-      "notes": "Not applicable to this distribution: the GUI embeds its engine and never looks up PREFIX/bin/sshboss. The prefix behaviour that does ship is real and cited where it runs: Make and CMake honour PREFIX and DESTDIR, the generated desktop entry names the effective runtime prefix rather than the session PATH, and a GIO launch reaches it from a prefix with spaces and special characters absent from PATH (platform.make-linux, platform.cmake-linux).",
+      "notes": "Not applicable to this distribution: the GUI embeds its engine and never looks up PREFIX/bin/sshboss. The prefix behaviour that does ship is real and cited where it runs: cargo xtask install-linux honours PREFIX and DESTDIR, the generated desktop entry names the effective runtime prefix rather than the session PATH, and a GIO launch reaches it from a prefix with spaces and special characters absent from PATH (platform.linux-prefix-install).",
       "source": [],
       "checks": {},
       "gap": "There is no separate core to find under a prefix, so this row has no behaviour to build and no case that could pass. This is an exclusion, not debt; the installer rows carry what ships.",
       "acceptance": [
         "No restoration is planned for the GUI-only distribution.",
-        "Keep the shipped prefix behaviour cited by platform.make-linux and platform.cmake-linux, whose gui-distribution cases run in the Debian job."
+        "Keep the shipped prefix behaviour cited by platform.linux-prefix-install, whose gui-distribution cases run in the Debian job."
       ]
     },
     {
@@ -5205,14 +5246,14 @@
           "Backspace on an empty field deletes in the shell, not in the page",
           "an input method mid-composition is not sent until it commits"
         ],
-        "service": [
+        "service-live": [
           "live_sftp_terminal_relays_a_real_shell_end_to_end"
         ]
       },
       "verified_on": {
         "linux": [
           "gui",
-          "service",
+          "service-live",
           "service-terminal",
           "terminal",
           "ui-terminal-input",
@@ -5332,9 +5373,6 @@
         "crates/sshboss-platform/src/lib.rs"
       ],
       "checks": {
-        "service": [
-          "saf_chmod_still_refuses_granted_folders"
-        ],
         "ui-transport": [
           "granted Android folders name the app-storage limitation per action"
         ],
@@ -5351,17 +5389,20 @@
           "saf_uri_parser_allows_double_dots_in_names_and_rejects_traversal_and_raw_providers",
           "an_id_that_spells_a_path_a_query_or_a_percent_is_still_one_document",
           "a_uri_carrying_a_raw_character_the_parser_refuses_changes_nothing"
+        ],
+        "service-saf-local": [
+          "saf_chmod_still_refuses_granted_folders"
         ]
       },
       "verified_on": {
         "linux": [
-          "service",
+          "service-saf-local",
           "ui-transport",
           "gui",
           "platform-saf"
         ],
         "windows": [
-          "service",
+          "service-saf-local",
           "ui-transport",
           "gui",
           "platform-saf"
@@ -5392,11 +5433,6 @@
         "crates/sshboss-platform/src/android.rs"
       ],
       "checks": {
-        "service": [
-          "saf_editor_reads_and_saves_through_the_bridge",
-          "saf_editor_refuses_outside_the_active_pane",
-          "saf_other_pane_edits_and_reads_properties"
-        ],
         "gui": [
           "a granted folder offers the editor"
         ],
@@ -5409,16 +5445,21 @@
           "duplicate_display_names_resolve_to_the_first_document_and_the_second_is_unreachable_by_name",
           "a_concurrent_creator_takes_the_name_and_the_requested_uri_then_reads_the_other_writers_document",
           "metadata_a_provider_does_not_report_is_absent_rather_than_invented"
+        ],
+        "service-saf-local": [
+          "saf_editor_reads_and_saves_through_the_bridge",
+          "saf_editor_refuses_outside_the_active_pane",
+          "saf_other_pane_edits_and_reads_properties"
         ]
       },
       "verified_on": {
         "linux": [
-          "service",
+          "service-saf-local",
           "gui",
           "platform-saf"
         ],
         "windows": [
-          "service",
+          "service-saf-local",
           "gui",
           "platform-saf"
         ],
@@ -5449,10 +5490,6 @@
         "crates/sshboss-platform/src/lib.rs"
       ],
       "checks": {
-        "service": [
-          "saf_local_copy_moves_bytes_through_the_bridge",
-          "saf_local_moves_refuse_before_queueing_and_preserve_sources"
-        ],
         "gui": [
           "a local tab offers transfers out of a granted folder",
           "a local tab refuses unsafe moves out of a granted folder"
@@ -5464,16 +5501,20 @@
         "platform-saf": [
           "a_copy_whose_source_cannot_be_read_leaves_the_destination_it_was_going_to_replace",
           "a_revoked_grant_fails_closed_on_every_operation_instead_of_reporting_an_empty_folder"
+        ],
+        "service-saf-local": [
+          "saf_local_copy_moves_bytes_through_the_bridge",
+          "saf_local_moves_refuse_before_queueing_and_preserve_sources"
         ]
       },
       "verified_on": {
         "linux": [
-          "service",
+          "service-saf-local",
           "gui",
           "platform-saf"
         ],
         "windows": [
-          "service",
+          "service-saf-local",
           "gui",
           "platform-saf"
         ],
@@ -5507,12 +5548,6 @@
         "crates/sshboss-platform/src/lib.rs"
       ],
       "checks": {
-        "service": [
-          "saf_session_upload_stages_through_temp_files",
-          "saf_session_download_stages_through_temp_files",
-          "saf_remote_moves_to_granted_folder_refuse_without_deleting_source",
-          "saf_session_append_downloads_in_binary_and_ascii_uploads_from_saf_and_enforces_risk_and_caps"
-        ],
         "gui": [
           "a granted folder is offered transfers",
           "a granted folder refuses unsafe moves without an approval prompt"
@@ -5531,6 +5566,12 @@
           "staging_cleanup_reports_both_file_and_directory_failures",
           "staging_cleanup_distinguishes_missing_from_inaccessible_path",
           "staging_cleanup_keeps_shared_batches_and_does_not_redelete_stage"
+        ],
+        "service": [
+          "saf_session_upload_stages_through_temp_files",
+          "saf_session_download_stages_through_temp_files",
+          "saf_remote_moves_to_granted_folder_refuse_without_deleting_source",
+          "saf_session_append_downloads_in_binary_and_ascii_uploads_from_saf_and_enforces_risk_and_caps"
         ]
       },
       "verified_on": {
@@ -5680,13 +5721,6 @@
           "edit_normalizes_the_line_endings_before_the_upload",
           "edit_reads_a_utf16_file_through_its_explicit_encoding"
         ],
-        "service": [
-          "live_webdav_sync_encoding_and_interrupted_delete",
-          "search_and_sync_refuse_unsafe_server_entries_and_bound_remote_reads",
-          "remote_search_charges_failed_oversized_reads_to_total_budget",
-          "saf_search_and_sync_reject_provider_path_components",
-          "saf_search_charges_underreported_oversized_documents"
-        ],
         "gui": [
           "undecodable file offers encoding retry without opening the editor",
           "retry opens with selected lowercase backend encoding",
@@ -5696,6 +5730,13 @@
         ],
         "android-emulator": [
           "verifyAndroidRemoteEditingAndInterruptedDelete"
+        ],
+        "service": [
+          "live_webdav_sync_encoding_and_interrupted_delete",
+          "search_and_sync_refuse_unsafe_server_entries_and_bound_remote_reads",
+          "remote_search_charges_failed_oversized_reads_to_total_budget",
+          "saf_search_and_sync_reject_provider_path_components",
+          "saf_search_charges_underreported_oversized_documents"
         ]
       },
       "verified_on": {
@@ -5745,13 +5786,6 @@
         "ui/src/index.ts"
       ],
       "checks": {
-        "service": [
-          "saf_local_copy_moves_bytes_through_the_bridge",
-          "local_and_dual_local_navigation_editor_conflict_rename_overwrite_and_backup_save_dir",
-          "local_and_dual_local_checksum_multi_chmod_properties_and_copy",
-          "dual_local_sync_s3_restore_dav_property_remove_and_last_used_round_trip",
-          "sha384_sha512_dual_local_keepuptodate_known_hosts_and_url_snippets"
-        ],
         "gui": [
           "openNewLocalTabPrompt posts /api/tabs/local and activates the new dual-local tab",
           "dual-local native drop onto right pane uses target=local and right-pane directory",
@@ -5768,16 +5802,31 @@
           "local_copy_cancellation_does_not_publish_partial_file",
           "tree_names_cannot_escape_destination",
           "move_source_change_detection_rejects_modified_and_replaced_files"
+        ],
+        "service-live": [
+          "dual_local_sync_s3_restore_dav_property_remove_and_last_used_round_trip"
+        ],
+        "service-saf-local": [
+          "saf_local_copy_moves_bytes_through_the_bridge",
+          "local_and_dual_local_checksum_multi_chmod_properties_and_copy",
+          "sha384_sha512_dual_local_keepuptodate_known_hosts_and_url_snippets"
+        ],
+        "service-sessions": [
+          "local_and_dual_local_navigation_editor_conflict_rename_overwrite_and_backup_save_dir"
         ]
       },
       "verified_on": {
         "linux": [
-          "service",
+          "service-live",
+          "service-saf-local",
+          "service-sessions",
           "gui",
           "service-queue"
         ],
         "windows": [
-          "service",
+          "service-live",
+          "service-saf-local",
+          "service-sessions",
           "gui",
           "service-queue"
         ],
@@ -5800,10 +5849,6 @@
         ".github/workflows/windows-build.yml"
       ],
       "checks": {
-        "service": [
-          "local_symlink_validation_refuses_bad_names",
-          "local_symlink_creation_links_leaves"
-        ],
         "ui-transport": [
           "granted Android folders name the app-storage limitation per action"
         ],
@@ -5816,17 +5861,21 @@
         ],
         "android-emulator": [
           "verifyAndroidLocalSymlinks"
+        ],
+        "service-saf-local": [
+          "local_symlink_validation_refuses_bad_names",
+          "local_symlink_creation_links_leaves"
         ]
       },
       "verified_on": {
         "linux": [
-          "service",
+          "service-saf-local",
           "ui-transport",
           "gui",
           "gui-distribution"
         ],
         "windows": [
-          "service",
+          "service-saf-local",
           "ui-transport",
           "gui",
           "gui-distribution"
@@ -5859,20 +5908,28 @@
           "opening a workspace posts its name and adopts its active tab",
           "deleting a workspace posts its name"
         ],
-        "service": [
-          "workspace_round_trip_and_unavailable_actions_fail_closed",
-          "touch_local_copy_session_rename_workspaces_sync_perms_and_cleanup_work",
+        "service-remote-desktop": [
+          "workspace_round_trip_and_unavailable_actions_fail_closed"
+        ],
+        "service-saf-local": [
+          "touch_local_copy_session_rename_workspaces_sync_perms_and_cleanup_work"
+        ],
+        "service-sessions": [
           "corrupt_bookmarks_and_workspaces_are_not_overwritten"
         ]
       },
       "verified_on": {
         "linux": [
           "gui",
-          "service"
+          "service-remote-desktop",
+          "service-saf-local",
+          "service-sessions"
         ],
         "windows": [
           "gui",
-          "service"
+          "service-remote-desktop",
+          "service-saf-local",
+          "service-sessions"
         ],
         "android": [
           "gui"
@@ -5898,21 +5955,25 @@
           "bookmarkSearchInput filters visible bookmark rows without mutating total count",
           "reorderBookmark posts side, name, and direction to /api/bookmarks/reorder and updates order"
         ],
-        "service": [
+        "service-saf-local": [
+          "drop_staging_bounds_search_filters_custom_prompts_and_bookmark_reorder"
+        ],
+        "service-sessions": [
           "desktop_container_bookmarks_are_encrypted_and_locked",
           "hostkeys_session_url_paired_bookmarks_and_create_only_save_work",
-          "corrupt_bookmarks_and_workspaces_are_not_overwritten",
-          "drop_staging_bounds_search_filters_custom_prompts_and_bookmark_reorder"
+          "corrupt_bookmarks_and_workspaces_are_not_overwritten"
         ]
       },
       "verified_on": {
         "linux": [
           "gui",
-          "service"
+          "service-saf-local",
+          "service-sessions"
         ],
         "windows": [
           "gui",
-          "service"
+          "service-saf-local",
+          "service-sessions"
         ],
         "android": [
           "gui"
@@ -5937,17 +5998,17 @@
           "Session URL format=script displays script_snippet with hostkey and cd",
           "Session URL format=openssh displays OpenSSH CLI command"
         ],
-        "service": [
+        "service-saf-local": [
           "sha384_sha512_dual_local_keepuptodate_known_hosts_and_url_snippets"
         ]
       },
       "verified_on": {
         "linux": [
-          "service",
+          "service-saf-local",
           "gui"
         ],
         "windows": [
-          "service",
+          "service-saf-local",
           "gui"
         ],
         "android": [
@@ -5975,7 +6036,7 @@
           "Picking an rclone.conf file auto-selects rclone source",
           "Picking a sessions.ini file auto-selects INI session export source"
         ],
-        "service": [
+        "service-sessions": [
           "session_import_scans_without_secrets_checks_source_and_saves_selected_entries",
           "session_import_uploaded_content_scans_imports_and_omits_external_host_keys",
           "openssh_import_skips_unsupported_patterns_and_protects_selected_private_key",
@@ -5985,11 +6046,11 @@
       "verified_on": {
         "linux": [
           "gui",
-          "service"
+          "service-sessions"
         ],
         "windows": [
           "gui",
-          "service"
+          "service-sessions"
         ],
         "android": [
           "gui"
@@ -6014,26 +6075,26 @@
         "engine-url-raw": [
           "url_parser_enforces_schemes_ipv6_brackets_and_percent_encoding"
         ],
-        "service": [
-          "hostkeys_session_url_paired_bookmarks_and_create_only_save_work",
-          "key_session_export_import_preserves_all_stored_session_aspects"
-        ],
         "service-tabs": [
           "gui_ftps_and_tls_fields_are_translated_and_fail_closed",
           "gui_s3_ftp_and_tls_extended_fields_round_trip_and_validate"
+        ],
+        "service-sessions": [
+          "hostkeys_session_url_paired_bookmarks_and_create_only_save_work",
+          "key_session_export_import_preserves_all_stored_session_aspects"
         ]
       },
       "verified_on": {
         "linux": [
           "gui",
           "engine-url-raw",
-          "service",
+          "service-sessions",
           "service-tabs"
         ],
         "windows": [
           "gui",
           "engine-url-raw",
-          "service",
+          "service-sessions",
           "service-tabs"
         ],
         "android": [
@@ -6059,19 +6120,23 @@
           "a saved preference is the default the transfer dialog shows",
           "restoring the defaults asks the backend to reset them"
         ],
-        "service": [
-          "desktop_container_preferences_are_locked_and_survive_restart",
+        "service-remote-desktop": [
           "preferences_keep_the_permission_mode_and_the_directory_timestamps"
+        ],
+        "service-sessions": [
+          "desktop_container_preferences_are_locked_and_survive_restart"
         ]
       },
       "verified_on": {
         "linux": [
           "gui",
-          "service"
+          "service-remote-desktop",
+          "service-sessions"
         ],
         "windows": [
           "gui",
-          "service"
+          "service-remote-desktop",
+          "service-sessions"
         ],
         "android": [
           "gui"
@@ -6095,19 +6160,23 @@
           "removing stored data posts the ticked ids and a confirmation",
           "a removed location stays listed but can no longer be ticked"
         ],
-        "service": [
-          "desktop_container_cleanup_is_atomic_and_survives_restart",
+        "service-saf-local": [
           "touch_local_copy_session_rename_workspaces_sync_perms_and_cleanup_work"
+        ],
+        "service-sessions": [
+          "desktop_container_cleanup_is_atomic_and_survives_restart"
         ]
       },
       "verified_on": {
         "linux": [
           "gui",
-          "service"
+          "service-saf-local",
+          "service-sessions"
         ],
         "windows": [
           "gui",
-          "service"
+          "service-saf-local",
+          "service-sessions"
         ],
         "android": [
           "gui"
@@ -6132,20 +6201,24 @@
           "another session is copied through a temporary directory",
           "the copy posts the target, the directory and the mask"
         ],
-        "service": [
+        "service-remote-desktop": [
           "remote_copy_link_checksum_xml_and_save_permission_preservation",
-          "local_and_dual_local_checksum_multi_chmod_properties_and_copy",
           "unsupported_operations_never_report_success_or_write_files"
+        ],
+        "service-saf-local": [
+          "local_and_dual_local_checksum_multi_chmod_properties_and_copy"
         ]
       },
       "verified_on": {
         "linux": [
           "gui",
-          "service"
+          "service-remote-desktop",
+          "service-saf-local"
         ],
         "windows": [
           "gui",
-          "service"
+          "service-remote-desktop",
+          "service-saf-local"
         ],
         "android": [
           "gui"
@@ -6168,20 +6241,24 @@
           "the properties dialog offers a rights editor",
           "changing the rights posts the mode for the entry"
         ],
-        "service": [
-          "local_and_dual_local_checksum_multi_chmod_properties_and_copy",
+        "service-remote-desktop": [
           "recursive_chmod_dir_size_selective_sync_and_keepuptodate_options_work",
           "unsupported_operations_never_report_success_or_write_files"
+        ],
+        "service-saf-local": [
+          "local_and_dual_local_checksum_multi_chmod_properties_and_copy"
         ]
       },
       "verified_on": {
         "linux": [
           "gui",
-          "service"
+          "service-remote-desktop",
+          "service-saf-local"
         ],
         "windows": [
           "gui",
-          "service"
+          "service-remote-desktop",
+          "service-saf-local"
         ],
         "android": [
           "gui"
@@ -6203,6 +6280,9 @@
           "declining the delete question sends nothing",
           "partial remote deletion is reported in the error log"
         ],
+        "android-emulator": [
+          "verifyAndroidRemoteEditingAndInterruptedDelete"
+        ],
         "service": [
           "live_webdav_gui_upload_download",
           "remote_delete_reports_partial_failures_and_rejects_unsafe_listing_names",
@@ -6212,9 +6292,6 @@
           "live_ftp_queued_delete_survives_a_server_dropping_mid_delete",
           "live_webdav_queued_delete_retries_on_the_same_session",
           "live_s3_queued_delete_retries_on_the_same_session"
-        ],
-        "android-emulator": [
-          "verifyAndroidRemoteEditingAndInterruptedDelete"
         ]
       },
       "gap": "Recursive remote deletion is not transactional and can leave a partially deleted tree; that warning stays. The queued path's case passed in the master runs at `5aadf51` - every job runs the service suite, which includes it - so a stopped delete, its retry and the count starting over are proven on all three platforms. Since audit a94e9f8 (I3) one real server does: the SFTP fixture closes its transport on a chosen removal, and `live_sftp_queued_delete_survives_a_server_dropping_mid_delete` queues the delete of a four-file tree, sees the task fail with the count of what it removed and the sentence that says retrying continues, finds the partial tree on the server (the first removals are not rolled back), reconnects the tab, retries, and finds the rest and the tree gone - five or six removals counted between the two attempts, since the one the drop landed on is never acknowledged. Writing it found a defect the mock could not: the retry ran on the session the job was queued with, long dead after a drop, so it failed again however often it was retried; the reconnect route now re-binds the tab's queued jobs to the new session first (`rebind_jobs`: every side that is the tab's, the target side of a two-session job by the tab it names, and the automatic reconnect path comes through the same route - audit ed3ed0c, J2, with a real server dropping a queued download the same way). It runs in the pull request lane and the Debian job's live step, on Linux. FTP's control connection is dropped by its fixture after the second removal (`SSHBOSS_TEST_FTP_DROP_AFTER_DELE`) in `live_ftp_queued_delete_survives_a_server_dropping_mid_delete`, the same shape as the SFTP case and with the same control: a retry on the dead connection fails, the reconnect re-binds, the retry removes the rest. WebDAV opens a connection per request, and `live_webdav_queued_delete_retries_on_the_same_session` is the contrast: the fixture breaks the connection on one member's DELETE (`SSHBOSS_TEST_DROP_DELETE`, now the first time only), the row fails with one removal counted, and the retry alone - on the same session, never reconnected - removes the rest and the collection. S3 had only the mock drop case until audit 23b3acc (K1): `live_s3_queued_delete_retries_on_the_same_session` runs the real signed TLS fixture, whose one response path got the WebDAV hook's shape - on the first successful DELETE of a marked key, after the store removed the object and before a byte of reply, it shuts the connection down. The queued tree delete fails with exactly one removal counted while two objects are gone, the row is retryable, and the retry alone - on the same session, never reconnected - removes the rest and the folder marker. The fixture was run here against a signed client before the case was written against it (PUT, PUT, the dropped DELETE, a 204 the second time, a 404 for the object the drop took); first run: the PR lane (run 47734152853) and the Debian live step on the merge of #213 (47738660608, and again 47743563029 on #214), all green with no fix needed (audit 23b3acc, K1). The non-transactional warning that no amount of retrying removes stays (audit ed3ed0c, J3).",
@@ -6270,11 +6347,6 @@
           "a failed monitor shell resumes monitoring, closes its PTY and shows no in-app terminal",
           "closing the monitor keeps the session tab"
         ],
-        "service": [
-          "monitor_routes_validate_selection_and_never_expose_site_secrets",
-          "desktop_container_monitor_and_commands_are_encrypted_and_locked",
-          "live_sftp_monitor_reads_this_machine_through_the_exec_channel"
-        ],
         "service-monitor": [
           "cpu_deltas_topology_and_reconnect_reset",
           "nvidia_old_and_new_driver_fields_do_not_shift",
@@ -6294,6 +6366,11 @@
         ],
         "android-emulator": [
           "verifyAndroidServerMonitor"
+        ],
+        "service": [
+          "monitor_routes_validate_selection_and_never_expose_site_secrets",
+          "desktop_container_monitor_and_commands_are_encrypted_and_locked",
+          "live_sftp_monitor_reads_this_machine_through_the_exec_channel"
         ]
       },
       "gap": "The parsers - CPU deltas and topology, NVIDIA's old and new driver fields, AMD records joined by ID, ROCm bytes, wrapped df lines, nonced custom blocks, the outage threshold - are unit-tested against recorded text (`service-monitor`, twelve cases); the vendor paths stay there, since no runner has a GPU. Live SFTP exec probing runs on Linux (`live_sftp_monitor_reads_this_machine_through_the_exec_channel` against the paramiko fixture) and inside the packaged Android app on the emulator (`verifyAndroidServerMonitor` sampling `/api/monitor/hosts`, `/api/monitor/settings`, and `/api/monitor/sample` over SFTP). The bounded exec deadline and its 2 MiB cap are proven over the loopback SSH fixture in sshboss-proto. GPU telemetry on a host with a physical GPU, desktop outage audio/notification delivery, and interactive custom-metric approval remain unverified.",
@@ -6363,7 +6440,7 @@
         "engine-vault-staging": [
           "a_public_key_that_cannot_be_read_is_recorded_with_its_reason_and_drained"
         ],
-        "service": [
+        "service-sessions": [
           "live_sftp_restored_interchange_authenticates_across_backends"
         ]
       },
@@ -6373,7 +6450,7 @@
           "engine-script",
           "engine-vault-staging",
           "ui-key-session",
-          "service"
+          "service-sessions"
         ],
         "windows": [
           "backup",
@@ -6421,10 +6498,6 @@
         "crates/sshboss-proto/src/kdrive_image.rs"
       ],
       "checks": {
-        "service": [
-          "s3_dav_x2go_and_desktop_tunnel_routes_validate_and_track_state",
-          "desktop_requested_tunnels_do_not_fall_back_to_direct_connections"
-        ],
         "ui-transport": [
           "Android desktop viewer URIs allow direct RDP/VNC/SPICE targets and reject unsupported or unsafe targets",
           "Android external URI dispatch allows supported viewers and rejects unsafe or credential-bearing URIs"
@@ -6486,11 +6559,18 @@
           "cursor_decoder_handles_32bit_bgra_and_x11_1bit_planes",
           "selection_assembler_enforces_first_chunk_and_matching_selection_id",
           "viewer_message_validator_checks_frame_cursor_selection_and_rejects_malformed_envelopes"
+        ],
+        "service-live": [
+          "s3_dav_x2go_and_desktop_tunnel_routes_validate_and_track_state"
+        ],
+        "service-remote-desktop": [
+          "desktop_requested_tunnels_do_not_fall_back_to_direct_connections"
         ]
       },
       "verified_on": {
         "linux": [
-          "service",
+          "service-live",
+          "service-remote-desktop",
           "ui-transport",
           "gui",
           "ui-desktop-frame",
@@ -6503,7 +6583,8 @@
           "platform-linux"
         ],
         "windows": [
-          "service",
+          "service-live",
+          "service-remote-desktop",
           "ui-transport",
           "gui",
           "ui-desktop-frame",
@@ -6555,15 +6636,6 @@
         "crates/sshboss-platform/src/lib.rs"
       ],
       "checks": {
-        "service": [
-          "saf_sync_preview_and_run_moves_bytes_both_ways",
-          "saf_sync_checksum_criteria_reads_through_the_bridge",
-          "saf_keep_up_to_date_polls_a_granted_folder",
-          "saf_keep_up_to_date_rechecks_after_poll_interval",
-          "saf_keep_up_to_date_cancels_during_poll_wait",
-          "saf_opaque_ids_and_a_revoked_grant_name_the_document_and_never_empty_the_peer",
-          "saf_bidirectional_preview_leaves_a_peer_it_cannot_date_alone"
-        ],
         "gui": [
           "a granted folder is offered synchronization",
           "a granted folder is offered keep-up-to-date"
@@ -6578,17 +6650,30 @@
         ],
         "engine-sync": [
           "an_unreported_timestamp_is_not_the_epoch_in_a_bidirectional_plan"
+        ],
+        "service": [
+          "saf_sync_preview_and_run_moves_bytes_both_ways"
+        ],
+        "service-saf-local": [
+          "saf_sync_checksum_criteria_reads_through_the_bridge",
+          "saf_keep_up_to_date_polls_a_granted_folder",
+          "saf_keep_up_to_date_rechecks_after_poll_interval",
+          "saf_keep_up_to_date_cancels_during_poll_wait",
+          "saf_opaque_ids_and_a_revoked_grant_name_the_document_and_never_empty_the_peer",
+          "saf_bidirectional_preview_leaves_a_peer_it_cannot_date_alone"
         ]
       },
       "verified_on": {
         "linux": [
           "service",
+          "service-saf-local",
           "gui",
           "platform-saf",
           "engine-sync"
         ],
         "windows": [
           "service",
+          "service-saf-local",
           "gui",
           "platform-saf",
           "engine-sync"
@@ -6598,7 +6683,8 @@
           "android-emulator",
           "platform-saf",
           "engine-sync",
-          "service"
+          "service",
+          "service-saf-local"
         ]
       },
       "gap": "The emulator exercises nested synchronization, repeated polling, cancellation and checksum preview over-cap refusal with the external-storage DocumentsProvider and a WebDAV fixture. The withdrawn grant, the undated-peer decision and the naming of a cap refusal on an opaque-id provider are covered by host fixtures - a model of that provider contract and the planner's own cases - rather than by another provider on a device, so timestamp fidelity has a rule and a host case but no provider checked against it. Other over-cap paths, other providers, physical devices and concurrent provider changes remain unverified.",
@@ -6640,9 +6726,6 @@
           "Android outgoing share passes the selected source and preserves native errors",
           "all native targets expose the shared feature contract and report only installed host integrations"
         ],
-        "service": [
-          "remote_share_stages_the_selected_tab_and_rejects_unsafe_sources"
-        ],
         "service-share": [
           "writer_rejects_excess_without_writing_it",
           "writer_allows_empty_and_exact_limit",
@@ -6658,20 +6741,23 @@
         "android-emulator": [
           "verifyAndroidFailedShareRetained",
           "verifyAndroidIncomingShareIntent"
+        ],
+        "service-remote-desktop": [
+          "remote_share_stages_the_selected_tab_and_rejects_unsafe_sources"
         ]
       },
       "verified_on": {
         "linux": [
           "gui",
           "ui-transport",
-          "service",
+          "service-remote-desktop",
           "service-share",
           "shell-bridge"
         ],
         "windows": [
           "gui",
           "ui-transport",
-          "service",
+          "service-remote-desktop",
           "service-share",
           "shell-bridge"
         ],

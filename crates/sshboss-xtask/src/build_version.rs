@@ -1,5 +1,5 @@
 //! Date-derived version scheme checks across `Cargo.toml`, `tauri.conf.json`,
-//! `ui/package.json`, `ui/package-lock.json`, `CMakeLists.txt`, `debian/changelog`,
+//! `ui/package.json`, `ui/package-lock.json`, `debian/changelog`,
 //! and `.github/workflows/*.yml` `SOURCE_DATE_EPOCH` guards.
 
 use std::path::Path;
@@ -195,15 +195,6 @@ pub fn check_all(root: &Path) -> Result<(), String> {
         return Err("ui/package-lock.json version mismatch".to_string());
     }
 
-    let cmake = crate::read_text_lf(root.join("CMakeLists.txt")).map_err(|e| e.to_string())?;
-    let cmake_re = Regex::new(r"project\(SSHBoss VERSION ([0-9.]+) LANGUAGES NONE\)").unwrap();
-    let cmake_caps = cmake_re
-        .captures(&cmake)
-        .ok_or("CMake project() carries no version")?;
-    if &cmake_caps[1] != cargo_ver {
-        return Err("CMakeLists.txt version mismatch".to_string());
-    }
-
     let changelog =
         crate::read_text_lf(root.join("debian/changelog")).map_err(|e| e.to_string())?;
     let top = changelog.split("\n\n").next().unwrap_or("");
@@ -240,7 +231,7 @@ mod tests {
     use crate::repo_root;
 
     #[test]
-    fn build_versions_agree_across_workspace_tauri_ui_cmake_and_debian() {
+    fn build_versions_agree_across_workspace_tauri_ui_and_debian() {
         let root = repo_root();
         check_all(&root).expect("all version carriers must agree");
 
@@ -258,8 +249,6 @@ mod tests {
                 );
             }
         }
-        let cmake = crate::read_text_lf(root.join("CMakeLists.txt")).unwrap();
-        assert!(!cmake.contains("VERSION 1.0 "));
     }
 
     #[test]

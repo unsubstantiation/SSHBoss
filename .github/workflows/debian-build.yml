@@ -48,7 +48,7 @@ jobs:
           APT_FLAGS=(-o Acquire::ForceIPv4=true -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120)
           timeout 120 sudo apt-get "${APT_FLAGS[@]}" update -qq
           timeout 360 sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get "${APT_FLAGS[@]}" install -y -qq --no-install-recommends \
-            cmake pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+            pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
             libxml2-utils krb5-kdc krb5-admin-server krb5-user openssh-server
 
       - name: Check native runtime smoke helpers and device listeners
@@ -210,7 +210,7 @@ jobs:
           APT_FLAGS=(-o Acquire::ForceIPv4=true -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120)
           timeout 120 sudo apt-get "${APT_FLAGS[@]}" update -qq
           timeout 360 sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get "${APT_FLAGS[@]}" install -y -qq --no-install-recommends \
-            build-essential cmake dpkg-dev debhelper pkg-config \
+            build-essential dpkg-dev debhelper pkg-config \
             libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
             desktop-file-utils xdg-utils \
             xvfb xdotool xauth openbox x11-utils weston dbus-x11 at-spi2-core libatk-adaptor
@@ -273,26 +273,12 @@ jobs:
           set -euo pipefail
           cargo xtask run-cargo-ci cargo xtask desktop-wayland-smoke /usr/bin/sshboss-gui
 
-      - name: Validate per-user Make and CMake vault setup
-        run: cargo xtask desktop-make-cmake-vault-smoke
+      - name: Validate per-user Linux install vault setup
+        run: cargo xtask desktop-user-vault-smoke
 
-      - name: Run the CTest entries CMake registers
-        run: cargo xtask check-cmake-ctest
-
-      # Unconditional for the same reason as its CMake twin below. When the
-      # native-window step fails, a prefix smoke that never ran is no evidence
-      # either way, and at 7254497 the scheme-registration fix was confirmed for
-      # the CMake prefix only because this step was skipped behind it.
-      - name: Build and smoke test a custom-prefix Make install
+      - name: Install and smoke test a custom-prefix Linux install
         if: ${{ always() }}
-        run: cargo xtask desktop-prefix-smoke make
-
-      # Separate steps mean this one would be skipped whenever the Make prefix
-      # above it fails, so it runs unconditionally: each prefix gets its own
-      # verdict from the same commit.
-      - name: Build and smoke test a custom-prefix CMake install
-        if: ${{ always() }}
-        run: cargo xtask desktop-prefix-smoke cmake
+        run: cargo xtask desktop-prefix-smoke
 
       - name: Smoke test the file-manager actions
         run: cargo xtask desktop-file-manager-smoke

@@ -30,16 +30,9 @@ fn find_exe(name: &str) -> Option<PathBuf> {
 fn stage_fake_tree(tmp: &Path) -> PathBuf {
     let root = repo_root();
     let tree = tmp.join("source");
-    std::fs::create_dir_all(tree.join("source/linux")).unwrap();
     std::fs::create_dir_all(tree.join("target/release")).unwrap();
     std::fs::create_dir_all(tree.join("debian")).unwrap();
 
-    std::fs::copy(root.join("CMakeLists.txt"), tree.join("CMakeLists.txt")).unwrap();
-    std::fs::copy(
-        root.join("source/linux/Makefile"),
-        tree.join("source/linux/Makefile"),
-    )
-    .unwrap();
     for asset in ["sshboss.desktop", "sshboss.png", "sshboss.svg"] {
         std::fs::copy(root.join("debian").join(asset), tree.join("debian").join(asset)).unwrap();
     }
@@ -48,18 +41,6 @@ fn stage_fake_tree(tmp: &Path) -> PathBuf {
     std::fs::write(&fake_gui, "stub executable").unwrap();
     sshboss_platform::terminal::set_local_permissions(&fake_gui, 0o755).unwrap();
 
-    let dst_xtask = tree.join("target/release").join(
-        xtask_bin()
-            .file_name()
-            .expect("CARGO_BIN_EXE_sshboss-xtask filename"),
-    );
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(xtask_bin(), &dst_xtask).unwrap();
-    #[cfg(not(unix))]
-    {
-        std::fs::copy(xtask_bin(), &dst_xtask).unwrap();
-        sshboss_platform::terminal::set_local_permissions(&dst_xtask, 0o755).unwrap();
-    }
     tree
 }
 
@@ -96,14 +77,15 @@ fn test_the_native_application_is_the_only_thing_built_and_installed() {
             .is_file());
     }
 
-    for name in ["CMakeLists.txt", "source/linux/Makefile", "debian/rules"] {
-        let text = sshboss_xtask::read_text_lf(root.join(name)).unwrap();
-        assert!(text.contains("sshboss-tauri"), "{name}");
-        assert!(text.contains("target/release/sshboss-gui"), "{name}");
-        assert!(!text.contains("sshboss-cli"), "{name}");
-        assert!(!text.contains("sshboss-http"), "{name}");
-        assert!(!text.contains("sshboss-web"), "{name}");
-    }
+    assert!(!root.join("CMakeLists.txt").exists());
+    assert!(!root.join("source").exists());
+
+    let rules = sshboss_xtask::read_text_lf(root.join("debian/rules")).unwrap();
+    assert!(rules.contains("sshboss-tauri"));
+    assert!(rules.contains("target/release/sshboss-gui"));
+    assert!(!rules.contains("sshboss-cli"));
+    assert!(!rules.contains("sshboss-http"));
+    assert!(!rules.contains("sshboss-web"));
     for wf in [
         ".github/workflows/windows-build.yml",
         ".github/workflows/debian-build.yml",
@@ -153,28 +135,28 @@ fn test_the_native_application_is_the_only_thing_built_and_installed() {
 }
 
 #[test]
-fn test_make_install_honors_prefix_and_destdir() {
-    if !cfg!(unix) || find_exe("make").is_none() || find_exe("install").is_none() {
+fn test_install_linux_honors_prefix_and_destdir() {
+    if !cfg!(unix) {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
     let tree = stage_fake_tree(tmp.path());
     let stage = tmp.path().join("stage with spaces");
-    let out = Command::new("make")
+    let out = Command::new(xtask_bin())
         .args([
-            "-C",
-            &tree.join("source/linux").to_string_lossy(),
-            "-o",
-            "all",
-            "install",
-            "PREFIX=/opt/sshboss custom",
-            &format!("DESTDIR={}", stage.display()),
+            "install-linux",
+            "--root",
+            &tree.to_string_lossy(),
+            "--prefix",
+            "/opt/sshboss custom",
+            "--destdir",
+            &stage.to_string_lossy(),
         ])
         .output()
         .unwrap();
     assert!(
         out.status.success(),
-        "make install failed: stdout={} stderr={}",
+        "install-linux failed: stdout={} stderr={}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
@@ -204,14 +186,13 @@ fn test_make_install_honors_prefix_and_destdir() {
 
     if let Ok(home) = std::env::var("HOME") {
         let default_stage = tmp.path().join("default stage");
-        let out2 = Command::new("make")
+        let out2 = Command::new(xtask_bin())
             .args([
-                "-C",
-                &tree.join("source/linux").to_string_lossy(),
-                "-o",
-                "all",
-                "install",
-                &format!("DESTDIR={}", default_stage.display()),
+                "install-linux",
+                "--root",
+                &tree.to_string_lossy(),
+                "--destdir",
+                &default_stage.to_string_lossy(),
             ])
             .output()
             .unwrap();
@@ -221,88 +202,6 @@ fn test_make_install_honors_prefix_and_destdir() {
             .join(".local/bin/sshboss-gui")
             .is_file());
     }
-}
-
-#[test]
-fn test_cmake_install_honors_prefix_and_destdir() {
-    let (Some(cmake), Some(true_bin)) = (find_exe("cmake"), find_exe("true")) else {
-        return;
-    };
-    if !cfg!(unix) {
-        return;
-    }
-    let tmp = tempfile::tempdir().unwrap();
-    let tree = stage_fake_tree(tmp.path());
-    let build = tmp.path().join("build");
-    let stage = tmp.path().join("stage with spaces");
-    let cfg = Command::new(&cmake)
-        .args([
-            "-S",
-            &tree.to_string_lossy(),
-            "-B",
-            &build.to_string_lossy(),
-            &format!("-DCARGO={}", true_bin.display()),
-            &format!("-DNPM={}", true_bin.display()),
-            "-DCMAKE_INSTALL_PREFIX=/opt/sshboss custom",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        cfg.status.success(),
-        "cmake configure failed: {}",
-        String::from_utf8_lossy(&cfg.stderr)
-    );
-    let inst = Command::new(&cmake)
-        .args(["--install", &build.to_string_lossy()])
-        .env("DESTDIR", &stage)
-        .output()
-        .unwrap();
-    assert!(
-        inst.status.success(),
-        "cmake --install failed: {}",
-        String::from_utf8_lossy(&inst.stderr)
-    );
-    let prefix = stage.join("opt/sshboss custom");
-    let binary = prefix.join("bin/sshboss-gui");
-    assert_eq!(sshboss_xtask::read_text_lf(&binary).unwrap(), "stub executable");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(
-            std::fs::metadata(&binary).unwrap().permissions().mode() & 0o777,
-            0o755
-        );
-    }
-    for rel in [
-        "share/applications/sshboss.desktop",
-        "share/pixmaps/sshboss.png",
-        "share/icons/hicolor/scalable/apps/sshboss.svg",
-    ] {
-        assert!(prefix.join(rel).is_file(), "missing {rel}");
-    }
-    let desktop = sshboss_xtask::read_text_lf(prefix.join("share/applications/sshboss.desktop")).unwrap();
-    assert!(desktop.contains("\nExec=\"/opt/sshboss custom/bin/sshboss-gui\" %u\n"));
-    assert!(desktop.contains("\nTryExec=/opt/sshboss custom/bin/sshboss-gui\n"));
-    assert!(!desktop.contains(&stage.to_string_lossy().into_owned()));
-    assert!(!stage.join("usr").exists());
-
-    let inst_override = Command::new(&cmake)
-        .args([
-            "--install",
-            &build.to_string_lossy(),
-            "--prefix",
-            "/opt/override prefix",
-        ])
-        .env("DESTDIR", &stage)
-        .output()
-        .unwrap();
-    assert!(inst_override.status.success());
-    let override_desktop = sshboss_xtask::read_text_lf(
-        stage.join("opt/override prefix/share/applications/sshboss.desktop"),
-    )
-    .unwrap();
-    assert!(override_desktop.contains("\nExec=\"/opt/override prefix/bin/sshboss-gui\" %u\n"));
-    assert!(!override_desktop.contains(&stage.to_string_lossy().into_owned()));
 }
 
 #[test]

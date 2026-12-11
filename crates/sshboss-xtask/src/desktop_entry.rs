@@ -65,6 +65,68 @@ pub fn install_desktop_entry(template: &Path, prefix: &str, destdir: &str) -> Re
     Ok(())
 }
 
+/// Install `sshboss-gui`, its prefix-bound `.desktop` entry, and Linux icon assets
+/// into `<destdir><prefix>` (defaulting `prefix` to `$HOME/.local`).
+pub fn install_linux_prefix(
+    root: &Path,
+    prefix: Option<&str>,
+    destdir: &str,
+) -> Result<(), String> {
+    let default_prefix;
+    let effective_prefix = match prefix {
+        Some(p) if !p.is_empty() => p,
+        _ => {
+            let home = std::env::var("HOME")
+                .map_err(|_| "HOME is not set; pass --prefix explicitly".to_string())?;
+            if home.is_empty() {
+                return Err("HOME is empty; pass --prefix explicitly".to_string());
+            }
+            default_prefix = format!("{}/.local", home.trim_end_matches('/'));
+            default_prefix.as_str()
+        }
+    };
+
+    let stage_root = Path::new(&format!("{destdir}{effective_prefix}")).to_path_buf();
+    let src_bin = root.join("target/release/sshboss-gui");
+    if !src_bin.is_file() {
+        return Err(format!(
+            "missing release binary {}; build sshboss-tauri first",
+            src_bin.display()
+        ));
+    }
+
+    let copy_asset = |src: &Path, dst: &Path, mode: u32| -> Result<(), String> {
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+        }
+        std::fs::copy(src, dst).map_err(|e| {
+            format!(
+                "failed to copy {} -> {}: {e}",
+                src.display(),
+                dst.display()
+            )
+        })?;
+        sshboss_platform::terminal::set_local_permissions(dst, mode)
+            .map_err(|e| format!("failed to set permissions on {}: {e}", dst.display()))?;
+        Ok(())
+    };
+
+    copy_asset(&src_bin, &stage_root.join("bin/sshboss-gui"), 0o755)?;
+    install_desktop_entry(&root.join("debian/sshboss.desktop"), effective_prefix, destdir)?;
+    copy_asset(
+        &root.join("debian/sshboss.png"),
+        &stage_root.join("share/pixmaps/sshboss.png"),
+        0o644,
+    )?;
+    copy_asset(
+        &root.join("debian/sshboss.svg"),
+        &stage_root.join("share/icons/hicolor/scalable/apps/sshboss.svg"),
+        0o644,
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

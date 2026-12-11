@@ -994,8 +994,8 @@ mod tests {
     #[test]
     fn test_gui_is_current_and_all_source_messages_have_catalogs() {
         let root = repo_root();
-        assert!(!root.join("source/gui").exists());
-        assert!(!root.join("source/linux/locales").exists());
+        assert!(!root.join("source").exists());
+        assert!(!root.join("CMakeLists.txt").exists());
 
         let catalogs = load_gui_catalogs(&root).unwrap();
         let page = crate::read_text_lf(root.join("ui/web/index.html")).unwrap();

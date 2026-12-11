@@ -17,6 +17,7 @@ Usage: sshboss-xtask <subcommand> [options]
 Subcommands:
   update-translations [--check] [--root <DIR>]
   install-desktop-entry --prefix <PREFIX> [--destdir <DESTDIR>] --template <FILE>
+  install-linux [--prefix <PREFIX>] [--destdir <DESTDIR>] [--root <DIR>]
   android-application-id [--config <FILE>]
   configure-gradle-mirror [--gradle-user-home <DIR>]
   prepare-android-sdk
@@ -49,13 +50,12 @@ Subcommands:
   desktop-container-gui-smoke
   desktop-x11-window-smoke [GUI_BINARY]
   desktop-wayland-smoke
-  desktop-uri-smoke [--inside-xvfb] <PREFIX_DIR> <make|cmake>
+  desktop-uri-smoke [--inside-xvfb] <PREFIX_DIR> <LABEL>
   desktop-file-manager-smoke [--binary <EXE>]
   check-deb-contents [--dir <DIR>]
   debian-lifecycle-smoke [<DEB_PATH>]
-  desktop-make-cmake-vault-smoke
-  check-cmake-ctest
-  desktop-prefix-smoke <make|cmake>
+  desktop-user-vault-smoke
+  desktop-prefix-smoke
   check-shell-upload-manifest <CONFIG_DIR> [EXPECTED_SUFFIX ...]
   live-kerberos-ci
   check-windows-native-listeners [--pid <PID> --config-dir <DIR> [--watch <SEC>]] [--self-test]
@@ -166,6 +166,50 @@ fn run(args: &[String]) -> i32 {
             };
             result_to_code(desktop_entry::install_desktop_entry(
                 &template, &prefix, &destdir,
+            ))
+        }
+        "install-linux" => {
+            let mut root = repo_root();
+            let mut prefix: Option<String> = None;
+            let mut destdir = String::new();
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--prefix" => {
+                        i += 1;
+                        let Some(v) = rest.get(i) else {
+                            eprintln!("--prefix requires a value");
+                            return 2;
+                        };
+                        prefix = Some(v.to_string());
+                    }
+                    "--destdir" => {
+                        i += 1;
+                        let Some(v) = rest.get(i) else {
+                            eprintln!("--destdir requires a value");
+                            return 2;
+                        };
+                        destdir = v.to_string();
+                    }
+                    "--root" => {
+                        i += 1;
+                        let Some(v) = rest.get(i) else {
+                            eprintln!("--root requires a path");
+                            return 2;
+                        };
+                        root = PathBuf::from(v);
+                    }
+                    other => {
+                        eprintln!("unknown install-linux flag: {other}");
+                        return 2;
+                    }
+                }
+                i += 1;
+            }
+            result_to_code(desktop_entry::install_linux_prefix(
+                &root,
+                prefix.as_deref(),
+                &destdir,
             ))
         }
         "android-application-id" => {
@@ -464,10 +508,9 @@ fn run(args: &[String]) -> i32 {
         "debian-lifecycle-smoke" => {
             result_to_code(packaging_smokes::run_debian_lifecycle_smoke(rest))
         }
-        "desktop-make-cmake-vault-smoke" => {
-            result_to_code(packaging_smokes::run_desktop_make_cmake_vault_smoke(rest))
+        "desktop-user-vault-smoke" => {
+            result_to_code(packaging_smokes::run_desktop_user_vault_smoke(rest))
         }
-        "check-cmake-ctest" => result_to_code(packaging_smokes::run_check_cmake_ctest(rest)),
         "desktop-prefix-smoke" => {
             result_to_code(packaging_smokes::run_desktop_prefix_smoke(rest))
         }

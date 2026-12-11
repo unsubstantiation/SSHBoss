@@ -96,11 +96,11 @@ right-click only stages the selection — nothing is transferred — and the run
 window or the next launch offers it for confirmation. See [Windows URL
 handlers](docs/windows-url-handlers.md).
 
-Run `cargo test --locked --workspace --all-targets` and `npm --prefix ui test`. CMake
-and `source/linux/Makefile` wrap the same build and install the one
-application, defaulting to `~/.local`; that `bin` directory must be writable and
-trusted because it is the executable's application directory. Explicit prefixes
-and `DESTDIR` still stage; system-owned locations such as `/usr/bin` are not
+Run `cargo test --locked --workspace --all-targets` and `npm --prefix ui test`. On
+Linux, `cargo xtask install-linux` installs the native GUI executable, desktop
+entry and icons, defaulting to `~/.local`; that `bin` directory must be writable and
+trusted because it is the executable's application directory. Explicit `--prefix`
+and `--destdir` flags still stage; system-owned locations such as `/usr/bin` are not
 supported for normal vault use — use the portable executable in a writable
 folder ([Debian notes](docs/debian.md)). The app's version is a build stamp,
 `VYYYY-MM-DD-HH-MM` in AKST, not a release counter

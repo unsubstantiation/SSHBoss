@@ -1286,9 +1286,11 @@ fn test_the_windows_and_android_tree_audits_the_gui_api_token_row_names_exist() 
 
 #[test]
 fn test_live_webdav_on_windows_the_watch_window_and_the_s3_drop_case_are_pinned() {
-    let lib = read_repo("crates/sshboss-service/src/service_tests.rs");
+    let lib = sshboss_xtask::shared_frontend::collect_service_test_sources(&repo_root()).unwrap();
     let tests_tail = lib.as_str();
-    let def_re = Regex::new(r"(?m)^((?:    #\[[^\n]*\]\n)*)    (?:async )?fn ([a-z_0-9]+)\(").unwrap();
+    let def_re =
+        Regex::new(r"(?m)^((?:(?:    )?#\[[^\n]*\]\n)*)(?:    )?(?:async )?fn ([a-z_0-9]+)\(")
+            .unwrap();
     let mut definitions = BTreeMap::new();
     for caps in def_re.captures_iter(tests_tail) {
         definitions.insert(caps[2].to_string(), caps[1].to_string());
@@ -1308,7 +1310,7 @@ fn test_live_webdav_on_windows_the_watch_window_and_the_s3_drop_case_are_pinned(
         reached.insert(name.clone());
         assert!(!definitions[&name].contains("cfg("), "{name}");
         let start = lib.find(&format!("fn {name}(")).unwrap();
-        let end = start + lib[start..].find("\n    }\n").unwrap();
+        let end = start + lib[start..].find("\n}\n").unwrap();
         let body = &lib[start..end];
         assert!(!body.contains("Command::new(\"/usr/bin/python3\")"), "{name}");
         for caps in call_re.captures_iter(body) {
@@ -1892,9 +1894,6 @@ fn test_the_ftp_console_acknowledgement_is_pinned() {
             json!(["engine-script", "engine-script-unit", "engine-ftp-ascii"])
         );
     }
-    let audit = read_repo("docs/incomplete-feature-audit-376d5f5.md");
-    assert!(audit.contains("console_put_over_ftp_takes_its_acknowledgement_from_option_ftpriskypublish"));
-    assert!(audit.contains("option_ftpriskypublish_takes_on_and_off_and_reads_back"));
 }
 
 #[test]
@@ -1929,8 +1928,6 @@ fn test_the_rust_cli_coverage_check_is_pinned() {
             .contains(&json!(name)));
     }
     assert!(row["notes"].as_str().unwrap().contains("O13"));
-    assert!(read_repo("docs/incomplete-feature-audit-376d5f5.md")
-        .contains("### O13 - the CLI coverage check reads the Rust console"));
     for locale in ["en", "es", "de", "fr"] {
         let catalog: Value =
             serde_json::from_str(&read_repo(&format!("locales/{locale}.json"))).unwrap();
@@ -2027,8 +2024,6 @@ fn test_the_container_lock_release_measurement_is_pinned() {
     ] {
         assert!(case.contains(needle), "{needle}");
     }
-    assert!(read_repo("docs/incomplete-feature-audit-49700ea.md")
-        .contains("container_lock_release_never_lags_across_many_parallel_cycles"));
 }
 
 #[test]
@@ -2037,7 +2032,7 @@ fn test_the_recursive_scp_stream_is_pinned() {
     let proto = read_repo("crates/sshboss-proto/src/lib.rs");
     let queue = read_repo("crates/sshboss-service/src/queue.rs");
     let engine = read_repo("crates/sshboss-engine/src/transfer.rs");
-    let service = read_repo("crates/sshboss-service/src/service_tests.rs");
+    let service = sshboss_xtask::shared_frontend::collect_service_test_sources(&repo_root()).unwrap();
     let attr_re = Regex::new(r"((?:#\[[^\n]*\]\s*)+)(?:async )?fn ").unwrap();
     let test_re = Regex::new(r"#\[(?:tokio::)?test").unwrap();
     for name in [
@@ -2138,7 +2133,7 @@ fn test_the_socks4_proxy_server_is_pinned() {
         assert!(fixture.contains(needle), "{needle}");
     }
     assert_eq!(fixture.matches("async fn handle_socks4(").count(), 1);
-    let service = read_repo("crates/sshboss-service/src/service_tests.rs");
+    let service = sshboss_xtask::shared_frontend::collect_service_test_sources(&repo_root()).unwrap();
     let name = "live_proxy_sessions_are_carried_through_socks4_and_socks4a";
     let attr_re = Regex::new(r"((?:#\[[^\n]*\]\s*)+)(?:async )?fn ").unwrap();
     let pos = service.find(&format!("async fn {name}(")).unwrap();
@@ -2148,7 +2143,7 @@ fn test_the_socks4_proxy_server_is_pinned() {
     let windows = read_repo(".github/workflows/windows-build.yml");
     assert!(windows.contains("SSHBOSS_LIVE_PROXY: \"1\""));
     assert!(!windows.contains("paramiko"));
-    let end = pos + service[pos..].find("\n    }\n").unwrap();
+    let end = pos + service[pos..].find("\n}\n").unwrap();
     let body = &service[pos..end];
     assert!(head_chars(body, 400).contains("std::env::var_os(\"SSHBOSS_LIVE_PROXY\").is_none()"));
     for needle in [
@@ -3028,7 +3023,7 @@ fn test_the_synchronize_acknowledgement_is_pinned() {
     let service = format!(
         "{}\n{}",
         sshboss_xtask::shared_frontend::collect_service_sources(&repo_root()).unwrap(),
-        read_repo("crates/sshboss-service/src/service_tests.rs")
+        sshboss_xtask::shared_frontend::collect_service_test_sources(&repo_root()).unwrap()
     );
     let gui = read_repo("ui/web/index.html");
     assert!(engine.contains("pub enum StagedPublish {\n    Sftp,\n    Ftp,\n}"));
@@ -3093,9 +3088,6 @@ fn test_the_synchronize_acknowledgement_is_pinned() {
             .unwrap()
             .contains(&json!(name)));
     }
-    let audit = read_repo("docs/incomplete-feature-audit-376d5f5.md");
-    assert!(audit.contains("| O14 |"));
-    assert!(audit.contains("### O14 -"));
 }
 
 #[test]
@@ -3147,9 +3139,6 @@ fn test_the_kerberos_expired_ticket_and_cross_realm_case_is_pinned() {
         .as_str()
         .unwrap()
         .contains("no cross-realm trust and no expired ticket ran anywhere"));
-    let audit = read_repo("docs/incomplete-feature-audit-376d5f5.md");
-    assert!(audit.contains("| O9 |"));
-    assert!(audit.contains("### O9 -"));
 }
 
 #[test]
@@ -3188,12 +3177,12 @@ fn test_o12_webdav_preset_round_trip_and_option_verified_are_pinned() {
                 .contains(&json!("live-dav")));
         }
     }
-    assert!(read_repo("docs/incomplete-feature-audit-376d5f5.md").contains("### O12 -"));
 }
 
 #[test]
 fn test_o11_every_named_automation_action_case_is_pinned() {
-    let service_rs = read_repo("crates/sshboss-service/src/service_tests.rs");
+    let service_rs =
+        sshboss_xtask::shared_frontend::collect_service_test_sources(&repo_root()).unwrap();
     for needle in [
         "async fn every_named_automation_action_runs_against_its_fixture_and_answers_its_route()",
         "svc.dispatch_automation_async(&wire)",
@@ -3219,7 +3208,6 @@ fn test_o11_every_named_automation_action_case_is_pinned() {
         .as_str()
         .unwrap()
         .contains("what is left is the per-command evidence"));
-    assert!(read_repo("docs/incomplete-feature-audit-376d5f5.md").contains("### O11 -"));
 }
 
 #[test]
@@ -3237,7 +3225,7 @@ fn test_o10_saf_chunked_append_and_resume_refusal_are_pinned() {
     let service_rs = format!(
         "{}\n{}",
         read_repo("crates/sshboss-service/src/lib.rs"),
-        read_repo("crates/sshboss-service/src/service_tests.rs")
+        sshboss_xtask::shared_frontend::collect_service_test_sources(&repo_root()).unwrap()
     );
     assert!(service_rs.contains(
         "async fn saf_session_append_downloads_in_binary_and_ascii_uploads_from_saf_and_enforces_risk_and_caps()"
@@ -3262,5 +3250,4 @@ fn test_o10_saf_chunked_append_and_resume_refusal_are_pinned() {
         .contains(&json!(
             "saf_session_append_downloads_in_binary_and_ascii_uploads_from_saf_and_enforces_risk_and_caps"
         )));
-    assert!(read_repo("docs/incomplete-feature-audit-376d5f5.md").contains("### O10 -"));
 }

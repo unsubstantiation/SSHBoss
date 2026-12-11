@@ -221,14 +221,13 @@ fn file_is_executable(path: &Path) -> bool {
         && sshboss_platform::harness_os::file_unix_mode(path).is_ok_and(|m| (m & 0o111) != 0)
 }
 
-pub fn run_desktop_make_cmake_vault_smoke(args: &[String]) -> Result<(), String> {
+pub fn run_desktop_user_vault_smoke(args: &[String]) -> Result<(), String> {
     if !args.is_empty() {
         return Err(format!(
-            "unexpected desktop-make-cmake-vault-smoke arguments: {args:?}"
+            "unexpected desktop-user-vault-smoke arguments: {args:?}"
         ));
     }
     let test_home = TempDirGuard::new("sshboss-user-home")?;
-    let build_dir = TempDirGuard::new("sshboss-cmake-user-build")?;
     let orig_home = std::env::var("HOME").unwrap_or_default();
     let cargo_home = std::env::var("CARGO_HOME")
         .ok()
@@ -240,116 +239,35 @@ pub fn run_desktop_make_cmake_vault_smoke(args: &[String]) -> Result<(), String>
         .unwrap_or_else(|| format!("{orig_home}/.rustup"));
     let xtask_exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
 
-    let make_home = test_home.path().join("make home");
-    fs::create_dir_all(&make_home).map_err(|e| format!("create {}: {e}", make_home.display()))?;
-    let mut make_cmd = Command::new("make");
-    make_cmd
-        .args(["-C", "source/linux", "-o", "all", "install"])
-        .env("HOME", &make_home)
+    let user_home = test_home.path().join("user home");
+    fs::create_dir_all(&user_home).map_err(|e| format!("create {}: {e}", user_home.display()))?;
+    let mut inst_cmd = Command::new(&xtask_exe);
+    inst_cmd
+        .arg("install-linux")
+        .env("HOME", &user_home)
         .env("CARGO_HOME", &cargo_home)
         .env("RUSTUP_HOME", &rustup_home);
-    run_inherited(make_cmd, "make -C source/linux -o all install")?;
+    run_inherited(inst_cmd, "cargo xtask install-linux (default ~/.local)")?;
 
-    let make_gui = make_home.join(".local/bin/sshboss-gui");
-    let mut make_smoke = Command::new(&xtask_exe);
-    make_smoke
+    let user_gui = user_home.join(".local/bin/sshboss-gui");
+    let mut user_smoke = Command::new(&xtask_exe);
+    user_smoke
         .args([
             "desktop-container-gui-smoke",
-            &make_gui.to_string_lossy(),
+            &user_gui.to_string_lossy(),
             "--in-place",
         ])
-        .env("HOME", &make_home)
+        .env("HOME", &user_home)
         .env("CARGO_HOME", &cargo_home)
         .env("RUSTUP_HOME", &rustup_home);
-    run_inherited(make_smoke, "desktop-container-gui-smoke (make user install)")?;
-
-    let cmake_home = test_home.path().join("cmake home");
-    fs::create_dir_all(&cmake_home).map_err(|e| format!("create {}: {e}", cmake_home.display()))?;
-    let build_s = build_dir.path().to_string_lossy().into_owned();
-    let mut cmake_cfg = Command::new("cmake");
-    cmake_cfg
-        .args(["-S", ".", "-B", &build_s])
-        .env("HOME", &cmake_home)
-        .env("CARGO_HOME", &cargo_home)
-        .env("RUSTUP_HOME", &rustup_home);
-    run_inherited(cmake_cfg, "cmake -S . -B <build>")?;
-
-    let mut cmake_inst = Command::new("cmake");
-    cmake_inst
-        .args(["--install", &build_s])
-        .env("HOME", &cmake_home)
-        .env("CARGO_HOME", &cargo_home)
-        .env("RUSTUP_HOME", &rustup_home);
-    run_inherited(cmake_inst, "cmake --install <build>")?;
-
-    let cmake_gui = cmake_home.join(".local/bin/sshboss-gui");
-    let mut cmake_smoke = Command::new(&xtask_exe);
-    cmake_smoke
-        .args([
-            "desktop-container-gui-smoke",
-            &cmake_gui.to_string_lossy(),
-            "--in-place",
-        ])
-        .env("HOME", &cmake_home)
-        .env("CARGO_HOME", &cargo_home)
-        .env("RUSTUP_HOME", &rustup_home);
-    run_inherited(cmake_smoke, "desktop-container-gui-smoke (cmake user install)")?;
-    Ok(())
-}
-
-pub fn run_check_cmake_ctest(args: &[String]) -> Result<(), String> {
-    if !args.is_empty() {
-        return Err(format!("unexpected check-cmake-ctest arguments: {args:?}"));
-    }
-    let build = TempDirGuard::new("sshboss-ctest-build")?;
-    let stubs = TempDirGuard::new("sshboss-ctest-stubs")?;
-    let invocations = stubs.path().join("invocations");
-    let shim_body = format!(
-        "#!/bin/sh\nprintf \"%s\\n\" \"$*\" >> \"{}\"\n",
-        invocations.display()
-    );
-    let cargo_stub = stubs.path().join("cargo");
-    let npm_stub = stubs.path().join("npm");
-    for stub in [&cargo_stub, &npm_stub] {
-        fs::write(stub, &shim_body).map_err(|e| format!("write {}: {e}", stub.display()))?;
-        sshboss_platform::terminal::set_local_permissions(stub, 0o755)
-            .map_err(|e| format!("chmod 0755 {}: {e}", stub.display()))?;
-    }
-    let build_s = build.path().to_string_lossy().into_owned();
-    let mut cfg = Command::new("cmake");
-    cfg.args([
-        "-S",
-        ".",
-        "-B",
-        &build_s,
-        &format!("-DCARGO={}", cargo_stub.display()),
-        &format!("-DNPM={}", npm_stub.display()),
-    ]);
-    run_inherited(cfg, "cmake -S . -B <build> (ctest stubs)")?;
-
-    let mut ctest = Command::new("ctest");
-    ctest.args(["--test-dir", &build_s, "--output-on-failure"]);
-    run_inherited(ctest, "ctest --test-dir <build> --output-on-failure")?;
-
-    let recorded = fs::read_to_string(&invocations)
-        .map_err(|e| format!("read {}: {e}", invocations.display()))?;
-    for expected in ["test --locked --workspace --all-targets", "--prefix ui test"] {
-        if !recorded.lines().any(|line| line == expected) {
-            return Err(format!(
-                "CTest did not invoke expected command {expected:?}; recorded:\n{recorded}"
-            ));
-        }
-    }
+    run_inherited(user_smoke, "desktop-container-gui-smoke (user ~/.local install)")?;
     Ok(())
 }
 
 pub fn run_desktop_prefix_smoke(args: &[String]) -> Result<(), String> {
-    let [mode] = args else {
-        return Err("usage: cargo xtask desktop-prefix-smoke <make|cmake>".into());
-    };
-    if mode != "make" && mode != "cmake" {
+    if !args.is_empty() {
         return Err(format!(
-            "desktop-prefix-smoke expects 'make' or 'cmake', got {mode:?}"
+            "unexpected desktop-prefix-smoke arguments: {args:?}"
         ));
     }
 
@@ -360,29 +278,29 @@ pub fn run_desktop_prefix_smoke(args: &[String]) -> Result<(), String> {
         && file_is_executable(Path::new("target/release/sshboss-xtask"))
         && Path::new("ui/web/index.html").is_file();
 
-    if mode == "make" {
-        let mut make_cmd = Command::new("make");
-        make_cmd.args(["-C", "source/linux"]);
-        if prebuilt_ready {
-            make_cmd.args(["-o", "all"]);
-        }
-        make_cmd.args(["install", &format!("PREFIX={prefix_s}")]);
-        run_inherited(make_cmd, "make install PREFIX=<custom prefix>")?;
-    } else {
-        let build = TempDirGuard::new("sshboss-prefix-cmake-build")?;
-        let build_s = build.path().to_string_lossy().into_owned();
-        let mut cfg = Command::new("cmake");
-        cfg.args(["-S", ".", "-B", &build_s, "-DCMAKE_INSTALL_PREFIX=/opt/sshboss"]);
-        run_inherited(cfg, "cmake -S . -B <build> -DCMAKE_INSTALL_PREFIX=/opt/sshboss")?;
-        if !prebuilt_ready {
-            let mut bld = Command::new("cmake");
-            bld.args(["--build", &build_s]);
-            run_inherited(bld, "cmake --build <build>")?;
-        }
-        let mut inst = Command::new("cmake");
-        inst.args(["--install", &build_s, "--prefix", &prefix_s]);
-        run_inherited(inst, "cmake --install <build> --prefix <custom prefix>")?;
+    if !prebuilt_ready {
+        let mut npm_ci = Command::new("npm");
+        npm_ci.args(["--prefix", "ui", "ci", "--no-audit", "--no-fund"]);
+        run_inherited(npm_ci, "npm --prefix ui ci")?;
+        let mut npm_build = Command::new("npm");
+        npm_build.args(["--prefix", "ui", "run", "build"]);
+        run_inherited(npm_build, "npm --prefix ui run build")?;
+        let mut cargo_build = Command::new("cargo");
+        cargo_build.args([
+            "build",
+            "--locked",
+            "--release",
+            "-p",
+            "sshboss-tauri",
+            "--features",
+            "native-shell",
+            "-p",
+            "sshboss-xtask",
+        ]);
+        run_inherited(cargo_build, "cargo build --locked --release -p sshboss-tauri")?;
     }
+
+    crate::desktop_entry::install_linux_prefix(&crate::repo_root(), Some(&prefix_s), "")?;
 
     let gui_bin = prefix_dir.join("bin/sshboss-gui");
     if !file_is_executable(&gui_bin) {
@@ -410,7 +328,7 @@ pub fn run_desktop_prefix_smoke(args: &[String]) -> Result<(), String> {
 
     let mut uri_smoke = Command::new(&xtask_exe);
     uri_smoke
-        .args(["desktop-uri-smoke", &prefix_s, mode.as_str()])
+        .args(["desktop-uri-smoke", &prefix_s, "prefix"])
         .env("PREFIX_DIR", &prefix_dir)
         .env("WEBKIT_DISABLE_COMPOSITING_MODE", "1")
         .env("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
