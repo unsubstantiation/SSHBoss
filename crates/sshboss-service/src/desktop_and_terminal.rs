@@ -2529,7 +2529,7 @@ impl CommanderService {
         };
         // Try to find the desktop tab to get full spec (including raw_fields, tunnel)
         let tab_for_launch = if let Some(tid) = tab_id { self.state.lock().expect("m").tabs.get(&tid).cloned() } else { None };
-        let (cfg, target, mut tunneled) = if let Some(tab) = tab_for_launch.as_ref() {
+        let (cfg, _target, mut tunneled) = if let Some(tab) = tab_for_launch.as_ref() {
             if let Some(spec) = tab.spec.as_ref() {
                 let is_desktop_spec = spec.session.protocol.is_remote_desktop();
                 let k = RemoteDesktopKind::from_scheme(spec.session.protocol).unwrap_or(kind);

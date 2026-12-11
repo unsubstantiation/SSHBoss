@@ -8,7 +8,7 @@ use sshboss_platform::PlatformError;
 #[allow(unused_imports)]
 use sshboss_proto::{ProgressCallback, ProtoError, RemoteSession, TransferRequest};
 #[allow(unused_imports)]
-use sshboss_types::{FileEntry, LocalRootEntry, ProtocolScheme};
+use sshboss_types::{FileEntry, LocalRootEntry, ProtocolScheme, SessionConfig, TabSummary, TransferQueueItem};
 #[allow(unused_imports)]
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 

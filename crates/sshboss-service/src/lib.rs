@@ -26,7 +26,7 @@ use sshboss_platform::{
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
 use sshboss_types::{
-    ApiEnvelope, ApiReply, SessionConfig, TabSummary, TransferQueueItem, UserPreferences,
+    ApiEnvelope, ApiReply, UserPreferences,
 };
 use serde_json::{json, Value};
 
@@ -3339,7 +3339,7 @@ impl CommanderService {
         for op in &expired {
             for pending in &op.jobs { self.cleanup_pending_job(op.tab_id, &pending.job); }
         }
-        let mut map = match self.pending_conflicts.lock() { Ok(map) => map, Err(_) => return Vec::new() };
+        let map = match self.pending_conflicts.lock() { Ok(map) => map, Err(_) => return Vec::new() };
         map.values().map(|op| {
             let conflicts: Vec<&str> = op.jobs.iter().filter(|job| job.conflict).map(|job| job.name.as_str()).collect();
             let can_rename = op.jobs.iter().filter(|job| job.conflict).all(|job| matches!(job.job, queue::QueueJob::LocalCopyOrMove { .. }));
@@ -3619,7 +3619,7 @@ impl CommanderService {
         }
         ApiReply{ status: 400, payload: json!({"success": false, "error": "No such tab"})}
     }
-    fn handle_tabs_verify(&self, body: Value) -> ApiReply {
+    fn handle_tabs_verify(&self, _body: Value) -> ApiReply {
         ApiReply{ status: 400, payload: json!({"success": false, "error": "No host key given"})}
     }
     fn handle_tabs_reconnect(&self, body: Value) -> ApiReply {
