@@ -609,7 +609,7 @@ fn test_captured_upload_acceptance_gates_are_exact_nonempty_and_fail_closed() {
             let source = if crate_name == "sshboss-engine" {
                 "upload_operation.rs"
             } else {
-                "lib.rs"
+                "service_tests.rs"
             };
             let rust = sshboss_xtask::read_text_lf(
                 root.join("crates").join(crate_name).join("src").join(source),

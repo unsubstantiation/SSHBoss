@@ -2019,7 +2019,7 @@ fn test_the_container_lock_release_measurement_is_pinned() {
     for needle in [
         "const THREADS: usize = 8;",
         "const CYCLES: usize = 2_000;",
-        "Err(error) if attempts < 500 =>",
+        "Err(_error) if attempts < 500 =>",
         "panic!(\"the lock was still held after {attempts} attempts: {error}\")",
         "eprintln!(\"thread {thread}: the lock was released only after {attempts} attempts ({delay:?})\");",
         "assert_eq!(lagging, 0, \"{lagging} of {} releases lagged behind their guard's drop\"",
