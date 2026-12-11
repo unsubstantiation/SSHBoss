@@ -142,4 +142,4 @@ available, but each updates only part of the generated output.
 The Makefile, CMake, relocatable installs and Debian packages all embed the same
 translations, so none of them needs catalog files at runtime.
 
-For the scope and prioritization of additional languages, see [remaining parity priorities](remaining-parity-priorities.md).
+For the scope and prioritization of additional languages, see [feature development triage](feature-development-triage.md).

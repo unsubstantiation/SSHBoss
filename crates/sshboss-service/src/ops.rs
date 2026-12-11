@@ -1,4 +1,3 @@
-#![allow(clippy::all)]
 //! Filesystem, editor, bounded UTF-8 search, custom-command, `command/exec`,
 //! checksum, `copyid`, cleanup, and shell-upload manifest operations for `CommanderService`.
 

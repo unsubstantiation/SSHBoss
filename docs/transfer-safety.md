@@ -171,7 +171,7 @@ until it was moved onto the retained-decision contract.
 
 Loopback fixture tests cover selected SFTP, WebDAV, FTP/FTPS and S3 operations;
 they do not certify all third-party servers. See the
-[final parity review](final-parity-review.md) for evidence and remaining gaps.
+[remaining parity plan](remaining-parity-plan.md) for evidence and remaining gaps.
 
 Linux and Windows host regressions for changed-source detection, a stable move,
 and granted-folder move refusal passed in [CI run 46131197417](https://github.com/unsubstantiation/SSHBoss/actions/runs/46131197417). They use a mock remote session and provider; they do not establish real-server or Android-device behavior.

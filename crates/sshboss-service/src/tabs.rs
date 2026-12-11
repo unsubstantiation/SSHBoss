@@ -1,4 +1,3 @@
-#![allow(clippy::all)]
 //! Connection-pooled Commander tabs (`TabRuntime`), local-to-local tabs,
 //! session JSON <-> `ParsedSiteSpec` conversion, and SSH host-key challenges.
 

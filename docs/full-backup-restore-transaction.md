@@ -77,7 +77,5 @@ and in-memory-only rollback paths have been removed.
   running GUI without racing configuration store renames.
 - **External writers and verification scope:** `ConfigDirectoryLock` is
   advisory; external editors or older binaries that do not honor `config.lock`
-  must not modify the configuration directory concurrently. See the
-  [final parity review](final-parity-review.md) for subsequent CI evidence and
-  its platform and device limitations. Selective imports are not covered by
+  must not modify the configuration directory concurrently. Selective imports are not covered by
   this full-restore transaction.
