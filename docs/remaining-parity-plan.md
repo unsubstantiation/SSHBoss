@@ -4,7 +4,7 @@
 
 Generated from [upstream-parity.json](upstream-parity.json); do not edit separately. It is a comparison with upstream, **not a completed parity claim**; the current product is GUI-only.
 
-46 tracked capability gaps. Some require development, others require evidence or a scope decision; recording a plan does not satisfy its tests. See [feature development triage](feature-development-triage.md).
+45 tracked capability gaps. Some require development, others require evidence or a scope decision; recording a plan does not satisfy its tests. See [feature development triage](feature-development-triage.md).
 
 Regenerate with `cargo xtask check-upstream-parity --write-report`.
 
@@ -313,14 +313,14 @@ The GUI can parse a manually pasted session URL through /api/session/url, includ
 
 **Area:** Desktop integration · **Status:** missing
 
-Not applicable to this distribution: the native GUI embeds its frontend and its engine in one executable, so there is no separate core to locate beside a running binary and no source tree to find from a build directory. The launcher lookup this row described has nothing to look up, and the CSV column that matched upstream's row is recorded as absent rather than empty. What remains of the subject is owned elsewhere: platform.make-linux and platform.cmake-linux cover the desktop entry naming the runtime prefix and a launch without a PATH lookup, and desktop.scheme-handlers covers handler selection.
+Not applicable to this distribution: the native GUI embeds its frontend and its engine in one executable, so there is no separate core to locate beside a running binary and no source tree to find from a build directory. The launcher lookup this row described has nothing to look up, and the CSV column that matched upstream's row is recorded as absent rather than empty. What remains of the subject is owned elsewhere: platform.linux-prefix-install covers the desktop entry naming the runtime prefix and a launch without a PATH lookup, and desktop.scheme-handlers covers handler selection.
 
 **Next:** A separate-core launcher is not a behaviour of this product, and no case of this row can ever run: the Python cases that drove it need the retired CLI. This is an exclusion, not debt; the prefix behaviour that does ship is cited by the installer rows.
 
 **Acceptance criteria:**
 
 - [ ] No restoration is planned for the GUI-only distribution.
-- [ ] Validate desktop menu discovery and scheme-handler selection from a custom-prefix install under platform.make-linux, platform.cmake-linux and desktop.scheme-handlers, which cite runnable cases.
+- [ ] Validate desktop menu discovery and scheme-handler selection from a custom-prefix install under platform.linux-prefix-install and desktop.scheme-handlers, which cite runnable cases.
 
 ## desktop.wayland-session
 
@@ -347,31 +347,18 @@ English, Spanish, German and French catalogs are embedded for the native GUI and
 - [ ] Choose additional languages based on user demand and maintained human review; register and test any new catalogs and expand plural/RTL support when needed.
 - [ ] Validate supported GUI strings and accessibility in real platform workflows; do not imply untranslated protocol data or server diagnostics are localized.
 
-## platform.make-linux
+## platform.linux-prefix-install
 
 **Area:** Packaging/platforms · **Status:** partial
 
-source/linux/Makefile wraps the native Tauri build and installs the GUI, desktop entry and icons under PREFIX (default /usr), optionally staged under DESTDIR. The Debian CI distribution suite runs the install recipe with an isolated stub binary and checks custom paths, default paths and permissions. A Linux CI run built via Make, staged under a custom prefix and opened the resulting GUI under Xvfb; the Debian workflow repeats this smoke. There is no CLI in this distribution. The desktop entry now names the runtime prefix, not DESTDIR or the session PATH; GIO launches a stub from a prefix with spaces and special characters. Linux CI also launched the real custom-prefix GUI via its desktop entry using GIO and an SFTP URL, with the prefix absent from PATH. An isolated XDG configuration selects the generated entry as the default SFTP handler; GIO discovers it and passes the URL to a stub without PATH lookup. The prefix install is now driven end to end by cargo xtask desktop-uri-smoke in the Debian job: the entry it installed has to name the prefix executable in Exec and TryExec rather than relying on PATH, take a URL argument, advertise the scheme and survive desktop-file-validate; update-desktop-database has to list it in the prefix's own mimeinfo.cache; xdg-mime has to make it the scheme's default and say so when asked; and a delivery by name and a delivery through that selection each have to end in a visible window whose /proc/<pid>/exe is the prefix's executable, which is what a name search alone cannot tell from a system-wide install. Every refusal names the fact it turned on. None of this has run in a workflow yet, and the regressions cited here drive the same script against stand-ins for update-desktop-database, xdg-mime, gio and xdotool.
+cargo xtask install-linux installs the native GUI executable, generated desktop entry, and icons under PREFIX (default /usr), optionally staged under DESTDIR. The Debian CI distribution suite runs the installer with an isolated stub binary and checks custom paths (including spaces and special characters), default paths, and permissions. There is no CLI in this distribution. The desktop entry names the effective runtime prefix rather than DESTDIR or the session PATH; an isolated XDG configuration selects the generated entry as the default SFTP handler and GIO launches it without PATH lookup. The custom-prefix install is driven end to end by cargo xtask desktop-prefix-smoke and desktop-uri-smoke in the Debian job: Exec and TryExec must name the prefix executable, desktop-file-validate must pass, update-desktop-database must index the prefix's mimeinfo.cache, xdg-mime must select it as default, and both direct and scheme-dispatched launches must produce a visible window whose /proc/<pid>/exe matches the prefix binary.
 
-**Next:** The supported Linux GUI build and staged launch are exercised. Menu discovery and scheme-handler selection from a custom prefix are asserted twice over - by cargo xtask desktop-uri-smoke, which the Debian job runs against the prefix it just installed, and by regressions that drive that smoke against stand-in desktop tools - and the first of those now runs in CI: run 47466723284, step 17, installs the custom prefix and runs the smoke against it, green. What a headless runner still cannot show is a desktop session - no compositor, file manager or user preference takes part in that selection. The former console client is not shipped. This row is Linux-only by nature, so the ledger's rule that a verified row cites every platform it ships on cannot be met here and it stays partial for that reason alone.
+**Next:** The supported Linux GUI build, custom-prefix install, and headless desktop-uri-smoke run in the Debian CI workflow, and unit regressions exercise desktop-uri-smoke against stand-in desktop tools. What a headless runner still cannot show is a real interactive desktop session with a compositor, file manager, and user preference store. The former console client is not shipped. This row is Linux-only by nature, so the ledger's rule that a verified row cites every platform it ships on cannot be met here and it stays partial for that reason alone.
 
 **Acceptance criteria:**
 
 - [ ] Validate desktop menu discovery and scheme-handler selection from a custom-prefix install.
 - [ ] Do not claim the retired console client is installed.
-
-## platform.cmake-linux
-
-**Area:** Packaging/platforms · **Status:** partial
-
-CMake wraps the native Tauri build, registers Rust and UI CTest entries, and installs the GUI, desktop entry and icons using CMAKE_INSTALL_PREFIX and DESTDIR. A Linux CI run built with CMake and opened the staged GUI under Xvfb; the Debian workflow repeats this smoke. A distribution test also exercises a custom prefix containing spaces with a stub executable. The retired CLI and man page are not installed, and CMake does not explicitly reject non-Linux hosts. The desktop entry is generated at install time using the effective runtime prefix, including cmake --install --prefix, independent of DESTDIR or the session PATH. Linux CI also launched the real custom-prefix GUI via its desktop entry using GIO and an SFTP URL, with the prefix absent from PATH. An isolated XDG configuration selects the generated entry as the default SFTP handler; GIO discovers it and passes the URL to a stub without PATH lookup. The CTest entries CMake registers are executed by a Debian step: it configures the project with recording shims and runs `ctest --output-on-failure`, asserting that CTest invokes `cargo test --locked --workspace --all-targets` and `npm --prefix ui test` without re-executing the suites the test job already ran. The prefix install is then driven end to end by cargo xtask desktop-uri-smoke as described under platform.make-linux.
-
-**Next:** The native Linux build and staged GUI launch are covered. A Debian step configures the CMake build and runs both registered CTest entries (rust-tests, ui-tests), and the custom-prefix install is discovered, selected and delivered through the desktop's own database by cargo xtask desktop-uri-smoke; both have run - run 47466723284, step 16 for the CTest entries and step 18 for the CMake prefix, green - and what has not happened is a real desktop session doing the selecting. The upstream console client is not shipped. This row is Linux-only by nature, so the ledger's rule that a verified row cites every platform it ships on cannot be met here and it stays partial for that reason alone.
-
-**Acceptance criteria:**
-
-- [ ] Exercise desktop menu discovery and scheme-handler selection for a custom-prefix install and run the registered CTest entries.
-- [ ] Do not claim the retired CLI is installed.
 
 ## platform.debian-package
 
@@ -390,14 +377,14 @@ debian/rules and debian/control build a native GUI-only package with its desktop
 
 **Area:** Packaging/platforms · **Status:** missing
 
-Not applicable to this distribution: the GUI embeds its engine and never looks up PREFIX/bin/sshboss. The prefix behaviour that does ship is real and cited where it runs: Make and CMake honour PREFIX and DESTDIR, the generated desktop entry names the effective runtime prefix rather than the session PATH, and a GIO launch reaches it from a prefix with spaces and special characters absent from PATH (platform.make-linux, platform.cmake-linux).
+Not applicable to this distribution: the GUI embeds its engine and never looks up PREFIX/bin/sshboss. The prefix behaviour that does ship is real and cited where it runs: cargo xtask install-linux honours PREFIX and DESTDIR, the generated desktop entry names the effective runtime prefix rather than the session PATH, and a GIO launch reaches it from a prefix with spaces and special characters absent from PATH (platform.linux-prefix-install).
 
 **Next:** There is no separate core to find under a prefix, so this row has no behaviour to build and no case that could pass. This is an exclusion, not debt; the installer rows carry what ships.
 
 **Acceptance criteria:**
 
 - [ ] No restoration is planned for the GUI-only distribution.
-- [ ] Keep the shipped prefix behaviour cited by platform.make-linux and platform.cmake-linux, whose gui-distribution cases run in the Debian job.
+- [ ] Keep the shipped prefix behaviour cited by platform.linux-prefix-install, whose gui-distribution cases run in the Debian job.
 
 ## platform.posix-runtime-services
 
@@ -623,9 +610,9 @@ A row cites a case through a suite key that names its file. A case in a file no 
 | `sshboss-terminal` | 34 | 34 | 0 (0) |
 | `sshboss-test-support` | 1 | 0 | 1 (1) |
 | `sshboss-types` | 3 | 0 | 3 (1) |
-| `sshboss-xtask` | 422 | 134 | 288 (26) |
-| **Total** | 1369 | 830 | 539 (76) |
+| `sshboss-xtask` | 420 | 132 | 288 (26) |
+| **Total** | 1367 | 828 | 539 (76) |
 
 ## Cross-cutting release gate
 
-Preserve Linux Makefile/CMake and packaging workflows, add positive and negative tests, report dependency skips, and update the ledger and generated reports. `cargo xtask check-upstream-parity --require-full` fails while any tracked gap remains. The normal checker validates consistency, not behavioral parity.
+Preserve Linux packaging workflows, add positive and negative tests, report dependency skips, and update the ledger and generated reports. `cargo xtask check-upstream-parity --require-full` fails while any tracked gap remains. The normal checker validates consistency, not behavioral parity.

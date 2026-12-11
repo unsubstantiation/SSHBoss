@@ -1,4 +1,4 @@
-#![allow(unused_variables, unused_imports, clippy::all)]
+#![allow(clippy::all)]
 //! Filesystem, editor, bounded UTF-8 search, custom-command, `command/exec`,
 //! checksum, `copyid`, cleanup, and shell-upload manifest operations for `CommanderService`.
 
@@ -10,11 +10,10 @@ use sshboss_crypto::digests::{crc32_hex, md5_hex, sha1_hex, sha256_hex};
 use sshboss_engine::filemask::{join_remote_path, mode_from_permissions_str, FileMask};
 use sshboss_engine::transfer::{upload_single_file, TransferFlags};
 use sshboss_engine::xml_log::SessionLogger;
-use sshboss_platform::gui_os::{create_local_symlink, format_listing_date, stat_extended};
+use sshboss_platform::gui_os::{format_listing_date, stat_extended};
 use sshboss_platform::terminal::apply_local_permissions;
 use sshboss_platform::{create_private_dir, write_private_file_atomic, LocalFs};
-use sshboss_proto::ssh::extract_openssh_public_key_line;
-use sshboss_proto::{download_bytes, RemoteSession, TransferRequest};
+use sshboss_proto::{RemoteSession, TransferRequest};
 use rand::RngCore;
 use serde_json::{json, Value};
 

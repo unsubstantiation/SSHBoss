@@ -1,7 +1,7 @@
 # Versioning
 
 SSHBoss's version is the **date of the build**. The arbitrary `0.1.0` (crate,
-frontend, CMake project) and `1.0-7` (Debian package) numbers are gone.
+frontend) and `1.0-7` (Debian package) numbers are gone.
 
 ## What a user sees
 
@@ -19,16 +19,16 @@ otherwise the clock at build time is used.
 
 Ecosystems disagree about version grammars, so the same date is rendered
 per carrier - all derived from one scheme, checked by
-`tools/tests/test_build_version.py`:
+`cargo xtask check-build-version`:
 
 | Carrier | Form | Example |
 | --- | --- | --- |
 | App (Help dialog) | `VYYYY-MM-DD-HH-MM` (AKST) | `V2026-11-16-11-38` |
-| Cargo workspace / Tauri bundle / frontend / CMake project | date-based semver `YYYY.M.D` | `2026.11.15` |
+| Cargo workspace / Tauri bundle / frontend | date-based semver `YYYY.M.D` | `2026.11.15` |
 | Debian package | the same date plus `HHMM`, dots only, no hyphens (Debian's single hyphen is unused) | `2026.11.15.1950` |
 
 The committed `Cargo.toml`, `tauri.conf.json`, `ui/package.json`,
-`ui/package-lock.json`, `CMakeLists.txt` and `debian/changelog` carry the
+`ui/package-lock.json` and `debian/changelog` carry the
 migration's date; builds made from that source share it. The *displayed*
 build stamp is per build, not per commit.
 

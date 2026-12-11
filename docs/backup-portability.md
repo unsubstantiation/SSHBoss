@@ -54,8 +54,7 @@ legacy helper entry points also acquire the configuration lock and use this
 journal; the service retains its exclusive-activity/quiescence gate.
 
 This is an implemented contract. Master CI compiled and ran the journal and
-service suites after the reservation landed (see
-[selective-import-recovery-verification.md](selective-import-recovery-verification.md));
+service suites after the reservation landed;
 any further change to this path remains **uncompiled until it passes a run**. A failure removing or syncing the journal can leave the outcome
 uncertain. Keep the backup and inspect sessions, host keys, presets and keys
 after a failure or restart. This is not a single-file atomic transaction.

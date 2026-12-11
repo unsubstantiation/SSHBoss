@@ -24,7 +24,7 @@ const SKIP_DIRS: &[&str] = &[
     "target",
     "dist",
 ];
-const LOCKED_SITES: &[&str] = &["debian/rules", "CMakeLists.txt", "source/linux/Makefile"];
+const LOCKED_SITES: &[&str] = &["debian/rules"];
 const LOCKED_FLAGS: &[&str] = &["--locked", "--frozen", "--offline"];
 const EXPRESSION_HEADS: &[&str] = &[
     "github",
@@ -232,6 +232,9 @@ fn line_at(newlines: &[usize], offset: usize) -> usize {
 }
 
 fn is_test_only_source_file(path: &Path) -> bool {
+    if path.components().any(|c| c.as_os_str() == "service_tests") {
+        return true;
+    }
     let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
         return false;
     };
@@ -1355,35 +1358,27 @@ mod tests {
     fn test_an_unlocked_direct_cargo_command_is_reported_in_every_spelling() {
         let fx = Fixture::new();
         fx.write("Cargo.lock", "version = 4\n\n[[package]]\nname = \"x\"\n");
-        fx.write("debian/rules", "\tcargo test --workspace --all-targets\n\tcargo clean\n");
         fx.write(
-            "CMakeLists.txt",
-            "  COMMAND ${CARGO} build --release -p sshboss-tauri\nadd_test(NAME rust-tests COMMAND ${CARGO} test --locked --workspace)\n# cargo build in a comment is not a site\n",
-        );
-        fx.write(
-            "source/linux/Makefile",
-            "\tcd $(TOP) && $(CARGO) build --release -p sshboss-tauri\n",
+            "debian/rules",
+            "\tcargo test --workspace --all-targets\n\tcargo build --release -p sshboss-tauri\n# cargo build in a comment is not a site\n\tcargo clean\n",
         );
         let findings = check_cargo_lockfile(&fx.root);
         assert_eq!(
             names(&findings),
-            vec![
-                "unlocked-cargo-command",
-                "unlocked-cargo-command",
-                "unlocked-cargo-command"
-            ]
+            vec!["unlocked-cargo-command", "unlocked-cargo-command"]
         );
         let lines: Vec<usize> = findings.iter().map(|f| f.1).collect();
-        assert_eq!(lines, vec![1, 1, 1]);
+        assert_eq!(lines, vec![1, 2]);
     }
 
     #[test]
     fn test_a_locked_tree_passes_the_lockfile_rule() {
         let fx = Fixture::new();
         fx.write("Cargo.lock", "version = 4\n\n[[package]]\nname = \"x\"\n");
-        fx.write("debian/rules", "\tcargo test --locked --workspace --all-targets\n");
-        fx.write("CMakeLists.txt", "  COMMAND ${CARGO} build --locked --release\n");
-        fx.write("source/linux/Makefile", "\t$(CARGO) test --frozen --workspace\n");
+        fx.write(
+            "debian/rules",
+            "\tcargo test --locked --workspace --all-targets\n\tcargo build --frozen --release\n",
+        );
         assert!(check_cargo_lockfile(&fx.root).is_empty());
         fx.write(
             "Cargo.lock",

@@ -146,9 +146,27 @@ pub fn collect_service_sources(root: &Path) -> Result<String, String> {
     paths.sort();
     let mut combined = String::new();
     for path in paths {
-        if path.file_name().and_then(|n| n.to_str()) == Some("service_tests.rs") {
+        if path.file_name().and_then(|n| n.to_str()) == Some("service_tests.rs")
+            || path.components().any(|c| c.as_os_str() == "service_tests")
+        {
             continue;
         }
+        let text = crate::read_text_lf(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        combined.push_str(&text);
+        combined.push('\n');
+    }
+    Ok(combined)
+}
+
+/// Concatenate all `.rs` files in `crates/sshboss-service/src/service_tests/` so test
+/// presence checks remain agnostic to domain test-module splits inside `sshboss-service`.
+pub fn collect_service_test_sources(root: &Path) -> Result<String, String> {
+    let dir = root.join("crates/sshboss-service/src/service_tests");
+    let mut paths = Vec::new();
+    collect_rs_files(&dir, &mut paths)?;
+    paths.sort();
+    let mut combined = String::new();
+    for path in paths {
         let text = crate::read_text_lf(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         combined.push_str(&text);
         combined.push('\n');

@@ -1,7 +1,6 @@
 # Threat models and lifecycle policies: viewers, tunnels, credentials, Kerberos and S3 tokens
 
-**Status: analysis only.** This document is the chunk-7 product/evidence
-deliverable from the [post-PR-192 audit](incomplete-feature-audit-acfb38c.md). It
+**Status: analysis only.** This document
 records assets, actors, trust boundaries, threats, the controls that exist in the
 source, the residual risks that are accepted on purpose, and the lifecycle
 policy for each class of secret. It is **not** an independent security review, a

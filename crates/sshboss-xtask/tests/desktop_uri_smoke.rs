@@ -509,26 +509,6 @@ fn test_every_tool_the_smoke_requires_has_a_stub_of_its_own() {
 }
 
 #[test]
-fn test_the_debian_job_runs_the_ctest_entries_cmake_registers() {
-    let root = repo_root();
-    let cmake = read_text_lf(root.join("CMakeLists.txt")).unwrap();
-    for name in ["rust-tests", "ui-tests"] {
-        assert!(cmake.contains(&format!("add_test(NAME {name} ")));
-    }
-    let workflow = read_text_lf(root.join(".github/workflows/debian-build.yml")).unwrap();
-    assert!(
-        workflow.contains("cargo xtask check-cmake-ctest"),
-        "no Debian step runs check-cmake-ctest"
-    );
-    let harness = read_text_lf(root.join("crates/sshboss-xtask/src/packaging_smokes.rs")).unwrap();
-    assert!(harness.contains("ctest.args([\"--test-dir\", &build_s, \"--output-on-failure\"])"));
-    assert!(harness.contains("\"-DCARGO={}\""));
-    assert!(harness.contains("\"-DNPM={}\""));
-    assert!(harness.contains("\"test --locked --workspace --all-targets\""));
-    assert!(harness.contains("\"--prefix ui test\""));
-}
-
-#[test]
 fn test_the_debian_smokes_report_which_of_their_causes_happened() {
     let root = repo_root();
     let workflow = read_text_lf(root.join(".github/workflows/debian-build.yml")).unwrap();
@@ -551,8 +531,7 @@ fn test_the_debian_smokes_report_which_of_their_causes_happened() {
     assert!(workflow.contains(
         "cargo xtask run-cargo-ci xvfb-run -a cargo xtask desktop-x11-window-smoke"
     ));
-    assert!(workflow.contains("cargo xtask desktop-prefix-smoke make"));
-    assert!(workflow.contains("cargo xtask desktop-prefix-smoke cmake"));
+    assert!(workflow.contains("cargo xtask desktop-prefix-smoke"));
     assert!(packaging.contains("\"desktop-uri-smoke\""));
     assert!(!workflow.contains("gio launch"));
 }
@@ -603,18 +582,16 @@ fn test_the_wayland_smoke_is_a_script_that_names_its_own_cause() {
 }
 
 #[test]
-fn test_both_prefix_smokes_run_whatever_happened_before_them() {
+fn test_the_prefix_smoke_runs_whatever_happened_before_it() {
     let workflow =
         read_text_lf(repo_root().join(".github/workflows/debian-build.yml")).unwrap();
-    for twin in ["Make", "CMake"] {
-        let step = format!("- name: Build and smoke test a custom-prefix {twin} install");
-        let idx = workflow.find(&step).unwrap();
-        let following = workflow[idx..].lines().nth(1).unwrap();
-        assert!(
-            following.contains("if: ${{ always() }}"),
-            "the {twin} prefix smoke can still be skipped behind an earlier failure"
-        );
-    }
+    let step = "- name: Install and smoke test a custom-prefix Linux install";
+    let idx = workflow.find(step).unwrap();
+    let following = workflow[idx..].lines().nth(1).unwrap();
+    assert!(
+        following.contains("if: ${{ always() }}"),
+        "the prefix smoke can still be skipped behind an earlier failure"
+    );
 }
 
 #[cfg(target_os = "linux")]

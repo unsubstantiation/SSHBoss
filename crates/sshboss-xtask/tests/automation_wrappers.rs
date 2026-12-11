@@ -115,9 +115,7 @@ fn test_the_harness_drives_a_session_backed_route_through_both_clients() {
     ] {
         assert!(smoke.contains(needle), "missing needle: {needle}");
     }
-    let service =
-        sshboss_xtask::read_text_lf(root.join("crates/sshboss-service/src/service_tests.rs"))
-            .unwrap();
+    let service = sshboss_xtask::shared_frontend::collect_service_test_sources(&root).unwrap();
     assert!(service.contains(
         "\"protocol\": \"dav\", \"host\": \"127.0.0.1\", \"port\": port, \"username\": \"testuser\", \"password\": \"testpass\", \"local_dir\": tmp, \"initial_dir\": \"/\""
     ));

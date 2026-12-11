@@ -3242,8 +3242,8 @@ impl CommanderService {
         }
         api_error(501, "Symbolic links can be created only over SFTP or SCP/SSH.")
     }
-    pub(crate) fn handle_sync_preview(&self, body: Value) -> ApiReply { ApiReply{ status:400, payload: json!({"success": false, "error": "Not connected"})}}
-    pub(crate) fn handle_sync_run(&self, body: Value) -> ApiReply { ApiReply{ status:400, payload: json!({"success": false, "error": "Not connected"})}}
+    pub(crate) fn handle_sync_preview(&self, _body: Value) -> ApiReply { ApiReply{ status:400, payload: json!({"success": false, "error": "Not connected"})}}
+    pub(crate) fn handle_sync_run(&self, _body: Value) -> ApiReply { ApiReply{ status:400, payload: json!({"success": false, "error": "Not connected"})}}
     pub(crate) fn handle_transfer_upload(&self, _body: Value) -> ApiReply { Self::not_implemented() }
     pub(crate) fn handle_transfer_download(&self, _body: Value) -> ApiReply { Self::not_implemented() }
     pub(crate) fn handle_transfer_move(&self, _body: Value) -> ApiReply { Self::not_implemented() }

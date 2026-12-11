@@ -41,7 +41,7 @@ dumps are collected. Artifact availability is not a release acceptance gate.
    Release/test jobs must fail on lock drift, not regenerate an accepted graph.
 4. Update the Android workflow's existing no-tracked-lock diagnostic commentary
    only when lock adoption actually lands. Pinning the graph is not Android
-   runtime acceptance; see runtime-acceptance-acfb38c.md for baseline results.
+   runtime acceptance.
 5. Add explicit dependency-update review and regenerate/test the lock through
    Cargo for updates. Preserve compiler/SDK/NDK/Node/Java/Gradle versions and
    build inputs for each release; floating stable compilers remain a separate
@@ -177,9 +177,8 @@ The adoption gate above is now satisfied for the workspace root:
    the flag after the subcommand for every wrapped cargo build/test (pinned by
    its own cases, including the exemptions: `generate-lockfile`, `clean`,
    non-cargo commands, and callers that already chose `--locked`, `--frozen`
-   or `--offline`), and the three direct invocation sites carry it inline:
-   `debian/rules`, `CMakeLists.txt` and `source/linux/Makefile`. A removed
-   lockfile or an unlocked direct command fails `check_repo_hygiene.py`'s
+   or `--offline`), and `debian/rules` carries `--locked` inline. A removed
+   lockfile or an unlocked direct command fails `cargo xtask check-repo-hygiene`'s
    lockfile rule and its cases, so drift is a red suite and not a silent
    re-resolution. A lockfile whose bytes no longer satisfy the manifests
    fails the build instead of regenerating a graph nobody reviewed.

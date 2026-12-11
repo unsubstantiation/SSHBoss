@@ -17,19 +17,13 @@ const SCAN_ROOTS: &[&str] = &[
     "tools",
     ".github",
 ];
-const SCAN_FILES: &[&str] = &["CMakeLists.txt", "readme.md"];
+const SCAN_FILES: &[&str] = &["readme.md"];
 const FIXTURE_DIRECTORIES: &[&str] = &["tests", "fixtures"];
 const TEXT_SUFFIXES: &[&str] = &[
     "c", "h", "cpp", "rs", "py", "psm1", "md", "txt", "json", "yml", "yaml", "mk", "in", "desktop",
     "rules", "1",
 ];
-const EXTRA_TEXT_FILES: &[&str] = &[
-    "Makefile",
-    "CMakeLists.txt",
-    "rules",
-    "sshboss-gui",
-    "sshboss.desktop",
-];
+const EXTRA_TEXT_FILES: &[&str] = &["rules", "sshboss-gui", "sshboss.desktop"];
 pub const SESSION_VARIABLES: &[&str] = &["DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR"];
 pub const DEFAULT_WAYLAND_SOCKET: &str = "wayland-0";
 pub const DESKTOP_ENTRY: &str = "debian/sshboss.desktop";
@@ -88,12 +82,7 @@ pub fn rule_scope(scope: &str, path: &Path, root: &Path) -> bool {
                 || relative.starts_with("crates/sshboss-platform/")
                 || relative.starts_with("automation/")
         }
-        "packaging" => {
-            relative.starts_with("debian/")
-                || relative.starts_with(".github/")
-                || relative == "CMakeLists.txt"
-                || relative == "source/linux/Makefile"
-        }
+        "packaging" => relative.starts_with("debian/") || relative.starts_with(".github/"),
         "docs" => relative.starts_with("docs/") || relative == "readme.md",
         _ => false,
     }

@@ -13,7 +13,7 @@ use sshboss_platform::write_private_file_atomic;
 use sshboss_proto::ssh::SshConnection;
 use sshboss_types::{
     MonitorCpu, MonitorCpuCore, MonitorCpuThread, MonitorCustomMetric, MonitorCustomReading,
-    MonitorDisk, MonitorGpu, MonitorHostConfig, MonitorMemory, MonitorMetricDisplay,
+    MonitorDisk, MonitorGpu, MonitorMemory, MonitorMetricDisplay,
     MonitorMetricParse, MonitorNetwork, MonitorSample, MonitorSettings, MonitorSettingsDocument,
     MonitorSnapshot, MonitorSwap,
 };
@@ -1047,7 +1047,7 @@ fn populate_snapshot_derived_metrics(snapshot: &mut MonitorSnapshot) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::*; use sshboss_types::MonitorHostConfig;
     use serde_json::json;
 
     const STAT: &str = "cpu 100 0 100 800 0 0 0 0\n\ncpu0 50 0 50 400 0 0 0 0\n\ncpu1 50 0 50 400 0 0 0 0\nintr 1\n";
@@ -1273,7 +1273,7 @@ mod tests {
             beep_cooldown_secs: 60,
             ..MonitorSettings::default()
         };
-        let mut s2 = MonitorSample {
+        let s2 = MonitorSample {
             tab: 2,
             status: "error".into(),
             outage_started: true,
@@ -1286,13 +1286,13 @@ mod tests {
         assert_eq!(batch[1].notice_tone.as_deref(), Some("warn"));
         assert!(!batch[1].should_beep, "beep cooldown suppresses rapid repeat");
 
-        let mut recovered = MonitorSample {
+        let recovered = MonitorSample {
             tab: 1,
             status: "ok".into(),
             recovered: true,
             ..Default::default()
         };
-        let mut s3 = MonitorSample {
+        let s3 = MonitorSample {
             tab: 3,
             status: "error".into(),
             outage_started: true,
