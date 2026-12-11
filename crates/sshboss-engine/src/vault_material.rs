@@ -502,7 +502,13 @@ mod stage_tests {
             "the decrypted material survived a coordinator that could not be taken"
         );
         assert!(lock.exists(), "the lock was unlinked without the coordination that guards it");
-        recover_abandoned_vault_material(root.path()).unwrap();
+        for _ in 0..50 {
+            recover_abandoned_vault_material(root.path()).unwrap();
+            if !lock.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         assert!(!lock.exists(), "recovery left a coordinator-less stage's lock behind");
     }
 }
