@@ -8,6 +8,6 @@ grep -Fq 'gradle-9.9.2-bin.zip' "$project/gradle/wrapper/gradle-wrapper.properti
 grep -Fq 'com.android.tools.build:gradle:9.5.2' "$project/build.gradle.kts"
 grep -Fq 'com.android.tools.build:gradle:9.5.2' "$project/buildSrc/build.gradle.kts"
 grep -Fq 'org.jetbrains.kotlin:kotlin-gradle-plugin:2.2.10' "$project/build.gradle.kts"
-grep -Fq 'compileSdk = 37' "$project/app/build.gradle.kts"
-grep -Fq 'targetSdk = 37' "$project/app/build.gradle.kts"
+grep -Fq 'compileSdk = 36' "$project/app/build.gradle.kts"
+grep -Fq 'targetSdk = 36' "$project/app/build.gradle.kts"
 echo 'Verified generated Android Gradle, plugin, Kotlin, and SDK versions.'

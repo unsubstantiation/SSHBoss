@@ -164,7 +164,7 @@ pub fn run_prepare_android_sdk(args: &[String]) -> Result<(), String> {
     }
 
     let status = Command::new(&sdkmanager)
-        .args(["platforms;android-37", "build-tools;37.0.0"])
+        .args(["platforms;android-36", "build-tools;36.0.0"])
         .status()
         .map_err(|e| format!("failed to execute {}: {e}", sdkmanager.display()))?;
     if !status.success() {
