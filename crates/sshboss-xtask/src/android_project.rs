@@ -97,18 +97,58 @@ fn ensure_main_activity_config_changes(tag: &str) -> String {
     updated
 }
 
-fn find_main_activities(dir: &Path, out: &mut Vec<PathBuf>) {
+const TAURI_BARE_STUDIO_ARGS: &str = "\"tauri\", \"android\", \"android-studio-script\"";
+const TAURI_UI_CLI_STUDIO_ARGS: &str =
+    "\"../../ui/node_modules/@tauri-apps/cli/tauri.js\", \"android\", \"android-studio-script\"";
+
+fn find_files_named(dir: &Path, target_name: &str, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            find_main_activities(&path, out);
-        } else if path.file_name().and_then(|n| n.to_str()) == Some("MainActivity.kt") {
+            find_files_named(&path, target_name, out);
+        } else if path.file_name().and_then(|n| n.to_str()) == Some(target_name) {
             out.push(path);
         }
     }
+}
+
+/// Rewrite the generated Gradle `BuildTask.kt` so `:app:rustBuild*` invokes
+/// `node ../../ui/node_modules/@tauri-apps/cli/tauri.js android android-studio-script`
+/// from `crates/sshboss-tauri` instead of looking for a local `tauri` script
+/// under `crates/sshboss-tauri`.
+pub fn patch_android_build_task(root: &Path) -> Result<(), String> {
+    let build_src = root.join("crates/sshboss-tauri/gen/android/buildSrc");
+    if !build_src.is_dir() {
+        return Ok(());
+    }
+    let mut tasks = Vec::new();
+    find_files_named(&build_src, "BuildTask.kt", &mut tasks);
+    if tasks.len() != 1 {
+        return Err(format!(
+            "Expected exactly one BuildTask.kt under {}, found {}",
+            build_src.display(),
+            tasks.len()
+        ));
+    }
+    let task_path = &tasks[0];
+    let mut task_text = crate::read_text_lf(task_path)
+        .map_err(|e| format!("failed to read {}: {e}", task_path.display()))?;
+    if task_text.contains(TAURI_UI_CLI_STUDIO_ARGS) {
+        return Ok(());
+    }
+    if task_text.matches(TAURI_BARE_STUDIO_ARGS).count() != 1 {
+        return Err(format!(
+            "Unexpected Tauri CLI invocation in {}; review BuildTask.kt generation",
+            task_path.display()
+        ));
+    }
+    task_text = task_text.replacen(TAURI_BARE_STUDIO_ARGS, TAURI_UI_CLI_STUDIO_ARGS, 1);
+    std::fs::write(task_path, task_text)
+        .map_err(|e| format!("failed to write {}: {e}", task_path.display()))?;
+    Ok(())
 }
 
 /// Apply security-critical manifest, Gradle, plugin, and `MainActivity` checks
@@ -348,8 +388,9 @@ pub fn prepare_android_project(root: &Path) -> Result<(), String> {
     }
 
     let mut activities = Vec::new();
-    find_main_activities(
+    find_files_named(
         &root.join("crates/sshboss-tauri/gen/android/app/src/main"),
+        "MainActivity.kt",
         &mut activities,
     );
     if activities.len() != 1 {
@@ -423,5 +464,6 @@ pub fn prepare_android_project(root: &Path) -> Result<(), String> {
         );
     }
     std::fs::write(activity, act_text).map_err(|e| e.to_string())?;
+    patch_android_build_task(root)?;
     Ok(())
 }
