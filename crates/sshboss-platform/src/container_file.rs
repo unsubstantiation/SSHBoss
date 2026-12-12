@@ -7,7 +7,7 @@
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use rand::RngCore;
+use rand::Rng;
 use zeroize::Zeroizing;
 
 use crate::{container_cipher, PlatformError};
@@ -133,7 +133,7 @@ impl ContainerFile {
 
     fn publish(&self, encrypted: &[u8], replace: bool) -> Result<(), PlatformError> {
         let mut random = [0u8; 16];
-        rand::thread_rng().fill_bytes(&mut random);
+        rand::rng().fill_bytes(&mut random);
         let suffix: String = random.iter().map(|b| format!("{b:02x}")).collect();
         let temp = self.parent.join(format!(".sshboss-container-{suffix}.tmp"));
         let mut file = create_owner_file(&temp).map_err(|e| creation_error(e, &self.parent))?;

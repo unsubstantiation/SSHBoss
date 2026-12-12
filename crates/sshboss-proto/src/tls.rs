@@ -3,7 +3,6 @@
 //! `MinTlsVersion` / `MaxTlsVersion`, custom CA PEM bundles, and client
 //! certificate authentication across WebDAV, S3, and FTPS/FTPES.
 
-use std::io::BufReader;
 use std::sync::Arc;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -11,7 +10,7 @@ use base64::Engine as _;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::WebPkiServerVerifier;
 use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvider};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
+use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::{
     CertificateError, ClientConfig, DigitallySignedStruct, Error as TlsError, RootCertStore,
     SignatureScheme, SupportedProtocolVersion,
@@ -172,8 +171,7 @@ fn parse_pin_file_bytes(raw_item: &str, bytes: &[u8]) -> Result<Vec<[u8; 32]>, P
                 }
             }
             if text.contains("-----BEGIN CERTIFICATE-----") {
-                let mut reader = BufReader::new(bytes);
-                for cert_res in rustls_pemfile::certs(&mut reader) {
+                for cert_res in CertificateDer::pem_slice_iter(bytes) {
                     let cert = cert_res.map_err(|e| {
                         ProtoError::Transport(format!(
                             "Malformed PEM CERTIFICATE in PinnedPublicKey file '{raw_item}': {e}"
@@ -400,8 +398,7 @@ pub fn build_rustls_client_config(settings: &TlsSettings) -> Result<ClientConfig
 
     let mut explicit_ca_ders = Vec::new();
     if let Some(ca_pem) = settings.ca_cert_pem.as_deref() {
-        let mut reader = BufReader::new(ca_pem);
-        let certs: Vec<CertificateDer<'static>> = rustls_pemfile::certs(&mut reader)
+        let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(ca_pem)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| ProtoError::Transport(format!("Failed to parse CA PEM: {e}")))?;
         if certs.is_empty() {
@@ -431,8 +428,7 @@ pub fn build_rustls_client_config(settings: &TlsSettings) -> Result<ClientConfig
         settings.client_key_pem.as_deref(),
     ) {
         (Some(cert_pem), Some(key_pem)) => {
-            let mut cert_reader = BufReader::new(cert_pem);
-            let certs: Vec<CertificateDer<'static>> = rustls_pemfile::certs(&mut cert_reader)
+            let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(cert_pem)
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|e| {
                     ProtoError::Transport(format!("Failed to parse client certificate PEM: {e}"))
@@ -442,14 +438,8 @@ pub fn build_rustls_client_config(settings: &TlsSettings) -> Result<ClientConfig
                     "Client certificate PEM contained no certificates.".to_string(),
                 ));
             }
-            let mut key_reader = BufReader::new(key_pem);
-            let key: PrivateKeyDer<'static> = rustls_pemfile::private_key(&mut key_reader)
-                .map_err(|e| ProtoError::Transport(format!("Failed to parse client key PEM: {e}")))?
-                .ok_or_else(|| {
-                    ProtoError::Transport(
-                        "Client private key PEM contained no private key.".to_string(),
-                    )
-                })?;
+            let key: PrivateKeyDer<'static> = PrivateKeyDer::from_pem_slice(key_pem)
+                .map_err(|e| ProtoError::Transport(format!("Failed to parse client key PEM: {e}")))?;
             Some((certs, key))
         }
         (Some(_), None) | (None, Some(_)) => {
@@ -496,6 +486,36 @@ pub fn build_rustls_client_config(settings: &TlsSettings) -> Result<ClientConfig
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configured_pem_material_rejects_empty_malformed_and_unpaired_inputs() {
+        for pem in [b"".as_slice(), b"not a certificate", b"-----BEGIN CERTIFICATE-----\n%%%\n-----END CERTIFICATE-----\n"] {
+            let settings = TlsSettings { ca_cert_pem: Some(pem.to_vec()), ..Default::default() };
+            assert!(build_rustls_client_config(&settings).is_err());
+        }
+        let settings = TlsSettings { client_cert_pem: Some(b"not a certificate".to_vec()), client_key_pem: Some(b"not a key".to_vec()), ..Default::default() };
+        assert!(build_rustls_client_config(&settings).is_err());
+        let settings = TlsSettings { client_key_pem: Some(b"not a key".to_vec()), ..Default::default() };
+        assert!(build_rustls_client_config(&settings).is_err());
+    }
+
+    #[test]
+    fn pem_parser_accepts_ca_bundle_and_matching_client_identity() {
+        let pki = sshboss_test_support::generate_test_tls_pki(19);
+        let cert = format!("-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n", BASE64.encode(&pki.server_cert_der));
+        let key = format!("-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n", BASE64.encode(&pki.server_key_der));
+        let mut ca_bundle = pki.ca_cert_pem.clone();
+        ca_bundle.extend_from_slice(&pki.ca_cert_pem);
+        let settings = TlsSettings {
+            ca_cert_pem: Some(ca_bundle),
+            client_cert_pem: Some(cert.into_bytes()),
+            client_key_pem: Some(key.into_bytes()),
+            ..Default::default()
+        };
+        assert!(build_rustls_client_config(&settings).is_ok());
+        let malformed_key = TlsSettings { client_key_pem: Some(b"-----BEGIN PRIVATE KEY-----\n%%%\n-----END PRIVATE KEY-----\n".to_vec()), ..settings };
+        assert!(build_rustls_client_config(&malformed_key).is_err());
+    }
 
     #[test]
     fn parse_pinned_keys_supports_base64_hex_multi_and_rejects_wildcard() {

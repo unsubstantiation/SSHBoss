@@ -13,7 +13,7 @@ use sshboss_platform::gui_os::{format_listing_date, stat_extended};
 use sshboss_platform::terminal::apply_local_permissions;
 use sshboss_platform::{create_private_dir, write_private_file_atomic, LocalFs};
 use sshboss_proto::{RemoteSession, TransferRequest};
-use rand::RngCore;
+use rand::Rng;
 use serde_json::{json, Value};
 
 use crate::queue::remove_path_any;
@@ -289,7 +289,7 @@ pub fn write_local_text_file_encoded(
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let mut rnd = [0u8; 8];
-    rand::thread_rng().fill_bytes(&mut rnd);
+    rand::rng().fill_bytes(&mut rnd);
     let tmp = parent.join(format!(
         ".sshboss-edit-{}",
         rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()
@@ -476,7 +476,7 @@ pub async fn write_remote_text_file(
     let edit_tmp = config_root.join("edit-tmp");
     create_private_dir(&edit_tmp).map_err(|e| e.to_string())?;
     let mut rnd = [0u8; 8];
-    rand::thread_rng().fill_bytes(&mut rnd);
+    rand::rng().fill_bytes(&mut rnd);
     let stage = edit_tmp.join(format!(
         "save-{}.tmp",
         rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()
@@ -1898,7 +1898,7 @@ pub fn record_shell_upload_manifest(
     paths: &[PathBuf],
 ) -> Result<Value, String> {
     let mut rnd = [0u8; 8];
-    rand::thread_rng().fill_bytes(&mut rnd);
+    rand::rng().fill_bytes(&mut rnd);
     let id = rnd.iter().map(|b| format!("{b:02x}")).collect::<String>();
     record_shell_upload_manifest_with_id(config_root, paths, &id)
 }
@@ -2033,7 +2033,7 @@ pub fn take_shell_manifest(config_root: &Path, id: &str) -> Result<Value, String
     // manifest that could be consumed a second time. A crash can leave a
     // hidden claim that requires manual recovery.
     let mut rnd = [0u8; 16];
-    rand::thread_rng().fill_bytes(&mut rnd);
+    rand::rng().fill_bytes(&mut rnd);
     let suffix = rnd.iter().map(|b| format!("{b:02x}")).collect::<String>();
     let claimed = path.with_file_name(format!(".claim-{safe_id}-{suffix}"));
     std::fs::rename(&path, &claimed)

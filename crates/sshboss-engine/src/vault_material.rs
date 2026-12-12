@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use sshboss_platform::{SecretVault, write_exclusive_private_file};
-use rand::RngCore;
+use rand::Rng;
 use crate::vault_keys::valid_id as valid_vault_key_id;
 
 const LOCAL_VAULT_KEY_PREFIX: &str = "vaultkey://";
@@ -139,7 +139,7 @@ impl StageDirectory {
         let _coordinator = coordinator(&root)?;
         for _ in 0..8 {
             let mut random = [0u8; 16];
-            rand::thread_rng().fill_bytes(&mut random);
+            rand::rng().fill_bytes(&mut random);
             let name = format!("stage-{}", random.iter().map(|b| format!("{b:02x}")).collect::<String>());
             let dir = root.join(&name);
             let lock_path = root.join(format!("{name}.lock"));
@@ -273,7 +273,7 @@ fn materialize_one_vault_tls_blob(
     }
     for _ in 0..8 {
         let mut random = [0u8; 8];
-        rand::thread_rng().fill_bytes(&mut random);
+        rand::rng().fill_bytes(&mut random);
         let suffix = random.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
         let path = temp_dir.join(format!("{id}-{suffix}.pem"));
         match write_exclusive_private_file(&path, &plaintext) {
@@ -336,7 +336,7 @@ fn materialize_one_vault_key(
     };
     for _ in 0..8 {
         let mut random = [0u8; 8];
-        rand::thread_rng().fill_bytes(&mut random);
+        rand::rng().fill_bytes(&mut random);
         let suffix = random.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
         let path = temp_dir.join(format!("{id}-{suffix}.key"));
         match write_exclusive_private_file(&path, &plaintext) {

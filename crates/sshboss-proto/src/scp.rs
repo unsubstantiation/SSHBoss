@@ -903,7 +903,7 @@ impl RemoteSession for ScpSession {
         };
         validate_scp_received_name(leaf)?;
         let mut rnd = [0u8; 16];
-        rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut rnd);
+        rand::Rng::fill_bytes(&mut rand::rng(), &mut rnd);
         let hex: String = rnd.iter().map(|b| format!("{b:02x}")).collect();
         let stage = if dir == "/" {
             format!("/.{leaf}.sshboss-scp-stage-{hex}")

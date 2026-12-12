@@ -570,6 +570,27 @@ mod tests {
     }
 
     #[test]
+    fn independent_upload_roots_do_not_contend_under_concurrent_lease_churn() {
+        const WORKERS: usize = 8;
+        let roots: Vec<_> = (0..WORKERS).map(|_| tempfile::tempdir().unwrap()).collect();
+        let barrier = std::sync::Barrier::new(WORKERS);
+        std::thread::scope(|scope| {
+            for root in &roots {
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    barrier.wait();
+                    for _ in 0..100 {
+                        let held = quota_lease(root.path()).expect("separate roots must not contend");
+                        assert!(quota_lease(root.path()).is_err(), "same root must remain exclusive");
+                        drop(held);
+                        drop(quota_lease(root.path()).expect("released lease must be reacquirable"));
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
     fn quota_lock_diagnostics_distinguish_contention_from_other_errors() {
         let busy = quota_lock_error(std::io::Error::from(std::io::ErrorKind::WouldBlock));
         assert!(busy.contains("Upload storage is busy"), "{busy}");

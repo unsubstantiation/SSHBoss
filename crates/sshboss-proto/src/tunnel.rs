@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use rand::RngCore;
+use rand::TryRng;
 use subtle::ConstantTimeEq;
 use russh::client;
 use russh::ChannelStream;
@@ -355,7 +355,7 @@ impl SshJumpTunnel {
             .port();
 
         let mut random = [0u8; 32];
-        rand::rngs::OsRng.fill_bytes(&mut random);
+        rand::rngs::SysRng.try_fill_bytes(&mut random).map_err(|e| ProtoError::Transport(format!("Secure randomness unavailable: {e}")))?;
         let password = random.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
         let relay_password = Arc::new(password.clone());
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);

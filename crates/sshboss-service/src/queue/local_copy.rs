@@ -2,7 +2,7 @@
 
 use std::io::{Read, Write};
 
-use rand::RngCore;
+use rand::Rng;
 use sshboss_engine::transfer::{download_directory_recursive, upload_directory_recursive};
 use sshboss_platform::gui_os::create_local_symlink;
 use sshboss_platform::{saf_document_too_large, MAX_SAF_DOCUMENT_BYTES};
@@ -150,7 +150,7 @@ fn unique_local_target(target: &Path) -> PathBuf {
         }
     }
     let mut rnd = [0u8; 4];
-    rand::thread_rng().fill_bytes(&mut rnd);
+    rand::rng().fill_bytes(&mut rnd);
     parent.join(format!(
         "{stem}-{}{ext}",
         rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()
@@ -501,7 +501,7 @@ fn local_copy_leaf(
     let parent = target.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let mut rnd = [0u8; 8];
-    rand::thread_rng().fill_bytes(&mut rnd);
+    rand::rng().fill_bytes(&mut rnd);
     let tmp_name = format!(
         ".sshboss-part-{}",
         rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()
@@ -618,7 +618,7 @@ fn unique_fs_target(fs: &dyn LocalFs, target: &str) -> String {
         }
     }
     let mut rnd = [0u8; 4];
-    rand::thread_rng().fill_bytes(&mut rnd);
+    rand::rng().fill_bytes(&mut rnd);
     join_fs_child(&parent, &format!("{stem}-{}{ext}", rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()))
 }
 
@@ -1088,7 +1088,7 @@ pub(super) async fn execute_remote_to_remote(
     }
 
     let mut rnd = [0u8; 8];
-    rand::thread_rng().fill_bytes(&mut rnd);
+    rand::rng().fill_bytes(&mut rnd);
     let stage_dir = staging_root.join(format!(
         "r2r-{}",
         rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()

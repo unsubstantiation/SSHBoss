@@ -139,7 +139,7 @@ impl CommanderService {
         let name = to.file_name()?.to_string_lossy().to_string();
         for attempt in 0..8u8 {
             let mut rnd = [0u8; 8];
-            rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut rnd);
+            rand::Rng::fill_bytes(&mut rand::rng(), &mut rnd);
             let candidate = to.with_file_name(format!(
                 ".{name}.sshboss-replace-{}-{attempt}-{}",
                 std::process::id(),
@@ -1418,8 +1418,8 @@ impl CommanderService {
         let stage_base = cfg.join("external-edit");
         let _ = sshboss_platform::create_private_dir(&stage_base);
         let mut rnd = [0u8; 8];
-        use rand::RngCore;
-        rand::thread_rng().fill_bytes(&mut rnd);
+        use rand::Rng;
+        rand::rng().fill_bytes(&mut rnd);
         let edit_id = format!(
             "ext-{}",
             rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()
@@ -2666,7 +2666,7 @@ impl CommanderService {
         sshboss_platform::create_private_dir(&root)
             .map_err(|error| format!("Cannot stage the dropped file: {error}"))?;
         let mut rnd = [0u8; 16];
-        rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut rnd);
+        rand::Rng::fill_bytes(&mut rand::rng(), &mut rnd);
         let batch = root.join(format!("drop-{}", sshboss_crypto::digests::hex_encode(&rnd)));
         sshboss_platform::create_private_dir(&batch)
             .map_err(|error| format!("Cannot stage the dropped file: {error}"))?;

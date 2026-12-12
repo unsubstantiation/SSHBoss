@@ -1003,19 +1003,19 @@ fn backup_key(password: &str, salt: &[u8]) -> Result<zeroize::Zeroizing<[u8; 32]
 /// Seal the complete portable bundle with an independent password.
 pub fn seal_backup(bundle: &BackupBundle, password: &str) -> Result<Vec<u8>, String> {
     use aes_gcm::aead::{Aead, KeyInit, Payload};
-    use rand::RngCore;
+    use rand::TryRng;
     let plaintext = zeroize::Zeroizing::new(serialize_backup(bundle)?);
     if plaintext.len() > BACKUP_MAX_BYTES { return Err("Backup exceeds size limit".into()); }
     let mut salt = [0u8; 16];
     let mut nonce = [0u8; 12];
-    rand::rngs::OsRng.fill_bytes(&mut salt);
-    rand::rngs::OsRng.fill_bytes(&mut nonce);
+    rand::rngs::SysRng.try_fill_bytes(&mut salt).map_err(|e| format!("Secure randomness unavailable: {e}"))?;
+    rand::rngs::SysRng.try_fill_bytes(&mut nonce).map_err(|e| format!("Secure randomness unavailable: {e}"))?;
     let key = backup_key(password, &salt)?;
     let cipher = aes_gcm::Aes256Gcm::new_from_slice(&*key).map_err(|_| "Invalid backup key")?;
     let mut header = BACKUP_MAGIC.to_vec();
     header.extend_from_slice(&salt);
     header.extend_from_slice(&nonce);
-    let ciphertext = cipher.encrypt(aes_gcm::Nonce::from_slice(&nonce), Payload { msg: &plaintext, aad: &header })
+    let ciphertext = cipher.encrypt(nonce.as_slice().try_into().expect("AES-GCM nonce length"), Payload { msg: &plaintext, aad: &header })
         .map_err(|_| "Could not encrypt backup".to_string())?;
     header.extend_from_slice(&ciphertext);
     Ok(header)
@@ -1029,7 +1029,7 @@ pub fn open_encrypted_backup(bytes: &[u8], password: &str) -> Result<BackupBundl
     }
     let key = backup_key(password, &bytes[8..24])?;
     let cipher = aes_gcm::Aes256Gcm::new_from_slice(&*key).map_err(|_| "Invalid backup key")?;
-    let plaintext = zeroize::Zeroizing::new(cipher.decrypt(aes_gcm::Nonce::from_slice(&bytes[24..36]),
+    let plaintext = zeroize::Zeroizing::new(cipher.decrypt((&bytes[24..36]).try_into().expect("AES-GCM nonce length"),
         Payload { msg: &bytes[HEADER_LEN..], aad: &bytes[..HEADER_LEN] })
         .map_err(|_| "Wrong backup password or corrupted backup".to_string())?);
     deserialize_backup(&plaintext)
@@ -1043,19 +1043,19 @@ pub fn is_container_backup(bytes: &[u8]) -> bool { bytes.starts_with(CONTAINER_B
 
 pub fn seal_container_backup(snapshot: &[u8], password: &str) -> Result<Vec<u8>, String> {
     use aes_gcm::aead::{Aead, KeyInit, Payload};
-    use rand::RngCore;
+    use rand::TryRng;
     if snapshot.len() > CONTAINER_BACKUP_LIMIT { return Err("Backup exceeds size limit".into()); }
     crate::container_credentials::validate_container_snapshot(snapshot)?;
     let mut salt = [0u8; 16];
     let mut nonce = [0u8; 12];
-    rand::rngs::OsRng.fill_bytes(&mut salt);
-    rand::rngs::OsRng.fill_bytes(&mut nonce);
+    rand::rngs::SysRng.try_fill_bytes(&mut salt).map_err(|e| format!("Secure randomness unavailable: {e}"))?;
+    rand::rngs::SysRng.try_fill_bytes(&mut nonce).map_err(|e| format!("Secure randomness unavailable: {e}"))?;
     let key = backup_key(password, &salt)?;
     let cipher = aes_gcm::Aes256Gcm::new_from_slice(&*key).map_err(|_| "Invalid backup key")?;
     let mut header = CONTAINER_BACKUP_MAGIC.to_vec();
     header.extend_from_slice(&salt);
     header.extend_from_slice(&nonce);
-    let ciphertext = cipher.encrypt(aes_gcm::Nonce::from_slice(&nonce), Payload { msg: snapshot, aad: &header }).map_err(|_| "Could not encrypt backup")?;
+    let ciphertext = cipher.encrypt(nonce.as_slice().try_into().expect("AES-GCM nonce length"), Payload { msg: snapshot, aad: &header }).map_err(|_| "Could not encrypt backup")?;
     header.extend_from_slice(&ciphertext);
     Ok(header)
 }
@@ -1068,7 +1068,7 @@ pub fn open_container_backup(bytes: &[u8], password: &str) -> Result<zeroize::Ze
     }
     let key = backup_key(password, &bytes[8..24])?;
     let cipher = aes_gcm::Aes256Gcm::new_from_slice(&*key).map_err(|_| "Invalid backup key")?;
-    let plaintext = zeroize::Zeroizing::new(cipher.decrypt(aes_gcm::Nonce::from_slice(&bytes[24..36]), Payload { msg: &bytes[HEADER..], aad: &bytes[..HEADER] }).map_err(|_| "Wrong backup password or corrupted backup")?);
+    let plaintext = zeroize::Zeroizing::new(cipher.decrypt((&bytes[24..36]).try_into().expect("AES-GCM nonce length"), Payload { msg: &bytes[HEADER..], aad: &bytes[..HEADER] }).map_err(|_| "Wrong backup password or corrupted backup")?);
     crate::container_credentials::validate_container_snapshot(&plaintext)?;
     Ok(plaintext)
 }

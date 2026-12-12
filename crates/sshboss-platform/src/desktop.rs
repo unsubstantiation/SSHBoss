@@ -611,9 +611,9 @@ mod tests {
 
     #[test]
     fn forced_file_ticket_sanitizes_target_and_extension_inside_config_dir() {
-        use rand::RngCore;
+        use rand::Rng;
         let mut rnd = [0u8; 8];
-        rand::thread_rng().fill_bytes(&mut rnd);
+        rand::rng().fill_bytes(&mut rnd);
         let dir = std::env::temp_dir().join(format!(
             "sshboss-desktop-test-{}",
             rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()

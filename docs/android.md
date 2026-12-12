@@ -171,7 +171,7 @@ the run.
 
 ## Build
 
-Install Node.js 22.22.2 or newer in the Node 22 line, Rust stable, Java 25,
+Install Node.js 26 and npm (CI uses npm 12.2.3), Rust 1.100.1, Java 25,
 Android SDK platform 36/build-tools 36.0.0, and the Android NDK. Set `ANDROID_HOME` and `NDK_HOME` to the SDK and
 NDK directories. From the repository root:
 

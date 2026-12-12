@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use rand::RngCore;
+use rand::Rng;
 use sshboss_engine::{
     decode_import_text_bytes, filemask::FileMask,
     offlineotp_vault::{self, CredentialEntry, LoginRecord, SshKeyRecord},
@@ -267,7 +267,7 @@ const PENDING_CONFLICT_TTL: std::time::Duration = std::time::Duration::from_secs
 
 fn new_pending_operation_id() -> String {
     let mut random = [0u8; 16];
-    rand::thread_rng().fill_bytes(&mut random);
+    rand::rng().fill_bytes(&mut random);
     format!("conflict-{}", random.iter().map(|byte| format!("{byte:02x}")).collect::<String>())
 }
 

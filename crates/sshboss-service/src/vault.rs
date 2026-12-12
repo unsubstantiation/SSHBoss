@@ -418,7 +418,7 @@ impl CommanderService {
             zeroize::Zeroize::zeroize(private_key);
         }
         let mut random = [0u8; 16];
-        rand::thread_rng().fill_bytes(&mut random);
+        rand::rng().fill_bytes(&mut random);
         let candidate = random.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
         let label = derive_vault_key_label(&name, &derived_public, &candidate);
         match self.secret_vault.import_vault_ssh_key(&config_root, &candidate, &plaintext, &label, &derived_public) {
@@ -456,7 +456,7 @@ impl CommanderService {
         }
         for _ in 0..8 {
             let mut random = [0u8; 16];
-            rand::thread_rng().fill_bytes(&mut random);
+            rand::rng().fill_bytes(&mut random);
             let id = random.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
             let encrypted_path = key_dir.join(format!("{id}.key.vault"));
             match write_exclusive_private_file(&encrypted_path, &encrypted) {

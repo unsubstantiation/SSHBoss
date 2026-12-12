@@ -1,7 +1,7 @@
 //! Pure-Rust AWS Signature Version 4 request signer and S3 region resolver,
 //! matching `source/linux/S3SigV4.cpp` and `S3Client.cpp`.
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 use crate::digests::{hex_encode, sha256_hex};

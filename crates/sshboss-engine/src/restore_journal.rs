@@ -163,9 +163,9 @@ pub(crate) fn prepare(config: &Path, vault: &dyn SecretVault, key_names: &[Strin
     let records = snapshot(config, key_names)?;
     let plaintext = encode(&records)?;
     let ciphertext = vault.seal_session_store(&plaintext).map_err(|e| e.to_string())?;
-    use rand::RngCore;
+    use rand::TryRng;
     let mut random = [0u8; 16];
-    rand::rngs::OsRng.fill_bytes(&mut random);
+    rand::rngs::SysRng.try_fill_bytes(&mut random).map_err(|e| format!("Secure randomness unavailable: {e}"))?;
     let temp = config.join(format!(".full-restore-journal-{}", random.iter().map(|b| format!("{b:02x}")).collect::<String>()));
     sshboss_platform::write_exclusive_private_file(&temp, &ciphertext).map_err(|e| e.to_string())?;
     if let Err(e) = sshboss_platform::publish_no_replace(&temp, &config.join(JOURNAL)) {
