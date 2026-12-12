@@ -49,8 +49,8 @@ supported protocols and CI test coverage.
 
 ## Build the desktop application
 
-Install Rust 1.89 or newer, Node.js 22 and npm. On Linux also install the
-Tauri system dependencies (on Debian: `pkg-config libwebkit2gtk-4.1-dev
+Install Rust 1.100.1 or newer, Node.js 22 and npm. The repository pins Rust
+1.100.1 for rustup users and CI. On Linux also install the Tauri system dependencies (on Debian: `pkg-config libwebkit2gtk-4.1-dev
 libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev`). On Windows, the
 MSVC build tools and the WebView2 runtime. From the repository root:
 

@@ -27,7 +27,7 @@ jobs:
       SSHBOSS_CROSS_EXPORT_DIR: ${{ github.workspace }}/cross-fixture
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
       - uses: Swatinem/rust-cache@v2
         with:
           key: cross-backup-${{ runner.os }}
@@ -74,7 +74,7 @@ jobs:
       SSHBOSS_CROSS_IMPORT_DIR: ${{ github.workspace }}/cross-fixture
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
       - uses: Swatinem/rust-cache@v2
         with:
           key: cross-backup-${{ runner.os }}
