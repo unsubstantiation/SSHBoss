@@ -557,10 +557,13 @@ mod tests {
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&path, &stage).unwrap();
+            assert_eq!(session.inspect_recovery_stages().unwrap()[0].status, ContainerStageStatus::Unreadable);
             assert!(session.remove_verified_duplicate_stage(std::ffi::OsStr::new(name)).is_err());
             assert!(std::fs::symlink_metadata(&stage).is_ok());
             std::fs::remove_file(&stage).unwrap();
             std::fs::hard_link(&path, &stage).unwrap();
+            // The live file itself is now linked; inspection must fail closed.
+            assert!(session.inspect_recovery_stages().is_err());
             assert!(session.remove_verified_duplicate_stage(std::ffi::OsStr::new(name)).is_err());
             assert!(stage.exists());
             std::fs::remove_file(&stage).unwrap();
