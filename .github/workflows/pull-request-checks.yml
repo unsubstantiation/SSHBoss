@@ -37,22 +37,6 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@1.100.1
 
-      # Temporary CI lockfile transfer for security updates.
-      - name: Generate security update lockfile
-        run: |
-          cargo update
-          gzip -cn Cargo.lock | base64 -w0 > /tmp/sshboss-lock.b64
-          test "$(wc -c < /tmp/sshboss-lock.b64)" -lt 72000
-      - name: Capture lockfile segment one
-        run: python3 -c 'import pathlib; s=pathlib.Path("/tmp/sshboss-lock.b64").read_text(); [print("::notice title=LOCK_%03d::%s" % (i//3000,s[i:i+3000])) for i in range(0,min(len(s),24000),3000)]'
-      - name: Capture lockfile segment two
-        run: python3 -c 'import pathlib; s=pathlib.Path("/tmp/sshboss-lock.b64").read_text(); [print("::notice title=LOCK_%03d::%s" % (i//3000,s[i:i+3000])) for i in range(24000,min(len(s),48000),3000)]'
-      - name: Capture lockfile segment three
-        run: |
-          python3 -c 'import pathlib; s=pathlib.Path("/tmp/sshboss-lock.b64").read_text(); [print("::notice title=LOCK_%03d::%s" % (i//3000,s[i:i+3000])) for i in range(48000,len(s),3000)]'
-          exit 1
-
-
       - uses: Swatinem/rust-cache@v2
         with:
           key: pr-workspace
