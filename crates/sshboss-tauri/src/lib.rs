@@ -674,7 +674,7 @@ fn build_native_app_with_bridge(
                 // listing a remote directory, queueing a transfer - with the
                 // not-found shape, because those live in the async table.
                 let automation = bridge.clone();
-                if let Ok(instance_guard) = sshboss_platform::SingleInstanceServer::start_with_automation(
+                match sshboss_platform::SingleInstanceServer::start_with_automation(
                     &sshboss_platform::config_dir(),
                     move |url| {
                         if let Some(url) = url {
@@ -693,8 +693,11 @@ fn build_native_app_with_bridge(
                         })
                     },
                 ) {
-                    app.manage(instance_guard);
+                    Ok(instance_guard) => { app.manage(instance_guard); }
+                    Err(error) => eprintln!("Could not start single-instance activation: {error}"),
                 }
+            } else {
+                eprintln!("Single-instance activation unavailable: configuration lock not held");
             }
             Ok(())
         });

@@ -3093,11 +3093,12 @@ async fn presets_encodings_xml_logs_and_openssh_proxy_import_round_trip() {
     let xml_text = xml_reply.payload["content"].as_str().unwrap();
     assert!(xml_text.contains("<mkdir>") && xml_text.contains("</session>"), "{xml_text}");
 
-    // 5. OpenSSH import persists ProxyJump tunnel and ProxyCommand.
+    // 5. OpenSSH import persists supported jump and command routes separately.
+    // A host with both directives is intentionally skipped as order is ambiguous.
     let ssh_cfg_path = tmp.path().join("ssh_config_import");
     std::fs::write(
         &ssh_cfg_path,
-        "Host jump\n  HostName 198.51.100.10\n  User bastion\n  Port 2202\n\nHost internal\n  HostName 10.20.30.40\n  User ubuntu\n  ProxyJump jump\n  ProxyCommand ssh -W %h:%p proxy.example\n",
+        "Host jump\n  HostName 198.51.100.10\n  User bastion\n  Port 2202\n\nHost internal\n  HostName 10.20.30.40\n  User ubuntu\n  ProxyJump jump\n\nHost via-command\n  HostName 10.20.30.40\n  ProxyCommand ssh -W %h:%p proxy.example\n\nHost ambiguous\n  ProxyJump jump\n  ProxyCommand ssh -W %h:%p proxy.example\n",
     )
     .unwrap();
     let preview = svc.dispatch(ApiEnvelope {
@@ -3107,6 +3108,13 @@ async fn presets_encodings_xml_logs_and_openssh_proxy_import_round_trip() {
     });
     assert_eq!(preview.status, 200, "{}", preview.payload);
     let fp = preview.payload["sources"][0]["fingerprint"].as_str().unwrap().to_string();
+    let rejected = svc.dispatch(ApiEnvelope {
+        method: "POST".into(),
+        path: "/api/sessions/import".into(),
+        body: json!({"source": "openssh", "path": ssh_cfg_path.to_string_lossy(),
+            "fingerprint": fp, "names": ["ambiguous"]}),
+    });
+    assert_eq!(rejected.status, 400, "{}", rejected.payload);
     let imported = svc.dispatch(ApiEnvelope {
         method: "POST".into(),
         path: "/api/sessions/import".into(),
@@ -3114,7 +3122,7 @@ async fn presets_encodings_xml_logs_and_openssh_proxy_import_round_trip() {
             "source": "openssh",
             "path": ssh_cfg_path.to_string_lossy(),
             "fingerprint": fp,
-            "names": ["jump", "internal"],
+            "names": ["jump", "internal", "via-command"],
         }),
     });
     assert_eq!(imported.status, 200, "{}", imported.payload);
@@ -3133,8 +3141,10 @@ async fn presets_encodings_xml_logs_and_openssh_proxy_import_round_trip() {
     assert_eq!(internal["tunnel_host"], "198.51.100.10");
     assert_eq!(internal["tunnel_port"], 2202);
     assert_eq!(internal["tunnel_username"], "bastion");
-    assert_eq!(internal["proxy_method"], "CMD");
-    assert_eq!(internal["proxy_command"], "ssh -W 10.20.30.40:22 proxy.example");
+    let command = sessions.payload["sessions"].as_array().unwrap().iter()
+        .find(|s| s["name"] == "via-command").unwrap();
+    assert_eq!(command["proxy_method"], "CMD");
+    assert_eq!(command["proxy_command"], "ssh -W 10.20.30.40:22 proxy.example");
 }
 
 #[tokio::test]
