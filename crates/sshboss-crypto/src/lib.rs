@@ -330,6 +330,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn base64_padding_and_malformed_input_remain_strict() {
+        use base64::engine::general_purpose::STANDARD_NO_PAD;
+        assert_eq!(BASE64.encode(b"f"), "Zg==");
+        assert_eq!(BASE64.decode("Zg==").unwrap(), b"f");
+        assert!(BASE64.decode("Zg").is_err());
+        assert!(BASE64.decode("Zg$=").is_err());
+        assert!(BASE64.decode("Zh==").is_err(), "nonzero trailing bits must be rejected");
+        assert_eq!(STANDARD_NO_PAD.encode(b"f"), "Zg");
+        assert_eq!(STANDARD_NO_PAD.decode("Zg").unwrap(), b"f");
+        assert!(STANDARD_NO_PAD.decode("Zg==").is_err());
+    }
+
+    #[test]
     fn sshboss1_matches_python_reference_vector_byte_for_byte() {
         let key_bytes: Vec<u8> = (0u8..32u8).collect();
         let nonce_bytes: Vec<u8> = (16u8..32u8).collect();
