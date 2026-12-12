@@ -1117,6 +1117,26 @@ module.exports = async function runSuite(ctx) {
       keyPickerCallsAfter > keyPickerCallsBefore,
     text('keyImportStatus'));
   window.closeModal('keySessionImportModal');
+
+  // Replacing a selected session must also replace the key in the form: the
+  // Connect action submits that form, not just the freshly reloaded list.
+  const beforeReplacement = responses['/api/sessions'].sessions;
+  window.fillSiteForm({ name: 'GUI/test', protocol: 'sftp', host: 'old.example', port: 22,
+    username: 'old-user', keyfile: 'vaultkey://old' });
+  responses['/api/sessions'].sessions = [{ name: 'GUI/test', protocol: 'sftp', host: 'new.example',
+    port: 22, username: 'new-user', keyfile: 'vaultkey://restored' }];
+  await window.openKeySessionImport();
+  Object.defineProperty(doc.getElementById('keyImportFile'), 'files', { value: [plainFile], configurable: true });
+  await window.scanKeySessionBackup();
+  const replacementBoxes = doc.querySelectorAll('#keyImportList input[type="checkbox"]');
+  replacementBoxes[1].checked = false;
+  doc.getElementById('keyImportReplace').checked = true;
+  await window.importKeySession();
+  check('replacing the selected session refreshes the connection form and its imported key',
+    value('siteHost') === 'new.example' && value('siteUser') === 'new-user' &&
+      window.currentSiteForm().keyfile === 'vaultkey://restored');
+  responses['/api/sessions'].sessions = beforeReplacement;
+  window.closeModal('keySessionImportModal');
   mockState.keyOnlyScan = true;
   await window.openKeySessionImport();
   Object.defineProperty(doc.getElementById('keyImportFile'), 'files', { value: [plainFile], configurable: true });

@@ -1236,19 +1236,25 @@ pub(crate) fn plan_offlineotp_import(
             candidate.ssh_key_label.as_deref() == Some(key.label.as_str()));
         let explicit_tunnel = sites.iter().position(|candidate|
             candidate.tunnel_key_label.as_deref() == Some(key.label.as_str()));
-        let fallback = sites.iter().position(|candidate| {
-            candidate.ssh_key.is_none()
-                && candidate.ssh_key_label.is_none()
-                && matches!(
-                    candidate.site.protocol,
-                    sshboss_types::ProtocolScheme::Sftp
-                        | sshboss_types::ProtocolScheme::Scp
-                        | sshboss_types::ProtocolScheme::Ssh
-                )
-                && !key.host.is_empty()
-                && candidate.site.host == key.host
-                && candidate.site.username == key.username
-        });
+        // Older interchange files may not have explicit labels. Match only an
+        // unambiguous endpoint, including its port, rather than silently binding
+        // a key to the first of several otherwise similar sessions.
+        let fallback = if explicit_main.is_none() && explicit_tunnel.is_none() {
+            let matches: Vec<usize> = sites.iter().enumerate().filter_map(|(index, candidate)| {
+                (candidate.ssh_key.is_none()
+                    && candidate.ssh_key_label.is_none()
+                    && matches!(candidate.site.protocol,
+                        sshboss_types::ProtocolScheme::Sftp | sshboss_types::ProtocolScheme::Scp | sshboss_types::ProtocolScheme::Ssh)
+                    && !key.host.is_empty()
+                    && candidate.site.host.eq_ignore_ascii_case(&key.host)
+                    && candidate.site.port == if key.port == 0 { 22 } else { key.port }
+                    && candidate.site.username == key.username).then_some(index)
+            }).collect();
+            if matches.len() > 1 {
+                return Err(format!("SSH key '{}' matches multiple saved sessions; its intended session cannot be determined safely.", key.label));
+            }
+            matches.first().copied()
+        } else { None };
         if let Some(index) = explicit_main.or(explicit_tunnel).or(fallback) {
             let target = &mut sites[index];
             if explicit_tunnel == Some(index) {
@@ -1497,13 +1503,13 @@ pub(crate) fn import_offlineotp_entries_inner(
         let mut skipped = 0usize;
         let mut staged_site_names = Vec::new();
         for mut candidate in sites {
-            let existed = store.find(&candidate.site.name).is_some();
-            if existed && !replace_same_names {
+            let existing_name = store.find(&candidate.site.name).map(|site| site.name.clone());
+            if existing_name.is_some() && !replace_same_names {
                 skipped += 1;
                 continue;
             }
-            if existed {
-                replaced_existing_names.push(candidate.site.name.clone());
+            if let Some(name) = &existing_name {
+                replaced_existing_names.push(name.clone());
             }
             // Serialized paths are local to the exporting computer and are never trusted on import.
             clear_imported_key_paths(&mut candidate.site);
@@ -1565,6 +1571,11 @@ pub(crate) fn import_offlineotp_entries_inner(
                 }
             }
             validate_imported_site(&candidate.site)?;
+            // find() is case-insensitive, whereas upsert() replaces exact names
+            // and preserves unreadable secrets. A confirmed replacement must
+            // remove the actual old entry instead of keeping a stale duplicate
+            // or mixing its credentials with the imported session.
+            if let Some(name) = existing_name { store.remove(&name); }
             store.upsert(candidate.site.clone());
             staged_site_names.push(candidate.site.name);
         }

@@ -404,7 +404,7 @@ impl CommanderService {
             let cfg = self.state.lock().expect("m").config_root.clone();
             let existing_names: std::collections::HashSet<String> =
                 SessionStore::load_from_dir(&cfg, self.secret_vault.as_ref())
-                    .map(|store| store.sites().iter().map(|site| site.name.clone()).collect())
+                    .map(|store| store.sites().iter().map(|site| site.name.to_ascii_lowercase()).collect())
                     .unwrap_or_default();
             let planned = plan_offlineotp_import(imported, None)
                 .map_err(|error| api_error(400, &error))?;
@@ -428,7 +428,7 @@ impl CommanderService {
                     );
                     json!({
                         "name": candidate.site.name,
-                        "exists_in_store": existing_names.contains(&candidate.site.name),
+                        "exists_in_store": existing_names.contains(&candidate.site.name.to_ascii_lowercase()),
                         "protocol": candidate.site.protocol.as_str(),
                         "host": candidate.site.host,
                         "port": candidate.site.port,

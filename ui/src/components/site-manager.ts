@@ -1136,6 +1136,14 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
     await refreshStatus();
   }
 
+  // Refresh only a selected session actually replaced by import. Normal list
+  // reloads must not discard a user's unsaved edits in the site form.
+  function refreshImportedSite(names: string[]): void {
+    if (!state.selectedSite || !names.some(name => name.toLowerCase() === state.selectedSite!.toLowerCase())) return;
+    const selected = state.sessions.find(site => site.name?.toLowerCase() === state.selectedSite!.toLowerCase());
+    if (selected) fillSiteForm(selected);
+  }
+
   function openSiteManager(): void {
     void loadSessions();
     void loadTransferPresets();
@@ -1146,6 +1154,7 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
 
   return {
     loadSessions,
+    refreshImportedSite,
     importSshKeyFile,
     setSshKeyVaultPickerTitle,
     openSshKeyVaultPicker,

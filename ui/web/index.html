@@ -5049,7 +5049,7 @@
   const {
     loadSessions, openSiteManager, fillSiteForm, newSite, defaultPort,
     siteProtocolChanged, connectFromSiteManager, refreshSshKeyVaultPicker,
-    renderSites,
+    refreshImportedSite, renderSites,
   } = Object.assign(window, window.SSHBossCore.createSiteManagerController({
     $, t, state, activeTab, canInstallVaultKey, escapeHtml, openModal,
     closeModal, toast, errorMessage, addClientLog, switchTab,
@@ -6978,7 +6978,7 @@
   // Dialog logic is shared by the source page and the inlined desktop/Android build.
   Object.assign(window, window.SSHBossKeySession.create({
     $, t, state, openModal, apiPost, loadLocal, loadSessions,
-    refreshSshKeyVaultPicker, readFileAsArrayBuffer, bytesToBase64,
+    refreshImportedSite, refreshSshKeyVaultPicker, readFileAsArrayBuffer, bytesToBase64,
   }));
 
   /* ------------------------------------------------------------------ *
