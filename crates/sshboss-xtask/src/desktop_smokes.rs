@@ -862,6 +862,27 @@ fn emit_x11_window_evidence(app_pid: u32, gui_log: &Path) {
     }
 }
 
+// The native window can become visible before Tauri's setup hook publishes IPC.
+// Only absence is retried: once published, the listener audit must inspect the
+// actual record and fail immediately on invalid permissions or contents.
+fn wait_for_activation_record<F, S>(config: &Path, mut alive: F, mut sleep: S) -> Result<(), String>
+where
+    F: FnMut() -> Result<(), String>,
+    S: FnMut(Duration),
+{
+    let record = config.join(".instance-ipc");
+    for attempt in 0..=300 {
+        alive()?;
+        match fs::symlink_metadata(&record) {
+            Ok(_) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+            Err(e) => return Err(format!("cannot inspect activation record {}: {e}", record.display())),
+        }
+        if attempt < 300 { sleep(Duration::from_millis(100)); }
+    }
+    Err(format!("activation record {} was not published within 30 seconds", record.display()))
+}
+
 pub fn run_desktop_x11_window_smoke(args: &[String]) -> Result<(), String> {
     if args.len() > 1 {
         return Err("usage: sshboss-xtask desktop-x11-window-smoke [GUI_BINARY]".to_string());
@@ -1023,6 +1044,16 @@ pub fn run_desktop_x11_window_smoke(args: &[String]) -> Result<(), String> {
     };
 
     println!("SSHBoss window {window} opened for pid {app_pid} after {elapsed_secs} seconds");
+    wait_for_activation_record(&config, || {
+        let app = procs.app.as_mut().ok_or("GUI process missing")?;
+        if let Some(status) = app.try_wait().map_err(|e| format!("check GUI process: {e}"))? {
+            return Err(format!("sshboss-gui exited with {status} before publishing activation record"));
+        }
+        Ok(())
+    }, thread::sleep).map_err(|error| {
+        emit_x11_window_evidence(app_pid, &gui_log);
+        error
+    })?;
     let mut stdout = std::io::stdout();
     native_listeners::check_with(
         app_pid,
@@ -1171,5 +1202,32 @@ xwininfo: Window id: 0x1600007 \"SSHBoss\"\n\
             Some("IsViewable")
         );
         assert_eq!(parse_xwininfo_map_state("no state here"), None);
+    }
+}
+
+#[cfg(test)]
+mod activation_readiness_tests {
+    use super::*;
+
+    #[test]
+    fn waits_for_publication_and_stops_on_exit_or_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sleeps = 0;
+        wait_for_activation_record(dir.path(), || Ok(()), |_| {
+            sleeps += 1;
+            if sleeps == 3 { fs::write(dir.path().join(".instance-ipc"), "ready").unwrap(); }
+        }).unwrap();
+        assert_eq!(sleeps, 3);
+        fs::remove_file(dir.path().join(".instance-ipc")).unwrap();
+        let mut checks = 0;
+        let error = wait_for_activation_record(dir.path(), || {
+            checks += 1;
+            if checks == 2 { Err("process exited".into()) } else { Ok(()) }
+        }, |_| {}).unwrap_err();
+        assert_eq!(error, "process exited");
+        let mut sleeps = 0;
+        let error = wait_for_activation_record(dir.path(), || Ok(()), |_| sleeps += 1).unwrap_err();
+        assert_eq!(sleeps, 300);
+        assert!(error.contains("not published within 30 seconds"));
     }
 }
