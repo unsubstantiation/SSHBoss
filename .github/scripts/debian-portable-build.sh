@@ -2,7 +2,7 @@
 # Run inside Debian 12, so the released Linux executable is linked against
 # Debian's runtime rather than the newer Ubuntu runner's libraries.
 set -euo pipefail
-export SOURCE_DATE_EPOCH="$(git show -s --format=%ct)"
+export SOURCE_DATE_EPOCH="$(git -c safe.directory="$PWD" show -s --format=%ct)"
 [[ "$SOURCE_DATE_EPOCH" =~ ^[1-9][0-9]*$ ]]
 npm --prefix ui ci --no-audit --no-fund
 npm --prefix ui run build
