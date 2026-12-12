@@ -203,6 +203,21 @@ pub fn apply_raw_settings(spec: &mut ParsedSiteSpec, pairs: &[String]) -> Result
                 tun.local_port = p;
             }
 
+            // Jump-host authentication is independent of the destination and
+            // works for any protocol that can use an SSH tunnel.
+            "tunnelpriorhops" => {
+                spec.raw_fields.insert("tunnel_prior_hops".to_string(), val.to_string());
+            }
+            "tunnelauthgssapi" | "tunnelgssapifwdtgt" => {
+                let b = parse_zero_one(val)
+                    .ok_or_else(|| format!("Invalid {key_trimmed} '{val}' (expected 0 or 1)."))?;
+                let field = if key_lc == "tunnelauthgssapi" { "tunnel_auth_gssapi" } else { "tunnel_gssapi_fwd_tgt" };
+                spec.raw_fields.insert(field.to_string(), if b { "1" } else { "0" }.to_string());
+            }
+            "tunnellogicalhostname" => {
+                spec.raw_fields.insert("tunnel_logical_host".to_string(), val.to_string());
+            }
+
             // SSH / GSSAPI settings
             "authgssapi" => {
                 if !is_ssh {

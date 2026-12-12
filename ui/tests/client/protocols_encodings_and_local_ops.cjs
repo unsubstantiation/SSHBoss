@@ -1296,7 +1296,9 @@ module.exports = async function runSuite(ctx) {
                   host: 'fz.example.test',
                   port: 22,
                   username: 'alice',
-                  has_external_key: true
+                  has_external_key: true,
+                  has_external_jump_key: true,
+                  needs_jump_hostkeys: true
                 }],
                 skipped: []
               }]
@@ -1332,6 +1334,10 @@ module.exports = async function runSuite(ctx) {
       doc.getElementById('importPath').value === 'sitemanager.xml' &&
       doc.getElementById('importList').textContent.includes('fz-mobile') &&
       doc.getElementById('importList').textContent.includes('external key omitted'));
+    check('Import preview warns that preceding jump keys must be verified',
+      doc.getElementById('importList').textContent.includes('Verify preceding jump host keys in Site Manager before connecting'));
+    check('Uploaded configs warn when preceding jump key paths cannot be imported',
+      doc.getElementById('importList').textContent.includes('Cannot import uploaded preceding-jump key paths; use a local config or configure manually'));
     await window.runSessionImport();
     const pickedImportPost = JSON.parse(calls.filter(c => c.path === '/api/sessions/import').pop().options.body);
     check('runSessionImport posts picked file content + fingerprint and surfaces omitted external key notice',

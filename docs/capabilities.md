@@ -22,11 +22,13 @@ Android.
 - **Amazon S3 (`crates/sshboss-proto/src/s3.rs`)**: AWS Signature Version 4,
   bucket and prefix listings, object versioning (`versions`, version download,
   restore, and delete), conditional writes, server-side copy, and journaled
-  resumable multipart uploads with storage-class, ACL, and SSE/KMS headers.
+  multipart checkpoint machinery with storage-class, ACL, and SSE/KMS headers.
+  GUI upload resume is currently refused; see [resume safety](transfer-resume-safety.md).
 - **Interactive Shells, Mosh & Remote Desktop (`crates/sshboss-terminal`,
   `crates/sshboss-service`)**: Embedded VT terminal emulator, Mosh UDP state
   synchronization (`crates/sshboss-proto/src/mosh.rs`), SSH port-forwarded RDP,
-  VNC, SPICE, X11, and built-in X2Go/NX (`kdrive` rootless/desktop viewer).
+  VNC, SPICE, X11, and an experimental built-in X2Go KDrive viewer. NX3 is
+  unsupported; see [X2Go rendering](x2go-rendering.md).
 
 ## Security, Vault, and Portability
 
@@ -65,3 +67,5 @@ CI workflows (`.github/workflows/`) exercise:
 4. **Repository Gates (`cargo xtask`)**: `update-translations --check`,
    `check-shared-frontend`, `check-repo-hygiene`, `check-wayland-compatibility`,
    `check-ci-test-execution`, and `check-xml-schema`.
+
+For a more detailed evidence and limitations audit, see [verification audit](verification-audit.md).

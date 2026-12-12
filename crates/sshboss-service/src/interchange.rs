@@ -660,6 +660,11 @@ pub(crate) fn offlineotp_entries_from_sessions(
         if site.extra_fields.get("s3_session_token").is_some_and(|token| !token.is_empty()) {
             return Err(format!("Cannot export '{}' because the interchange format has no field for a saved S3 session token.", site.name));
         }
+        if let Some(raw) = site.extra_fields.get("tunnel_prior_hops") {
+            if !sshboss_engine::jump_keys::jump_keyfiles(raw)?.is_empty() {
+                return Err(format!("Cannot export '{}' in this interchange format because it cannot carry preceding-jump SSH keys. Use a full backup instead.", site.name));
+            }
+        }
         for (key, value) in &site.extra_fields {
             if !value.is_empty() && is_local_path_vault_field(key)
                 && !matches!(key.as_str(), "ca_certificate_file" | "ca_certificate_dir" | "tls_certificate_file" | "tls_certificate_key_file" | "certificate" | "sshboss_public_key_file" | "sshboss_tunnel_public_key_file") {
@@ -1721,6 +1726,11 @@ pub(crate) fn clear_imported_key_paths(site: &mut StoredSite) {
 }
 
 pub(crate) fn validate_imported_site(site: &StoredSite) -> Result<(), String> {
+    validate_imported_site_with_jump_keys(site, false)
+}
+
+/// Only a local OpenSSH file import may supply paths to be staged locally.
+pub(crate) fn validate_imported_site_with_jump_keys(site: &StoredSite, allow_jump_keys: bool) -> Result<(), String> {
     if site.name.trim().is_empty() || site.name.len() > 1024
         || site.name.contains(']') || site.name.chars().any(char::is_control)
     {
@@ -1750,6 +1760,13 @@ pub(crate) fn validate_imported_site(site: &StoredSite) -> Result<(), String> {
     ];
     for (label, value) in text_values {
         validate_imported_ini_text(value, label)?;
+    }
+    if let Some(raw) = site.extra_fields.get("tunnel_prior_hops") {
+        // Even when allowed, parse the list before any key file is opened.
+        let keys = sshboss_engine::jump_keys::jump_keyfiles(raw)?;
+        if !allow_jump_keys && !keys.is_empty() {
+            return Err("Imported interchange sessions cannot carry preceding-jump key paths; configure them locally after import.".to_string());
+        }
     }
     if site.hostkey.as_deref().is_some_and(|hk| hk.trim() == "*")
         || site.tunnel.hostkey.trim() == "*"
@@ -1815,6 +1832,12 @@ pub(crate) fn protect_stored_ssh_keys(
     vault: &dyn sshboss_platform::ServiceSecretVault,
     created: &mut Vec<PathBuf>,
 ) -> Result<(), String> {
+    if let Some(raw) = site.extra_fields.get("tunnel_prior_hops").cloned() {
+        let mapped = sshboss_engine::jump_keys::map_jump_keyfiles(&raw, |path| {
+            protect_one_ssh_key(path, config_root, vault, created)
+        })?;
+        site.extra_fields.insert("tunnel_prior_hops".into(), mapped);
+    }
     site.extra_fields.retain(|key, _| {
         let key = key.to_ascii_lowercase();
         !key.contains("keyfile") && !key.ends_with("private_key_file")

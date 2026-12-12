@@ -482,6 +482,7 @@ pub fn parse_gui_session_spec(
     let tunnel_enabled = session
         .get("tunnel_enabled")
         .and_then(Value::as_bool)
+        .or_else(|| nested_tun.and_then(Value::as_bool))
         .or_else(|| {
             nested_tun
                 .and_then(|t| t.get("enabled"))
@@ -656,6 +657,19 @@ pub fn parse_gui_session_spec(
         spec.preset_name = base.preset.clone();
     }
 
+    // Never ignore a malformed chain: doing so could connect without the
+    // routing the caller intended.
+    if session.get("tunnel_prior_hops").is_some_and(|value| !value.is_string()) {
+        return Err("Additional SSH jumps must be a JSON array encoded as text.".to_string());
+    }
+    for key in ["tunnel_auth_gssapi", "tunnel_gssapi_fwd_tgt"] {
+        if session.get(key).is_some_and(|value| !value.is_boolean() && !value.is_string() && !value.is_number()) {
+            return Err(format!("Invalid jump-host Kerberos setting '{key}'."));
+        }
+    }
+    if session.get("tunnel_logical_host").is_some_and(|value| !value.is_string()) {
+        return Err("Invalid jump-host Kerberos service name.".to_string());
+    }
     // Extra protocol fields (`s3_*`, `ftp_*`, `tls_*`, `proxy_*`, Kerberos)
     let extra_keys = [
         "other_local_dir",
@@ -713,6 +727,10 @@ pub fn parse_gui_session_spec(
         "proxy_dns",
         "proxy_localhost",
         "auth_gssapi",
+        "tunnel_prior_hops",
+        "tunnel_auth_gssapi",
+        "tunnel_gssapi_fwd_tgt",
+        "tunnel_logical_host",
         "auth_gssapi_kex",
         "gssapi_fwd_tgt",
         "logical_host",
@@ -1657,6 +1675,57 @@ mod tests {
             spec.raw_fields.get("logical_host").map(String::as_str),
             Some("")
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gui_jump_chain_persists_and_requires_explicit_hostkey_pins() {
+        let dir = test_config_dir("jump-chain");
+        let vault = sshboss_platform::NativeSecretVault::new();
+        let hops = r#"[{"host":"first.example","port":22,"username":"alice","hostkey":"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}]"#;
+        let mut session = json!({"protocol":"sftp", "host":"target.example", "tunnel":true,
+            "tunnel_host":"last.example", "tunnel_prior_hops":hops});
+        let (spec, _) = parse_gui_session_spec(&session, None, &dir, &vault).unwrap();
+        let stored = stored_site_from_spec("jump test", &spec);
+        assert_eq!(stored_site_to_gui_json(&stored)["tunnel_prior_hops"], hops);
+        session["tunnel_prior_hops"] = json!([]);
+        assert!(parse_gui_session_spec(&session, None, &dir, &vault).is_err(), "a non-string chain must not be ignored");
+        session["tunnel_prior_hops"] = json!(hops);
+        session["tunnel"] = json!(false);
+        assert!(parse_gui_session_spec(&session, None, &dir, &vault).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn jump_host_kerberos_is_independent_and_validated_for_all_protocols() {
+        let dir = test_config_dir("jump-gssapi");
+        let vault = sshboss_platform::NativeSecretVault::new();
+        for protocol in ["sftp", "s3"] {
+            let mut session = json!({
+                "protocol": protocol, "host": "target.example",
+                "tunnel_enabled": true, "tunnel_host": "jump.example",
+                "tunnel_auth_gssapi": false, "tunnel_gssapi_fwd_tgt": true,
+                "tunnel_logical_host": "",
+            });
+            assert!(parse_gui_session_spec(&session, None, &dir, &vault).unwrap_err().contains("Enable jump-host"));
+            session["tunnel_auth_gssapi"] = json!({});
+            assert!(parse_gui_session_spec(&session, None, &dir, &vault).is_err(), "malformed auth settings must not be ignored");
+            session["tunnel_auth_gssapi"] = json!(true);
+            session["tunnel_logical_host"] = json!("kerberos-jump.example");
+            if sshboss_platform::gssapi_sys::is_system_gssapi_available() {
+                let (spec, _) = parse_gui_session_spec(&session, None, &dir, &vault).unwrap();
+                assert_eq!(spec.raw_fields.get("tunnel_auth_gssapi").map(String::as_str), Some("1"));
+                assert_eq!(spec.raw_fields.get("tunnel_gssapi_fwd_tgt").map(String::as_str), Some("1"));
+                assert_eq!(spec.raw_fields.get("tunnel_logical_host").map(String::as_str), Some("kerberos-jump.example"));
+                let stored = stored_site_from_spec("kerberos test", &spec);
+                let view = stored_site_to_gui_json(&stored);
+                assert_eq!(view["tunnel_gssapi_fwd_tgt"], "1");
+            } else {
+                assert!(parse_gui_session_spec(&session, None, &dir, &vault).unwrap_err().contains("GSSAPI"));
+            }
+            session["tunnel_enabled"] = json!(false);
+            assert!(parse_gui_session_spec(&session, None, &dir, &vault).unwrap_err().contains("enabled SSH tunnel"));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

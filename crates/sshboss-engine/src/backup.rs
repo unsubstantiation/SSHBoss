@@ -61,6 +61,14 @@ fn session_key_references(ini: &str) -> Result<BTreeSet<String>, String> {
                 ids.insert(id.to_string());
             }
         }
+        if let Some(raw) = site.extra_fields.get("tunnel_prior_hops") {
+            for path in crate::jump_keys::jump_keyfiles(raw)? {
+                if let Some(id) = path.strip_prefix("vaultkey://") {
+                    if !valid_key_id(id) { return Err("Invalid preceding-jump SSH key reference in saved sessions.".into()); }
+                    ids.insert(id.to_string());
+                }
+            }
+        }
     }
     Ok(ids)
 }
@@ -70,6 +78,13 @@ fn session_key_references(ini: &str) -> Result<BTreeSet<String>, String> {
 fn validate_portable_session_material(ini: &str) -> Result<(), String> {
     let store = SessionStore::parse_ini(ini, None)?;
     for site in store.sites() {
+        if let Some(raw) = site.extra_fields.get("tunnel_prior_hops") {
+            for path in crate::jump_keys::jump_keyfiles(raw)? {
+                if !path.starts_with("vaultkey://") {
+                    return Err(format!("Cannot export full backup: session '{}' has an external preceding-jump key. Move the key into the vault first.", site.name));
+                }
+            }
+        }
         for (field, value, prefix) in [
             ("private key", site.private_key.as_deref(), "vaultkey://"),
             ("tunnel key", site.tunnel.keyfile.as_deref(), "vaultkey://"),
@@ -1229,6 +1244,18 @@ mod tests {
     }
 
     #[test]
+    fn preceding_jump_key_references_are_required_by_backups() {
+        let mut store = SessionStore::new();
+        let mut site = crate::session_store::StoredSite::new("chain", sshboss_types::ProtocolScheme::Sftp, "example.test");
+        let id = "1234567890abcdef1234567890abcdef";
+        site.extra_fields.insert("tunnel_prior_hops".into(), format!(r#"[{{"host":"jump","keyfile":"vaultkey://{id}"}}]"#));
+        store.upsert(site);
+        let ini = store.serialize_ini(None).unwrap();
+        assert!(session_key_references(&ini).unwrap().contains(id));
+        assert!(validate_key_references(&ini, &[]).is_err());
+    }
+
+    #[test]
     fn full_backup_rejects_external_session_credentials() {
         let mut store = SessionStore::new();
         let mut site = crate::session_store::StoredSite::new("legacy", sshboss_types::ProtocolScheme::Sftp, "example.test");
@@ -1239,6 +1266,10 @@ mod tests {
         site.extra_fields.insert("tls_certificate_key_file".into(), "C:\\old\\key.pem".into());
         store.upsert(site.clone());
         assert!(validate_portable_session_material(&store.serialize_ini(None).unwrap()).unwrap_err().contains("external client key"));
+        site.extra_fields.clear();
+        site.extra_fields.insert("tunnel_prior_hops".into(), r#"[{"host":"jump","keyfile":"/old-machine/jump-key"}]"#.into());
+        store.upsert(site.clone());
+        assert!(validate_portable_session_material(&store.serialize_ini(None).unwrap()).unwrap_err().contains("external preceding-jump key"));
         site.extra_fields.clear();
         site.extra_fields.insert("pinned_public_key".into(), "/old-machine/pin.pem".into());
         store.upsert(site.clone());

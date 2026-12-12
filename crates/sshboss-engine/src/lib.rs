@@ -8,6 +8,7 @@ pub mod editor;
 pub mod filemask;
 pub mod hostkeys;
 pub mod importers;
+pub mod jump_keys;
 pub mod offlineotp_vault;
 pub mod keepuptodate;
 pub mod presets;

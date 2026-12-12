@@ -496,12 +496,12 @@ mod smoke_impl {
             |c| {
                 for obj in c.showing_nodes(&desktop) {
                     if let Ok(name) = c.name(&obj) {
-                        if name.contains("Cannot acquire container lock") {
+                        if name.contains("The application vault is in use by another window or process") {
                             return Some(());
                         }
                     }
                     if let Ok(txt) = c.get_text(&obj, 0, -1) {
-                        if txt.contains("Cannot acquire container lock") {
+                        if txt.contains("The application vault is in use by another window or process") {
                             return Some(());
                         }
                     }

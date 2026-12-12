@@ -513,6 +513,7 @@ impl CommanderService {
             "name": site.name, "protocol": site.protocol.as_str(), "host": site.host,
             "port": site.port, "username": site.username, "has_password": site.password.is_some(),
             "remote_dir": site.remote_directory, "local_dir": site.local_directory,
+            "needs_jump_hostkeys": site.tunnel_prior_hops.is_some(),
         })).collect();
         let skipped: Vec<Value> = report.skipped.iter().map(|item| json!({"name":item.label, "reason":item.reason})).collect();
         ApiReply { status: 200, payload: json!({"success":true, "sources":[{
@@ -557,6 +558,8 @@ impl CommanderService {
                 "port": site.port, "username": site.username, "has_password": site.password.is_some(),
                 "remote_dir": site.remote_directory, "local_dir": site.local_directory,
                 "has_external_key": site.private_key.is_some() || site.tunnel_private_key.is_some(),
+                "has_external_jump_key": site.tunnel_prior_hops.as_deref().and_then(|raw| sshboss_engine::jump_keys::jump_keyfiles(raw).ok()).is_some_and(|paths| !paths.is_empty()),
+                "needs_jump_hostkeys": site.tunnel_prior_hops.is_some(),
             })).collect();
             let skipped: Vec<Value> = report.skipped.iter().map(|item| json!({"name":item.label, "reason":item.reason})).collect();
             return ApiReply { status: 200, payload: json!({"success":true, "sources":[{
@@ -596,6 +599,9 @@ impl CommanderService {
                     continue;
                 }
                 if has_content {
+                    if candidate.tunnel_prior_hops.as_deref().map(sshboss_engine::jump_keys::jump_keyfiles).transpose()?.is_some_and(|keys| !keys.is_empty()) {
+                        return Err(format!("Cannot import '{}' from uploaded content: a preceding jump references a local key file. Import the local OpenSSH config instead, or configure the route manually.", candidate.name));
+                    }
                     if candidate.private_key.take().is_some() || candidate.tunnel_private_key.take().is_some() {
                         omitted_keys.push(candidate.name.clone());
                     }
@@ -614,11 +620,19 @@ impl CommanderService {
                     site.tunnel.username = candidate.tunnel_username.unwrap_or_default();
                     site.tunnel.keyfile = candidate.tunnel_private_key;
                 }
+                if let Some(hops) = candidate.tunnel_prior_hops {
+                    site.extra_fields.insert("tunnel_prior_hops".to_string(), hops);
+                }
                 if let Some(pc) = candidate.proxy_command.filter(|c| !c.trim().is_empty()) {
                     site.proxy_method = "CMD".to_string();
                     site.proxy_command = pc;
                 }
-                validate_imported_site(&site)?;
+                validate_imported_site_with_jump_keys(&site, source == "openssh" && !has_content)?;
+                if let Some(raw) = site.extra_fields.get("tunnel_prior_hops") {
+                    if sshboss_engine::jump_keys::jump_keyfiles(raw)?.iter().any(|path| std::path::Path::new(path).extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("pub"))) {
+                        return Err("A preceding jump identity must be a private key, not a public key file.".into());
+                    }
+                }
                 if transactional { stage_session_ssh_keys(&mut site, &mut staged_keys)?; }
                 else { protect_stored_ssh_keys(&mut site, &cfg, self.secret_vault.as_ref(), &mut created)?; }
                 if let Some(existing) = existing { store.remove(&existing); }

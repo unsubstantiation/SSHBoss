@@ -216,6 +216,15 @@ impl StagedSessionKey {
 // Stage plaintext in zeroizing memory; the backend validates all existing
 // references and commits the new keys and session store in one replacement.
 pub fn stage_session_ssh_keys(site: &mut StoredSite, staged: &mut Vec<StagedSessionKey>) -> Result<(), String> {
+    if let Some(raw) = site.extra_fields.get("tunnel_prior_hops").cloned() {
+        let mapped = crate::jump_keys::map_jump_keyfiles(&raw, |path| {
+            let mut temporary = StoredSite::new("jump-key", site.protocol, "jump");
+            temporary.private_key = Some(path.to_string());
+            stage_session_ssh_keys(&mut temporary, staged)?;
+            temporary.private_key.ok_or_else(|| "Missing staged jump key reference.".to_string())
+        })?;
+        site.extra_fields.insert("tunnel_prior_hops".into(), mapped);
+    }
     site.extra_fields.retain(|key, _| {
         let key = key.to_ascii_lowercase();
         !key.contains("keyfile") && !key.ends_with("private_key_file")

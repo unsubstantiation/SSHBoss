@@ -223,7 +223,10 @@ pub fn materialize_vault_key_paths(
     config_root: &Path,
     vault: &dyn SecretVault,
 ) -> Result<TemporaryVaultKeys, String> {
-    let needs_stage = spec.session.keyfile.as_deref().is_some_and(|v| v.starts_with(LOCAL_VAULT_KEY_PREFIX))
+    let prior_keys = spec.raw_fields.get("tunnel_prior_hops")
+        .map(|raw| crate::jump_keys::jump_keyfiles(raw)).transpose()?.unwrap_or_default();
+    let needs_stage = prior_keys.iter().any(|v| v.starts_with(LOCAL_VAULT_KEY_PREFIX))
+        || spec.session.keyfile.as_deref().is_some_and(|v| v.starts_with(LOCAL_VAULT_KEY_PREFIX))
         || spec.session.tunnel.as_ref().and_then(|t| t.keyfile.as_deref()).is_some_and(|v| v.starts_with(LOCAL_VAULT_KEY_PREFIX))
         || ["ca_certificate_file", "tls_certificate_file", "certificate", "tls_certificate_key_file"].iter()
             .any(|field| spec.raw_fields.get(*field).is_some_and(|v| v.starts_with(LOCAL_VAULT_TLS_PREFIX)));
@@ -232,6 +235,14 @@ pub fn materialize_vault_key_paths(
         materialize_one_vault_key(&mut spec.session.keyfile, config_root, vault, &stage.dir, &mut temporary.paths)?;
         if let Some(tunnel) = spec.session.tunnel.as_mut() {
             materialize_one_vault_key(&mut tunnel.keyfile, config_root, vault, &stage.dir, &mut temporary.paths)?;
+        }
+        if let Some(raw) = spec.raw_fields.get("tunnel_prior_hops").cloned() {
+            let mapped = crate::jump_keys::map_jump_keyfiles(&raw, |path| {
+                let mut key = Some(path.to_string());
+                materialize_one_vault_key(&mut key, config_root, vault, &stage.dir, &mut temporary.paths)?;
+                key.ok_or_else(|| "Missing materialized jump key reference.".to_string())
+            })?;
+            spec.raw_fields.insert("tunnel_prior_hops".into(), mapped);
         }
         for field in ["ca_certificate_file", "tls_certificate_file", "certificate", "tls_certificate_key_file"] {
             materialize_one_vault_tls_blob(field, &mut spec.raw_fields, config_root, vault, &stage.dir, &mut temporary.paths)?;

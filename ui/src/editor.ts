@@ -339,8 +339,9 @@ export function mount(host: HTMLElement, options: MountOptions): MountedEditor {
         indentOnInput(),
         bracketMatching(),
         closeBrackets(),
-        // Document words only: no remote completion service or network access.
-        ...(readOnly ? [] : [autocompletion({ override: [completeAnyWord] })]),
+        // Combine each bundled language's completion sources with document words.
+        // These sources run locally; no file contents are sent to a service.
+        ...(readOnly ? [] : [EditorState.languageData.of(() => [{ autocomplete: completeAnyWord }]), autocompletion()]),
         EditorState.tabSize.of(indentFor(path)),
         editable.of(readOnly ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : []),
         language.of(languageFor(path)),

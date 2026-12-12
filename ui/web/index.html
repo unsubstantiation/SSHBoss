@@ -1439,6 +1439,14 @@
                 <div class="field-stack"><label for="siteTunnelLocalPort">Local port:</label><input type="number" id="siteTunnelLocalPort" class="input-field" min="0" max="65535" value="0"></div>
                 <div class="field-stack"><label for="siteTunnelHostKey">Tunnel host key:</label><input type="text" id="siteTunnelHostKey" class="input-field" placeholder="empty = check it on the first connection"></div>
               </div>
+              <div class="field-stack stack-top"><label for="siteTunnelPriorHops">Additional preceding SSH jumps (JSON):</label><textarea id="siteTunnelPriorHops" class="input-field" rows="3" spellcheck="false" autocomplete="off"></textarea></div>
+              <div class="hint">Enter a JSON array ordered from the first jump to the one before the tunnel above. Each object needs host, port, username and hostkey (SHA256 fingerprint). Additional jumps use the SSH agent; verify each fingerprint independently.</div>
+              <div class="hint">Optional per-jump Kerberos fields: auth_gssapi, logical_host and gssapi_fwd_tgt. Delegation is off by default and exposes credentials to that jump host.</div>
+              <div class="hint">Optional keyfile selects a private key for that jump instead of the SSH agent. Password-protected keys are not supported for preceding jumps.</div>
+              <label class="checkbox-row stack-top"><input type="checkbox" id="siteTunnelGssapi"><span>Try Kerberos authentication to the jump host</span></label>
+              <label class="checkbox-row"><input type="checkbox" id="siteTunnelGssapiDelegate"><span>Delegate Kerberos credentials to the jump host</span></label>
+              <div class="field-stack"><label for="siteTunnelLogicalHost">Jump host Kerberos service name:</label><input type="text" id="siteTunnelLogicalHost" class="input-field" autocomplete="off" placeholder="empty = the host being connected to"></div>
+              <div class="hint">Delegation exposes credentials to the jump host. Enable it only for a trusted host.</div>
               <label class="checkbox-row stack-top"><input type="checkbox" id="siteTunnelRemember"><span>Store tunnel credentials</span></label>
             </fieldset>
             <div class="hint stack-top">SFTP and SCP only. The tunnel and destination host keys are verified separately.</div>
@@ -1715,7 +1723,7 @@
       </div>
       <div class="modal-body monitor-body">
         <div id="serverMonitorScreen"></div>
-        <p class="hint monitor-help">Read-only Linux telemetry over your existing SSH sessions. Closing this display stops polling, not transfers. Shortcuts: t overview · n next server · m compact GPUs · c choose servers · s shell · q close.</p>
+        <p class="hint monitor-help">Linux telemetry over your existing SSH sessions. Closing stops polling unless you opt in to continue for this app session; approved custom commands continue too. Transfers are unaffected. Shortcuts: t overview · n next server · m compact GPUs · c choose servers · s shell · q close.</p>
       </div>
     </div>
   </div>

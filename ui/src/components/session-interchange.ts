@@ -30,6 +30,8 @@ export interface ImportSiteEntry {
   remote_dir?: string;
   local_dir?: string;
   has_external_key?: boolean;
+  has_external_jump_key?: boolean;
+  needs_jump_hostkeys?: boolean;
 }
 
 export interface ImportSourceRecord {
@@ -795,7 +797,9 @@ export function createSessionInterchangeController(deps: SessionInterchangeDeps)
         (entry.port ? ':' + entry.port : '') +
         remoteDirSuffix +
         localDirSuffix +
-        extKeySuffix;
+        extKeySuffix +
+        (entry.needs_jump_hostkeys ? ' [' + t('Verify preceding jump host keys in Site Manager before connecting') + ']' : '') +
+        (importPickedFile && entry.has_external_jump_key ? ' [' + t('Cannot import uploaded preceding-jump key paths; use a local config or configure manually') + ']' : '');
       row.appendChild(label);
       list.appendChild(row);
     }
