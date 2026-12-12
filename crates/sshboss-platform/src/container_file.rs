@@ -177,6 +177,40 @@ impl UnlockedContainer {
         self.key.open(&self.file.read_envelope()?)
     }
 
+    /// Remove one explicitly selected abandoned stage only if it decrypts with
+    /// this unlocked session's key and is byte-for-byte identical in plaintext
+    /// to the authenticated live container. Different, malformed, legacy-named
+    /// or inaccessible files are never removed. The caller must ensure all other
+    /// application instances are closed and the trusted parent is not being
+    /// modified by non-cooperating writers. This is not automatic recovery:
+    /// a stage with different contents may contain the only copy of an update.
+    pub fn remove_verified_duplicate_stage(&self, stage_name: &std::ffi::OsStr) -> Result<(), PlatformError> {
+        let name = stage_name.to_str().ok_or_else(|| invalid("Invalid container stage name"))?;
+        let suffix = name.strip_prefix(".sshboss-container-")
+            .and_then(|value| value.strip_suffix(".tmp"))
+            .ok_or_else(|| invalid("Invalid container stage name"))?;
+        if suffix.len() != 32 || !suffix.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) {
+            return Err(invalid("Invalid container stage name"));
+        }
+        // Authenticate the live file before examining or removing any stage.
+        let current = self.open()?;
+        let path = self.file.parent.join(stage_name);
+        let input = crate::open_private_file_no_follow(&path)?;
+        let max = container_cipher::MAX_PLAINTEXT + 8 + 16 + 12 + 16;
+        let mut ciphertext = Vec::new();
+        input.take(max as u64 + 1).read_to_end(&mut ciphertext)?;
+        if ciphertext.len() > max { return Err(invalid("Container stage exceeds size limit")); }
+        let staged = self.key.open(&ciphertext)?;
+        if staged.as_slice() != current.as_slice() {
+            return Err(invalid("Container stage differs from the current vault; retain it for manual recovery"));
+        }
+        std::fs::remove_file(&path)?;
+        // If the sync fails, the deletion may have happened; never claim it
+        // definitely did not. Neither path reports or writes plaintext.
+        crate::sync_directory(&self.file.parent).map_err(|e| invalid(&format!("Duplicate stage removal may have succeeded, but directory durability could not be confirmed: {e}")))?;
+        Ok(())
+    }
+
     /// Authenticate the old envelope before atomic replacement. The original
     /// salt stays fixed for this session; each replacement gets a fresh nonce.
     pub fn save(&mut self, value: &[u8]) -> Result<(), PlatformError> {
@@ -452,6 +486,49 @@ mod tests {
             Err(e) => panic!("hard link creation failed: {e}"),
         }
         drop(container);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn verified_duplicate_cleanup_refuses_ambiguous_or_corrupt_stages() {
+        let dir = std::env::temp_dir().join(format!("sshboss-stage-clean-{}-{}", std::process::id(), rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("vault.dat");
+        let container = ContainerFile::try_acquire(&path).unwrap();
+        container.create("test password", b"current").unwrap();
+        let (session, _) = container.unlock("test password").ok().unwrap();
+        let name = ".sshboss-container-0123456789abcdef0123456789abcdef.tmp";
+        let stage = dir.join(name);
+        let write_stage = |bytes: &[u8]| {
+            let mut file = create_owner_file(&stage).unwrap();
+            file.write_all(bytes).unwrap();
+            file.sync_all().unwrap();
+        };
+        assert!(session.remove_verified_duplicate_stage(std::ffi::OsStr::new("../vault.dat")).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&path, &stage).unwrap();
+            assert!(session.remove_verified_duplicate_stage(std::ffi::OsStr::new(name)).is_err());
+            assert!(std::fs::symlink_metadata(&stage).is_ok());
+            std::fs::remove_file(&stage).unwrap();
+            std::fs::hard_link(&path, &stage).unwrap();
+            assert!(session.remove_verified_duplicate_stage(std::ffi::OsStr::new(name)).is_err());
+            assert!(stage.exists());
+            std::fs::remove_file(&stage).unwrap();
+        }
+        write_stage(b"damaged");
+        assert!(session.remove_verified_duplicate_stage(std::ffi::OsStr::new(name)).is_err());
+        assert!(stage.exists());
+        std::fs::remove_file(&stage).unwrap();
+        write_stage(&session.key.seal(b"a newer snapshot").unwrap());
+        assert!(session.remove_verified_duplicate_stage(std::ffi::OsStr::new(name)).is_err());
+        assert!(stage.exists());
+        std::fs::remove_file(&stage).unwrap();
+        write_stage(&session.key.seal(b"current").unwrap());
+        session.remove_verified_duplicate_stage(std::ffi::OsStr::new(name)).unwrap();
+        assert!(!stage.exists());
+        assert_eq!(session.open().unwrap().as_slice(), b"current");
+        drop(session);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

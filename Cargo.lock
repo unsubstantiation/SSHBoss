@@ -1391,16 +1391,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fs2"
-version = "0.4.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9564fc758e15025b46aa6643b1b77d047d1a56a1aea6e01002ac0c7026876213"
-dependencies = [
- "libc",
- "winapi",
-]
-
-[[package]]
 name = "futures"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2865,16 +2855,6 @@ dependencies = [
 
 [[package]]
 name = "num-bigint"
-version = "0.4.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c89e69e7e0f03bea5ef08013795c25018e101932225a656383bd384495ecc367"
-dependencies = [
- "num-integer",
- "num-traits",
-]
-
-[[package]]
-name = "num-bigint"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93e7820bc0a80a0238e650327316f929ba18d5be054b647490a3a6a339f3e7c0"
@@ -3858,7 +3838,7 @@ dependencies = [
  "md5",
  "ml-kem",
  "module-lattice",
- "num-bigint 0.5.1",
+ "num-bigint",
  "p256",
  "p384",
  "p521",
@@ -4655,13 +4635,13 @@ version = "2026.11.15"
 dependencies = [
  "aes",
  "argon2",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bcrypt-pbkdf",
  "crc32fast",
  "ed25519-dalek",
  "hmac",
  "md-5",
- "num-bigint 0.4.8",
+ "num-bigint",
  "p256",
  "p384",
  "p521",
@@ -4682,11 +4662,10 @@ dependencies = [
  "argon2",
  "async-trait",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "data-encoding",
  "encoding_rs",
  "filetime",
- "fs2",
  "futures-util",
  "rand 0.10.5",
  "roxmltree",
@@ -4720,7 +4699,7 @@ version = "2026.11.15"
 dependencies = [
  "aes-gcm",
  "argon2",
- "base64 0.22.1",
+ "base64 0.23.1",
  "filetime",
  "libc",
  "notify",
@@ -4728,7 +4707,7 @@ dependencies = [
  "sshboss-types",
  "thiserror 2.0.21",
  "tokio",
- "windows-sys 0.59.0",
+ "windows-sys 0.101.0",
  "zeroize",
 ]
 
@@ -4738,11 +4717,10 @@ version = "2026.11.15"
 dependencies = [
  "async-trait",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "ed25519-dalek",
  "flate2",
- "fs2",
  "futures-core",
  "http",
  "md-5",
@@ -4774,7 +4752,7 @@ name = "sshboss-service"
 version = "2026.11.15"
 dependencies = [
  "async-trait",
- "base64 0.22.1",
+ "base64 0.23.1",
  "rand 0.10.5",
  "regex",
  "serde",
@@ -4796,7 +4774,7 @@ dependencies = [
 name = "sshboss-tauri"
 version = "2026.11.15"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "serde",
  "serde_json",
  "sshboss-platform",
@@ -4821,7 +4799,7 @@ dependencies = [
 name = "sshboss-test-support"
 version = "2026.11.15"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "ed25519-dalek",
  "hmac",
  "md-5",
@@ -4856,7 +4834,7 @@ dependencies = [
 name = "sshboss-xtask"
 version = "2026.11.15"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "flate2",
  "regex",
  "roxmltree",
