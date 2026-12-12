@@ -528,6 +528,14 @@ pub trait ServiceSecretVault: SecretVault {
     fn status(&self, config_dir: &Path) -> Result<&'static str, PlatformError>;
     fn unlock_or_setup(&self, config_dir: &Path, password: &str, legacy: &dyn SecretVault) -> Result<(), PlatformError>;
     fn lock(&self) -> Result<(), PlatformError>;
+    /// Inspect only under an authenticated, exclusively locked container session.
+    fn inspect_container_stages(&self, _config_dir: &Path) -> Result<Vec<container_file::ContainerStageCandidate>, PlatformError> {
+        Err(PlatformError::Unsupported("Vault stage recovery is not supported by this vault".into()))
+    }
+    /// Remove only a specifically named, freshly verified duplicate stage.
+    fn remove_container_duplicate_stage(&self, _config_dir: &Path, _name: &str) -> Result<(), PlatformError> {
+        Err(PlatformError::Unsupported("Vault stage recovery is not supported by this vault".into()))
+    }
     /// Atomically re-encrypt a supported unlocked vault. Unsupported backends
     /// must not fall back to another storage format.
     fn change_password(&self, _config_dir: &Path, _current: &str, _new: &str) -> Result<(), PlatformError> {

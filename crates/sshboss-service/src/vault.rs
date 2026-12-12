@@ -26,6 +26,34 @@ impl sshboss_platform::ServiceSecretVault for UnavailableContainerVault {
 }
 
 impl CommanderService {
+    pub(super) fn handle_vault_stage_inspect(&self) -> ApiReply {
+        use sshboss_platform::container_file::ContainerStageStatus;
+        match self.secret_vault.inspect_container_stages(&self.config_root()) {
+            Ok(stages) => ApiReply { status: 200, payload: json!({"success": true, "stages": stages.into_iter().map(|stage| json!({
+                "name": stage.name,
+                "status": match stage.status {
+                    ContainerStageStatus::Duplicate => "duplicate",
+                    ContainerStageStatus::Divergent => "divergent",
+                    ContainerStageStatus::Unreadable => "unreadable",
+                },
+            })).collect::<Vec<_>>()}) },
+            Err(error) => api_error(400, error.to_string()),
+        }
+    }
+
+    pub(super) fn handle_vault_stage_remove(&self, body: Value) -> ApiReply {
+        if body.get("confirm").and_then(Value::as_bool) != Some(true) {
+            return api_error(400, "Explicit confirmation is required to remove a duplicate stage.");
+        }
+        let Some(name) = body.get("name").and_then(Value::as_str) else {
+            return api_error(400, "Select one recovery stage.");
+        };
+        match self.secret_vault.remove_container_duplicate_stage(&self.config_root(), name) {
+            Ok(()) => ApiReply { status: 200, payload: json!({"success": true}) },
+            Err(error) => api_error(400, error.to_string()),
+        }
+    }
+
     pub(super) fn handle_vault_retry_lock(&self) -> ApiReply {
         match self.retry_config_lock() {
             Ok(()) => ApiReply { status: 200, payload: json!({ "success": true }) },

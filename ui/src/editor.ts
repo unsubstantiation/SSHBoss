@@ -52,7 +52,7 @@ import {
   highlightSelectionMatches,
   openSearchPanel,
 } from '@codemirror/search';
-import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
+import { autocompletion, completionKeymap, completeAnyWord, closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
 import { tags } from '@lezer/highlight';
 
 import { javascript } from '@codemirror/lang-javascript';
@@ -339,6 +339,8 @@ export function mount(host: HTMLElement, options: MountOptions): MountedEditor {
         indentOnInput(),
         bracketMatching(),
         closeBrackets(),
+        // Document words only: no remote completion service or network access.
+        ...(readOnly ? [] : [autocompletion({ override: [completeAnyWord] })]),
         EditorState.tabSize.of(indentFor(path)),
         editable.of(readOnly ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : []),
         language.of(languageFor(path)),
@@ -346,6 +348,8 @@ export function mount(host: HTMLElement, options: MountOptions): MountedEditor {
         syntaxHighlighting(highlightStyle, { fallback: true }),
         EditorView.lineWrapping,
         keymap.of([
+          { key: 'Mod-h', run: openSearchPanel, preventDefault: true },
+          ...completionKeymap,
           ...closeBracketsKeymap,
           ...defaultKeymap,
           ...historyKeymap,
@@ -354,7 +358,8 @@ export function mount(host: HTMLElement, options: MountOptions): MountedEditor {
           indentWithTab,
           { key: 'Mod-/', run: toggleComment },
           { key: 'Mod-f', run: openSearchPanel, preventDefault: true },
-          { key: 'Mod-g', run: gotoLine, preventDefault: true },
+          // Mod-g remains Find Next; use a distinct shortcut for Go to Line.
+          { key: 'Mod-Alt-g', run: gotoLine, preventDefault: true },
         ]),
         updateListener,
       ],

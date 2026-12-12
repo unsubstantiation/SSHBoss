@@ -3427,3 +3427,38 @@ async fn hostkeys_session_url_paired_bookmarks_and_create_only_save_work() {
         assert!(right_dir.join("dual_alias.txt").symlink_metadata().unwrap().file_type().is_symlink());
     }
 }
+
+#[test]
+fn desktop_vault_stage_recovery_requires_confirmation_and_rechecks_the_stage() {
+    use std::io::Write;
+    let app = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let req = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
+    let service = CommanderService::desktop_application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()));
+    assert_ne!(service.dispatch(req("/api/vault/stages/inspect", json!({}))).status, 200);
+    assert_eq!(service.dispatch(req("/api/vault/unlock", json!({"password":"test vault password"}))).status, 200);
+    let name = ".sshboss-container-11111111111111111111111111111111.tmp";
+    let stage = app.path().join(name);
+    let encrypted = std::fs::read(app.path().join("sshboss.dat")).unwrap();
+    let mut file = sshboss_platform::create_private_file(&stage).unwrap();
+    file.write_all(&encrypted).unwrap();
+    drop(file);
+    let inspected = service.dispatch(req("/api/vault/stages/inspect", json!({})));
+    assert_eq!(inspected.status, 200, "{}", inspected.payload);
+    assert_eq!(inspected.payload["stages"][0]["status"], "duplicate");
+    assert_ne!(service.dispatch(req("/api/vault/stages/remove", json!({"name":name}))).status, 200);
+    assert_ne!(service.dispatch(req("/api/vault/stages/remove", json!({"name":"../sshboss.dat", "confirm":true}))).status, 200);
+    assert!(stage.exists());
+    // Classification is advisory: a changed stage is authenticated again.
+    std::fs::write(&stage, b"corrupt or changed").unwrap();
+    assert_ne!(service.dispatch(req("/api/vault/stages/remove", json!({"name":name, "confirm":true}))).status, 200);
+    assert!(stage.exists());
+    let inspected = service.dispatch(req("/api/vault/stages/inspect", json!({})));
+    assert_eq!(inspected.payload["stages"][0]["status"], "unreadable");
+    std::fs::write(&stage, &encrypted).unwrap();
+    assert_eq!(service.dispatch(req("/api/vault/stages/remove", json!({"name":name, "confirm":true}))).status, 200);
+    assert!(!stage.exists());
+    assert_eq!(std::fs::read(app.path().join("sshboss.dat")).unwrap(), encrypted);
+    assert_eq!(service.dispatch(req("/api/vault/lock", json!({}))).status, 200);
+    assert_ne!(service.dispatch(req("/api/vault/stages/inspect", json!({}))).status, 200);
+}

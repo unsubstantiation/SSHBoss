@@ -31,6 +31,7 @@ export interface VaultBackupDeps {
   loadRemote(path: string): Promise<unknown>;
   refreshQueue(): Promise<unknown>;
   doc?: Document;
+  confirmFn?(message: string): boolean;
 }
 
 interface BackupApiResponse {
@@ -67,6 +68,71 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
       binary += String.fromCharCode(...bytes.subarray(offset, Math.min(offset + chunk, bytes.length)));
     }
     return btoa(binary);
+  }
+
+  interface RecoveryStage { name: string; status: 'duplicate' | 'divergent' | 'unreadable' }
+
+  async function inspectVaultStages(): Promise<void> {
+    const d = getDoc();
+    const list = d.getElementById('vaultStageList');
+    const status = d.getElementById('vaultStageStatus');
+    if (!list || !status) return;
+    list.replaceChildren();
+    status.textContent = t('Inspecting encrypted stages…');
+    try {
+      const result = await apiPost<{ success?: boolean; error?: unknown; stages?: RecoveryStage[] }>('/api/vault/stages/inspect', {});
+      if (!result.success) {
+        status.textContent = result.error ? String(result.error) : t('Could not inspect recovery stages.');
+        return;
+      }
+      const stages = result.stages || [];
+      status.textContent = stages.length ? '' : t('No recognized recovery stages were found.');
+      for (const stage of stages) {
+        const row = d.createElement('div');
+        row.className = 'form-row';
+        const text = d.createElement('span');
+        const description = stage.status === 'duplicate'
+          ? t('Authenticated duplicate of the current vault.')
+          : stage.status === 'divergent'
+            ? t('Different authenticated contents; retain for manual recovery.')
+            : t('Unreadable or not authenticated with this vault; retain for manual recovery.');
+        text.textContent = stage.name + ' — ' + description;
+        row.appendChild(text);
+        if (stage.status === 'duplicate') {
+          const button = d.createElement('button');
+          button.type = 'button';
+          button.className = 'btn tiny';
+          button.textContent = t('Remove duplicate');
+          button.addEventListener('click', async () => {
+            const message = t('Remove this authenticated duplicate stage? This cannot be undone. Divergent and unreadable stages will be retained.\n\n{name}', { name: stage.name });
+            const confirmed = deps.confirmFn ? deps.confirmFn(message) : confirm(message);
+            if (!confirmed) return;
+            button.disabled = true;
+            try {
+              const removed = await apiPost<{ success?: boolean; error?: unknown }>('/api/vault/stages/remove', { name: stage.name, confirm: true });
+              if (!removed.success) {
+                status.textContent = removed.error ? String(removed.error) : t('Could not remove this stage.');
+                button.disabled = false;
+                return;
+              }
+              await inspectVaultStages();
+            } catch (error) {
+              status.textContent = error instanceof Error ? error.message : String(error);
+              button.disabled = false;
+            }
+          });
+          row.appendChild(button);
+        }
+        list.appendChild(row);
+      }
+    } catch (error) {
+      status.textContent = error instanceof Error ? error.message : String(error);
+    }
+  }
+
+  async function openVaultStageRecovery(): Promise<void> {
+    openModal('vaultStageModal');
+    await inspectVaultStages();
   }
 
   function clearVaultPasswordChange(): void {
@@ -274,6 +340,8 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
     bytesToBase64,
     clearVaultPasswordChange,
     openVaultPasswordChange,
+    openVaultStageRecovery,
+    inspectVaultStages,
     closeVaultPasswordChange,
     changeVaultPassword,
     closeFullBackup,

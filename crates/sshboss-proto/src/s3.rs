@@ -249,7 +249,10 @@ impl MultipartResumeStore {
             }
             Err(_) => return Err(ProtoError::Transport("Cannot create S3 checkpoint ownership lock.".into())),
         };
-        file.try_lock().map_err(|_| ProtoError::Transport("S3 checkpoint is in use by another upload attempt.".into()))?;
+        file.try_lock().map_err(|e| ProtoError::Transport(match e {
+            std::fs::TryLockError::WouldBlock => "S3 checkpoint is in use by another upload attempt; wait for it to finish and try again.".into(),
+            std::fs::TryLockError::Error(error) => format!("Cannot acquire S3 checkpoint lock: {error}"),
+        }))?;
         // A separately constructed store may have cached a previous upload ID.
         // Refresh only under the ownership lock, before any remote mutation.
         let entries = match std::fs::symlink_metadata(path) {
@@ -2429,10 +2432,9 @@ impl RemoteSession for S3Session {
         let mut transferred = 0u64;
         let mut limiter = RateLimiter::new(opts.speed_kbytes_per_sec);
 
-        while let Some(chunk) = resp
-            .chunk()
-            .await
-            .map_err(|e| ProtoError::Transport(format!("S3 download stream error: {e}")))?
+        while let Some(chunk) = crate::download_read(
+            "S3", self.cfg.timeout.max(Duration::from_secs(60)), opts.resume_offset + transferred, resp.chunk(),
+        ).await?
         {
             sink.write_all(&chunk)
                 .await

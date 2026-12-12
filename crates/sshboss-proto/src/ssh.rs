@@ -313,10 +313,23 @@ struct SshClientHandler {
     host_key_decision: Option<HostKeyDecisionCallback>,
     rejection: Arc<Mutex<Option<ProtoError>>>,
     observed_fingerprint: ObservedSshFingerprint,
+    event_logger: Option<SshEventLogger>,
 }
 
 impl client::Handler for SshClientHandler {
     type Error = russh::Error;
+
+    async fn kex_done(
+        &mut self,
+        _shared_secret: Option<&[u8]>,
+        names: &russh::Names,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        if let Some(log) = &self.event_logger {
+            log(&format!("SSH negotiated key exchange: {}.", names.kex.as_ref()));
+        }
+        Ok(())
+    }
 
     async fn check_server_key(
         &mut self,
@@ -495,6 +508,7 @@ impl SshConnection {
             host_key_decision: cfg.host_key_decision.clone(),
             rejection: Arc::clone(&rejection),
             observed_fingerprint: Arc::clone(&observed),
+            event_logger: cfg.event_logger.clone(),
         };
 
         let mut handle = match tokio::time::timeout(
@@ -677,7 +691,10 @@ impl SshConnection {
                     None => Err("SSH agent session binding is unavailable for this SSH session.".to_string()),
                 };
                 let can_request_identities = match binding_result {
-                    Ok(()) => true,
+                    Ok(()) => {
+                        if let Some(log) = &cfg.event_logger { log("SSH agent session binding succeeded."); }
+                        true
+                    },
                     Err(error) if cfg.allow_unbound_ssh_agent => {
                         if let Some(log) = &cfg.event_logger {
                             log(&format!("{error} Continuing without destination binding because it was explicitly permitted."));

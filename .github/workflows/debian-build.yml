@@ -290,14 +290,6 @@ jobs:
       - name: Exercise Debian upgrade and removal
         run: cargo xtask debian-lifecycle-smoke
 
-      - name: Upload the portable Linux executable
-        uses: actions/upload-artifact@v7
-        with:
-          path: target/release/sshboss-gui
-          if-no-files-found: error
-          archive: false
-          retention-days: 14
-
       - name: Record Cargo dependency resolution
         if: ${{ always() && hashFiles('Cargo.lock') != '' }}
         shell: bash
@@ -311,4 +303,35 @@ jobs:
           path: target/dependency-resolution/
           archive: true
           if-no-files-found: error
+          retention-days: 14
+
+  debian-portable:
+    name: Build portable executable on Debian 12
+    needs: build
+    runs-on: ubuntu-24.04
+    container: debian:bookworm
+    timeout-minutes: 60
+    steps:
+      - name: Install Debian build and GUI test dependencies
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            build-essential ca-certificates curl git pkg-config xz-utils \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+            xvfb xdotool xauth openbox x11-utils dbus-x11 at-spi2-core libatk-adaptor
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+      - name: Install pinned npm
+        run: npm install --global npm@12.2.3 --no-audit --no-fund
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - name: Build and test the portable executable on Debian
+        run: cargo xtask run-cargo-ci bash .github/scripts/debian-portable-build.sh
+      - name: Upload the portable Linux executable
+        uses: actions/upload-artifact@v7
+        with:
+          path: target/release/sshboss-gui
+          if-no-files-found: error
+          archive: false
           retention-days: 14

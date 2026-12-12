@@ -934,6 +934,20 @@ impl sshboss_platform::SecretVault for ContainerSessionVault {
 }
 
 impl sshboss_platform::ServiceSecretVault for ContainerSessionVault {
+    fn inspect_container_stages(&self, config_dir: &std::path::Path) -> Result<Vec<sshboss_platform::container_file::ContainerStageCandidate>, sshboss_platform::PlatformError> {
+        self.check_root(config_dir)?;
+        let guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
+        let session = guard.as_ref().ok_or_else(|| Self::error("Unlock the vault before inspecting recovery stages"))?;
+        session.file.inspect_recovery_stages()
+    }
+
+    fn remove_container_duplicate_stage(&self, config_dir: &std::path::Path, name: &str) -> Result<(), sshboss_platform::PlatformError> {
+        self.check_root(config_dir)?;
+        let guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
+        let session = guard.as_ref().ok_or_else(|| Self::error("Unlock the vault before removing a duplicate stage"))?;
+        session.file.remove_verified_duplicate_stage(std::ffi::OsStr::new(name))
+    }
+
     fn status(&self, config_dir: &std::path::Path) -> Result<&'static str, sshboss_platform::PlatformError> {
         self.check_root(config_dir)?;
         let guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;

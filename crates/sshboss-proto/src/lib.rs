@@ -56,6 +56,26 @@ pub enum ProtoError {
     Transport(String),
 }
 
+/// Bound a single network read, not the whole download: local writes and
+/// deliberate rate limiting occur outside this timeout. Never retry here.
+async fn download_read<T, E: std::fmt::Display>(
+    protocol: &str,
+    timeout: Duration,
+    transferred: u64,
+    read: impl std::future::Future<Output = Result<T, E>>,
+) -> Result<T, ProtoError> {
+    match tokio::time::timeout(timeout, read).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(error)) => Err(ProtoError::Transport(format!(
+            "{protocol} download stream failed after {transferred} bytes: {error}. The local file may be incomplete."
+        ))),
+        Err(_) => Err(ProtoError::Transport(format!(
+            "{protocol} download stalled waiting for data for {} seconds after {transferred} bytes. The local file may be incomplete; verify the connection and retry only with a validated resume.",
+            timeout.as_secs()
+        ))),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProtocolCapabilities {
     pub pty_shell: bool,
@@ -835,6 +855,20 @@ pub async fn connect_session(
 
 #[cfg(test)]
 mod tests {
+
+    #[tokio::test]
+    async fn download_read_reports_stalls_and_errors_without_retrying() {
+        let stalled = super::download_read("S3", std::time::Duration::from_millis(10), 123,
+            std::future::pending::<Result<(), &str>>()).await.unwrap_err().to_string();
+        assert!(stalled.contains("stalled"));
+        assert!(stalled.contains("123 bytes"));
+        let failed = super::download_read("WebDAV", std::time::Duration::from_secs(1), 42,
+            async { Err::<(), _>("connection lost") }).await.unwrap_err().to_string();
+        assert!(failed.contains("42 bytes"));
+        assert!(failed.contains("connection lost"));
+        assert!(super::download_read("S3", std::time::Duration::from_secs(1), 0,
+            async { Ok::<_, &str>(7) }).await.unwrap() == 7);
+    }
     use super::*;
 
     #[tokio::test]

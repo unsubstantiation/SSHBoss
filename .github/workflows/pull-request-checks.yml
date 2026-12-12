@@ -425,3 +425,26 @@ jobs:
             done
             exit 1
           fi
+
+  debian-portable:
+    name: Build and launch the portable GUI on Debian 12
+    runs-on: ubuntu-24.04
+    container: debian:bookworm
+    timeout-minutes: 60
+    steps:
+      - name: Install Debian build and GUI test dependencies
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            build-essential ca-certificates curl git pkg-config xz-utils \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+            xvfb xdotool xauth openbox x11-utils dbus-x11 at-spi2-core libatk-adaptor
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+      - name: Install pinned npm
+        run: npm install --global npm@12.2.3 --no-audit --no-fund
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - name: Build and test the portable executable on Debian
+        run: cargo xtask run-cargo-ci bash .github/scripts/debian-portable-build.sh
