@@ -9,7 +9,6 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use fs2::FileExt;
 use sshboss_platform::SecretVault;
 use zeroize::Zeroizing;
 use sshboss_proto::{RemoteSession, TransferRequest};
@@ -72,7 +71,7 @@ pub(crate) struct UploadLease(pub(crate) File);
 
 impl Drop for UploadLease {
     fn drop(&mut self) {
-        let _ = FileExt::unlock(&self.0);
+        let _ = self.0.unlock();
     }
 }
 
@@ -84,18 +83,14 @@ fn quota_lease(root: &Path) -> Result<UploadLease, String> {
             sshboss_platform::open_private_file_no_follow(&path).map_err(|e| e.to_string())?,
         Err(error) => return Err(error.to_string()),
     };
-    file.try_lock_exclusive().map_err(quota_lock_error)?;
+    file.try_lock().map_err(quota_lock_error)?;
     Ok(UploadLease(file))
 }
 
-fn quota_lock_error(error: std::io::Error) -> String {
-    let contended = fs2::lock_contended_error();
-    if error.kind() == std::io::ErrorKind::WouldBlock
-        || (error.raw_os_error().is_some() && error.raw_os_error() == contended.raw_os_error())
-    {
-        format!("Upload storage is busy; retry before publication. Lock error: {error}")
-    } else {
-        format!("Failed to lock upload storage: {error}")
+fn quota_lock_error(error: std::fs::TryLockError) -> String {
+    match error {
+        std::fs::TryLockError::WouldBlock => "Upload storage is busy; retry before publication.".to_string(),
+        std::fs::TryLockError::Error(error) => format!("Failed to lock upload storage: {error}"),
     }
 }
 
@@ -143,7 +138,7 @@ fn lease(root: &Path, identity: &str) -> Result<(PathBuf, UploadLease), String> 
             sshboss_platform::open_private_file_no_follow(&lock_path).map_err(|e| e.to_string())?,
         Err(error) => return Err(error.to_string()),
     };
-    lock.try_lock_exclusive().map_err(|_| "Upload operation is owned by another attempt.".to_string())?;
+    lock.try_lock().map_err(|_| "Upload operation is owned by another attempt.".to_string())?;
     let lock = UploadLease(lock);
     match std::fs::symlink_metadata(root.join(format!("{identity}.retired"))) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
@@ -592,11 +587,9 @@ mod tests {
 
     #[test]
     fn quota_lock_diagnostics_distinguish_contention_from_other_errors() {
-        let busy = quota_lock_error(std::io::Error::from(std::io::ErrorKind::WouldBlock));
+        let busy = quota_lock_error(std::fs::TryLockError::WouldBlock);
         assert!(busy.contains("Upload storage is busy"), "{busy}");
-        let platform_busy = quota_lock_error(fs2::lock_contended_error());
-        assert!(platform_busy.contains("Upload storage is busy"), "{platform_busy}");
-        let denied = quota_lock_error(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        let denied = quota_lock_error(std::fs::TryLockError::Error(std::io::Error::from(std::io::ErrorKind::PermissionDenied)));
         assert!(denied.contains("Failed to lock upload storage"), "{denied}");
         assert!(!denied.contains("storage is busy"), "{denied}");
     }

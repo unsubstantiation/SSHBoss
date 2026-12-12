@@ -111,7 +111,7 @@ folder ([Debian notes](docs/debian.md)). The app's version is a build stamp,
 
 ## Android
 
-The experimental Android target uses the Tauri WebView and the same Rust
+The Android target uses the Tauri WebView and the same Rust
 backend; see [docs/android.md](docs/android.md) for the signed release APK's
 build, signing and limitations, including app-private
 storage defaults and non-durable foreground-service transfers. Master CI

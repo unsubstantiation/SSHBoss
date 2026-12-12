@@ -16,7 +16,6 @@ base64.workspace = true
 bytes.workspace = true
 flate2.workspace = true
 futures-core.workspace = true
-fs2 = "0.4"
 http.workspace = true
 sshboss-crypto.workspace = true
 sshboss-platform.workspace = true

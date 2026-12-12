@@ -16,7 +16,6 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use fs2::FileExt;
 use rand::{Rng, RngExt};
 use sshboss_crypto::digests::{compute_digest_hex, DigestAlgorithm};
 use sshboss_crypto::sigv4::{region_from_s3_host, sign_s3_request, S3SignParams};
@@ -250,7 +249,7 @@ impl MultipartResumeStore {
             }
             Err(_) => return Err(ProtoError::Transport("Cannot create S3 checkpoint ownership lock.".into())),
         };
-        file.try_lock_exclusive().map_err(|_| ProtoError::Transport("S3 checkpoint is in use by another upload attempt.".into()))?;
+        file.try_lock().map_err(|_| ProtoError::Transport("S3 checkpoint is in use by another upload attempt.".into()))?;
         // A separately constructed store may have cached a previous upload ID.
         // Refresh only under the ownership lock, before any remote mutation.
         let entries = match std::fs::symlink_metadata(path) {
@@ -371,7 +370,7 @@ struct ConditionalUploadJournal {
 // (`open_regular_file_no_follow`); this function only adds the lock.
 fn try_open_journal(path: &Path) -> Option<std::fs::File> {
     let file = sshboss_platform::open_private_file_no_follow(path).ok()?;
-    file.try_lock_exclusive().ok()?;
+    file.try_lock().ok()?;
     Some(file)
 }
 
@@ -418,7 +417,7 @@ impl ConditionalUploadJournal {
             let id = random.iter().map(|b| format!("{b:02x}")).collect::<String>();
             let path = directory.join(format!("upload-{id}.lock"));
             let file = sshboss_platform::create_private_file(&path).map_err(|e| ProtoError::Transport(format!("Cannot create S3 cleanup lock: {e}")))?;
-            file.lock_exclusive().map_err(|e| ProtoError::Transport(format!("Cannot lock S3 cleanup record: {e}")))?;
+            file.lock().map_err(|e| ProtoError::Transport(format!("Cannot lock S3 cleanup record: {e}")))?;
             let domain = format!("s3-cleanup:{id}");
             let bytes = Zeroizing::new(serde_json::to_vec(record).map_err(|e| ProtoError::Transport(format!("Cannot encode S3 cleanup record: {e}")))?);
             if !vault.write_protected_file(&path, &domain, &bytes).map_err(|e| ProtoError::Transport(format!("Cannot persist S3 cleanup record: {e}")))? {
@@ -443,7 +442,7 @@ impl ConditionalUploadJournal {
             // crate owns the OS flags for each target.
             let file = sshboss_platform::create_private_file(&path)
                 .map_err(|e| ProtoError::Transport(format!("Cannot create S3 cleanup journal: {e}")))?;
-            file.lock_exclusive().map_err(|e| ProtoError::Transport(format!("Cannot lock S3 cleanup journal: {e}")))?;
+            file.lock().map_err(|e| ProtoError::Transport(format!("Cannot lock S3 cleanup journal: {e}")))?;
             file
         };
         let json = serde_json::to_vec(record).map_err(|e| ProtoError::Transport(format!("Cannot encode S3 cleanup journal: {e}")))?;

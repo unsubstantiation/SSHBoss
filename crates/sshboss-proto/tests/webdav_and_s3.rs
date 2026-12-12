@@ -2225,7 +2225,7 @@ async fn s3_vault_cleanup_skips_live_owner_and_recovers_abandoned_upload() {
     let domain = format!("s3-cleanup:{id}");
     let path = dir.join(format!("upload-{id}.lock"));
     let owner = sshboss_platform::create_private_file(&path).unwrap();
-    fs2::FileExt::lock_exclusive(&owner).unwrap();
+    owner.lock().unwrap();
     let identity = format!("true\0localhost\0{port}\0us-east-1\0true\0AKIAIOSFODNN7EXAMPLE");
     let endpoint = compute_digest_hex(DigestAlgorithm::Sha256, identity.as_bytes());
     let record = serde_json::json!({"endpoint": endpoint, "bucket":"alpha-bucket", "key":"private-key", "upload_id":"abandoned-id"});
