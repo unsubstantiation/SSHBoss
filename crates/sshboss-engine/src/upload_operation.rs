@@ -72,8 +72,19 @@ fn quota_lease(root: &Path) -> Result<File, String> {
             sshboss_platform::open_private_file_no_follow(&path).map_err(|e| e.to_string())?,
         Err(error) => return Err(error.to_string()),
     };
-    file.try_lock_exclusive().map_err(|_| "Upload storage is busy; retry before publication.".to_string())?;
+    file.try_lock_exclusive().map_err(quota_lock_error)?;
     Ok(file)
+}
+
+fn quota_lock_error(error: std::io::Error) -> String {
+    let contended = fs2::lock_contended_error();
+    if error.kind() == std::io::ErrorKind::WouldBlock
+        || (error.raw_os_error().is_some() && error.raw_os_error() == contended.raw_os_error())
+    {
+        format!("Upload storage is busy; retry before publication. Lock error: {error}")
+    } else {
+        format!("Failed to lock upload storage: {error}")
+    }
 }
 
 fn check_quota(root: &Path, target: &Path, replacement_size: u64) -> Result<(), String> {
@@ -526,6 +537,17 @@ mod tests {
             }
             assert!(root.path().join(format!("{id}.lock")).exists());
         }
+    }
+
+    #[test]
+    fn quota_lock_diagnostics_distinguish_contention_from_other_errors() {
+        let busy = quota_lock_error(std::io::Error::from(std::io::ErrorKind::WouldBlock));
+        assert!(busy.contains("Upload storage is busy"), "{busy}");
+        let platform_busy = quota_lock_error(fs2::lock_contended_error());
+        assert!(platform_busy.contains("Upload storage is busy"), "{platform_busy}");
+        let denied = quota_lock_error(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        assert!(denied.contains("Failed to lock upload storage"), "{denied}");
+        assert!(!denied.contains("storage is busy"), "{denied}");
     }
 
     #[test]

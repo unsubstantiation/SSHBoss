@@ -5,6 +5,7 @@ set -euo pipefail
 # silently building with different tooling after a CLI or template update.
 project=${1:-crates/sshboss-tauri/gen/android}
 grep -Fq 'gradle-9.9.2-bin.zip' "$project/gradle/wrapper/gradle-wrapper.properties"
+grep -Fxq 'distributionSha256Sum=971fcd7150ca4ba04852c0b2ca0d2d0ab9468e14b03473eab19528809914c76b' "$project/gradle/wrapper/gradle-wrapper.properties"
 grep -Fq 'com.android.tools.build:gradle:9.5.2' "$project/build.gradle.kts"
 grep -Fq 'com.android.tools.build:gradle:9.5.2' "$project/buildSrc/build.gradle.kts"
 grep -Fq 'org.jetbrains.kotlin:kotlin-gradle-plugin:2.2.10' "$project/build.gradle.kts"
