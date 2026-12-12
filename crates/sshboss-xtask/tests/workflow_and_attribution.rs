@@ -262,7 +262,7 @@ fn test_build_artifacts_are_uploaded_as_single_files() {
         let mut uploads = vec![all_uploads[0]];
         for part in &all_uploads[1..] {
             let head = part.split("\n      - ").next().unwrap();
-            if !head.contains("name: cargo-resolution-") {
+            if !head.contains("name: cargo-resolution-") && !head.contains("name: debian-portable-staging") {
                 uploads.push(part);
             }
         }
@@ -291,6 +291,16 @@ fn test_build_artifacts_are_uploaded_as_single_files() {
     let debian =
         sshboss_xtask::read_text_lf(root.join(".github/workflows/debian-build.yml")).unwrap();
     assert!(debian.contains("cargo xtask check-deb-contents"));
+    let jobs = job_blocks(&debian);
+    let portable = &jobs["debian-portable"];
+    let publish = &jobs["publish-portable"];
+    assert!(!portable.lines().any(|line| line.trim_start().starts_with("needs:")));
+    assert!(portable.contains("key: debian-bookworm-portable"));
+    assert!(portable.contains("name: debian-portable-staging"));
+    assert!(portable.contains("archive: true"));
+    assert!(publish.contains("needs: [build, debian-portable]"));
+    assert!(publish.contains("name: debian-portable-staging"));
+    assert!(publish.contains("archive: false"));
     let packaging =
         sshboss_xtask::read_text_lf(root.join("crates/sshboss-xtask/src/packaging_smokes.rs"))
             .unwrap();
