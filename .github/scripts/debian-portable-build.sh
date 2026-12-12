@@ -21,5 +21,5 @@ fi
 # Exercise a real fresh vault next to a copied executable as an unprivileged
 # user. The test-only WebKit sandbox override is needed inside CI's container;
 # it is not set by the application or the packaged binary.
-runuser -u nobody -- env HOME=/tmp TMPDIR=/tmp WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 \
+runuser -u nobody -- env HOME=/tmp TMPDIR=/tmp RUNNER_TEMP=/tmp WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 \
   target/debug/sshboss-xtask desktop-container-gui-smoke target/release/sshboss-gui
