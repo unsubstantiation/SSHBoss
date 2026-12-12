@@ -33,8 +33,8 @@ sshboss-service = { path = "crates/sshboss-service" }
 sshboss-test-support = { path = "crates/sshboss-test-support" }
 
 async-trait = "0.1"
-aes = "0.8"
-aes-gcm = "0.10"
+aes = "0.9"
+aes-gcm = "0.11"
 argon2 = "0.6"
 axum = { version = "0.8", features = ["json", "ws", "macros"] }
 base64 = "0.22"

@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use aes_gcm::aead::{Aead, KeyInit};
-use aes_gcm::{Aes256Gcm, Nonce};
+use aes_gcm::Aes256Gcm;
 use argon2::{Algorithm, Argon2, Params, Version};
 use data_encoding::BASE32;
 use rand::Rng;
@@ -189,7 +189,7 @@ pub fn seal(entries: &[CredentialEntry], password: &str) -> Result<Vec<u8>, Stri
     let cipher = Aes256Gcm::new_from_slice(&*key).map_err(|_| "Cannot initialize AES-GCM.".to_string())?;
     let ciphertext = cipher
         .encrypt(
-            Nonce::from_slice(&nonce),
+            nonce.as_slice().try_into().expect("AES-GCM nonce length"),
             aes_gcm::aead::Payload { msg: plaintext.as_slice(), aad: FILE_MAGIC },
         )
         .map_err(|_| "Cannot encrypt the credential vault.".to_string())?;
@@ -235,7 +235,7 @@ pub fn open(bytes: &[u8], password: &str) -> Result<ImportedCredentialVault, Str
     let mut plaintext = Zeroizing::new(
         cipher
             .decrypt(
-                Nonce::from_slice(nonce),
+                (nonce).try_into().expect("AES-GCM nonce length"),
                 aes_gcm::aead::Payload { msg: &bytes[ciphertext_start..], aad: FILE_MAGIC },
             )
             .map_err(|_| "Incorrect backup password or damaged SSHBoss credential vault.".to_string())?,
@@ -807,7 +807,7 @@ mod tests {
         let key = derive_backup_key("secret", &salt).unwrap();
         let cipher = Aes256Gcm::new_from_slice(&*key).unwrap();
         let encrypted = cipher.encrypt(
-            Nonce::from_slice(&nonce),
+            nonce.as_slice().try_into().expect("AES-GCM nonce length"),
             aes_gcm::aead::Payload { msg: plaintext.as_slice(), aad: FILE_MAGIC },
         ).unwrap();
         let mut framed = Vec::new();
@@ -825,7 +825,7 @@ mod tests {
         let mut plain = serde_json::to_vec(&bad_row).unwrap();
         rng.fill_bytes(&mut nonce);
         let encrypted = cipher.encrypt(
-            Nonce::from_slice(&nonce),
+            nonce.as_slice().try_into().expect("AES-GCM nonce length"),
             aes_gcm::aead::Payload { msg: plain.as_slice(), aad: FILE_MAGIC },
         ).unwrap();
         framed.truncate(0);

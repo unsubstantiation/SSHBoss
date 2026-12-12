@@ -3,8 +3,7 @@
 
 use std::fmt;
 
-use aes::cipher::generic_array::GenericArray;
-use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit};
+use aes::cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
 use aes::Aes128;
 use base64::engine::general_purpose::STANDARD_NO_PAD as BASE64_NO_PAD;
 use base64::Engine as _;
@@ -127,7 +126,7 @@ const fn gf128_double(val: u128) -> u128 {
 #[inline]
 fn encipher_u128(cipher: &Aes128, block: u128) -> u128 {
     let mut bytes = block.to_be_bytes();
-    cipher.encrypt_block(GenericArray::from_mut_slice(&mut bytes));
+    cipher.encrypt_block(bytes.as_mut_slice().try_into().expect("AES block length"));
     let out = u128::from_be_bytes(bytes);
     bytes.zeroize();
     out
@@ -136,7 +135,7 @@ fn encipher_u128(cipher: &Aes128, block: u128) -> u128 {
 #[inline]
 fn decipher_u128(cipher: &Aes128, block: u128) -> u128 {
     let mut bytes = block.to_be_bytes();
-    cipher.decrypt_block(GenericArray::from_mut_slice(&mut bytes));
+    cipher.decrypt_block(bytes.as_mut_slice().try_into().expect("AES block length"));
     let out = u128::from_be_bytes(bytes);
     bytes.zeroize();
     out
@@ -166,7 +165,7 @@ impl fmt::Debug for Aes128Ocb3 {
 
 impl Aes128Ocb3 {
     pub fn new(key: &[u8; OCB3_KEY_BYTES]) -> Self {
-        let cipher = Aes128::new(GenericArray::from_slice(key));
+        let cipher = Aes128::new(key.as_slice().try_into().expect("AES key length"));
         let l_star = encipher_u128(&cipher, 0);
         let l_dollar = gf128_double(l_star);
         let mut l_table = [0u128; L_TABLE_LEN];
@@ -192,7 +191,7 @@ impl Aes128Ocb3 {
         let bottom = (nonce_block[15] & 0x3f) as u32;
         nonce_block[15] &= 0xc0;
         self.cipher
-            .encrypt_block(GenericArray::from_mut_slice(&mut nonce_block));
+            .encrypt_block(nonce_block.as_mut_slice().try_into().expect("AES block length"));
         let top = u128::from_be_bytes(nonce_block);
         let first_u64 = u64::from_be_bytes([
             nonce_block[0],

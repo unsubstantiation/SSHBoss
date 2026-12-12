@@ -4,8 +4,7 @@
 
 use std::path::Path;
 
-use aes::cipher::generic_array::GenericArray;
-use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit};
+use aes::cipher::{Array, BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
 use aes::{Aes128, Aes192, Aes256};
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -369,7 +368,7 @@ fn aes256_cbc_decrypt_nopad(
     let mut out = Zeroizing::new(Vec::with_capacity(ciphertext.len()));
     let mut prev = *iv;
     for chunk in ciphertext.as_chunks::<16>().0 {
-        let mut block = GenericArray::clone_from_slice(chunk);
+        let mut block = Array::from(*chunk);
         cipher.decrypt_block(&mut block);
         for (&dec_byte, &prev_byte) in block.iter().zip(prev.iter()) {
             out.push(dec_byte ^ prev_byte);
@@ -385,7 +384,7 @@ fn aes256_ctr_apply(key: &[u8; 32], iv: &[u8; 16], data: &mut [u8]) {
     let cipher = Aes256::new_from_slice(key).expect("32-byte AES key");
     let mut counter = u128::from_be_bytes(*iv);
     for chunk in data.chunks_mut(16) {
-        let mut block = GenericArray::from(counter.to_be_bytes());
+        let mut block = Array::from(counter.to_be_bytes());
         cipher.encrypt_block(&mut block);
         for (dst, &ks) in chunk.iter_mut().zip(block.iter()) {
             *dst ^= ks;
@@ -842,7 +841,7 @@ fn aes256_cbc_encrypt_pkcs7(key: &[u8; 32], iv: &[u8; 16], plain: &[u8]) -> Vec<
         for ((dst, &p), &iv_b) in xored.iter_mut().zip(chunk.iter()).zip(prev.iter()) {
             *dst = p ^ iv_b;
         }
-        let mut block = GenericArray::from(xored);
+        let mut block = Array::from(xored);
         cipher.encrypt_block(&mut block);
         prev.copy_from_slice(&block);
         out.extend_from_slice(&block);
@@ -1179,7 +1178,7 @@ pub fn decrypt_legacy_encrypted_pem(
                 .iter()
                 .zip(plain.as_chunks_mut::<16>().0.iter_mut())
             {
-                let mut blk = GenericArray::clone_from_slice(c_blk);
+                let mut blk = Array::from(*c_blk);
                 cipher.decrypt_block(&mut blk);
                 for ((dst, &b), &iv_b) in p_blk.iter_mut().zip(blk.iter()).zip(prev.iter()) {
                     *dst = b ^ iv_b;
@@ -1198,7 +1197,7 @@ pub fn decrypt_legacy_encrypted_pem(
                 .iter()
                 .zip(plain.as_chunks_mut::<16>().0.iter_mut())
             {
-                let mut blk = GenericArray::clone_from_slice(c_blk);
+                let mut blk = Array::from(*c_blk);
                 cipher.decrypt_block(&mut blk);
                 for ((dst, &b), &iv_b) in p_blk.iter_mut().zip(blk.iter()).zip(prev.iter()) {
                     *dst = b ^ iv_b;
@@ -1329,7 +1328,7 @@ Private-MAC: 1459a716b2ebdea871aa101e3a6fe0801798df2f
             for ((dst, &p), &iv_b) in xored.iter_mut().zip(chunk.iter()).zip(prev.iter()) {
                 *dst = p ^ iv_b;
             }
-            let mut blk = GenericArray::from(xored);
+            let mut blk = Array::from(xored);
             cipher.encrypt_block(&mut blk);
             prev.copy_from_slice(&blk);
             enc_priv.extend_from_slice(&blk);
