@@ -401,4 +401,9 @@ jobs:
       - name: Install cargo-audit
         run: cargo install cargo-audit --version 0.23.0 --locked
       - name: Audit the committed lockfile
-        run: cargo audit
+        run: |
+          set -o pipefail
+          if ! cargo audit 2>&1 | tee /tmp/sshboss-cargo-audit.log; then
+            python3 -c 'import pathlib; s=pathlib.Path("/tmp/sshboss-cargo-audit.log").read_text(errors="replace")[-12000:]; [print("::error title=RustSec audit::"+s[i:i+3000].replace("%","%25").replace("\n","%0A").replace("\r","%0D")) for i in range(0,len(s),3000)]'
+            exit 1
+          fi
