@@ -1,10 +1,9 @@
-# Experimental Android APK
+# Android APK
 
 The Android target builds the same Tauri WebView and Rust `CommanderService` as
-the desktop application. The APK CI publishes is an **experimental build signed
-with the project's release key**: it installs, updates and can be sideloaded like
-any other APK, but it is not a production or Play Store release (no AAB, no
-upload). Android support is incomplete:
+the desktop application. The APK CI publishes is **signed with the project's release key**: it installs,
+updates and can be sideloaded like any other APK. CI does not publish an AAB or
+upload to the Play Store. The following capabilities and limitations apply:
 
 - The generated Android host hides the system navigation bar in transient-swipe
   immersive mode (`WindowInsetsCompat.Type.navigationBars()` with

@@ -6,7 +6,6 @@ use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
-use fs2::FileExt;
 use sshboss_platform::SecretVault;
 use sshboss_proto::RemoteSession;
 use sshboss_types::ProtocolScheme;
@@ -34,7 +33,7 @@ fn index_lease(root: &Path) -> Result<UploadLease, String> {
             sshboss_platform::open_private_file_no_follow(&path).map_err(|e| e.to_string())?,
         Err(error) => return Err(error.to_string()),
     };
-    file.try_lock_exclusive().map_err(|_| "Upload recovery index is busy.".to_string())?;
+    file.try_lock().map_err(|_| "Upload recovery index is busy.".to_string())?;
     Ok(UploadLease(file))
 }
 
