@@ -50,6 +50,7 @@ export interface KeySessionDeps {
   ): Promise<T>;
   loadLocal(path: string): Promise<unknown>;
   loadSessions(): Promise<unknown>;
+  refreshImportedSite(names: string[]): void;
   refreshSshKeyVaultPicker(): Promise<unknown>;
   readFileAsArrayBuffer(file: Blob): Promise<ArrayBuffer>;
   bytesToBase64(bytes: Uint8Array): string;
@@ -128,6 +129,7 @@ export function createKeySessionController(deps: KeySessionDeps): KeySessionCont
     apiPost,
     loadLocal,
     loadSessions,
+    refreshImportedSite,
     refreshSshKeyVaultPicker,
     readFileAsArrayBuffer,
     bytesToBase64,
@@ -449,6 +451,7 @@ export function createKeySessionController(deps: KeySessionDeps): KeySessionCont
       $('keyImportPassword').value = '';
       $('keyImportFile').value = '';
       await loadSessions();
+      if (replace && (data.imported || 0) > 0) refreshImportedSite(names);
       if (
         ((data.imported || 0) > 0 || restoredVaultKeys > 0) &&
         $('sshKeyVaultModal').classList.contains('open')

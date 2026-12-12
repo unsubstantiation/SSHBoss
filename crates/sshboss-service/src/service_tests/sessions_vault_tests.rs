@@ -1096,6 +1096,58 @@ fn key_session_import_refuses_shared_preset_and_hostkey_conflicts() {
 }
 
 #[test]
+fn legacy_key_pairing_uses_port_and_rejects_ambiguous_matches() {
+    let login = |name: &str, port: u16| CredentialEntry::Login(LoginRecord {
+        label: name.into(), url: format!("sftp://example.test:{port}"), username: "alice".into(),
+        password: String::new(), metadata: BTreeMap::new(),
+    });
+    let key = CredentialEntry::SshKey(SshKeyRecord {
+        label: "legacy-key".into(), public_key: "ssh-ed25519 AAAATEST".into(),
+        private_key: "private fixture".into(), host: "EXAMPLE.TEST".into(), port: 2222,
+        username: "alice".into(), password: String::new(),
+    });
+    let planned = plan_offlineotp_import(offlineotp_vault::ImportedCredentialVault {
+        entries: vec![login("standard", 22), login("alternate", 2222), key.clone()], ignored_entries: 0,
+    }, None).unwrap();
+    assert!(planned.sites.iter().find(|site| site.site.name == "standard").unwrap().ssh_key.is_none());
+    assert_eq!(planned.sites.iter().find(|site| site.site.name == "alternate").unwrap().ssh_key.as_ref().unwrap().label, "legacy-key");
+    let ambiguous = plan_offlineotp_import(offlineotp_vault::ImportedCredentialVault {
+        entries: vec![login("one", 2222), login("two", 2222), key], ignored_entries: 0,
+    }, None);
+    assert!(ambiguous.err().unwrap().contains("multiple saved sessions"));
+}
+
+#[test]
+fn key_session_replacement_removes_case_variant_and_old_unreadable_secrets() {
+    let root = tempfile::tempdir().unwrap();
+    let vault = sshboss_platform::password_vault::PasswordSecretVault::new();
+    vault.unlock_or_setup(root.path(), "local vault password", &NativeSecretVault::new()).unwrap();
+    let key = root.path().join("source-key");
+    std::fs::write(&key, "private key fixture").unwrap();
+    let mut source = SessionStore::new();
+    let mut incoming = StoredSite::new("example", ProtocolScheme::Sftp, "new.example");
+    incoming.private_key = Some(key.to_string_lossy().into_owned());
+    source.upsert(incoming);
+    let entries = offlineotp_entries_from_sessions(&source, root.path(), &vault, None, false).unwrap();
+    let mut existing = SessionStore::new();
+    let mut old = StoredSite::new("EXAMPLE", ProtocolScheme::Sftp, "old.example");
+    old.key_passphrase_raw = Some("sshboss1$unreadable".into());
+    existing.upsert(old);
+    existing.save_to_dir(root.path(), &vault).unwrap();
+    let result = import_offlineotp_entries(root.path(), existing, offlineotp_vault::ImportedCredentialVault {
+        entries, ignored_entries: 0,
+    }, &vault, None, true).unwrap();
+    assert_eq!(result.0, 1);
+    let saved = SessionStore::load_from_dir(root.path(), &vault).unwrap();
+    assert_eq!(saved.sites().len(), 1);
+    let site = saved.find("example").unwrap();
+    assert_eq!(site.name, "example");
+    assert_eq!(site.host, "new.example");
+    assert!(site.private_key.as_deref().unwrap().starts_with("vaultkey://"));
+    assert!(site.key_passphrase_raw.is_none());
+}
+
+#[test]
 fn offlineotp_vault_round_trip_restores_login_and_ssh_key_without_source_paths() {
     let temp = tempfile::tempdir().unwrap();
     let source_key = temp.path().join("original-id_ed25519");
