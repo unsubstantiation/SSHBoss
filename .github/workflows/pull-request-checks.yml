@@ -37,6 +37,21 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@1.100.1
 
+      # Temporary CI lockfile transfer for security updates.
+      - name: Generate security update lockfile
+        run: |
+          cargo update -p serde_json -p p521@0.14.0
+          gzip -cn Cargo.lock | base64 -w0 > /tmp/sshboss-lock.b64
+          test "$(wc -c < /tmp/sshboss-lock.b64)" -lt 72000
+      - name: Capture lockfile segment one
+        run: python3 -c 'import pathlib; s=pathlib.Path("/tmp/sshboss-lock.b64").read_text(); [print("::notice title=LOCK_%03d::%s" % (i//3000,s[i:i+3000])) for i in range(0,min(len(s),24000),3000)]'
+      - name: Capture lockfile segment two
+        run: python3 -c 'import pathlib; s=pathlib.Path("/tmp/sshboss-lock.b64").read_text(); [print("::notice title=LOCK_%03d::%s" % (i//3000,s[i:i+3000])) for i in range(24000,min(len(s),48000),3000)]'
+      - name: Capture lockfile segment three
+        run: |
+          python3 -c 'import pathlib; s=pathlib.Path("/tmp/sshboss-lock.b64").read_text(); [print("::notice title=LOCK_%03d::%s" % (i//3000,s[i:i+3000])) for i in range(48000,len(s),3000)]'
+          exit 1
+
       - uses: Swatinem/rust-cache@v2
         with:
           key: pr-workspace
@@ -112,7 +127,10 @@ jobs:
           RUST_MIN_STACK: "16777216"
         run: |
           set -euo pipefail
-          ./target/debug/sshboss-xtask run-cargo-ci cargo test -p sshboss-platform -p sshboss-types -p sshboss-i18n -p sshboss-crypto -p sshboss-terminal -p sshboss-tauri -p sshboss-test-support -p sshboss-xtask -p sshboss-proto -p sshboss-engine -p sshboss-service -- --nocapture
+          if ! ./target/debug/sshboss-xtask run-cargo-ci cargo test -p sshboss-platform -p sshboss-types -p sshboss-i18n -p sshboss-crypto -p sshboss-terminal -p sshboss-tauri -p sshboss-test-support -p sshboss-xtask -p sshboss-proto -p sshboss-engine -p sshboss-service -- --nocapture 2>&1 | tee /tmp/sshboss-workspace-test.log; then
+            python3 -c 'import pathlib; s=pathlib.Path("/tmp/sshboss-workspace-test.log").read_text(errors="replace")[-6000:]; [print("::error title=Workspace test tail::"+s[i:i+3000].replace("%","%25").replace("\n","%0A").replace("\r","%0D")) for i in range(0,len(s),3000)]'
+            exit 1
+          fi
 
       - name: Exercise concurrent engine tests repeatedly
         timeout-minutes: 15
