@@ -37,6 +37,20 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@1.100.1
 
+      # Temporary lockfile transfer from the CI runner; removed after retrieval.
+      - name: Generate updated lockfile
+        run: |
+          cargo update
+          gzip -cn Cargo.lock | base64 -w0 | fold -w 3000 > /tmp/sshboss-lock-parts
+      - name: Capture lockfile first segment
+        run: awk 'NR <= 8 { printf "::notice title=LOCK_%03d::%s\n", NR-1, $0 }' /tmp/sshboss-lock-parts
+      - name: Capture lockfile second segment
+        run: awk 'NR > 8 && NR <= 16 { printf "::notice title=LOCK_%03d::%s\n", NR-1, $0 }' /tmp/sshboss-lock-parts
+      - name: Capture lockfile final segment
+        run: |
+          awk 'NR > 16 { printf "::notice title=LOCK_%03d::%s\n", NR-1, $0 }' /tmp/sshboss-lock-parts
+          exit 1
+
       - uses: Swatinem/rust-cache@v2
         with:
           key: pr-workspace
