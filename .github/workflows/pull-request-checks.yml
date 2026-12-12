@@ -114,6 +114,15 @@ jobs:
           set -euo pipefail
           ./target/debug/sshboss-xtask run-cargo-ci cargo test -p sshboss-platform -p sshboss-types -p sshboss-i18n -p sshboss-crypto -p sshboss-terminal -p sshboss-tauri -p sshboss-test-support -p sshboss-xtask -p sshboss-proto -p sshboss-engine -p sshboss-service -- --nocapture
 
+      - name: Exercise concurrent engine tests repeatedly
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          for attempt in {1..10}; do
+            echo "Engine concurrency run $attempt of 10"
+            ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked -p sshboss-engine --lib -- --nocapture
+          done
+
       - name: Check repository gates
         run: |
           set -euo pipefail
