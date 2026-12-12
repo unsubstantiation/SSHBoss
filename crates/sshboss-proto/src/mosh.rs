@@ -14,7 +14,7 @@ use sshboss_crypto::ocb3::{
     MoshBase64Key, MoshCryptoSession, MoshDirection, MOSH_MAX_DATAGRAM_BYTES,
     MOSH_MIN_DATAGRAM_BYTES,
 };
-use rand::RngCore;
+use rand::Rng;
 use tokio::net::{lookup_host, UdpSocket};
 use tokio::sync::mpsc;
 use zeroize::Zeroizing;
@@ -853,7 +853,7 @@ impl MoshStateEngine {
     pub fn build_outgoing_instruction(&mut self, chaff_len: usize) -> TransportInstruction {
         let mut chaff = vec![0u8; chaff_len.min(16)];
         if !chaff.is_empty() {
-            rand::thread_rng().fill_bytes(&mut chaff);
+            rand::rng().fill_bytes(&mut chaff);
         }
         if self.acked_user_num < self.current_user_num {
             let ops: Vec<UserOp> = self

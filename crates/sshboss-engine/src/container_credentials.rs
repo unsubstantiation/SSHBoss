@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use sshboss_crypto::SessionMasterKey;
 use sshboss_platform::container_file::{ContainerFile, UnlockedContainer};
-use rand::RngCore;
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -97,7 +97,7 @@ const CLEANUP_CATEGORIES: &[(&str, &str)] = &[
 impl Document {
     fn fresh() -> Self {
         let mut key = Zeroizing::new([0u8; 32]);
-        rand::thread_rng().fill_bytes(&mut *key);
+        rand::rng().fill_bytes(&mut *key);
         Self { version: 1, session_key_b64: BASE64.encode(&*key), sessions_ini: String::new(), keys: Vec::new(), tls: Vec::new(), public_keys: Vec::new(), protected: BTreeMap::new() }
     }
 

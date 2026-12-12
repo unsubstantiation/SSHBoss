@@ -40,7 +40,7 @@ jobs:
       # Temporary lockfile transfer from the CI runner; removed after retrieval.
       - name: Generate updated lockfile
         run: |
-          cargo update -p roxmltree
+          cargo update -p rand@0.8.8
           gzip -cn Cargo.lock | base64 -w0 | fold -w 3000 > /tmp/sshboss-lock-parts
       - name: Capture lockfile first segment
         run: awk 'NR <= 8 { printf "::notice title=LOCK_%03d::%s\n", NR-1, $0 }' /tmp/sshboss-lock-parts

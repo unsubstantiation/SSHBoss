@@ -56,7 +56,7 @@ p256 = "0.14"
 p384 = "0.14"
 p521 = "0.14.1"
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
-rand = "0.8"
+rand = "0.10"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "stream", "socks"] }
 roxmltree = "0.21"

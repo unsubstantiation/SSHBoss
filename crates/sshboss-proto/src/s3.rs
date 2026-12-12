@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use fs2::FileExt;
-use rand::{Rng, RngCore};
+use rand::{Rng, RngExt};
 use sshboss_crypto::digests::{compute_digest_hex, DigestAlgorithm};
 use sshboss_crypto::sigv4::{region_from_s3_host, sign_s3_request, S3SignParams};
 use sshboss_types::{FileEntry, ProtocolScheme};
@@ -381,7 +381,7 @@ fn sample_cleanup_record<T>(sample: &mut Vec<T>, item: T, seen: usize, rng: &mut
     const LIMIT: usize = 4;
     if sample.len() < LIMIT { sample.push(item); }
     else {
-        let slot = rng.gen_range(0..seen);
+        let slot = rng.random_range(0..seen);
         if slot < LIMIT { sample[slot] = item; }
     }
 }
@@ -414,7 +414,7 @@ impl ConditionalUploadJournal {
                 }
             }
             let mut random = [0u8; 16];
-            rand::thread_rng().fill_bytes(&mut random);
+            rand::rng().fill_bytes(&mut random);
             let id = random.iter().map(|b| format!("{b:02x}")).collect::<String>();
             let path = directory.join(format!("upload-{id}.lock"));
             let file = sshboss_platform::create_private_file(&path).map_err(|e| ProtoError::Transport(format!("Cannot create S3 cleanup lock: {e}")))?;
@@ -437,7 +437,7 @@ impl ConditionalUploadJournal {
         }));
         let mut file = if let Some(file) = reusable { file } else {
             let mut random = [0u8; 16];
-            rand::thread_rng().fill_bytes(&mut random);
+            rand::rng().fill_bytes(&mut random);
             let path = directory.join(format!("upload-{}.json", random.iter().map(|b| format!("{b:02x}")).collect::<String>()));
             // Owner-only, brand new, and never through a link; the platform
             // crate owns the OS flags for each target.
@@ -682,7 +682,7 @@ impl S3Session {
         let candidates = {
             let mut selected = Vec::new();
             let mut seen = 0usize;
-            let mut rng = rand::thread_rng();
+            let mut rng = rand::rng();
             if let Some(vault) = self.cfg.conditional_cleanup_vault.as_ref() {
                 let root = directory.parent().ok_or_else(|| ProtoError::Transport("Invalid S3 cleanup root".into()))?;
                 let domains = vault.list_protected_domains(root, "s3-cleanup:").map_err(|e| ProtoError::Transport(format!("Cannot list S3 cleanup records: {e}")))?

@@ -1158,7 +1158,7 @@ impl CommanderService {
         let stage_base = self.config_root().join("copy-staging");
         sshboss_platform::create_private_dir(&stage_base).map_err(|e| e.to_string())?;
         let mut rnd = [0u8; 16];
-        rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut rnd);
+        rand::Rng::fill_bytes(&mut rand::rng(), &mut rnd);
         let tmp_path = stage_base.join(format!(
             "copy-{}.tmp",
             sshboss_crypto::digests::hex_encode(&rnd)

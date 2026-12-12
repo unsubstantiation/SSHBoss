@@ -14,7 +14,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use futures_core::Stream;
 use sshboss_types::{FileEntry, ProtocolScheme};
-use rand::{seq::SliceRandom, RngCore};
+use rand::{seq::SliceRandom, Rng};
 use reqwest::{Body, Client, Method, Proxy};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, Mutex};
@@ -553,7 +553,7 @@ impl WebDavSession {
             .map(|(stage, token)| (stage.clone(), token.clone())).collect();
         // Bound reconnect latency and give each failed stage a chance even if
         // other stages persistently fail. Never hold the state lock over I/O.
-        pending.shuffle(&mut rand::thread_rng());
+        pending.shuffle(&mut rand::rng());
         for (stage, token) in pending.into_iter().take(4) {
             let cleanup = tokio::time::timeout(Duration::from_secs(3),
                 self.apply_auth(self.no_redirect_client.delete(self.url_for(&stage, false)))
@@ -616,7 +616,7 @@ impl WebDavSession {
         // token stays pending and every retry remains conditional.
         let _ = tokio::time::timeout(Duration::from_secs(2), self.retry_locked_upload_cleanup()).await;
         let mut random = [0u8; 16];
-        rand::thread_rng().fill_bytes(&mut random);
+        rand::rng().fill_bytes(&mut random);
         let directory = remote_path.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
         let stage = format!("{}/.sshboss-lock-{}", directory.trim_end_matches('/'), random.iter().map(|b| format!("{b:02x}")).collect::<String>());
         let method = Method::from_bytes(b"LOCK").map_err(|e| ProtoError::Transport(e.to_string()))?;

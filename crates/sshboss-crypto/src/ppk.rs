@@ -15,7 +15,7 @@ use hmac::{Hmac, Mac};
 use md5::Md5;
 use num_bigint::BigUint;
 use pbkdf2::pbkdf2_hmac;
-use rand::RngCore;
+use rand::Rng;
 use sha1::{Digest as _, Sha1};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
@@ -738,7 +738,7 @@ pub fn ppk_to_openssh_pem(
     let encrypt_pw = output_passphrase.filter(|s| !s.is_empty());
     let block_size = if encrypt_pw.is_some() { 16usize } else { 8usize };
 
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let check_int = rng.next_u32();
     let mut priv_section = Zeroizing::new(Vec::with_capacity(inner_payload.len() + 24));
     put_u32(&mut priv_section, check_int);
@@ -1028,7 +1028,7 @@ pub fn ppk_to_pkcs8_pem(
         return Ok(wrap_pem_64("PRIVATE KEY", &pkcs8_der));
     };
 
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let mut salt = [0u8; 16];
     let mut iv = [0u8; 16];
     rng.fill_bytes(&mut salt);

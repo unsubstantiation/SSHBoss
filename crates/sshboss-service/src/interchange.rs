@@ -1306,7 +1306,7 @@ pub(crate) struct OfflineOtpMaterialStage {
 
 pub(crate) fn random_vault_material_id() -> String {
     let mut random = [0u8; 16];
-    rand::thread_rng().fill_bytes(&mut random);
+    rand::rng().fill_bytes(&mut random);
     random.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -1901,7 +1901,7 @@ pub(crate) fn protect_one_ssh_key(
     }
     'attempt: for _ in 0..8 {
         let mut random = [0u8; 16];
-        rand::thread_rng().fill_bytes(&mut random);
+        rand::rng().fill_bytes(&mut random);
         let id = random.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
         let encrypted_path = key_dir.join(format!("{id}.key.vault"));
         match write_exclusive_private_file(&encrypted_path, &encrypted) {

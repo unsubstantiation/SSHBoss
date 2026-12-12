@@ -17,7 +17,7 @@ use sshboss_types::{
     MonitorMetricParse, MonitorNetwork, MonitorSample, MonitorSettings, MonitorSettingsDocument,
     MonitorSnapshot, MonitorSwap,
 };
-use rand::Rng;
+use rand::RngExt;
 use serde_json::Value;
 
 pub const MAX_HOSTS: usize = 32;
@@ -171,8 +171,8 @@ pub fn now_ms() -> u64 {
 }
 
 fn probe_nonce() -> String {
-    let mut rng = rand::thread_rng();
-    format!("{:016x}{:016x}", rng.gen::<u64>(), rng.gen::<u64>())
+    let mut rng = rand::rng();
+    format!("{:016x}{:016x}", rng.random::<u64>(), rng.random::<u64>())
 }
 
 pub fn build_probe_command(customs: &[MonitorCustomMetric], nonce: &str) -> String {

@@ -7,7 +7,7 @@
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use argon2::{Algorithm, Argon2, Params, Version};
-use rand::RngCore;
+use rand::Rng;
 use zeroize::Zeroizing;
 
 use crate::PlatformError;
@@ -44,7 +44,7 @@ pub fn seal(plaintext: &[u8], password: &str) -> Result<Vec<u8>, PlatformError> 
     }
     let mut header = [0u8; HEADER_LEN];
     header[..MAGIC.len()].copy_from_slice(MAGIC);
-    rand::thread_rng().fill_bytes(&mut header[MAGIC.len()..]);
+    rand::rng().fill_bytes(&mut header[MAGIC.len()..]);
     let key = derive_key(password, &header[MAGIC.len()..MAGIC.len() + SALT_LEN])?;
     let cipher = Aes256Gcm::new_from_slice(&key[..]).map_err(|_| error("Invalid application vault key"))?;
     let nonce = Nonce::from_slice(&header[HEADER_LEN - NONCE_LEN..]);
@@ -89,7 +89,7 @@ impl UnlockedKey {
         let mut header = [0u8; HEADER_LEN];
         header[..MAGIC.len()].copy_from_slice(MAGIC);
         header[MAGIC.len()..MAGIC.len() + SALT_LEN].copy_from_slice(&self.salt);
-        rand::thread_rng().fill_bytes(&mut header[HEADER_LEN - NONCE_LEN..]);
+        rand::rng().fill_bytes(&mut header[HEADER_LEN - NONCE_LEN..]);
         let cipher = Aes256Gcm::new_from_slice(&self.key[..]).map_err(|_| error("Invalid application vault key"))?;
         let ciphertext = cipher.encrypt(Nonce::from_slice(&header[HEADER_LEN - NONCE_LEN..]), Payload { msg: plaintext, aad: &header })
             .map_err(|_| error("Could not encrypt application vault"))?;

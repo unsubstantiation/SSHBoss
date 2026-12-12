@@ -1003,13 +1003,13 @@ fn backup_key(password: &str, salt: &[u8]) -> Result<zeroize::Zeroizing<[u8; 32]
 /// Seal the complete portable bundle with an independent password.
 pub fn seal_backup(bundle: &BackupBundle, password: &str) -> Result<Vec<u8>, String> {
     use aes_gcm::aead::{Aead, KeyInit, Payload};
-    use rand::RngCore;
+    use rand::TryRng;
     let plaintext = zeroize::Zeroizing::new(serialize_backup(bundle)?);
     if plaintext.len() > BACKUP_MAX_BYTES { return Err("Backup exceeds size limit".into()); }
     let mut salt = [0u8; 16];
     let mut nonce = [0u8; 12];
-    rand::rngs::OsRng.fill_bytes(&mut salt);
-    rand::rngs::OsRng.fill_bytes(&mut nonce);
+    rand::rngs::SysRng.try_fill_bytes(&mut salt).map_err(|e| format!("Secure randomness unavailable: {e}"))?;
+    rand::rngs::SysRng.try_fill_bytes(&mut nonce).map_err(|e| format!("Secure randomness unavailable: {e}"))?;
     let key = backup_key(password, &salt)?;
     let cipher = aes_gcm::Aes256Gcm::new_from_slice(&*key).map_err(|_| "Invalid backup key")?;
     let mut header = BACKUP_MAGIC.to_vec();
@@ -1043,13 +1043,13 @@ pub fn is_container_backup(bytes: &[u8]) -> bool { bytes.starts_with(CONTAINER_B
 
 pub fn seal_container_backup(snapshot: &[u8], password: &str) -> Result<Vec<u8>, String> {
     use aes_gcm::aead::{Aead, KeyInit, Payload};
-    use rand::RngCore;
+    use rand::TryRng;
     if snapshot.len() > CONTAINER_BACKUP_LIMIT { return Err("Backup exceeds size limit".into()); }
     crate::container_credentials::validate_container_snapshot(snapshot)?;
     let mut salt = [0u8; 16];
     let mut nonce = [0u8; 12];
-    rand::rngs::OsRng.fill_bytes(&mut salt);
-    rand::rngs::OsRng.fill_bytes(&mut nonce);
+    rand::rngs::SysRng.try_fill_bytes(&mut salt).map_err(|e| format!("Secure randomness unavailable: {e}"))?;
+    rand::rngs::SysRng.try_fill_bytes(&mut nonce).map_err(|e| format!("Secure randomness unavailable: {e}"))?;
     let key = backup_key(password, &salt)?;
     let cipher = aes_gcm::Aes256Gcm::new_from_slice(&*key).map_err(|_| "Invalid backup key")?;
     let mut header = CONTAINER_BACKUP_MAGIC.to_vec();

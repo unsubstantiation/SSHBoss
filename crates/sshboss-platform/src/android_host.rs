@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime};
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
-use rand::RngCore;
+use rand::Rng;
 use sshboss_types::{FileEntry, LocalRootEntry};
 use zeroize::Zeroizing;
 
@@ -45,7 +45,7 @@ const PENDING_SET_HEADER: &str = "SSHBOSS-PENDING-V1";
 
 fn random_batch_id() -> String {
     let mut bytes = [0u8; 16];
-    rand::thread_rng().fill_bytes(&mut bytes);
+    rand::rng().fill_bytes(&mut bytes);
     let mut out = String::with_capacity(32);
     for b in bytes {
         use std::fmt::Write as _;

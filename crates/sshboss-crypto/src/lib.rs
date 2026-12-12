@@ -16,7 +16,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
 use pbkdf2::pbkdf2_hmac;
-use rand::RngCore;
+use rand::Rng;
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
@@ -76,7 +76,7 @@ impl SessionMasterKey {
 
     pub fn generate() -> Self {
         let mut raw = [0u8; KEY_BYTES];
-        rand::thread_rng().fill_bytes(&mut raw);
+        rand::rng().fill_bytes(&mut raw);
         Self(raw)
     }
 
@@ -196,7 +196,7 @@ pub fn is_encrypted_password(value: &str) -> bool {
 /// Encrypts `plain` into a `sshboss1$...` token using fresh OS randomness.
 pub fn encrypt_password(plain: &str, master: &SessionMasterKey) -> Result<String, CryptoError> {
     let mut nonce = [0u8; NONCE_BYTES];
-    rand::thread_rng().fill_bytes(&mut nonce);
+    rand::rng().fill_bytes(&mut nonce);
     encrypt_password_with_nonce(plain, master, &nonce)
 }
 
@@ -293,7 +293,7 @@ pub fn hash_account_password(password: &str, salt: Option<&[u8; PBKDF2_SALT_BYTE
         Some(given) => *given,
         None => {
             let mut generated = [0u8; PBKDF2_SALT_BYTES];
-            rand::thread_rng().fill_bytes(&mut generated);
+            rand::rng().fill_bytes(&mut generated);
             generated
         }
     };

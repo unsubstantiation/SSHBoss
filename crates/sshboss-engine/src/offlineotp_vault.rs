@@ -16,7 +16,7 @@ use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
 use argon2::{Algorithm, Argon2, Params, Version};
 use data_encoding::BASE32;
-use rand::RngCore;
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -180,7 +180,7 @@ pub fn seal(entries: &[CredentialEntry], password: &str) -> Result<Vec<u8>, Stri
         return Err("The credential vault exceeds OfflineOTP's 16 MiB backup limit.".to_string());
     }
 
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let mut salt = [0u8; SALT_BYTES];
     let mut nonce = [0u8; NONCE_BYTES];
     rng.fill_bytes(&mut salt);
@@ -799,7 +799,7 @@ mod tests {
         let mut parsed: serde_json::Value = serde_json::from_slice(&doc).unwrap();
         parsed.as_array_mut().unwrap().push(opaque[0].clone());
         let mut plaintext = serde_json::to_vec(&parsed).unwrap();
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
         let mut salt = [0; SALT_BYTES];
         let mut nonce = [0; NONCE_BYTES];
         rng.fill_bytes(&mut salt);

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use argon2::{Algorithm, Argon2, Params, Version};
-use rand::RngCore;
+use rand::Rng;
 use zeroize::Zeroizing;
 
 use crate::android::KeystoreBridge;
@@ -99,7 +99,7 @@ impl PasswordSecretVault {
             None => {
                 needs_save = true;
                 let mut generated = Zeroizing::new([0u8; MASTER_KEY_LEN]);
-                rand::thread_rng().fill_bytes(&mut *generated);
+                rand::rng().fill_bytes(&mut *generated);
                 generated
             }
         };
@@ -178,7 +178,7 @@ impl crate::ServiceSecretVault for PasswordSecretVault {
 /// Encrypt a local-vault blob with an already unlocked master key.
 pub fn seal_blob_with_master_key(plaintext: &[u8], master: &[u8; 32]) -> Result<Vec<u8>, PlatformError> {
     let mut nonce = [0u8; NONCE_LEN];
-    rand::thread_rng().fill_bytes(&mut nonce);
+    rand::rng().fill_bytes(&mut nonce);
     let cipher = Aes256Gcm::new_from_slice(master).map_err(|_| vault_error("Invalid local vault key"))?;
     let ciphertext = cipher.encrypt(Nonce::from_slice(&nonce), Payload { msg: plaintext, aad: BLOB_MAGIC })
         .map_err(|_| vault_error("Could not encrypt local vault data"))?;
@@ -221,8 +221,8 @@ fn derive_wrapping_key(password: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]
 fn wrap_master_key(master: &[u8; MASTER_KEY_LEN], password: &str) -> Result<Vec<u8>, PlatformError> {
     let mut salt = [0u8; SALT_LEN];
     let mut nonce = [0u8; NONCE_LEN];
-    rand::thread_rng().fill_bytes(&mut salt);
-    rand::thread_rng().fill_bytes(&mut nonce);
+    rand::rng().fill_bytes(&mut salt);
+    rand::rng().fill_bytes(&mut nonce);
     let wrapping_key = derive_wrapping_key(password, &salt)?;
     let cipher = Aes256Gcm::new_from_slice(&wrapping_key[..]).map_err(|_| vault_error("Invalid vault wrapping key"))?;
     let encrypted = cipher.encrypt(Nonce::from_slice(&nonce), Payload { msg: master, aad: WRAP_MAGIC })
@@ -316,7 +316,7 @@ mod tests {
         impl KeystoreBridge for MockKeystore {
             fn wrap_key(&self, plaintext: &[u8]) -> Result<Vec<u8>, PlatformError> {
                 let mut nonce = [0u8; NONCE_LEN];
-                rand::thread_rng().fill_bytes(&mut nonce);
+                rand::rng().fill_bytes(&mut nonce);
                 let cipher = Aes256Gcm::new_from_slice(&self.secret).unwrap();
                 let ct = cipher.encrypt(Nonce::from_slice(&nonce), Payload { msg: plaintext, aad: KEYSTORE_MAGIC }).unwrap();
                 let mut out = Vec::with_capacity(NONCE_LEN + ct.len());
