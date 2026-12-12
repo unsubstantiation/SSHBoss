@@ -360,15 +360,21 @@ mod tests {
             wrong.remote_path.push_str("-other");
             assert!(operation.publish_create_only(&wrong, &session).await.is_err());
             assert_eq!(session.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
-            assert_eq!(operation.publish_create_only(&target, &session).await.is_err(), lost_reply);
+            let result = operation.publish_create_only(&target, &session).await;
             if lost_reply {
+                let error = result.expect_err("lost reply must be reported as unknown");
+                assert!(error.contains("lost publication reply"), "the request must reach the fixture: {error}");
+                assert!(error.contains("state persistence: retained"), "the unknown outcome must be persisted: {error}");
                 assert_eq!(operation.state(), PublicationState::Unknown);
                 let mismatch = PublicationFixture { reads: Default::default(), calls: Default::default(), lost_reply: true, matching: false, scope: Some(target.session_scope.clone()) };
                 assert!(operation.reconcile_destination(&target, &mismatch).await.is_err());
                 assert_eq!(operation.state(), PublicationState::Unknown);
                 operation.reconcile_destination(&target, &session).await.unwrap();
                 assert_eq!(operation.state(), PublicationState::DestinationVerified);
-            } else { assert_eq!(operation.state(), PublicationState::Published); }
+            } else {
+                result.expect("confirmed publication must succeed");
+                assert_eq!(operation.state(), PublicationState::Published);
+            }
             assert!(operation.publish_create_only(&target, &session).await.is_err());
             assert_eq!(session.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
             drop(operation);
@@ -520,6 +526,22 @@ mod tests {
             }
             assert!(root.path().join(format!("{id}.lock")).exists());
         }
+    }
+
+    #[test]
+    fn contention_during_unknown_persistence_poisons_handle_and_reopens_unknown() {
+        let (root, vault, id) = fixture();
+        let mut operation = UploadOperation::create(root.path(), &id, capture(), vault.clone()).unwrap();
+        operation.begin_publication().unwrap();
+        let held_quota = quota_lease(root.path()).unwrap();
+        let error = operation.finish_publication(false).unwrap_err();
+        assert!(error.contains("Upload storage is busy"), "{error}");
+        assert_eq!(operation.state(), PublicationState::Unknown);
+        assert!(operation.finish_publication(false).is_err(), "uncertain persistence poisons the handle");
+        drop(held_quota);
+        drop(operation);
+        let recovered = UploadOperation::open(root.path(), &id, vault).unwrap();
+        assert_eq!(recovered.state(), PublicationState::Unknown);
     }
 
     #[tokio::test]
