@@ -622,7 +622,7 @@ fn build_validated_openssh_keypair_payload(
             let x = BigUint::from_bytes_be(x_bytes);
             let one = BigUint::from(1u32);
             let zero = BigUint::from(0u32);
-            if q <= one || x == zero || x >= q || ((&p - &one) % &q) != zero || g.modpow(&x, &p) != y
+            if p <= one || q <= one || x == zero || x >= q || ((&p - &one) % &q) != zero || g.modpow(&x, &p) != y
             {
                 return Err(PpkError::InvalidKeyComponents);
             }
@@ -1261,6 +1261,35 @@ Private-Lines: 1
 Y9f+qSB5FZfq2THk/c3+YDp7WUUEInGl7poCWM0H3hZSKKSrhvXEZOFcav7qc/bk
 Private-MAC: 1459a716b2ebdea871aa101e3a6fe0801798df2f
 ";
+
+    #[test]
+    fn rsa_and_dsa_integer_checks_accept_consistent_keys_and_reject_bad_components() {
+        // Tiny values exercise the integer relations, not production key sizes.
+        fn fixture(algorithm: &str, public: &[&[u8]], private: &[&[u8]]) -> (ParsedPpk, Vec<u8>) {
+            let mut ppk = parse_ppk_str(ED25519_V3_NONE).unwrap();
+            ppk.algorithm = algorithm.into();
+            ppk.public_blob.clear();
+            put_ssh_bytes(&mut ppk.public_blob, algorithm.as_bytes());
+            for value in public { put_mpint_positive(&mut ppk.public_blob, value); }
+            let mut plain = Vec::new();
+            for value in private { put_mpint_positive(&mut plain, value); }
+            (ppk, plain)
+        }
+        // RSA p=61, q=53, n=3233, e=17, d=2753, q^-1 mod p=38.
+        let (rsa, secret) = fixture("ssh-rsa", &[&[17], &[0x0c, 0xa1]], &[&[0x0a, 0xc1], &[61], &[53], &[38]]);
+        assert!(build_validated_openssh_keypair_payload(&rsa, &secret).is_ok());
+        let (_, bad_secret) = fixture("ssh-rsa", &[&[17], &[0x0c, 0xa1]], &[&[0x0a, 0xc1], &[61], &[53], &[39]]);
+        assert!(build_validated_openssh_keypair_payload(&rsa, &bad_secret).is_err());
+        // DSA p=23, q=11, g=2, x=3, y=g^x mod p=8.
+        let (dsa, secret) = fixture("ssh-dss", &[&[23], &[11], &[2], &[8]], &[&[3]]);
+        assert!(build_validated_openssh_keypair_payload(&dsa, &secret).is_ok());
+        let (bad_y, _) = fixture("ssh-dss", &[&[23], &[11], &[2], &[9]], &[&[3]]);
+        assert!(build_validated_openssh_keypair_payload(&bad_y, &secret).is_err());
+        for p in [&[][..], &[1][..]] {
+            let (bad_p, _) = fixture("ssh-dss", &[p, &[11], &[2], &[8]], &[&[3]]);
+            assert!(build_validated_openssh_keypair_payload(&bad_p, &secret).is_err());
+        }
+    }
 
     #[test]
     fn puttygen_v2_and_v3_keys_verify_with_or_without_encryption() {
