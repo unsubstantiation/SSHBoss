@@ -500,6 +500,24 @@ mod tests {
     }
 
     #[test]
+    fn pem_parser_accepts_ca_bundle_and_matching_client_identity() {
+        let pki = sshboss_test_support::generate_test_tls_pki(19);
+        let cert = format!("-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n", BASE64.encode(&pki.server_cert_der));
+        let key = format!("-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n", BASE64.encode(&pki.server_key_der));
+        let mut ca_bundle = pki.ca_cert_pem.clone();
+        ca_bundle.extend_from_slice(&pki.ca_cert_pem);
+        let settings = TlsSettings {
+            ca_cert_pem: Some(ca_bundle),
+            client_cert_pem: Some(cert.into_bytes()),
+            client_key_pem: Some(key.into_bytes()),
+            ..Default::default()
+        };
+        assert!(build_rustls_client_config(&settings).is_ok());
+        let malformed_key = TlsSettings { client_key_pem: Some(b"-----BEGIN PRIVATE KEY-----\n%%%\n-----END PRIVATE KEY-----\n".to_vec()), ..settings };
+        assert!(build_rustls_client_config(&malformed_key).is_err());
+    }
+
+    #[test]
     fn parse_pinned_keys_supports_base64_hex_multi_and_rejects_wildcard() {
         let sample = [0x42u8; 32];
         let b64 = format!("sha256//{}", BASE64.encode(sample));
