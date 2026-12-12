@@ -450,7 +450,7 @@ pub fn decrypt_and_verify_ppk(
         if ppk.encryption == "aes256-cbc" { h.update(passphrase.as_bytes()); }
         let digest: [u8; 20] = h.finalize().into();
         let mac_key = Zeroizing::new(digest);
-        let mut mac = <HmacSha1 as Mac>::new_from_slice(&mac_key[..]).expect("HMAC key");
+        let mut mac = <HmacSha1 as hmac::KeyInit>::new_from_slice(&mac_key[..]).expect("HMAC key");
         mac.update(&mac_data);
         let actual: [u8; 20] = mac.finalize().into_bytes().into();
         bool::from(actual.ct_eq(ppk.mac.as_slice()))
@@ -461,7 +461,7 @@ pub fn decrypt_and_verify_ppk(
             // PPK v3 uses a zero-length MAC key when unencrypted.
             &[]
         };
-        let mut mac = <HmacSha256 as Mac>::new_from_slice(mac_key).expect("HMAC key");
+        let mut mac = <HmacSha256 as hmac::KeyInit>::new_from_slice(mac_key).expect("HMAC key");
         mac.update(&mac_data);
         let actual: [u8; 32] = mac.finalize().into_bytes().into();
         bool::from(actual.ct_eq(ppk.mac.as_slice()))
@@ -1341,7 +1341,7 @@ Private-MAC: 1459a716b2ebdea871aa101e3a6fe0801798df2f
         put_ssh_bytes(&mut mac_data, b"argon-v3");
         put_ssh_bytes(&mut mac_data, &base_ppk.public_blob);
         put_ssh_bytes(&mut mac_data, &padded_plain);
-        let mut mac = <HmacSha256 as Mac>::new_from_slice(&km[48..80]).unwrap();
+        let mut mac = <HmacSha256 as hmac::KeyInit>::new_from_slice(&km[48..80]).unwrap();
         mac.update(&mac_data);
         let mac_hex = hex_encode(&mac.finalize().into_bytes());
 
@@ -1469,11 +1469,11 @@ Private-MAC: 1459a716b2ebdea871aa101e3a6fe0801798df2f
             }
             let computed_hex = if version == 2 {
                 let mac_key = Sha1::digest(b"putty-private-key-file-mac-key");
-                let mut mac = <HmacSha1 as Mac>::new_from_slice(&mac_key).unwrap();
+                let mut mac = <HmacSha1 as hmac::KeyInit>::new_from_slice(&mac_key).unwrap();
                 mac.update(&data);
                 hex_encode(&mac.finalize().into_bytes())
             } else {
-                let mut mac = <HmacSha256 as Mac>::new_from_slice(b"").unwrap();
+                let mut mac = <HmacSha256 as hmac::KeyInit>::new_from_slice(b"").unwrap();
                 mac.update(&data);
                 hex_encode(&mac.finalize().into_bytes())
             };
