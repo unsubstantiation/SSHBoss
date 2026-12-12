@@ -23,3 +23,11 @@ The file-manager actions are optional per-user integration and do not transfer
 files without confirmation. The CI headless Weston smoke observes a configured
 and committed toplevel, not interactive rendering; package upgrade testing uses
 a synthetic same-payload version, not a historical release.
+
+The Linux portable release is built and smoke-tested on Debian 12 (Bookworm)
+against its glibc 2.36 runtime. It still requires the system WebKitGTK 4.1, GTK 3
+and other shared libraries; it is not a statically linked or self-contained
+package. The CI smoke creates and reopens a vault as an unprivileged user.
+A downloaded single-file artifact may lose its executable permission; run
+`chmod u+x sshboss-gui` before opening it. The executable and its vault belong
+in a user-writable, trusted directory, not a system-owned installation path.
