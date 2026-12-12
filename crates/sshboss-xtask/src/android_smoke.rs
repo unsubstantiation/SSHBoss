@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
@@ -983,7 +983,11 @@ impl SmokeRunner {
             phase: phase.unwrap_or("initial"),
             portable_file,
         };
-        let out = crate::android_emulator_cases::run_emulator_phase(&cfg)?;
+        let started = Instant::now();
+        let result = crate::android_emulator_cases::run_emulator_phase(&cfg);
+        eprintln!("Android phase {}: {:.2}s ({})", cfg.phase, started.elapsed().as_secs_f64(),
+            if result.is_ok() { "passed" } else { "failed" });
+        let out = result?;
         if capture {
             Ok(out)
         } else {

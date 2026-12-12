@@ -290,8 +290,8 @@ pub fn build_emulator_ci_plan(
     mode: &str,
     base_env: &BTreeMap<String, String>,
 ) -> Result<(String, Vec<Vec<String>>, BTreeMap<String, String>), String> {
-    if !matches!(mode, "smoke" | "release" | "user-release") {
-        return Err("Usage: sshboss-xtask android-emulator-ci smoke|release|user-release".into());
+    if !matches!(mode, "smoke" | "smoke-main" | "smoke-backup" | "release" | "user-release") {
+        return Err("Usage: sshboss-xtask android-emulator-ci smoke|smoke-main|smoke-backup|release|user-release".into());
     }
     let mut env = base_env.clone();
     let prefix = vec![
@@ -301,7 +301,11 @@ pub fn build_emulator_ci_plan(
         "cargo".to_string(),
         "xtask".to_string(),
     ];
-    if mode == "smoke" {
+    if matches!(mode, "smoke" | "smoke-main" | "smoke-backup") {
+        // Each smoke invocation uninstalls the app before setting up its fixtures.
+        // The backup-only pass is therefore independent on a fresh emulator.
+        env.remove("SSHBOSS_BACKUP_ONLY");
+        env.remove("SSHBOSS_BIOMETRIC_ONLY");
         let conf_path = root.join("crates/sshboss-tauri/tauri.conf.json");
         let conf: serde_json::Value = serde_json::from_str(
             &crate::read_text_lf(&conf_path)
@@ -325,11 +329,12 @@ pub fn build_emulator_ci_plan(
         let mut third = vec!["env".to_string(), "SSHBOSS_BACKUP_ONLY=1".to_string()];
         third.extend(prefix);
         third.push("android-emulator-smoke".to_string());
-        return Ok((
-            "Android emulator smoke".to_string(),
-            vec![first, second, third],
-            env,
-        ));
+        let commands = match mode {
+            "smoke-main" => vec![first],
+            "smoke-backup" => vec![third],
+            _ => vec![first, second, third],
+        };
+        return Ok((format!("Android emulator {mode}"), commands, env));
     }
     if mode == "user-release" {
         env.insert("SSHBOSS_REQUIRE_USER_BUILD".to_string(), "1".to_string());
@@ -346,7 +351,7 @@ pub fn build_emulator_ci_plan(
 
 pub fn run_android_emulator_ci(root: &Path, args: &[String]) -> i32 {
     if args.len() != 1 {
-        eprintln!("Usage: sshboss-xtask android-emulator-ci smoke|release|user-release");
+        eprintln!("Usage: sshboss-xtask android-emulator-ci smoke|smoke-main|smoke-backup|release|user-release");
         return 2;
     }
     let base_env: BTreeMap<String, String> = std::env::vars().collect();
@@ -631,6 +636,17 @@ mod tests {
                 }
             );
         }
+
+        let (_, full, _) = build_emulator_ci_plan(&root, "smoke", &BTreeMap::new()).unwrap();
+        let (_, main, _) = build_emulator_ci_plan(&root, "smoke-main", &BTreeMap::new()).unwrap();
+        let (_, backup, env) = build_emulator_ci_plan(&root, "smoke-backup", &BTreeMap::from([
+            ("SSHBOSS_BIOMETRIC_ONLY".to_string(), "1".to_string()),
+            ("SSHBOSS_BACKUP_ONLY".to_string(), "1".to_string()),
+        ])).unwrap();
+        assert_eq!(main, vec![full[0].clone()]);
+        assert_eq!(backup, vec![full[2].clone()]);
+        assert!(!env.contains_key("SSHBOSS_BIOMETRIC_ONLY"));
+        assert!(!env.contains_key("SSHBOSS_BACKUP_ONLY"));
 
         let tmp = tempfile::tempdir().unwrap();
         let bin_dir = tmp.path().join("node");

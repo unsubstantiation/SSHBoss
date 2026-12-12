@@ -307,7 +307,6 @@ jobs:
 
   debian-portable:
     name: Build portable executable on Debian 12
-    needs: build
     runs-on: ubuntu-24.04
     container: debian:bookworm
     timeout-minutes: 60
@@ -323,11 +322,45 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "26"
+          cache: "npm"
+          cache-dependency-path: "ui/package-lock.json"
       - name: Install pinned npm
         run: npm install --global npm@12.2.3 --no-audit --no-fund
       - uses: dtolnay/rust-toolchain@1.100.1
+      # Never restore Ubuntu-built native dependencies into the Debian baseline.
+      - uses: Swatinem/rust-cache@v2
+        id: rust_cache
+        with:
+          key: debian-bookworm-portable
+          cache-on-failure: true
+      - name: Report Rust cache result
+        shell: bash
+        run: |
+          echo "Rust cache exact match (a non-match may still restore a compatible cache): ${{ steps.rust_cache.outputs.cache-hit }}"
       - name: Build and test the portable executable on Debian
         run: cargo xtask run-cargo-ci bash .github/scripts/debian-portable-build.sh
+      # The staging artifact is downloadable but is not the final raw artifact. The
+      # publication job below still requires both this job and the .deb checks.
+      - name: Stage the tested portable executable
+        uses: actions/upload-artifact@v7
+        with:
+          name: debian-portable-staging
+          path: target/release/sshboss-gui
+          if-no-files-found: error
+          archive: true
+          retention-days: 1
+
+  publish-portable:
+    name: Publish tested portable executable
+    needs: [build, debian-portable]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Download the tested executable
+        uses: actions/download-artifact@v7
+        with:
+          name: debian-portable-staging
+          path: target/release
       - name: Upload the portable Linux executable
         uses: actions/upload-artifact@v7
         with:

@@ -31,7 +31,7 @@ Subcommands:
   check-build-version [--root <DIR>]
   cleanup-container-stage <CONTAINER> <STAGE_BASENAME>
   run-cargo-ci [--require-one-test] <COMMAND> [ARGS...]
-  android-emulator-ci <smoke|release|user-release>
+  android-emulator-ci <smoke|smoke-main|smoke-backup|release|user-release>
   record-cargo-resolution [--output <DIR>]
   review-cargo-resolutions --commit <SHA> --input <PLATFORM> <DIR> <RUN_ID> ...
   check-shared-frontend [--root <DIR>]

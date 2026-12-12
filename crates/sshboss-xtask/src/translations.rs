@@ -1190,6 +1190,7 @@ mod tests {
                 "fr",
                 BTreeSet::from([
                     "Action",
+                    "Actions", // The plural is also French.
                     "Destination",
                     "English",
                     "Local",
