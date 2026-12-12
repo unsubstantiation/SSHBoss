@@ -65,6 +65,10 @@ export interface SiteRecord {
   tunnel_hostkey?: string;
   tunnel_local_port?: number;
   tunnel_error?: string;
+  tunnel_prior_hops?: string;
+  tunnel_auth_gssapi?: unknown;
+  tunnel_gssapi_fwd_tgt?: unknown;
+  tunnel_logical_host?: string;
   auth_gssapi?: unknown;
   auth_gssapi_kex?: unknown;
   gssapi_fwd_tgt?: unknown;
@@ -676,6 +680,10 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
     const tri = (value: unknown): boolean | null =>
       (value === undefined || value === null || value === '')
         ? null : !(value === '0' || value === 0 || value === false);
+    $('siteTunnelPriorHops')!.value = site.tunnel_prior_hops || '';
+    $('siteTunnelGssapi')!.checked = tri(site.tunnel_auth_gssapi) === true;
+    $('siteTunnelGssapiDelegate')!.checked = tri(site.tunnel_gssapi_fwd_tgt) === true;
+    $('siteTunnelLogicalHost')!.value = site.tunnel_logical_host || '';
     $('siteGssapiAuth')!.checked = tri(site.auth_gssapi) !== false;
     $('siteGssapiKex')!.checked = tri(site.auth_gssapi_kex) === true;
     $('siteGssapiFwdTgt')!.checked = tri(site.gssapi_fwd_tgt) === true;
@@ -881,6 +889,10 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
       tunnel_passphrase: $('siteTunnelPassphrase')!.value,
       tunnel_hostkey: $('siteTunnelHostKey')!.value.trim(),
       tunnel_local_port: Number($('siteTunnelLocalPort')!.value || 0),
+      tunnel_prior_hops: $('siteTunnelPriorHops')!.value.trim(),
+      tunnel_auth_gssapi: $('siteTunnelGssapi')!.checked,
+      tunnel_gssapi_fwd_tgt: $('siteTunnelGssapiDelegate')!.checked,
+      tunnel_logical_host: $('siteTunnelLogicalHost')!.value.trim(),
       auth_gssapi: $('siteGssapiAuth')!.checked,
       auth_gssapi_kex: $('siteGssapiKex')!.checked,
       gssapi_fwd_tgt: $('siteGssapiFwdTgt')!.checked,

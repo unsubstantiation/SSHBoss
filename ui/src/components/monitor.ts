@@ -46,7 +46,8 @@ function defaultDocument(): MonitorSettingsDocument {
  * callbacks; this component owns selection, rendering and a single-flight poll,
  * while rolling history, stale snapshots, sparklines, scales and alert cooldowns
  * are computed in `sshboss-service`.
- * Closing/pausing stops polling, never disconnects a file-transfer session.
+ * Closing stops polling unless the user opts in for this page session; pausing
+ * always stops polling. Neither disconnects a file-transfer session.
  * Remote strings are always textContent, never HTML.
  */
 export class ServerMonitor {
@@ -67,6 +68,7 @@ export class ServerMonitor {
   private overview = true;
   private current = 0;
   private opened = false;
+  private continueWhenClosed = false;
   private paused = false;
   private picking = false;
   private connecting = false;
@@ -90,6 +92,7 @@ export class ServerMonitor {
   private nextButton!: HTMLButtonElement;
   private shellButton!: HTMLButtonElement;
   private settingsButton!: HTMLButtonElement;
+  private backgroundButton!: HTMLButtonElement;
 
   public constructor(options: ServerMonitorOptions) {
     this.options = options;
@@ -120,9 +123,11 @@ export class ServerMonitor {
   public close(): void {
     if (!this.opened) return;
     this.opened = false;
-    this.pollRequested = false;
-    this.generation++;
-    this.stopTimer();
+    if (!this.continueWhenClosed) {
+      this.pollRequested = false;
+      this.generation++;
+      this.stopTimer();
+    }
     this.root.classList.remove('monitor-open');
     this.options.onClose();
   }
@@ -170,7 +175,7 @@ export class ServerMonitor {
   }
 
   public async refresh(): Promise<void> {
-    if (!this.opened || this.picking || this.paused || this.inFlight) return;
+    if (!this.pollingAllowed() || this.picking || this.paused || this.inFlight) return;
     this.pollRequested = false;
     this.inFlight = true;
     const generation = this.generation;
@@ -180,7 +185,7 @@ export class ServerMonitor {
       if (!ids.length) return;
       const reply = await this.options.transport.post<MonitorSampleResponse>('/api/monitor/sample',
         { tabs: ids, timeout: this.timeout });
-      if (!this.opened || generation !== this.generation || this.paused || this.picking) return;
+      if (!this.pollingAllowed() || generation !== this.generation || this.paused || this.picking) return;
       if (!reply.success || !Array.isArray(reply.samples)) throw new Error(this.t('The monitoring request failed.'));
       for (const sample of reply.samples) {
         if (!this.selected.has(sample.tab)) continue;
@@ -190,13 +195,13 @@ export class ServerMonitor {
       }
       this.renderContent();
     } catch (error) {
-      if (this.opened && generation === this.generation) {
+      if (this.pollingAllowed() && generation === this.generation) {
         this.options.onError?.(String((error as Error)?.message ?? error));
         this.statusElement.textContent = this.t('Monitoring could not reach the backend.');
       }
     } finally {
       this.inFlight = false;
-      if (this.opened && !this.paused && !this.picking && this.activeHosts().length) {
+      if (this.pollingAllowed() && !this.paused && !this.picking && this.activeHosts().length) {
         this.stopTimer();
         const immediate = this.pollRequested || generation !== this.generation;
         this.pollRequested = false;
@@ -223,8 +228,15 @@ export class ServerMonitor {
     return true;
   }
 
-  public dispose(): void { this.close(); this.root.replaceChildren(); }
+  public dispose(): void {
+    this.continueWhenClosed = false;
+    this.close();
+    this.generation++;
+    this.stopTimer();
+    this.root.replaceChildren();
+  }
 
+  private pollingAllowed(): boolean { return this.opened || this.continueWhenClosed; }
   private requestPoll(): void { this.pollRequested = true; void this.refresh(); }
   private stopTimer(): void { if (this.timer !== null) clearTimeout(this.timer); this.timer = null; }
   private activeHosts(): number[] { return this.selectedHosts.filter(id => !this.isHostPaused(id)); }
@@ -270,9 +282,15 @@ export class ServerMonitor {
     this.shellButton = this.button('SSH shell', () => void this.openShell());
     this.shellButton.title = this.t('Open a shell on the current server; return here when it closes (s)');
     this.pauseButton = this.button('Pause', () => this.paused ? this.resume() : this.pause());
+    this.backgroundButton = this.button('Continue monitoring when closed', () => {
+      this.continueWhenClosed = !this.continueWhenClosed;
+      this.backgroundButton.setAttribute('aria-pressed', String(this.continueWhenClosed));
+    });
+    this.backgroundButton.setAttribute('aria-pressed', 'false');
+    this.backgroundButton.title = this.t('For this app session only. Approved custom commands keep running while the monitor is closed.');
     this.settingsButton = this.button('Monitor settings', () => { this.settingsOpen = !this.settingsOpen; this.renderSettingsPanel(); });
     controls.append(this.viewButton, this.previousButton, this.nextButton, this.compactButton,
-      this.shellButton, this.pauseButton, this.settingsButton, this.button('Refresh now', () => this.requestPoll()));
+      this.shellButton, this.pauseButton, this.backgroundButton, this.settingsButton, this.button('Refresh now', () => this.requestPoll()));
     this.settingsPanel = this.element('div', 'monitor-settings-panel');
     this.settingsPanel.hidden = true;
     this.statusElement = this.element('div', 'monitor-status');

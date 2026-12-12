@@ -1728,3 +1728,61 @@ async fn openssh_destination_constrained_agent_direct_and_jump() {
     assert!(SftpClientSession::connect(ProtocolScheme::Sftp, &denied, None, 0).await.is_err(),
         "agent must refuse an unconstrained host even if it accepts this public key");
 }
+
+#[tokio::test]
+async fn jump_chain_authenticates_each_hop_and_refuses_changed_keys() {
+    let first_key = common::generate_ed25519_ssh_key(0x62, "chain-first");
+    let second_key = common::generate_ed25519_ssh_key(0x63, "chain-second");
+    let (first_port, first_fp, _, _) = start_mock_ssh_server(0x64, first_key.private_key.public_key().clone(), true).await;
+    let (second_port, second_fp, _, _) = start_mock_ssh_server(0x65, second_key.private_key.public_key().clone(), true).await;
+    let first = SshConnectConfig {
+        host: "127.0.0.1".into(), port: first_port, username: "tester".into(),
+        private_key_pem: Some(Zeroizing::new(first_key.openssh_pem)), pinned_host_key: Some(first_fp),
+        ..Default::default()
+    };
+    let second = SshConnectConfig {
+        host: "127.0.0.1".into(), port: second_port, username: "tester".into(),
+        private_key_pem: Some(Zeroizing::new(second_key.openssh_pem)), pinned_host_key: Some(second_fp),
+        ..Default::default()
+    };
+    let mut conflicting = second.clone();
+    let mut first_with_proxy = first.clone();
+    first_with_proxy.proxy = Some(ProxyConfig { kind: ProxyKind::Socks5, ..Default::default() });
+    conflicting.prior_hops = vec![first_with_proxy];
+    assert!(sshboss_proto::tunnel::SshJumpTunnel::connect(conflicting).await.is_err(),
+        "a per-hop proxy must not be silently replaced");
+    let mut bad_first = first.clone();
+    bad_first.pinned_host_key = Some("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into());
+    match sshboss_proto::tunnel::SshJumpTunnel::connect_chain(vec![bad_first, second.clone()]).await {
+        Err(ProtoError::Transport(message)) => {
+            assert!(message.contains(&format!("127.0.0.1:{first_port}")));
+            assert!(message.contains("SSH jump 1"));
+            assert!(message.contains("SHA256:"));
+        }
+        _ => panic!("the first jump must reject a changed key without an approval for the final jump"),
+    }
+    let mut bad = second.clone();
+    bad.pinned_host_key = Some("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into());
+    match sshboss_proto::tunnel::SshJumpTunnel::connect_chain(vec![first.clone(), bad]).await {
+        Err(ProtoError::HostKeyChallengeRequired { host, port, .. }) => {
+            assert_eq!(host, "127.0.0.1");
+            assert_eq!(port, second_port);
+        }
+        _ => panic!("the second jump must reject a changed key"),
+    }
+    let jump = sshboss_proto::tunnel::SshJumpTunnel::connect_chain(vec![first, second]).await.unwrap();
+    // The external desktop path retains the endpoint after dropping its wrapper.
+    let retained = jump.connection();
+    drop(jump);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let peer = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        stream.write_all(b"routed").await.unwrap();
+    });
+    let mut stream = retained.open_direct_tcpip_stream("127.0.0.1", port).await.unwrap();
+    let mut bytes = [0; 6]; stream.read_exact(&mut bytes).await.unwrap();
+    assert_eq!(&bytes, b"routed");
+    peer.await.unwrap();
+    retained.disconnect().await.unwrap();
+}

@@ -235,14 +235,62 @@ pub struct SshJumpTunnel {
 
 impl SshJumpTunnel {
     pub async fn connect(mut bastion_cfg: SshConnectConfig) -> Result<Self, ProtoError> {
-        bastion_cfg.role = "tunnel".to_string();
-        let ssh = SshConnection::connect(&bastion_cfg)
-            .await
-            .map_err(|err| match err {
-                ProtoError::HostKeyChallengeRequired { .. }
-                | ProtoError::WeakHostKeyPolicy(_) => err,
-                other => ProtoError::Transport(format!("SSH tunnel: {other}")),
-            })?;
+        let mut chain = std::mem::take(&mut bastion_cfg.prior_hops);
+        if !chain.is_empty() {
+            // Do not silently discard a proxy supplied on an individual hop.
+            // The session-level proxy is the only supported proxy in this form.
+            if chain.iter().any(|hop| hop.proxy.as_ref().is_some_and(|p| p.kind != crate::proxy::ProxyKind::None)) {
+                return Err(ProtoError::Transport("Individual SSH jumps cannot specify a client proxy when a jump chain is configured.".to_string()));
+            }
+            chain[0].proxy = bastion_cfg.proxy.take();
+        }
+        chain.push(bastion_cfg);
+        Self::connect_chain(chain).await
+    }
+
+    /// Authenticate each hop in order, retaining every SSH transport until the
+    /// tunnel closes. Later hops are reached only through direct-tcpip on the
+    /// immediately preceding hop; no failed hop is retried over direct TCP.
+    pub async fn connect_chain(mut hops: Vec<SshConnectConfig>) -> Result<Self, ProtoError> {
+        if hops.is_empty() || hops.len() > 8 {
+            return Err(ProtoError::Transport("An SSH jump chain requires between one and eight hosts.".to_string()));
+        }
+        if hops.iter().any(|hop| !hop.prior_hops.is_empty()) {
+            return Err(ProtoError::Transport("Nested SSH jump configurations are not supported.".to_string()));
+        }
+        if hops.iter().skip(1).any(|hop| hop.proxy.as_ref().is_some_and(|p| p.kind != crate::proxy::ProxyKind::None)) {
+            return Err(ProtoError::Transport("Only the first SSH jump may use a client proxy.".to_string()));
+        }
+        let hop_count = hops.len();
+        let mut established: Vec<SshConnection> = Vec::with_capacity(hop_count);
+        for (index, mut cfg) in hops.drain(..).enumerate() {
+            cfg.role = "tunnel".to_string();
+            let result = if index == 0 {
+                SshConnection::connect(&cfg).await
+            } else {
+                match established.last().expect("previous jump exists").open_direct_tcpip_stream(&cfg.host, cfg.port).await {
+                    Ok(stream) => SshConnection::connect_over_stream(&cfg, stream).await,
+                    Err(error) => Err(error),
+                }
+            };
+            match result {
+                Ok(conn) => established.push(conn),
+                Err(error) => {
+                    for conn in established.iter().rev() { let _ = conn.disconnect().await; }
+                    return Err(match error {
+                        // A preceding hop has its own explicit pin, not the
+                        // final tunnel's GUI approval slot. Never offer an
+                        // approval that could update the wrong host's key.
+                        ProtoError::HostKeyChallengeRequired { host, port, fingerprint, .. } if index + 1 < hop_count =>
+                            ProtoError::Transport(format!("SSH jump {} ({host}:{port}) host key does not match its configured pin. Observed {fingerprint}; verify it independently before updating that jump.", index + 1)),
+                        ProtoError::HostKeyChallengeRequired { .. } | ProtoError::WeakHostKeyPolicy(_) => error,
+                        other => ProtoError::Transport(format!("SSH jump {}: {other}", index + 1)),
+                    });
+                }
+            }
+        }
+        let mut ssh = established.pop().expect("nonempty jump chain");
+        ssh.attach_jump_parents(established);
         let sig: TunnelWatchSignal =
             Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
         let sig_bg = Arc::clone(&sig);
@@ -282,6 +330,11 @@ impl SshJumpTunnel {
 
     pub fn observed_fingerprint(&self) -> &str {
         self.ssh.observed_fingerprint()
+    }
+
+    /// The returned endpoint retains its preceding SSH transports.
+    pub fn connection(&self) -> Arc<SshConnection> {
+        Arc::clone(&self.ssh)
     }
 
     /// Opens an in-memory `direct-tcpip` stream to `dest_host:dest_port` with

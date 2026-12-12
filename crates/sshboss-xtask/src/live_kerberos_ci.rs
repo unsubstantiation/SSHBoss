@@ -513,6 +513,7 @@ PubkeyAuthentication no
 GSSAPIAuthentication yes
 GSSAPICleanupCredentials yes
 GSSAPIStrictAcceptorCheck no
+AllowTcpForwarding yes
 AllowUsers {fixture_user}
 Subsystem sftp internal-sftp
 LogLevel DEBUG3

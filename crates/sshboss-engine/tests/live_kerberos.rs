@@ -134,3 +134,56 @@ async fn live_kerberos_expired_ticket_and_cross_realm_trust() {
     );
     std::env::set_var("KRB5CCNAME", &cache);
 }
+
+#[tokio::test]
+#[ignore = "requires isolated KDC and OpenSSH fixture"]
+async fn live_kerberos_jump_authentication_and_independent_delegation() {
+    let _guard = env_lock().lock().await;
+    let (mut spec, cache) = fixture_spec();
+    std::env::remove_var("SSH_AUTH_SOCK");
+    std::env::set_var("KRB5CCNAME", &cache);
+    spec.session.tunnel = Some(sshboss_types::TunnelConfig {
+        enabled: true,
+        host: spec.session.host.clone(),
+        port: spec.session.port,
+        username: spec.session.username.clone(),
+        hostkey: spec.session.hostkey.clone(),
+        ..Default::default()
+    });
+    spec.raw_fields.insert("tunnel_auth_gssapi".into(), "1".into());
+    spec.raw_fields.insert("tunnel_logical_host".into(), "wrong.invalid".into());
+    assert!(connect_ssh_for_shell(&spec, Path::new("."), false, false, "en", 0, None).await.is_err(),
+        "a wrong jump service principal must fail before reaching the destination");
+    spec.raw_fields.insert("tunnel_logical_host".into(), "sshboss-fixture.invalid".into());
+    for delegate_jump in [false, true] {
+        spec.raw_fields.insert("tunnel_gssapi_fwd_tgt".into(), if delegate_jump { "1" } else { "0" }.into());
+        spec.raw_fields.insert("gssapi_fwd_tgt".into(), "0".into());
+        let (conn, jump) = connect_ssh_for_shell(&spec, Path::new("."), false, false, "en", 0, None)
+            .await.unwrap_or_else(|e| panic!("jump GSSAPI (delegation={delegate_jump}): {e}"));
+        let result = conn.exec_command("if [ -n \"$KRB5CCNAME\" ] && klist -s; then echo yes; else echo no; fi").await.unwrap();
+        assert_eq!(String::from_utf8_lossy(&result.stdout).trim(), "no", "jump delegation must not delegate to destination");
+        conn.disconnect().await.unwrap();
+        jump.unwrap().close().await.unwrap();
+    }
+    // Authenticate a preceding hop independently before the configured jump.
+    let mut prior = serde_json::json!([{
+        "host": spec.session.host.clone(), "port": spec.session.port,
+        "username": spec.session.username.clone(), "hostkey": spec.session.hostkey.clone(),
+        "auth_gssapi": true, "logical_host": "wrong.invalid"
+    }]);
+    spec.raw_fields.insert("tunnel_prior_hops".into(), prior.to_string());
+    assert!(connect_ssh_for_shell(&spec, Path::new("."), false, false, "en", 0, None).await.is_err(),
+        "a wrong preceding-hop Kerberos service must stop the chain");
+    prior[0]["logical_host"] = serde_json::json!("sshboss-fixture.invalid");
+    prior[0]["gssapi_fwd_tgt"] = serde_json::json!(true);
+    spec.raw_fields.insert("tunnel_prior_hops".into(), prior.to_string());
+    spec.raw_fields.insert("tunnel_gssapi_fwd_tgt".into(), "0".into());
+    let (conn, jump) = connect_ssh_for_shell(&spec, Path::new("."), false, false, "en", 0, None).await.unwrap();
+    let command = "if [ -n \"$KRB5CCNAME\" ] && klist -s; then echo yes; else echo no; fi";
+    let intermediate = jump.as_ref().unwrap().connection().exec_command(command).await.unwrap();
+    assert_eq!(String::from_utf8_lossy(&intermediate.stdout).trim(), "no", "delegation to a preceding hop must not delegate to the next jump");
+    let result = conn.exec_command(command).await.unwrap();
+    assert_eq!(String::from_utf8_lossy(&result.stdout).trim(), "no", "preceding-hop delegation must not delegate to the destination");
+    conn.disconnect().await.unwrap();
+    jump.unwrap().close().await.unwrap();
+}

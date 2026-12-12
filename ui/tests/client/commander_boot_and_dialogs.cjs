@@ -626,6 +626,15 @@ module.exports = async function runSuite(ctx) {
     doc.getElementById('siteHost').value);
   check('auto reconnect is off by default with a 30 second interval',
     !doc.getElementById('siteAutoReconnect').checked && doc.getElementById('siteAutoReconnectSeconds').value === '30');
+  check('jump Kerberos and delegation are off by default',
+    !doc.getElementById('siteTunnelGssapi').checked && !doc.getElementById('siteTunnelGssapiDelegate').checked);
+  doc.getElementById('siteTunnel').checked = true;
+  doc.getElementById('siteTunnelHost').value = 'jump.example';
+  const priorJumps = '[{"host":"first.example","port":22,"username":"alice","hostkey":"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}]';
+  doc.getElementById('siteTunnelPriorHops').value = priorJumps;
+  doc.getElementById('siteTunnelGssapi').checked = true;
+  doc.getElementById('siteTunnelGssapiDelegate').checked = true;
+  doc.getElementById('siteTunnelLogicalHost').value = 'jump-kerberos.example';
   doc.getElementById('siteAutoReconnect').checked = true;
   doc.getElementById('siteAutoReconnectSeconds').value = '12';
   check('port row sits directly below hostname row and alt port row sits directly below alt hostname row',
@@ -637,6 +646,12 @@ module.exports = async function runSuite(ctx) {
   await window.saveSite();
   await new Promise(resolve => setTimeout(resolve, 100));
   const saved = calls.filter(call => call.path === '/api/sessions/save').pop();
+  check('saved site carries the ordered additional SSH jumps',
+    JSON.parse(saved.options.body).session.tunnel_prior_hops === priorJumps);
+  check('saved site sends independent jump Kerberos settings',
+    JSON.parse(saved.options.body).session.tunnel_auth_gssapi === true &&
+    JSON.parse(saved.options.body).session.tunnel_gssapi_fwd_tgt === true &&
+    JSON.parse(saved.options.body).session.tunnel_logical_host === 'jump-kerberos.example');
   check('saved site sends the reconnect toggle and interval',
     JSON.parse(saved.options.body).session.auto_reconnect === true &&
     JSON.parse(saved.options.body).session.auto_reconnect_seconds === 12);

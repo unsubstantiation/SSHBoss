@@ -110,6 +110,71 @@ impl KeyboardInteractiveResponder for TtyKeyboardInteractiveResponder {
     }
 }
 
+/// Additional hops use an SSH agent and/or optional GSSAPI, with explicit
+/// SHA-256 host-key pins. The JSON contains no passwords or private material.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PriorJump {
+    host: String,
+    port: u16,
+    username: String,
+    hostkey: String,
+    #[serde(default)]
+    keyfile: Option<String>,
+    #[serde(default)]
+    use_tunnel_passphrase: bool,
+    #[serde(default)]
+    auth_gssapi: bool,
+    #[serde(default)]
+    gssapi_fwd_tgt: bool,
+    #[serde(default)]
+    logical_host: String,
+}
+
+fn prior_jumps(spec: &ParsedSiteSpec) -> Result<Vec<PriorJump>, String> {
+    let Some(raw) = spec.raw_fields.get("tunnel_prior_hops").filter(|v| !v.trim().is_empty()) else { return Ok(Vec::new()); };
+    if raw.len() > 8192 { return Err("SSH jump list is too large.".to_string()); }
+    let hops: Vec<PriorJump> = serde_json::from_str(raw).map_err(|_| "Invalid SSH jump list; expected a JSON array of host, port, username and hostkey objects.".to_string())?;
+    if hops.len() > 7 { return Err("At most seven preceding SSH jumps are supported.".to_string()); }
+    if !hops.is_empty() && !spec.session.tunnel.as_ref().is_some_and(|t| t.enabled && !t.host.trim().is_empty()) {
+        return Err("Additional SSH jumps require an enabled tunnel.".to_string());
+    }
+    for (index, hop) in hops.iter().enumerate() {
+        let valid_name = |s: &str| !s.trim().is_empty() && s.len() <= 253 && !s.chars().any(|c| c.is_whitespace() || c.is_control());
+        // Treat these as host names, not URLs, user-qualified addresses,
+        // glob expressions or paths. IPv6 literals (including brackets) remain
+        // valid and their port is carried by the separate integer field.
+        let valid_host = |s: &str| valid_name(s)
+            && s != "*"
+            && !s.chars().any(|c| matches!(c, '/' | '\\' | '@' | '?' | '#' | '*'));
+        let fingerprint = hop.hostkey.strip_prefix("SHA256:").unwrap_or("");
+        use base64::Engine as _;
+        let valid_pin = base64::engine::general_purpose::STANDARD_NO_PAD.decode(fingerprint.trim_end_matches('=')).is_ok_and(|bytes| bytes.len() == 32);
+        if !valid_host(&hop.host) || !valid_name(&hop.username) || hop.port == 0 {
+            return Err(format!("Additional SSH jump {} needs a valid host, username and nonzero port.", index + 1));
+        }
+        if !valid_pin {
+            return Err(format!("Additional SSH jump {} ({}) needs an independently verified SHA256 host-key fingerprint in Site Manager before connecting.", index + 1, hop.host));
+        }
+        if hop.keyfile.as_ref().is_some_and(|path| path.trim().is_empty() || path.len() > 4096 || path.chars().any(char::is_control)) {
+            return Err(format!("Invalid keyfile for additional SSH jump {}.", index + 1));
+        }
+        if hop.use_tunnel_passphrase && (hop.keyfile.is_none() || spec.raw_fields.get("tunnel_passphrase").is_none_or(|value| value.is_empty())) {
+            return Err(format!("Additional SSH jump {} requested the tunnel key passphrase, but its keyfile or passphrase is missing.", index + 1));
+        }
+        if !hop.logical_host.is_empty() && !valid_host(&hop.logical_host) {
+            return Err("Additional jump Kerberos service names must not contain whitespace or control characters.".to_string());
+        }
+        if (hop.gssapi_fwd_tgt || !hop.logical_host.is_empty()) && !hop.auth_gssapi {
+            return Err("Enable GSSAPI on an additional jump before configuring its delegation or logical host.".to_string());
+        }
+        if hop.auth_gssapi && !is_system_gssapi_available() {
+            return Err("Additional jump GSSAPI needs a Linux Kerberos runtime or Windows SSPI.".to_string());
+        }
+    }
+    Ok(hops)
+}
+
 pub(super) fn build_proxy_config(spec: &ParsedSiteSpec) -> Result<Option<ProxyConfig>, String> {
     let proxy_method = spec
         .raw_fields
@@ -137,9 +202,10 @@ pub(super) fn build_proxy_config(spec: &ParsedSiteSpec) -> Result<Option<ProxyCo
     // The proxy connects to the jump host, not the ultimate destination.
     // Bypassing because the latter is local could otherwise expose the bastion
     // connection directly even when no rule excludes it.
-    let network_host = spec.session.tunnel.as_ref()
+    let jumps = prior_jumps(spec)?;
+    let network_host = jumps.first().map(|hop| hop.host.as_str()).unwrap_or_else(|| spec.session.tunnel.as_ref()
         .filter(|t| t.enabled && !t.host.is_empty())
-        .map_or(spec.session.host.as_str(), |t| t.host.as_str());
+        .map_or(spec.session.host.as_str(), |t| t.host.as_str()));
     if host_bypassed_by_proxy(network_host, proxy_localhost, exclude) {
         return Ok(None);
     }
@@ -289,6 +355,37 @@ pub(super) fn build_tls_settings(spec: &ParsedSiteSpec) -> Result<TlsSettings, S
 /// connect paths call this at session build; the GUI parser calls it too, so
 /// the site dialog refuses a Kerberos site it could never open.
 pub fn validate_ssh_gssapi_policy(spec: &ParsedSiteSpec) -> Result<(), String> {
+    // An explicitly enabled but incomplete tunnel must never turn into a
+    // direct connection when the transport configuration is constructed.
+    if spec.session.tunnel.as_ref().is_some_and(|t| t.enabled && (t.host.trim().is_empty() || t.host.chars().any(|c| c.is_whitespace() || c.is_control()))) {
+        return Err("An enabled SSH tunnel requires a valid jump host.".to_string());
+    }
+    prior_jumps(spec)?;
+    for key in ["tunnel_auth_gssapi", "tunnel_gssapi_fwd_tgt"] {
+        if spec.raw_fields.get(key).is_some_and(|v| parse_zero_one(v).is_none()) {
+            return Err(format!("Invalid jump-host Kerberos setting '{key}' (expected 0 or 1)."));
+        }
+    }
+    if spec.raw_fields.get("tunnel_logical_host").is_some_and(|v|
+        v.chars().any(|c| c.is_control() || c.is_whitespace()) || v.len() > 253) {
+        return Err("Jump-host Kerberos service name must be a host name without whitespace or control characters.".to_string());
+    }
+    let tunnel_auth = spec.raw_fields.get("tunnel_auth_gssapi")
+        .and_then(|v| parse_zero_one(v)).unwrap_or(false);
+    let tunnel_delegate = spec.raw_fields.get("tunnel_gssapi_fwd_tgt")
+        .and_then(|v| parse_zero_one(v)).unwrap_or(false);
+    let tunnel_logical = spec.raw_fields.get("tunnel_logical_host")
+        .is_some_and(|v| !v.trim().is_empty());
+    if (tunnel_auth || tunnel_delegate || tunnel_logical)
+        && !spec.session.tunnel.as_ref().is_some_and(|t| t.enabled && !t.host.trim().is_empty()) {
+        return Err("Jump-host Kerberos settings require an enabled SSH tunnel.".to_string());
+    }
+    if (tunnel_delegate || tunnel_logical) && !tunnel_auth {
+        return Err("Enable jump-host GSSAPI authentication before configuring its delegation or logical host.".to_string());
+    }
+    if tunnel_auth && !is_system_gssapi_available() {
+        return Err("Jump-host GSSAPI needs a Linux Kerberos runtime or Windows SSPI.".to_string());
+    }
     if !is_ssh_scheme(spec.session.protocol)
         && !matches!(spec.session.protocol, ProtocolScheme::X2Go | ProtocolScheme::X11) {
         return Ok(());
@@ -445,6 +542,7 @@ fn build_ssh_configs(
         gssapi_provider,
         event_logger: event_logger.clone(),
         proxy: proxy.clone(),
+        prior_hops: Vec::new(),
         connect_timeout: Duration::from_secs(spec.timeout_secs.max(1)),
     };
 
@@ -470,6 +568,26 @@ fn build_ssh_configs(
                         .ok()
                         .filter(|s| !s.is_empty())
                 });
+            let tunnel_gssapi = spec.raw_fields.get("tunnel_auth_gssapi")
+                .and_then(|v| parse_zero_one(v)).unwrap_or(false);
+            let tunnel_delegate = spec.raw_fields.get("tunnel_gssapi_fwd_tgt")
+                .and_then(|v| parse_zero_one(v)).unwrap_or(false);
+            let tunnel_provider: Option<Arc<tokio::sync::Mutex<Box<dyn GssapiTokenProvider>>>> =
+                if tunnel_gssapi && is_system_gssapi_available() {
+                    if tunnel_delegate {
+                        if let Some(ref log) = event_logger {
+                            log("Kerberos credentials will be delegated to the SSH jump host (TunnelGSSAPIFwdTGT)");
+                        }
+                    }
+                    let host = spec.raw_fields.get("tunnel_logical_host")
+                        .map(|v| v.trim()).filter(|v| !v.is_empty())
+                        .unwrap_or(&t.host).to_string();
+                    Some(Arc::new(tokio::sync::Mutex::new(Box::new(LazyDlopenKrb5Provider {
+                        service_host: host,
+                        delegate_creds: tunnel_delegate,
+                        ctx: None,
+                    }))))
+                } else { None };
             let cfg = SshConnectConfig {
                 tab_id: 1,
                 role: "tunnel".to_string(),
@@ -495,12 +613,37 @@ fn build_ssh_configs(
                 allow_unbound_ssh_agent: false,
                 agent_connector: None,
                 keyboard_interactive: kbd,
-                try_gssapi: false,
+                try_gssapi: tunnel_gssapi,
                 request_gssapi: false,
                 request_gssapi_kex: false,
-                gssapi_provider: None,
-                event_logger,
+                gssapi_provider: tunnel_provider,
+                event_logger: event_logger.clone(),
                 proxy,
+                prior_hops: prior_jumps(spec).expect("validated before constructing SSH configs").into_iter().map(|hop| {
+                    let provider: Option<Arc<tokio::sync::Mutex<Box<dyn GssapiTokenProvider>>>> = if hop.auth_gssapi {
+                        if hop.gssapi_fwd_tgt {
+                            if let Some(ref log) = event_logger {
+                                log("Kerberos credentials will be delegated to an additional SSH jump host");
+                            }
+                        }
+                        let service_host = if hop.logical_host.is_empty() { hop.host.clone() } else { hop.logical_host.clone() };
+                        Some(Arc::new(tokio::sync::Mutex::new(Box::new(LazyDlopenKrb5Provider {
+                            service_host, delegate_creds: hop.gssapi_fwd_tgt, ctx: None,
+                        }))))
+                    } else { None };
+                    let use_agent = hop.keyfile.is_none();
+                    let keyfile = hop.keyfile.map(|path| sshboss_platform::terminal::expand_tilde(&path));
+                    let key_passphrase = if hop.use_tunnel_passphrase {
+                        spec.raw_fields.get("tunnel_passphrase").cloned().map(Zeroizing::new)
+                    } else { None };
+                    SshConnectConfig {
+                        role: "tunnel".to_string(), host: hop.host, port: hop.port, username: hop.username,
+                        pinned_host_key: Some(hop.hostkey), private_key_path: keyfile, key_passphrase, try_agent: use_agent,
+                        try_gssapi: hop.auth_gssapi, gssapi_provider: provider,
+                        event_logger: event_logger.clone(), connect_timeout: Duration::from_secs(spec.timeout_secs.max(1)),
+                        ..Default::default()
+                    }
+                }).collect(),
                 connect_timeout: Duration::from_secs(spec.timeout_secs.max(1)),
             };
             (Some(cfg), t.local_port)
@@ -1041,6 +1184,7 @@ pub async fn connect_desktop_jump_tunnel(
     locale: &str,
     vault: Arc<dyn sshboss_platform::SecretVault>,
 ) -> Result<Arc<SshConnection>, GuiConnectError> {
+    validate_ssh_gssapi_policy(spec).map_err(GuiConnectError::Failed)?;
     let proxy = build_proxy_config(spec).map_err(GuiConnectError::Failed)?;
     let (_, tunnel_ssh_cfg, _) = build_ssh_configs(
         spec,
@@ -1074,8 +1218,8 @@ pub async fn connect_desktop_jump_tunnel(
         vault,
         Arc::clone(&capture),
     ));
-    match SshConnection::connect(&tun_cfg).await {
-        Ok(ssh) => Ok(Arc::new(ssh)),
+    match SshJumpTunnel::connect(tun_cfg).await {
+        Ok(jump) => Ok(jump.connection()),
         Err(err) => {
             if let Ok(mut guard) = capture.lock() {
                 if let Some(challenge) = guard.take() {
@@ -1413,3 +1557,74 @@ impl SecretVault for DefaultOsVault {
     }
 }
 
+
+#[cfg(test)]
+mod jump_chain_tests {
+    use super::*;
+    use sshboss_types::TunnelConfig;
+
+    #[test]
+    fn enabled_tunnel_with_no_valid_host_never_becomes_direct() {
+        let mut spec = ParsedSiteSpec::default();
+        for host in ["", " ", "invalid host", "host\nname"] {
+            spec.session.tunnel = Some(TunnelConfig { enabled: true, host: host.into(), ..Default::default() });
+            assert!(validate_ssh_gssapi_policy(&spec).is_err(), "{host:?}");
+        }
+        spec.session.tunnel = Some(TunnelConfig { enabled: false, host: String::new(), ..Default::default() });
+        assert!(validate_ssh_gssapi_policy(&spec).is_ok());
+    }
+
+    #[test]
+    fn raw_jump_chain_is_parsed_and_kept_when_saved() {
+        let mut spec = ParsedSiteSpec::default();
+        spec.session.host = "target.example".into();
+        let hops = r#"[{"host":"first.example","port":22,"username":"alice","hostkey":"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}]"#;
+        apply_raw_settings(&mut spec, &[
+            "Tunnel=1".into(), "TunnelHostName=last.example".into(), format!("TunnelPriorHops={hops}"),
+        ]).unwrap();
+        validate_ssh_gssapi_policy(&spec).unwrap();
+        let site = stored_site_from_spec("chain", &spec);
+        let restored = site_spec_from_stored(&site).unwrap();
+        assert_eq!(restored.raw_fields.get("tunnel_prior_hops").map(String::as_str), Some(hops));
+        assert_eq!(prior_jumps(&restored).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn preceding_jumps_are_bounded_pinned_and_never_silently_direct() {
+        let mut spec = ParsedSiteSpec::default();
+        spec.session.host = "destination.example".into();
+        spec.raw_fields.insert("tunnel_prior_hops".into(),
+            r#"[{"host":"first.example","port":22,"username":"alice","hostkey":"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}]"#.into());
+        assert!(prior_jumps(&spec).is_err(), "a chain without a tunnel must fail");
+        spec.session.tunnel = Some(TunnelConfig { enabled: true, host: "last.example".into(), port: 22, ..Default::default() });
+        assert_eq!(prior_jumps(&spec).unwrap().len(), 1);
+        spec.raw_fields.insert("proxy_method".into(), "SOCKS5".into());
+        spec.raw_fields.insert("proxy_host".into(), "proxy.example".into());
+        spec.raw_fields.insert("proxy_exclude".into(), "last.example".into());
+        assert!(build_proxy_config(&spec).unwrap().is_some(), "exclude must match the first hop, not the last");
+        spec.raw_fields.insert("proxy_exclude".into(), "first.example".into());
+        assert!(build_proxy_config(&spec).unwrap().is_none());
+        spec.raw_fields.insert("tunnel_prior_hops".into(),
+            r#"[{"host":"first.example","port":22,"username":"alice","hostkey":"*"}]"#.into());
+        assert!(prior_jumps(&spec).is_err());
+        spec.raw_fields.insert("tunnel_prior_hops".into(),
+            r#"[{"host":"first.example","port":22,"username":"alice","hostkey":"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","password":"secret"}]"#.into());
+        assert!(prior_jumps(&spec).is_err(), "plaintext passwords are never accepted in the saved jump list");
+        for host in ["*", "alice@host", "host/path", "host?query"] {
+            let input = serde_json::json!([{"host":host,"port":22,"username":"alice","hostkey":"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}]);
+            spec.raw_fields.insert("tunnel_prior_hops".into(), input.to_string());
+            assert!(prior_jumps(&spec).is_err(), "invalid jump host {host}");
+        }
+        spec.raw_fields.insert("tunnel_prior_hops".into(),
+            r#"[{"host":"first.example","port":22,"username":"alice","hostkey":"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","gssapi_fwd_tgt":true}]"#.into());
+        assert!(prior_jumps(&spec).unwrap_err().contains("Enable GSSAPI"));
+        spec.raw_fields.insert("tunnel_prior_hops".into(),
+            r#"[{"host":"first.example","port":22,"username":"alice","hostkey":"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","keyfile":"/tmp/jump-key","use_tunnel_passphrase":true}]"#.into());
+        assert!(prior_jumps(&spec).unwrap_err().contains("passphrase"));
+        spec.raw_fields.insert("tunnel_passphrase".into(), "example-secret".into());
+        assert!(prior_jumps(&spec).is_ok());
+        spec.raw_fields.insert("tunnel_prior_hops".into(),
+            r#"[{"host":"first.example","port":22,"username":"alice","hostkey":"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","auth_gssapi":true,"logical_host":"bad host"}]"#.into());
+        assert!(prior_jumps(&spec).is_err());
+    }
+}

@@ -37,7 +37,12 @@ hosts call the same Rust service routes:
    built-in metrics and edits up to eight custom metrics for that server.
    **SSH shell** opens the existing embedded terminal on the current server and
    pauses the monitor; closing that terminal resumes the same selection.
-   Closing the monitor stops polling but leaves sessions and transfers alone.
+   Closing the monitor normally stops polling but leaves sessions and transfers alone.
+   To continue polling while the display is closed, toggle **Continue monitoring
+   when closed**. This opt-in lasts only for the current page session and is off
+   after a reload. Approved custom metric commands also continue running; pause
+   monitoring first to stop them. The app must remain running and timers may be
+   suspended by the operating system.
 
 Shortcuts while the monitor has focus: `t` overview/detail, `n` next server,
 `m` compact GPU cards, `c` choose servers, `s` shell, `q` or Escape close.
@@ -82,7 +87,7 @@ Outage state is tracked per tab. The first failed poll starts an outage streak;
 crossing the configured threshold marks the server offline, logs an error, and
 can show a notice and beep. The next successful sample clears the streak, logs
 recovery and can show a recovery notice. Pausing a server suppresses its display
-as an outage; closing the monitor stops polling entirely.
+as an outage; closing the monitor stops polling unless the session-only continuation is enabled.
 
 GPU support:
 
@@ -113,8 +118,8 @@ reported as unsupported/disconnected. GPU coverage depends on the vendor CLI
 being installed and permitted for the logged-in user; permissions failures are
 shown as missing telemetry. The monitor reuses SSHBoss's existing saved-site
 proxy/tunnel support; OpenSSH import still does not resolve `ProxyJump` chains.
-There is no background polling after the display is closed and no separate
-credential store.
+Optional polling after the display is closed runs only in the existing app page,
+not as an operating-system background service. There is no separate credential store.
 
 ## Submarine parity
 
@@ -125,8 +130,8 @@ number/regex/text metrics, persisted monitor settings, per-server pause, and
 outage/recovery notices with optional beep cooldown. SSHBoss deliberately keeps
 its own safety model: it reuses already authenticated SSHBoss tabs and the normal
 host-key dialog instead of opening a second known-hosts-only SSH client, and it
-polls only while the shared display is open rather than running background
-per-node pollers after the display is closed.
+uses an opt-in, session-only continuation rather than persistent background
+per-node services.
 
 ## Validation
 

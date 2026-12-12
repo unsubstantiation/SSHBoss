@@ -171,6 +171,8 @@ pub struct SshConnectConfig {
     pub gssapi_provider: Option<Arc<tokio::sync::Mutex<Box<dyn GssapiTokenProvider>>>>,
     pub event_logger: Option<SshEventLogger>,
     pub proxy: Option<ProxyConfig>,
+    /// Ordered authenticated jumps preceding this SSH endpoint.
+    pub prior_hops: Vec<SshConnectConfig>,
     pub connect_timeout: Duration,
 }
 
@@ -200,6 +202,7 @@ impl Default for SshConnectConfig {
             gssapi_provider: None,
             event_logger: None,
             proxy: None,
+            prior_hops: Vec::new(),
             connect_timeout: Duration::from_secs(DEFAULT_SSH_TIMEOUT_SECS),
         }
     }
@@ -423,11 +426,15 @@ pub struct SshConnection {
     observed_fingerprint: String,
     timeout: Duration,
     direct_peer_ip: Option<std::net::IpAddr>,
+    jump_parents: Vec<SshConnection>,
 }
 
 impl SshConnection {
     /// Connects over TCP (or configured client proxy) and authenticates.
     pub async fn connect(cfg: &SshConnectConfig) -> Result<Self, ProtoError> {
+        if !cfg.prior_hops.is_empty() {
+            return Err(ProtoError::Transport("SSH jump chain must be opened through the tunnel connector.".to_string()));
+        }
         if cfg.request_gssapi || cfg.request_gssapi_kex {
             ensure_gssapi_available(cfg.request_gssapi_kex)?;
         }
@@ -469,6 +476,9 @@ impl SshConnection {
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
+        if !cfg.prior_hops.is_empty() {
+            return Err(ProtoError::Transport("SSH jump chain must be opened through the tunnel connector.".to_string()));
+        }
         if cfg.request_gssapi || cfg.request_gssapi_kex {
             ensure_gssapi_available(cfg.request_gssapi_kex)?;
         }
@@ -564,6 +574,7 @@ impl SshConnection {
             observed_fingerprint,
             timeout: cfg.connect_timeout.max(Duration::from_secs(1)),
             direct_peer_ip: None,
+            jump_parents: Vec::new(),
         })
     }
 
@@ -1102,7 +1113,20 @@ impl SshConnection {
             .unwrap_or(false)
     }
 
+    /// Keep the SSH transports used to reach this endpoint alive with it.
+    pub(crate) fn attach_jump_parents(&mut self, parents: Vec<SshConnection>) {
+        self.jump_parents = parents;
+    }
+
     pub async fn disconnect(&self) -> Result<(), ProtoError> {
+        let result = self.disconnect_current().await;
+        for parent in self.jump_parents.iter().rev() {
+            let _ = parent.disconnect_current().await;
+        }
+        result
+    }
+
+    async fn disconnect_current(&self) -> Result<(), ProtoError> {
         let guard = self.handle.lock().await;
         if guard.is_closed() {
             return Ok(());

@@ -196,6 +196,9 @@ pub struct ImportedSite {
     pub tunnel_username: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tunnel_private_key: Option<String>,
+    /// Serialized preceding jumps; empty pins require verification before use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tunnel_prior_hops: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_command: Option<String>,
 }

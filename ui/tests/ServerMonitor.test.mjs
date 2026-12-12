@@ -250,3 +250,56 @@ test('picker clears old saved sites while reloading and after a failed refresh',
   assert.ok(s.errors.length);
   s.monitor.dispose();
 });
+
+test('session opt-in continues polling when closed, but pause and disposal stop it', async () => {
+  let posts = 0, release;
+  const s = setup({ transport: { async post() {
+    posts++;
+    if (posts === 1) await new Promise(resolve => { release = resolve; });
+    return { success: true, samples: [sample(1)] };
+  } } });
+  await s.monitor.open();
+  s.root.querySelector('.monitor-picker-item input').click();
+  button(s.root, 'Monitor selected servers').click();
+  await flush(); await flush();
+  assert.equal(posts, 1);
+  const toggle = button(s.root, 'Continue monitoring when closed');
+  assert.equal(toggle.getAttribute('aria-pressed'), 'false');
+  toggle.click();
+  assert.equal(toggle.getAttribute('aria-pressed'), 'true');
+  s.monitor.close();
+  release(); await flush(); await flush();
+  await s.monitor.refresh();
+  assert.equal(posts, 2);
+  s.monitor.pause();
+  await s.monitor.refresh(); assert.equal(posts, 2);
+  s.monitor.dispose();
+  await s.monitor.refresh(); assert.equal(posts, 2);
+});
+
+test('closed-monitor continuation schedules polls until disabled on reopening', async () => {
+  let posts = 0;
+  const s = setup({ transport: {
+    async get(path) {
+      if (path === '/api/monitor/settings') return { success: true, document: { version: 1, hosts: {}, settings: {
+        interval_secs: 0.1, connect_timeout_secs: 10, poll_timeout_secs: 10,
+        outage_threshold: 3, notify_on_outage: true, beep_on_outage: false, beep_cooldown_secs: 10,
+      } } };
+      return { success: true, max_hosts: 32, tabs: [{ tab: 1, name: 'server', host: 'host', port: 22, protocol: 'ssh', site: null }], sites: [] };
+    },
+    async post() { posts++; return { success: true, samples: [sample(1)] }; },
+  } });
+  try {
+    await s.monitor.open(); s.root.querySelector('.monitor-picker-item input').click();
+    button(s.root, 'Monitor selected servers').click(); await flush(); await flush();
+    button(s.root, 'Continue monitoring when closed').click();
+    s.monitor.close(); const initial = posts;
+    await new Promise(resolve => setTimeout(resolve, 250));
+    assert.ok(posts > initial, 'timer continues sampling while display is closed');
+    await s.monitor.open(); await flush();
+    button(s.root, 'Continue monitoring when closed').click(); s.monitor.close();
+    const stopped = posts;
+    await new Promise(resolve => setTimeout(resolve, 250));
+    assert.equal(posts, stopped, 'closing without opt-in cancels the timer');
+  } finally { s.monitor.dispose(); }
+});

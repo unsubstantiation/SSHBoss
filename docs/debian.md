@@ -24,10 +24,15 @@ files without confirmation. The CI headless Weston smoke observes a configured
 and committed toplevel, not interactive rendering; package upgrade testing uses
 a synthetic same-payload version, not a historical release.
 
-The Linux portable release is built and smoke-tested on Debian 12 (Bookworm)
-against its glibc 2.36 runtime. It still requires the system WebKitGTK 4.1, GTK 3
-and other shared libraries; it is not a statically linked or self-contained
-package. The CI smoke creates and reopens a vault as an unprivileged user.
+The current CI workflow builds and smoke-tests a portable executable on Debian
+12 (Bookworm) against its glibc 2.36 runtime. This guarantee applies to that
+workflow's successfully built artifact, not automatically to older published
+releases: the v2026-12-6 Linux release predates the Debian 12 build and was
+built on Ubuntu 24.04. It may require a newer glibc than Debian 12 provides;
+that is a possible startup failure, not a confirmed diagnosis for every machine.
+The executable also requires system WebKitGTK 4.1, GTK 3 and other shared
+libraries; it is not a statically linked or self-contained package. The CI
+smoke creates and reopens a vault as an unprivileged user.
 A downloaded single-file artifact may lose its executable permission; run
 `chmod u+x sshboss-gui` before opening it. The executable and its vault belong
 in a user-writable, trusted directory, not a system-owned installation path.
@@ -42,5 +47,9 @@ sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0 libayatana-appindicator3-1 librs
 If launching from the file manager appears to do nothing, run the executable
 from a terminal in its directory to see loader and WebKit errors. Check the
 executable permission, available libraries and CPU architecture before changing
-vault permissions. Keep the existing vault and lock together; do not replace
+vault permissions. For a trusted executable, `ldd ./sshboss-gui.bin` reports
+missing shared libraries or an incompatible glibc; `uname -m` and
+`file ./sshboss-gui.bin` help identify architecture mismatches. The current published
+v2026-12-6 executable should not be assumed to be the newer Debian-built CI
+artifact. Keep the existing vault and lock together; do not replace
 an existing vault with an empty file or start the app as root.

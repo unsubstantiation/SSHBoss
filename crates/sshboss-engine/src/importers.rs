@@ -219,20 +219,25 @@ fn parse_proxy_jump_spec(raw: &str) -> Option<(Option<String>, String, Option<u1
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") || has_control_char(trimmed) {
         return None;
     }
-    // For comma-chained ProxyJump hops (`bastion1,bastion2`), use the final jump hop
-    // directly when single-hop tunnel settings are stored; reject multi-hop chains
-    // that cannot be represented faithfully by a single SSH jump tunnel.
+    // Multi-hop chains cannot be represented faithfully by a single jump tunnel.
     if trimmed.contains(',') {
         return None;
     }
     let (user_opt, host_port) = if let Some((u, rest)) = trimmed.rsplit_once('@') {
-        let u = u.trim();
-        ((!u.is_empty()).then(|| u.to_string()), rest.trim())
+        // A malformed authority must not be reinterpreted as another host or
+        // as the current user: that can change the route the user requested.
+        if u.is_empty() || u.contains('@') || u.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return None;
+        }
+        (Some(u.to_string()), rest)
     } else {
         (None, trimmed)
     };
     let (host, port_opt) = if let Some(rest) = host_port.strip_prefix('[') {
         if let Some((ipv6, tail)) = rest.split_once(']') {
+            if ipv6.parse::<std::net::Ipv6Addr>().is_err() {
+                return None;
+            }
             let port = if let Some(p_str) = tail.strip_prefix(':') {
                 Some(p_str.parse::<u16>().ok().filter(|p| *p > 0)?)
             } else if tail.is_empty() {
@@ -249,9 +254,15 @@ fn parse_proxy_jump_spec(raw: &str) -> Option<(Option<String>, String, Option<u1
         let p = p_str.parse::<u16>().ok().filter(|p| *p > 0)?;
         (h.trim().to_string(), Some(p))
     } else {
+        // Multiple unbracketed colons are valid only as a bare IPv6 address;
+        // do not mistake an invalid authority for a different jump target.
+        if host_port.contains(':') && host_port.parse::<std::net::Ipv6Addr>().is_err() {
+            return None;
+        }
         (host_port.to_string(), None)
     };
-    if host.is_empty() {
+    if host.is_empty() || host == "*" || host.chars().any(|c|
+        c.is_whitespace() || c.is_control() || matches!(c, '@' | '/' | '\\' | '?' | '#' | '*')) {
         return None;
     }
     Some((user_opt, host, port_opt))
@@ -261,7 +272,7 @@ fn parse_proxy_jump_spec(raw: &str) -> Option<(Option<String>, String, Option<u1
 /// expanding multi-alias `Host` blocks, `ProxyJump`, `ProxyCommand` (`%h`/`%p`/`%r`),
 /// and safe `Include` files under `home_dir`, while skipping wildcard hosts and `Match` blocks.
 pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport {
-    #[derive(Default)]
+    #[derive(Clone, Default)]
     struct PendingBlock {
         aliases: Vec<String>,
         hostname: Option<String>,
@@ -276,6 +287,10 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
         blk: Option<PendingBlock>,
         home_dir: Option<&Path>,
         out: &mut ImportReport,
+        aliases: &[ImportedSite],
+        declared: &std::collections::HashSet<String>,
+        routed: &std::collections::HashSet<String>,
+        nested_jumps: &std::collections::HashMap<String, Option<String>>,
     ) {
         let Some(block) = blk else { return };
         for alias in block.aliases {
@@ -328,32 +343,91 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
                     }
                 }
             }
+            // OpenSSH applies the first of ProxyJump and ProxyCommand. This
+            // parser does not preserve directive ordering, so importing both
+            // would risk using a different route from the source configuration.
+            if block.proxy_jump.as_deref().is_some_and(|v| !v.trim().is_empty())
+                && block.proxy_command.as_deref().is_some_and(|v| !v.trim().is_empty()) {
+                out.skipped.push(SkippedImportEntry {
+                    label: alias,
+                    reason: "Both ProxyJump and ProxyCommand are set; their effective order cannot be imported safely".to_string(),
+                });
+                continue;
+            }
             let mut tunnel_host = None;
             let mut tunnel_port = None;
             let mut tunnel_username = None;
             let mut tunnel_private_key = None;
+            let mut tunnel_prior_hops = None;
             if let Some(ref pj) = block.proxy_jump {
                 if !pj.trim().eq_ignore_ascii_case("none") && !pj.trim().is_empty() {
-                    if let Some((pj_user, pj_host, pj_port)) = parse_proxy_jump_spec(pj) {
-                        // Resolve against an already-imported Host alias if ProxyJump names one.
-                        if let Some(jump_site) = out.imported.iter().find(|s| s.name == pj_host) {
-                            tunnel_host = Some(jump_site.host.clone());
-                            tunnel_port = Some(pj_port.unwrap_or(jump_site.port));
-                            let eff_u = pj_user.unwrap_or_else(|| jump_site.username.clone());
-                            if !eff_u.is_empty() {
-                                tunnel_username = Some(eff_u);
-                            }
-                            tunnel_private_key = jump_site.private_key.clone();
-                        } else {
-                            tunnel_host = Some(pj_host);
-                            tunnel_port = Some(pj_port.unwrap_or(22));
-                            tunnel_username = pj_user;
+                    let mut parts: Vec<String> = pj.split(',').map(str::to_owned).collect();
+                    let mut expanded_aliases = std::collections::HashSet::new();
+                    let mut expansion_error = false;
+                    // A single jump alias may itself declare ProxyJump. Resolve
+                    // this chain backwards; cycles or ambiguous/proxy-command
+                    // aliases remain rejected. For an explicit list, do not
+                    // reinterpret the per-host routes selected by `-J`.
+                    if parts.len() == 1 {
+                        loop {
+                            let Some((_, host, _)) = parse_proxy_jump_spec(&parts[0]) else { break };
+                            let alias_name = host.to_ascii_lowercase();
+                            if !routed.contains(&alias_name) { break; }
+                            if !expanded_aliases.insert(alias_name.clone()) { expansion_error = true; break; }
+                            let Some(Some(route)) = nested_jumps.get(&alias_name) else { expansion_error = true; break };
+                            if route.contains(',') || parts.len() >= 8 { expansion_error = true; break; }
+                            parts.insert(0, route.clone());
                         }
-                    } else {
-                        out.skipped.push(SkippedImportEntry {
-                            label: format!("{alias} (ProxyJump {pj})"),
-                            reason: "Unsupported multi-hop or malformed ProxyJump".to_string(),
-                        });
+                    }
+                    if parts.len() > 8 {
+                        out.skipped.push(SkippedImportEntry { label: format!("{alias} (ProxyJump {pj})"),
+                            reason: "At most eight SSH jumps can be imported".to_string() });
+                        continue;
+                    }
+                    let mut resolved = Vec::with_capacity(parts.len());
+                    let mut route_error = expansion_error.then_some("Nested ProxyJump is cyclic, ambiguous or exceeds the supported chain length");
+                    for part in &parts {
+                        let Some((user, jump_host, port)) = parse_proxy_jump_spec(part) else {
+                            route_error = Some("Malformed ProxyJump; site not imported");
+                            break;
+                        };
+                        let alias_name = jump_host.to_ascii_lowercase();
+                        if routed.contains(&alias_name) && !expanded_aliases.contains(&alias_name) {
+                            route_error = Some("Jump alias itself requires a proxy or jump host; this route cannot be imported safely");
+                            break;
+                        }
+                        if let Some(site) = aliases.iter().find(|s| s.name.eq_ignore_ascii_case(&jump_host)) {
+                            resolved.push((site.host.clone(), port.unwrap_or(site.port),
+                                user.unwrap_or_else(|| site.username.clone()), site.private_key.clone()));
+                        } else if declared.contains(&alias_name) {
+                            route_error = Some("Jump alias has invalid or unavailable settings; site not imported");
+                            break;
+                        } else {
+                            resolved.push((jump_host, port.unwrap_or(22), user.unwrap_or_default(), None));
+                        }
+                    }
+                    if let Some(reason) = route_error {
+                        out.skipped.push(SkippedImportEntry { label: format!("{alias} (ProxyJump {pj})"), reason: reason.to_string() });
+                        continue;
+                    }
+                    if let Some((last_host, last_port, last_user, last_key)) = resolved.pop() {
+                        tunnel_host = Some(last_host);
+                        tunnel_port = Some(last_port);
+                        if !last_user.is_empty() { tunnel_username = Some(last_user); }
+                        tunnel_private_key = last_key;
+                    }
+                    if !resolved.is_empty() {
+                        // OpenSSH config does not contain verified host-key pins.
+                        // Persist an explicitly incomplete chain: connection is
+                        // refused until the user supplies each verified pin.
+                        let user_default = sshboss_platform::terminal::current_username();
+                        let preceding: Vec<_> = resolved.into_iter().map(|(host, port, user, key)| {
+                            let mut hop = serde_json::json!({"host": host, "port": port,
+                                "username": if user.is_empty() { user_default.clone() } else { user }, "hostkey": ""});
+                            if let Some(path) = key { hop["keyfile"] = serde_json::json!(path); }
+                            hop
+                        }).collect();
+                        tunnel_prior_hops = Some(serde_json::to_string(&preceding).expect("JSON values serialize"));
                     }
                 }
             }
@@ -382,6 +456,7 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
                 tunnel_port,
                 tunnel_username,
                 tunnel_private_key,
+                tunnel_prior_hops,
                 proxy_command,
             });
         }
@@ -393,6 +468,9 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
         depth: usize,
         included_budget: &mut usize,
         current: &mut Option<PendingBlock>,
+        blocks: &mut Vec<PendingBlock>,
+        ignored_scope: &mut bool,
+        unknown_route: &mut bool,
         report: &mut ImportReport,
     ) {
         for raw_line in text.lines() {
@@ -426,7 +504,7 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
 
             match key.as_str() {
                 "host" => {
-                    flush_block(current.take(), home_dir, report);
+                    if let Some(block) = current.take() { blocks.push(block); }
                     let mut plain = Vec::new();
                     let mut skipped_patterns = Vec::new();
                     for tok in &val_tokens {
@@ -436,6 +514,7 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
                             plain.push(tok.clone());
                         }
                     }
+                    *ignored_scope = !skipped_patterns.is_empty();
                     if !skipped_patterns.is_empty() {
                         report.skipped.push(SkippedImportEntry {
                             label: skipped_patterns.join(" "),
@@ -450,7 +529,8 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
                     }
                 }
                 "match" => {
-                    flush_block(current.take(), home_dir, report);
+                    *ignored_scope = true;
+                    if let Some(block) = current.take() { blocks.push(block); }
                     report.skipped.push(SkippedImportEntry {
                         label: format!("Match {}", val_tokens.join(" ")),
                         reason: "Conditional Match blocks are not supported".to_string(),
@@ -468,6 +548,9 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
                                     depth + 1,
                                     included_budget,
                                     current,
+                                    blocks,
+                                    ignored_scope,
+                                    unknown_route,
                                     report,
                                 );
                             }
@@ -502,12 +585,18 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
                     }
                 }
                 "proxyjump" => {
+                    if *ignored_scope && !val_tokens.join(" ").trim().eq_ignore_ascii_case("none") {
+                        *unknown_route = true;
+                    }
                     if let Some(blk) = current.as_mut() {
                         blk.proxy_jump
                             .get_or_insert_with(|| val_tokens.join(" "));
                     }
                 }
                 "proxycommand" => {
+                    if *ignored_scope && !val_tokens.join(" ").trim().eq_ignore_ascii_case("none") {
+                        *unknown_route = true;
+                    }
                     if let Some(blk) = current.as_mut() {
                         blk.proxy_command
                             .get_or_insert_with(|| val_tokens.join(" "));
@@ -521,15 +610,58 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
     let mut report = ImportReport::default();
     let mut current: Option<PendingBlock> = None;
     let mut included_budget = 0usize;
+    let mut blocks = Vec::new();
+    let mut ignored_scope = true;
+    let mut unknown_route = false;
     parse_text_recursive(
         text,
         home_dir,
         0,
         &mut included_budget,
         &mut current,
+        &mut blocks,
+        &mut ignored_scope,
+        &mut unknown_route,
         &mut report,
     );
-    flush_block(current, home_dir, &mut report);
+    if let Some(block) = current { blocks.push(block); }
+    if unknown_route {
+        report.skipped.push(SkippedImportEntry {
+            label: "OpenSSH configuration".to_string(),
+            reason: "A global, wildcard or Match proxy route cannot be applied safely; no sites imported".to_string(),
+        });
+        return report;
+    }
+
+    // A first pass builds an order-independent alias index. Never fall back to
+    // literal DNS when a declared alias was invalid or needs another route.
+    let mut declared = std::collections::HashSet::new();
+    let mut routed = std::collections::HashSet::new();
+    let mut nested_jumps: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
+    for block in &blocks {
+        let has_route = [&block.proxy_jump, &block.proxy_command].iter().any(|value| {
+            value.as_deref().is_some_and(|v| !v.trim().is_empty() && !v.trim().eq_ignore_ascii_case("none"))
+        });
+        for alias in &block.aliases {
+            let name = alias.to_ascii_lowercase();
+            let unique = declared.insert(name.clone());
+            let nested = if unique && block.proxy_command.is_none() {
+                block.proxy_jump.as_ref().filter(|v| !v.trim().is_empty() && !v.trim().eq_ignore_ascii_case("none")).cloned()
+            } else { None };
+            nested_jumps.insert(name.clone(), nested);
+            if has_route { routed.insert(name); }
+        }
+    }
+    let mut index = ImportReport::default();
+    for block in &blocks {
+        let mut base = block.clone();
+        base.proxy_jump = None;
+        base.proxy_command = None;
+        flush_block(Some(base), home_dir, &mut index, &[], &declared, &routed, &nested_jumps);
+    }
+    for block in blocks {
+        flush_block(Some(block), home_dir, &mut report, &index.imported, &declared, &routed, &nested_jumps);
+    }
     report
 }
 
@@ -734,6 +866,7 @@ pub fn parse_filezilla_xml(text: &str) -> Result<ImportReport, String> {
             tunnel_port: None,
             tunnel_username: None,
             tunnel_private_key: None,
+            tunnel_prior_hops: None,
             proxy_command: None,
         });
     }
@@ -967,6 +1100,7 @@ fn flush_putty_block(blk: Option<PuttyBlock>, report: &mut ImportReport) {
         tunnel_port: None,
         tunnel_username: None,
         tunnel_private_key: None,
+        tunnel_prior_hops: None,
         proxy_command,
     });
 }
@@ -1316,6 +1450,7 @@ pub fn parse_rclone_config(text: &str, home_dir: Option<&Path>) -> Result<Import
                     tunnel_port: None,
                     tunnel_username: None,
                     tunnel_private_key: None,
+                    tunnel_prior_hops: None,
                     proxy_command: None,
                 });
             }
@@ -1350,6 +1485,7 @@ pub fn parse_rclone_config(text: &str, home_dir: Option<&Path>) -> Result<Import
                     tunnel_port: None,
                     tunnel_username: None,
                     tunnel_private_key: None,
+                    tunnel_prior_hops: None,
                     proxy_command: None,
                 });
             }
@@ -1659,6 +1795,7 @@ fn flush_ini_session_block(
         tunnel_port,
         tunnel_username,
         tunnel_private_key,
+        tunnel_prior_hops: None,
         proxy_command: None,
     });
 }
@@ -1765,23 +1902,140 @@ mod tests {
               User deploy\n\
               Port 2222\n\
               ProxyJump bastion\n\
+            Host via-command\n\
+              HostName command.internal.example\n\
               ProxyCommand ssh -W %h:%p gateway.example\n";
         let report = parse_openssh_config(cfg, Some(home));
         assert!(report.skipped.is_empty(), "{:?}", report.skipped);
-        assert_eq!(report.imported.len(), 3);
+        assert_eq!(report.imported.len(), 4);
         assert_eq!(report.imported[0].name, "bastion");
         let app_a = report.imported.iter().find(|s| s.name == "app-a").unwrap();
         assert_eq!(app_a.host, "app-a.internal.example");
         assert_eq!(app_a.tunnel_host.as_deref(), Some("203.0.113.5"));
         assert_eq!(app_a.tunnel_port, Some(2200));
         assert_eq!(app_a.tunnel_username.as_deref(), Some("jump"));
+        let command = report.imported.iter().find(|s| s.name == "via-command").unwrap();
         assert_eq!(
-            app_a.proxy_command.as_deref(),
-            Some("ssh -W app-a.internal.example:2222 gateway.example")
+            command.proxy_command.as_deref(),
+            Some("ssh -W command.internal.example:22 gateway.example")
         );
         let app_b = report.imported.iter().find(|s| s.name == "app-b").unwrap();
         assert_eq!(app_b.host, "app-b.internal.example");
         assert_eq!(app_b.tunnel_host.as_deref(), Some("203.0.113.5"));
+    }
+
+    #[test]
+    fn openssh_import_rejects_malformed_jump_authorities() {
+        for jump in ["@bastion", "alice@@bastion", "bastion/path", "bastion?query", "*", "host:22:extra", "[not-ipv6]:22"] {
+            let config = format!("Host app\n HostName private.example\n ProxyJump {jump}\n");
+            let report = parse_openssh_config(&config, None);
+            assert!(report.imported.is_empty(), "{jump}");
+            assert!(report.skipped.iter().any(|entry| entry.label.starts_with("app ")), "{jump}");
+        }
+        assert!(parse_proxy_jump_spec("alice@[2001:db8::1]:2222").is_some());
+    }
+
+    #[test]
+    fn openssh_import_rejects_ambiguous_proxy_directive_order() {
+        for (jump, command) in [("gateway", "ssh -W %h:%p relay"), ("none", "ssh -W %h:%p relay"), ("gateway", "none")] {
+            let config = format!("Host app\n ProxyJump {jump}\n ProxyCommand {command}\n");
+            let report = parse_openssh_config(&config, None);
+            assert!(report.imported.is_empty());
+            assert!(report.skipped.iter().any(|entry| entry.reason.contains("effective order")));
+        }
+    }
+
+    #[test]
+    fn openssh_import_does_not_silently_drop_unrepresentable_jump_routes() {
+        let config = "Host first\n  HostName first.example\n\
+                      Host second\n  HostName second.example\n  ProxyJump first\n\
+                      Host chained\n  HostName private.example\n  ProxyJump second\n\
+                      Host explicit\n  HostName private.example\n  ProxyJump first,second\n";
+        let report = parse_openssh_config(config, None);
+        assert!(report.imported.iter().any(|site| site.name == "second" && site.tunnel_host.as_deref() == Some("first.example")));
+        let chained = report.imported.iter().find(|site| site.name == "chained").unwrap();
+        assert_eq!(chained.tunnel_host.as_deref(), Some("second.example"));
+        let hops: serde_json::Value = serde_json::from_str(chained.tunnel_prior_hops.as_deref().unwrap()).unwrap();
+        assert_eq!(hops[0]["host"], "first.example");
+        assert_eq!(hops[0]["hostkey"], "");
+        assert!(!report.imported.iter().any(|site| site.name == "explicit"));
+        assert!(report.skipped.iter().any(|entry| entry.label.starts_with("explicit ")));
+    }
+
+    #[test]
+    fn openssh_explicit_chain_preserves_order_and_requires_verified_pins() {
+        let config = "Host app\n HostName private.example\n ProxyJump alice@first:2201,bob@SECOND:2202\n\
+                      Host first\n HostName first.example\n\
+                      Host second\n HostName second.example\n";
+        let report = parse_openssh_config(config, None);
+        let app = report.imported.iter().find(|site| site.name == "app").unwrap();
+        assert_eq!(app.tunnel_host.as_deref(), Some("second.example"));
+        assert_eq!(app.tunnel_port, Some(2202));
+        assert_eq!(app.tunnel_username.as_deref(), Some("bob"));
+        let hops: serde_json::Value = serde_json::from_str(app.tunnel_prior_hops.as_deref().unwrap()).unwrap();
+        assert_eq!(hops[0]["host"], "first.example");
+        assert_eq!(hops[0]["port"], 2201);
+        assert_eq!(hops[0]["username"], "alice");
+        assert_eq!(hops[0]["hostkey"], "", "imported keys must not be implicitly trusted");
+        let config = "Host app\n ProxyJump first,second\nHost first\n IdentityFile ~/.ssh/key\nHost second\n";
+        let report = parse_openssh_config(config, None);
+        let app = report.imported.iter().find(|site| site.name == "app").unwrap();
+        let hops: serde_json::Value = serde_json::from_str(app.tunnel_prior_hops.as_deref().unwrap()).unwrap();
+        assert!(hops[0]["keyfile"].as_str().unwrap().ends_with(".ssh/key"));
+    }
+
+    #[test]
+    fn openssh_nested_jump_cycles_and_proxy_commands_are_not_bypassed() {
+        let config = "Host app\n ProxyJump second\nHost second\n HostName second.example\n ProxyJump first\n\
+                      Host first\n HostName first.example\n ProxyJump outer\nHost outer\n HostName outer.example\n\
+                      Host cycle-a\n ProxyJump cycle-b\nHost cycle-b\n ProxyJump cycle-a\n\
+                      Host bad\n ProxyJump proxied\nHost proxied\n ProxyCommand ssh -W %h:%p relay\n";
+        let report = parse_openssh_config(config, None);
+        let app = report.imported.iter().find(|site| site.name == "app").unwrap();
+        let hops: serde_json::Value = serde_json::from_str(app.tunnel_prior_hops.as_deref().unwrap()).unwrap();
+        assert_eq!(hops[0]["host"], "outer.example");
+        assert_eq!(hops[1]["host"], "first.example");
+        assert_eq!(app.tunnel_host.as_deref(), Some("second.example"));
+        for name in ["cycle-a", "cycle-b", "bad"] {
+            assert!(!report.imported.iter().any(|site| site.name == name), "{name}");
+        }
+    }
+
+    #[test]
+    fn openssh_import_resolves_forward_jumps_and_rejects_unusable_aliases() {
+        let config = "Host app\n HostName private.example\n ProxyJump deploy@BASTION:2223\n\
+                      Host bad-app\n ProxyJump broken\n\
+                      Host nested-app\n ProxyJump nested\n\
+                      Host cycle\n ProxyJump cycle\n\
+                      Host bastion\n HostName bastion.example\n User other\n Port 2200\n\
+                      Host broken\n Port nope\n\
+                      Host nested\n ProxyJump bastion\n";
+        let report = parse_openssh_config(config, None);
+        let app = report.imported.iter().find(|site| site.name == "app").unwrap();
+        assert_eq!(app.tunnel_host.as_deref(), Some("bastion.example"));
+        assert_eq!(app.tunnel_port, Some(2223));
+        assert_eq!(app.tunnel_username.as_deref(), Some("deploy"));
+        let nested = report.imported.iter().find(|site| site.name == "nested-app").unwrap();
+        let nested_hops: serde_json::Value = serde_json::from_str(nested.tunnel_prior_hops.as_deref().unwrap()).unwrap();
+        assert_eq!(nested_hops[0]["host"], "bastion.example");
+        for name in ["bad-app", "cycle"] {
+            assert!(!report.imported.iter().any(|site| site.name == name), "{name}");
+            assert!(report.skipped.iter().any(|entry| entry.label.starts_with(&format!("{name} "))), "{name}");
+        }
+    }
+
+    #[test]
+    fn openssh_import_refuses_ignored_scope_with_proxy_route() {
+        for prefix in ["Host *", "Match host *.internal", "Host * special"] {
+            let config = format!("{prefix}\n ProxyJump gateway\n Host app\n HostName private.example\n");
+            let report = parse_openssh_config(&config, None);
+            assert!(report.imported.is_empty(), "{prefix}");
+            assert!(report.skipped.iter().any(|entry| entry.reason.contains("no sites imported")));
+        }
+        let config = "ProxyCommand ssh -W %h:%p gateway\nHost app\n HostName private.example\n";
+        assert!(parse_openssh_config(config, None).imported.is_empty());
+        let harmless = "Host *\n ProxyJump none\nHost app\n HostName private.example\n";
+        assert!(parse_openssh_config(harmless, None).imported.iter().any(|site| site.name == "app"));
     }
 
     #[test]

@@ -621,10 +621,13 @@ fn container_session_staging_commits_atomically() {
     let mut site = StoredSite::new("site", ProtocolScheme::Sftp, "example.test");
     site.private_key = Some(key_path.to_string_lossy().into_owned());
     site.tunnel.keyfile = site.private_key.clone();
+    site.extra_fields.insert("tunnel_prior_hops".into(), json!([{"host":"jump", "keyfile":key_path.to_string_lossy()}]).to_string());
     let mut staged = Vec::new();
     stage_session_ssh_keys(&mut site, &mut staged).unwrap();
     assert_eq!(staged.len(), 1);
     assert_eq!(site.private_key, site.tunnel.keyfile);
+    let jump_keys = sshboss_engine::jump_keys::jump_keyfiles(&site.extra_fields["tunnel_prior_hops"]).unwrap();
+    assert_eq!(Some(jump_keys[0].as_str()), site.private_key.as_deref());
     let id = staged[0].id.clone();
     let mut store = SessionStore::new();
     site.extra_fields.insert("tls_certificate_key_file".into(), "vaulttls://22222222222222222222222222222222".into());
@@ -633,7 +636,7 @@ fn container_session_staging_commits_atomically() {
     let before = std::fs::read(&path).unwrap();
     assert!(store.save_with_materials(dir.path(), &bridge, &materials).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), before);
-    site.extra_fields.clear();
+    site.extra_fields.remove("tls_certificate_key_file");
     store.upsert(site);
     store.save_with_materials(dir.path(), &bridge, &materials).unwrap();
     assert_eq!(bridge.read_ssh_key(&id).unwrap().as_slice(), b"private ssh material");
@@ -658,8 +661,12 @@ fn container_key_materialization_uses_container_and_cleans_stages() {
     bridge.save_sessions_with_materials(&SessionStore::new(), &[key], &[tls], &[]).unwrap();
     let mut spec = sshboss_engine::url_and_raw::ParsedSiteSpec::default();
     spec.session.keyfile = Some(format!("vaultkey://{ssh_id}"));
+    spec.raw_fields.insert("tunnel_prior_hops".into(), json!([{"host":"jump", "keyfile":format!("vaultkey://{ssh_id}")}]).to_string());
     spec.raw_fields.insert("tls_certificate_key_file".into(), format!("vaulttls://{tls_id}"));
     let staged = materialize_vault_key_paths(&mut spec, dir.path(), &bridge).unwrap();
+    let hop_keys = sshboss_engine::jump_keys::jump_keyfiles(&spec.raw_fields["tunnel_prior_hops"]).unwrap();
+    let hop_path = PathBuf::from(&hop_keys[0]);
+    assert_eq!(std::fs::read(&hop_path).unwrap(), b"private SSH material");
     let ssh_path = PathBuf::from(spec.session.keyfile.as_ref().unwrap());
     let pub_path = PathBuf::from(format!("{}.pub", ssh_path.display()));
     let tls_path = PathBuf::from(spec.raw_fields.get("tls_certificate_key_file").unwrap());
@@ -668,10 +675,13 @@ fn container_key_materialization_uses_container_and_cleans_stages() {
     assert_eq!(std::fs::read(&tls_path).unwrap(), b"private TLS material");
     assert!(!dir.path().join("keys").exists());
     drop(staged);
-    assert!(!ssh_path.exists() && !pub_path.exists() && !tls_path.exists());
+    assert!(!ssh_path.exists() && !pub_path.exists() && !tls_path.exists() && !hop_path.exists());
     let mut missing = sshboss_engine::url_and_raw::ParsedSiteSpec::default();
     missing.session.keyfile = Some("vaultkey://ffffffffffffffffffffffffffffffff".into());
     assert!(materialize_vault_key_paths(&mut missing, dir.path(), &bridge).is_err());
+    let mut missing_hop = sshboss_engine::url_and_raw::ParsedSiteSpec::default();
+    missing_hop.raw_fields.insert("tunnel_prior_hops".into(), json!([{"host":"jump", "keyfile":"vaultkey://ffffffffffffffffffffffffffffffff"}]).to_string());
+    assert!(materialize_vault_key_paths(&mut missing_hop, dir.path(), &bridge).is_err(), "missing hop material must not be ignored");
     bridge.lock().unwrap();
     let mut locked = sshboss_engine::url_and_raw::ParsedSiteSpec::default();
     locked.session.keyfile = Some(format!("vaultkey://{ssh_id}"));
@@ -2349,6 +2359,61 @@ fn openssh_import_skips_unsupported_patterns_and_protects_selected_private_key()
 }
 
 #[test]
+fn openssh_explicit_chain_import_requires_pins_before_connection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let service = CommanderService::new(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    unlock_for_test(&service);
+    let config = "Host prod\n HostName target.example\n ProxyJump alice@first.example,bob@second.example\n";
+    let scan = service.dispatch(ApiEnvelope { method: "POST".into(), path: "/api/sessions/import".into(),
+        body: json!({"source":"openssh", "file_name":"config", "content":config, "scan_only":true}) });
+    assert_eq!(scan.status, 200, "{}", scan.payload);
+    assert_eq!(scan.payload["sources"][0]["entries"][0]["needs_jump_hostkeys"], true);
+    let fingerprint = scan.payload["sources"][0]["fingerprint"].as_str().unwrap();
+    let imported = service.dispatch(ApiEnvelope { method: "POST".into(), path: "/api/sessions/import".into(),
+        body: json!({"source":"openssh", "file_name":"config", "content":config, "fingerprint":fingerprint, "names":["prod"]}) });
+    assert_eq!(imported.status, 200, "{}", imported.payload);
+    let store = SessionStore::load_from_dir(tmp.path(), service.secret_vault.as_ref()).unwrap();
+    let site = store.find("prod").unwrap();
+    assert_eq!(site.tunnel.host, "second.example");
+    let mut spec = sshboss_engine::url_and_raw::site_spec_from_stored(site).unwrap();
+    assert!(sshboss_engine::url_and_raw::validate_ssh_gssapi_policy(&spec).is_err(), "an unverified hop must block dialing");
+    let mut hops: Value = serde_json::from_str(&spec.raw_fields["tunnel_prior_hops"]).unwrap();
+    hops[0]["hostkey"] = json!("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+    spec.raw_fields.insert("tunnel_prior_hops".into(), hops.to_string());
+    assert!(sshboss_engine::url_and_raw::validate_ssh_gssapi_policy(&spec).is_ok(), "a configured pin permits the normal host-key check");
+}
+
+#[test]
+fn openssh_chain_identity_is_staged_only_for_local_config() {
+    let tmp = tempfile::tempdir().unwrap();
+    let service = CommanderService::new(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    unlock_for_test(&service);
+    let key_path = tmp.path().join("jump-key");
+    std::fs::write(&key_path, "test private key").unwrap();
+    let config_text = format!("Host app\n ProxyJump first,second\nHost first\n IdentityFile {}\nHost second\n", key_path.display());
+    let config_path = tmp.path().join("sshconfig");
+    std::fs::write(&config_path, &config_text).unwrap();
+    let path = config_path.to_string_lossy().into_owned();
+    let scan = service.dispatch(ApiEnvelope { method:"GET".into(), path:format!("/api/sessions/import?source=openssh&path={path}"), body:json!({}) });
+    assert_eq!(scan.status, 200, "{}", scan.payload);
+    let fingerprint = scan.payload["sources"][0]["fingerprint"].as_str().unwrap();
+    let imported = service.dispatch(ApiEnvelope { method:"POST".into(), path:"/api/sessions/import".into(),
+        body:json!({"source":"openssh", "path":path, "names":["app"], "fingerprint":fingerprint}) });
+    assert_eq!(imported.status, 200, "{}", imported.payload);
+    let store = SessionStore::load_from_dir(tmp.path(), service.secret_vault.as_ref()).unwrap();
+    let keys = sshboss_engine::jump_keys::jump_keyfiles(&store.find("app").unwrap().extra_fields["tunnel_prior_hops"]).unwrap();
+    assert!(keys[0].starts_with("vaultkey://"));
+    let uploaded_scan = service.dispatch(ApiEnvelope { method:"POST".into(), path:"/api/sessions/import".into(),
+        body:json!({"source":"openssh", "file_name":"config", "content":config_text, "scan_only":true}) });
+    assert_eq!(uploaded_scan.payload["sources"][0]["entries"][0]["has_external_jump_key"], true);
+    let uploaded_fp = uploaded_scan.payload["sources"][0]["fingerprint"].as_str().unwrap();
+    let uploaded = service.dispatch(ApiEnvelope { method:"POST".into(), path:"/api/sessions/import".into(),
+        body:json!({"source":"openssh", "file_name":"config", "content":config_text, "fingerprint":uploaded_fp, "names":["app"], "overwrite":true}) });
+    assert_eq!(uploaded.status, 400, "{}", uploaded.payload);
+    assert!(uploaded.payload["error"].as_str().unwrap().contains("preceding jump"));
+}
+
+#[test]
 fn session_import_uploaded_content_scans_imports_and_omits_external_host_keys() {
     let tmp = tempfile::tempdir().unwrap();
     let service = CommanderService::new(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
@@ -2560,6 +2625,16 @@ fn vault_key_deletion_requires_unlock_and_confirmation_and_keeps_saved_sites() {
     let sessions = service.dispatch(request("GET", "/api/sessions", json!({})));
     assert_eq!(sessions.payload["sessions"][0]["private_key"], reference);
     assert_eq!(service.dispatch(request("POST", "/api/sessions/delete", json!({"name":"uses-key"}))).status, 200);
+    let hops = json!([{"host":"first.example", "port":22, "username":"alice", "hostkey":"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "keyfile":reference}]).to_string();
+    let saved = service.dispatch(request("POST", "/api/sessions/save", json!({"name":"uses-hop-key", "session": {
+        "protocol":"sftp", "host":"example.test", "username":"user", "tunnel_enabled":true,
+        "tunnel_host":"last.example", "tunnel_prior_hops":hops
+    }})));
+    assert_eq!(saved.status, 200, "{}", saved.payload);
+    let blocked = service.dispatch(request("POST", "/api/vault/keys/delete", json!({"reference":reference,"confirm":true})));
+    assert_eq!(blocked.status, 409, "{}", blocked.payload);
+    assert!(blocked.payload["error"].as_str().unwrap().contains("uses-hop-key"));
+    assert_eq!(service.dispatch(request("POST", "/api/sessions/delete", json!({"name":"uses-hop-key"}))).status, 200);
     let deleted = service.dispatch(request("POST", "/api/vault/keys/delete", json!({"reference":reference,"confirm":true})));
     assert_eq!(deleted.status, 200, "{}", deleted.payload);
     assert!(!key.exists() && !label.exists() && !public.exists());

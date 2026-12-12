@@ -16,8 +16,11 @@ server. Do not enable it for an untrusted server. `LogicalHostName` changes the
 service principal host without changing the network destination. GSSAPI key
 exchange is not implemented and requests fail closed.
 
-Destination GSSAPI settings do not enable GSSAPI authentication or delegation
-to a jump host. Verify host keys independently, including the jump host's key.
+Destination GSSAPI settings do not enable authentication or delegation to a
+jump host. The tunnel section offers separate, default-off authentication and
+delegation controls and an optional service name for that hop. Delegation can
+expose credentials to the jump host; use it only when explicitly trusted.
+Verify host keys independently, including the jump host's key.
 The SSH config importers do not import GSSAPI delegation settings. Consult
 [SSH jump hosts](ssh-tunnels.md) and
 [authentication and IPC security](authentication-ipc-security.md) for the

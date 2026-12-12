@@ -195,6 +195,15 @@ impl Document {
             if record.public_key.is_empty() || record.public_key.len() > MAX_METADATA_BYTES { return Err("Invalid public key size".into()); }
         }
         for site in sessions.sites() {
+            if let Some(raw) = site.extra_fields.get("tunnel_prior_hops") {
+                for path in crate::jump_keys::jump_keyfiles(raw)? {
+                    if let Some(id) = path.strip_prefix("vaultkey://") {
+                        if !vault_keys::valid_id(id) || !ids.contains(&id.to_ascii_lowercase()) {
+                            return Err(format!("Session '{}' references a missing preceding-jump SSH key", site.name));
+                        }
+                    }
+                }
+            }
             for value in [site.private_key.as_deref(), site.tunnel.keyfile.as_deref()].into_iter().flatten() {
                 if let Some(id) = value.strip_prefix("vaultkey://") {
                     if !vault_keys::valid_id(id) || !ids.contains(&id.to_ascii_lowercase()) {

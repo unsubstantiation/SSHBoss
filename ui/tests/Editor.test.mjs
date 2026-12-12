@@ -117,3 +117,18 @@ test('keyboard shortcuts open replace and go-to-line without breaking read-only'
   readOnly.destroy();
   dom.window.close();
 });
+
+test('bundled language completion combines HTML suggestions with document words without network access', async () => {
+  const dom = createEditorWindow();
+  const host = dom.window.document.getElementById('host');
+  let requests = 0;
+  dom.window.fetch = () => { requests++; throw new Error('unexpected network request'); };
+  const editor = dom.window.SSHBossEditor.mount(host, { value: '<di', languagePath: 'index.html' });
+  const content = host.querySelector('.cm-content');
+  content.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+  content.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: ' ', code: 'Space', ctrlKey: true, bubbles: true }));
+  await new Promise(resolve => setTimeout(resolve, 250));
+  assert.match(host.querySelector('.cm-tooltip-autocomplete')?.textContent || '', /div/);
+  assert.equal(requests, 0);
+  editor.destroy(); dom.window.close();
+});

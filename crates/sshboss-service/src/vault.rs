@@ -298,10 +298,20 @@ impl CommanderService {
             Ok(store) => store,
             Err(error) => return api_error(500, format!("Cannot check stored sessions: {error}")),
         };
-        let users: Vec<&str> = store.sites().iter().filter(|site|
-            site.private_key.as_deref() == Some(reference.as_str()) ||
-            site.tunnel.keyfile.as_deref() == Some(reference.as_str())
-        ).map(|site| site.name.as_str()).collect();
+        let mut users = Vec::new();
+        for site in store.sites() {
+            let prior = match site.extra_fields.get("tunnel_prior_hops") {
+                Some(raw) => match sshboss_engine::jump_keys::jump_keyfiles(raw) {
+                    Ok(paths) => paths.iter().any(|path| path == &reference),
+                    Err(error) => return api_error(400, format!("Cannot check SSH jump key references: {error}")),
+                },
+                None => false,
+            };
+            if prior || site.private_key.as_deref() == Some(reference.as_str()) ||
+                site.tunnel.keyfile.as_deref() == Some(reference.as_str()) {
+                users.push(site.name.as_str());
+            }
+        }
         if !users.is_empty() {
             return api_error(409, format!("Cannot delete this key: stored sessions use it: {}. Change or delete those sessions first.", users.join(", ")));
         }
