@@ -4844,6 +4844,7 @@ dependencies = [
  "sshboss-platform",
  "tempfile",
  "url",
+ "zeroize",
 ]
 
 [[package]]
