@@ -36,7 +36,7 @@ async-trait = "0.1"
 aes = "0.8"
 aes-gcm = "0.10"
 argon2 = "0.5"
-axum = { version = "0.7", features = ["json", "ws", "macros"] }
+axum = { version = "0.8", features = ["json", "ws", "macros"] }
 base64 = "0.22"
 bcrypt-pbkdf = "0.10"
 bytes = "1.7"
@@ -50,7 +50,7 @@ futures-core = "0.3"
 hmac = "0.12"
 http = "1.1"
 md-5 = "0.10"
-notify = { version = "6.1", default-features = false, features = ["macos_kqueue"] }
+notify = { version = "9.0", default-features = false, features = ["macos_kqueue"] }
 num-bigint = "0.4"
 p256 = "0.13"
 p384 = "0.13"
