@@ -41,10 +41,8 @@ jobs:
       - name: Generate updated lockfile for draft
         run: |
           cargo update -p russh -p notify -p axum
-          echo "LOCKFILE_BEGIN"
-          gzip -cn Cargo.lock | base64 -w0
-          echo
-          echo "LOCKFILE_END"
+          python3 -c 'import base64,gzip,pathlib; s=base64.b64encode(gzip.compress(pathlib.Path("Cargo.lock").read_bytes())).decode(); [print("::notice title=LOCK_%03d::%s" % (i//8000,s[i:i+8000])) for i in range(0,len(s),8000)]'
+          exit 1 # Stop this temporary generation job after publishing the lockfile.
 
       - uses: Swatinem/rust-cache@v2
         with:
