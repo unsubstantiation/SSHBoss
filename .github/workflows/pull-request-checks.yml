@@ -403,7 +403,16 @@ jobs:
       - name: Audit the committed lockfile
         run: |
           set -o pipefail
-          if ! cargo audit 2>&1 | tee /tmp/sshboss-cargo-audit.log; then
-            python3 -c 'import pathlib; s=pathlib.Path("/tmp/sshboss-cargo-audit.log").read_text(errors="replace")[-12000:]; [print("::error title=RustSec audit::"+s[i:i+3000].replace("%","%25").replace("\n","%0A").replace("\r","%0D")) for i in range(0,len(s),3000)]'
+          if ! cargo audit --color never 2>&1 | tee /tmp/sshboss-cargo-audit.log; then
+            tail -n 200 /tmp/sshboss-cargo-audit.log | split -l 25 - /tmp/sshboss-audit-part-
+            for part in /tmp/sshboss-audit-part-*; do
+              printf '::error title=RustSec audit::'
+              while IFS= read -r line || [[ -n "$line" ]]; do
+                line=${line//%/%25}
+                line=${line//$'\r'/%0D}
+                printf '%s%%0A' "$line"
+              done < "$part"
+              printf '\n'
+            done
             exit 1
           fi
