@@ -142,9 +142,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.100.1
 
       - uses: Swatinem/rust-cache@v2
+        id: rust_cache
         with:
           key: pr-windows-smoke
           cache-on-failure: true
+      - name: Report Rust cache result
+        shell: bash
+        run: |
+          echo "Rust cache exact match (a non-match may still restore a compatible cache): ${{ steps.rust_cache.outputs.cache-hit }}"
 
       - uses: actions/setup-node@v7
         with:
@@ -167,10 +172,6 @@ jobs:
           }
           cargo build -q --locked -p sshboss-xtask
           ./target/debug/sshboss-xtask run-cargo-ci npm --prefix ui test
-
-      - name: Exercise Windows engine unit tests
-        shell: bash
-        run: ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked -p sshboss-engine --lib -- --nocapture
 
       - name: Build the portable Tauri application
         shell: bash
@@ -195,6 +196,28 @@ jobs:
       - name: Smoke test Windows URL registration
         shell: bash
         run: cargo xtask run-cargo-ci cargo xtask windows-url-smoke --binary target/release/sshboss-gui.exe
+
+  windows-engine:
+    name: Test Windows engine
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: Swatinem/rust-cache@v2
+        id: rust_cache
+        with:
+          key: pr-windows-engine
+          cache-on-failure: true
+      - name: Report Rust cache result
+        shell: bash
+        run: |
+          echo "Rust cache exact match (a non-match may still restore a compatible cache): ${{ steps.rust_cache.outputs.cache-hit }}"
+      - name: Exercise Windows engine unit tests
+        shell: bash
+        run: |
+          cargo build -q --locked -p sshboss-xtask
+          ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked -p sshboss-engine --lib -- --nocapture
 
   android-emulator:
     name: Build debug APK and run Android emulator smoke
@@ -224,9 +247,14 @@ jobs:
           targets: aarch64-linux-android,x86_64-linux-android
 
       - uses: Swatinem/rust-cache@v2
+        id: rust_cache
         with:
           key: pr-android-emulator
           cache-on-failure: true
+      - name: Report Rust cache result
+        shell: bash
+        run: |
+          echo "Rust cache exact match (a non-match may still restore a compatible cache): ${{ steps.rust_cache.outputs.cache-hit }}"
 
       - name: Build and test the UI
         run: |

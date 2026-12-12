@@ -262,7 +262,7 @@ fn test_build_artifacts_are_uploaded_as_single_files() {
         let mut uploads = vec![all_uploads[0]];
         for part in &all_uploads[1..] {
             let head = part.split("\n      - ").next().unwrap();
-            if !head.contains("name: cargo-resolution-") && !head.contains("name: debian-portable-staging") {
+            if !head.contains("name: cargo-resolution-") && !head.contains("name: debian-portable-staging") && !head.contains("name: android-debug-emulator") {
                 uploads.push(part);
             }
         }
@@ -659,6 +659,14 @@ fn test_independent_job_uses_uploaded_artifact_even_after_producer_failure() {
     let workflow =
         sshboss_xtask::read_text_lf(repo_root().join(".github/workflows/android-build.yml")).unwrap();
     let job = workflow.split_once("  user-build:\n").unwrap().1;
+    let jobs = job_blocks(&workflow);
+    assert!(jobs["release-smoke"].contains("needs: build"));
+    assert!(jobs["release-smoke"].contains("part: [main, backup]"));
+    assert!(jobs["release-smoke"].contains("android-emulator-ci smoke-main"));
+    assert!(jobs["release-smoke"].contains("android-emulator-ci smoke-backup"));
+    assert!(jobs["release-smoke"].contains("sha256sum --check"));
+    assert!(jobs["build"].contains("name: android-debug-emulator"));
+    assert!(!jobs["build"].contains("android-emulator-ci smoke"));
     assert!(job.contains("always() && !cancelled()"));
     assert!(job.contains("needs.build.outputs.user-image-artifact-id != ''"));
     assert!(job.contains("artifact-ids: ${{ needs.build.outputs.user-image-artifact-id }}"));
@@ -848,7 +856,7 @@ fn test_action_inputs_execute_as_independent_sh_commands() {
         sshboss_xtask::read_text_lf(repo_root().join(".github/workflows/android-build.yml")).unwrap();
     let re = Regex::new(r"          script: \|\n((?:            .*\n|\n)*)").unwrap();
     let blocks: Vec<String> = re.captures_iter(&workflow).map(|c| c[1].to_string()).collect();
-    assert_eq!(blocks.len(), 3);
+    assert_eq!(blocks.len(), 4);
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let cargo_stub = root.join("cargo");
@@ -888,8 +896,9 @@ fn test_action_inputs_execute_as_independent_sh_commands() {
         logged,
         vec![
             "xtask android-emulator-ci smoke",
-            "xtask android-emulator-ci smoke",
+            "xtask android-emulator-ci smoke-main",
             "xtask android-emulator-ci release",
+            "xtask android-emulator-ci smoke-backup",
             "xtask android-emulator-ci user-release",
         ]
     );
