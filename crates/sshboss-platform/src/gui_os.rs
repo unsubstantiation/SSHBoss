@@ -1005,7 +1005,7 @@ mod symlink_refusal_tests {
         std::fs::write(&link, b"occupied").expect("occupied link name");
         let error = create_local_symlink("target.txt", &link)
             .expect_err("a name that is already taken cannot become a link");
-        assert!(matches!(error, PlatformError::Io(_)), "{error}");
+        std::assert_matches!(&error, PlatformError::Io(_));
         assert!(!error.to_string().contains("Operating system requirement"), "{error}");
         let _ = std::fs::remove_dir_all(&dir);
     }

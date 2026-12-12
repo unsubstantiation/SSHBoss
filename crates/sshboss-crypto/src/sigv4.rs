@@ -246,11 +246,10 @@ pub fn region_from_s3_host(host: &str) -> Option<String> {
         return None;
     }
     let labels: Vec<&str> = lower.split('.').collect();
-    for window in labels.windows(2) {
-        if window[0] != "s3" {
+    for &[service, candidate] in labels.array_windows() {
+        if service != "s3" {
             continue;
         }
-        let candidate = window[1];
         if candidate == "amazonaws" {
             return Some("us-east-1".to_string());
         }
@@ -354,5 +353,11 @@ mod tests {
             Some("us-east-1")
         );
         assert_eq!(region_from_s3_host("minio.internal.local"), None);
+        assert_eq!(region_from_s3_host("amazonaws.com"), None);
+        assert_eq!(region_from_s3_host("s3.amazonaws.com.evil.test"), None);
+        assert_eq!(
+            region_from_s3_host(" BUCKET.S3.CN-NORTH-1.AMAZONAWS.COM.CN ").as_deref(),
+            Some("cn-north-1")
+        );
     }
 }

@@ -420,6 +420,20 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    // The hard-link test below skips filesystems that report unsupported
+    // operations. Rust 1.100 maps ENOTSUP as well as EOPNOTSUPP to this kind,
+    // including platforms where those errno values differ.
+    #[cfg(unix)]
+    #[test]
+    fn unsupported_hard_link_errors_have_a_portable_kind() {
+        for errno in [libc::ENOTSUP, libc::EOPNOTSUPP] {
+            assert_eq!(
+                std::io::Error::from_raw_os_error(errno).kind(),
+                std::io::ErrorKind::Unsupported,
+            );
+        }
+    }
+
     #[test]
     fn container_refuses_hardlinked_vault() {
         let dir = std::env::temp_dir().join(format!("sshboss-container-links-{}-{}", std::process::id(), rand::random::<u64>()));

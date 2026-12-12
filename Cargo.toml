@@ -60,7 +60,13 @@ rand = "0.8"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "http2", "stream", "socks"] }
 roxmltree = "0.20"
-russh = { version = "0.65", default-features = false, features = ["ring", "rsa", "flate2"] }
+# russh 0.66 feature-gates algorithms that were always built in 0.65.
+# Keep the existing ring backend, key formats and negotiated algorithms.
+russh = { version = "0.66.1", default-features = false, features = [
+    "ring", "flate2", "cipher-aes-cbc", "cipher-aes-ctr", "cipher-aes-gcm",
+    "kex-dh", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-rsa",
+    "key-encryption", "hash-sha1",
+] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-pemfile = "2.2"
 rustls-pki-types = { version = "1.9", features = ["std"] }

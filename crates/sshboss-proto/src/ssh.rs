@@ -159,6 +159,9 @@ pub struct SshConnectConfig {
     /// Optional custom host-key verifier invoked during `check_server_key` before userauth.
     pub host_key_decision: Option<HostKeyDecisionCallback>,
     pub try_agent: bool,
+    /// Allow authentication without agent session binding. This weakens
+    /// destination restrictions and is disabled unless explicitly requested.
+    pub allow_unbound_ssh_agent: bool,
     pub agent_connector: Option<Arc<dyn SshAgentConnector>>,
     pub keyboard_interactive: Option<Arc<dyn KeyboardInteractiveResponder>>,
     /// Attempt `gssapi-with-mic` opportunistically when the server advertises it (`AuthGSSAPI=1`).
@@ -188,6 +191,7 @@ impl Default for SshConnectConfig {
             danger_accept_any_host_key: false,
             host_key_decision: None,
             try_agent: false,
+            allow_unbound_ssh_agent: false,
             agent_connector: None,
             keyboard_interactive: None,
             try_gssapi: false,
@@ -664,42 +668,59 @@ impl SshConnection {
                 .unwrap_or_else(|| Arc::new(SystemSshAgentConnector));
             if let Some(agent_stream) = connector.connect().await? {
                 let mut agent = AgentClient::connect(agent_stream);
-                if let Ok(identities) = agent.request_identities().await {
-                    let rsa_hash = handle
-                        .best_supported_rsa_hash()
-                        .await
-                        .ok()
-                        .flatten()
-                        .flatten();
-                    for identity in identities {
-                        let accepted = match identity {
-                            AgentIdentity::PublicKey { key, .. } => handle
-                                .authenticate_publickey_with(
-                                    &cfg.username,
-                                    key,
-                                    rsa_hash,
-                                    &mut agent,
-                                )
-                                .await
-                                .map(|r| r.success())
-                                .unwrap_or(false),
-                            AgentIdentity::Certificate { certificate, .. } => handle
-                                .authenticate_certificate_with(
-                                    &cfg.username,
-                                    certificate,
-                                    rsa_hash,
-                                    &mut agent,
-                                )
-                                .await
-                                .map(|r| r.success())
-                                .unwrap_or(false),
-                        };
-                        if accepted {
-                            if let Some(log) = &cfg.event_logger { log("Server accepted an SSH agent identity."); }
-                            return Ok(());
+                // This is a fresh, local agent connection for this SSH session,
+                // including when the SSH transport runs through a jump host.
+                // It is not an agent-forwarding channel.
+                let binding_result = match handle.agent_session_binding() {
+                    Some(binding) => agent.bind_session(binding, false).await
+                        .map_err(|error| format!("SSH agent session binding failed: {error}")),
+                    None => Err("SSH agent session binding is unavailable for this SSH session.".to_string()),
+                };
+                let can_request_identities = match binding_result {
+                    Ok(()) => true,
+                    Err(error) if cfg.allow_unbound_ssh_agent => {
+                        if let Some(log) = &cfg.event_logger {
+                            log(&format!("{error} Continuing without destination binding because it was explicitly permitted."));
+                        }
+                        true
+                    }
+                    Err(error) => {
+                        if let Some(log) = &cfg.event_logger { log(&error); }
+                        last_error = Some(error);
+                        false
+                    }
+                };
+                if can_request_identities {
+                    match agent.request_identities().await {
+                        Ok(identities) => {
+                            let rsa_hash = handle.best_supported_rsa_hash().await.ok().flatten().flatten();
+                            let mut agent_error = None;
+                            for identity in identities {
+                                let result = match identity {
+                                    AgentIdentity::PublicKey { key, .. } => handle
+                                        .authenticate_publickey_with(&cfg.username, key, rsa_hash, &mut agent).await,
+                                    AgentIdentity::Certificate { certificate, .. } => handle
+                                        .authenticate_certificate_with(&cfg.username, certificate, rsa_hash, &mut agent).await,
+                                };
+                                match result {
+                                    Ok(result) if result.success() => {
+                                        if let Some(log) = &cfg.event_logger { log("Server accepted an SSH agent identity."); }
+                                        return Ok(());
+                                    }
+                                    Ok(_) => {}
+                                    Err(error) => {
+                                        let message = format!("SSH agent authentication failed: {error}");
+                                        if let Some(log) = &cfg.event_logger { log(&message); }
+                                        agent_error = Some(message);
+                                    }
+                                }
+                            }
+                            last_error = Some(agent_error.unwrap_or_else(|| "SSH agent keys were rejected by server.".to_string()));
+                        }
+                        Err(error) => {
+                            last_error = Some(format!("Failed to request SSH agent identities: {error}"));
                         }
                     }
-                    last_error = Some("SSH agent keys were rejected by server.".to_string());
                 }
             } else if let Some(reason) = connector.missing_reason() {
                 last_error = Some(reason);
