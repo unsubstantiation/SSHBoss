@@ -245,9 +245,9 @@ module.exports = async function runSuite(ctx) {
     terminalPage.window.close();
   }
   check('boot queried the status', paths.includes('/api/status'));
-  check('vault password fields require six characters',
-    doc.getElementById('vaultPassword').minLength === 6 &&
-      doc.getElementById('vaultPasswordConfirm').minLength === 6);
+  check('vault unlock permits legacy passwords and enforces the existing upper bound',
+    doc.getElementById('vaultPassword').minLength < 8 &&
+      doc.getElementById('vaultPassword').maxLength === 1024);
   check('boot listed the local pane', paths.includes('/api/local/list'));
   check('boot listed the remote pane', paths.includes('/api/remote/list'));
 

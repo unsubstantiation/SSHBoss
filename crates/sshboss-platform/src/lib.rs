@@ -20,6 +20,7 @@ pub mod cli_args;
 pub mod url_registration;
 pub mod desktop;
 pub mod password_vault;
+pub mod password_policy;
 pub mod container_cipher;
 pub mod container_file;
 pub mod gssapi_sys;

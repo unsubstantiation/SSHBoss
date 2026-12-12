@@ -164,8 +164,8 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
       if (status) status.textContent = t('The passwords do not match.');
       return;
     }
-    if (next.length < 6 || next.length > 1024) {
-      if (status) status.textContent = t('Vault password must be 6 to 1024 characters.');
+    if (Array.from(next).length < 8 || next.length > 1024) {
+      if (status) status.textContent = t('Password must be at least 8 characters and at most 1024 UTF-16 units.');
       return;
     }
     const submitBtn = $('vaultChangeSubmit');
@@ -285,9 +285,8 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
   async function exportFullBackup(): Promise<void> {
     const password = $('fullBackupPassword')?.value ?? '';
     const status = $('fullBackupStatus');
-    const length = new TextEncoder().encode(password).length;
-    if (length < 6 || length > 3072) {
-      if (status) status.textContent = t('Backup password must be 6 to 3072 bytes.');
+    if (Array.from(password).length < 8 || password.length > 1024) {
+      if (status) status.textContent = t('Password must be at least 8 characters and at most 1024 UTF-16 units.');
       return;
     }
     if (password !== ($('fullBackupConfirm')?.value ?? '')) {

@@ -528,7 +528,7 @@ test('createRemoteDesktopController and createVaultAndBackupController validate 
   });
   assert.equal(vb.bytesToBase64(new Uint8Array([1, 2, 3])), 'AQID');
   await vb.changeVaultPassword();
-  assert.equal(doc.getElementById('vaultChangeStatus').textContent, 'Vault password must be 6 to 1024 characters.');
+  assert.equal(doc.getElementById('vaultChangeStatus').textContent, 'Password must be at least 8 characters and at most 1024 UTF-16 units.');
 });
 
 test('createSiteManagerController, createTransferAndPreferencesController, and createPropertiesAndRemoteOpsController work in isolation', async () => {

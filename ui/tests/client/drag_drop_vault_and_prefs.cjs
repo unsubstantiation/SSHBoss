@@ -928,23 +928,27 @@ module.exports = async function runSuite(ctx) {
       text('fullBackupStatus').includes('Full backup restored.'));
   window.closeFullBackup();
 
-  /* The backup password uses the vault's own range: the vault accepts six
-   * UTF-16 units, so the dialog must not refuse a six-byte password, and it
-   * must still stop one byte below that. */
+  /* New backup passwords use the same eight-character floor as the vault. */
   window.openFullBackup();
   const exportsBeforeFloor = calls.filter(call => call.path === '/api/backup/export').length;
-  doc.getElementById('fullBackupPassword').value = 'abc12';
-  doc.getElementById('fullBackupConfirm').value = 'abc12';
+  doc.getElementById('fullBackupPassword').value = 'abc1234';
+  doc.getElementById('fullBackupConfirm').value = 'abc1234';
   await window.exportFullBackup();
   check('full backup refuses a password below the vault floor and says the range',
     calls.filter(call => call.path === '/api/backup/export').length === exportsBeforeFloor &&
-      text('fullBackupStatus').includes('Backup password must be 6 to 3072 bytes.'));
-  doc.getElementById('fullBackupPassword').value = 'abc123';
-  doc.getElementById('fullBackupConfirm').value = 'abc123';
+      text('fullBackupStatus').includes('Password must be at least 8 characters and at most 1024 UTF-16 units.'));
+  doc.getElementById('fullBackupPassword').value = '😀😀😀😀';
+  doc.getElementById('fullBackupConfirm').value = '😀😀😀😀';
+  await window.exportFullBackup();
+  check('full backup counts Unicode characters, not encoded bytes or UTF-16 units',
+    calls.filter(call => call.path === '/api/backup/export').length === exportsBeforeFloor &&
+      text('fullBackupStatus').includes('Password must be at least 8 characters'));
+  doc.getElementById('fullBackupPassword').value = 'abc12345';
+  doc.getElementById('fullBackupConfirm').value = 'abc12345';
   await window.exportFullBackup();
   const floorExport = calls.filter(call => call.path === '/api/backup/export').pop();
-  check('full backup accepts the six-byte password the vault allows',
-    JSON.parse(floorExport.options.body).password === 'abc123' &&
+  check('full backup accepts an eight-character password',
+    JSON.parse(floorExport.options.body).password === 'abc12345' &&
       text('fullBackupStatus').includes('Encrypted backup download started.'));
   window.closeFullBackup();
 
@@ -994,6 +998,13 @@ module.exports = async function runSuite(ctx) {
   doc.getElementById('keyExportPasswordConfirm').value = 'backup-password';
   const exportCalls = () => calls.filter(call => call.path === '/api/vault/export');
   const exportBaseline = exportCalls().length;
+  doc.getElementById('keyExportPassword').value = '😀😀😀😀';
+  doc.getElementById('keyExportPasswordConfirm').value = '😀😀😀😀';
+  await window.exportKeySession();
+  check('key/session export counts Unicode characters, not UTF-16 units',
+    exportCalls().length === exportBaseline && text('keyExportStatus').includes('Password must be at least 8 characters'));
+  doc.getElementById('keyExportPassword').value = 'backup-password';
+  doc.getElementById('keyExportPasswordConfirm').value = 'backup-password';
   doc.querySelector('#keyExportList input[type="checkbox"]').checked = false;
   doc.getElementById('keyExportIncludeVaultKeys').checked = false;
   await window.exportKeySession();

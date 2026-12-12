@@ -1212,7 +1212,7 @@
         <div class="dialog-grid-2">
           <div class="dialog-section">
             <div class="dialog-section-title">Export Encrypted Backup</div>
-            <div class="hint">Export an encrypted backup of saved sessions, all vault SSH keys, workspaces, host keys, bookmarks and preferences. Unlock the vault first. Use a separate password of at least 6 bytes.</div>
+            <div class="hint">Export an encrypted backup of saved sessions, all vault SSH keys, workspaces, host keys, bookmarks and preferences. Unlock the vault first. Use a separate password of at least 8 characters.</div>
             <div class="field-stack"><label for="fullBackupPassword">Backup password:</label><input type="password" id="fullBackupPassword" class="input-field" autocomplete="new-password"></div>
             <div class="field-stack"><label for="fullBackupConfirm">Confirm password (export):</label><input type="password" id="fullBackupConfirm" class="input-field" autocomplete="new-password"></div>
             <div style="margin-top:auto; padding-top:4px;">
@@ -7146,6 +7146,10 @@
       $('vaultGateForm').onsubmit = async event => {
         event.preventDefault();
         const password = $('vaultPassword').value;
+        if (setup && (Array.from(password).length < 8 || password.length > 1024)) {
+          $('vaultGateError').textContent = t('Password must be at least 8 characters and at most 1024 UTF-16 units.');
+          return;
+        }
         if (setup && password !== $('vaultPasswordConfirm').value) {
           $('vaultGateError').textContent = t('The passwords do not match.');
           return;
@@ -7413,10 +7417,10 @@
       <p id="vaultGateDescription">Enter your separate vault password to unlock saved credentials on this device.</p>
       <div id="vaultPasswordFields">
         <label for="vaultPassword">Vault password</label>
-        <input id="vaultPassword" type="password" autocomplete="current-password" required minlength="6" maxlength="1024">
+        <input id="vaultPassword" type="password" autocomplete="current-password" required maxlength="1024">
         <div id="vaultConfirmRow" style="display:none">
           <label for="vaultPasswordConfirm">Confirm vault password</label>
-          <input id="vaultPasswordConfirm" type="password" autocomplete="new-password" minlength="6" maxlength="1024">
+          <input id="vaultPasswordConfirm" type="password" autocomplete="new-password" maxlength="1024">
         </div>
       </div>
       <label id="vaultBiometricEnrollRow" style="display:none"><input id="vaultBiometricEnroll" type="checkbox"> <span id="vaultBiometricEnrollLabel">Enable biometric unlock on this device</span></label>

@@ -1478,8 +1478,8 @@ async fn key_session_export_import_preserves_all_stored_session_aspects() {
         username: "alice".into(),
         password: String::new(),
         metadata: BTreeMap::from([(OFFLINEOTP_CACHED_HOSTKEYS_B64.into(), poisoned_hk)]),
-    })], "pw").unwrap();
-    let opened_poisoned = offlineotp_vault::open(&poisoned_vault, "pw").unwrap();
+    })], "password").unwrap();
+    let opened_poisoned = offlineotp_vault::open(&poisoned_vault, "password").unwrap();
     assert!(plan_offlineotp_import(opened_poisoned, None).is_err());
 
     let mut bad_pin_site = StoredSite::new("BadPin", ProtocolScheme::Ftp, "ftp.example.test");
@@ -2101,11 +2101,11 @@ fn local_vault_requires_setup_then_unlock_and_can_be_locked() {
     });
     assert_eq!(status(&service).payload["vault"], "setup_required");
     let too_short = service.dispatch(ApiEnvelope {
-        method: "POST".into(), path: "/api/vault/unlock".into(), body: json!({"password": "12345"}),
+        method: "POST".into(), path: "/api/vault/unlock".into(), body: json!({"password": "1234567"}),
     });
     assert_eq!(too_short.status, 400);
     let minimum_length = service.dispatch(ApiEnvelope {
-        method: "POST".into(), path: "/api/vault/unlock".into(), body: json!({"password": "123456"}),
+        method: "POST".into(), path: "/api/vault/unlock".into(), body: json!({"password": "12345678"}),
     });
     assert_eq!(minimum_length.status, 200, "{}", minimum_length.payload);
     assert_eq!(status(&service).payload["vault"], "unlocked");
@@ -2121,7 +2121,7 @@ fn local_vault_requires_setup_then_unlock_and_can_be_locked() {
     });
     assert_eq!(locked_key_list.status, 423);
     let unlocked_again = service.dispatch(ApiEnvelope {
-        method: "POST".into(), path: "/api/vault/unlock".into(), body: json!({"password": "123456"}),
+        method: "POST".into(), path: "/api/vault/unlock".into(), body: json!({"password": "12345678"}),
     });
     assert_eq!(unlocked_again.status, 200, "{}", unlocked_again.payload);
     assert_eq!(status(&service).payload["vault"], "unlocked");
