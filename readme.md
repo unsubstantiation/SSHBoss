@@ -13,6 +13,11 @@ Linux telemetry over SSH ([monitor limitations](docs/server-monitor.md)).
 External RDP/VNC/SPICE launch and the built-in X2Go viewer are experimental;
 real-server interoperability remains unverified.
 
+Use **Actions** in the top bar (or Ctrl+Shift+P outside input fields and the
+terminal) to search the application's menus or browse them by category. Actions
+operate on the current session and selection; platform-specific commands appear
+only when available. The regular menus and Commander shortcuts remain available.
+
 ## Settings directory
 
 Configuration lives in `~/.config/sshboss` on Linux, `%APPDATA%\SSHBoss` on

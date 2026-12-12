@@ -16,6 +16,7 @@ export * from './platform/desktop-input.js';
 export * from './platform/drops.js';
 export * from './platform/page-bridge.js';
 export * from './components/monitor.js';
+export * from './components/action-center.js';
 export * from './components/key-session.js';
 export * from './components/s3-dav-tools.js';
 export * from './components/checksum-tools.js';

@@ -245,6 +245,21 @@ module.exports = async function runSuite(ctx) {
     terminalPage.window.close();
   }
   check('boot queried the status', paths.includes('/api/status'));
+  doc.body.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'P', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+  check('action center opens from the keyboard and focuses search',
+    doc.getElementById('actionCenterModal').classList.contains('open') && doc.activeElement.id === 'actionCenterSearch');
+  const actionSearch = doc.getElementById('actionCenterSearch');
+  actionSearch.value = 'full application backup';
+  actionSearch.dispatchEvent(new window.Event('input', { bubbles: true }));
+  actionSearch.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  check('action center opens the real backup dialog through its menu action',
+    !doc.getElementById('actionCenterModal').classList.contains('open') && doc.getElementById('fullBackupModal').classList.contains('open'));
+  window.closeFullBackup();
+  window.openActionCenter();
+  doc.getElementById('actionCenterSearch').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  check('Escape closes the action center', !doc.getElementById('actionCenterModal').classList.contains('open'));
+  doc.getElementById('localPathInput').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'P', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+  check('action center shortcut does not intercept typing in fields', !doc.getElementById('actionCenterModal').classList.contains('open'));
   check('vault unlock permits legacy passwords and enforces the existing upper bound',
     doc.getElementById('vaultPassword').minLength < 8 &&
       doc.getElementById('vaultPassword').maxLength === 1024);

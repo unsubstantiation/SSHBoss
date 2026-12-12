@@ -150,6 +150,7 @@
           <div class="menu-section-title">Server Utilities</div>
           <button role="menuitem" onclick="menuAction(promptRemoteCopy)">Copy on the server</button>
           <button role="menuitem" onclick="menuAction(promptCopyId)">Upload public key to the server</button>
+          <button role="menuitem" id="installVaultKeyMenuItem" hidden onclick="menuAction(openInstallVaultKey)">Install a vault SSH key on this server</button>
         </div>
       </div>
 
@@ -176,6 +177,8 @@
           <button role="menuitem" onclick="menuAction(openKeySessionExport)">Key/Session Export…</button>
           <button role="menuitem" onclick="menuAction(openKeySessionImport)">Key/Session Import…</button>
           <button role="menuitem" onclick="menuAction(openFullBackup)">Full application backup…</button>
+          <button role="menuitem" id="vaultChangeMenuItem" onclick="menuAction(openVaultPasswordChange)">Change vault password…</button>
+          <button role="menuitem" onclick="menuAction(openVaultStageRecovery)">Inspect vault recovery stages…</button>
           <button role="menuitem" onclick="menuAction(openCleanup)">Cleanup stored data...</button>
           <button role="menuitem" onclick="menuAction(lockLocalVault)">Lock local vault</button>
         </div>
@@ -191,6 +194,7 @@
       </div>
 
       <div class="menu-bar-right">
+        <button type="button" class="action-center-launch" onclick="openActionCenter()" aria-label="Browse all actions" title="Browse all actions"><span aria-hidden="true">⌕</span><span>Actions</span><kbd>Ctrl+Shift+P</kbd></button>
         <div id="statusBadge" class="badge-disconnected" role="status" aria-live="polite">Disconnected</div>
         <button type="button" class="btn-icon tiny chrome-icon-btn" onclick="openHostKeysManager()" title="SSH host keys…" aria-label="SSH host keys">
           <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="5.5" cy="8.5" r="3"/><path d="M8 8.5h6.5M12 8.5v2.5M14 8.5v2"/></svg>
@@ -2466,6 +2470,24 @@
     </div>
   </div>
 
+  <div class="modal-overlay" id="actionCenterModal" role="dialog" aria-modal="true" aria-labelledby="actionCenterTitle">
+    <div class="modal-box action-center-box">
+      <div class="modal-header">
+        <span id="actionCenterTitle">Browse all actions</span>
+        <button type="button" class="modal-close" onclick="closeActionCenter()" aria-label="Close">&#10005;</button>
+      </div>
+      <div class="action-center-intro">Find an action by name or browse by menu. Actions use the current session and selection.</div>
+      <div class="action-center-search-wrap">
+        <label for="actionCenterSearch">Search actions</label>
+        <input id="actionCenterSearch" type="search" class="input-field" autocomplete="off" placeholder="Search actions">
+      </div>
+      <div id="actionCenterFilters" class="action-center-filters" role="group" aria-label="Action categories"></div>
+      <div id="actionCenterResults" class="action-center-results"></div>
+      <div id="actionCenterStatus" class="action-center-status" role="status" aria-live="polite"></div>
+      <div class="action-center-footer">Select an action to open it · Enter runs the first result · Esc closes</div>
+    </div>
+  </div>
+
   <div class="modal-overlay" id="helpModal" role="dialog" aria-modal="true" aria-label="Help">
     <div class="modal-box" style="width:560px;">
       <div class="modal-header">
@@ -2984,8 +3006,11 @@
     return ['sftp', 'scp', 'ssh'].includes(protocol);
   }
   function updateVaultKeyInstallButton() {
-    const button = $('installVaultKeyBtn');
-    if (button) button.hidden = !canInstallVaultKey(activeTab());
+    const available = canInstallVaultKey(activeTab());
+    for (const id of ['installVaultKeyBtn', 'installVaultKeyMenuItem']) {
+      const button = $(id);
+      if (button) button.hidden = !available;
+    }
   }
   function updateRemoteDesktopButton() {
     const active = activeTab();
@@ -6705,6 +6730,9 @@
     $(id).classList.remove('open');
     if (id === 'sessionUrlModal' && $('pasteSessionUrlInput')) $('pasteSessionUrlInput').value = '';
   }
+  const { openActionCenter, closeActionCenter } = Object.assign(window,
+    window.SSHBossCore.createActionCenter({ doc: document, t, openModal, closeModal, closeMenus }));
+
   function showHelp() {
     // The build stamps its Alaska Standard Time version (VYYYY-MM-DD-HH-MM)
     // into the page; a page served without that stamp shows no version line
@@ -6823,6 +6851,7 @@
       event.target.isContentEditable === true ||
       (event.target.closest && !!event.target.closest('.cm-editor'));
     if (event.key === 'Escape') {
+      if ($('actionCenterModal').classList.contains('open')) { event.preventDefault(); closeActionCenter(); return; }
       if ($('editorEncodingRetryModal').classList.contains('open')) { cancelEditorEncodingRetry(); return; }
       if ($('hostKeyModal').classList.contains('open')) { await cancelHostKey(); return; }
       if ($('terminalHelpModal') && $('terminalHelpModal').classList.contains('open')) { closeTerminalHelp(); return; }
@@ -6873,6 +6902,11 @@
         serverMonitor.handleKey(event)) return;
     if (($('vaultGate') && $('vaultGate').style.display === 'flex') ||
         (event.target && event.target.closest && event.target.closest('.modal-overlay.open, #tabCli, #cliControlsGroup'))) {
+      return;
+    }
+    if (event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey && event.key.toLowerCase() === 'p' && !document.querySelector('.modal-overlay.open')) {
+      event.preventDefault();
+      openActionCenter();
       return;
     }
     if (event.ctrlKey && event.key.toLowerCase() === 'n') {
@@ -7396,7 +7430,9 @@
     mountShell();
     const caps = hostCaps();
     if ($('androidShareMenuItem')) $('androidShareMenuItem').hidden = !(caps && caps.platform === 'android' && caps.nativeIpc && window.SSHBossCore?.nativeInvoker(window));
-    if ($('vaultChangeButton')) $('vaultChangeButton').hidden = !!(caps && caps.platform === 'android');
+    for (const id of ['vaultChangeButton', 'vaultChangeMenuItem']) {
+      if ($(id)) $(id).hidden = !!(caps && caps.platform === 'android');
+    }
     mountServerMonitor();
     /* The agent hint is static per host: say once why agent login is not
      * offered instead of failing the connection later. */
