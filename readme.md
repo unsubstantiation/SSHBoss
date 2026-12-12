@@ -67,8 +67,11 @@ result ([resolution policy](docs/reproducible-build-policy.md)).
 
 Run `target/release/sshboss-gui` (Linux) or `sshboss-gui.exe` (Windows) from a
 **writable, trusted directory** — no installation; `chmod +x` on Linux if
-needed. The frontend is embedded; WebKitGTK or WebView2 is still required. A
-fresh launch creates the vault `sshboss.dat` and its sidecar lock
+needed. The frontend is embedded; WebKitGTK or WebView2 is still required. It targets
+ES2025 JavaScript and requires a WebView with ES2025 support; esbuild does not
+polyfill missing built-in APIs. Keep the operating system and WebView runtime
+updated. Android uses the system WebView, which must also support ES2025 even
+on devices meeting the minimum Android version. A fresh launch creates the vault `sshboss.dat` and its sidecar lock
 `sshboss.dat.lock` beside the executable, plus sometimes temporary encrypted
 files; keep the vault with the executable, and back it up separately. The
 application never changes that directory's permissions: do not use one writable

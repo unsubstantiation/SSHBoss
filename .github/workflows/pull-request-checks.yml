@@ -200,7 +200,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "25"
 
       - uses: gradle/actions/setup-gradle@v6
 
@@ -244,8 +244,11 @@ jobs:
           cargo xtask run-cargo-ci cargo xtask tauri android init --ci --skip-targets-install
           cargo xtask run-cargo-ci cargo xtask prepare-android-project
 
+      - name: Verify generated Android toolchain versions
+        run: bash .github/scripts/check-android-toolchain.sh
+
       - name: Build debug APK for both ABIs
-        run: cargo xtask run-cargo-ci cargo xtask tauri android build --ci --debug --apk true --aab false --target aarch64 x86_64 --features native-shell
+        run: cargo xtask run-cargo-ci cargo xtask tauri android build --ci --debug --apk --target aarch64 x86_64 --features native-shell
 
       - name: Verify debug APK contents and package
         run: cargo xtask run-cargo-ci cargo xtask verify-android-apk --build-type debug
@@ -285,65 +288,19 @@ jobs:
 
       - name: Update the apt index for the KDrive fixture
         timeout-minutes: 4
-        run: |
-          sudo systemctl stop --no-block apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
-          sudo systemctl kill --kill-who=all apt-daily.service apt-daily-upgrade.service unattended-upgrades.service 2>/dev/null || true
-          sudo systemctl stop apt-daily.service apt-daily-upgrade.service unattended-upgrades.service 2>/dev/null || true
-          sudo rm -f /var/lib/man-db/auto-update
-          printf '#!/bin/sh\nexit 101\n' | sudo tee /usr/sbin/policy-rc.d >/dev/null
-          sudo chmod 0755 /usr/sbin/policy-rc.d
-          sudo find /etc/apt/sources.list.d -maxdepth 1 -type f ! -name "ubuntu.sources" -delete 2>/dev/null || true
-          sudo sed -i "s|azure.archive.ubuntu.com|archive.ubuntu.com|g" /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || true
-          for attempt in 1 2; do
-            echo "attempt $attempt: sudo apt-get update -qq"
-            if timeout -k 10 90 sudo apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o DPkg::Lock::Timeout=60 update -qq; then break; fi
-            if [ "$attempt" = 2 ]; then exit 1; fi
-            echo "::notice::apt index update for the KDrive fixture refused on attempt $attempt; retrying"
-          done
+        run: bash .github/scripts/kdrive/update-apt.sh
 
       - name: Install the X2Go server and KDrive packages
         timeout-minutes: 6
-        run: |
-          sudo rm -f /var/lib/man-db/auto-update
-          for attempt in 1 2; do
-            echo "attempt $attempt: apt-get install the X2Go server, KDrive, sshd and xterm"
-            sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a timeout -k 10 60 dpkg --configure -a || true
-            if sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a timeout -k 10 150 apt-get install -y -q --no-install-recommends \
-                 -o Dpkg::Use-Pty=0 -o APT::Color=0 -o Acquire::ForceIPv4=true -o DPkg::Lock::Timeout=60 \
-                 -o DPkg::Options::=--force-confdef -o DPkg::Options::=--force-confold \
-                 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 \
-                 x2goserver x2goserver-xsession x2goserver-x2gokdrive xserver-x2gokdrive dbus-x11 openssh-server xterm xdotool x11-xkb-utils xkb-data xfonts-base; then break; fi
-            if [ "$attempt" = 2 ]; then exit 1; fi
-            echo "::notice::the X2Go and KDrive packages refused or hung on attempt $attempt; retrying"
-          done
+        run: bash .github/scripts/kdrive/install-server.sh
 
       - name: Install the desktop session packages
         timeout-minutes: 8
-        run: |
-          sudo rm -f /var/lib/man-db/auto-update
-          for attempt in 1 2; do
-            echo "attempt $attempt: apt-get install xfce4 session packages"
-            sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a timeout -k 10 60 dpkg --configure -a || true
-            if sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a timeout -k 10 210 apt-get install -y -q --no-install-recommends \
-                 -o Dpkg::Use-Pty=0 -o APT::Color=0 -o Acquire::ForceIPv4=true -o DPkg::Lock::Timeout=60 \
-                 -o DPkg::Options::=--force-confdef -o DPkg::Options::=--force-confold \
-                 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 \
-                 xfce4 xfce4-session xfwm4 xfce4-panel xfdesktop4 xfce4-settings x11-xserver-utils; then break; fi
-            if [ "$attempt" = 2 ]; then exit 1; fi
-            echo "::notice::the desktop session packages refused or hung on attempt $attempt; retrying"
-          done
+        run: bash .github/scripts/kdrive/install-desktop.sh
 
       - name: Provision the KDrive fixture account and sshd
         timeout-minutes: 2
-        run: |
-          sudo rm -f /usr/sbin/policy-rc.d
-          echo "running: useradd x2gotest, chpasswd, sshd on 127.0.0.1:22222"
-          sudo useradd -m -s /bin/bash x2gotest
-          echo 'x2gotest:fixture-password' | sudo chpasswd
-          if getent group x2gouser >/dev/null; then sudo usermod -a -G x2gouser x2gotest; fi
-          sudo mkdir -p /run/sshd
-          sudo ssh-keygen -A
-          sudo /usr/sbin/sshd -p 22222 -o ListenAddress=127.0.0.1 -o PasswordAuthentication=yes -o KbdInteractiveAuthentication=no -o UsePAM=yes
+        run: bash .github/scripts/kdrive/provision.sh
 
       - name: Exercise KDrive startup, frames, input and recovery
         env:

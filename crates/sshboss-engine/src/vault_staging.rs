@@ -5,8 +5,8 @@ use rand::RngCore;
 use crate::session_store::StoredSite;
 use crate::vault_keys::valid_id as valid_vault_key_id;
 const LOCAL_VAULT_KEY_PREFIX: &str = "vaultkey://";
-const OFFLINEOTP_SSH_SUFFIX: &str = " [SSHBoss SSH key]";
-const OFFLINEOTP_TUNNEL_SUFFIX: &str = " [SSHBoss jump-host key]";
+pub const OFFLINEOTP_SSH_SUFFIX: &str = " [SSHBoss SSH key]";
+pub const OFFLINEOTP_TUNNEL_SUFFIX: &str = " [SSHBoss jump-host key]";
 
 /// How many examples of unrecorded key metadata are kept for the report. Every
 /// refusal is counted, so "and N more" is honest, while the log line stays short
@@ -126,7 +126,7 @@ pub fn derive_public_ssh_key_or_note(subject: &str, raw_key_text: &str) -> Strin
     }
 }
 
-fn sanitize_vault_key_label(raw: &str) -> String {
+pub fn sanitize_vault_key_label(raw: &str) -> String {
     let without_suffix = raw
         .strip_suffix(OFFLINEOTP_SSH_SUFFIX)
         .or_else(|| raw.strip_suffix(OFFLINEOTP_TUNNEL_SUFFIX))
@@ -141,7 +141,7 @@ fn sanitize_vault_key_label(raw: &str) -> String {
         .collect::<String>()
 }
 
-fn derive_vault_key_label(explicit_label: &str, public_key: &str, id: &str) -> String {
+pub fn derive_vault_key_label(explicit_label: &str, public_key: &str, id: &str) -> String {
     let explicit = sanitize_vault_key_label(explicit_label);
     if !explicit.is_empty() {
         return explicit;
@@ -410,5 +410,25 @@ mod tests {
         invalid.extra_fields.insert("tls_certificate_key_file".into(), source.path().join("missing").to_string_lossy().into_owned());
         assert!(stage_session_tls_material(&mut invalid, &mut Vec::new()).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::*;
+
+    #[test]
+    fn labels_remove_suffix_and_controls_and_limit_characters() {
+        assert_eq!(sanitize_vault_key_label("  ca\u{0}fé [SSHBoss SSH key]"), "café");
+        assert_eq!(sanitize_vault_key_label(" jump [SSHBoss jump-host key]"), "jump");
+        assert_eq!(sanitize_vault_key_label(&"é".repeat(130)), "é".repeat(128));
+    }
+
+    #[test]
+    fn labels_prefer_explicit_then_comment_then_algorithm_then_id() {
+        assert_eq!(derive_vault_key_label(" explicit ", "ssh-ed25519 blob comment", "123456789"), "explicit");
+        assert_eq!(derive_vault_key_label("", "ssh-ed25519 blob café", "123456789"), "café");
+        assert_eq!(derive_vault_key_label("", "ssh-ed25519 blob", "123456789"), "ssh-ed25519");
+        assert_eq!(derive_vault_key_label("", "", "123456789"), "SSH key 12345678");
     }
 }

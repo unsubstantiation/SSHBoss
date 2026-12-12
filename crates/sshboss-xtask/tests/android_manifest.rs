@@ -66,7 +66,7 @@ fn write_project(
     std::fs::write(
         app_dir.join("build.gradle.kts"),
         format!(
-            "android {{\n    defaultConfig {{\n        applicationId = \"{gid}\"\n    }}\n    buildTypes {{\n        getByName(\"debug\") {{\n            isDebuggable = true\n{suffix}        }}\n    }}\n}}\n"
+            "android {{\n    compileSdk = 36\n    defaultConfig {{\n        targetSdk = 36\n        applicationId = \"{gid}\"\n    }}\n    buildTypes {{\n        getByName(\"debug\") {{\n            isDebuggable = true\n{suffix}        }}\n    }}\n}}\n"
         ),
     )
     .unwrap();

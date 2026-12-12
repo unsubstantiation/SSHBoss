@@ -18,7 +18,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use fs2::FileExt;
 use rand::{Rng, RngCore};
-use sshboss_crypto::digests::{compute_digest_hex, DigestAlgorithm, DigestHasher};
+use sshboss_crypto::digests::{compute_digest_hex, DigestAlgorithm};
 use sshboss_crypto::sigv4::{region_from_s3_host, sign_s3_request, S3SignParams};
 use sshboss_types::{FileEntry, ProtocolScheme};
 use reqwest::{Client, Method};
@@ -29,7 +29,6 @@ use zeroize::Zeroizing;
 
 use crate::listing::format_utc_timestamp;
 use crate::proxy::ProxyConfig;
-use crate::sftp::HasherAsyncSink;
 use crate::ssh::SshConnectConfig;
 use crate::tls::{build_rustls_client_config, TlsSettings};
 use crate::tunnel::{Socks5JumpRelay, SshJumpTunnel};
@@ -2374,16 +2373,7 @@ impl RemoteSession for S3Session {
     }
 
     async fn checksum(&self, algorithm: &str, remote_path: &str) -> Result<String, ProtoError> {
-        let alg = DigestAlgorithm::parse(algorithm).ok_or_else(|| {
-            ProtoError::Transport(format!("Unsupported checksum algorithm '{algorithm}'."))
-        })?;
-        let mut hasher = DigestHasher::new(alg);
-        let mut sink = HasherAsyncSink {
-            hasher: &mut hasher,
-        };
-        self.download(remote_path, TransferRequest::default(), &mut sink, None)
-            .await?;
-        Ok(hasher.finalize_hex())
+        crate::sftp::checksum_by_download(self, algorithm, remote_path).await
     }
 
     async fn download(

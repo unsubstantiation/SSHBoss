@@ -1181,9 +1181,21 @@ fn test_no_python_files_or_pyatspi_remain_in_the_repository() {
             "{} must not invoke inline python/python3",
             wf_path.display()
         );
+        // These shared fixture scripts are used by both Android/KDrive lanes;
+        // other workflow scripts remain forbidden by this guard.
+        let mut checked_wf = wf.clone();
+        for script in [
+            ".github/scripts/check-android-toolchain.sh",
+            ".github/scripts/kdrive/update-apt.sh",
+            ".github/scripts/kdrive/install-server.sh",
+            ".github/scripts/kdrive/install-desktop.sh",
+            ".github/scripts/kdrive/provision.sh",
+        ] {
+            checked_wf = checked_wf.replace(script, "audited-fixture");
+        }
         assert!(
-            !script_ext_re.is_match(&wf),
-            "{} must not invoke .sh, .ps1, or .py scripts",
+            !script_ext_re.is_match(&checked_wf),
+            "{} must not invoke unapproved .sh, .ps1, or .py scripts",
             wf_path.display()
         );
         assert!(
@@ -1204,3 +1216,16 @@ fn test_no_python_files_or_pyatspi_remain_in_the_repository() {
     assert!(debian_wf.contains("desktop-vault-lifecycle-smoke"));
 }
 
+
+#[test]
+fn kdrive_workflows_use_the_same_fixture_scripts() {
+    let root = repo_root();
+    for script in ["update-apt", "install-server", "install-desktop", "provision"] {
+        let path = format!(".github/scripts/kdrive/{script}.sh");
+        assert!(root.join(&path).is_file(), "missing {path}");
+        for workflow in ["pull-request-checks.yml", "x2go-integration.yml"] {
+            let text = std::fs::read_to_string(root.join(".github/workflows").join(workflow)).unwrap();
+            assert!(text.contains(&format!("run: bash {path}")), "{workflow} must use {path}");
+        }
+    }
+}

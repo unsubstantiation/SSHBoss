@@ -107,7 +107,7 @@ test('resize enqueues geometry event and selection/cursor messages update state'
     type: 'cursor',
     cursor: { serial: 11, width: 1, height: 1, hotX: 0, hotY: 0, foreground: [255, 255, 255], background: [0, 0, 0], data: new Uint8Array([0, 0, 255, 255]) }
   });
-  assert.match(s.viewer.element.style.cursor, /^url\(data:image\/png;base64,/);
+  assert.match(s.viewer.element.style.cursor, /^url\(["']?data:image\/png;base64,iVBORw0KGgo=["']?\) 0 0, default$/);
   await s.viewer.receive({ type: 'deleted-cursors', ids: [11] });
   assert.equal(s.viewer.element.style.cursor, 'default');
   await s.viewer.receive({

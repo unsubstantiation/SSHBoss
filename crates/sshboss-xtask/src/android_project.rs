@@ -151,6 +151,22 @@ pub fn patch_android_build_task(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Keep the generated project on the available and tested Android API level.
+/// Fail closed if the upstream template changes shape rather than silently
+/// raising the target SDK and changing runtime behavior.
+fn patch_android_sdk_levels(text: &str) -> Result<String, String> {
+    let mut result = text.to_string();
+    for key in ["compileSdk", "targetSdk"] {
+        let pattern = Regex::new(&format!(r"(?m)^(\s*{key}\s*=\s*)(\d+)(\s*)$")).unwrap();
+        let caps: Vec<_> = pattern.captures_iter(&result).collect();
+        if caps.len() != 1 || !matches!(&caps[0][2], "36" | "37") {
+            return Err(format!("Unexpected Android {key}; review the generated template"));
+        }
+        result = pattern.replace(&result, "${1}36${3}").into_owned();
+    }
+    Ok(result)
+}
+
 /// Apply security-critical manifest, Gradle, plugin, and `MainActivity` checks
 /// and patches to a generated Tauri Android project rooted under `root`.
 pub fn prepare_android_project(root: &Path) -> Result<(), String> {
@@ -373,6 +389,7 @@ pub fn prepare_android_project(root: &Path) -> Result<(), String> {
         ));
     }
     let gradle_text = crate::read_text_lf(&gradle).map_err(|e| e.to_string())?;
+    let gradle_text = patch_android_sdk_levels(&gradle_text)?;
     if !gradle_text.contains(&format!("applicationId = \"{application}\""))
         && !gradle_text.contains(&format!("applicationId \"{application}\""))
     {
@@ -386,6 +403,8 @@ pub fn prepare_android_project(root: &Path) -> Result<(), String> {
                 .to_string(),
         );
     }
+
+    std::fs::write(&gradle, &gradle_text).map_err(|e| e.to_string())?;
 
     let mut activities = Vec::new();
     find_files_named(
@@ -466,4 +485,20 @@ pub fn prepare_android_project(root: &Path) -> Result<(), String> {
     std::fs::write(activity, act_text).map_err(|e| e.to_string())?;
     patch_android_build_task(root)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod sdk_level_tests {
+    use super::patch_android_sdk_levels;
+
+    #[test]
+    fn generated_sdk_levels_are_pinned_idempotently_and_drift_is_rejected() {
+        let upstream = "android {\n    compileSdk = 37\n    defaultConfig {\n        targetSdk = 37\n    }\n}\n";
+        let patched = patch_android_sdk_levels(upstream).unwrap();
+        assert!(patched.contains("compileSdk = 36"));
+        assert!(patched.contains("targetSdk = 36"));
+        assert_eq!(patch_android_sdk_levels(&patched).unwrap(), patched);
+        assert!(patch_android_sdk_levels(&upstream.replace("37", "38")).is_err());
+        assert!(patch_android_sdk_levels("compileSdk = 37\n").is_err());
+    }
 }

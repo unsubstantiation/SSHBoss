@@ -30,7 +30,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "25"
 
       - uses: gradle/actions/setup-gradle@v6
 
@@ -94,8 +94,11 @@ jobs:
           cargo xtask run-cargo-ci cargo xtask tauri android init --ci --skip-targets-install
           cargo xtask run-cargo-ci cargo xtask prepare-android-project
 
+      - name: Verify generated Android toolchain versions
+        run: bash .github/scripts/check-android-toolchain.sh
+
       - name: Build unsigned debug APK for both ABIs
-        run: cargo xtask run-cargo-ci cargo xtask tauri android build --ci --debug --apk true --aab false --target aarch64 x86_64 --features native-shell
+        run: cargo xtask run-cargo-ci cargo xtask tauri android build --ci --debug --apk --target aarch64 x86_64 --features native-shell
 
       - name: Verify debug APK contents and package
         run: cargo xtask run-cargo-ci cargo xtask verify-android-apk --build-type debug
@@ -171,7 +174,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "25"
 
       - uses: gradle/actions/setup-gradle@v6
 
@@ -230,6 +233,9 @@ jobs:
           ./target/debug/sshboss-xtask run-cargo-ci cargo xtask tauri android init --ci --skip-targets-install
           ./target/debug/sshboss-xtask run-cargo-ci cargo xtask prepare-android-project
 
+      - name: Verify generated Android toolchain versions
+        run: bash .github/scripts/check-android-toolchain.sh
+
       - name: Configure release signing
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -240,7 +246,7 @@ jobs:
 
       - name: Build signed release APK
         run: |
-          cargo xtask run-cargo-ci cargo xtask tauri android build --ci --apk true --aab false --target aarch64 x86_64 --features native-shell
+          cargo xtask run-cargo-ci cargo xtask tauri android build --ci --apk --target aarch64 x86_64 --features native-shell
           # What the artifact that ships can do, read from the artifact. At
           # 4629b65 the release launch check proved the release process opens a
           # listening @webview_devtools_remote_<pid> socket and that the row dies
@@ -308,7 +314,7 @@ jobs:
           retention-days: 14
 
       - name: Build debug APK for the WebView smoke test
-        run: cargo xtask run-cargo-ci cargo xtask tauri android build --ci --debug --apk true --aab false --target x86_64 --features native-shell
+        run: cargo xtask run-cargo-ci cargo xtask tauri android build --ci --debug --apk --target x86_64 --features native-shell
 
       - name: Verify debug APK contents and package
         run: cargo xtask run-cargo-ci cargo xtask verify-android-apk --build-type debug --abi x86_64

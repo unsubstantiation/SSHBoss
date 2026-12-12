@@ -90,10 +90,6 @@ impl DavItem {
 #[derive(Debug, Clone)]
 struct LockEntry {
     token: String,
-    #[allow(dead_code)]
-    timeout: u64,
-    #[allow(dead_code)]
-    owner: String,
 }
 
 struct DavStore {
@@ -342,7 +338,7 @@ impl DavStore {
         if replaced { "replaced" } else { "created" }
     }
 
-    fn lock(&mut self, path: &str, timeout: u64, owner: String) -> (&'static str, Option<String>) {
+    fn lock(&mut self, path: &str) -> (&'static str, Option<String>) {
         let norm = Self::normalize(path);
         if !self.items.contains_key(&norm) {
             return ("missing", None);
@@ -356,8 +352,6 @@ impl DavStore {
             norm,
             LockEntry {
                 token: token.clone(),
-                timeout,
-                owner,
             },
         );
         ("created", Some(token))
@@ -845,7 +839,6 @@ fn handle_lock(req: &Http1Request, local_path: &str, shared: &DavShared) -> Http
             "Method Not Allowed: this server implements no locks or dead properties.",
         );
     }
-    let body_str = String::from_utf8_lossy(&req.body);
     let mut store = shared.store.lock().unwrap();
     let mut stage_created = false;
     if shared.cfg.lock_staging
@@ -876,21 +869,7 @@ fn handle_lock(req: &Http1Request, local_path: &str, shared: &DavShared) -> Http
         0
     };
 
-    let owner = roxmltree::Document::parse(&body_str)
-        .ok()
-        .and_then(|doc| {
-            doc.descendants()
-                .find(|n| n.is_element() && n.tag_name().name() == "owner")
-                .and_then(|o| {
-                    o.descendants()
-                        .find(|n| n.is_element() && n.tag_name().name() == "href")
-                })
-                .and_then(|h| h.text())
-                .map(str::to_string)
-        })
-        .unwrap_or_else(|| "sshboss".to_string());
-
-    let (status, token_opt) = store.lock(local_path, timeout, owner);
+    let (status, token_opt) = store.lock(local_path);
     let token = match status {
         "missing" => return text_error(404, "Not Found."),
         "locked" => return text_error(423, "Already locked."),

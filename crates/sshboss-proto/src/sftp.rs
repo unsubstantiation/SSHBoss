@@ -1155,16 +1155,7 @@ impl RemoteSession for SftpClientSession {
             return Ok(hex);
         }
         // Fallback: stream file through `DigestHasher` when `check-file-name` is unsupported.
-        let alg = DigestAlgorithm::parse(algorithm).ok_or_else(|| {
-            ProtoError::Transport(format!("Unsupported checksum algorithm '{algorithm}'."))
-        })?;
-        let mut hasher = DigestHasher::new(alg);
-        let mut sink = HasherAsyncSink {
-            hasher: &mut hasher,
-        };
-        self.download(remote_path, TransferRequest::default(), &mut sink, None)
-            .await?;
-        Ok(hasher.finalize_hex())
+        checksum_by_download(self, algorithm, remote_path).await
     }
 
     async fn download(
@@ -1399,6 +1390,21 @@ impl RemoteSession for SftpClientSession {
         }
         res
     }
+}
+
+pub(crate) async fn checksum_by_download(
+    session: &dyn crate::RemoteSession, algorithm: &str, remote_path: &str,
+) -> Result<String, crate::ProtoError> {
+    let alg = DigestAlgorithm::parse(algorithm).ok_or_else(|| {
+        ProtoError::Transport(format!("Unsupported checksum algorithm '{algorithm}'."))
+    })?;
+    let mut hasher = DigestHasher::new(alg);
+    let mut sink = HasherAsyncSink {
+        hasher: &mut hasher,
+    };
+    session.download(remote_path, TransferRequest::default(), &mut sink, None)
+        .await?;
+    Ok(hasher.finalize_hex())
 }
 
 pub(crate) struct HasherAsyncSink<'a> {

@@ -13,7 +13,6 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures_core::Stream;
-use sshboss_crypto::digests::{DigestAlgorithm, DigestHasher};
 use sshboss_types::{FileEntry, ProtocolScheme};
 use rand::{seq::SliceRandom, RngCore};
 use reqwest::{Body, Client, Method, Proxy};
@@ -23,7 +22,6 @@ use zeroize::Zeroizing;
 
 use crate::listing::{format_utc_timestamp, utc_ymdhms_to_unix};
 use crate::proxy::{ProxyConfig, ProxyKind};
-use crate::sftp::HasherAsyncSink;
 use crate::ssh::SshConnectConfig;
 use crate::tls::{build_rustls_client_config, TlsSettings};
 use crate::tunnel::{Socks5JumpRelay, SshJumpTunnel};
@@ -1683,16 +1681,7 @@ impl RemoteSession for WebDavSession {
     }
 
     async fn checksum(&self, algorithm: &str, remote_path: &str) -> Result<String, ProtoError> {
-        let alg = DigestAlgorithm::parse(algorithm).ok_or_else(|| {
-            ProtoError::Transport(format!("Unsupported checksum algorithm '{algorithm}'."))
-        })?;
-        let mut hasher = DigestHasher::new(alg);
-        let mut sink = HasherAsyncSink {
-            hasher: &mut hasher,
-        };
-        self.download(remote_path, TransferRequest::default(), &mut sink, None)
-            .await?;
-        Ok(hasher.finalize_hex())
+        crate::sftp::checksum_by_download(self, algorithm, remote_path).await
     }
 
     async fn download(

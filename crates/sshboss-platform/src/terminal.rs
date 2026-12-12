@@ -2,6 +2,8 @@
 //! GUI/terminal launcher abstractions keeping OS-specific `libc` / `windows-sys`
 //! calls strictly isolated inside `sshboss-platform`.
 
+#[cfg(not(windows))]
+use crate::is_executable_file;
 use std::io::{BufRead, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -1114,24 +1116,6 @@ fn find_executable_on_path(name: &str) -> Option<PathBuf> {
     None
 }
 
-#[cfg(not(windows))]
-fn is_executable_file(path: &Path) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return false;
-    };
-    if !meta.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        (meta.permissions().mode() & 0o111) != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
-}
 
 
 /// Resolves the default external text editor (`$VISUAL`, `$EDITOR`, or OS fallback).

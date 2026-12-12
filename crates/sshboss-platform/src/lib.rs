@@ -28,6 +28,47 @@ pub mod harness_os;
 pub mod terminal;
 pub mod watcher;
 
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        (meta.permissions().mode() & 0o111) != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+
+#[cfg(test)]
+mod executable_file_tests {
+    #[test]
+    fn checks_file_type_and_executable_permissions() {
+        let dir = std::env::temp_dir().join(format!("sshboss-executable-test-{}-{}", std::process::id(), rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("tool");
+        std::fs::write(&file, b"test").unwrap();
+        assert!(!super::is_executable_file(&dir));
+        assert!(!super::is_executable_file(&dir.join("missing")));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(!super::is_executable_file(&file));
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert!(super::is_executable_file(&file));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 /// Whether synchronization must conservatively detect case aliases on the
 /// host filesystem. This is not a complete model of filesystem-specific rules.
 pub fn sync_paths_case_insensitive() -> bool {
