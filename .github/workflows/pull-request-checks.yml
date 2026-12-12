@@ -41,7 +41,7 @@ jobs:
       - name: Generate updated lockfile for draft
         run: |
           cargo update -p russh -p notify -p axum
-          python3 -c 'import base64,gzip,pathlib; s=base64.b64encode(gzip.compress(pathlib.Path("Cargo.lock").read_bytes())).decode(); [print("::notice title=LOCK_%03d::%s" % (i//8000,s[i:i+8000])) for i in range(0,len(s),8000)]'
+          python3 -c 'import base64,gzip,pathlib; s=base64.b64encode(gzip.compress(pathlib.Path("Cargo.lock").read_bytes())).decode(); [print("::notice title=LOCK_%03d::%s" % (i//3000,s[i:i+3000])) for i in range(0,len(s),3000)]'
           exit 1 # Stop this temporary generation job after publishing the lockfile.
 
       - uses: Swatinem/rust-cache@v2
@@ -398,3 +398,14 @@ jobs:
           set -euo pipefail
           cargo xtask run-cargo-ci cargo check --locked --target x86_64-pc-windows-gnu -p sshboss-platform -p sshboss-xtask --all-targets
 
+  cargo-advisories:
+    name: Audit Rust dependency advisories
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --version 0.23.0 --locked
+      - name: Audit the committed lockfile
+        run: cargo audit

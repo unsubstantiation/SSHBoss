@@ -58,7 +58,7 @@ p521 = "0.13"
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 rand = "0.8"
 regex = "1"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "http2", "stream", "socks"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "stream", "socks"] }
 roxmltree = "0.20"
 # russh 0.66 feature-gates algorithms that were always built in 0.65.
 # Keep the existing ring backend, key formats and negotiated algorithms.

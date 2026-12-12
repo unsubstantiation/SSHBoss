@@ -1230,7 +1230,8 @@ async fn jump_socks_relay_requires_secret_and_supports_reqwest() {
     let credentials = relay.proxy_config();
     let proxy = reqwest::Proxy::all(format!("socks5h://127.0.0.1:{}", relay.local_port())).unwrap()
         .basic_auth(credentials.username.as_deref().unwrap(), credentials.password.as_deref().unwrap());
-    let client = reqwest::Client::builder().proxy(proxy).build().unwrap();
+    let tls = sshboss_proto::tls::build_rustls_client_config(&Default::default()).unwrap();
+    let client = reqwest::Client::builder().tls_backend_preconfigured(tls).proxy(proxy).build().unwrap();
     let text = client.get(format!("http://127.0.0.1:{http_port}/")).send().await.unwrap().text().await.unwrap();
     assert_eq!(text, "ok");
     http.await.unwrap();
