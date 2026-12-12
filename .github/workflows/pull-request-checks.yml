@@ -447,4 +447,4 @@ jobs:
         run: npm install --global npm@12.2.3 --no-audit --no-fund
       - uses: dtolnay/rust-toolchain@1.100.1
       - name: Build and test the portable executable on Debian
-        run: bash .github/scripts/debian-portable-build.sh
+        run: cargo xtask run-cargo-ci bash .github/scripts/debian-portable-build.sh
