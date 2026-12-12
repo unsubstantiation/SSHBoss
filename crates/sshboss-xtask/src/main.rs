@@ -29,6 +29,7 @@ Subcommands:
   android-release-launch-check [--application-id <PKG>] [--guard-only]
   android-saf-smoke
   check-build-version [--root <DIR>]
+  cleanup-container-stage <CONTAINER> <STAGE_BASENAME>
   run-cargo-ci [--require-one-test] <COMMAND> [ARGS...]
   android-emulator-ci <smoke|release|user-release>
   record-cargo-resolution [--output <DIR>]
@@ -374,6 +375,35 @@ fn run(args: &[String]) -> i32 {
                 i += 1;
             }
             result_to_code(build_version::check_all(&root))
+        }
+        "cleanup-container-stage" => {
+            use std::io::IsTerminal;
+            use zeroize::Zeroizing;
+            if rest.len() != 2 {
+                eprintln!("Usage: cargo xtask cleanup-container-stage <CONTAINER> <STAGE_BASENAME>");
+                return 2;
+            }
+            if !std::io::stdin().is_terminal() {
+                eprintln!("Container recovery requires an interactive terminal; passwords are not accepted as arguments.");
+                return 1;
+            }
+            let file = match sshboss_platform::container_file::ContainerFile::try_acquire(std::path::Path::new(&rest[0])) {
+                Ok(file) => file,
+                Err(error) => { eprintln!("Cannot acquire the container: {error}"); return 1; }
+            };
+            let password = match sshboss_platform::terminal::read_password_no_echo("Container password: ") {
+                Ok(Some(password)) => Zeroizing::new(password),
+                Ok(None) => { eprintln!("No password was supplied; nothing was removed."); return 1; }
+                Err(error) => { eprintln!("Cannot read password: {error}"); return 1; }
+            };
+            let (session, _) = match file.unlock(&password) {
+                Ok(value) => value,
+                Err(error) => { eprintln!("Cannot authenticate container: {error}"); return 1; }
+            };
+            match session.remove_verified_duplicate_stage(std::ffi::OsStr::new(&rest[1])) {
+                Ok(()) => { println!("Verified duplicate encrypted stage removed."); 0 }
+                Err(error) => { eprintln!("Stage cleanup refused or could not be confirmed: {error}"); 1 }
+            }
         }
         "run-cargo-ci" => run_cargo_ci::run_cargo_ci(rest),
         "android-emulator-ci" => run_cargo_ci::run_android_emulator_ci(&repo_root(), rest),
