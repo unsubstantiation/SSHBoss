@@ -64,7 +64,19 @@ impl UploadTarget {
 const MAX_OPERATION_RECORDS: u64 = 64;
 const MAX_OPERATION_STORAGE: u64 = 256 * 1024 * 1024;
 
-fn quota_lease(root: &Path) -> Result<File, String> {
+// On Unix, a concurrent fork can briefly inherit the same open-file
+// description before exec closes its CLOEXEC descriptor. Closing our File
+// alone then leaves the flock held by the child. Explicitly unlock first so
+// dropping a lease releases it even when another descriptor was inherited.
+pub(crate) struct UploadLease(pub(crate) File);
+
+impl Drop for UploadLease {
+    fn drop(&mut self) {
+        let _ = FileExt::unlock(&self.0);
+    }
+}
+
+fn quota_lease(root: &Path) -> Result<UploadLease, String> {
     let path = root.join(".upload-quota.lock");
     let file = match sshboss_platform::create_private_file(&path) {
         Ok(file) => file,
@@ -72,8 +84,19 @@ fn quota_lease(root: &Path) -> Result<File, String> {
             sshboss_platform::open_private_file_no_follow(&path).map_err(|e| e.to_string())?,
         Err(error) => return Err(error.to_string()),
     };
-    file.try_lock_exclusive().map_err(|_| "Upload storage is busy; retry before publication.".to_string())?;
-    Ok(file)
+    file.try_lock_exclusive().map_err(quota_lock_error)?;
+    Ok(UploadLease(file))
+}
+
+fn quota_lock_error(error: std::io::Error) -> String {
+    let contended = fs2::lock_contended_error();
+    if error.kind() == std::io::ErrorKind::WouldBlock
+        || (error.raw_os_error().is_some() && error.raw_os_error() == contended.raw_os_error())
+    {
+        format!("Upload storage is busy; retry before publication. Lock error: {error}")
+    } else {
+        format!("Failed to lock upload storage: {error}")
+    }
 }
 
 fn check_quota(root: &Path, target: &Path, replacement_size: u64) -> Result<(), String> {
@@ -98,14 +121,14 @@ pub struct UploadOperation {
     path: PathBuf,
     identity: String,
     vault: Arc<dyn SecretVault>,
-    _lease: File,
+    _lease: UploadLease,
     sealed_capture: Vec<u8>,
     snapshot: UploadSnapshot,
     state: PublicationState,
     poisoned: bool,
 }
 
-fn lease(root: &Path, identity: &str) -> Result<(PathBuf, File), String> {
+fn lease(root: &Path, identity: &str) -> Result<(PathBuf, UploadLease), String> {
     if identity.len() != 64 || !identity.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
         return Err("Invalid upload operation identity.".into());
     }
@@ -121,6 +144,7 @@ fn lease(root: &Path, identity: &str) -> Result<(PathBuf, File), String> {
         Err(error) => return Err(error.to_string()),
     };
     lock.try_lock_exclusive().map_err(|_| "Upload operation is owned by another attempt.".to_string())?;
+    let lock = UploadLease(lock);
     match std::fs::symlink_metadata(root.join(format!("{identity}.retired"))) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
         Err(error) => return Err(error.to_string()),
@@ -526,6 +550,34 @@ mod tests {
             }
             assert!(root.path().join(format!("{id}.lock")).exists());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dropping_a_lease_unlocks_even_if_a_descriptor_was_inherited() {
+        let root = tempfile::tempdir().unwrap();
+        let lease = quota_lease(root.path()).unwrap();
+        // A cloned descriptor shares the open-file description just as a
+        // descriptor inherited across fork does before close-on-exec runs.
+        let inherited = lease.0.try_clone().unwrap();
+        assert!(quota_lease(root.path()).is_err());
+        drop(lease);
+        let next = quota_lease(root.path()).expect("dropped lease must release the lock");
+        drop(inherited);
+        assert!(quota_lease(root.path()).is_err(), "the next holder remains exclusive");
+        drop(next);
+        assert!(quota_lease(root.path()).is_ok());
+    }
+
+    #[test]
+    fn quota_lock_diagnostics_distinguish_contention_from_other_errors() {
+        let busy = quota_lock_error(std::io::Error::from(std::io::ErrorKind::WouldBlock));
+        assert!(busy.contains("Upload storage is busy"), "{busy}");
+        let platform_busy = quota_lock_error(fs2::lock_contended_error());
+        assert!(platform_busy.contains("Upload storage is busy"), "{platform_busy}");
+        let denied = quota_lock_error(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        assert!(denied.contains("Failed to lock upload storage"), "{denied}");
+        assert!(!denied.contains("storage is busy"), "{denied}");
     }
 
     #[test]

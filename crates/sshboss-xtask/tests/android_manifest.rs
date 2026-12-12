@@ -50,6 +50,11 @@ fn write_project(
     let real_plugin = repo_root().join("crates/sshboss-tauri/android/SSHBossAndroidPlugin.kt");
     std::fs::copy(real_plugin, tauri_dir.join("android/SSHBossAndroidPlugin.kt")).unwrap();
 
+    let wrapper = tauri_dir.join("gen/android/gradle/wrapper");
+    std::fs::create_dir_all(&wrapper).unwrap();
+    std::fs::write(wrapper.join("gradle-wrapper.properties"),
+        "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.9.2-bin.zip\n").unwrap();
+
     let app_dir = tauri_dir.join("gen/android/app");
     let pkg = activity_pkg.unwrap_or(identifier);
     let mut act_dir = app_dir.join("src/main/java");

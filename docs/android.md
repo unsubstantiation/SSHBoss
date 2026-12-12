@@ -194,7 +194,9 @@ silently included in Android backups. Generate a fresh project when changing
 Tauri CLI versions. Tauri CLI 2.13.0 generates Gradle 9.9.2, Android Gradle
 Plugin 9.5.2 and Kotlin 2.2.10. Preparation pins compileSdk and targetSdk
 to 36 until API 37 is available and tested; keep the SDK and JDK in sync when
-upgrading the CLI.
+upgrading the CLI. It also pins the Gradle distribution SHA-256 and rejects
+unexpected wrapper URLs or checksums. Gradle verifies the distribution on first
+download; this does not re-verify an already cached distribution.
 The signed APK is the `universal` flavor Tauri's Gradle
 plugin defines for the requested ABIs:
 `crates/sshboss-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk`.

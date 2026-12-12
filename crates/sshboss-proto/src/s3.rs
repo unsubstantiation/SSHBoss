@@ -642,7 +642,7 @@ impl S3Session {
         let tls_cfg = build_rustls_client_config(&cfg.tls)?;
         let mut builder = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .use_preconfigured_tls(tls_cfg)
+            .tls_backend_preconfigured(tls_cfg)
             .connect_timeout(cfg.timeout);
 
         if let Some(proxy_cfg) = cfg.proxy.as_ref() {

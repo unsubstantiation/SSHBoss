@@ -377,7 +377,7 @@ fn atomic_private_write_and_local_fs_operations_round_trip() {
 
     // Exclusive private write refuses to overwrite an existing file
     let excl_err = write_exclusive_private_file(&target, b"clobber").unwrap_err();
-    assert!(matches!(excl_err, PlatformError::AlreadyExists(_)));
+    std::assert_matches!(excl_err, PlatformError::AlreadyExists(_));
 
     // SecretVault round-trip
     let vault = NativeSecretVault::new();
@@ -407,7 +407,7 @@ fn no_replace_publication_never_overwrites_and_reports_a_conflict() {
     // the bytes already there stay untouched.
     std::fs::write(&staged, b"replacement").unwrap();
     let error = publish_no_replace(&staged, &target).unwrap_err();
-    assert!(matches!(error, PlatformError::AlreadyExists(_)), "{error}");
+    std::assert_matches!(error, PlatformError::AlreadyExists(_));
     assert_eq!(std::fs::read(&target).unwrap(), b"new bytes");
 
     std::fs::remove_dir_all(&dir).unwrap();
@@ -1327,7 +1327,7 @@ fn a_copy_whose_source_cannot_be_read_leaves_the_destination_it_was_going_to_rep
     ));
     let _ = std::fs::remove_file(&staged);
     let publish = fs.publish_from_file(&staged, &dest).unwrap_err();
-    assert!(matches!(&publish, PlatformError::Io(_)), "{publish}");
+    std::assert_matches!(&publish, PlatformError::Io(_));
     assert_eq!(
         bridge.bytes_of(&dest).as_deref(),
         Some(b"what the user already had".as_slice()),

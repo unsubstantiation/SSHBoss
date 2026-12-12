@@ -167,6 +167,24 @@ fn patch_android_sdk_levels(text: &str) -> Result<String, String> {
     Ok(result)
 }
 
+// SHA-256 published with Gradle's official 9.9.2 distribution release.
+const GRADLE_DISTRIBUTION_URL: &str = "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.9.2-bin.zip";
+const GRADLE_DISTRIBUTION_SHA256: &str = "971fcd7150ca4ba04852c0b2ca0d2d0ab9468e14b03473eab19528809914c76b";
+
+fn patch_gradle_wrapper_checksum(text: &str) -> Result<String, String> {
+    let urls: Vec<_> = text.lines().filter(|line| line.trim_start().starts_with("distributionUrl=")).collect();
+    if urls.as_slice() != [GRADLE_DISTRIBUTION_URL] {
+        return Err("Unexpected Gradle wrapper distribution URL; review version and checksum".into());
+    }
+    let checksums: Vec<_> = text.lines().filter(|line| line.trim_start().starts_with("distributionSha256Sum=")).collect();
+    let expected = format!("distributionSha256Sum={GRADLE_DISTRIBUTION_SHA256}");
+    match checksums.as_slice() {
+        [] => Ok(format!("{}\n{expected}\n", text.trim_end_matches('\n'))),
+        [value] if *value == expected => Ok(text.to_string()),
+        _ => Err("Unexpected Gradle wrapper checksum; review distribution integrity".into()),
+    }
+}
+
 /// Apply security-critical manifest, Gradle, plugin, and `MainActivity` checks
 /// and patches to a generated Tauri Android project rooted under `root`.
 pub fn prepare_android_project(root: &Path) -> Result<(), String> {
@@ -381,6 +399,12 @@ pub fn prepare_android_project(root: &Path) -> Result<(), String> {
     std::fs::write(&plugin_target, plugin_body)
         .map_err(|e| format!("failed to write {}: {e}", plugin_target.display()))?;
 
+    let wrapper = root.join("crates/sshboss-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties");
+    let wrapper_text = crate::read_text_lf(&wrapper)
+        .map_err(|e| format!("failed to read {}: {e}", wrapper.display()))?;
+    let wrapper_text = patch_gradle_wrapper_checksum(&wrapper_text)?;
+    std::fs::write(&wrapper, wrapper_text).map_err(|e| format!("failed to write {}: {e}", wrapper.display()))?;
+
     let gradle = root.join("crates/sshboss-tauri/gen/android/app/build.gradle.kts");
     if !gradle.is_file() {
         return Err(format!(
@@ -489,7 +513,18 @@ pub fn prepare_android_project(root: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod sdk_level_tests {
-    use super::patch_android_sdk_levels;
+    use super::{patch_android_sdk_levels, patch_gradle_wrapper_checksum};
+
+    #[test]
+    fn wrapper_checksum_is_pinned_and_rejects_drift() {
+        let input = "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.9.2-bin.zip\n";
+        let patched = patch_gradle_wrapper_checksum(input).unwrap();
+        assert!(patched.contains(super::GRADLE_DISTRIBUTION_SHA256));
+        assert_eq!(patch_gradle_wrapper_checksum(&patched).unwrap(), patched);
+        assert!(patch_gradle_wrapper_checksum(&input.replace("9.9.2", "9.9.3")).is_err());
+        assert!(patch_gradle_wrapper_checksum(&format!("{input}distributionSha256Sum=bad\n")).is_err());
+        assert!(patch_gradle_wrapper_checksum(&format!("{patched}distributionSha256Sum=bad\n")).is_err());
+    }
 
     #[test]
     fn generated_sdk_levels_are_pinned_idempotently_and_drift_is_rejected() {

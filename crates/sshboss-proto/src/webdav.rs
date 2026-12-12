@@ -729,10 +729,10 @@ impl WebDavSession {
 
         let tls_cfg = build_rustls_client_config(&cfg.tls)?;
         let mut builder = Client::builder()
-            .use_preconfigured_tls(tls_cfg.clone())
+            .tls_backend_preconfigured(tls_cfg.clone())
             .connect_timeout(cfg.timeout);
         let mut guarded_builder = Client::builder()
-            .use_preconfigured_tls(tls_cfg)
+            .tls_backend_preconfigured(tls_cfg)
             .connect_timeout(cfg.timeout)
             .redirect(reqwest::redirect::Policy::none());
 

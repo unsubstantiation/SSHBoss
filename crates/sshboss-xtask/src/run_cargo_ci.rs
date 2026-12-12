@@ -162,32 +162,29 @@ where
     }
 
     if result != 0 {
-        let combined = strip_ansi(format!("{}\n{}", child.stdout, child.stderr).trim());
-        let chunk_size = 3800usize;
-        let max_chars = chunk_size * 9;
-        let chars: Vec<char> = combined.chars().collect();
-        let start = chars.len().saturating_sub(max_chars);
-        let tail = &chars[start..];
-        let chunks: Vec<String> = if tail.is_empty() {
-            Vec::new()
-        } else {
-            tail.chunks(chunk_size)
-                .map(|slice| slice.iter().collect::<String>())
-                .collect()
-        };
+        // stdout contains test failures while stderr often contains a much larger
+        // compiler log. Keep a bounded tail of each so neither hides the other.
         let label = pinned
             .iter()
             .take(4)
             .cloned()
             .collect::<Vec<_>>()
             .join(" ");
-        let total = chunks.len();
-        for (idx, chunk) in chunks.into_iter().enumerate() {
-            let escaped = chunk
-                .replace('%', "%25")
-                .replace('\r', "%0D")
-                .replace('\n', "%0A");
-            let _ = writeln!(out, "::error title={label} ({}/{total})::{escaped}", idx + 1);
+        for (stream, text) in [("stdout", &child.stdout), ("stderr", &child.stderr)] {
+            let clean = strip_ansi(text.trim());
+            let chars: Vec<char> = clean.chars().collect();
+            let tail = &chars[chars.len().saturating_sub(3800 * 4)..];
+            let chunks: Vec<String> = tail.chunks(3800)
+                .map(|slice| slice.iter().collect())
+                .collect();
+            let total = chunks.len();
+            for (idx, chunk) in chunks.into_iter().enumerate() {
+                let escaped = chunk
+                    .replace('%', "%25")
+                    .replace('\r', "%0D")
+                    .replace('\n', "%0A");
+                let _ = writeln!(out, "::error title={label} {stream} ({}/{total})::{escaped}", idx + 1);
+            }
         }
     }
 
@@ -499,6 +496,23 @@ mod tests {
         let (rc, text, _) = invoke("compilation failed", 101, None);
         assert_eq!(rc, 101);
         assert!(text.contains("::error"));
+    }
+
+    #[test]
+    fn failure_annotations_keep_stdout_when_stderr_is_large() {
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = run_cargo_ci_with(&vec_s(&["cargo", "test"]), &mut out, &mut err, |_| {
+            Ok(ChildOutput {
+                code: 101,
+                stdout: "failures:\n    regression_test\n".into(),
+                stderr: "compiler output\n".repeat(5000),
+            })
+        });
+        assert_eq!(code, 101);
+        let output = String::from_utf8(out).unwrap();
+        assert!(output.contains("stdout (1/1)::failures:%0A    regression_test"));
+        assert!(output.contains("stderr (1/4)"));
     }
 
     #[test]

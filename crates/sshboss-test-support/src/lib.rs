@@ -196,7 +196,7 @@ fn der_p256_spki(signing_key: &P256SigningKey) -> Vec<u8> {
         der_oid(&[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01]),
         der_oid(&[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07]),
     ]);
-    let point = signing_key.verifying_key().to_encoded_point(false);
+    let point = signing_key.verifying_key().to_sec1_point(false);
     der_seq(&[alg, der_bit_string(0, point.as_bytes())])
 }
 

@@ -31,11 +31,18 @@ use zeroize::Zeroizing;
 
 
 #[derive(Clone)]
-struct DummyAgentPolicy;
-impl russh::keys::agent::server::Agent for DummyAgentPolicy {}
+struct DummyAgentPolicy {
+    reject_sign: bool,
+}
+impl russh::keys::agent::server::Agent for DummyAgentPolicy {
+    async fn confirm_request(&self, msg: russh::keys::agent::server::MessageType) -> bool {
+        !(self.reject_sign && matches!(msg, russh::keys::agent::server::MessageType::Sign))
+    }
+}
 
 struct DuplexAgentConnector {
     user_key: PrivateKey,
+    reject_sign: bool,
 }
 
 #[async_trait]
@@ -46,12 +53,13 @@ impl SshAgentConnector for DuplexAgentConnector {
 
         // Minimal two-connection stream yielding `agent_conn` (to preload key) then `server_side`
         let key = self.user_key.clone();
+        let reject_sign = self.reject_sign;
         let stream_items = vec![Ok::<_, std::io::Error>(agent_conn), Ok(server_side)];
         tokio::spawn(async move {
             let incoming = TestVecStream {
                 items: std::collections::VecDeque::from(stream_items),
             };
-            let _ = russh::keys::agent::server::serve(incoming, DummyAgentPolicy).await;
+            let _ = russh::keys::agent::server::serve(incoming, DummyAgentPolicy { reject_sign }).await;
         });
 
         let mut preload = russh::keys::agent::client::AgentClient::connect(agent_client_setup);
@@ -125,6 +133,44 @@ async fn sftp_agent_absence_names_its_reason() {
     }
 }
 
+#[tokio::test]
+async fn legacy_agent_requires_explicit_unbound_opt_in() {
+    let user = common::generate_ed25519_ssh_key(0x57, "legacy-agent");
+    let (port, pin, _, _) = start_mock_ssh_server(0x58, user.private_key.public_key().clone(), false).await;
+    let cfg = SshConnectConfig {
+        host: "127.0.0.1".into(), port, username: "tester".into(),
+        pinned_host_key: Some(pin), try_agent: true,
+        agent_connector: Some(Arc::new(DuplexAgentConnector { user_key: user.private_key, reject_sign: false })),
+        ..Default::default()
+    };
+    let error = match SftpClientSession::connect(ProtocolScheme::Sftp, &cfg, None, 0).await {
+        Ok(_) => panic!("unbound agent must be refused by default"),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("session binding"), "{error}");
+    let legacy = SshConnectConfig { allow_unbound_ssh_agent: true, ..cfg };
+    let session = SftpClientSession::connect(ProtocolScheme::Sftp, &legacy, None, 0)
+        .await.expect("explicit legacy-agent opt-in");
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn agent_signing_refusal_is_not_reported_as_server_rejection() {
+    let user = common::generate_ed25519_ssh_key(0x59, "refusing-agent");
+    let (port, pin, _, _) = start_mock_ssh_server(0x5a, user.private_key.public_key().clone(), false).await;
+    let cfg = SshConnectConfig {
+        host: "127.0.0.1".into(), port, username: "tester".into(),
+        pinned_host_key: Some(pin), try_agent: true, allow_unbound_ssh_agent: true,
+        agent_connector: Some(Arc::new(DuplexAgentConnector { user_key: user.private_key, reject_sign: true })),
+        ..Default::default()
+    };
+    let error = match SftpClientSession::connect(ProtocolScheme::Sftp, &cfg, None, 0).await {
+        Ok(_) => panic!("agent signing refusal must fail authentication"),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("SSH agent authentication failed"), "{error}");
+}
+
 struct TestVecStream<T> {
     items: std::collections::VecDeque<T>,
 }
@@ -187,8 +233,11 @@ async fn sftp_full_lifecycle_auth_modes_and_extensions_succeed() {
         username: "tester".to_string(),
         pinned_host_key: Some(host_md5),
         try_agent: true,
+        // The in-process test agent predates session binding.
+        allow_unbound_ssh_agent: true,
         agent_connector: Some(Arc::new(DuplexAgentConnector {
             user_key: user_key.private_key.clone(),
+            reject_sign: false,
         })),
         ..Default::default()
     };
@@ -1056,8 +1105,11 @@ Private-MAC: 1459a716b2ebdea871aa101e3a6fe0801798df2f
         username: "tester".to_string(),
         pinned_host_key: Some(host_sha256),
         try_agent: true,
+        // The in-process test agent predates session binding.
+        allow_unbound_ssh_agent: true,
         agent_connector: Some(Arc::new(DuplexAgentConnector {
             user_key: user_key.private_key.clone(),
+            reject_sign: false,
         })),
         ..Default::default()
     };
@@ -1178,7 +1230,8 @@ async fn jump_socks_relay_requires_secret_and_supports_reqwest() {
     let credentials = relay.proxy_config();
     let proxy = reqwest::Proxy::all(format!("socks5h://127.0.0.1:{}", relay.local_port())).unwrap()
         .basic_auth(credentials.username.as_deref().unwrap(), credentials.password.as_deref().unwrap());
-    let client = reqwest::Client::builder().proxy(proxy).build().unwrap();
+    let tls = sshboss_proto::tls::build_rustls_client_config(&Default::default()).unwrap();
+    let client = reqwest::Client::builder().tls_backend_preconfigured(tls).proxy(proxy).build().unwrap();
     let text = client.get(format!("http://127.0.0.1:{http_port}/")).send().await.unwrap().text().await.unwrap();
     assert_eq!(text, "ok");
     http.await.unwrap();
@@ -1582,4 +1635,96 @@ async fn gssapi_advertised_offer_falls_back_to_password_in_order() {
         !log_off.iter().any(|l| l.contains("GSSAPI")),
         "AuthGSSAPI=0 must skip GSSAPI completely: {log_off:?}"
     );
+}
+
+// Use a private socket, not the developer's SSH_AUTH_SOCK or agent keyring.
+#[cfg(target_os = "linux")]
+struct OpenSshAgentConnector(std::path::PathBuf);
+
+#[cfg(target_os = "linux")]
+#[async_trait]
+impl SshAgentConnector for OpenSshAgentConnector {
+    async fn connect(&self) -> Result<Option<Box<dyn AsyncStream>>, ProtoError> {
+        let stream = tokio::net::UnixStream::connect(&self.0).await
+            .map_err(|e| ProtoError::Transport(format!("test ssh-agent: {e}")))?;
+        Ok(Some(Box::new(stream)))
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct TestAgentProcess(std::process::Child);
+
+#[cfg(target_os = "linux")]
+impl Drop for TestAgentProcess {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A local agent socket is opened and bound independently for each SSH
+/// connection, even when the destination transport passes through a bastion.
+/// Neither SSH connection exposes an agent-forwarding channel to the server.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn openssh_destination_constrained_agent_direct_and_jump() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::{Command, Stdio};
+
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("agent.sock");
+    let key_file = dir.path().join("identity");
+    let hosts_file = dir.path().join("known_hosts");
+    let user = common::generate_ed25519_ssh_key(0x61, "agent-integration");
+    let destination_host = common::generate_ed25519_ssh_key(0x62, "server-host-key");
+    let bastion_host = common::generate_ed25519_ssh_key(0x63, "server-host-key");
+    std::fs::write(&key_file, &user.openssh_pem).unwrap();
+    std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::write(&hosts_file, format!(
+        "destination.test {}\nbastion.test {}\n",
+        destination_host.private_key.public_key().to_openssh().unwrap(),
+        bastion_host.private_key.public_key().to_openssh().unwrap(),
+    )).unwrap();
+
+    let mut agent = TestAgentProcess(Command::new("ssh-agent")
+        .args(["-D", "-a"]).arg(&socket)
+        .stdout(Stdio::null()).stderr(Stdio::null())
+        .spawn().expect("ssh-agent is required for this integration test"));
+    for _ in 0..100 {
+        if socket.exists() { break; }
+        assert!(agent.0.try_wait().unwrap().is_none(), "ssh-agent exited before opening its socket");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(socket.exists(), "ssh-agent did not start");
+    let output = Command::new("ssh-add")
+        .env("SSH_AUTH_SOCK", &socket)
+        .args(["-H"]).arg(&hosts_file)
+        .args(["-h", "tester@destination.test", "-h", "tester@bastion.test"])
+        .arg(&key_file).output().expect("ssh-add is required for this integration test");
+    assert!(output.status.success(), "ssh-add: {}", String::from_utf8_lossy(&output.stderr));
+
+    let (destination_port, destination_pin, _, _) =
+        start_mock_ssh_server(0x62, user.private_key.public_key().clone(), false).await;
+    let (bastion_port, bastion_pin, _, _) =
+        start_mock_ssh_server(0x63, user.private_key.public_key().clone(), true).await;
+    let (denied_port, denied_pin, _, _) =
+        start_mock_ssh_server(0x64, user.private_key.public_key().clone(), false).await;
+    let cfg = |port, pin| SshConnectConfig {
+        host: "127.0.0.1".into(), port, username: "tester".into(),
+        pinned_host_key: Some(pin), try_agent: true,
+        agent_connector: Some(Arc::new(OpenSshAgentConnector(socket.clone()))),
+        ..Default::default()
+    };
+    let destination = cfg(destination_port, destination_pin);
+    let bastion = cfg(bastion_port, bastion_pin);
+    let denied = cfg(denied_port, denied_pin);
+
+    let direct = SftpClientSession::connect(ProtocolScheme::Sftp, &destination, None, 0)
+        .await.expect("destination-constrained key must authenticate directly");
+    direct.close().await.unwrap();
+    let via_jump = SftpClientSession::connect(ProtocolScheme::Sftp, &destination, Some(&bastion), 0)
+        .await.expect("both local agent connections must bind to their own SSH session");
+    via_jump.close().await.unwrap();
+    assert!(SftpClientSession::connect(ProtocolScheme::Sftp, &denied, None, 0).await.is_err(),
+        "agent must refuse an unconstrained host even if it accepts this public key");
 }
