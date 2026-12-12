@@ -193,6 +193,8 @@ impl CommanderService {
             ("POST", "/api/vault/retry-lock") => self.handle_vault_retry_lock(),
             ("POST", "/api/vault/unlock") => self.handle_vault_unlock(req.body),
             ("POST", "/api/vault/lock") => self.handle_vault_lock(),
+            ("POST", "/api/vault/stages/inspect") => self.handle_vault_stage_inspect(),
+            ("POST", "/api/vault/stages/remove") => self.handle_vault_stage_remove(req.body),
             ("POST", "/api/vault/change-password") => self.handle_vault_change_password(req.body),
             ("GET", "/api/vault/keys") => self.handle_vault_ssh_keys(),
             ("POST", "/api/vault/keys/import") => self.handle_vault_ssh_key_import(req.body),

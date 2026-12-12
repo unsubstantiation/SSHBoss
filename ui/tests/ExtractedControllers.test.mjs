@@ -682,3 +682,43 @@ test('createSiteManagerController, createTransferAndPreferencesController, and c
 });
 
 
+
+test('vault stage recovery retains unsafe stages and requires explicit confirmation', async () => {
+  const dom = new JSDOM('<div id="vaultStageList"></div><div id="vaultStageStatus"></div>');
+  const doc = dom.window.document;
+  const posts = [];
+  let confirmed = false;
+  let stages = [
+    { name: '.sshboss-container-11111111111111111111111111111111.tmp', status: 'duplicate' },
+    { name: '.sshboss-container-22222222222222222222222222222222.tmp', status: 'divergent' },
+    { name: '.sshboss-container-33333333333333333333333333333333.tmp', status: 'unreadable' },
+  ];
+  const controller = createVaultAndBackupController({
+    $: id => doc.getElementById(id), doc, t: x => x, state: {},
+    openModal: () => {}, closeModal: () => {}, confirmFn: () => confirmed,
+    apiPost: async (path, body) => {
+      posts.push({ path, body });
+      if (path.endsWith('/inspect')) return { success: true, stages };
+      stages = stages.filter(stage => stage.name !== body.name);
+      return { success: true };
+    },
+    requireLocalVaultUnlock: async () => true, loadTransferSettings: async () => {},
+    loadSessions: async () => {}, loadWorkspaces: async () => {}, loadCustomCommands: async () => {},
+    refreshStatus: async () => {}, loadLocal: async () => {}, loadRemote: async () => {}, refreshQueue: async () => {},
+  });
+  await controller.openVaultStageRecovery();
+  assert.equal(doc.querySelectorAll('#vaultStageList button').length, 1);
+  assert.match(doc.getElementById('vaultStageList').textContent, /Different authenticated contents/);
+  assert.match(doc.getElementById('vaultStageList').textContent, /Unreadable/);
+  doc.querySelector('#vaultStageList button').click();
+  assert.equal(posts.length, 1, 'cancel does not send a removal request');
+  confirmed = true;
+  doc.querySelector('#vaultStageList button').click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(posts[1].path, '/api/vault/stages/remove');
+  assert.equal(posts[1].body.confirm, true);
+  assert.equal(posts[1].body.name, '.sshboss-container-11111111111111111111111111111111.tmp');
+  assert.equal(stages.length, 2);
+  assert.equal(doc.querySelectorAll('#vaultStageList button').length, 0);
+  dom.window.close();
+});

@@ -830,6 +830,7 @@
               <button type="button" class="btn tiny" onclick="closeModal('preferencesModal'); openHostKeysManager()">SSH host keys…</button>
               <button type="button" class="btn tiny" onclick="closeModal('preferencesModal'); openFullBackup()">Full application backup…</button>
               <button type="button" class="btn tiny" onclick="closeModal('preferencesModal'); openCleanup()">Cleanup stored data...</button>
+              <button type="button" class="btn tiny" onclick="closeModal('preferencesModal'); openVaultStageRecovery()">Inspect vault recovery stages…</button>
               <button type="button" class="btn tiny" id="vaultChangeButton" onclick="closeModal('preferencesModal'); openVaultPasswordChange()">Change vault password…</button>
               <button type="button" class="btn tiny" onclick="closeModal('preferencesModal'); lockLocalVault()">Lock local vault</button>
             </div>
@@ -888,6 +889,24 @@
         <button class="btn" onclick="toggleCleanupAll()">Check all</button>
         <button class="btn btn-primary" onclick="runCleanup()">Remove selected</button>
         <button class="btn" onclick="closeModal('cleanupModal')">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-overlay" id="vaultStageModal" role="dialog" aria-modal="true" aria-label="Vault recovery stages">
+    <div class="modal-box" style="width:720px; max-width:96vw;">
+      <div class="modal-header">
+        <span>Vault recovery stages</span>
+        <button type="button" class="modal-close" onclick="closeModal('vaultStageModal')" aria-label="Close">&#10005;</button>
+      </div>
+      <div class="modal-body">
+        <div class="hint">Close other SSHBoss instances before inspecting. Keep backups in a safe place. Stages may contain the only copy of an interrupted update. Only authenticated duplicates of the current vault can be removed; different or unreadable stages are retained for manual recovery. No stage is automatically restored.</div>
+        <div id="vaultStageList" class="site-list-items" style="max-height:320px; overflow:auto;"></div>
+        <div class="hint" id="vaultStageStatus" role="status"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn" onclick="inspectVaultStages()">Refresh</button>
+        <button class="btn" onclick="closeModal('vaultStageModal')">Close</button>
       </div>
     </div>
   </div>

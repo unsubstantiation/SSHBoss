@@ -92,7 +92,10 @@ impl ContainerFile {
             Err(PlatformError::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => crate::open_private_file_no_follow(&lock_path).map_err(|e| creation_error(e, &parent))?,
             Err(e) => return Err(creation_error(e, &parent)),
         };
-        lock.try_lock().map_err(|e| invalid(&format!("Cannot acquire container lock: {e}")))?;
+        lock.try_lock().map_err(|e| match e {
+            std::fs::TryLockError::WouldBlock => invalid("The application vault is in use by another window or process. Close it there and try again."),
+            std::fs::TryLockError::Error(error) => invalid(&format!("Cannot acquire container lock: {error}")),
+        })?;
         Ok(Self { path, parent, lock })
     }
 
@@ -155,6 +158,26 @@ impl ContainerFile {
     }
 }
 
+/// Classification never authorizes deletion: removal authenticates again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContainerStageStatus {
+    Duplicate,
+    Divergent,
+    Unreadable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContainerStageCandidate {
+    pub name: String,
+    pub status: ContainerStageStatus,
+}
+
+fn valid_stage_name(name: &str) -> bool {
+    name.strip_prefix(".sshboss-container-")
+        .and_then(|value| value.strip_suffix(".tmp"))
+        .is_some_and(|suffix| suffix.len() == 32 && suffix.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)))
+}
+
 /// An authenticated, exclusively locked container session. Drop to erase its
 /// key and release the file lock. The key is never exposed to callers.
 pub struct UnlockedContainer {
@@ -177,6 +200,37 @@ impl UnlockedContainer {
         self.key.open(&self.file.read_envelope()?)
     }
 
+    /// Inspect candidate encrypted stages while retaining all files. A candidate
+    /// may have changed by the time a caller acts; deletion always rechecks it.
+    /// The caller must keep other application instances closed and the parent
+    /// directory trusted, just as for duplicate removal.
+    pub fn inspect_recovery_stages(&self) -> Result<Vec<ContainerStageCandidate>, PlatformError> {
+        let current = self.open()?;
+        let mut names = Vec::new();
+        for entry in std::fs::read_dir(&self.file.parent)? {
+            let entry = entry?;
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue; };
+            if !valid_stage_name(&name) { continue; }
+            if names.len() >= 256 {
+                return Err(invalid("Too many recovery stages to inspect safely; retain them for manual recovery"));
+            }
+            names.push(name);
+        }
+        names.sort();
+        let max = container_cipher::MAX_PLAINTEXT + 8 + 16 + 12 + 16;
+        Ok(names.into_iter().map(|name| {
+            let status = (|| -> Result<ContainerStageStatus, PlatformError> {
+                let input = crate::open_private_file_no_follow(&self.file.parent.join(&name))?;
+                let mut ciphertext = Vec::new();
+                input.take(max as u64 + 1).read_to_end(&mut ciphertext)?;
+                if ciphertext.len() > max { return Err(invalid("Container stage exceeds size limit")); }
+                let staged = self.key.open(&ciphertext)?;
+                Ok(if staged.as_slice() == current.as_slice() { ContainerStageStatus::Duplicate } else { ContainerStageStatus::Divergent })
+            })().unwrap_or(ContainerStageStatus::Unreadable);
+            ContainerStageCandidate { name, status }
+        }).collect())
+    }
+
     /// Remove one explicitly selected abandoned stage only if it decrypts with
     /// this unlocked session's key and is byte-for-byte identical in plaintext
     /// to the authenticated live container. Different, malformed, legacy-named
@@ -186,12 +240,7 @@ impl UnlockedContainer {
     /// a stage with different contents may contain the only copy of an update.
     pub fn remove_verified_duplicate_stage(&self, stage_name: &std::ffi::OsStr) -> Result<(), PlatformError> {
         let name = stage_name.to_str().ok_or_else(|| invalid("Invalid container stage name"))?;
-        let suffix = name.strip_prefix(".sshboss-container-")
-            .and_then(|value| value.strip_suffix(".tmp"))
-            .ok_or_else(|| invalid("Invalid container stage name"))?;
-        if suffix.len() != 32 || !suffix.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) {
-            return Err(invalid("Invalid container stage name"));
-        }
+        if !valid_stage_name(name) { return Err(invalid("Invalid container stage name")); }
         // Authenticate the live file before examining or removing any stage.
         let current = self.open()?;
         let path = self.file.parent.join(stage_name);
@@ -517,14 +566,17 @@ mod tests {
             std::fs::remove_file(&stage).unwrap();
         }
         write_stage(b"damaged");
+        assert_eq!(session.inspect_recovery_stages().unwrap()[0].status, ContainerStageStatus::Unreadable);
         assert!(session.remove_verified_duplicate_stage(std::ffi::OsStr::new(name)).is_err());
         assert!(stage.exists());
         std::fs::remove_file(&stage).unwrap();
         write_stage(&session.key.seal(b"a newer snapshot").unwrap());
+        assert_eq!(session.inspect_recovery_stages().unwrap()[0].status, ContainerStageStatus::Divergent);
         assert!(session.remove_verified_duplicate_stage(std::ffi::OsStr::new(name)).is_err());
         assert!(stage.exists());
         std::fs::remove_file(&stage).unwrap();
         write_stage(&session.key.seal(b"current").unwrap());
+        assert_eq!(session.inspect_recovery_stages().unwrap()[0].status, ContainerStageStatus::Duplicate);
         session.remove_verified_duplicate_stage(std::ffi::OsStr::new(name)).unwrap();
         assert!(!stage.exists());
         assert_eq!(session.open().unwrap().as_slice(), b"current");

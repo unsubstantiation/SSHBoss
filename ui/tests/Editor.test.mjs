@@ -72,3 +72,48 @@ test('SSHBossEditor mounts, reports initial cursor, jumps to lines, and opens Go
   editor.destroy();
   dom.window.close();
 });
+
+test('completion suggests document words locally and stays disabled in read-only mode', async () => {
+  const dom = createEditorWindow();
+  const host = dom.window.document.getElementById('host');
+  let requests = 0;
+  dom.window.fetch = () => { requests++; throw new Error('unexpected network request'); };
+  const editor = dom.window.SSHBossEditor.mount(host, {
+    value: 'unusualIdentifier\nunus', languagePath: 'plain.txt',
+  });
+  editor.goToLine(2);
+  const content = host.querySelector('.cm-content');
+  content.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+  content.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: ' ', code: 'Space', ctrlKey: true, bubbles: true }));
+  await new Promise(resolve => setTimeout(resolve, 250));
+  assert.match(host.querySelector('.cm-tooltip-autocomplete')?.textContent || '', /unusualIdentifier/);
+  assert.equal(requests, 0);
+  editor.destroy();
+  const readOnly = dom.window.SSHBossEditor.mount(host, { value: 'unusualIdentifier\nunus', readOnly: true });
+  readOnly.goToLine(2);
+  const roContent = host.querySelector('.cm-content');
+  roContent.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: ' ', code: 'Space', ctrlKey: true, bubbles: true }));
+  await new Promise(resolve => setTimeout(resolve, 250));
+  assert.equal(host.querySelector('.cm-tooltip-autocomplete'), null);
+  assert.equal(readOnly.getValue(), 'unusualIdentifier\nunus');
+  readOnly.destroy();
+  dom.window.close();
+});
+
+
+test('keyboard shortcuts open replace and go-to-line without breaking read-only', () => {
+  const dom = createEditorWindow();
+  const host = dom.window.document.getElementById('host');
+  const editor = dom.window.SSHBossEditor.mount(host, { value: 'one two one' });
+  const content = host.querySelector('.cm-content');
+  content.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'h', ctrlKey: true, bubbles: true }));
+  assert.ok(host.querySelector('.cm-search input[name="replace"]'));
+  editor.destroy();
+  const readOnly = dom.window.SSHBossEditor.mount(host, { value: 'read only', readOnly: true });
+  const roContent = host.querySelector('.cm-content');
+  roContent.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'g', ctrlKey: true, altKey: true, bubbles: true }));
+  assert.ok(host.querySelector('.cm-goto-line'));
+  assert.equal(readOnly.getValue(), 'read only');
+  readOnly.destroy();
+  dom.window.close();
+});

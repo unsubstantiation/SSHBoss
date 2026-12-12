@@ -33,7 +33,10 @@ fn index_lease(root: &Path) -> Result<UploadLease, String> {
             sshboss_platform::open_private_file_no_follow(&path).map_err(|e| e.to_string())?,
         Err(error) => return Err(error.to_string()),
     };
-    file.try_lock().map_err(|_| "Upload recovery index is busy.".to_string())?;
+    file.try_lock().map_err(|e| match e {
+        std::fs::TryLockError::WouldBlock => "Upload recovery is in use by another attempt; wait and try again.".to_string(),
+        std::fs::TryLockError::Error(error) => format!("Cannot acquire upload recovery lock: {error}"),
+    })?;
     Ok(UploadLease(file))
 }
 

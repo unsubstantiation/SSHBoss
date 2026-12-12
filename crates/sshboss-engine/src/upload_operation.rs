@@ -138,7 +138,10 @@ fn lease(root: &Path, identity: &str) -> Result<(PathBuf, UploadLease), String> 
             sshboss_platform::open_private_file_no_follow(&lock_path).map_err(|e| e.to_string())?,
         Err(error) => return Err(error.to_string()),
     };
-    lock.try_lock().map_err(|_| "Upload operation is owned by another attempt.".to_string())?;
+    lock.try_lock().map_err(|e| match e {
+        std::fs::TryLockError::WouldBlock => "Upload operation is owned by another attempt; wait for it to finish and try again.".to_string(),
+        std::fs::TryLockError::Error(error) => format!("Cannot acquire upload operation lock: {error}"),
+    })?;
     let lock = UploadLease(lock);
     match std::fs::symlink_metadata(root.join(format!("{identity}.retired"))) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},

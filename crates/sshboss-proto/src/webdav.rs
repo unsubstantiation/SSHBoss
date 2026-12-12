@@ -1359,10 +1359,9 @@ impl WebDavSession {
         let mut transferred = 0u64;
         let mut limiter = RateLimiter::new(opts.speed_kbytes_per_sec);
 
-        while let Some(chunk) = resp
-            .chunk()
-            .await
-            .map_err(|e| ProtoError::Transport(format!("WebDAV download stream error: {e}")))?
+        while let Some(chunk) = crate::download_read(
+            "WebDAV", self.cfg.timeout.max(Duration::from_secs(60)), opts.resume_offset + transferred, resp.chunk(),
+        ).await?
         {
             sink.write_all(&chunk)
                 .await
