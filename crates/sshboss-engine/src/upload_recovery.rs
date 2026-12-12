@@ -3,7 +3,6 @@
 //! Root must already be trusted/private/durable. Same-account rollback of valid
 //! old records is outside this cooperative ownership design.
 use std::collections::BTreeSet;
-use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
@@ -12,7 +11,7 @@ use sshboss_platform::SecretVault;
 use sshboss_proto::RemoteSession;
 use sshboss_types::ProtocolScheme;
 use zeroize::Zeroizing;
-use crate::upload_operation::{UploadOperation, UploadTarget};
+use crate::upload_operation::{UploadLease, UploadOperation, UploadTarget};
 use crate::upload_snapshot::UploadSnapshot;
 
 const DOMAIN: &[u8] = b"SSHBoss upload recovery target v1\n";
@@ -24,7 +23,7 @@ fn valid_identity(id: &str) -> bool {
     id.len() == 64 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn index_lease(root: &Path) -> Result<File, String> {
+fn index_lease(root: &Path) -> Result<UploadLease, String> {
     if !std::fs::symlink_metadata(root).map_err(|e| e.to_string())?.file_type().is_dir() {
         return Err("Upload recovery root must be a trusted private directory.".into());
     }
@@ -36,7 +35,7 @@ fn index_lease(root: &Path) -> Result<File, String> {
         Err(error) => return Err(error.to_string()),
     };
     file.try_lock_exclusive().map_err(|_| "Upload recovery index is busy.".to_string())?;
-    Ok(file)
+    Ok(UploadLease(file))
 }
 
 fn target_ids(root: &Path) -> Result<BTreeSet<String>, String> {
