@@ -167,9 +167,7 @@ fn encode_all_entries(entries: &[CredentialEntry]) -> Result<Vec<BackupEntry>, S
 
 /// Encrypts credential entries in SSHBoss's versioned Argon2id vault format.
 pub fn seal(entries: &[CredentialEntry], password: &str) -> Result<Vec<u8>, String> {
-    if password.is_empty() || password.encode_utf16().count() > 1_024 {
-        return Err("Backup password must contain 1 to 1024 characters.".to_string());
-    }
+    sshboss_platform::password_policy::validate_new_password(password).map_err(str::to_string)?;
     validate_entries(entries)?;
     let encoded_entries = encode_all_entries(entries)?;
     let mut plaintext = Zeroizing::new(
@@ -740,8 +738,10 @@ mod tests {
     #[test]
     fn round_trips_argon2id_vault_and_timestamped_filename() {
         let entries = fixture();
-        let sealed = seal(&entries, "correct horse battery staple").unwrap();
-        let restored = open(&sealed, "correct horse battery staple").unwrap();
+        assert!(seal(&entries, "1234567").is_err());
+        assert!(seal(&entries, "😀😀😀😀").is_err());
+        let sealed = seal(&entries, "12345678").unwrap();
+        let restored = open(&sealed, "12345678").unwrap();
         assert_eq!(restored.entries, entries);
         assert_eq!(restored.ignored_entries, 0);
         assert_eq!(timestamped_filename(0), "key_session_1970-01-01_00-00-00.json.aes");
@@ -772,15 +772,15 @@ mod tests {
 
     #[test]
     fn rejects_wrong_password_tampering_and_unknown_format_versions() {
-        let sealed = seal(&fixture(), "secret").unwrap();
+        let sealed = seal(&fixture(), "secret123").unwrap();
         assert!(open(&sealed, "wrong").is_err());
         let mut tampered = sealed.clone();
         *tampered.last_mut().unwrap() ^= 1;
-        assert!(open(&tampered, "secret").is_err());
-        assert!(open(&sealed[..20], "secret").is_err());
+        assert!(open(&tampered, "secret123").is_err());
+        assert!(open(&sealed[..20], "secret123").is_err());
         let mut unknown_version = sealed;
         unknown_version[FILE_MAGIC.len() - 1] ^= 1;
-        assert!(open(&unknown_version, "secret").unwrap_err().contains("format or version"));
+        assert!(open(&unknown_version, "secret123").unwrap_err().contains("format or version"));
     }
 
     #[test]

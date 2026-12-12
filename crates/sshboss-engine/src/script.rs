@@ -263,7 +263,7 @@ const SCRIPT_COMMAND_HELPS: &[(&str, &str)] = &[
     ),
     (
         "backup",
-        "backup export <file> | import <file>\n  Encrypts portable backups with the independent password in\n  SSHBOSS_BACKUP_PASSWORD (6 or more bytes). Keep the password safe.\n  Existing plaintext backup files are not imported by this command.",
+        "backup export <file> | import <file>\n  Encrypts portable backups with the independent password in\n  SSHBOSS_BACKUP_PASSWORD (at least 8 characters for new exports). Keep it safe.\n  Existing plaintext backup files are not imported by this command.",
     ),
     (
         "etag",

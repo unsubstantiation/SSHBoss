@@ -65,7 +65,6 @@ impl PasswordSecretVault {
     /// Set the password on first use (migrating any legacy master key), or
     /// unlock an existing password-wrapped (or Android Keystore + password) master key.
     pub fn unlock_or_setup(&self, config_dir: &Path, password: &str, legacy_vault: &dyn SecretVault) -> Result<(), PlatformError> {
-        validate_password(password)?;
         let keystore = self.keystore.lock().map_err(lock_error)?.clone();
         let key_path = config_dir.join("sessions.key");
         let existing = match std::fs::read(&key_path) {
@@ -73,6 +72,13 @@ impl PasswordSecretVault {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
             Err(err) => return Err(PlatformError::Io(err)),
         };
+        // Existing password-wrapped vaults may use the former six-unit minimum.
+        // Enforce the new policy only when selecting a password for setup.
+        if existing.as_deref().is_some_and(|bytes| bytes.starts_with(WRAP_MAGIC) || bytes.starts_with(KEYSTORE_MAGIC)) {
+            validate_password(password)?;
+        } else {
+            crate::password_policy::validate_new_password(password).map_err(vault_error)?;
+        }
         let mut needs_save = false;
         let master = match existing.as_deref() {
             Some(bytes) if bytes.starts_with(KEYSTORE_MAGIC) => {
@@ -259,6 +265,21 @@ fn vault_error(message: &str) -> PlatformError { PlatformError::SecretVault(mess
 mod tests {
     use super::*;
     use crate::NativeSecretVault;
+
+    #[test]
+    fn new_password_floor_preserves_legacy_unlock() {
+        let dir = std::env::temp_dir().join(format!("sshboss-legacy-password-{}-{}", std::process::id(), rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let legacy = NativeSecretVault::new();
+        let vault = PasswordSecretVault::new();
+        assert!(vault.unlock_or_setup(&dir, "1234567", &legacy).is_err());
+        assert!(vault.unlock_or_setup(&dir, "😀😀😀😀", &legacy).is_err());
+        let master = [42u8; MASTER_KEY_LEN];
+        std::fs::write(dir.join("sessions.key"), wrap_master_key(&master, "123456").unwrap()).unwrap();
+        vault.unlock_or_setup(&dir, "123456", &legacy).unwrap();
+        assert_eq!(vault.load_master_key(&dir).unwrap().unwrap().as_slice(), &master);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn password_vault_setup_unlock_and_lock_round_trip() {

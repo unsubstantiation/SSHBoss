@@ -39,6 +39,7 @@ fn derive_key(password: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>, Platfo
 
 /// Encrypt a payload with a fresh salt and nonce. The entire header is authenticated.
 pub fn seal(plaintext: &[u8], password: &str) -> Result<Vec<u8>, PlatformError> {
+    crate::password_policy::validate_new_password(password).map_err(error)?;
     if plaintext.len() > MAX_PLAINTEXT {
         return Err(error("Application vault exceeds size limit"));
     }
@@ -131,6 +132,20 @@ mod tests {
             assert!(open(&damaged, "a strong test password").is_err());
         }
         assert!(open(&first[..HEADER_LEN], "a strong test password").is_err());
+    }
+
+    #[test]
+    fn new_password_floor_does_not_block_legacy_unlock() {
+        assert!(seal(b"secret", "1234567").is_err());
+        assert!(seal(b"secret", "😀😀😀😀").is_err());
+        let mut header = [0u8; HEADER_LEN];
+        header[..MAGIC.len()].copy_from_slice(MAGIC);
+        let key = derive_key("123456", &header[MAGIC.len()..MAGIC.len() + SALT_LEN]).unwrap();
+        let cipher = Aes256Gcm::new_from_slice(&key[..]).unwrap();
+        let encrypted = cipher.encrypt((&header[HEADER_LEN - NONCE_LEN..]).try_into().unwrap(), Payload { msg: b"legacy", aad: &header }).unwrap();
+        let mut bytes = header.to_vec();
+        bytes.extend_from_slice(&encrypted);
+        assert_eq!(open(&bytes, "123456").unwrap().as_slice(), b"legacy");
     }
 
     #[test]

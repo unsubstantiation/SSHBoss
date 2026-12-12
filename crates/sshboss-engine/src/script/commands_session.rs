@@ -971,7 +971,7 @@ impl ScriptInterpreter {
             Some(password) => password,
             None => match std::env::var("SSHBOSS_BACKUP_PASSWORD") {
                 Ok(value) => Zeroizing::new(value),
-                Err(_) => return Err("Set SSHBOSS_BACKUP_PASSWORD to an independent backup password (6 or more bytes).".to_string()),
+                Err(_) => return Err("Set SSHBOSS_BACKUP_PASSWORD to an independent backup password (at least 8 characters for new exports).".to_string()),
             },
         };
         let vault_override = self.secret_vault.clone();

@@ -87,10 +87,10 @@ who can impersonate one.
 | --- | --- | --- |
 | Master key (32 bytes) | Memory only while unlocked (`Zeroizing`), sealed in `sessions.key` | Argon2id (m=64 MiB, t=3, p=1, 16-byte salt, v=0x13) wrapping key, AES-256-GCM envelope, `SSHBVLT1` magic. Source control in `crates/sshboss-platform/src/password_vault.rs`. |
 | Android master-key envelope | `sessions.key` (`SSHBKST1`) | The Argon2id envelope is double-wrapped by an `AndroidKeyStore` AES-256-GCM key; hardware backing depends on device and configuration. Fixture: emulator tests. |
-| Vault password | Never stored | 6–1024 UTF-16 units, validated on setup, unlock and change. |
+| Vault password | Never stored | At least 8 Unicode characters and at most 1024 UTF-16 units on setup and change; existing shorter passwords remain usable for unlock. |
 | Stored session passwords, passphrases, proxy/tunnel passwords | Session store, encrypted per field with the session master key (`sshboss_crypto::encrypt_password`) | On Android the whole INI can live in an authenticated container instead (`SecretVault::read_session_ini`/`write_session_ini`). |
 | Vault SSH/TLS key material (`vaultkey://`, `vaulttls://`) | Encrypted blobs in the config directory | Decrypted only into private temporary files for the duration of one connection (`crates/sshboss-engine/src/vault_material.rs`). |
-| Backups | User-chosen file | `/api/backup/export` requires an unlocked vault plus an independent backup password (6–3072 bytes, matching the vault's 6-to-1024 UTF-16-unit policy, Argon2id with the same 64 MiB/three-pass parameters, AES-256-GCM with the header as AAD); plaintext key export is refused. |
+| Backups | User-chosen file | `/api/backup/export` requires an unlocked vault plus an independent backup password (at least 8 Unicode characters and at most 1024 UTF-16 units for new exports; existing shorter backup passwords remain usable for import, Argon2id with the same 64 MiB/three-pass parameters, AES-256-GCM with the header as AAD); plaintext key export is refused. |
 
 ### Threats
 

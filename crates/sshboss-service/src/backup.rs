@@ -198,7 +198,7 @@ impl CommanderService {
         }
         let password = match std::env::var("SSHBOSS_BACKUP_PASSWORD") {
             Ok(value) => zeroize::Zeroizing::new(value),
-            Err(_) => return reply_err("Set SSHBOSS_BACKUP_PASSWORD to an independent backup password (6 or more bytes).".into()),
+            Err(_) => return reply_err("Set SSHBOSS_BACKUP_PASSWORD to the existing backup password.".into()),
         };
         let expanded = PathBuf::from(sshboss_platform::terminal::expand_tilde(&tokens[2]));
         let file = match std::fs::File::open(&expanded) {

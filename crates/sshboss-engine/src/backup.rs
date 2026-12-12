@@ -987,15 +987,8 @@ pub fn import_backup_transactional(
 
 const BACKUP_MAGIC: &[u8; 8] = b"SSHBBAK1";
 const BACKUP_MAX_BYTES: usize = 64 * 1024 * 1024;
-/// Accepted backup passwords, measured in UTF-8 bytes. Both ends come from the
-/// vault's own policy, which is 6 to 1024 UTF-16 units: a password of six units
-/// is at least six bytes, and 1024 units is at most 3072 bytes, because one
-/// UTF-16 unit carries at most one three-byte BMP character (an astral
-/// character spends two units on four bytes). Every password the vault accepts
-/// therefore also seals and opens a backup, which is the point: a user who has
-/// unlocked the vault must not fail the backup with the password they already
-/// have. Neither bound is recorded in the file, so backups written under the
-/// older 12-to-1024 range still open.
+/// Legacy full backups accepted 6 to 3072 UTF-8 bytes. Keep these bounds
+/// for decryption; new exports additionally enforce the shared password policy.
 const BACKUP_PASSWORD_MIN_BYTES: usize = 6;
 const BACKUP_PASSWORD_MAX_BYTES: usize = 3072;
 
@@ -1017,6 +1010,7 @@ fn backup_key(password: &str, salt: &[u8]) -> Result<zeroize::Zeroizing<[u8; 32]
 
 /// Seal the complete portable bundle with an independent password.
 pub fn seal_backup(bundle: &BackupBundle, password: &str) -> Result<Vec<u8>, String> {
+    sshboss_platform::password_policy::validate_new_password(password).map_err(str::to_string)?;
     use aes_gcm::aead::{Aead, KeyInit, Payload};
     use rand::TryRng;
     let plaintext = zeroize::Zeroizing::new(serialize_backup(bundle)?);
@@ -1057,6 +1051,7 @@ const CONTAINER_BACKUP_LIMIT: usize = 16 * 1024 * 1024;
 pub fn is_container_backup(bytes: &[u8]) -> bool { bytes.starts_with(CONTAINER_BACKUP_MAGIC) }
 
 pub fn seal_container_backup(snapshot: &[u8], password: &str) -> Result<Vec<u8>, String> {
+    sshboss_platform::password_policy::validate_new_password(password).map_err(str::to_string)?;
     use aes_gcm::aead::{Aead, KeyInit, Payload};
     use rand::TryRng;
     if snapshot.len() > CONTAINER_BACKUP_LIMIT { return Err("Backup exceeds size limit".into()); }
@@ -1665,6 +1660,22 @@ mod tests {
     fn backup_round_trips_via_file_with_crlf_tolerance() {
         let key = SessionMasterKey::from_array([7u8; 32]);
         let bundle = sample_bundle_with_secrets(&key);
+        assert!(seal_backup(&bundle, "1234567").is_err());
+        // Frame a backup using the old six-byte policy to verify compatibility.
+        {
+            use aes_gcm::aead::{Aead, KeyInit, Payload};
+            let salt = [7u8; 16];
+            let nonce = [8u8; 12];
+            let key = backup_key("123456", &salt).unwrap();
+            let cipher = aes_gcm::Aes256Gcm::new_from_slice(&*key).unwrap();
+            let mut header = BACKUP_MAGIC.to_vec();
+            header.extend_from_slice(&salt);
+            header.extend_from_slice(&nonce);
+            let plaintext = serialize_backup(&bundle).unwrap();
+            let encrypted = cipher.encrypt(nonce.as_slice().try_into().unwrap(), Payload { msg: &plaintext, aad: &header }).unwrap();
+            header.extend_from_slice(&encrypted);
+            assert_eq!(open_encrypted_backup(&header, "123456").unwrap().sessions_key_b64, bundle.sessions_key_b64);
+        }
         let base = std::env::temp_dir().join(format!(
             "sshboss-backup-test-file-{}-{}",
             std::process::id(),
@@ -1696,9 +1707,8 @@ mod tests {
     }
 
     #[test]
-    fn backup_password_range_admits_every_password_the_vault_accepts() {
-        // The vault's floor is six UTF-16 units, so six bytes must pass and five
-        // must not. Its ceiling is 1024 units, which is at most 3072 bytes.
+    fn legacy_backup_password_bounds_remain_readable() {
+        // Earlier full backups permitted six-byte passwords; preserve decryption.
         assert!(!backup_password_bytes_ok(5));
         assert!(backup_password_bytes_ok(6));
         assert!(backup_password_bytes_ok(3072));
@@ -1722,5 +1732,8 @@ mod tests {
         let refused = backup_key("abc12", &salt).unwrap_err();
         assert_eq!(refused, "Backup password must be 6 to 3072 bytes.");
         assert!(backup_key("abc123", &salt).is_ok());
+        // Export rejects a short new password before inspecting snapshot contents.
+        assert_eq!(seal_container_backup(b"", "1234567").unwrap_err(), sshboss_platform::password_policy::NEW_PASSWORD_ERROR);
+        assert_eq!(seal_container_backup(b"", "😀😀😀😀").unwrap_err(), sshboss_platform::password_policy::NEW_PASSWORD_ERROR);
     }
 }

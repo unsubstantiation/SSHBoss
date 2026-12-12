@@ -243,8 +243,8 @@ export function createKeySessionController(deps: KeySessionDeps): KeySessionCont
 
   async function exportKeySession(): Promise<void> {
     const password = $('keyExportPassword').value;
-    if (!password) {
-      $('keyExportStatus').textContent = t('Choose a non-empty backup password.');
+    if (Array.from(password).length < 8 || password.length > 1024) {
+      $('keyExportStatus').textContent = t('Password must be at least 8 characters and at most 1024 UTF-16 units.');
       return;
     }
     if (password !== $('keyExportPasswordConfirm').value) {
