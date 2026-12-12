@@ -30,7 +30,7 @@ jobs:
           cache: "npm"
           cache-dependency-path: "ui/package-lock.json"
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -190,7 +190,7 @@ jobs:
           cache: "npm"
           cache-dependency-path: "ui/package-lock.json"
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
 
       - uses: Swatinem/rust-cache@v2
         with:

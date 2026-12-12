@@ -187,7 +187,7 @@ where
 
     // A granted tree has no watcher to attach: the passes below poll it on
     // the interval instead, through the same no-watcher path.
-    let watcher = if opts.max_passes == 1 || saf_fs.is_some() {
+    let mut watcher = if opts.max_passes == 1 || saf_fs.is_some() {
         None
     } else {
         match watch(local_root, true) {
@@ -274,10 +274,20 @@ where
                 break;
             }
             if let Some(ref w) = watcher {
-                if !w.drain_changed_paths().is_empty() {
+                let mut update = w.drain_updates();
+                if update.has_changes() {
                     // Brief quiet settle so multi-step writes/renames coalesce into one pass.
                     tokio::time::sleep(poll_dur).await;
-                    let _ = w.drain_changed_paths();
+                    let settled = w.drain_updates();
+                    update.errors.extend(settled.errors);
+                    if !update.errors.is_empty() {
+                        on_status(&format!(
+                            "Filesystem notifications failed ({}); checking for changes at the polling interval.",
+                            update.errors.join("; ")
+                        ));
+                        watcher = None;
+                    }
+                    // Every pass plans a full snapshot, including after a rescan signal.
                     break;
                 }
             }
