@@ -449,7 +449,6 @@ impl CommanderService {
                 x2go_stopping: std::collections::HashSet::new(),
                 x2go_next_generation: 0,
                 desktop_tunnels: HashMap::new(),
-                next_desktop_tunnel_id: 0,
                 monitors: monitor::Monitors::default(),
                 external_edits: HashMap::new(),
             })),
