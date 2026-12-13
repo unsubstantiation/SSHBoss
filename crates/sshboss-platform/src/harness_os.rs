@@ -156,6 +156,13 @@ pub fn windows_uia_select_open_dialog_file(
     win_imp::windows_uia_select_open_dialog_file(main_hwnd, file_path)
 }
 
+/// Verifies on Windows that `exe` embeds PE icon resource `32512` with the
+/// terminal-and-tunnel artwork (not a missing or legacy icon) and that `hwnd`
+/// carries non-null `ICON_SMALL` and `ICON_BIG` window icons.
+pub fn windows_verify_app_icon(exe: &Path, hwnd: isize) -> Result<(), String> {
+    win_imp::windows_verify_app_icon(exe, hwnd)
+}
+
 #[cfg(unix)]
 mod imp {
     use std::os::unix::fs::MetadataExt;
@@ -1590,6 +1597,212 @@ mod win_imp {
         std::os::windows::fs::symlink_dir(target, link).map_err(|e| e.to_string())?;
         std::fs::read_link(link).map_err(|e| e.to_string())
     }
+
+    pub(super) fn windows_verify_app_icon(exe: &Path, hwnd: isize) -> Result<(), String> {
+        const WINDOWS_APP_ICON_RESOURCE_ID: usize = 32512;
+        const LOAD_LIBRARY_AS_DATAFILE: u32 = 0x0000_0002;
+        const LOAD_LIBRARY_AS_IMAGE_RESOURCE: u32 = 0x0000_0020;
+        const IMAGE_ICON: u32 = 1;
+        const WM_GETICON: u32 = 0x007F;
+        const ICON_SMALL: usize = 0;
+        const ICON_BIG: usize = 1;
+        const DIB_RGB_COLORS: u32 = 0;
+
+        #[repr(C)]
+        struct IconInfo {
+            f_icon: i32,
+            x_hotspot: u32,
+            y_hotspot: u32,
+            hbm_mask: *mut c_void,
+            hbm_color: *mut c_void,
+        }
+
+        #[repr(C)]
+        struct BitmapInfoHeader {
+            bi_size: u32,
+            bi_width: i32,
+            bi_height: i32,
+            bi_planes: u16,
+            bi_bit_count: u16,
+            bi_compression: u32,
+            bi_size_image: u32,
+            bi_x_pels_per_meter: i32,
+            bi_y_pels_per_meter: i32,
+            bi_clr_used: u32,
+            bi_clr_important: u32,
+        }
+
+        #[repr(C)]
+        struct BitmapInfo {
+            bmi_header: BitmapInfoHeader,
+            bmi_colors: [u32; 1],
+        }
+
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn LoadLibraryExW(
+                lp_lib_file_name: *const u16,
+                h_file: *mut c_void,
+                dw_flags: u32,
+            ) -> *mut c_void;
+            fn FreeLibrary(h_lib_module: *mut c_void) -> i32;
+        }
+
+        #[link(name = "user32")]
+        extern "system" {
+            fn LoadImageW(
+                h_inst: *mut c_void,
+                name: *const u16,
+                r#type: u32,
+                cx: i32,
+                cy: i32,
+                fu_load: u32,
+            ) -> *mut c_void;
+            fn DestroyIcon(h_icon: *mut c_void) -> i32;
+            fn GetIconInfo(h_icon: *mut c_void, p_icon_info: *mut IconInfo) -> i32;
+            fn SendMessageW(
+                h_wnd: isize,
+                msg: u32,
+                w_param: usize,
+                l_param: isize,
+            ) -> isize;
+        }
+
+        #[link(name = "gdi32")]
+        extern "system" {
+            fn CreateCompatibleDC(hdc: *mut c_void) -> *mut c_void;
+            fn DeleteDC(hdc: *mut c_void) -> i32;
+            fn DeleteObject(ho: *mut c_void) -> i32;
+            fn GetDIBits(
+                hdc: *mut c_void,
+                hbm: *mut c_void,
+                start: u32,
+                c_lines: u32,
+                lpv_bits: *mut c_void,
+                lpbmi: *mut BitmapInfo,
+                usage: u32,
+            ) -> i32;
+        }
+
+        let wide = path_to_wide_null(exe);
+        // SAFETY: Loads `exe` as a read-only resource module, decodes icon
+        // `32512` at 32x32 into a stack-owned BGRA buffer, frees all Win32
+        // handles on every exit path, and queries `WM_GETICON` on `hwnd`.
+        unsafe {
+            let hmod = LoadLibraryExW(
+                wide.as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE,
+            );
+            if hmod.is_null() {
+                return Err(format!(
+                    "LoadLibraryExW failed on {}: {}",
+                    exe.display(),
+                    std::io::Error::last_os_error()
+                ));
+            }
+            let hicon = LoadImageW(
+                hmod,
+                WINDOWS_APP_ICON_RESOURCE_ID as *const u16,
+                IMAGE_ICON,
+                32,
+                32,
+                0,
+            );
+            if hicon.is_null() {
+                let err = std::io::Error::last_os_error();
+                let _ = FreeLibrary(hmod);
+                return Err(format!(
+                    "LoadImageW failed for PE icon resource 32512 in {}: {err}",
+                    exe.display()
+                ));
+            }
+            let mut info = IconInfo {
+                f_icon: 0,
+                x_hotspot: 0,
+                y_hotspot: 0,
+                hbm_mask: std::ptr::null_mut(),
+                hbm_color: std::ptr::null_mut(),
+            };
+            let got_info = GetIconInfo(hicon, &mut info);
+            if got_info == 0 || info.hbm_color.is_null() {
+                let err = std::io::Error::last_os_error();
+                if !info.hbm_mask.is_null() {
+                    let _ = DeleteObject(info.hbm_mask);
+                }
+                if !info.hbm_color.is_null() {
+                    let _ = DeleteObject(info.hbm_color);
+                }
+                let _ = DestroyIcon(hicon);
+                let _ = FreeLibrary(hmod);
+                return Err(format!("GetIconInfo failed for PE icon 32512: {err}"));
+            }
+
+            let mut bgra = vec![0u8; 32 * 32 * 4];
+            let mut bmi = BitmapInfo {
+                bmi_header: BitmapInfoHeader {
+                    bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+                    bi_width: 32,
+                    bi_height: -32,
+                    bi_planes: 1,
+                    bi_bit_count: 32,
+                    bi_compression: 0,
+                    bi_size_image: 0,
+                    bi_x_pels_per_meter: 0,
+                    bi_y_pels_per_meter: 0,
+                    bi_clr_used: 0,
+                    bi_clr_important: 0,
+                },
+                bmi_colors: [0],
+            };
+            let hdc = CreateCompatibleDC(std::ptr::null_mut());
+            let lines = GetDIBits(
+                hdc,
+                info.hbm_color,
+                0,
+                32,
+                bgra.as_mut_ptr().cast(),
+                &mut bmi,
+                DIB_RGB_COLORS,
+            );
+            let _ = DeleteDC(hdc);
+            let _ = DeleteObject(info.hbm_mask);
+            let _ = DeleteObject(info.hbm_color);
+            let _ = DestroyIcon(hicon);
+            let _ = FreeLibrary(hmod);
+
+            if lines != 32 {
+                return Err(format!("GetDIBits copied {lines}/32 scan lines for icon 32512"));
+            }
+
+            let rgb_at = |x: usize, y: usize| -> (u8, u8, u8) {
+                let o = (y * 32 + x) * 4;
+                (bgra[o + 2], bgra[o + 1], bgra[o])
+            };
+            let top = rgb_at(16, 2);
+            let bottom = rgb_at(16, 28);
+            let prompt = rgb_at(13, 16);
+            if !(top.0 > 100 && top.0 > top.2.saturating_add(40))
+                || !(bottom.0 > 150 && bottom.0 > bottom.2.saturating_add(40))
+                || !(prompt.1 > 180 && prompt.2 > 180)
+            {
+                return Err(format!(
+                    "Embedded PE icon 32512 did not match terminal-and-tunnel artwork: top={top:?} bottom={bottom:?} prompt={prompt:?}"
+                ));
+            }
+
+            if hwnd != 0 {
+                let small = SendMessageW(hwnd, WM_GETICON, ICON_SMALL, 0);
+                let big = SendMessageW(hwnd, WM_GETICON, ICON_BIG, 0);
+                if small == 0 || big == 0 {
+                    return Err(format!(
+                        "Main window is missing Win32 icon handle(s): ICON_SMALL={small:#x} ICON_BIG={big:#x}"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(not(windows))]
@@ -1694,6 +1907,10 @@ mod win_imp {
         _main_hwnd: isize,
         _file_path: &str,
     ) -> Result<(), String> {
+        Err(unsupported())
+    }
+
+    pub(super) fn windows_verify_app_icon(_exe: &Path, _hwnd: isize) -> Result<(), String> {
         Err(unsupported())
     }
 }

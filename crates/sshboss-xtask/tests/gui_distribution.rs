@@ -32,9 +32,24 @@ fn stage_fake_tree(tmp: &Path) -> PathBuf {
     let tree = tmp.join("source");
     std::fs::create_dir_all(tree.join("target/release")).unwrap();
     std::fs::create_dir_all(tree.join("debian")).unwrap();
+    std::fs::create_dir_all(tree.join("crates/sshboss-tauri/icons")).unwrap();
 
     for asset in ["sshboss.desktop", "sshboss.png", "sshboss.svg"] {
         std::fs::copy(root.join("debian").join(asset), tree.join("debian").join(asset)).unwrap();
+    }
+    for icon in [
+        "16x16.png",
+        "24x24.png",
+        "32x32.png",
+        "48x48.png",
+        "128x128.png",
+        "icon.png",
+    ] {
+        std::fs::copy(
+            root.join("crates/sshboss-tauri/icons").join(icon),
+            tree.join("crates/sshboss-tauri/icons").join(icon),
+        )
+        .unwrap();
     }
 
     let fake_gui = tree.join("target/release/sshboss-gui");
@@ -96,6 +111,7 @@ fn test_the_native_application_is_the_only_thing_built_and_installed() {
     let desktop = sshboss_xtask::read_text_lf(root.join("debian/sshboss.desktop")).unwrap();
     assert_eq!(desktop.matches("[Desktop Entry]").count(), 1);
     assert!(desktop.contains("\nExec=sshboss-gui %u\n"));
+    assert!(desktop.contains("\nStartupWMClass=sshboss\n"));
     assert!(!desktop.contains("--open-browser"));
     let handlers = desktop
         .lines()
@@ -176,6 +192,13 @@ fn test_install_linux_honors_prefix_and_destdir() {
     for rel in [
         "share/applications/sshboss.desktop",
         "share/pixmaps/sshboss.png",
+        "share/icons/hicolor/16x16/apps/sshboss.png",
+        "share/icons/hicolor/24x24/apps/sshboss.png",
+        "share/icons/hicolor/32x32/apps/sshboss.png",
+        "share/icons/hicolor/48x48/apps/sshboss.png",
+        "share/icons/hicolor/64x64/apps/sshboss.png",
+        "share/icons/hicolor/128x128/apps/sshboss.png",
+        "share/icons/hicolor/256x256/apps/sshboss.png",
         "share/icons/hicolor/scalable/apps/sshboss.svg",
     ] {
         assert!(prefix.join(rel).is_file(), "missing {rel}");

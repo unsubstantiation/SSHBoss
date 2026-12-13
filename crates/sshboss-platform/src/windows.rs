@@ -951,6 +951,195 @@ pub fn write_clipboard_text(text: &str) -> Result<(), PlatformError> {
     win32_clipboard::write_text(text)
 }
 
+mod win32_app_icon {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+
+    /// Resource ID `32512` (`tauri_utils::platform::WINDOWS_APP_ICON_RESOURCE_ID`)
+    /// compiled into the executable's PE `.rsrc` section by `tauri-build`.
+    const WINDOWS_APP_ICON_RESOURCE_ID: usize = 32512;
+    const IMAGE_ICON: u32 = 1;
+    const LR_SHARED: u32 = 0x0000_8000;
+    const WM_SETICON: u32 = 0x0080;
+    const ICON_SMALL: usize = 0;
+    const ICON_BIG: usize = 1;
+    const SM_CXICON: i32 = 11;
+    const SM_CYICON: i32 = 12;
+    const SM_CXSMICON: i32 = 49;
+    const SM_CYSMICON: i32 = 50;
+    const GCLP_HICON: i32 = -14;
+    const GCLP_HICONSM: i32 = -34;
+    const SHCNE_UPDATEITEM: i32 = 0x0000_2000;
+    const SHCNE_ASSOCCHANGED: i32 = 0x0800_0000;
+    const SHCNF_IDLIST: u32 = 0x0000;
+    const SHCNF_PATHW: u32 = 0x0005;
+    const SHCNF_FLUSHNOWAIT: u32 = 0x3000;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetModuleHandleW(lp_module_name: *const u16) -> *mut c_void;
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetSystemMetrics(n_index: i32) -> i32;
+        fn LoadImageW(
+            h_inst: *mut c_void,
+            name: *const u16,
+            r#type: u32,
+            cx: i32,
+            cy: i32,
+            fu_load: u32,
+        ) -> *mut c_void;
+        fn SendMessageW(
+            h_wnd: isize,
+            msg: u32,
+            w_param: usize,
+            l_param: isize,
+        ) -> isize;
+        #[cfg(target_pointer_width = "64")]
+        fn SetClassLongPtrW(
+            h_wnd: isize,
+            n_index: i32,
+            dw_new_long: isize,
+        ) -> usize;
+        #[cfg(target_pointer_width = "32")]
+        fn SetClassLongW(
+            h_wnd: isize,
+            n_index: i32,
+            dw_new_long: i32,
+        ) -> u32;
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHChangeNotify(
+            w_event_id: i32,
+            u_flags: u32,
+            dw_item1: *const c_void,
+            dw_item2: *const c_void,
+        );
+    }
+
+    fn set_class_icon(hwnd: isize, index: i32, icon: isize) {
+        // SAFETY: `hwnd` is a live window handle and `icon` is an `LR_SHARED`
+        // `HICON` owned by the executable module for the lifetime of the process.
+        unsafe {
+            #[cfg(target_pointer_width = "64")]
+            let _ = SetClassLongPtrW(hwnd, index, icon);
+            #[cfg(target_pointer_width = "32")]
+            let _ = SetClassLongW(hwnd, index, icon as i32);
+        }
+    }
+
+    fn metric_or(index: i32, fallback: i32) -> i32 {
+        // SAFETY: `GetSystemMetrics` reads a process-safe integer system metric.
+        let v = unsafe { GetSystemMetrics(index) };
+        if v > 0 { v } else { fallback }
+    }
+
+    pub(super) fn apply_to_window(hwnd: *mut c_void) -> bool {
+        if hwnd.is_null() {
+            return false;
+        }
+        // SAFETY: `GetModuleHandleW(null)` returns the current executable module
+        // without incrementing its reference count; `LoadImageW` with `LR_SHARED`
+        // loads shared `HICON` handles at exact DPI-aware small and large system
+        // icon sizes so both `ICON_SMALL` (titlebar) and `ICON_BIG` (taskbar /
+        // Alt-Tab, which `tao` otherwise leaves unset) display the embedded icon.
+        unsafe {
+            let hinst = GetModuleHandleW(std::ptr::null());
+            if hinst.is_null() {
+                return false;
+            }
+            let res_id = WINDOWS_APP_ICON_RESOURCE_ID as *const u16;
+            let small = LoadImageW(
+                hinst,
+                res_id,
+                IMAGE_ICON,
+                metric_or(SM_CXSMICON, 16),
+                metric_or(SM_CYSMICON, 16),
+                LR_SHARED,
+            );
+            let big = LoadImageW(
+                hinst,
+                res_id,
+                IMAGE_ICON,
+                metric_or(SM_CXICON, 32),
+                metric_or(SM_CYICON, 32),
+                LR_SHARED,
+            );
+            if small.is_null() && big.is_null() {
+                return false;
+            }
+            let hwnd_val = hwnd as isize;
+            if !big.is_null() {
+                let _ = SendMessageW(hwnd_val, WM_SETICON, ICON_BIG, big as isize);
+                set_class_icon(hwnd_val, GCLP_HICON, big as isize);
+            }
+            if !small.is_null() {
+                let _ = SendMessageW(hwnd_val, WM_SETICON, ICON_SMALL, small as isize);
+                set_class_icon(hwnd_val, GCLP_HICONSM, small as isize);
+            }
+            true
+        }
+    }
+
+    pub(super) fn notify_exe_icon_updated(exe: &Path) {
+        let text = exe.to_string_lossy();
+        let trimmed = text.strip_prefix(r"\\?\").unwrap_or(&text);
+        let wide: Vec<u16> = Path::new(trimmed)
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        // SAFETY: `wide` is a NUL-terminated Win32 path and `SHCNF_FLUSHNOWAIT`
+        // copies the path before returning asynchronously.
+        unsafe {
+            SHChangeNotify(
+                SHCNE_UPDATEITEM,
+                SHCNF_PATHW | SHCNF_FLUSHNOWAIT,
+                wide.as_ptr().cast(),
+                std::ptr::null(),
+            );
+        }
+    }
+
+    pub(super) fn notify_associations_changed() {
+        // SAFETY: `SHCNE_ASSOCCHANGED` with `SHCNF_IDLIST` takes null item pointers.
+        unsafe {
+            SHChangeNotify(
+                SHCNE_ASSOCCHANGED,
+                SHCNF_IDLIST | SHCNF_FLUSHNOWAIT,
+                std::ptr::null(),
+                std::ptr::null(),
+            );
+        }
+    }
+}
+
+/// Applies both `ICON_SMALL` (titlebar) and `ICON_BIG` (taskbar / Alt-Tab) plus
+/// the window-class icons directly from the executable's embedded PE icon
+/// resource (`32512`).
+pub fn apply_embedded_app_icon_to_window(hwnd: *mut std::ffi::c_void) -> bool {
+    win32_app_icon::apply_to_window(hwnd)
+}
+
+/// Asynchronously notifies Windows Explorer that the running executable's shell
+/// item may have updated its embedded icon resource.
+pub fn notify_shell_exe_icon_updated() {
+    if let Ok(exe) = std::env::current_exe() {
+        win32_app_icon::notify_exe_icon_updated(&exe);
+    }
+}
+
+/// Asynchronously notifies Windows Explorer that per-user URL/ProgID icon or
+/// handler registrations changed.
+pub fn notify_shell_associations_changed() {
+    win32_app_icon::notify_associations_changed();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1186,5 +1375,12 @@ mod tests {
             use tokio::io::AsyncWriteExt;
             let _ = stream.shutdown().await;
         }
+    }
+
+    #[test]
+    fn app_icon_helpers_reject_null_window_and_notify_shell_cleanly() {
+        assert!(!apply_embedded_app_icon_to_window(std::ptr::null_mut()));
+        notify_shell_exe_icon_updated();
+        notify_shell_associations_changed();
     }
 }

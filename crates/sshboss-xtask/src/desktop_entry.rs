@@ -119,11 +119,35 @@ pub fn install_linux_prefix(
         &stage_root.join("share/pixmaps/sshboss.png"),
         0o644,
     )?;
+    for (src_rel, size_dir) in [
+        ("crates/sshboss-tauri/icons/16x16.png", "16x16"),
+        ("crates/sshboss-tauri/icons/24x24.png", "24x24"),
+        ("crates/sshboss-tauri/icons/32x32.png", "32x32"),
+        ("crates/sshboss-tauri/icons/48x48.png", "48x48"),
+        ("debian/sshboss.png", "64x64"),
+        ("crates/sshboss-tauri/icons/128x128.png", "128x128"),
+        ("crates/sshboss-tauri/icons/icon.png", "256x256"),
+    ] {
+        copy_asset(
+            &root.join(src_rel),
+            &stage_root.join(format!("share/icons/hicolor/{size_dir}/apps/sshboss.png")),
+            0o644,
+        )?;
+    }
     copy_asset(
         &root.join("debian/sshboss.svg"),
         &stage_root.join("share/icons/hicolor/scalable/apps/sshboss.svg"),
         0o644,
     )?;
+    if destdir.is_empty() {
+        let hicolor_dir = stage_root.join("share/icons/hicolor");
+        let _ = std::process::Command::new("gtk-update-icon-cache")
+            .args(["-f", "-t", "-q"])
+            .arg(&hicolor_dir)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
     Ok(())
 }
 

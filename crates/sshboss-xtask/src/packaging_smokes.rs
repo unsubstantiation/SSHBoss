@@ -147,6 +147,13 @@ pub fn verify_deb_contents_listing(dpkg_contents: &str) -> Result<(), String> {
         "usr/bin/sshboss-gui",
         "usr/share/applications/sshboss.desktop",
         "usr/share/pixmaps/sshboss.png",
+        "usr/share/icons/hicolor/16x16/apps/sshboss.png",
+        "usr/share/icons/hicolor/24x24/apps/sshboss.png",
+        "usr/share/icons/hicolor/32x32/apps/sshboss.png",
+        "usr/share/icons/hicolor/48x48/apps/sshboss.png",
+        "usr/share/icons/hicolor/64x64/apps/sshboss.png",
+        "usr/share/icons/hicolor/128x128/apps/sshboss.png",
+        "usr/share/icons/hicolor/256x256/apps/sshboss.png",
         "usr/share/icons/hicolor/scalable/apps/sshboss.svg",
     ] {
         if !paths.contains(required) {
@@ -680,6 +687,18 @@ pub fn run_windows_url_smoke(args: &[String]) -> Result<(), String> {
         run_exe("--install-url-handlers")?;
         if reg_query(&["query", r"HKCU\Software\Classes\SSHBoss.Url\shell\open\command"])? != 0 {
             return Err("URL command missing in HKCU\\Software\\Classes\\SSHBoss.Url".into());
+        }
+        if reg_query(&["query", r"HKCU\Software\Classes\SSHBoss.Url\DefaultIcon"])? != 0 {
+            return Err("DefaultIcon missing in HKCU\\Software\\Classes\\SSHBoss.Url".into());
+        }
+        if reg_query(&[
+            "query",
+            r"HKCU\Software\SSHBoss\UrlHandlers\Capabilities",
+            "/v",
+            "ApplicationIcon",
+        ])? != 0
+        {
+            return Err("ApplicationIcon missing in Capabilities".into());
         }
         if reg_query(&[
             "query",

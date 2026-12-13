@@ -75,15 +75,24 @@ mod windows {
             Some(_) => Err("Refusing to replace another application's SSHBoss registration.".into()),
         }
     }
-    fn launcher_command(launcher: &Path) -> Result<String, String> {
+    fn launcher_path(launcher: &Path) -> Result<&str, String> {
         let text = launcher.to_str().ok_or("The launcher path is not Unicode.")?;
         if !launcher.is_absolute() || text.chars().any(|c| c.is_control() || c == '"' || c == '%') {
             return Err("The launcher path cannot safely be registered as a URL handler.".into());
         }
+        Ok(text)
+    }
+    fn launcher_command(launcher: &Path) -> Result<String, String> {
+        let text = launcher_path(launcher)?;
         Ok(format!("\"{text}\" \"%1\""))
+    }
+    fn launcher_icon(launcher: &Path) -> Result<String, String> {
+        let text = launcher_path(launcher)?;
+        Ok(format!("\"{text}\",0"))
     }
     pub(super) fn install(keys: &Keys, launcher: &Path) -> Result<String, String> {
         let command = launcher_command(launcher)?;
+        let icon = launcher_icon(launcher)?;
         assert_owned_or_absent(&keys.class)?;
         assert_owned_or_absent(&keys.capabilities)?;
         let _ = registered_is_ours(keys)?;
@@ -92,12 +101,15 @@ mod windows {
         add(&marker(&keys.capabilities), None, "SSHBoss URL handler")?;
         add(&keys.class, None, "URL:SSHBoss session")?;
         add(&keys.class, Some("URL Protocol"), "")?;
+        add(&format!(r"{}\DefaultIcon", keys.class), None, &icon)?;
         add(&format!(r"{}\shell\open\command", keys.class), None, &command)?;
         add(&keys.capabilities, Some("ApplicationName"), "SSHBoss")?;
         add(&keys.capabilities, Some("ApplicationDescription"), "SSHBoss file transfer session URLs")?;
+        add(&keys.capabilities, Some("ApplicationIcon"), &icon)?;
         let associations = format!(r"{}\URLAssociations", keys.capabilities);
         for scheme in SCHEMES { add(&associations, Some(scheme), PROG_ID)?; }
         add(&keys.registered, Some("SSHBoss"), keys.relative_capabilities())?;
+        crate::windows::notify_shell_associations_changed();
         Ok("SSHBoss is registered for this user. Choose defaults in Windows Settings; no defaults were changed.".into())
     }
     pub(super) fn uninstall(keys: &Keys) -> Result<String, String> {
@@ -108,6 +120,7 @@ mod windows {
         for key in [&keys.class, &keys.capabilities] {
             if query(&marker(key), None)?.is_some() { delete(key, None)?; }
         }
+        crate::windows::notify_shell_associations_changed();
         Ok("SSHBoss URL registration removed for this user; Windows controls existing defaults.".into())
     }
 
@@ -128,6 +141,8 @@ mod windows {
             install(&keys, &launcher).unwrap();
             assert!(registered_is_ours(&keys).unwrap());
             for scheme in SCHEMES { assert!(query(&format!(r"{}\URLAssociations", keys.capabilities), Some(scheme)).unwrap().is_some()); }
+            assert!(query(&format!(r"{}\DefaultIcon", keys.class), None).unwrap().unwrap().contains(",0"));
+            assert!(query(&keys.capabilities, Some("ApplicationIcon")).unwrap().unwrap().contains(",0"));
             assert!(query(&format!(r"{}\shell\open\command", keys.class), None).unwrap().unwrap().contains("%1"));
             uninstall(&keys).unwrap();
             assert!(query(&keys.class, None).unwrap().is_none());

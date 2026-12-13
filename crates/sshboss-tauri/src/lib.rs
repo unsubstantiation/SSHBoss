@@ -303,9 +303,7 @@ pub mod commands {
             .disable_drag_drop_handler()
             .build()
             .map_err(|e| e.to_string())?;
-        if let Some(icon) = app.default_window_icon() {
-            let _ = builder.set_icon(icon.clone());
-        }
+        super::apply_native_window_icon(&app, &builder);
         // Explicitly claim OS keyboard focus for the new window so typing
         // immediately reaches the terminal instead of the Commander window
         // behind it on Wayland/X11/Windows window managers.
@@ -623,6 +621,19 @@ pub mod commands {
 static SHARED_ANDROID_SERVICE: std::sync::OnceLock<CommanderService> = std::sync::OnceLock::new();
 
 #[cfg(all(feature = "native-shell", not(target_os = "android")))]
+fn apply_native_window_icon(app: &tauri::AppHandle, window: &tauri::WebviewWindow) {
+    #[cfg(windows)]
+    if let Ok(hwnd) = window.hwnd() {
+        if sshboss_platform::windows::apply_embedded_app_icon_to_window(hwnd.0) {
+            return;
+        }
+    }
+    if let Some(icon) = app.default_window_icon() {
+        let _ = window.set_icon(icon.clone());
+    }
+}
+
+#[cfg(all(feature = "native-shell", not(target_os = "android")))]
 fn focus_or_recreate_main_window(app: &tauri::AppHandle) {
     use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
     if let Some(win) = app.get_webview_window("main") {
@@ -638,9 +649,7 @@ fn focus_or_recreate_main_window(app: &tauri::AppHandle) {
             .min_inner_size(360.0, 540.0)
             .build()
     {
-        if let Some(icon) = app.default_window_icon() {
-            let _ = win.set_icon(icon.clone());
-        }
+        apply_native_window_icon(app, &win);
         let _ = win.set_focus();
     }
 }
@@ -671,6 +680,13 @@ fn build_native_app_with_bridge(
         .manage(desktop_bridge.unwrap_or_default())
         .setup(|app| {
             use tauri::Manager;
+            #[cfg(windows)]
+            sshboss_platform::windows::notify_shell_exe_icon_updated();
+            #[cfg(target_os = "linux")]
+            sshboss_platform::linux::apply_gtk_default_icon_name();
+            if let Some(win) = app.get_webview_window("main") {
+                apply_native_window_icon(app.handle(), &win);
+            }
             if app.state::<TauriBridge>().service.has_config_lock() {
                 let app_handle = app.handle().clone();
                 let bridge = app.state::<TauriBridge>().inner().clone();
@@ -820,6 +836,11 @@ pub fn run_native_app_with_url(context: tauri::Context<tauri::Wry>, #[allow(unus
             }
         }
         if let Some(url) = url { let _ = bridge.enqueue_launch_url(url); }
+        #[cfg(target_os = "linux")]
+        sshboss_platform::linux::configure_desktop_app_identity(
+            include_bytes!("../icons/icon.png"),
+            include_bytes!("../../../debian/sshboss.png"),
+        );
         build_native_app_with_bridge(Some(bridge))
             .run(context)
             .expect("failed to run SSHBoss Tauri shell");
