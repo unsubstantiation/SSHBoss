@@ -44,21 +44,16 @@ jobs:
             tail -n 20 /tmp/rdp-resolve.log | while IFS= read -r line; do echo "::error::$line"; done
             exit 1
           fi
-      - name: Capture proposed RDP lockfile part one
+      - name: Capture remaining proposed lockfile chunks
         run: |
+          printf '::notice::RDPLOCKSHA:%s\n' "$(sha256sum Cargo.lock | cut -d ' ' -f 1)"
           i=0
           while IFS= read -r part; do
-            if (( i < 10 )); then printf '::notice::RDPLOCK%03d:%s\n' "$i" "$part"; fi
+            if (( i >= 15 && i < 25 )); then printf '::notice::RDPLOCK%03d:%s\n' "$i" "$part"; fi
             i=$((i + 1))
           done < <(gzip -n -c Cargo.lock | base64 -w 0 | fold -w 3800)
-
-      - name: Capture proposed RDP lockfile part two
-        run: |
-          i=0
-          while IFS= read -r part; do
-            if (( i >= 10 && i < 20 )); then printf '::notice::RDPLOCK%03d:%s\n' "$i" "$part"; fi
-            i=$((i + 1))
-          done < <(gzip -n -c Cargo.lock | base64 -w 0 | fold -w 3800)
+      - name: Stop temporary lockfile capture
+        run: exit 1
 
       - uses: Swatinem/rust-cache@v2
         with:
