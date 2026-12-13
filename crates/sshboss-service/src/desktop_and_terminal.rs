@@ -474,6 +474,7 @@ impl CommanderService {
         target: &str,
         body: &Value,
     ) -> Result<(String, String, bool), ApiReply> {
+        let _guard = self.session_key_lock.lock().expect("session key lock");
         let Some(canon) = sshboss_engine::canonical_install_script_target(target) else {
             return Err(api_error(400, format!("Unsupported installer script target '{target}'.")));
         };
@@ -485,6 +486,8 @@ impl CommanderService {
             let g = self.state.lock().expect("state mutex");
             (g.config_root.clone(), g.preferences.clone())
         };
+        PreferencesStore::load_with_vault(&cfg, self.secret_vault.as_ref())
+            .map_err(|error| api_error(500, format!("Cannot read saved preferences; they were not replaced: {error}")))?;
         if reset {
             prefs.custom_install_scripts.remove(canon);
         } else {

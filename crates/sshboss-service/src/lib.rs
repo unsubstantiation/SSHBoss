@@ -107,6 +107,7 @@ struct ExternalEditSession {
     upload_count: u64,
     last_error: Option<String>,
     closed: Arc<std::sync::atomic::AtomicBool>,
+    operation_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// The relays one desktop tunnel owns and the tab that owns them. A SPICE

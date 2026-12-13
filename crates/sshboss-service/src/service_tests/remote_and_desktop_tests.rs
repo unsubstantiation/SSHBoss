@@ -1436,6 +1436,7 @@ async fn a_refused_close_leaves_the_dial_running() {
             upload_count: 0,
             last_error: None,
             closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            operation_lock: Arc::new(tokio::sync::Mutex::new(())),
         },
     );
     let refused = svc.dispatch_async(ApiEnvelope {

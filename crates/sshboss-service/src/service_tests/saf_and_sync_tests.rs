@@ -1041,7 +1041,7 @@ async fn sync_does_not_delete_targets_changed_since_planning() {
     let local = temp.path().join("local.txt");
     std::fs::write(&local, b"changed local bytes").unwrap();
     let make = |action, path: &str| SyncItem {
-        action, rel_path: path.into(), is_directory: false, local_size: 2, remote_size: 2,
+        action, rel_path: path.into(), is_directory: false, local_present: true, remote_present: true, local_size: 2, remote_size: 2,
         local_mtime: 0, remote_mtime: 0, local_mode: 0, remote_mode: 0, reason: "test".into(),
     };
     let mut logger = sshboss_engine::xml_log::SessionLogger::open(None, 0, false, None, None, false, "test").unwrap();
@@ -1067,4 +1067,471 @@ async fn corrupt_legacy_monitor_settings_cannot_be_silently_replaced() {
     let post = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/monitor/settings".into(), body: serde_json::to_value(sshboss_types::MonitorSettingsDocument::default()).unwrap() }).await;
     assert_eq!(post.status, 500);
     assert_eq!(std::fs::read(path).unwrap(), b"{broken");
+}
+
+#[tokio::test]
+async fn directory_deletion_keeps_unplanned_remote_children() {
+    use sshboss_engine::sync_planner::{apply_sync_plan, SyncAction, SyncItem, SyncOptions, SyncState};
+    let root = tempfile::tempdir().unwrap();
+    let session = MockSession::new();
+    session.set_scheme(ProtocolScheme::Dav);
+    session.add_dir("/collection");
+    session.add_file("/collection/in-progress.filepart", b"unfinished");
+    let item = SyncItem { action: SyncAction::DeleteRemote, rel_path: "collection".into(),
+        is_directory: true, local_present: false, remote_present: true, local_size: 0, remote_size: 0, local_mtime: 0, remote_mtime: 0,
+        local_mode: 0, remote_mode: 0, reason: "test".into() };
+    let mut state = SyncState::default();
+    let mut logger = sshboss_engine::xml_log::SessionLogger::open(None, 0, false, None, None, false, "test").unwrap();
+    let (applied, _) = apply_sync_plan(&session, root.path(), "/", &[item], &SyncOptions::default(), &mut state, &mut logger, None).await.unwrap();
+    assert_eq!(applied, 0);
+    assert_eq!(session.bytes_of("/collection/in-progress.filepart").as_deref(), Some(b"unfinished".as_slice()));
+    assert!(session.stat("/collection").await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn recursive_download_delete_keeps_masked_remote_children() {
+    let root = tempfile::tempdir().unwrap();
+    let session = MockSession::new();
+    session.set_scheme(ProtocolScheme::Dav);
+    session.add_dir("/collection");
+    session.add_file("/collection/retain.txt", b"keep this");
+    let mut flags = sshboss_engine::transfer::TransferFlags::default();
+    flags.delete_source = true;
+    flags.file_mask = sshboss_engine::filemask::FileMask::parse("|*.txt").unwrap();
+    let mut logger = sshboss_engine::xml_log::SessionLogger::open(None, 0, false, None, None, false, "test").unwrap();
+    let count = sshboss_engine::transfer::download_directory_recursive(&session, "/collection", root.path(), "", &flags, &mut logger, None).await.unwrap();
+    assert_eq!(count, 0);
+    assert_eq!(session.bytes_of("/collection/retain.txt").as_deref(), Some(b"keep this".as_slice()));
+    assert!(session.stat("/collection").await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn local_sync_session_removes_only_empty_native_directories() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("collection");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("keep"), b"important").unwrap();
+    let session = sshboss_engine::sync_planner::LocalSyncSession::new(root.path().to_string_lossy().into_owned(), Arc::new(NativeLocalFs::new()));
+    assert!(session.remove_dir("/collection").await.is_err());
+    assert_eq!(std::fs::read(dir.join("keep")).unwrap(), b"important");
+    std::fs::remove_file(dir.join("keep")).unwrap();
+    session.remove_dir("/collection").await.unwrap();
+    assert!(!dir.exists());
+}
+
+#[tokio::test]
+async fn sync_preview_retains_directories_containing_transfer_stages() {
+    use sshboss_engine::sync_planner::{plan_synchronization, SyncAction, SyncMode, SyncOptions, SyncState};
+    let root = tempfile::tempdir().unwrap();
+    let session = MockSession::new();
+    session.add_dir("/collection");
+    session.add_file("/collection/in-progress.filepart", b"stage");
+    let options = SyncOptions { mode: SyncMode::Remote, delete_obsolete: true, ..Default::default() };
+    let plan = plan_synchronization(&session, root.path(), "/", &options, &SyncState::default(), None).await.unwrap();
+    assert!(!plan.iter().any(|item| item.rel_path == "collection" && item.action == SyncAction::DeleteRemote), "{plan:?}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn recursive_upload_delete_copies_link_targets_without_deleting_them() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    let outside = root.path().join("outside");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("data.txt"), b"outside contents").unwrap();
+    symlink(&outside, source.join("linked-dir")).unwrap();
+    symlink(outside.join("data.txt"), source.join("linked-file")).unwrap();
+    let session = MockSession::new();
+    session.set_scheme(ProtocolScheme::Dav);
+    let mut flags = sshboss_engine::transfer::TransferFlags::default();
+    flags.delete_source = true;
+    let mut logger = sshboss_engine::xml_log::SessionLogger::open(None, 0, false, None, None, false, "test").unwrap();
+    let count = sshboss_engine::transfer::upload_directory_recursive(&session, &source, "/copy", "", &flags, &mut logger, None).await.unwrap();
+    assert_eq!(count, 2);
+    assert_eq!(session.bytes_of("/copy/linked-dir/data.txt").as_deref(), Some(b"outside contents".as_slice()));
+    assert_eq!(session.bytes_of("/copy/linked-file").as_deref(), Some(b"outside contents".as_slice()));
+    assert_eq!(std::fs::read(outside.join("data.txt")).unwrap(), b"outside contents");
+    assert!(!source.exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn recursive_upload_retains_a_link_when_its_contents_are_masked() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    let outside = root.path().join("outside");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("keep.txt"), b"keep").unwrap();
+    symlink(&outside, source.join("linked-dir")).unwrap();
+    let session = MockSession::new();
+    session.set_scheme(ProtocolScheme::Dav);
+    let mut flags = sshboss_engine::transfer::TransferFlags::default();
+    flags.delete_source = true;
+    flags.file_mask = sshboss_engine::filemask::FileMask::parse("|*.txt").unwrap();
+    let mut logger = sshboss_engine::xml_log::SessionLogger::open(None, 0, false, None, None, false, "test").unwrap();
+    let count = sshboss_engine::transfer::upload_directory_recursive(&session, &source, "/copy", "", &flags, &mut logger, None).await.unwrap();
+    assert_eq!(count, 0);
+    assert!(source.join("linked-dir").symlink_metadata().unwrap().file_type().is_symlink());
+    assert_eq!(std::fs::read(outside.join("keep.txt")).unwrap(), b"keep");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn recursive_upload_detects_symlink_directory_cycles() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    symlink(&source, source.join("cycle")).unwrap();
+    let session = MockSession::new();
+    session.set_scheme(ProtocolScheme::Dav);
+    let mut logger = sshboss_engine::xml_log::SessionLogger::open(None, 0, false, None, None, false, "test").unwrap();
+    let error = sshboss_engine::transfer::upload_directory_recursive(&session, &source, "/copy", "", &Default::default(), &mut logger, None).await.unwrap_err();
+    assert!(error.contains("symbolic-link cycle"), "{error}");
+    assert!(source.join("cycle").symlink_metadata().is_ok());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn upload_delete_retains_file_link_when_target_changes_during_copy() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let target = root.path().join("target");
+    let link = root.path().join("link");
+    std::fs::write(&target, b"original").unwrap();
+    symlink(&target, &link).unwrap();
+    let session = MockSession::new();
+    session.set_scheme(ProtocolScheme::Dav);
+    *session.mutate_local_after_upload.lock().unwrap() = Some(target.clone());
+    let mut flags = sshboss_engine::transfer::TransferFlags::default();
+    flags.delete_source = true;
+    let mut logger = sshboss_engine::xml_log::SessionLogger::open(None, 0, false, None, None, false, "test").unwrap();
+    let error = sshboss_engine::transfer::upload_single_file(&session, &link, "/copy", &flags, &mut logger, None).await.unwrap_err();
+    assert!(error.contains("target changed"), "{error}");
+    assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+    assert_eq!(std::fs::read(&target).unwrap(), b"changed while uploading");
+    assert_eq!(session.bytes_of("/copy").as_deref(), Some(b"original".as_slice()));
+}
+
+#[tokio::test]
+async fn console_delete_retains_sources_after_short_successful_transfer() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    std::fs::write(&source, b"source contents").unwrap();
+    let session = MockSession::new();
+    session.set_scheme(ProtocolScheme::Dav);
+    let mut flags = sshboss_engine::transfer::TransferFlags::default();
+    flags.delete_source = true;
+    let mut logger = sshboss_engine::xml_log::SessionLogger::open(None, 0, false, None, None, false, "test").unwrap();
+    *session.short_upload.lock().unwrap() = true;
+    let error = sshboss_engine::transfer::upload_single_file(&session, &source, "/short-upload", &flags, &mut logger, None).await.unwrap_err();
+    assert!(error.contains("expected bytes"), "{error}");
+    assert_eq!(std::fs::read(&source).unwrap(), b"source contents");
+    *session.short_upload.lock().unwrap() = false;
+    session.add_file("/short-download", b"remote contents");
+    *session.short_download.lock().unwrap() = true;
+    let error = sshboss_engine::transfer::download_single_file(&session, "/short-download", None, &root.path().join("download"), &flags, &mut logger, None).await.unwrap_err();
+    assert!(error.contains("expected bytes"), "{error}");
+    assert_eq!(session.bytes_of("/short-download").as_deref(), Some(b"remote contents".as_slice()));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn recursive_upload_retains_directory_link_when_child_changes_during_copy() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let outside = root.path().join("outside");
+    let link = root.path().join("link");
+    std::fs::create_dir(&outside).unwrap();
+    let file = outside.join("data");
+    std::fs::write(&file, b"original").unwrap();
+    symlink(&outside, &link).unwrap();
+    let session = MockSession::new();
+    *session.mutate_local_after_upload.lock().unwrap() = Some(file.clone());
+    let mut flags = sshboss_engine::transfer::TransferFlags::default();
+    flags.delete_source = true;
+    let mut logger = sshboss_engine::xml_log::SessionLogger::open(None, 0, false, None, None, false, "test").unwrap();
+    let error = sshboss_engine::transfer::upload_directory_recursive(&session, &link, "/copy", "", &flags, &mut logger, None).await.unwrap_err();
+    assert!(error.contains("changed"), "{error}");
+    assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+    assert_eq!(std::fs::read(file).unwrap(), b"changed while uploading");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn recursive_upload_does_not_collapse_non_unicode_filenames() {
+    use std::os::unix::ffi::OsStringExt;
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join(std::ffi::OsString::from_vec(vec![b'f', 0x80]));
+    let second = root.path().join(std::ffi::OsString::from_vec(vec![b'f', 0x81]));
+    std::fs::write(&first, b"first").unwrap();
+    std::fs::write(&second, b"second").unwrap();
+    let session = MockSession::new();
+    let mut flags = sshboss_engine::transfer::TransferFlags::default();
+    flags.delete_source = true;
+    let mut logger = sshboss_engine::xml_log::SessionLogger::open(None, 0, false, None, None, false, "test").unwrap();
+    let error = sshboss_engine::transfer::upload_directory_recursive(&session, root.path(), "/copy", "", &flags, &mut logger, None).await.unwrap_err();
+    assert!(error.contains("not valid Unicode"), "{error}");
+    assert_eq!(std::fs::read(first).unwrap(), b"first");
+    assert_eq!(std::fs::read(second).unwrap(), b"second");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn recursive_download_blocks_links_outside_destination_but_keeps_internal_links() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let dest = root.path().join("dest");
+    let outside = root.path().join("outside");
+    std::fs::create_dir(&dest).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("data"), b"untouched").unwrap();
+    symlink(&outside, dest.join("linked")).unwrap();
+    let session = MockSession::new();
+    session.add_dir("/tree");
+    session.add_dir("/tree/linked");
+    session.add_file("/tree/linked/data", b"downloaded");
+    let mut flags = sshboss_engine::transfer::TransferFlags::default();
+    flags.delete_source = true;
+    let mut logger = sshboss_engine::xml_log::SessionLogger::open(None, 0, false, None, None, false, "test").unwrap();
+    let error = sshboss_engine::transfer::download_directory_recursive(&session, "/tree", &dest, "", &flags, &mut logger, None).await.unwrap_err();
+    assert!(error.contains("outside the selected directory"), "{error}");
+    assert_eq!(std::fs::read(outside.join("data")).unwrap(), b"untouched");
+    assert_eq!(session.bytes_of("/tree/linked/data").as_deref(), Some(b"downloaded".as_slice()));
+    std::fs::remove_file(dest.join("linked")).unwrap();
+    std::fs::create_dir(dest.join("internal")).unwrap();
+    symlink(dest.join("internal"), dest.join("linked")).unwrap();
+    let count = sshboss_engine::transfer::download_directory_recursive(&session, "/tree", &dest, "", &flags, &mut logger, None).await.unwrap();
+    assert_eq!(count, 1);
+    assert_eq!(std::fs::read(dest.join("internal/data")).unwrap(), b"downloaded");
+    assert!(dest.join("linked").symlink_metadata().unwrap().file_type().is_symlink());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn recursive_download_blocks_file_links_to_outside_destination() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let dest = root.path().join("dest");
+    std::fs::create_dir(&dest).unwrap();
+    let target = root.path().join("outside");
+    std::fs::write(&target, b"untouched").unwrap();
+    symlink(&target, dest.join("data")).unwrap();
+    let session = MockSession::new();
+    session.add_dir("/tree");
+    session.add_file("/tree/data", b"downloaded");
+    let mut logger = sshboss_engine::xml_log::SessionLogger::open(None, 0, false, None, None, false, "test").unwrap();
+    let error = sshboss_engine::transfer::download_directory_recursive(&session, "/tree", &dest, "", &Default::default(), &mut logger, None).await.unwrap_err();
+    assert!(error.contains("outside the selected directory"), "{error}");
+    assert_eq!(std::fs::read(target).unwrap(), b"untouched");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn recursive_download_replaces_hardlink_without_overwriting_other_name() {
+    let root = tempfile::tempdir().unwrap();
+    let dest = root.path().join("dest");
+    std::fs::create_dir(&dest).unwrap();
+    let outside = root.path().join("outside");
+    std::fs::write(&outside, b"untouched").unwrap();
+    std::fs::hard_link(&outside, dest.join("data")).unwrap();
+    let session = MockSession::new();
+    session.add_dir("/tree");
+    session.add_file("/tree/data", b"downloaded");
+    let mut logger = sshboss_engine::xml_log::SessionLogger::open(None, 0, false, None, None, false, "test").unwrap();
+    let count = sshboss_engine::transfer::download_directory_recursive(&session, "/tree", &dest, "", &Default::default(), &mut logger, None).await.unwrap();
+    assert_eq!(count, 1);
+    assert_eq!(std::fs::read(outside).unwrap(), b"untouched");
+    assert_eq!(std::fs::read(dest.join("data")).unwrap(), b"downloaded");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn recursive_download_rejects_windows_name_aliases_before_copying() {
+    let root = tempfile::tempdir().unwrap();
+    let session = MockSession::new();
+    session.add_dir("/tree");
+    session.add_file("/tree/Readme", b"first");
+    session.add_file("/tree/README", b"second");
+    let mut flags = sshboss_engine::transfer::TransferFlags::default();
+    flags.delete_source = true;
+    let mut logger = sshboss_engine::xml_log::SessionLogger::open(None, 0, false, None, None, false, "test").unwrap();
+    let error = sshboss_engine::transfer::download_directory_recursive(&session, "/tree", root.path(), "", &flags, &mut logger, None).await.unwrap_err();
+    assert!(error.contains("differ only by case"), "{error}");
+    assert_eq!(session.bytes_of("/tree/Readme").as_deref(), Some(b"first".as_slice()));
+    assert_eq!(session.bytes_of("/tree/README").as_deref(), Some(b"second".as_slice()));
+    assert!(!root.path().join("README").exists());
+}
+
+#[tokio::test]
+async fn recursive_download_delete_does_not_remove_contents_through_remote_links() {
+    let root = tempfile::tempdir().unwrap();
+    let session = MockSession::new();
+    session.add_dir("/tree");
+    session.add_dir("/tree/link");
+    session.add_file("/tree/link/data", b"linked content");
+    session.add_file("/tree/plain", b"ordinary content");
+    session.link_paths.lock().unwrap().insert("/tree/link".into());
+    let mut flags = sshboss_engine::transfer::TransferFlags::default();
+    flags.delete_source = true;
+    let mut logger = sshboss_engine::xml_log::SessionLogger::open(None, 0, false, None, None, false, "test").unwrap();
+    let count = sshboss_engine::transfer::download_directory_recursive(&session, "/tree", root.path(), "", &flags, &mut logger, None).await.unwrap();
+    assert_eq!(count, 2);
+    assert_eq!(std::fs::read(root.path().join("link/data")).unwrap(), b"linked content");
+    assert_eq!(session.bytes_of("/tree/link/data").as_deref(), Some(b"linked content".as_slice()));
+    assert!(session.stat("/tree/link").await.unwrap().is_some());
+    assert!(session.stat("/tree/plain").await.unwrap().is_none());
+    assert!(session.stat("/tree").await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn recursive_download_delete_retains_explicit_remote_directory_link_target() {
+    let root = tempfile::tempdir().unwrap();
+    let session = MockSession::new();
+    session.add_dir("/link");
+    session.add_file("/link/data", b"linked content");
+    session.link_paths.lock().unwrap().insert("/link".into());
+    let mut flags = sshboss_engine::transfer::TransferFlags::default();
+    flags.delete_source = true;
+    let mut logger = sshboss_engine::xml_log::SessionLogger::open(None, 0, false, None, None, false, "test").unwrap();
+    let count = sshboss_engine::transfer::download_directory_recursive(&session, "/link", root.path(), "", &flags, &mut logger, None).await.unwrap();
+    assert_eq!(count, 1);
+    assert_eq!(session.bytes_of("/link/data").as_deref(), Some(b"linked content".as_slice()));
+    assert!(session.stat("/link").await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn download_delete_copies_reported_file_link_without_removing_it() {
+    let root = tempfile::tempdir().unwrap();
+    let session = MockSession::new();
+    session.add_file("/link", b"linked content");
+    session.link_paths.lock().unwrap().insert("/link".into());
+    let mut flags = sshboss_engine::transfer::TransferFlags::default();
+    flags.delete_source = true;
+    let mut logger = sshboss_engine::xml_log::SessionLogger::open(None, 0, false, None, None, false, "test").unwrap();
+    assert!(sshboss_engine::transfer::download_single_file(&session, "/link", None, &root.path().join("copy"), &flags, &mut logger, None).await.unwrap());
+    assert_eq!(std::fs::read(root.path().join("copy")).unwrap(), b"linked content");
+    assert_eq!(session.bytes_of("/link").as_deref(), Some(b"linked content".as_slice()));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sync_apply_rejects_a_parent_replaced_by_a_symlink() {
+    use std::os::unix::fs::symlink;
+    use sshboss_engine::sync_planner::{apply_sync_plan, LocalSyncSession, SyncAction, SyncItem, SyncOptions, SyncState};
+    let workspace = tempfile::tempdir().unwrap();
+    let local = workspace.path().join("local");
+    let outside = workspace.path().join("outside");
+    std::fs::create_dir(&local).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("data"), b"keep").unwrap();
+    symlink(&outside, local.join("folder")).unwrap();
+    let session = MockSession::new();
+    let item = SyncItem { action: SyncAction::DeleteLocal, rel_path: "folder/data".into(), is_directory: false,
+        local_present: true, remote_present: false, local_size: 4, remote_size: 0, local_mtime: 0, remote_mtime: 0,
+        local_mode: 0, remote_mode: 0, reason: "planned before replacement".into() };
+    let mut state = SyncState::default();
+    let mut logger = sshboss_engine::xml_log::SessionLogger::open(None, 0, false, None, None, false, "test").unwrap();
+    let error = apply_sync_plan(&session, &local, "/", &[item], &SyncOptions::default(), &mut state, &mut logger, None).await.unwrap_err();
+    assert!(error.contains("symbolic link"), "{error}");
+    assert_eq!(std::fs::read(outside.join("data")).unwrap(), b"keep");
+    let local_session = LocalSyncSession::new(local.to_string_lossy().into_owned(), Arc::new(NativeLocalFs::new()));
+    assert!(local_session.remove_file("/folder/data").await.is_err());
+    assert_eq!(std::fs::read(outside.join("data")).unwrap(), b"keep");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn local_sync_preserves_leading_and_trailing_spaces_in_names() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("name"), b"keep").unwrap();
+    std::fs::write(root.path().join(" name "), b"remove").unwrap();
+    let session = sshboss_engine::sync_planner::LocalSyncSession::new(root.path().to_string_lossy().into_owned(), Arc::new(NativeLocalFs::new()));
+    session.remove_file("/ name ").await.unwrap();
+    assert_eq!(std::fs::read(root.path().join("name")).unwrap(), b"keep");
+    assert!(!root.path().join(" name ").exists());
+}
+
+#[tokio::test]
+async fn sync_preserves_destination_created_after_planning_on_both_sides() {
+    use sshboss_engine::sync_planner::{apply_sync_plan, plan_synchronization, SyncAction, SyncMode, SyncOptions, SyncState};
+    let mut logger = sshboss_engine::xml_log::SessionLogger::open(None, 0, false, None, None, false, "test").unwrap();
+    let session = MockSession::new();
+    session.add_file("/remote.txt", b"remote source");
+    let local = tempfile::tempdir().unwrap();
+    let opts = SyncOptions { mode: SyncMode::Local, ..Default::default() };
+    let mut state = SyncState::default();
+    let plan = plan_synchronization(&session, local.path(), "/", &opts, &state, None).await.unwrap();
+    assert!(plan.iter().any(|item| item.action == SyncAction::Download && item.rel_path == "remote.txt"));
+    std::fs::write(local.path().join("remote.txt"), b"new local data").unwrap();
+    let error = apply_sync_plan(&session, local.path(), "/", &plan, &opts, &mut state, &mut logger, None).await.unwrap_err();
+    assert!(error.contains("changed since planning"), "{error}");
+    assert_eq!(std::fs::read(local.path().join("remote.txt")).unwrap(), b"new local data");
+
+    let session = MockSession::new();
+    let local = tempfile::tempdir().unwrap();
+    std::fs::write(local.path().join("local.txt"), b"local source").unwrap();
+    let opts = SyncOptions { mode: SyncMode::Remote, ..Default::default() };
+    let mut state = SyncState::default();
+    let plan = plan_synchronization(&session, local.path(), "/", &opts, &state, None).await.unwrap();
+    assert!(plan.iter().any(|item| item.action == SyncAction::Upload && item.rel_path == "local.txt"));
+    session.add_file("/local.txt", b"new remote data");
+    let error = apply_sync_plan(&session, local.path(), "/", &plan, &opts, &mut state, &mut logger, None).await.unwrap_err();
+    assert!(error.contains("changed since planning"), "{error}");
+    assert_eq!(session.bytes_of("/local.txt").as_deref(), Some(b"new remote data".as_slice()));
+}
+
+#[tokio::test]
+async fn sync_preserves_saf_destination_created_after_planning() {
+    use sshboss_engine::sync_planner::{apply_sync_plan, plan_synchronization, SyncAction, SyncMode, SyncOptions, SyncState};
+    let bridge = Arc::new(MockBridge::with_file("existing", b"unchanged"));
+    let fs = NativeLocalFs::with_saf(bridge.clone());
+    let session = MockSession::new();
+    session.add_file("/new.txt", b"remote contents");
+    let opts = SyncOptions { mode: SyncMode::Local, ..Default::default() };
+    let mut state = SyncState::default();
+    let root = std::path::Path::new(SAF_GRANTED_DIR);
+    let plan = plan_synchronization(&session, root, "/", &opts, &state, Some(&fs)).await.unwrap();
+    assert!(plan.iter().any(|item| item.action == SyncAction::Download && item.rel_path == "new.txt"));
+    bridge.add_file(&MockBridge::doc_uri("new.txt"), b"new local data");
+    let mut logger = sshboss_engine::xml_log::SessionLogger::open(None, 0, false, None, None, false, "test").unwrap();
+    let error = apply_sync_plan(&session, root, "/", &plan, &opts, &mut state, &mut logger, Some(&fs)).await.unwrap_err();
+    assert!(error.contains("changed since planning"), "{error}");
+    assert_eq!(bridge.bytes_of("new.txt").as_deref(), Some(b"new local data".as_slice()));
+}
+
+#[tokio::test]
+async fn sync_applies_an_unchanged_planned_download() {
+    use sshboss_engine::sync_planner::{apply_sync_plan, plan_synchronization, SyncMode, SyncOptions, SyncState};
+    let root = tempfile::tempdir().unwrap();
+    let session = MockSession::new();
+    session.add_file("/file", b"expected content");
+    let options = SyncOptions { mode: SyncMode::Local, ..Default::default() };
+    let mut state = SyncState::default();
+    let plan = plan_synchronization(&session, root.path(), "/", &options, &state, None).await.unwrap();
+    let mut logger = sshboss_engine::xml_log::SessionLogger::open(None, 0, false, None, None, false, "test").unwrap();
+    let (applied, conflicts) = apply_sync_plan(&session, root.path(), "/", &plan, &options, &mut state, &mut logger, None).await.unwrap();
+    assert_eq!((applied, conflicts), (1, 0));
+    assert_eq!(std::fs::read(root.path().join("file")).unwrap(), b"expected content");
+}
+
+#[tokio::test]
+async fn sync_preview_rejects_duplicate_granted_folder_display_names() {
+    use sshboss_engine::sync_planner::{plan_synchronization, SyncMode, SyncOptions, SyncState};
+    let bridge = Arc::new(MockBridge::with_file("unrelated", b"unrelated"));
+    let first = bridge.add_opaque_file("id-one", "same.txt", b"first");
+    let second = bridge.add_opaque_file("id-two", "same.txt", b"second");
+    let fs = NativeLocalFs::with_saf(bridge.clone());
+    let session = MockSession::new();
+    session.add_file("/same.txt", b"remote");
+    let options = SyncOptions { mode: SyncMode::Local, ..Default::default() };
+    let error = plan_synchronization(&session, std::path::Path::new(SAF_GRANTED_DIR), "/", &options, &SyncState::default(), Some(&fs)).await.unwrap_err();
+    assert!(error.contains("multiple entries named"), "{error}");
+    assert_eq!(bridge.bytes_of_uri(&first).as_deref(), Some(b"first".as_slice()));
+    assert_eq!(bridge.bytes_of_uri(&second).as_deref(), Some(b"second".as_slice()));
+    assert_eq!(session.bytes_of("/same.txt").as_deref(), Some(b"remote".as_slice()));
 }

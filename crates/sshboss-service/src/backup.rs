@@ -57,7 +57,14 @@ impl CommanderService {
         };
         match restore_result {
             Ok(()) => {
-                let preferences = PreferencesStore::load(&cfg).unwrap_or_default();
+                // The committed bundle is the source just written. Do not
+                // replace it with defaults if a post-commit read fails.
+                let preferences = bundle.preferences.clone();
+                let (xml_path, log_warning) = match Self::resolve_xml_log_path(&cfg, &preferences) {
+                    Ok(path) => (path, None),
+                    Err(error) => (None, Some(error)),
+                };
+                self.queue.set_xml_log_path(xml_path);
                 self.queue.clear_finished();
                 {
                     let mut state = self.state.lock().expect("state mutex");
@@ -84,6 +91,9 @@ impl CommanderService {
                 }
                 let stale_temp_dir = cfg.join("tmp").join("unlocked-keys").join(std::process::id().to_string());
                 let _ = std::fs::remove_dir_all(stale_temp_dir);
+                if let Some(error) = log_warning {
+                    self.add_log(&format!("Backup restored, but its transfer log path could not be used: {error}"), "error");
+                }
                 Ok(())
             }
             Err(error) => {
@@ -404,8 +414,8 @@ impl CommanderService {
             let cfg = self.state.lock().expect("m").config_root.clone();
             let existing_names: std::collections::HashSet<String> =
                 SessionStore::load_from_dir(&cfg, self.secret_vault.as_ref())
-                    .map(|store| store.sites().iter().map(|site| site.name.to_ascii_lowercase()).collect())
-                    .unwrap_or_default();
+                    .map_err(|error| api_error(500, format!("Cannot inspect existing sessions before backup import: {error}")))?
+                    .sites().iter().map(|site| site.name.to_ascii_lowercase()).collect();
             let planned = plan_offlineotp_import(imported, None)
                 .map_err(|error| api_error(400, &error))?;
             let entries: Vec<Value> = planned

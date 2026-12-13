@@ -209,6 +209,9 @@ pub struct SyncItem {
     pub action: SyncAction,
     pub rel_path: String,
     pub is_directory: bool,
+    /// Whether each side existed when this item was planned.
+    pub local_present: bool,
+    pub remote_present: bool,
     pub local_size: u64,
     pub remote_size: u64,
     pub local_mtime: i64,
@@ -485,14 +488,19 @@ fn collect_local_tree_fs(
 ) -> Result<(), String> {
     let mut children = fs.list_dir(root_uri).map_err(|e| format!("Cannot read local directory '{root_uri}': {e}"))?;
     children.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut seen = BTreeSet::new();
     for child in children {
         if child.name == "." || child.name == ".." {
             continue;
+        }
+        if !seen.insert(child.name.clone()) {
+            return Err(format!("Directory '{root_uri}' contains multiple entries named '{}'; synchronization cannot distinguish them.", child.name));
         }
         if !valid_sync_entry_name(&child.name) {
             return Err("Invalid directory entry name.".to_string());
         }
         if child.name.ends_with(".filepart") || child.name.contains(".filepart.v") {
+            mark_ancestor_retained(retained_dirs, rel_prefix);
             continue;
         }
         if child.is_symlink {
@@ -555,6 +563,7 @@ fn collect_local_tree(
         }
         if name.ends_with(".filepart") || name.contains(".filepart.v")
         {
+            mark_ancestor_retained(retained_dirs, rel_prefix);
             continue;
         }
         let full = de.path();
@@ -627,14 +636,19 @@ async fn collect_remote_tree(
         .list_dir(root)
         .await
         .map_err(|e| format!("Cannot list remote directory '{root}': {e}"))?;
+    let mut seen = BTreeSet::new();
     for entry in entries {
         if entry.name == "." || entry.name == ".." {
             continue;
+        }
+        if !seen.insert(entry.name.clone()) {
+            return Err(format!("Remote directory '{root}' contains multiple entries named '{}'; synchronization cannot distinguish them.", entry.name));
         }
         if !valid_sync_entry_name(&entry.name) {
             return Err("Invalid remote directory entry name.".to_string());
         }
         if entry.name.ends_with(".filepart") || entry.name.contains(".filepart.v") {
+            mark_ancestor_retained(retained_dirs, rel_prefix);
             continue;
         }
         if entry.is_symlink {
@@ -781,6 +795,7 @@ pub async fn plan_synchronization(
                         action: SyncAction::Conflict,
                         rel_path: rel,
                         is_directory: l.is_dir,
+                        local_present: true, remote_present: true,
                         local_size: l.size,
                         remote_size: r.size,
                         local_mtime: l.mtime,
@@ -833,6 +848,7 @@ pub async fn plan_synchronization(
                         action,
                         rel_path: rel,
                         is_directory: false,
+                        local_present: true, remote_present: true,
                         local_size: l.size,
                         remote_size: r.size,
                         local_mtime: l.mtime,
@@ -846,6 +862,7 @@ pub async fn plan_synchronization(
                         action: SyncAction::None,
                         rel_path: rel,
                         is_directory: false,
+                        local_present: true, remote_present: true,
                         local_size: l.size,
                         remote_size: r.size,
                         local_mtime: l.mtime,
@@ -879,6 +896,7 @@ pub async fn plan_synchronization(
                         action,
                         rel_path: rel,
                         is_directory: r.is_dir,
+                        local_present: false, remote_present: true,
                         local_size: 0,
                         remote_size: r.size,
                         local_mtime: 0,
@@ -912,6 +930,7 @@ pub async fn plan_synchronization(
                         action,
                         rel_path: rel,
                         is_directory: l.is_dir,
+                        local_present: true, remote_present: false,
                         local_size: l.size,
                         remote_size: 0,
                         local_mtime: l.mtime,
@@ -1167,6 +1186,28 @@ fn sort_sync_items(items: &mut [SyncItem]) {
     });
 }
 
+// The planner skips links. Recheck every local component before applying a
+// planned local action, because a directory may have been replaced since the
+// scan. This is not atomic with the following filesystem operation.
+fn check_sync_local_components(root: &Path, rel: &str) -> Result<(), String> {
+    if !rel.split('/').all(valid_sync_entry_name) {
+        return Err(format!("Invalid synchronization path '{rel}'."));
+    }
+    let mut path = root.to_path_buf();
+    for segment in rel.split('/') {
+        path.push(segment);
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(format!("Synchronization path '{}' became a symbolic link after planning.", path.display()));
+            }
+            Ok(_) => {},
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(error) => return Err(format!("Cannot inspect synchronization path '{}': {error}", path.display())),
+        }
+    }
+    Ok(())
+}
+
 /// Applies `items` (after recording XML `<difference>` entries), updates `state`, and returns
 /// `(applied_count, conflict_count)`. A granted local root applies through `local_fs`,
 /// staging file bytes both ways; any other root applies through the direct path.
@@ -1232,8 +1273,54 @@ pub async fn apply_sync_plan(
         if cancel_switch.load(Ordering::SeqCst) {
             return Err("Synchronization cancelled.".to_string());
         }
+        if !item.rel_path.split('/').all(valid_sync_entry_name) {
+            return Err(format!("Invalid synchronization path '{}'.", item.rel_path));
+        }
+        if saf_fs.is_none() && matches!(item.action, SyncAction::Download | SyncAction::Upload | SyncAction::DeleteLocal) {
+            check_sync_local_components(local_root, &item.rel_path)?;
+        }
         let local_path = local_root.join(&item.rel_path);
         let remote_path = join_remote_path(remote_root, &item.rel_path);
+        if matches!(item.action, SyncAction::Download | SyncAction::Upload) {
+            if let Some(fs) = saf_fs {
+                let (parent, name) = item.rel_path.rsplit_once('/').unwrap_or(("", item.rel_path.as_str()));
+                let parent_uri = join_saf_rel(&local_root_str, parent);
+                let entries = fs.list_dir(&parent_uri)
+                    .map_err(|e| format!("Cannot inspect synchronization directory '{parent_uri}': {e}"))?;
+                let mut matching = entries.iter().filter(|entry| entry.name == name);
+                let current = matching.next();
+                if matching.next().is_some() {
+                    return Err(format!("Synchronization directory '{parent_uri}' contains duplicate names for '{name}'."));
+                }
+                match current {
+                    None if !item.local_present => {},
+                    Some(entry) if item.local_present && !entry.is_symlink && entry.is_dir == item.is_directory
+                        && (item.is_directory || (entry.size == item.local_size
+                            && (item.local_mtime <= 0 || entry.mtime == item.local_mtime))) => {},
+                    _ => return Err(format!("Local synchronization path '{}' changed since planning; it was not replaced.", item.rel_path)),
+                }
+            } else {
+                match sshboss_platform::terminal::try_stat_local_path(&local_path) {
+                    Ok(current) if item.local_present && !current.is_symlink && current.is_dir == item.is_directory
+                        && (item.is_directory || (current.is_regular && current.size == item.local_size
+                            && (item.local_mtime <= 0 || current.mtime == item.local_mtime))) => {},
+                    Err(error) if !item.local_present && error.kind() == std::io::ErrorKind::NotFound => {},
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(format!("Cannot inspect synchronization path '{}': {error}", local_path.display()));
+                    }
+                    _ => return Err(format!("Local synchronization path '{}' changed since planning; it was not replaced.", local_path.display())),
+                }
+            }
+            let current = session.stat(&remote_path).await
+                .map_err(|e| format!("Cannot inspect synchronization path '{remote_path}': {e}"))?;
+            match current {
+                None if !item.remote_present => {},
+                Some(ref entry) if item.remote_present && !entry.is_symlink && entry.is_dir == item.is_directory
+                    && (item.is_directory || (entry.size == item.remote_size
+                        && (item.remote_mtime <= 0 || entry.mtime == item.remote_mtime))) => {},
+                _ => return Err(format!("Remote synchronization path '{remote_path}' changed since planning; it was not replaced.")),
+            }
+        }
         match item.action {
             SyncAction::None => {
                 if !item.is_directory {
@@ -1282,12 +1369,14 @@ pub async fn apply_sync_plan(
                         },
                     );
                 } else {
+                    let mut download_flags = tflags.clone();
+                    download_flags.cleanup_download_stage = true;
                     download_single_file(
                         session,
                         &remote_path,
                         None,
                         &local_path,
-                        &tflags,
+                        &download_flags,
                         logger,
                         None,
                     )
@@ -1401,6 +1490,15 @@ pub async fn apply_sync_plan(
                     return Err(format!("Remote synchronization target '{remote_path}' changed since planning; it was not deleted."));
                 }
                 if item.is_directory {
+                    // Some backends (notably WebDAV collections and Android
+                    // providers) delete descendants when asked to remove a
+                    // directory. Keep excluded, staged, or newly created
+                    // children rather than treating DELETE like POSIX rmdir.
+                    let children = session.list_dir(&remote_path).await
+                        .map_err(|e| format!("Cannot list synchronization directory '{remote_path}': {e}"))?;
+                    if children.iter().any(|entry| entry.name != "." && entry.name != "..") {
+                        continue;
+                    }
                     if let Err(e) = session.remove_dir(&remote_path).await {
                         let msg = e.to_string();
                         logger.record_rm(&remote_path, false, Err(&msg));
@@ -1439,17 +1537,12 @@ impl LocalSyncSession {
     }
 
     fn resolve(&self, virtual_path: &str) -> Result<String, ProtoError> {
-        let trimmed = virtual_path.trim().trim_matches('/');
+        let trimmed = virtual_path.trim_matches('/');
         if trimmed.is_empty() {
             return Ok(self.root.clone());
         }
         for seg in trimmed.split('/') {
-            if seg.is_empty()
-                || seg == "."
-                || seg == ".."
-                || seg.contains('\\')
-                || seg.chars().any(char::is_control)
-            {
+            if !valid_sync_entry_name(seg) {
                 return Err(ProtoError::Transport(format!(
                     "Invalid synchronization path '{virtual_path}'."
                 )));
@@ -1458,7 +1551,9 @@ impl LocalSyncSession {
         if is_saf_sync_root(&self.root) {
             Ok(join_saf_rel(&self.root, trimmed))
         } else {
-            let mut pb = PathBuf::from(&self.root);
+            let root = Path::new(&self.root);
+            check_sync_local_components(root, trimmed).map_err(ProtoError::Transport)?;
+            let mut pb = root.to_path_buf();
             for seg in trimmed.split('/') {
                 pb.push(seg);
             }
@@ -1513,9 +1608,15 @@ impl RemoteSession for LocalSyncSession {
 
     async fn remove_dir(&self, remote_path: &str) -> Result<(), ProtoError> {
         let target = self.resolve(remote_path)?;
-        self.local_fs
-            .remove_dir_all(&target)
-            .map_err(|err| ProtoError::Transport(err.to_string()))
+        if !target.starts_with("content://") {
+            return std::fs::remove_dir(&target).map_err(|err| ProtoError::Transport(err.to_string()));
+        }
+        // SAF provides no atomic empty-directory-only deletion. Recheck just
+        // before the provider delete, which can recursively remove descendants.
+        if !self.local_fs.list_dir(&target).map_err(|err| ProtoError::Transport(err.to_string()))?.is_empty() {
+            return Err(ProtoError::Transport(format!("Directory '{target}' is not empty.")));
+        }
+        self.local_fs.remove_dir_all(&target).map_err(|err| ProtoError::Transport(err.to_string()))
     }
 
     async fn rename(&self, from: &str, to: &str) -> Result<(), ProtoError> {

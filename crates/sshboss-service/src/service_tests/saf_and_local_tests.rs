@@ -1365,6 +1365,7 @@ async fn drop_batch_isolation_saf_source_uri_and_external_editor_close_and_teard
             upload_count: 0,
             last_error: None,
             closed: Arc::new(AtomicBool::new(false)),
+            operation_lock: Arc::new(tokio::sync::Mutex::new(())),
         },
     );
     let closed_ok = svc.dispatch_async(ApiEnvelope {
@@ -1400,6 +1401,7 @@ async fn drop_batch_isolation_saf_source_uri_and_external_editor_close_and_teard
             upload_count: 0,
             last_error: None,
             closed: Arc::new(AtomicBool::new(false)),
+            operation_lock: Arc::new(tokio::sync::Mutex::new(())),
         },
     );
     let refused_close = svc.dispatch_async(ApiEnvelope {
@@ -1447,6 +1449,7 @@ async fn drop_batch_isolation_saf_source_uri_and_external_editor_close_and_teard
                 upload_count: 0,
                 last_error: None,
                 closed: closed3.clone(),
+                operation_lock: Arc::new(tokio::sync::Mutex::new(())),
             },
         );
         st.external_edits.insert(
@@ -1466,6 +1469,7 @@ async fn drop_batch_isolation_saf_source_uri_and_external_editor_close_and_teard
                 upload_count: 0,
                 last_error: None,
                 closed: closed4.clone(),
+                operation_lock: Arc::new(tokio::sync::Mutex::new(())),
             },
         );
     }
@@ -2397,4 +2401,79 @@ async fn drop_staging_bounds_search_filters_custom_prompts_and_bookmark_reorder(
         .filter_map(|e| e.get("name").and_then(Value::as_str))
         .collect();
     assert_eq!(ordered_names, vec!["gamma", "alpha", "beta"]);
+}
+
+#[tokio::test]
+async fn force_close_waits_for_an_active_external_editor_operation() {
+    let config = tempfile::tempdir().unwrap();
+    let svc = CommanderService::new(config.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let stage = config.path().join("stage");
+    std::fs::create_dir(&stage).unwrap();
+    let path = stage.join("file");
+    std::fs::write(&path, b"edited").unwrap();
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    svc.state.lock().unwrap().external_edits.insert("active".into(), ExternalEditSession {
+        id: "active".into(), tab_id: None, is_remote: true,
+        target_path: "/file".into(), staged_path: path.clone(), staged_dir: Some(stage.clone()),
+        last_content_hash: None, base_remote_mtime: None, base_remote_etag: None,
+        editor_label: "test".into(), upload_count: 0, last_error: None,
+        closed: Arc::new(AtomicBool::new(false)), operation_lock: Arc::clone(&lock),
+    });
+    let held = lock.lock().await;
+    let sync_close = svc.handle_external_editor_close(json!({"id": "active", "force": true}));
+    assert_eq!(sync_close.status, 409);
+    assert_eq!(std::fs::read(&path).unwrap(), b"edited");
+    let svc_clone = svc.clone();
+    let mut closing = tokio::spawn(async move {
+        svc_clone.close_external_editor_async(json!({"id": "active", "force": true})).await
+    });
+    assert!(tokio::time::timeout(std::time::Duration::from_millis(50), &mut closing).await.is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"edited");
+    drop(held);
+    assert_eq!(closing.await.unwrap().status, 200);
+    assert!(!stage.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_dropped_folder_replacement_keeps_existing_tree() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let source_parent = root.path().join("incoming");
+    let destination = root.path().join("destination");
+    std::fs::create_dir(&source_parent).unwrap();
+    std::fs::create_dir(&destination).unwrap();
+    let source = source_parent.join("folder");
+    std::fs::create_dir(&source).unwrap();
+    symlink("missing", source.join("unsafe-link")).unwrap();
+    let old = destination.join("folder");
+    std::fs::create_dir(&old).unwrap();
+    std::fs::write(old.join("important"), b"old data").unwrap();
+    let svc = CommanderService::new(root.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let reply = svc.save_dropped_paths(&destination.to_string_lossy(), &[source.to_string_lossy().into_owned()], &json!({"overwrite":"overwrite"}));
+    assert_ne!(reply.status, 200, "{}", reply.payload);
+    assert_eq!(std::fs::read(old.join("important")).unwrap(), b"old data");
+    assert_eq!(std::fs::read_dir(&destination).unwrap().count(), 1);
+}
+
+#[tokio::test]
+async fn granted_folder_rename_restores_destination_if_source_rename_fails() {
+    let root = tempfile::tempdir().unwrap();
+    let bridge = Arc::new(MockBridge::with_file("source.txt", b"source"));
+    bridge.add_file(&MockBridge::doc_uri("target.txt"), b"target");
+    *bridge.fail_rename_from.lock().unwrap() = Some(MockBridge::doc_uri("source.txt"));
+    let svc = CommanderService::new(root.path().join("config"), Arc::new(NativeLocalFs::with_saf(bridge.clone())));
+    let open = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/tabs/open".into(), body: json!({"session": {"protocol":"local", "local_dir":SAF_GRANTED_DIR, "other_local_dir":root.path()}}) }).await;
+    assert_eq!(open.status, 200, "{}", open.payload);
+    let id = open.payload["tab"]["id"].as_u64().unwrap();
+    let reply = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/local/rename".into(), body: json!({"tab":id, "old_name":"source.txt", "new_name":"target.txt", "overwrite":true}) }).await;
+    assert_ne!(reply.status, 200, "{}", reply.payload);
+    assert!(reply.payload["error"].as_str().unwrap_or("").contains("restored"), "{}", reply.payload);
+    assert_eq!(bridge.bytes_of("source.txt").as_deref(), Some(b"source".as_slice()));
+    assert_eq!(bridge.bytes_of("target.txt").as_deref(), Some(b"target".as_slice()));
+    *bridge.fail_rename_from.lock().unwrap() = None;
+    let reply = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/local/rename".into(), body: json!({"tab":id, "old_name":"source.txt", "new_name":"target.txt", "overwrite":true}) }).await;
+    assert_eq!(reply.status, 200, "{}", reply.payload);
+    assert!(bridge.bytes_of("source.txt").is_none());
+    assert_eq!(bridge.bytes_of("target.txt").as_deref(), Some(b"source".as_slice()));
 }

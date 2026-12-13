@@ -993,6 +993,7 @@ struct MockBridge {
     /// fixture could only ever be the external-storage shape, where the id
     /// happens to spell the path.
     reported_names: Mutex<HashMap<String, String>>,
+    fail_rename_from: Mutex<Option<String>>,
     /// The user withdrew the grant from system settings while the app was
     /// running. Every call then fails, because that is what the provider
     /// does; the dangerous alternative is an empty listing, which reads to a
@@ -1006,7 +1007,7 @@ const SAF_OTHER_TREE: &str = "content://mock.tree/tree/primary%3APictures";
 
 impl MockBridge {
     fn with_file(name: &str, content: &[u8]) -> Self {
-        let bridge = MockBridge { docs: Mutex::new(HashMap::new()), mtime: 1_791_875_271, listing_injection: Mutex::new(None), reported_sizes: Mutex::new(HashMap::new()), reported_names: Mutex::new(HashMap::new()), revoked: std::sync::atomic::AtomicBool::new(false) };
+        let bridge = MockBridge { docs: Mutex::new(HashMap::new()), mtime: 1_791_875_271, listing_injection: Mutex::new(None), reported_sizes: Mutex::new(HashMap::new()), reported_names: Mutex::new(HashMap::new()), fail_rename_from: Mutex::new(None), revoked: std::sync::atomic::AtomicBool::new(false) };
         bridge.add_file(&Self::doc_uri(name), content);
         bridge
     }
@@ -1217,6 +1218,9 @@ impl sshboss_platform::android::SafBridge for MockBridge {
     }
     fn rename_uri(&self, uri: &str, new_name: &str) -> Result<String, PlatformError> {
         if let Some(error) = self.revoked(uri) { return Err(error); }
+        if self.fail_rename_from.lock().expect("m").as_deref() == Some(uri) {
+            return Err(PlatformError::Unsupported("Simulated rename failure".into()));
+        }
         let target = self.resolve_uri(uri).unwrap_or_else(|| uri.to_string());
         let new_uri = format!(
             "{}/document/{}",
@@ -1290,6 +1294,8 @@ struct MockSession {
     copy_unsupported: Mutex<bool>,
     create_competitor_on_exclusive: Mutex<bool>,
     mutate_local_after_upload: Mutex<Option<PathBuf>>,
+    short_upload: Mutex<bool>,
+    short_download: Mutex<bool>,
     obstruct_staging_after_upload: Mutex<Option<(PathBuf, PathBuf)>>,
     fail_remove: Mutex<Option<String>>,
     /// One path whose `stat` fails, which is how a case asks for a check that
@@ -1303,6 +1309,7 @@ struct MockSession {
     captured_scope: Mutex<Option<String>>,
     listing_injection: Mutex<Option<(String, String)>>,
     reported_sizes: Mutex<HashMap<String, u64>>,
+    link_paths: Mutex<std::collections::HashSet<String>>,
     perms: Mutex<HashMap<String, String>>,
     modes: Mutex<HashMap<String, u32>>,
     symlinks: Mutex<Vec<(String, String)>>,
@@ -1331,12 +1338,15 @@ impl MockSession {
             copy_unsupported: Mutex::new(false),
             create_competitor_on_exclusive: Mutex::new(false),
             mutate_local_after_upload: Mutex::new(None),
+            short_upload: Mutex::new(false),
+            short_download: Mutex::new(false),
             obstruct_staging_after_upload: Mutex::new(None),
             fail_remove: Mutex::new(None),
             fail_stat: Mutex::new(None),
             captured_scope: Mutex::new(None),
             listing_injection: Mutex::new(None),
             reported_sizes: Mutex::new(HashMap::new()),
+            link_paths: Mutex::new(std::collections::HashSet::new()),
             perms: Mutex::new(HashMap::new()),
             modes: Mutex::new(HashMap::new()),
             symlinks: Mutex::new(Vec::new()),
@@ -1417,7 +1427,8 @@ impl MockSession {
     }
 
     async fn serve(&self, path: &str, offset: u64, sink: &mut (dyn AsyncWrite + Unpin + Send), progress: Option<&ProgressCallback>) -> Result<u64, ProtoError> {
-        let bytes = self.bytes_of(path).ok_or_else(|| Self::missing(path))?;
+        let mut bytes = self.bytes_of(path).ok_or_else(|| Self::missing(path))?;
+        if *self.short_download.lock().expect("m") { bytes.truncate(bytes.len().saturating_sub(1)); }
         let from = offset.min(bytes.len() as u64) as usize;
         sink.write_all(&bytes[from..]).await.map_err(|e| ProtoError::Transport(e.to_string()))?;
         let sent = (bytes.len() - from) as u64;
@@ -1428,6 +1439,7 @@ impl MockSession {
     async fn store(&self, path: &str, opts: TransferRequest, source: &mut (dyn AsyncRead + Unpin + Send), progress: Option<&ProgressCallback>) -> Result<u64, ProtoError> {
         let mut bytes = Vec::new();
         source.read_to_end(&mut bytes).await.map_err(|e| ProtoError::Transport(e.to_string()))?;
+        if *self.short_upload.lock().expect("m") { bytes.truncate(bytes.len().saturating_sub(1)); }
         let sent = bytes.len() as u64;
         let mtime = if opts.preserve_time { opts.mtime.unwrap_or(0) } else { 0 };
         if let Some(mode) = opts.permissions {
@@ -1482,6 +1494,7 @@ impl RemoteSession for MockSession {
         let perms = self.perms.lock().expect("m");
         Ok(docs.get(remote_path).map(|doc| {
             let mut entry = Self::entry_for(remote_path, doc);
+            entry.is_symlink = self.link_paths.lock().unwrap().contains(remote_path);
             if let Some(size) = self.reported_sizes.lock().unwrap().get(remote_path) { entry.size = *size; }
             if let Some(p) = perms.get(remote_path) {
                 entry.permissions = p.clone();
@@ -1501,6 +1514,7 @@ impl RemoteSession for MockSession {
             .iter()
             .map(|path| {
                 let mut entry = Self::entry_for(path, &docs[path]);
+                entry.is_symlink = self.link_paths.lock().unwrap().contains(path);
                 if let Some(size) = self.reported_sizes.lock().unwrap().get(path) { entry.size = *size; }
                 if let Some(p) = perms.get(path) {
                     entry.permissions = p.clone();

@@ -1683,6 +1683,8 @@ fn full_backup_api_requires_unlocked_vault_and_explicit_restore_confirmation() {
     let prefs_to_save = UserPreferences {
         filemask: "*.tar.gz".into(),
         confirm_overwrite: false,
+        xml_log_enabled: true,
+        xml_log_path: "restored-actions.xml".into(),
         ..UserPreferences::default()
     };
     assert_eq!(src.dispatch(ApiEnvelope {
@@ -1715,6 +1717,8 @@ fn full_backup_api_requires_unlocked_vault_and_explicit_restore_confirmation() {
     assert_eq!(cli_actions::shell_upload(destination.path(), &[staged_file]).exit_code, 0);
 
     assert_eq!(dst.dispatch(restore(password, true)).status, 200);
+    dst.queue.note_xml_log_failure("test restored queue logging");
+    assert_eq!(dst.queue.take_xml_log_failure().unwrap().0, destination.path().join("restored-actions.xml"));
     assert_eq!(std::fs::read(destination.path().join("sessions.key")).unwrap(), before);
     assert!(!sshboss_engine::backup::restore_recovery_required(destination.path()).unwrap());
     let sessions = dst.dispatch(ApiEnvelope { method: "GET".into(), path: "/api/sessions".into(), body: json!({}) });
@@ -3634,4 +3638,41 @@ fn session_rename_preserves_names_when_workspaces_are_corrupt() {
     assert!(after.find("old").is_some());
     assert!(after.find("new").is_none());
     assert_eq!(std::fs::read(config.path().join("workspaces.json")).unwrap(), b"{broken");
+}
+
+#[test]
+fn backup_scan_reports_unreadable_existing_sessions_instead_of_hiding_collisions() {
+    let source = tempfile::tempdir().unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    let src = CommanderService::new(source.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let dst = CommanderService::new(dest.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    unlock_for_test(&src);
+    unlock_for_test(&dst);
+    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
+    let key = src.dispatch(request("/api/vault/keys/import", json!({"name":"test", "private_key":"test fixture"})));
+    assert_eq!(key.status, 200, "{}", key.payload);
+    let backup = src.dispatch(request("/api/vault/export", json!({"password":"backup password", "sessions":[], "include_vault_keys":true})));
+    assert_eq!(backup.status, 200, "{}", backup.payload);
+    let path = dest.path().join("sessions.ini");
+    if path.is_file() { std::fs::remove_file(&path).unwrap(); }
+    std::fs::create_dir(&path).unwrap();
+    let scanned = dst.dispatch(request("/api/vault/scan", json!({"password":"backup password", "data_base64":backup.payload["data_base64"]})));
+    assert_eq!(scanned.status, 500, "{}", scanned.payload);
+    assert!(scanned.payload["error"].as_str().unwrap_or("").contains("Cannot inspect existing sessions"));
+    assert!(path.is_dir());
+}
+
+#[test]
+fn unreadable_preferences_are_not_silently_replaced_on_save() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("preferences.json");
+    std::fs::write(&path, b"{broken preferences").unwrap();
+    let svc = CommanderService::new(root.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let get = svc.dispatch(ApiEnvelope { method: "GET".into(), path: "/api/preferences".into(), body: json!({}) });
+    assert_eq!(get.status, 500, "{}", get.payload);
+    let save = svc.dispatch(ApiEnvelope { method: "POST".into(), path: "/api/preferences".into(), body: json!({"preferences":UserPreferences::default()}) });
+    assert_eq!(save.status, 500, "{}", save.payload);
+    let script = svc.mutate_custom_install_script("mosh", &json!({"script":"echo test"}));
+    assert!(script.is_err());
+    assert_eq!(std::fs::read(path).unwrap(), b"{broken preferences");
 }

@@ -157,6 +157,11 @@ pub fn stat_extended(path: &Path) -> Result<ExtendedLocalStat, PlatformError> {
 /// sentence to the user, and Windows' own wording names neither the privilege
 /// that is missing nor a way to obtain it.
 pub fn create_local_symlink(target: &str, link_path: &Path) -> Result<(), PlatformError> {
+    create_local_symlink_path(Path::new(target), link_path)
+}
+
+/// Creates a link without converting its target through a lossy string.
+pub fn create_local_symlink_path(target: &Path, link_path: &Path) -> Result<(), PlatformError> {
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(target, link_path)?;
@@ -164,7 +169,7 @@ pub fn create_local_symlink(target: &str, link_path: &Path) -> Result<(), Platfo
     }
     #[cfg(windows)]
     {
-        let target_path = Path::new(target);
+        let target_path = target;
         let target_is_dir = if target_path.is_absolute() {
             target_path.is_dir()
         } else {
@@ -189,6 +194,23 @@ pub fn create_local_symlink(target: &str, link_path: &Path) -> Result<(), Platfo
             "Symbolic links are not supported on this platform.".to_string(),
         ))
     }
+}
+
+/// Removes a symbolic link itself without following its target.
+pub fn remove_local_symlink(path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+                    std::fs::remove_dir(path)
+                } else { Err(error) }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    { std::fs::remove_file(path) }
 }
 
 /// Windows' `ERROR_PRIVILEGE_NOT_HELD`: symbolic links need
