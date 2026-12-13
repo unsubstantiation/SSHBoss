@@ -14,7 +14,7 @@ use sshboss_platform::harness_os::{
     windows_send_escape, windows_terminate_process_tree, windows_uia_click_control,
     windows_uia_click_edit_and_type, windows_uia_has_control, windows_uia_has_name_containing,
     windows_uia_read_edit_value, windows_uia_select_open_dialog_file,
-    windows_uia_visible_controls,
+    windows_uia_visible_controls, windows_verify_app_icon,
 };
 
 use crate::windows_native_listeners;
@@ -345,6 +345,7 @@ fn run_smoke_inner(binary: &Path) -> Result<(), String> {
     let mut dir_before = windows_file_dacl_report(&app_dir)?.sddl;
 
     session.start_app(&exe, &working_dir, &config_dir, &appdata_dir)?;
+    windows_verify_app_icon(&exe, session.current_hwnd()?)?;
 
     // Audit 1 of 3: watch the process tree for 3 seconds at idle before setup.
     let v1 = windows_native_listeners::assert_gui_listeners(
@@ -419,6 +420,7 @@ fn run_smoke_inner(binary: &Path) -> Result<(), String> {
     };
 
     session.start_app(&exe, &working_dir, &config_dir, &appdata_dir)?;
+    windows_verify_app_icon(&exe, session.current_hwnd()?)?;
 
     if let Some(stale) = &stale_fields {
         let stale_token = stale[1].clone();

@@ -19,11 +19,29 @@ endif
 
 binary: build
 	rm -rf $(destdir)
-	install -d $(destdir)/usr/bin $(destdir)/usr/share/doc/$(package) $(destdir)/usr/share/applications $(destdir)/usr/share/pixmaps $(destdir)/usr/share/icons/hicolor/scalable/apps $(destdir)/DEBIAN
+	install -d $(destdir)/usr/bin $(destdir)/usr/share/doc/$(package) $(destdir)/usr/share/applications $(destdir)/usr/share/pixmaps \
+		$(destdir)/usr/share/icons/hicolor/16x16/apps \
+		$(destdir)/usr/share/icons/hicolor/24x24/apps \
+		$(destdir)/usr/share/icons/hicolor/32x32/apps \
+		$(destdir)/usr/share/icons/hicolor/48x48/apps \
+		$(destdir)/usr/share/icons/hicolor/64x64/apps \
+		$(destdir)/usr/share/icons/hicolor/128x128/apps \
+		$(destdir)/usr/share/icons/hicolor/256x256/apps \
+		$(destdir)/usr/share/icons/hicolor/scalable/apps \
+		$(destdir)/DEBIAN
 	install -m 0755 target/release/sshboss-gui $(destdir)/usr/bin/sshboss-gui
 	install -m 0644 debian/sshboss.desktop $(destdir)/usr/share/applications/sshboss.desktop
 	install -m 0644 debian/sshboss.png $(destdir)/usr/share/pixmaps/sshboss.png
+	install -m 0644 crates/sshboss-tauri/icons/16x16.png $(destdir)/usr/share/icons/hicolor/16x16/apps/sshboss.png
+	install -m 0644 crates/sshboss-tauri/icons/24x24.png $(destdir)/usr/share/icons/hicolor/24x24/apps/sshboss.png
+	install -m 0644 crates/sshboss-tauri/icons/32x32.png $(destdir)/usr/share/icons/hicolor/32x32/apps/sshboss.png
+	install -m 0644 crates/sshboss-tauri/icons/48x48.png $(destdir)/usr/share/icons/hicolor/48x48/apps/sshboss.png
+	install -m 0644 debian/sshboss.png $(destdir)/usr/share/icons/hicolor/64x64/apps/sshboss.png
+	install -m 0644 crates/sshboss-tauri/icons/128x128.png $(destdir)/usr/share/icons/hicolor/128x128/apps/sshboss.png
+	install -m 0644 crates/sshboss-tauri/icons/icon.png $(destdir)/usr/share/icons/hicolor/256x256/apps/sshboss.png
 	install -m 0644 debian/sshboss.svg $(destdir)/usr/share/icons/hicolor/scalable/apps/sshboss.svg
+	install -m 0755 debian/postinst $(destdir)/DEBIAN/postinst
+	install -m 0755 debian/postrm $(destdir)/DEBIAN/postrm
 	install -m 0644 debian/copyright $(destdir)/usr/share/doc/$(package)/copyright
 	install -m 0644 LICENSE NOTICE $(destdir)/usr/share/doc/$(package)/
 	install -m 0644 docs/debian.md $(destdir)/usr/share/doc/$(package)/README.Debian

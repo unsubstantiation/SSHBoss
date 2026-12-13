@@ -191,7 +191,49 @@ fn start_container_gui(
     run_xdotool(&["windowactivate", "--sync", &found_win])?;
     // The native window appears before the webview boot and its password focus.
     thread::sleep(Duration::from_secs(5));
+    verify_x11_window_icon_and_class(&found_win)?;
     Ok(child)
+}
+
+fn verify_x11_window_icon_and_class(window_id: &str) -> Result<(), String> {
+    let class_out = Command::new("xprop")
+        .args(["-id", window_id, "WM_CLASS"])
+        .output()
+        .map_err(|e| format!("xprop WM_CLASS on {window_id}: {e}"))?;
+    let class_text = String::from_utf8_lossy(&class_out.stdout);
+    if !class_out.status.success() || !class_text.contains("\"sshboss\"") {
+        return Err(format!(
+            "X11 window {window_id} did not advertise WM_CLASS \"sshboss\": {}",
+            class_text.trim()
+        ));
+    }
+
+    let icon_out = Command::new("xprop")
+        .args([
+            "-id",
+            window_id,
+            "-len",
+            "32",
+            "-f",
+            "_NET_WM_ICON",
+            "32c",
+            " = $0, $1\n",
+            "_NET_WM_ICON",
+        ])
+        .output()
+        .map_err(|e| format!("xprop _NET_WM_ICON on {window_id}: {e}"))?;
+    let icon_text = String::from_utf8_lossy(&icon_out.stdout);
+    if !icon_out.status.success()
+        || icon_text.contains("not found")
+        || icon_text.contains("no such atom")
+        || !(icon_text.contains("256, 256") || icon_text.contains("256 x 256"))
+    {
+        return Err(format!(
+            "X11 window {window_id} is missing 256x256 _NET_WM_ICON: {}",
+            icon_text.trim()
+        ));
+    }
+    Ok(())
 }
 
 fn run_container_smoke_inside_xvfb(
@@ -510,6 +552,11 @@ pub fn count_wayland_requests(log_text: &str) -> (usize, usize, usize) {
     )
 }
 
+fn count_wayland_app_id(log_text: &str) -> usize {
+    let app_id_re = Regex::new(r#"xdg_toplevel@[0-9]+\.set_app_id\("sshboss"\)"#).unwrap();
+    app_id_re.find_iter(log_text).count()
+}
+
 fn flatten_for_annotation(text: &str, sep: &str) -> String {
     text.replace("\r\n", "\n")
         .replace('\r', "\n")
@@ -700,8 +747,9 @@ pub fn run_desktop_wayland_smoke(args: &[String]) -> Result<(), String> {
         }
         let log_text = fs::read_to_string(&wayland_log).unwrap_or_default();
         let (title, ack, commit) = count_wayland_requests(&log_text);
+        let app_id = count_wayland_app_id(&log_text);
         last_counts = (title, ack, commit);
-        if title > 0 && ack > 0 && commit > 0 {
+        if app_id > 0 && title > 0 && ack > 0 && commit > 0 {
             let mut stdout = std::io::stdout();
             native_listeners::check_with(
                 app_pid,
@@ -713,7 +761,7 @@ pub fn run_desktop_wayland_smoke(args: &[String]) -> Result<(), String> {
             )?;
             println!("Native SSHBoss Wayland toplevel configured and committed under headless Weston");
             eprintln!(
-                "::notice::wayland smoke passed: set_title={title} ack_configure={ack} commit={commit} on {display_name}; listener check clean"
+                "::notice::wayland smoke passed: set_app_id={app_id} set_title={title} ack_configure={ack} commit={commit} on {display_name}; listener check clean"
             );
             return Ok(());
         }
@@ -1044,6 +1092,10 @@ pub fn run_desktop_x11_window_smoke(args: &[String]) -> Result<(), String> {
     };
 
     println!("SSHBoss window {window} opened for pid {app_pid} after {elapsed_secs} seconds");
+    verify_x11_window_icon_and_class(&window).map_err(|error| {
+        emit_x11_window_evidence(app_pid, &gui_log);
+        error
+    })?;
     wait_for_activation_record(&config, || {
         let app = procs.app.as_mut().ok_or("GUI process missing")?;
         if let Some(status) = app.try_wait().map_err(|e| format!("check GUI process: {e}"))? {
