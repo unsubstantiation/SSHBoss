@@ -30,7 +30,7 @@ function setup(api) {
   return {dom, $, controller, errors, painted};
 }
 
-test('experimental RDP prompts for credentials, renders a frame and closes its own session', async () => {
+test('RDP opens from the primary desktop action, renders a frame and closes its own session', async () => {
   const calls = []; let frame = true;
   const api = {
     async post(path, body) { calls.push([path, body]); return path === '/api/rdp/open' ? {success: true, generation: '3'} : {success: true}; },
@@ -38,7 +38,7 @@ test('experimental RDP prompts for credentials, renders a frame and closes its o
   };
   const s = setup(api);
   s.$('remoteDesktopTunnel').checked = true;
-  s.controller.openBuiltinRdp();
+  await s.controller.launchRemoteDesktop();
   assert.equal(s.$('rdpViewerModal').classList.contains('open'), true);
   assert.equal(s.$('rdpViewerTarget').textContent, 'desktop.example:3389 · SSH');
   s.$('rdpUsername').value = 'alice'; s.$('rdpPassword').value = 'private';

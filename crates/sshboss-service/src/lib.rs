@@ -793,19 +793,14 @@ impl CommanderService {
         );
     }
 
-    /// Declares that the caller can show a viewer window on this machine, so
-    /// `/api/desktop/launch` may start it instead of writing a ticket file.
-    ///
-    /// Only the native window host may pass `true`. The HTTP host cannot: the
-    /// browser may be on another computer, so a viewer started here would be
-    /// invisible to the person who clicked. Android does not reach this either —
-    /// the page opens a `hostCapabilities` intent before it reads the ticket.
+    /// Allow the native host to launch supported external desktop editors.
+    /// Headless and browser-like hosts must keep this disabled.
     pub fn with_desktop_spawn(mut self, allowed: bool) -> Self {
         self.desktop_spawn_allowed = allowed;
         self
     }
 
-    /// Whether `/api/desktop/launch` may start the resolved viewer on this machine.
+    /// Whether this host permits external desktop editor processes.
     pub fn desktop_spawn_allowed(&self) -> bool {
         self.desktop_spawn_allowed
     }

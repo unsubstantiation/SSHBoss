@@ -253,28 +253,33 @@ async fn desktop_requested_tunnels_do_not_fall_back_to_direct_connections() {
     let tmp = tempfile::tempdir().unwrap();
     let svc = CommanderService::new(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-    for path in ["/api/desktop/check", "/api/desktop/launch"] {
+    for path in ["/api/desktop/check"] {
         let reply = svc.dispatch_async(request(path, json!({"kind":"rdp", "host":"192.0.2.1", "tunnel_via_ssh":true}))).await;
         assert_eq!(reply.status, 400, "{}", reply.payload);
     }
     for kind in ["x11", "x", "waypipe"] {
-        for path in ["/api/desktop/check", "/api/desktop/launch"] {
+        for path in ["/api/desktop/check"] {
             let reply = svc.dispatch_async(request(path, json!({"kind":kind, "host":"example.test"}))).await;
             assert_eq!(reply.status, 400, "{}", reply.payload);
         }
-    }
-    for port in [json!(65536), json!(-1), json!("3389")] {
-        let reply = svc.dispatch_async(request("/api/desktop/launch", json!({"kind":"rdp", "host":"example.test", "port":port}))).await;
-        assert_eq!(reply.status, 400, "{}", reply.payload);
     }
     let session = Arc::new(MockSession::new());
     let id = insert_remote_tab(&svc, session, &tmp.path().to_string_lossy());
     let (spec, _) = tabs::parse_gui_session_spec(&json!({"protocol":"sftp", "host":"example.test"}), None, tmp.path(), svc.secret_vault.as_ref()).unwrap();
     svc.state.lock().unwrap().tabs.get_mut(&id).unwrap().spec = Some(spec);
-    for path in ["/api/desktop/ticket", "/api/desktop/launch"] {
+    for path in ["/api/desktop/ticket"] {
         let reply = svc.dispatch(request(path, json!({"tab":id, "kind":"rdp", "tunnel_via_ssh":true})));
         assert_eq!(reply.status, 400, "{}", reply.payload);
     }
+}
+
+#[tokio::test]
+async fn legacy_external_rdp_launcher_is_not_an_api_route() {
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = CommanderService::new(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let request = || ApiEnvelope { method: "POST".into(), path: "/api/desktop/launch".into(), body: json!({"kind":"rdp", "host":"example.test"}) };
+    assert_eq!(svc.dispatch(request()).status, 404);
+    assert_eq!(svc.dispatch_async(request()).await.status, 404);
 }
 
 #[tokio::test]
@@ -285,12 +290,8 @@ async fn x2go_does_not_assume_ssh_port_means_server_installed() {
         body: json!({"kind": "x2go", "host": "server.example", "port": 22}) }).await;
     assert_eq!(check.status, 400, "{}", check.payload);
     assert_eq!(check.payload["success"], false);
-    let launch = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/desktop/launch".into(),
-        body: json!({"kind": "x2go", "host": "server.example", "port": 22}) }).await;
-    assert_eq!(launch.status, 501, "{}", launch.payload);
-    assert!(launch.payload["error"].as_str().unwrap_or("").contains("experimental X2Go viewer"));
     for kind in ["nx", "nx3"] {
-        for path in ["/api/desktop/check", "/api/desktop/launch", "/api/desktop/install"] {
+        for path in ["/api/desktop/check", "/api/desktop/install"] {
             let result = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: path.into(),
                 body: json!({"kind": kind, "host": "server.example"}) }).await;
             assert_eq!(result.status, 400, "{}", result.payload);

@@ -916,7 +916,7 @@
             </div>
             <div class="field-stack"><label for="remoteDesktopKind">Kind:</label>
               <select id="remoteDesktopKind" class="select-field" onchange="remoteDesktopKindChanged()">
-                <option value="rdp">RDP — xrdp :3389 (xfreerdp / mstsc)</option>
+                <option value="rdp">RDP</option>
                 <option value="x2go">X2Go / KDrive — experimental viewer</option>
               </select>
             </div>
@@ -970,19 +970,16 @@
       </div>
       <div class="modal-footer">
         <button class="btn" onclick="checkRemoteDesktop()">Check</button>
-        <button class="btn" id="remoteDesktopTicketBtn" onclick="downloadRemoteDesktopTicket()">Download ticket</button>
-        <button class="btn" id="remoteDesktopCloseTunnelBtn" style="display:none;" onclick="closeRemoteDesktopTunnel()">Close tunnel</button>
-        <button class="btn" id="remoteDesktopBuiltinRdpBtn" onclick="openBuiltinRdp()">Try built-in RDP (experimental)</button>
         <button class="btn btn-primary" onclick="launchRemoteDesktop()">Open desktop</button>
         <button class="btn" onclick="closeModal('remoteDesktopModal')">Close</button>
       </div>
     </div>
   </div>
 
-  <!-- Separate experimental path; the existing Open desktop action remains unchanged. -->
-  <div class="modal-overlay" id="rdpViewerModal" role="dialog" aria-modal="true" aria-label="Built-in RDP desktop">
+  <!-- RDP viewer. -->
+  <div class="modal-overlay" id="rdpViewerModal" role="dialog" aria-modal="true" aria-label="RDP desktop">
     <div class="modal-box x2go-viewer-box">
-      <div class="modal-header"><span>Built-in RDP (experimental)</span>
+      <div class="modal-header"><span>RDP</span>
         <button type="button" class="modal-close" onclick="closeBuiltinRdp()" aria-label="Close">&#10005;</button>
       </div>
       <div class="modal-body x2go-viewer-body">
@@ -1347,7 +1344,7 @@
                     <option value="dav">WebDAV</option>
                     <option value="webdav">WebDAV (HTTPS)</option>
                     <option value="s3">Amazon S3</option>
-                    <option value="rdp">RDP — Remote Desktop (xfreerdp/mstsc :3389)</option>
+                    <option value="rdp">RDP — Remote Desktop (:3389)</option>
                     <option value="x2go">X2Go / KDrive (experimental viewer)</option>
                     <option value="local">Local (two local directories)</option>
                   </select>
@@ -1644,7 +1641,7 @@
               </select>
             </div>
             <div class="form-row desktop-opt-x2go"><label for="siteX2goCommand">Custom X2Go command:</label><input type="text" id="siteX2goCommand" class="input-field" placeholder="xfce4-session" autocomplete="off"></div>
-            <div class="hint stack-top">Applied when launching native desktop viewers or generating .rdp connection tickets.</div>
+            <div class="hint stack-top">These saved options are not yet applied to the RDP viewer.</div>
           </details>
           </div>
         </div>

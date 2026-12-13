@@ -2,16 +2,14 @@
 
 ## Goal and current state
 
-Provide an in-app RDP viewer on Linux, Windows and Android instead of handing
-RDP sessions to external applications. A separately selected experimental
-in-app path now exists, while the existing external launcher remains the default.
-Keep that launcher working until the integrated path has been implemented and
-verified. X2Go remains a separate feature; the base branch has removed the
-previous unsupported VNC, SPICE and X11 entry points.
+Provide an in-app RDP viewer on Linux, Windows and Android. RDP now opens the
+in-app viewer directly; the external launcher route has been removed. X2Go is
+a separate feature. The viewer remains incomplete and has not been verified
+against real RDP servers or physical Android devices.
 
-The following progress notes describe the prototype as it evolved; earlier
-statements about components not yet being connected are historical. The
-experimental path has not been verified against a real RDP server or device.
+The progress notes below describe the prototype as it evolved; earlier notes
+about the external launcher and components not yet being connected are
+historical and do not describe the current UI.
 
 ## Design requirements
 
@@ -154,3 +152,8 @@ retains certificate and hostname verification, and leaves the original launch
 action unchanged. The viewer uses fixed 1024×768 geometry; resizing, clipboard,
 audio, drive redirection and Android software keyboard input are not supported.
 It must not replace the external viewer until the verification above is done.
+
+The Remote Desktop action now opens RDP directly on all supported platforms;
+there is no external RDP launch endpoint. The existing launcher implementation
+and ticket utilities in lower-level crates remain cleanup work and are not used
+by the UI. Saved RDP options are not yet applied; the UI says so explicitly.
