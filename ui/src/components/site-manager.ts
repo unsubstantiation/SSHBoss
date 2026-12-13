@@ -448,11 +448,15 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
       });
     }
     const seenFolders = new Set<string>();
-    for (const site of sites) {
+    const selectedVisible = sites.some(site => site.name === state.selectedSite);
+    for (const [index, site] of sites.entries()) {
       const siteName = site.name || '';
       const slash = siteName.lastIndexOf('/');
       const div = d.createElement('div');
-      div.className = 'site-item' + (state.selectedSite === siteName ? ' selected' : '');
+      const selected = state.selectedSite === siteName;
+      div.className = 'site-item' + (selected ? ' selected' : '');
+      div.tabIndex = selected || (!selectedVisible && index === 0) ? 0 : -1;
+      if (selected) div.setAttribute('aria-current', 'true');
       const unreadableCred = !!(site.has_unreadable_credential || site.has_unreadable_secret);
       if (site.note && !unreadableCred) {
         div.title = site.note;
@@ -489,7 +493,26 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
           div.appendChild(delBtn);
         }
       }
-      div.onclick = () => fillSiteForm(site);
+      const selectAndFocus = (next: SiteRecord): void => {
+        fillSiteForm(next);
+        const selectedRow = d.querySelector<HTMLElement>('#siteList .site-item.selected');
+        selectedRow?.focus();
+      };
+      div.onclick = () => selectAndFocus(site);
+      div.onkeydown = (event: KeyboardEvent) => {
+        if (event.target !== div || event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
+        const key = event.key.toLowerCase();
+        const direction = ['arrowup', 'arrowleft', 'w', 'a'].includes(key) ? -1
+          : ['arrowdown', 'arrowright', 's', 'd'].includes(key) ? 1 : 0;
+        if (direction) {
+          event.preventDefault();
+          const nextIndex = Math.max(0, Math.min(sites.length - 1, index + direction));
+          if (nextIndex !== index) selectAndFocus(sites[nextIndex]!);
+        } else if (key === 'enter' || key === ' ') {
+          event.preventDefault();
+          selectAndFocus(site);
+        }
+      };
       list.appendChild(div);
     }
     if (!state.sessions.length) {

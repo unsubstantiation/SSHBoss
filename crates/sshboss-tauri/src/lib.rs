@@ -548,14 +548,23 @@ pub mod commands {
         Ok(json!({ "success": true }))
     }
 
-    /// Opens an external URI through Android's activity resolver. The Kotlin
-    /// plugin allowlists HTTP(S) and supported remote-desktop viewer schemes.
+    /// Opens Android viewer/browser intents, or the project's fixed website on
+    /// desktop. Desktop must not expose a general-purpose URI launcher to IPC.
     #[tauri::command]
     pub async fn sshboss_open_external_uri(
         state: tauri::State<'_, TauriBridge>,
         uri: String,
     ) -> Result<serde_json::Value, String> {
+        #[cfg(target_os = "android")]
         state.android_state().open_external_uri(&uri).map_err(|e| e.to_string())?;
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = state;
+            if uri != "https://fairuniversal.com" {
+                return Err("Unsupported external URI".to_string());
+            }
+            sshboss_platform::gui_os::open_url_in_browser(&uri)?;
+        }
         Ok(json!({ "opened": true }))
     }
 

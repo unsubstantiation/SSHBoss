@@ -477,6 +477,12 @@
     "{user}@{host}'s password: ": "Passwort für {user}@{host}: "
   },
   "gui": {
+    "Website:": "Webseite:",
+    "Deselect": "Auswahl aufheben",
+    "Delete selected items (F8)": "Ausgewählte Elemente löschen (F8)",
+    "Move the selection to the opposite panel (F6)": "Auswahl in das andere Panel verschieben (F6)",
+    "Edit selected file (F4)": "Ausgewählte Datei bearbeiten (F4)",
+    "Select all visible items": "Alle sichtbaren Elemente auswählen",
     "\n(exit code {code})": "\n(Exit-Code {code})",
     " (search limit reached; refine the mask)": " (Suchlimit erreicht; Suchmaske verfeinern)",
     " · read-only": " · schreibgeschützt",

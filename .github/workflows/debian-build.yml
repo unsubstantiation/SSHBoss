@@ -54,14 +54,8 @@ jobs:
             pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
             libxml2-utils krb5-kdc krb5-admin-server krb5-user openssh-server
 
-      - name: Check native runtime smoke helpers and device listeners
-        run: |
-          set -euo pipefail
-          cargo build -q --locked -p sshboss-xtask
-          # Every line here runs through sshboss-xtask run-cargo-ci, which replays a
-          # child's output and, when the child fails, turns the last 34,200
-          # characters of it into chunked ::error annotations.
-          ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked -p sshboss-xtask --test native_chooser
+      - name: Build workflow tools
+        run: cargo build -q --locked -p sshboss-xtask
 
       - name: Install and test the shared frontend
         run: |

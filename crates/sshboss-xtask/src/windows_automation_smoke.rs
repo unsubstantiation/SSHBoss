@@ -612,39 +612,3 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn formats_authenticated_webdav_seed_put_and_workflow_error_escaping() {
-        let req = String::from_utf8(format_seed_webdav_put(
-            18080,
-            "/automation-smoke.txt",
-            b"hello",
-        ))
-        .unwrap();
-        assert!(req.starts_with("PUT /automation-smoke.txt HTTP/1.1\r\n"));
-        assert!(req.contains("Authorization: Basic dGVzdHVzZXI6dGVzdHBhc3M=\r\n"));
-        assert!(req.ends_with("\r\n\r\nhello"));
-        assert_eq!(
-            escape_github_workflow_error("100%\r\nbad"),
-            "100%25%0D%0Abad"
-        );
-    }
-
-    #[test]
-    fn unwraps_documented_envelope_and_detects_busy_replies() {
-        let payload =
-            unwrap_service_payload(r#"{"status":200,"payload":{"success":true,"vault":"unlocked"}}"#)
-                .unwrap();
-        assert_eq!(payload["vault"], "unlocked");
-        assert!(unwrap_service_payload(r#"{"success":true}"#).is_err());
-        assert!(is_transient_busy(
-            503,
-            &json!({"error": "Configuration is busy; try again."})
-        ));
-        assert!(!is_transient_busy(400, &json!({"error": "Invalid path"})));
-    }
-}

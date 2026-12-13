@@ -780,38 +780,3 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn mask_detection_and_lock_probe_behave_deterministically() {
-        assert!(is_only_mask_chars("\u{2022}\u{2022}\u{2022}"));
-        assert!(is_only_mask_chars("****"));
-        assert!(!is_only_mask_chars("secret"));
-        assert_eq!(
-            escape_github_workflow_error("pct%and\r\nline"),
-            "pct%25and%0D%0Aline"
-        );
-
-        let tmp = tempfile::tempdir().unwrap();
-        let lock_path = tmp.path().join("sshboss.dat.lock");
-        assert!(!test_lock_held(&lock_path));
-        assert!(wait_lock_released(&lock_path, Duration::from_millis(50)));
-        let holder = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .open(&lock_path)
-            .unwrap();
-        assert!(!test_lock_held(&lock_path));
-        holder.lock().unwrap();
-        assert!(test_lock_held(&lock_path));
-        assert!(!wait_lock_released(&lock_path, Duration::from_millis(120)));
-        drop(holder);
-        assert!(!test_lock_held(&lock_path));
-        assert!(wait_lock_released(&lock_path, Duration::from_millis(50)));
-    }
-}

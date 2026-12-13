@@ -480,7 +480,7 @@ fn validate_browser_http_url(url: &str) -> Result<&str, String> {
 }
 
 /// Opens an `http(s)://` URL in the user's desktop browser
-/// (Wayland and X11 aware on Linux, `rundll32 url.dll,FileProtocolHandler` on Windows, `termux-open-url` on Android).
+/// (Wayland and X11 aware on Linux, the default browser on Windows and macOS, `termux-open-url` on Android).
 pub fn open_url_in_browser(url: &str) -> Result<(), String> {
     let url = validate_browser_http_url(url)?;
     #[cfg(target_os = "linux")]
@@ -542,6 +542,18 @@ pub fn open_url_in_browser(url: &str) -> Result<(), String> {
         Ok(())
     }
 
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("failed to open URL in the default browser: {e}"))?;
+        Ok(())
+    }
+
     #[cfg(target_os = "android")]
     {
         if let Some(opener) = find_program_on_path("termux-open-url") {
@@ -557,7 +569,7 @@ pub fn open_url_in_browser(url: &str) -> Result<(), String> {
         Err("no browser launcher (termux-open-url) found on PATH".to_string())
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "android")))]
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "android", target_os = "macos")))]
     {
         let _ = url;
         Err("automatic browser opening is not supported on this platform".to_string())

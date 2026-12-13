@@ -943,12 +943,10 @@ test('reconnect surfaces host-key challenges instead of reporting success', asyn
 });
 
 test('the touch shell is mounted from the shared bundle in every host', async () => {
-  const { AppShell, SHELL_ACTIONS, isTouchLayout, mountAppShell } = await import(
+  const { AppShell, isTouchLayout, mountAppShell } = await import(
     '../dist/sshboss-core.mjs'
   );
 
-  // The reviewed order of the floating bar; nothing here is host specific.
-  assert.deepEqual(SHELL_ACTIONS, ['copy', 'delete', 'selectAll', 'clear', 'cancel']);
   assert.equal(typeof mountAppShell, 'function');
   assert.equal(typeof AppShell, 'function');
 
@@ -970,7 +968,6 @@ test('the touch shell is mounted from the shared bundle in every host', async ()
   Object.defineProperty(dom.window, 'innerWidth', { value: 375, configurable: true });
   const input = [];
   const selections = [];
-  const actions = [];
   const panes = [];
   const activated = [];
 
@@ -979,12 +976,9 @@ test('the touch shell is mounted from the shared bundle in every host', async ()
     bottomNavElement: doc.getElementById('nav'),
     swipeContainer: doc.querySelector('.commander-main'),
     extraKeysElement: doc.getElementById('keys'),
-    actionBarElement: doc.getElementById('bar'),
     paneLabel: (pane) => pane,
-    actionLabel: (action) => action,
     onTerminalInput: (data) => input.push(data),
     onSelectionChange: (selection) => selections.push(selection),
-    onAction: (action) => actions.push(action),
     onPaneChange: (pane) => panes.push(pane),
     onPaneSelect: (pane) => activated.push(pane),
   });
@@ -1042,8 +1036,7 @@ test('the touch shell is mounted from the shared bundle in every host', async ()
   );
   assert.deepEqual(input, ['\x1b[A']);
 
-  // A long press selects a row and raises the floating bar; a second long
-  // press on the same row removes it again.
+  // A long press selects a row without covering the file list.
   const tbody = doc.getElementById('localFileList');
   tbody.innerHTML = '<tr data-name="a.txt"></tr><tr data-name="b.txt"></tr>';
   shell.refreshRows('local', tbody);
@@ -1052,24 +1045,13 @@ test('the touch shell is mounted from the shared bundle in every host', async ()
   await new Promise((resolve) => setTimeout(resolve, 520));
   row.dispatchEvent(new dom.window.MouseEvent('mouseup', { bubbles: true }));
   assert.deepEqual(shell.selection('local'), ['a.txt']);
-  assert.equal(doc.getElementById('bar').classList.contains('visible'), true);
-  assert.equal(doc.querySelector('#bar .fab-count').textContent, '1');
   assert.deepEqual(selections.at(-1), { pane: 'local', names: ['a.txt'] });
   row.classList.contains('selected-touch');
 
-  // The floating bar is wired to the same actions the function keys run.
-  for (const action of SHELL_ACTIONS) {
-    doc.querySelector(`#bar [data-shell-action="${action}"]`).dispatchEvent(
-      new dom.window.MouseEvent('click', { bubbles: true }),
-    );
-  }
-  assert.deepEqual(actions, [...SHELL_ACTIONS]);
-
-  // Replacing the selection is reflected in the bar, and clearing hides it.
   shell.setSelection('local', ['a.txt', 'b.txt']);
-  assert.equal(doc.querySelector('#bar .fab-count').textContent, '2');
+  assert.deepEqual(shell.selection('local'), ['a.txt', 'b.txt']);
   shell.setSelection('local', []);
-  assert.equal(doc.getElementById('bar').classList.contains('visible'), false);
+  assert.deepEqual(shell.selection('local'), []);
 
   shell.destroy();
   dom.window.close();
@@ -1220,7 +1202,6 @@ test('Android text selection inside inputs, logs, or active ranges never trigger
     bottomNavElement: doc.getElementById('nav'),
     swipeContainer: doc.querySelector('.commander-main'),
     extraKeysElement: doc.getElementById('keys'),
-    actionBarElement: doc.getElementById('bar'),
     onPaneChange: (pane) => panes.push(pane),
   });
 

@@ -478,7 +478,18 @@ button:disabled { opacity: .48; cursor: not-allowed; }
   background: var(--surface-raised);
   border-right: 1px solid var(--border);
 }
-.tab-strip { display: flex; flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: thin; }
+/* Leave a dedicated lane below the tabs: overlay scrollbars must not cover
+ * the close buttons, while the strip remains horizontally scrollable. */
+.tab-strip {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  padding-bottom: var(--space-4);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
+.tab-strip::-webkit-scrollbar { height: var(--space-4); }
 .empty-tab-hint {
   display: inline-flex;
   align-items: center;
@@ -492,9 +503,11 @@ button:disabled { opacity: .48; cursor: not-allowed; }
 .empty-tab-hint[hidden] { display: none; }
 .session-tab {
   display: inline-flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: var(--space-2);
   min-width: 88px;
+  min-height: var(--control-md);
   max-width: 190px;
   padding: 0 var(--space-3);
   border-right: 1px solid var(--border);
@@ -506,8 +519,23 @@ button:disabled { opacity: .48; cursor: not-allowed; }
 }
 .session-tab.active { color: var(--text); background: var(--surface); border-top-color: var(--accent); font-weight: var(--fw-semibold); }
 .session-tab:hover { color: var(--text); background: var(--surface-hover); }
-.session-tab > span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; }
-.tab-close { padding: 0 var(--space-1); border-radius: var(--r-sm); color: var(--subtle); font-size: var(--fs-xs); }
+.session-tab > span:nth-child(2) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tab-close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--control-xs);
+  height: var(--control-xs);
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--subtle);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+.tab-close:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .tab-close:hover { color: var(--danger); background: var(--danger-soft); }
 .tab-new, .tab-local-btn {
   width: 26px;
@@ -548,10 +576,7 @@ button:disabled { opacity: .48; cursor: not-allowed; }
   overflow: hidden;
 }
 .commander-main.explorer-mode {
-  grid-template-columns: minmax(0, 1fr);
-}
-.commander-main.explorer-mode .commander-actions {
-  display: none;
+  grid-template-columns: minmax(0, 1fr) auto;
 }
 #localPane { grid-column: 1; grid-row: 1; }
 .commander-actions {
@@ -563,7 +588,9 @@ button:disabled { opacity: .48; cursor: not-allowed; }
   justify-content: flex-start;
   gap: var(--space-1);
   width: 28px;
-  padding: 28px 2px var(--space-2);
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-2) 2px;
   border: 0;
   background: transparent;
 }
@@ -1345,6 +1372,7 @@ table.file-table tr.selected td { color: var(--selection-text); }
 .site-list-items { flex: 1; overflow: auto; }
 .site-item { padding: var(--space-1) var(--space-3); color: var(--text); font-size: var(--fs-sm); cursor: pointer; }
 .site-item:hover { background: var(--surface-hover); }
+.site-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 button.site-item { display: block; width: 100%; border: 0; background: transparent; text-align: left; font: inherit; }
 .site-item.selected { background: var(--selection); color: var(--selection-text); }
 .vault-key-row { display: flex; align-items: center; gap: var(--space-2); }
@@ -1566,6 +1594,7 @@ body.pane-drag-active * {
 /* Explanatory prose inside a dialog. It was 11px inline in two places and
  * unreadable on a phone; the ramp's body step is the floor for running text. */
 .body-copy { font-size: var(--fs-base); line-height: 1.6; }
+.body-copy a { color: var(--accent); }
 /* A multi-line text field: same field as .input-field, but it grows. */
 .textarea-field { width: 100%; font-family: var(--font-mono); resize: vertical; }
 /* A block that follows the one above it at the small step, rather than four
@@ -1717,7 +1746,7 @@ textarea.script-block {
 
 /* ==========================================================================
    Phase 5 — Android touch UX: single-pane swipe, bottom nav, safe-area,
-   44px targets, long-press multi-select, floating action bar, terminal
+   44px targets, long-press multi-select, terminal
    extra-keys row.
    ========================================================================== */
 
@@ -1857,40 +1886,6 @@ body {
   background: var(--selection) !important;
   color: var(--selection-text) !important;
 }
-.floating-action-bar {
-  position: fixed;
-  left: 50%;
-  bottom: calc(72px + env(safe-area-inset-bottom, 0));
-  transform: translateX(-50%);
-  display: none;
-  align-items: center;
-  gap: var(--space-4);
-  padding: var(--space-4) var(--space-6);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--r-pill);
-  background: var(--surface-raised);
-  box-shadow: var(--shadow-lg);
-  z-index: 150;
-}
-.floating-action-bar.visible { display: flex; }
-.floating-action-bar .fab-btn {
-  min-height: var(--control-lg);
-  padding: var(--space-3) var(--space-6);
-  border-radius: var(--r-pill);
-  font-size: var(--fs-base);
-  font-weight: var(--fw-semibold);
-}
-.floating-action-bar .fab-count {
-  min-width: 28px;
-  text-align: center;
-  padding: var(--space-2) var(--space-4);
-  border-radius: var(--r-pill);
-  background: var(--accent-soft);
-  color: var(--accent-hover);
-  font-size: var(--fs-base);
-  font-weight: var(--fw-bold);
-}
-
 /* Terminal extra-keys accessory bar (above Android soft keyboard) */
 .terminal-extra-keys {
   display: none;
@@ -2580,3 +2575,32 @@ body.terminal-transfer-visible .terminal-window-screen { inset: 0 0 66px; }
 .monitor-custom-editor .monitor-test-approval, .monitor-custom-editor .monitor-test-result { grid-column: 1 / -1; }
 .monitor-test-result { overflow-wrap: anywhere; white-space: pre-wrap; }
 .monitor-resource-alert, .monitor-fleet-alert { border-color: var(--warning); }
+
+/* The built-in desktop follows the size of its resizable viewer. */
+.x2go-viewer-box {
+  width: min(1100px, 100%);
+  height: min(800px, 90vh);
+  min-width: min(360px, 100%);
+  min-height: min(360px, 80vh);
+  max-height: 90vh;
+  resize: both;
+}
+.x2go-viewer-body { overflow: hidden; }
+#x2goSurface { flex: 1 1 auto; min-width: 0; min-height: 0; overflow: auto; background: var(--terminal-bg); }
+
+/* Narrow screens show the same actions in flow, outside the file panes. */
+.mobile-file-actions { display: none; }
+@media (max-width: 720px), (max-width: 899px) and (pointer: coarse) {
+  .commander-main.explorer-mode .commander-actions { display: none; }
+  .mobile-file-actions {
+    display: flex;
+    flex: none;
+    gap: var(--space-2);
+    overflow-x: auto;
+    padding: var(--space-2);
+    border-top: 1px solid var(--border);
+    background: var(--surface-raised);
+  }
+  .mobile-file-actions .action-btn { width: auto; min-width: 64px; min-height: 44px; padding: var(--space-2) var(--space-3); }
+  .mobile-file-actions .action-label { display: block; }
+}

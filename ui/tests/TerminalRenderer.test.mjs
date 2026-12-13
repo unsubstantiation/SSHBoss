@@ -30,7 +30,7 @@ function fakeCanvas() {
     setTransform: (...args) => calls.push(['setTransform', ...args]),
     fillRect: (...args) => calls.push(['fillRect', ...args, context.fillStyle]),
     fillText: (text, x, y) => calls.push(['fillText', text, x, y, context.fillStyle]),
-    measureText: (text) => ({ width: text.length * 8.8 }),
+    measureText: (text) => ({ width: text.length * 9 }),
     getContext: () => context,
   };
   const listeners = new Map();
@@ -155,6 +155,31 @@ test('a frame paints every cell and the cursor', () => {
   // background colour; that second paint is what makes the cursor a block.
   const cursorPaints = texts.filter((call) => call[1] === 'h' && call[2] === 0);
   assert.ok(cursorPaints.some((call) => call[4] === DEFAULT_RENDERER_THEME.background));
+});
+
+test('proportional glyph advances drive painting, selection, cursor and hit testing', () => {
+  const { renderer, context, calls } = makeRenderer();
+  context.measureText = text => ({ width: Array.from(text).reduce((n, c) => n + ({ i: 3, W: 10, ' ': 5, '界': 14 }[c] ?? 7), 0) });
+  renderer.measureCell();
+  const frame = blankFrame(5, 2, { cursor: { column: 2, line: 0, shape: 'block' }, selection: [0, 0, 0, 1] });
+  frame.cells[0].text = [105];
+  frame.cells[1].text = [87];
+  frame.cells[2].text = [105];
+  frame.cells[5].text = [87];
+  frame.cells[6].text = [105];
+  frame.cells[7] = { ...frame.cells[7], text: [0x754c], attrs: 1 << 7 };
+  renderer.render(frame);
+  const painted = calls.filter(c => c[0] === 'fillText');
+  assert.ok(painted.some(c => c[1] === 'W' && c[2] === 3 && c[3] === 0));
+  assert.ok(painted.some(c => c[1] === 'i' && c[2] === 10 && c[3] > 0));
+  assert.equal(renderer.cursorRect().left, 13);
+  assert.equal(renderer.cursorRect().width, 3);
+  assert.equal(renderer.columnAt(0, 4, 5), 1);
+  assert.equal(renderer.columnAt(1, 4, 5), 0);
+  const selection = calls.find(c => c[0] === 'fillRect' && c[5] === 'rgba(80, 140, 255, 0.35)');
+  assert.deepEqual(selection.slice(1, 5), [0, 0, 13, renderer.cellSize().height]);
+  assert.equal(renderer.cellRect(1, 3).left, 20);
+  assert.equal(renderer.cellRect(1, 4).left, 27);
 });
 
 test('a colour the stream defined wins over the theme, and an indexed one uses it', () => {

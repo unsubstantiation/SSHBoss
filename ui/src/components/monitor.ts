@@ -21,6 +21,12 @@ export interface ServerMonitorOptions {
   playAlert?: () => void;
 }
 
+// Only the literal endpoint can be compared reliably; DNS aliases, tunnels and
+// different ports may identify different machines and must not be guessed at.
+function endpointKey(candidate: { host: string; port: number }): string {
+  return JSON.stringify([candidate.host.trim().toLowerCase(), candidate.port]);
+}
+
 const BUILTIN_METRICS: MonitorBuiltinMetric[] = ['cpu', 'mem', 'swap', 'disk', 'load', 'net', 'gpu'];
 const METRIC_LABELS: Record<MonitorBuiltinMetric, string> = {
   cpu: 'CPU', mem: 'RAM', swap: 'Swap', disk: 'Disk', load: 'Load 1m', net: 'Network', gpu: 'GPU',
@@ -448,8 +454,22 @@ export class ServerMonitor {
       const reply = await this.options.transport.get<MonitorHostsResponse>('/api/monitor/hosts');
       if (!this.opened || generation !== this.generation) return;
       if (!reply.success) throw new Error(this.t('Cannot list servers.'));
-      this.tabs = Array.isArray(reply.tabs) ? reply.tabs : [];
-      this.sites = Array.isArray(reply.sites) ? reply.sites : [];
+      const tabs = Array.isArray(reply.tabs) ? reply.tabs : [];
+      const sites = Array.isArray(reply.sites) ? reply.sites : [];
+      // Prefer an already-selected connection, preserving its history and
+      // settings if another tab to the same endpoint was opened meanwhile.
+      const ordered = [...tabs].sort((a, b) => Number(this.selected.has(b.tab)) - Number(this.selected.has(a.tab)));
+      const endpoints = new Set<string>();
+      this.tabs = ordered.filter(tab => {
+        const key = endpointKey(tab);
+        if (endpoints.has(key)) return false;
+        endpoints.add(key); return true;
+      });
+      this.sites = sites.filter(site => {
+        const key = endpointKey(site);
+        if (endpoints.has(key)) return false;
+        endpoints.add(key); return true;
+      });
       this.maxHosts = Math.max(1, Math.min(32, reply.max_hosts || 32));
       const live = new Set(this.tabs.map(tab => tab.tab));
       for (const id of this.selected) if (!live.has(id)) { this.selected.delete(id); this.samples.delete(id); this.keys.delete(id); this.history.delete(id); this.alertStates.delete(id); }
@@ -521,12 +541,31 @@ export class ServerMonitor {
       this.connecting = true; apply.disabled = true;
       this.statusElement.textContent = this.t('Connecting selected servers…');
       const generation = this.generation;
+      // Another part of the app may have connected a site since the picker
+      // opened. Reuse that tab rather than opening another SSH connection.
+      let freshTabs: MonitorTabCandidate[] = [];
+      if (pendingSites.size) {
+        try {
+          const fresh = await this.options.transport.get<MonitorHostsResponse>('/api/monitor/hosts');
+          if (!fresh.success || !Array.isArray(fresh.tabs)) throw new Error(this.t('Cannot list servers.'));
+          freshTabs = fresh.tabs;
+        } catch (error) {
+          this.connecting = false;
+          if (this.opened && generation === this.generation) {
+            this.options.onError?.(String((error as Error)?.message ?? error));
+            this.renderStatus(); updateCount();
+          }
+          return;
+        }
+      }
       // Sequential saved-site login lets the existing host-key dialog finish
       // before another connection can ask a different security question.
       for (const name of pendingSites) {
         if (!this.opened || generation !== this.generation) break;
         const site = this.sites.find(candidate => candidate.name === name);
         if (!site) continue;
+        const existing = freshTabs.find(tab => endpointKey(tab) === endpointKey(site));
+        if (existing) { pendingTabs.add(existing.tab); continue; }
         try {
           const id = await this.options.connectSite(site, this.connectTimeout);
           if (id !== null && this.opened && generation === this.generation) pendingTabs.add(id);

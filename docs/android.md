@@ -318,11 +318,6 @@ nobody granting a folder is a fact about the device and not a defect in the
 build; and it never clicks the picker, so it cannot wander into a folder you did
 not choose.
 
-`crates/sshboss-xtask/tests/android_device_harnesses.rs` keeps it honest without a device. It
-checks that every route the harness calls is a real service route, that no write
-escapes the run folder, and that the ledger rows it claims to evidence still
-carry the provider gap - so upgrading a row without updating the suite fails.
-
 ## What a share is not
 
 Sharing is the other Android hand-off, and it is weaker than the granted folder

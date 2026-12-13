@@ -25,18 +25,6 @@ import { EXTRA_KEYS, MobileShellController, type MobilePaneId } from './mobile.j
 /** The panels a touch layout shows one at a time, in swipe order. */
 export type ShellPane = Extract<MobilePaneId, 'local' | 'remote'>;
 
-/** An action offered by the floating bar while a selection is active. */
-export type ShellAction = 'copy' | 'delete' | 'selectAll' | 'clear' | 'cancel';
-
-/** The reviewed order of the floating action bar. */
-export const SHELL_ACTIONS: readonly ShellAction[] = [
-  'copy',
-  'delete',
-  'selectAll',
-  'clear',
-  'cancel',
-] as const;
-
 export interface ShellSelection {
   pane: ShellPane;
   names: string[];
@@ -51,14 +39,10 @@ export interface AppShellOptions {
   swipeContainer?: HTMLElement | null;
   /** `<div>` filled with the Esc/Tab/Ctrl/Alt/cursor keys. */
   extraKeysElement?: HTMLElement | null;
-  /** The floating action bar shown while a touch selection exists. */
-  actionBarElement?: HTMLElement | null;
   /** Translates a pane name for the bottom navigation and its ARIA label. */
   paneLabel?: (pane: MobilePaneId) => string;
   /** Translates a key cap ("Esc", "Ctrl", …); often the same in every locale. */
   extraKeyLabel?: (label: string) => string;
-  /** Translates a floating-bar action. */
-  actionLabel?: (action: ShellAction) => string;
   /** The user chose another pane by tapping, swiping or a keyboard shortcut. */
   onPaneChange?: (pane: MobilePaneId) => void;
   /**
@@ -73,8 +57,6 @@ export interface AppShellOptions {
   onTerminalInput?: (data: string) => void;
   /** The touch selection of one pane changed. */
   onSelectionChange?: (selection: ShellSelection) => void;
-  /** One of `SHELL_ACTIONS` was pressed. */
-  onAction?: (action: ShellAction) => void;
 }
 
 /** The maximum a narrow window may be for the touch layout to apply. */
@@ -123,7 +105,6 @@ export class AppShell {
     remote: new Set(),
   };
   private readonly rowCleanup = new Map<ShellPane, Array<() => void>>();
-  private readonly actionButtons: HTMLButtonElement[] = [];
   private touch = false;
   private listening = false;
   private quiet = false;
@@ -156,7 +137,6 @@ export class AppShell {
       },
     });
     this.renderExtraKeys();
-    this.renderActionBar();
     this.updateLayout();
     if (typeof this.hostWindow.addEventListener === 'function') {
       this.hostWindow.addEventListener('resize', this.onResize);
@@ -194,7 +174,7 @@ export class AppShell {
   public setPane(pane: MobilePaneId): void {
     // `setActivePane` reports the change through `onPaneChange` by itself.
     this.controller.setActivePane(pane);
-    this.syncFloatingBar();
+    this.syncSelection();
   }
 
   /**
@@ -212,13 +192,13 @@ export class AppShell {
     } finally {
       this.quiet = false;
     }
-    this.syncFloatingBar();
+    this.syncSelection();
   }
 
   /** Replaces the selection of one pane and repaints the touch affordances. */
   public setSelection(pane: ShellPane, names: Iterable<string>): void {
     this.selections[pane] = new Set(names);
-    this.syncFloatingBar();
+    this.syncSelection();
     this.paintSelectedRows(pane);
   }
 
@@ -230,7 +210,7 @@ export class AppShell {
     } else {
       set.add(name);
     }
-    this.syncFloatingBar();
+    this.syncSelection();
     this.paintSelectedRows(pane);
     const names = [...set];
     this.options.onSelectionChange?.({ pane, names });
@@ -355,7 +335,7 @@ export class AppShell {
     for (const pane of ['local', 'remote'] as ShellPane[]) {
       this.refreshRows(pane, this.doc.getElementById(`${pane}FileList`));
     }
-    this.syncFloatingBar();
+    this.syncSelection();
   }
 
   private emitTerminalInput(data: string): void {
@@ -402,53 +382,10 @@ export class AppShell {
     }
   }
 
-  private renderActionBar(): void {
-    const host = this.options.actionBarElement;
-    if (!host) {
-      return;
-    }
-    const translate = this.options.actionLabel ?? ((action: ShellAction) => action);
-    host.classList.add('floating-action-bar');
-    host.setAttribute('role', 'toolbar');
-    host.innerHTML = '';
-    const count = this.doc.createElement('span');
-    count.className = 'fab-count';
-    count.setAttribute('aria-live', 'polite');
-    count.textContent = '0';
-    host.appendChild(count);
-    for (const action of SHELL_ACTIONS) {
-      const button = this.doc.createElement('button');
-      button.type = 'button';
-      button.className = 'btn fab-btn';
-      button.dataset['shellAction'] = action;
-      const label = translate(action);
-      button.textContent = label;
-      button.setAttribute('aria-label', label);
-      button.addEventListener('click', (event) => {
-        event.preventDefault();
-        this.options.onAction?.(action);
-      });
-      this.actionButtons.push(button);
-      host.appendChild(button);
-    }
-  }
-
-  /** Keeps the floating bar's count and visibility in step with the state. */
-  private syncFloatingBar(): void {
+  private syncSelection(): void {
     const pane = this.controller.pane;
-    const active: ShellPane | null = pane === 'local' || pane === 'remote' ? pane : null;
-    const names: string[] = active ? [...this.selections[active]] : [];
+    const names = pane === 'local' || pane === 'remote' ? this.selections[pane] : [];
     this.controller.setSelection(names);
-    const host = this.options.actionBarElement;
-    if (!host) {
-      return;
-    }
-    const count = host.querySelector('.fab-count');
-    if (count) {
-      count.textContent = String(names.length);
-    }
-    host.classList.toggle('visible', names.length > 0);
-    host.dataset['pane'] = active ?? '';
   }
 
   private selectRow(pane: ShellPane, name: string): void {

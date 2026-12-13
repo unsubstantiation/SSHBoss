@@ -327,6 +327,17 @@ module.exports = async function runSuite(ctx) {
       getImageData: (_x, _y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4).fill(42) })
     });
     window.createImageBitmap = async () => ({ width: 2, height: 1, close() {} });
+    const savedResizeObserver = window.ResizeObserver;
+    let resizeObserver;
+    let surfaceWidth = 1024, surfaceHeight = 768;
+    const surface = doc.getElementById('x2goSurface');
+    Object.defineProperty(surface, 'clientWidth', { configurable: true, get: () => surfaceWidth });
+    Object.defineProperty(surface, 'clientHeight', { configurable: true, get: () => surfaceHeight });
+    window.ResizeObserver = class {
+      constructor(callback) { this.callback = callback; resizeObserver = this; this.disconnected = false; }
+      observe(target) { this.target = target; }
+      disconnect() { this.disconnected = true; }
+    };
     window.openRemoteDesktop();
     doc.getElementById('remoteDesktopKind').value = 'x2go';
     window.remoteDesktopKindChanged();
@@ -344,6 +355,15 @@ module.exports = async function runSuite(ctx) {
     check('the viewer polls and paints the backend main frame',
       calls.some(call => call.path === '/api/x2go/poll') && text('x2goViewerStatus') === 'X2Go desktop');
     responses['/api/x2go/poll'] = { success: true, message: null };
+    surfaceWidth = 800; surfaceHeight = 600;
+    resizeObserver.callback();
+    resizeObserver.callback();
+    await new Promise(resolve => setTimeout(resolve, 220));
+    const geometryCalls = calls.filter(call => call.path === '/api/x2go/input' && JSON.parse(call.options.body).geometry);
+    check('resizing the X2Go viewer sends the new geometry once',
+      resizeObserver.target === surface && geometryCalls.length === 1 &&
+      JSON.parse(geometryCalls[0].options.body).geometry.width === 800 &&
+      JSON.parse(geometryCalls[0].options.body).geometry.height === 600);
     const xcanvas = doc.querySelector('#x2goSurface canvas');
     if (xcanvas) {
       xcanvas.focus();
@@ -358,6 +378,10 @@ module.exports = async function runSuite(ctx) {
     check('Escape in the focused desktop is sent to the server instead of closing it',
       doc.getElementById('x2goViewerModal').classList.contains('open'));
     window.closeX2GoViewer();
+    check('closing the viewer disconnects its resize observer', resizeObserver.disconnected);
+    window.ResizeObserver = savedResizeObserver;
+    delete surface.clientWidth;
+    delete surface.clientHeight;
     await new Promise(resolve => setTimeout(resolve, 20));
     check('closing the viewer requests agent cleanup', calls.some(call => call.path === '/api/x2go/close' && JSON.parse(call.options.body).generation === '1'));
     // If the user closes while startup is still in flight, a later successful
