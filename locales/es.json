@@ -2278,6 +2278,7 @@
     "example.txt": "ejemplo.txt",
     "external key omitted": "clave externa omitida",
     "host or sftp://user@host/path": "servidor o sftp://usuario@servidor/ruta",
+    "https://fairuniversal.com": "https://fairuniversal.com",
     "it changed locally since the last synchronization": "cambió localmente desde la última sincronización",
     "it changed on both sides since the last synchronization": "cambió en ambos lados desde la última sincronización",
     "it changed remotely since the last synchronization": "cambió en el remoto desde la última sincronización",
