@@ -21,7 +21,23 @@ fn take_text(body: &mut Value, field: &str, max: usize) -> Option<String> {
     }
 }
 
+fn valid_request_id(value: &str) -> bool {
+    value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 impl CommanderService {
+    /// Cancel only the matching attempt, never a later viewer on the same tab.
+    pub(crate) fn rdp_cancel(&self, body: Value) -> ApiReply {
+        let Some(tab) = tabs::parse_tab_id_value(body.get("tab")) else { return api_error(400, "Invalid tab."); };
+        let Some(request_id) = body.get("request_id").and_then(Value::as_str).filter(|id| valid_request_id(id)) else {
+            return api_error(400, "Invalid RDP request identifier.");
+        };
+        let state = self.state.lock().expect("state mutex");
+        let pending = state.rdp_pending.get(&tab).filter(|entry| entry.request_id.as_deref() == Some(request_id));
+        if let Some(pending) = pending { pending.cancel.send_replace(true); }
+        ApiReply { status: 200, payload: json!({"success": true, "cancelled": pending.is_some()}) }
+    }
+
     /// Open an explicitly requested NLA session. Credentials are supplied for
     /// this attempt and are never stored or included in responses. SSH routes
     /// use an already authenticated tab; failures do not fall back to direct.
@@ -62,6 +78,11 @@ impl CommanderService {
                 None => return api_error(400, "Invalid RDP CA bundle."),
             },
         };
+        let request_id = match body.get("request_id") {
+            None => None,
+            Some(Value::String(value)) if valid_request_id(value) => Some(value.clone()),
+            _ => return api_error(400, "Invalid RDP request identifier."),
+        };
         let (cancel, mut cancelled) = tokio::sync::watch::channel(false);
         let ssh = {
             let mut state = self.state.lock().expect("state mutex");
@@ -83,7 +104,7 @@ impl CommanderService {
                 };
                 Some(ssh)
             } else { None };
-            state.rdp_pending.insert(tab_id, cancel.clone());
+            state.rdp_pending.insert(tab_id, RdpPending { cancel: cancel.clone(), request_id });
             ssh
         };
         let _reservation = RdpOpenReservation { state: self.state.clone(), tab: tab_id, cancel: cancel.clone() };
@@ -105,7 +126,7 @@ impl CommanderService {
         let bridge = rdp_bridge::RdpBridge::start(RdpSession::new(connection));
         let registration = {
             let mut state = self.state.lock().expect("state mutex");
-            let still_pending = state.rdp_pending.get(&tab_id).is_some_and(|current| current.same_channel(&cancel));
+            let still_pending = state.rdp_pending.get(&tab_id).is_some_and(|current| current.cancel.same_channel(&cancel));
             if *cancel.borrow() || !still_pending || !state.tabs.contains_key(&tab_id) || state.rdp.contains_key(&tab_id) {
                 Err(bridge)
             } else if let Some(next) = state.rdp_next_generation.checked_add(1) {
@@ -125,7 +146,7 @@ impl CommanderService {
             }
         };
         ApiReply { status: 200, payload: json!({ "success": true, "tab": tab_id, "generation": generation,
-            "width": width, "height": height, "chunk_bytes": FRAME_CHUNK_BYTES }) }
+            "width": actual.width, "height": actual.height, "chunk_bytes": FRAME_CHUNK_BYTES }) }
     }
 
     /// Retrieve an ordered slice of one complete framebuffer. Each call is
@@ -268,6 +289,35 @@ mod tests {
         assert!(!reply.payload.to_string().contains("secret"));
         assert_eq!(tokio::time::timeout(Duration::from_secs(5), peer.read(&mut hello)).await.unwrap().unwrap(), 0);
         let state = service.state.lock().unwrap();
+        assert!(state.rdp_pending.is_empty());
+        assert!(state.rdp.is_empty());
+    }
+
+    #[tokio::test]
+    async fn cancel_only_stops_the_matching_rdp_handshake() {
+        let temp = tempfile::tempdir().unwrap();
+        let service = CommanderService::new(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
+        service.state.lock().unwrap().tabs.insert(7, test_tab(7));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let copy = service.clone();
+        let open = tokio::spawn(async move {
+            copy.dispatch_async(req("POST", "/api/rdp/open", json!({"tab":7,"host":"127.0.0.1","port":port,"username":"u","password":"secret","width":800,"height":600,"request_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}))).await
+        });
+        let (mut peer, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept()).await.unwrap().unwrap();
+        let mut hello = [0; 512];
+        assert!(tokio::time::timeout(Duration::from_secs(5), peer.read(&mut hello)).await.unwrap().unwrap() > 0);
+        let stale = service.dispatch_async(req("POST", "/api/rdp/cancel", json!({"tab":7,"request_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}))).await;
+        assert_eq!(stale.payload["cancelled"], false);
+        assert!(!open.is_finished());
+        let cancelled = service.dispatch_async(req("POST", "/api/rdp/cancel", json!({"tab":7,"request_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}))).await;
+        assert_eq!(cancelled.payload["cancelled"], true);
+        let reply = tokio::time::timeout(Duration::from_secs(5), open).await.unwrap().unwrap();
+        assert_eq!(reply.status, 409);
+        assert!(!reply.payload.to_string().contains("secret"));
+        assert_eq!(tokio::time::timeout(Duration::from_secs(5), peer.read(&mut hello)).await.unwrap().unwrap(), 0);
+        let state = service.state.lock().unwrap();
+        assert!(state.tabs.contains_key(&7));
         assert!(state.rdp_pending.is_empty());
         assert!(state.rdp.is_empty());
     }

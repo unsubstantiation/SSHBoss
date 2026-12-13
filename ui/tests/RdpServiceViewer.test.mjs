@@ -50,8 +50,10 @@ test('closing while open is pending closes a late successful service connection'
   const api = { post(path, body) { calls.push([path, body]); return path.endsWith('/open') ? new Promise(resolve => { finish = resolve; }) : Promise.resolve({success: true}); }, async get() { throw new Error('poll after close'); } };
   const s = setup(api); const opening = s.viewer.open(options); s.viewer.close();
   finish({success: true, generation: '42'}); await opening; await tick();
-  assert.deepEqual(calls.map(([path]) => path), ['/api/rdp/open', '/api/rdp/close']);
-  assert.equal(calls[1][1].generation, '42'); assert.equal(s.errors.length, 0); s.dom.window.close();
+  assert.deepEqual(calls.map(([path]) => path), ['/api/rdp/open', '/api/rdp/cancel', '/api/rdp/close']);
+  assert.equal(calls[1][1].request_id, calls[0][1].request_id);
+  assert.match(calls[0][1].request_id, /^[0-9a-f]{32}$/);
+  assert.equal(calls[2][1].generation, '42'); assert.equal(s.errors.length, 0); s.dom.window.close();
 });
 
 test('failed input closes the service connection and reports the failure once', async () => {
@@ -61,4 +63,41 @@ test('failed input closes the service connection and reports the failure once', 
   s.viewer.element.focus(); s.viewer.element.dispatchEvent(new s.dom.window.KeyboardEvent('keydown', {code: 'KeyA', key: 'a', bubbles: true}));
   await tick(); assert.equal(s.errors.length, 1); assert.match(s.errors[0].message, /disconnected/);
   assert.equal(calls.filter(path => path.endsWith('/close')).length, 1); s.dom.window.close();
+});
+
+test('closing a pending RDP connection requests cancellation without closing its tab', async () => {
+  const calls = []; let finish;
+  const api = {
+    post(path, body) {
+      calls.push([path, body]);
+      if (path.endsWith('/open')) return new Promise(resolve => { finish = resolve; });
+      if (path.endsWith('/cancel')) { finish({success: false, error: 'cancelled'}); return Promise.resolve({success: true, cancelled: true}); }
+      throw new Error('unexpected request');
+    },
+    async get() { throw new Error('poll after cancel'); },
+  };
+  const s = setup(api); const opening = s.viewer.open(options); s.viewer.close(); await opening;
+  assert.deepEqual(calls.map(([path]) => path), ['/api/rdp/open', '/api/rdp/cancel']);
+  assert.equal(calls[0][1].request_id, calls[1][1].request_id);
+  assert.equal(s.errors.length, 0); s.dom.window.close();
+});
+
+test('a cancellation that overtakes open is retried for the same request', async () => {
+  const cancels = []; let finish;
+  const api = {
+    post(path, body) {
+      if (path.endsWith('/open')) return new Promise(resolve => { finish = resolve; });
+      if (path.endsWith('/cancel')) {
+        cancels.push(body.request_id);
+        if (cancels.length === 2) finish({success: false, error: 'cancelled'});
+        return Promise.resolve({success: true, cancelled: cancels.length === 2});
+      }
+      throw new Error('unexpected request');
+    },
+    async get() { throw new Error('poll after cancel'); },
+  };
+  const s = setup(api); const opening = s.viewer.open(options); s.viewer.close();
+  await Promise.race([opening, new Promise((_, reject) => setTimeout(() => reject(new Error('cancellation timed out')), 1000))]);
+  assert.equal(cancels.length, 2); assert.equal(cancels[0], cancels[1]);
+  assert.equal(s.errors.length, 0); s.dom.window.close();
 });

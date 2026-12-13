@@ -208,7 +208,7 @@ impl CommanderService {
         self.queue.clear_finished();
         let drained_tunnels: Vec<_> = state.desktop_tunnels.drain().collect();
         let drained_x2go: Vec<_> = state.x2go.drain().collect();
-        for (_, cancel) in state.rdp_pending.drain() { cancel.send_replace(true); }
+        for (_, pending) in state.rdp_pending.drain() { pending.cancel.send_replace(true); }
         let drained_rdp: Vec<_> = state.rdp.drain().collect();
         state.x2go_pending.clear();
         let drained_edits: Vec<ExternalEditSession> =

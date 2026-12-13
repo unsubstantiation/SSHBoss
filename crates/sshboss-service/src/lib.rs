@@ -146,7 +146,7 @@ struct InnerState {
     terminals: terminal_bridge::TerminalRegistry,
     x2go: HashMap<u64, X2GoRegistered>,
     rdp: HashMap<u64, RdpRegistered>,
-    rdp_pending: HashMap<u64, tokio::sync::watch::Sender<bool>>,
+    rdp_pending: HashMap<u64, RdpPending>,
     rdp_next_generation: u64,
     x2go_next_generation: u64,
     x2go_pending: std::collections::HashSet<u64>,
@@ -199,6 +199,11 @@ fn remote_edit_open_for_tab(state: &InnerState, tab_id: u64) -> bool {
     state.external_edits.values().any(|edit| edit.is_remote && edit.tab_id == Some(tab_id))
 }
 
+struct RdpPending {
+    cancel: tokio::sync::watch::Sender<bool>,
+    request_id: Option<String>,
+}
+
 struct RdpRegistered {
     generation: String,
     bridge: rdp_bridge::RdpBridge,
@@ -209,7 +214,7 @@ struct RdpFrameTransfer { frame: sshboss_proto::rdp_session::RdpFrame, offset: u
 impl InnerState {
     /// Cancel an in-flight dial and drop the active viewer for a changed tab.
     fn close_rdp_for_tab(&mut self, tab: u64) {
-        if let Some(cancel) = self.rdp_pending.remove(&tab) { cancel.send_replace(true); }
+        if let Some(pending) = self.rdp_pending.remove(&tab) { pending.cancel.send_replace(true); }
         self.rdp.remove(&tab);
     }
 }
@@ -222,7 +227,7 @@ struct RdpOpenReservation {
 impl Drop for RdpOpenReservation {
     fn drop(&mut self) {
         if let Ok(mut state) = self.state.lock() {
-            if state.rdp_pending.get(&self.tab).is_some_and(|current| current.same_channel(&self.cancel)) {
+            if state.rdp_pending.get(&self.tab).is_some_and(|current| current.cancel.same_channel(&self.cancel)) {
                 state.rdp_pending.remove(&self.tab);
             }
         }

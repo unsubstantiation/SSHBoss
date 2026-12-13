@@ -136,3 +136,9 @@ The active-stage adapter now encodes standard slow-path input for servers that
 do not advertise fast-path input. It uses the negotiated MCS channels and share
 ID and continues to close on interrupted writes. Interoperability with a real
 slow-path server is not yet verified.
+
+An experimental viewer can now cancel its own in-flight connection without
+closing the tab. Attempts carry per-open random correlation IDs so delayed
+cancellation cannot stop a newer attempt. The client briefly retries a cancel
+that overtakes open; if IPC remains unavailable, the setup deadline and late
+successful-open cleanup remain the fallback. The launcher is still unchanged.

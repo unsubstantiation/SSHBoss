@@ -53,6 +53,8 @@ export class RdpServiceViewer implements RdpViewerTransport {
   private readonly viewer: RdpViewerSession;
   private generation: string | null = null;
   private closed = false;
+  private requestId: string | null = null;
+  private cancelTimer: ReturnType<typeof setTimeout> | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private pending: { sequence: number; width: number; height: number; pixels: Uint8Array; offset: number } | null = null;
 
@@ -66,17 +68,28 @@ export class RdpServiceViewer implements RdpViewerTransport {
 
   public async open(options: RdpOpenOptions): Promise<void> {
     if (this.closed || this.generation || options.tab !== this.tab || this.opening) throw new Error('Invalid RDP open state.');
+    const random = new Uint8Array(16);
+    if (!globalThis.crypto?.getRandomValues) throw new Error('Secure randomness is required for RDP.');
+    globalThis.crypto.getRandomValues(random);
+    const requestId = Array.from(random, byte => byte.toString(16).padStart(2, '0')).join('');
+    this.requestId = requestId;
     this.opening = true;
     try {
-      const opened = reply(await this.api.post('/api/rdp/open', { ...options }));
+      const opened = reply(await this.api.post('/api/rdp/open', { ...options, request_id: requestId }));
       if (typeof opened.generation !== 'string' || !/^[1-9][0-9]*$/.test(opened.generation)) throw new Error('Invalid RDP generation.');
       this.generation = opened.generation;
       if (this.closed) { this.closeRemote(); return; }
       void this.poll();
     } catch (error) {
-      if (!this.closed) this.fail(error);
+      if (this.closed) return;
+      this.fail(error);
       throw error;
-    } finally { this.opening = false; }
+    } finally {
+      this.opening = false;
+      this.requestId = null;
+      if (this.cancelTimer !== null) clearTimeout(this.cancelTimer);
+      this.cancelTimer = null;
+    }
   }
   private opening = false;
 
@@ -93,8 +106,21 @@ export class RdpServiceViewer implements RdpViewerTransport {
     if (this.timer !== null) clearTimeout(this.timer);
     this.timer = null;
     this.pending = null;
+    if (this.opening && this.requestId) void this.cancelOpen(this.requestId, 0);
     this.viewer.close();
     this.closeRemote();
+  }
+  private async cancelOpen(requestId: string, attempts: number): Promise<void> {
+    if (!this.opening || this.requestId !== requestId) return;
+    try {
+      const result = reply(await this.api.post('/api/rdp/cancel', { tab: this.tab, request_id: requestId }));
+      // A cancel can overtake open on IPC. Retry briefly only until the matching
+      // attempt is visible. A late successful open is closed separately.
+      if (result.cancelled === true) return;
+    } catch { /* best effort; the open deadline and late close are the fallback */ }
+    if (this.opening && this.requestId === requestId && attempts < 19) {
+      this.cancelTimer = setTimeout(() => { this.cancelTimer = null; void this.cancelOpen(requestId, attempts + 1); }, 100);
+    }
   }
   private closeRemote(): void {
     const generation = this.generation;

@@ -354,13 +354,13 @@ impl CommanderService {
                 self.cancel_dial(tab_id);
                 let state = self.state.lock().expect("state mutex");
                 if !remote_edit_open_for_tab(&state, tab_id) {
-                    if let Some(cancel) = state.rdp_pending.get(&tab_id) { cancel.send_replace(true); }
+                    if let Some(pending) = state.rdp_pending.get(&tab_id) { pending.cancel.send_replace(true); }
                 }
             }
         }
         if method == "POST" && matches!(raw_path.as_str(), "/api/vault/lock" | "/api/vault/retry-lock") {
             let state = self.state.lock().expect("state mutex");
-            for cancel in state.rdp_pending.values() { cancel.send_replace(true); }
+            for pending in state.rdp_pending.values() { pending.cancel.send_replace(true); }
         }
         let _exclusive;
         let _shared;
@@ -405,6 +405,7 @@ impl CommanderService {
             ("POST", "/api/monitor/test-custom") => self.monitor_test_custom_async(req.body).await,
             ("POST", "/api/session/terminal") => self.open_terminal_async(req.body).await,
             ("POST", "/api/rdp/open") => self.rdp_open(req.body).await,
+            ("POST", "/api/rdp/cancel") => self.rdp_cancel(req.body),
             ("POST", "/api/rdp/input") => self.rdp_input(req.body).await,
             ("POST", "/api/rdp/close") => self.rdp_close(req.body).await,
             ("POST", "/api/x2go/open") => self.x2go_open(req.body).await,
