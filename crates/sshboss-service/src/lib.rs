@@ -147,7 +147,6 @@ struct InnerState {
     x2go_pending: std::collections::HashSet<u64>,
     x2go_stopping: std::collections::HashSet<u64>,
     desktop_tunnels: HashMap<u64, DesktopTunnelState>,
-    next_desktop_tunnel_id: u64,
     monitors: monitor::Monitors,
     external_edits: HashMap<String, ExternalEditSession>,
 }
