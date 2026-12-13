@@ -1,0 +1,56 @@
+#!/bin/sh
+# Portable Linux launcher. Keep sshboss-gui.bin and the vault in this directory.
+
+show_error() {
+    message=$1
+    # File managers usually discard stderr. Prefer a desktop dialog, but retain
+    # a terminal diagnostic and a notification fallback when no dialog exists.
+    printf '%s\n' "$message" >&2
+    if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+        if command -v zenity >/dev/null 2>&1; then
+            zenity --error --title="SSHBoss could not start" --no-markup --text="$message" && return
+        fi
+        if command -v kdialog >/dev/null 2>&1; then
+            kdialog --title "SSHBoss could not start" --error "$message" && return
+        fi
+        if command -v xmessage >/dev/null 2>&1; then
+            xmessage -center -title "SSHBoss could not start" "$message" && return
+        fi
+        if command -v notify-send >/dev/null 2>&1; then
+            notify-send -u critical "SSHBoss could not start" "$message" || :
+        fi
+    fi
+}
+
+app_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P) || {
+    show_error "Cannot find the SSHBoss application directory. Extract the entire download to a trusted folder and try again."
+    exit 1
+}
+binary=$app_dir/sshboss-gui.bin
+if [ ! -f "$binary" ] || [ ! -x "$binary" ]; then
+    show_error "The SSHBoss executable is missing or is not executable. Extract the entire download and keep sshboss-gui and sshboss-gui.bin together."
+    exit 1
+fi
+if ! command -v ldd >/dev/null 2>&1; then
+    show_error "Cannot check the libraries SSHBoss needs because ldd is unavailable. On Debian, install the libc-bin package."
+    exit 1
+fi
+# The binary must come from a trusted download: ldd is not safe for untrusted
+# executables. Collect loader errors as well as libraries marked 'not found'.
+if libraries=$(ldd "$binary" 2>&1); then
+    ldd_ok=1
+else
+    ldd_ok=0
+fi
+if [ "$ldd_ok" -ne 1 ] || printf '%s\n' "$libraries" | grep -q 'not found'; then
+    advice="Install the missing libraries using your distribution's package manager, then try again. If WebKitGTK 4.1 is missing on Debian 12 or 13, run:
+sudo apt install libwebkit2gtk-4.1-0"
+    show_error "SSHBoss cannot load its required libraries or this system is incompatible.
+
+$advice
+
+Details:
+$libraries"
+    exit 1
+fi
+exec "$binary" "$@"

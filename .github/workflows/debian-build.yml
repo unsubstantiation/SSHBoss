@@ -339,13 +339,13 @@ jobs:
           echo "Rust cache exact match (a non-match may still restore a compatible cache): ${{ steps.rust_cache.outputs.cache-hit }}"
       - name: Build and test the portable executable on Debian
         run: cargo xtask run-cargo-ci bash .github/scripts/debian-portable-build.sh
-      # The staging artifact is downloadable but is not the final raw artifact. The
+      # The staging artifact is downloadable but is not the final bundle. The
       # publication job below still requires both this job and the .deb checks.
       - name: Stage the tested portable executable
         uses: actions/upload-artifact@v7
         with:
           name: debian-portable-staging
-          path: target/release/sshboss-gui
+          path: target/release/sshboss-linux-portable.tar.gz
           if-no-files-found: error
           archive: true
           retention-days: 1
@@ -361,10 +361,10 @@ jobs:
         with:
           name: debian-portable-staging
           path: target/release
-      - name: Upload the portable Linux executable
+      - name: Upload the portable Linux bundle
         uses: actions/upload-artifact@v7
         with:
-          path: target/release/sshboss-gui
+          path: target/release/sshboss-linux-portable.tar.gz
           if-no-files-found: error
           archive: false
           retention-days: 14

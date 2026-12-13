@@ -18,8 +18,21 @@ if ldd target/release/sshboss-gui | grep -F 'not found'; then
   exit 1
 fi
 
-# Exercise a real fresh vault next to a copied executable as an unprivileged
-# user. The test-only WebKit sandbox override is needed inside CI's container;
-# it is not set by the application or the packaged binary.
+# Package the launcher and the actual ELF together. The real executable remains
+# beside the vault; the launcher's filename is the one users double-click.
+mkdir -p target/portable-linux
+install -m 0755 packaging/linux/sshboss-gui target/portable-linux/sshboss-gui
+install -m 0755 target/release/sshboss-gui target/portable-linux/sshboss-gui.bin
+tar --sort=name --mtime="@${SOURCE_DATE_EPOCH}" --owner=0 --group=0 --numeric-owner \
+  -czf target/release/sshboss-linux-portable.tar.gz -C target/portable-linux \
+  sshboss-gui sshboss-gui.bin
+
+# Extract the actual deliverable and run its launcher as an unprivileged user.
+# In-place mode checks that the vault is created alongside the paired files.
 runuser -u nobody -- env HOME=/tmp TMPDIR=/tmp RUNNER_TEMP=/tmp WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 \
-  target/debug/sshboss-xtask desktop-container-gui-smoke target/release/sshboss-gui
+  sh -eu -c '
+    dir=$(mktemp -d /tmp/sshboss-bundle-smoke.XXXXXXXX)
+    trap "rm -rf \"\$dir\"" EXIT
+    tar -xzf "$1" -C "$dir"
+    "$2" desktop-container-gui-smoke "$dir/sshboss-gui" --in-place
+  ' sh "$(pwd)/target/release/sshboss-linux-portable.tar.gz" "$(pwd)/target/debug/sshboss-xtask"
