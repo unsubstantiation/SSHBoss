@@ -1,0 +1,85 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { JSDOM } from 'jsdom';
+import { createRemoteDesktopController, RdpServiceViewer } from '../dist/sshboss-core.mjs';
+
+const tick = () => new Promise(resolve => setTimeout(resolve, 15));
+function setup(api) {
+  const dom = new JSDOM(readFileSync(new URL('../web/index.html', import.meta.url), 'utf8'));
+  const doc = dom.window.document;
+  const $ = id => doc.getElementById(id);
+  const errors = [], painted = [];
+  dom.window.HTMLCanvasElement.prototype.getContext = () => ({
+    createImageData: (w, h) => ({data: new Uint8ClampedArray(w * h * 4)}),
+    putImageData: image => painted.push([...image.data]),
+  });
+  dom.window.SSHBossCore = {RdpServiceViewer};
+  const controller = createRemoteDesktopController({
+    $, t: key => key, state: {tabs: [{id: 7, name: 'test', session: {protocol: 'ssh', host: 'desktop.example'}}]},
+    hostCaps: () => ({platform: 'android'}), setScriptEditorValue() {}, getScriptEditorValue: () => '',
+    normalizeScriptText: text => text, utf8ToBase64: text => text, openTerminal: async () => true,
+    openModal: id => $(id).classList.add('open'), closeModal: id => $(id).classList.remove('open'),
+    toast: (message, isError) => { if (isError) errors.push(message); }, errorMessage: (message, fallback) => `${fallback}: ${message}`,
+    apiGet: api.get, apiPost: api.post, win: dom.window, doc,
+  });
+  $('remoteDesktopTab').innerHTML = '<option value="7">test</option>';
+  $('remoteDesktopKind').value = 'rdp';
+  $('remoteDesktopHost').value = '';
+  $('remoteDesktopPort').value = '3389';
+  return {dom, $, controller, errors, painted};
+}
+
+test('experimental RDP prompts for credentials, renders a frame and closes its own session', async () => {
+  const calls = []; let frame = true;
+  const api = {
+    async post(path, body) { calls.push([path, body]); return path === '/api/rdp/open' ? {success: true, generation: '3'} : {success: true}; },
+    async get() { if (!frame) return {success: true, frame: null}; frame = false; return {success: true, frame: {sequence: 1, width: 1, height: 1, offset: 0, total: 4, data: 'AQID/w==', complete: true}}; },
+  };
+  const s = setup(api);
+  s.$('remoteDesktopTunnel').checked = true;
+  s.controller.openBuiltinRdp();
+  assert.equal(s.$('rdpViewerModal').classList.contains('open'), true);
+  assert.equal(s.$('rdpViewerTarget').textContent, 'desktop.example:3389 · SSH');
+  s.$('rdpUsername').value = 'alice'; s.$('rdpPassword').value = 'private';
+  s.$('rdpDomain').value = 'CORP'; s.$('rdpCaPem').value = 'trusted CA';
+  const opening = s.controller.connectBuiltinRdp();
+  assert.equal(s.$('rdpPassword').value, '');
+  await opening; await tick();
+  assert.deepEqual(s.painted, [[1, 2, 3, 255]]);
+  assert.equal(s.$('rdpViewerStatus').textContent, 'RDP desktop');
+  const body = calls.find(([path]) => path === '/api/rdp/open')[1];
+  assert.equal(body.host, 'desktop.example'); assert.equal(body.via_ssh, true);
+  assert.equal(body.username, 'alice'); assert.equal(body.password, 'private');
+  assert.equal(body.domain, 'CORP'); assert.equal(body.ca_pem, 'trusted CA');
+  assert.equal(calls.some(([path]) => path === '/api/desktop/launch'), false);
+  s.controller.closeBuiltinRdp(); await tick();
+  assert.equal(s.$('rdpViewerModal').classList.contains('open'), false);
+  assert.equal(s.$('rdpCaPem').value, '');
+  assert.equal(calls.filter(([path]) => path === '/api/rdp/close').length, 1);
+  assert.deepEqual(s.errors, []); s.dom.window.close();
+});
+
+test('cancelling login clears the password and does not open a connection', () => {
+  const calls = [];
+  const s = setup({async post(path) { calls.push(path); }, async get() { throw new Error('unexpected'); }});
+  s.controller.openBuiltinRdp(); s.$('rdpPassword').value = 'private';
+  s.controller.closeBuiltinRdp();
+  assert.equal(s.$('rdpPassword').value, ''); assert.deepEqual(calls, []);
+  assert.equal(s.$('rdpViewerModal').classList.contains('open'), false); s.dom.window.close();
+});
+
+test('closing during connection cancels the matching attempt and ignores late success', async () => {
+  const calls = []; let finish;
+  const api = {
+    post(path, body) { calls.push([path, body]); return path === '/api/rdp/open' ? new Promise(resolve => { finish = resolve; }) : Promise.resolve({success: true, cancelled: true}); },
+    async get() { throw new Error('unexpected poll'); },
+  };
+  const s = setup(api); s.controller.openBuiltinRdp();
+  s.$('rdpUsername').value = 'alice'; s.$('rdpPassword').value = 'private';
+  const opening = s.controller.connectBuiltinRdp(); s.controller.closeBuiltinRdp();
+  finish({success: true, generation: '8'}); await opening; await tick();
+  assert.deepEqual(calls.map(([path]) => path), ['/api/rdp/open', '/api/rdp/cancel', '/api/rdp/close']);
+  assert.equal(calls[0][1].request_id, calls[1][1].request_id);
+  assert.equal(calls[2][1].generation, '8'); assert.deepEqual(s.errors, []); s.dom.window.close();
+});

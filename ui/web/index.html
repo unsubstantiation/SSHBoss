@@ -979,8 +979,39 @@
         <button class="btn" onclick="checkRemoteDesktop()">Check</button>
         <button class="btn" id="remoteDesktopTicketBtn" onclick="downloadRemoteDesktopTicket()">Download ticket</button>
         <button class="btn" id="remoteDesktopCloseTunnelBtn" style="display:none;" onclick="closeRemoteDesktopTunnel()">Close tunnel</button>
+        <button class="btn" id="remoteDesktopBuiltinRdpBtn" onclick="openBuiltinRdp()">Try built-in RDP (experimental)</button>
         <button class="btn btn-primary" onclick="launchRemoteDesktop()">Open desktop</button>
         <button class="btn" onclick="closeModal('remoteDesktopModal')">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Separate experimental path; the existing Open desktop action remains unchanged. -->
+  <div class="modal-overlay" id="rdpViewerModal" role="dialog" aria-modal="true" aria-label="Built-in RDP desktop">
+    <div class="modal-box x2go-viewer-box">
+      <div class="modal-header"><span>Built-in RDP (experimental)</span>
+        <button type="button" class="modal-close" onclick="closeBuiltinRdp()" aria-label="Close">&#10005;</button>
+      </div>
+      <div class="modal-body x2go-viewer-body">
+        <div class="hint" id="rdpViewerTarget"></div>
+        <div class="hint" id="rdpViewerStatus" role="status"></div>
+        <div id="rdpLoginFields">
+          <p class="hint">NLA and a verified server certificate are required. Passwords are used only for this connection and are not saved. Resize, clipboard, audio and drive sharing are not supported. Android software keyboard input is not yet supported.</p>
+          <div class="form-grid-2">
+            <div class="field-stack"><label for="rdpUsername">Username:</label><input id="rdpUsername" class="input-field" type="text" autocomplete="off"></div>
+            <div class="field-stack"><label for="rdpDomain">Domain (optional):</label><input id="rdpDomain" class="input-field" type="text" autocomplete="off"></div>
+            <div class="field-stack"><label for="rdpPassword">Password:</label><input id="rdpPassword" class="input-field" type="password" autocomplete="off"></div>
+          </div>
+          <details><summary>Additional CA certificate (optional)</summary>
+            <p class="hint">Paste a PEM CA certificate only if you trust it to authenticate this server. Hostname verification still applies.</p>
+            <textarea id="rdpCaPem" class="input-field" rows="5" spellcheck="false" autocomplete="off" aria-label="Additional RDP CA certificate"></textarea>
+          </details>
+        </div>
+        <div id="rdpSurface"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-primary" id="rdpConnectBtn" onclick="connectBuiltinRdp()">Connect</button>
+        <button class="btn" onclick="closeBuiltinRdp()">Close</button>
       </div>
     </div>
   </div>
@@ -6921,7 +6952,7 @@
     // Detached desktop terminal windows share index.html; never fire Commander shortcuts there.
     if ((document.body && document.body.classList.contains('terminal-only')) || terminalWindowId()) return;
     // Focused KDrive canvas owns keyboard shortcuts, including Escape.
-    if (event.target && event.target.closest && event.target.closest('#x2goSurface')) return;
+    if (event.target && event.target.closest && event.target.closest('#x2goSurface, #rdpSurface')) return;
     /* CodeMirror edits in a contenteditable div, not a textarea, so the
      * tag test alone is not enough: focus inside the editor counts as a
      * field too, or the pane shortcuts (Ctrl+A, arrows, Backspace, F2, ...)
@@ -6938,6 +6969,7 @@
       if ($('moshSetupModal') && $('moshSetupModal').classList.contains('open')) { closeModal('moshSetupModal'); return; }
       if ($('serverMonitorModal').classList.contains('open')) { closeServerMonitor(); return; }
       if ($('x2goViewerModal').classList.contains('open')) { closeX2GoViewer(); return; }
+      if ($('rdpViewerModal').classList.contains('open')) { closeBuiltinRdp(); return; }
       if (event.target && event.target.closest && event.target.closest('#terminalModal')) {
         return;
       }

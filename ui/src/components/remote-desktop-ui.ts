@@ -39,6 +39,16 @@ export interface RemoteDesktopTabLike {
 }
 
 export interface RemoteDesktopCoreGlobals {
+  RdpServiceViewer?: new (
+    surface: HTMLElement,
+    api: { get(path: string): Promise<unknown>; post(path: string, body: Record<string, unknown>): Promise<unknown> },
+    tab: number,
+    onError?: (error: Error) => void,
+    onFrame?: () => void,
+  ) => {
+    open(options: { tab: number; host: string; port: number; username: string; password: string; domain?: string; width: number; height: number; via_ssh: boolean; ca_pem?: string }): Promise<void>;
+    close(): void;
+  };
   androidDesktopViewerUri?(kind: string, endpoint: string, tunneled: boolean): string | null;
   ForegroundTransferBridge?: new () => {
     isRunning?: boolean;
@@ -182,6 +192,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     kind: string;
   } | null = null;
   let x2goViewerRun: X2GoViewerRun | null = null;
+  let rdpViewerRun: { tab: number; host: string; port: number; viaSsh: boolean; viewer: { close(): void } | null } | null = null;
 
   function isAndroidDesktopTunnelKeepaliveRunning(): boolean {
     return !!(androidDesktopTunnelKeepalive && androidDesktopTunnelKeepalive.isRunning);
@@ -274,6 +285,8 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     if (!el) return;
     const kind = $('remoteDesktopKind')?.value || 'rdp';
     const ticketBtn = $('remoteDesktopTicketBtn');
+    const rdpBtn = $('remoteDesktopBuiltinRdpBtn');
+    if (rdpBtn) rdpBtn.style.display = kind === 'rdp' ? 'inline-block' : 'none';
     if (ticketBtn) {
       ticketBtn.style.display = ['rdp', 'spice'].includes(kind) ? 'inline-block' : 'none';
     }
@@ -887,6 +900,78 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     }
   }
 
+  /** A separate opt-in; Open desktop continues to use the external viewer. */
+  function openBuiltinRdp(): void {
+    if (rdpViewerRun) { toast(t('Close the current RDP viewer first.'), true); return; }
+    if (($('remoteDesktopKind')?.value || '') !== 'rdp') return;
+    const tab = Number($('remoteDesktopTab')?.value);
+    const selected = (state.tabs || []).find(item => Number(item.id) === tab);
+    const host = ($('remoteDesktopHost')?.value || selected?.session?.host || '').trim();
+    const rawPort = $('remoteDesktopPort')?.value || '3389';
+    const port = Number(rawPort);
+    if (!Number.isSafeInteger(tab) || tab < 1 || !selected || !host || !/^[0-9]+$/.test(rawPort) || !Number.isInteger(port) || port < 1 || port > 65535) {
+      toast(t('Choose a session and a valid RDP host and port.'), true); return;
+    }
+    if (!getWin().SSHBossCore?.RdpServiceViewer || !getDoc().getElementById('rdpSurface')) {
+      toast(t('The built-in RDP viewer is unavailable.'), true); return;
+    }
+    rdpViewerRun = { tab, host, port, viaSsh: !!$('remoteDesktopTunnel')?.checked, viewer: null };
+    for (const id of ['rdpUsername', 'rdpPassword', 'rdpDomain', 'rdpCaPem']) { const field = $(id); if (field) field.value = ''; }
+    const target = $('rdpViewerTarget');
+    if (target) target.textContent = `${host}:${port}` + (rdpViewerRun.viaSsh ? ' · SSH' : ' · Direct');
+    const form = $('rdpLoginFields'); if (form) form.hidden = false;
+    const surface = $('rdpSurface'); if (surface) surface.innerHTML = '';
+    const status = $('rdpViewerStatus'); if (status) status.textContent = t('Enter RDP credentials.');
+    const connect = $('rdpConnectBtn'); if (connect) connect.hidden = false;
+    closeModal('remoteDesktopModal');
+    openModal('rdpViewerModal');
+  }
+
+  function closeBuiltinRdp(): void {
+    const run = rdpViewerRun;
+    rdpViewerRun = null;
+    const password = $('rdpPassword'); if (password) password.value = '';
+    const ca = $('rdpCaPem'); if (ca) ca.value = '';
+    run?.viewer?.close();
+    closeModal('rdpViewerModal');
+  }
+
+  async function connectBuiltinRdp(): Promise<void> {
+    const run = rdpViewerRun;
+    if (!run || run.viewer) return;
+    const username = ($('rdpUsername')?.value || '').trim();
+    const passwordField = $('rdpPassword');
+    const password = passwordField?.value || '';
+    const domain = ($('rdpDomain')?.value || '').trim();
+    const caPem = ($('rdpCaPem')?.value || '').trim();
+    if (!username || !password) { toast(t('Enter an RDP username and password.'), true); return; }
+    const surface = getDoc().getElementById('rdpSurface');
+    const Viewer = getWin().SSHBossCore?.RdpServiceViewer;
+    if (!surface || !Viewer) { closeBuiltinRdp(); toast(t('The built-in RDP viewer is unavailable.'), true); return; }
+    try {
+      const viewer = new Viewer(surface, { get: path => apiGet(path), post: (path, body) => apiPost(path, body) }, run.tab, error => {
+        if (rdpViewerRun !== run) return;
+        closeBuiltinRdp();
+        toast(errorMessage(error.message, t('The RDP viewer session ended.')), true);
+      }, () => {
+        if (rdpViewerRun !== run) return;
+        const status = $('rdpViewerStatus'); if (status) status.textContent = t('RDP desktop');
+      });
+      run.viewer = viewer;
+      if (passwordField) passwordField.value = '';
+      const form = $('rdpLoginFields'); if (form) form.hidden = true;
+      const connect = $('rdpConnectBtn'); if (connect) connect.hidden = true;
+      const status = $('rdpViewerStatus'); if (status) status.textContent = t('Connecting to RDP…');
+      await viewer.open({ tab: run.tab, host: run.host, port: run.port, username, password, domain: domain || undefined,
+        width: 1024, height: 768, via_ssh: run.viaSsh, ca_pem: caPem || undefined });
+      if (rdpViewerRun === run && status && status.textContent === t('Connecting to RDP…')) status.textContent = t('Connected. Waiting for the remote desktop…');
+    } catch (error) {
+      if (rdpViewerRun !== run) return;
+      closeBuiltinRdp();
+      toast(errorMessage(error instanceof Error ? error.message : '', t('Could not open the RDP viewer.')), true);
+    }
+  }
+
   function stopX2GoResize(run: X2GoViewerRun): void {
     run.resizeObserver?.disconnect();
     run.resizeObserver = null;
@@ -1294,6 +1379,9 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     refreshX2GoSessions,
     terminateSelectedX2GoSession,
     launchRemoteDesktop,
+    openBuiltinRdp,
+    connectBuiltinRdp,
+    closeBuiltinRdp,
     closeX2GoViewer,
     suspendX2GoViewer,
     fitX2GoViewer,

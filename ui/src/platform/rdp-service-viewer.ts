@@ -59,7 +59,8 @@ export class RdpServiceViewer implements RdpViewerTransport {
   private pending: { sequence: number; width: number; height: number; pixels: Uint8Array; offset: number } | null = null;
 
   constructor(container: HTMLElement, private readonly api: RdpServiceApi, private readonly tab: number,
-              private readonly onError?: (error: Error) => void) {
+              private readonly onError?: (error: Error) => void,
+              private readonly onFrame?: () => void) {
     if (!Number.isSafeInteger(tab) || tab < 1) throw new Error('Invalid RDP tab.');
     this.viewer = new RdpViewerSession(container, this, error => this.reportError(error));
   }
@@ -174,6 +175,7 @@ export class RdpServiceViewer implements RdpViewerTransport {
       this.pending = null;
       const complete: RdpDesktopFrame = { sequence, width, height, pixels: frame.pixels };
       this.viewer.receiveFrame(complete);
+      try { this.onFrame?.(); } catch { /* UI callbacks cannot stop frame processing */ }
     }
   }
 }

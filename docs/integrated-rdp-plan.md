@@ -3,10 +3,14 @@
 ## Goal and current state
 
 Provide an in-app RDP viewer on Linux, Windows and Android instead of handing
-RDP sessions to external applications. The existing RDP launcher is still the
-only implementation; this document does not claim that the viewer exists.
+RDP sessions to external applications. A separately selected experimental
+in-app path now exists, while the existing external launcher remains the default.
 Keep that launcher working until the integrated path has been implemented and
 verified. VNC, SPICE and X2Go are separate features and remain unchanged.
+
+The following progress notes describe the prototype as it evolved; earlier
+statements about components not yet being connected are historical. The
+experimental path has not been verified against a real RDP server or device.
 
 ## Design requirements
 
@@ -142,3 +146,10 @@ closing the tab. Attempts carry per-open random correlation IDs so delayed
 cancellation cannot stop a newer attempt. The client briefly retries a cancel
 that overtakes open; if IPC remains unavailable, the setup deadline and late
 successful-open cleanup remain the fallback. The launcher is still unchanged.
+
+The remote desktop dialog offers a separate **Try built-in RDP (experimental)**
+action. It prompts for per-connection credentials and an optional trusted CA,
+retains certificate and hostname verification, and leaves the original launch
+action unchanged. The viewer uses fixed 1024×768 geometry; resizing, clipboard,
+audio, drive redirection and Android software keyboard input are not supported.
+It must not replace the external viewer until the verification above is done.
