@@ -1,0 +1,104 @@
+import type { DesktopFrameRenderer } from './desktop-frame-renderer.js';
+import type { DesktopInputEvent } from './desktop-input.js';
+
+type Point = { x: number; y: number };
+
+/** One-finger touch acts as a left mouse button and supports dragging. */
+export class RdpTouchInput {
+  private readonly canvas: HTMLCanvasElement;
+  private readonly view: Window | null;
+  private activeId: number | null = null;
+  private lastPoint: Point | null = null;
+  private enabled = false;
+  private destroyed = false;
+  private readonly oldTouchAction: string;
+
+  constructor(private readonly renderer: DesktopFrameRenderer, private readonly send: (event: DesktopInputEvent) => void) {
+    this.canvas = renderer.element;
+    this.view = this.canvas.ownerDocument.defaultView;
+    this.oldTouchAction = this.canvas.style.touchAction;
+    this.canvas.style.touchAction = 'none';
+    this.canvas.addEventListener('touchstart', this.start, { passive: false });
+    this.canvas.addEventListener('touchmove', this.move, { passive: false });
+    this.canvas.addEventListener('touchend', this.end, { passive: false });
+    this.canvas.addEventListener('touchcancel', this.end, { passive: false });
+    this.canvas.addEventListener('blur', this.release);
+    this.view?.addEventListener('blur', this.release);
+  }
+
+  public setEnabled(enabled: boolean): void {
+    if (this.destroyed || this.enabled === enabled) return;
+    if (!enabled) this.release();
+    this.enabled = enabled;
+  }
+
+  public destroy(): void {
+    if (this.destroyed) return;
+    this.release();
+    this.enabled = false;
+    this.destroyed = true;
+    this.canvas.removeEventListener('touchstart', this.start);
+    this.canvas.removeEventListener('touchmove', this.move);
+    this.canvas.removeEventListener('touchend', this.end);
+    this.canvas.removeEventListener('touchcancel', this.end);
+    this.canvas.removeEventListener('blur', this.release);
+    this.view?.removeEventListener('blur', this.release);
+    this.canvas.style.touchAction = this.oldTouchAction;
+  }
+
+  private touch(list: TouchList, id: number): Touch | null {
+    for (let i = 0; i < list.length; i++) {
+      const touch = list[i];
+      if (touch && touch.identifier === id) return touch;
+    }
+    return null;
+  }
+
+  private readonly start = (event: TouchEvent): void => {
+    if (!this.enabled || this.destroyed) return;
+    // Ignore additional contacts while consuming them to avoid synthesizing a
+    // mouse click or accidentally changing the finger controlling a drag.
+    if (this.activeId !== null) { event.preventDefault(); return; }
+    const touch = event.changedTouches[0];
+    if (!touch) return;
+    const point = this.renderer.remotePoint(touch.clientX, touch.clientY);
+    if (!point) return;
+    this.canvas.focus();
+    if (this.canvas.ownerDocument.activeElement !== this.canvas) return;
+    this.activeId = touch.identifier;
+    this.lastPoint = point;
+    this.send({ type: 'button', down: true, button: 0, ...point });
+    event.preventDefault();
+  };
+
+  private readonly move = (event: TouchEvent): void => {
+    if (!this.enabled || this.activeId === null) return;
+    const touch = this.touch(event.changedTouches, this.activeId);
+    if (touch) {
+      const point = this.renderer.remotePoint(touch.clientX, touch.clientY, true);
+      if (point && (!this.lastPoint || point.x !== this.lastPoint.x || point.y !== this.lastPoint.y)) {
+        this.lastPoint = point;
+        this.send({ type: 'pointer', ...point });
+      }
+    }
+    event.preventDefault();
+  };
+
+  private readonly end = (event: TouchEvent): void => {
+    if (!this.enabled || this.activeId === null) return;
+    const touch = this.touch(event.changedTouches, this.activeId);
+    if (touch) {
+      this.lastPoint = this.renderer.remotePoint(touch.clientX, touch.clientY, true) ?? this.lastPoint;
+      this.release();
+    }
+    event.preventDefault();
+  };
+
+  private readonly release = (): void => {
+    if (this.activeId === null) return;
+    const point = this.lastPoint;
+    this.activeId = null;
+    this.lastPoint = null;
+    if (point) this.send({ type: 'button', down: false, button: 0, ...point });
+  };
+}

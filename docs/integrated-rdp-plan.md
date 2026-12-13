@@ -66,3 +66,7 @@ strictly verified TLS handshake. No dependency has been selected yet.
 The decoded-frame WebView surface and ordered input queue have been added as
 building blocks. They are not connected to a protocol backend or exposed as a
 working RDP viewer.
+
+A strict TLS upgrade helper now verifies the original server name and chain and
+extracts the verified certificate public key for CredSSP. It is not connected to
+an RDP connector yet.

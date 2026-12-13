@@ -71,3 +71,42 @@ test('a stalled backend cannot grow an unlimited input queue', async () => {
   assert.equal(s.closes, 1); assert.match(s.errors[0].message, /queue is full/);
   s.dom.window.close();
 });
+
+test('touch input sends one-finger taps and drags and releases a cancelled contact', async () => {
+  const s = setup();
+  s.viewer.element.getBoundingClientRect = () => ({left: 10, top: 20, right: 210, bottom: 120, width: 200, height: 100});
+  const touch = (type, entries) => {
+    const event = new s.dom.window.Event(type, {bubbles: true, cancelable: true});
+    Object.defineProperty(event, 'changedTouches', {value: entries.map(([identifier, clientX, clientY]) => ({identifier, clientX, clientY}))});
+    s.viewer.element.dispatchEvent(event);
+    return event;
+  };
+  assert.equal(touch('touchstart', [[1, 110, 70]]).defaultPrevented, false);
+  s.viewer.receiveFrame({sequence: 1, width: 400, height: 200, pixels: new Uint8Array(400 * 200 * 4)});
+  assert.equal(touch('touchstart', [[1, 110, 70]]).defaultPrevented, true);
+  touch('touchstart', [[2, 120, 80]]);
+  touch('touchmove', [[1, 500, -20]]);
+  touch('touchend', [[2, 120, 80]]);
+  touch('touchcancel', [[1, 500, -20]]);
+  await tick();
+  assert.deepEqual(s.events, [
+    {type: 'button', down: true, button: 0, x: 200, y: 100},
+    {type: 'pointer', x: 399, y: 0},
+    {type: 'button', down: false, button: 0, x: 399, y: 0},
+  ]);
+  s.viewer.close(); s.dom.window.close();
+});
+
+test('losing focus releases an active touch exactly once', async () => {
+  const s = setup();
+  s.viewer.element.getBoundingClientRect = () => ({left: 0, top: 0, right: 10, bottom: 10, width: 10, height: 10});
+  s.viewer.receiveFrame({sequence: 1, width: 1, height: 1, pixels: Uint8Array.of(0, 0, 0, 255)});
+  const start = new s.dom.window.Event('touchstart', {bubbles: true, cancelable: true});
+  Object.defineProperty(start, 'changedTouches', {value: [{identifier: 5, clientX: 5, clientY: 5}]});
+  s.viewer.element.dispatchEvent(start);
+  s.dom.window.dispatchEvent(new s.dom.window.Event('blur'));
+  s.dom.window.dispatchEvent(new s.dom.window.Event('blur'));
+  await tick();
+  assert.deepEqual(s.events.map(event => event.down), [true, false]);
+  s.viewer.close(); s.dom.window.close();
+});

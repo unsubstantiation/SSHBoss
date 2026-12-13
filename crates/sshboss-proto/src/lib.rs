@@ -27,6 +27,7 @@ pub mod kdrive_wire;
 pub mod listing;
 pub mod mosh;
 pub mod proxy;
+pub mod rdp_tls;
 pub mod remote_desktop;
 pub mod s3;
 pub mod scp;

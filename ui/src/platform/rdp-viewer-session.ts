@@ -1,5 +1,6 @@
 import { DesktopFrameRenderer } from './desktop-frame-renderer.js';
 import { DesktopInput, type DesktopInputEvent } from './desktop-input.js';
+import { RdpTouchInput } from './rdp-touch-input.js';
 
 /** A complete, decoded RGBA desktop image, produced by the RDP backend. */
 export interface RdpDesktopFrame {
@@ -28,6 +29,7 @@ const MAX_PIXELS = 16_777_216;
 export class RdpViewerSession {
   private readonly renderer: DesktopFrameRenderer;
   private readonly input: DesktopInput;
+  private readonly touchInput: RdpTouchInput;
   private inputChain: Promise<void> = Promise.resolve();
   private pendingInput = 0;
   private closed = false;
@@ -35,9 +37,11 @@ export class RdpViewerSession {
   constructor(container: HTMLElement, private readonly transport: RdpViewerTransport,
               private readonly onError?: (error: Error) => void) {
     this.renderer = new DesktopFrameRenderer(container);
-    this.input = new DesktopInput(this.renderer, event => {
+    const send = (event: DesktopInputEvent) => {
       if (!this.closed) void this.enqueue(() => this.transport.sendInput(event)).catch(() => {});
-    });
+    };
+    this.input = new DesktopInput(this.renderer, send);
+    this.touchInput = new RdpTouchInput(this.renderer, send);
   }
 
   public get element(): HTMLCanvasElement { return this.renderer.element; }
@@ -53,7 +57,10 @@ export class RdpViewerSession {
         sequence: frame.sequence, width: frame.width, height: frame.height, keyframe: true,
         rectangles: [{ x: 0, y: 0, width: frame.width, height: frame.height, pixels: frame.pixels }],
       });
-      if (result === 'painted') this.input.setEnabled(true);
+      if (result === 'painted') {
+        this.input.setEnabled(true);
+        this.touchInput.setEnabled(true);
+      }
     } catch (error) {
       this.fail(error);
       throw error;
@@ -75,6 +82,7 @@ export class RdpViewerSession {
     this.closed = true;
     // The transport must release remote input when it closes; queued input is
     // not sent after shutdown and must not keep the session alive.
+    this.touchInput.destroy();
     this.input.destroy();
     this.renderer.destroy();
     try { this.transport.close(); } catch { /* Cleanup is best effort. */ }
