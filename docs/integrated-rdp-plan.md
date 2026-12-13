@@ -89,3 +89,11 @@ versions exactly. Do not downgrade the existing SSH cryptography to force a
 resolution. Evaluate a compatible upstream release or a narrowly maintained,
 reviewed patch of the affected upstream crates, then regenerate the lockfile
 and run the full platform/security checks before integrating the connector.
+
+As of the dependency investigation, IronRDP upstream commit
+`0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f` specifies `picky` rc.31 and
+`sspi` 0.24; that published SSPI version also specifies rc.31. A Git-pinned
+upstream revision or a later published connector may therefore resolve this
+particular conflict, but neither has yet been resolved, audited, built or
+tested in SSHBoss. Its licensing, transitive dependencies, API, Android
+support and strict TLS integration still need verification.
