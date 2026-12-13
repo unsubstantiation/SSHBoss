@@ -18,14 +18,16 @@ if ldd target/release/sshboss-gui | grep -F 'not found'; then
   exit 1
 fi
 
-# Package the launcher and the actual ELF together. The real executable remains
-# beside the vault; the launcher's filename is the one users double-click.
-mkdir -p target/portable-linux
-install -m 0755 packaging/linux/sshboss-gui target/portable-linux/sshboss-gui
-install -m 0755 target/release/sshboss-gui target/portable-linux/sshboss-gui.bin
-tar --sort=name --mtime="@${SOURCE_DATE_EPOCH}" --owner=0 --group=0 --numeric-owner \
-  -czf target/release/sshboss-linux-portable.tar.gz -C target/portable-linux \
-  sshboss-gui sshboss-gui.bin
+# Both the archive and the app use the same commit-derived AKST build stamp.
+version=$(cargo xtask artifact-version)
+bundle="target/portable-linux/sshboss/sshboss"
+rm -rf target/portable-linux
+mkdir -p "$bundle"
+install -m 0755 packaging/linux/sshboss-gui "$bundle/sshboss-gui"
+install -m 0755 target/release/sshboss-gui "$bundle/sshboss-gui.bin"
+archive="$(pwd)/target/release/sshboss-debian-$version.zip"
+rm -f "$archive"
+(cd target/portable-linux && zip -X -q -r "$archive" sshboss)
 
 # Extract the actual deliverable and run its launcher as an unprivileged user.
 # In-place mode checks that the vault is created alongside the paired files.
@@ -33,6 +35,6 @@ runuser -u nobody -- env HOME=/tmp TMPDIR=/tmp RUNNER_TEMP=/tmp WEBKIT_DISABLE_S
   sh -eu -c '
     dir=$(mktemp -d /tmp/sshboss-bundle-smoke.XXXXXXXX)
     trap "rm -rf \"\$dir\"" EXIT
-    tar -xzf "$1" -C "$dir"
-    "$2" desktop-container-gui-smoke "$dir/sshboss-gui" --in-place
-  ' sh "$(pwd)/target/release/sshboss-linux-portable.tar.gz" "$(pwd)/target/debug/sshboss-xtask"
+    unzip -q "$1" -d "$dir"
+    "$2" desktop-container-gui-smoke "$dir/sshboss/sshboss/sshboss-gui" --in-place
+  ' sh "$archive" "$(pwd)/target/debug/sshboss-xtask"

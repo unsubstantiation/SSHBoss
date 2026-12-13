@@ -310,12 +310,14 @@ jobs:
     runs-on: ubuntu-24.04
     container: debian:bookworm
     timeout-minutes: 60
+    outputs:
+      archive-name: ${{ steps.bundle.outputs.name }}
     steps:
       - name: Install Debian build and GUI test dependencies
         run: |
           apt-get update -qq
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-            build-essential ca-certificates curl git pkg-config xz-utils \
+            build-essential ca-certificates curl git pkg-config xz-utils zip unzip \
             libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
             xvfb xdotool xauth openbox x11-utils dbus-x11 at-spi2-core libatk-adaptor
       - uses: actions/checkout@v7
@@ -339,13 +341,22 @@ jobs:
           echo "Rust cache exact match (a non-match may still restore a compatible cache): ${{ steps.rust_cache.outputs.cache-hit }}"
       - name: Build and test the portable executable on Debian
         run: cargo xtask run-cargo-ci bash .github/scripts/debian-portable-build.sh
+      - name: Identify the tested bundle
+        id: bundle
+        run: |
+          set -euo pipefail
+          export SOURCE_DATE_EPOCH="$(git -c safe.directory="$PWD" show -s --format=%ct)"
+          [[ "${SOURCE_DATE_EPOCH}" =~ ^[1-9][0-9]*$ ]]
+          name="sshboss-debian-$(cargo xtask artifact-version).zip"
+          test -f "target/release/$name"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
       # The staging artifact is downloadable but is not the final bundle. The
       # publication job below still requires both this job and the .deb checks.
       - name: Stage the tested portable executable
         uses: actions/upload-artifact@v7
         with:
           name: debian-portable-staging
-          path: target/release/sshboss-linux-portable.tar.gz
+          path: target/release/${{ steps.bundle.outputs.name }}
           if-no-files-found: error
           archive: true
           retention-days: 1
@@ -364,7 +375,7 @@ jobs:
       - name: Upload the portable Linux bundle
         uses: actions/upload-artifact@v7
         with:
-          path: target/release/sshboss-linux-portable.tar.gz
+          path: target/release/${{ needs.debian-portable.outputs.archive-name }}
           if-no-files-found: error
           archive: false
           retention-days: 14

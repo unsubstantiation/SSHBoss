@@ -298,10 +298,21 @@ jobs:
       - name: Verify release APK contents, package and signature
         run: cargo xtask run-cargo-ci cargo xtask verify-android-apk --build-type release
 
+      - name: Name the verified Android installer
+        id: package
+        run: |
+          set -euo pipefail
+          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct)"
+          [[ "${SOURCE_DATE_EPOCH}" =~ ^[1-9][0-9]*$ ]]
+          name="sshboss-android-$(cargo xtask artifact-version).apk"
+          mkdir -p android-public
+          cp android-artifacts/sshboss-android-release.apk "android-public/$name"
+          echo "path=android-public/$name" >> "$GITHUB_OUTPUT"
+
       - uses: actions/upload-artifact@v7
         id: release-apk
         with:
-          path: android-artifacts/sshboss-android-release.apk
+          path: ${{ steps.package.outputs.path }}
           if-no-files-found: error
           archive: false
           retention-days: 14

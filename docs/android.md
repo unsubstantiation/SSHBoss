@@ -210,8 +210,8 @@ cargo xtask tauri android build --ci --debug --apk --target aarch64 x86_64 --fea
 The Android GitHub Actions workflow runs on every push to `master` - and by
 hand, from the Actions tab or `gh workflow run "Android build" --ref <branch>`,
 which is how a branch is built before it is merged - and builds, verifies and
-uploads `android-artifacts/sshboss-android-release.apk` directly as an
-unarchived artifact named `sshboss-android-release.apk`, and creates no release;
+uploads the verified signed APK as an unarchived artifact named
+`sshboss-android-YYYY-MM-DD-HH-MM.apk`, and creates no release;
 releases are managed by hand. It then builds an x86-64 debug APK, exercises
 the WebView, Rust IPC and WebDAV transfers on an emulator through the debug
 build's DevTools endpoint, and finally installs the release APK itself with

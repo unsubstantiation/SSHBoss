@@ -171,10 +171,25 @@ jobs:
         shell: bash
         run: cargo xtask run-cargo-ci cargo xtask windows-url-smoke --binary target/release/sshboss-gui.exe
 
+      - name: Package the portable application
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct)"
+          [[ "${SOURCE_DATE_EPOCH}" =~ ^[1-9][0-9]*$ ]]
+          version=$(cargo xtask artifact-version)
+          name="sshboss-windows-$version.zip"
+          mkdir -p target/windows-portable/sshboss/sshboss
+          cp target/release/sshboss-gui.exe target/windows-portable/sshboss/sshboss/
+          rm -f "target/release/$name"
+          (cd target/windows-portable && 7z a -tzip "../release/$name" sshboss)
+          echo "path=target/release/$name" >> "$GITHUB_OUTPUT"
+
       - name: Upload the portable application
         uses: actions/upload-artifact@v7
         with:
-          path: target/release/sshboss-gui.exe
+          path: ${{ steps.package.outputs.path }}
           if-no-files-found: error
           archive: false
           retention-days: 14
