@@ -116,3 +116,7 @@ A per-viewer input translator now maps physical browser keys, mouse buttons
 and wheel events to bounded RDP fast-path input, and can release held input on
 focus loss. This remains disconnected from the application and has not been
 verified against a real server or mobile keyboard.
+
+A bounded, in-process RDP bridge prototype now serializes packet processing
+and input, limits queued frames and events, and closes an abandoned viewer. It
+is not registered with the service, exposed over IPC, or wired to tab lifecycle.

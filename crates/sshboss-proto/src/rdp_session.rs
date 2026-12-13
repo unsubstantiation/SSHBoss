@@ -3,6 +3,7 @@
 //! This is an in-process primitive, not a service endpoint or viewer. The
 //! owner must serialize access, bound queues, and close it with the owning tab.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use ironrdp_graphics::image_processing::PixelFormat;
@@ -19,6 +20,7 @@ use crate::ProtoError;
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_INPUT_BATCH: usize = 64;
+static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
 /// A complete opaque RGBA framebuffer; contents are sensitive remote data.
 /// Owners must not log or retain frames after their viewer closes.
@@ -36,6 +38,15 @@ pub enum RdpUpdate {
     Closed,
 }
 
+/// A complete packet removed from one session's input stream. It must be
+/// processed by that same session before reading another packet.
+pub struct RdpPacket {
+    owner: u64,
+    action: ironrdp_pdu::Action,
+    bytes: bytes::BytesMut,
+    received_at: Option<ironrdp_connector::MonotonicInstant>,
+}
+
 pub struct RdpSession {
     framed: MovableTokioFramed<TlsStream<RdpStream>>,
     stage: ActiveStage,
@@ -43,6 +54,8 @@ pub struct RdpSession {
     fastpath_input: bool,
     sequence: u64,
     healthy: bool,
+    packet_pending: bool,
+    id: u64,
 }
 
 impl RdpSession {
@@ -63,25 +76,47 @@ impl RdpSession {
             enable_server_pointer: result.enable_server_pointer,
             pointer_software_rendering: result.pointer_software_rendering,
         }.build();
-        Self { framed, stage, image, fastpath_input, sequence: 0, healthy: true }
+        Self { framed, stage, image, fastpath_input, sequence: 0, healthy: true, packet_pending: false,
+               id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed) }
     }
 
-    /// Process one server packet. Reading is cancellation-safe, permitting an
-    /// owner to select between incoming frames and input. If a response write
-    /// is cancelled or fails, this session becomes unusable and must be dropped.
-    pub async fn next(&mut self) -> Result<RdpUpdate, ProtoError> {
+    /// Read one complete packet. This operation is cancellation-safe; an actor
+    /// may select it against queued input without cancelling response writes.
+    /// Process the returned packet before sending input or reading another.
+    pub async fn read_packet(&mut self) -> Result<RdpPacket, ProtoError> {
         self.ensure_healthy()?;
-        let (action, packet) = match self.framed.read_pdu().await {
+        if self.packet_pending { return Err(error("A previous RDP packet has not been processed.")); }
+        let (action, bytes) = match self.framed.read_pdu().await {
             Ok(value) => value,
             Err(_) => { self.healthy = false; return Err(error("RDP connection closed while reading.")); }
         };
+        self.packet_pending = true;
+        Ok(RdpPacket { owner: self.id, action, bytes, received_at: self.framed.last_read_at() })
+    }
+
+    /// Process a packet read by this session, including mandatory protocol
+    /// responses. Cancelling or failing a response write poisons the session.
+    pub async fn process_packet(&mut self, packet: RdpPacket) -> Result<RdpUpdate, ProtoError> {
+        self.ensure_healthy()?;
+        if !self.packet_pending || packet.owner != self.id {
+            self.healthy = false;
+            return Err(error("RDP packet does not belong to this session."));
+        }
+        self.packet_pending = false;
         self.healthy = false;
-        let outputs = self.stage.process(&mut self.image, action, &packet, self.framed.last_read_at())
+        let outputs = self.stage.process(&mut self.image, packet.action, &packet.bytes, packet.received_at)
             .map_err(|_| error("Invalid or unsupported RDP graphics packet."))?;
         if self.stage.take_bitmap_recovery_request() {
             return Err(error("RDP graphics recovery is not supported."));
         }
         self.handle_outputs(outputs).await
+    }
+
+    /// Process one packet without multiplexing; do not select this whole
+    /// future against input because response writes are not cancellation-safe.
+    pub async fn next(&mut self) -> Result<RdpUpdate, ProtoError> {
+        let packet = self.read_packet().await?;
+        self.process_packet(packet).await
     }
 
     /// Encode already-validated RDP input. The caller must translate and check
@@ -90,6 +125,7 @@ impl RdpSession {
     /// fallback is not yet implemented. Cancelling a write poisons the session.
     pub async fn send_input(&mut self, events: &[FastPathInputEvent]) -> Result<RdpUpdate, ProtoError> {
         self.ensure_healthy()?;
+        if self.packet_pending { return Err(error("A previous RDP packet has not been processed.")); }
         if !self.fastpath_input { return Err(error("Server does not support fast-path RDP input.")); }
         if events.len() > MAX_INPUT_BATCH { return Err(error("RDP input batch is too large.")); }
         self.healthy = false;
@@ -106,8 +142,22 @@ impl RdpSession {
         value: &serde_json::Value,
     ) -> Result<RdpUpdate, ProtoError> {
         self.ensure_healthy()?;
+        if self.packet_pending { return Err(error("A previous RDP packet has not been processed.")); }
         if !self.fastpath_input { return Err(error("Server does not support fast-path RDP input.")); }
         let events = translator.translate_json(value, self.image.width(), self.image.height())?;
+        self.send_input(&events).await
+    }
+
+    /// Translate a previously parsed event, without retaining arbitrary JSON.
+    pub async fn send_desktop_event(
+        &mut self,
+        translator: &mut crate::rdp_input::RdpInputTranslator,
+        value: &crate::kdrive_input::DesktopInputEvent,
+    ) -> Result<RdpUpdate, ProtoError> {
+        self.ensure_healthy()?;
+        if self.packet_pending { return Err(error("A previous RDP packet has not been processed.")); }
+        if !self.fastpath_input { return Err(error("Server does not support fast-path RDP input.")); }
+        let events = translator.translate(value, self.image.width(), self.image.height())?;
         self.send_input(&events).await
     }
 
@@ -118,6 +168,7 @@ impl RdpSession {
         translator: &mut crate::rdp_input::RdpInputTranslator,
     ) -> Result<(), ProtoError> {
         self.ensure_healthy()?;
+        if self.packet_pending { return Err(error("A previous RDP packet has not been processed.")); }
         if !self.fastpath_input { return Err(error("Server does not support fast-path RDP input.")); }
         let events = translator.release_all();
         for batch in events.chunks(MAX_INPUT_BATCH) { self.send_input(batch).await?; }

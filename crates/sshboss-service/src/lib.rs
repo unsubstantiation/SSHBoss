@@ -41,6 +41,7 @@ pub mod commander_logic;
 pub mod monitor;
 pub mod ops;
 pub mod queue;
+pub mod rdp_bridge;
 pub mod share_export;
 pub mod tabs;
 pub mod terminal_bridge;

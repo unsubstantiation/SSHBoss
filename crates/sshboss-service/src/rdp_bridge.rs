@@ -1,0 +1,283 @@
+//! Bounded in-process actor for an already authenticated RDP connection.
+//!
+//! Not routed to the WebView yet. A service owner must bind it to an
+//! authenticated tab and a viewer generation, and close it on tab shutdown.
+
+use std::future::Future;
+use std::time::Duration;
+
+use serde_json::Value;
+use sshboss_proto::kdrive_input::DesktopInputEvent;
+use sshboss_proto::rdp_input::RdpInputTranslator;
+use sshboss_proto::rdp_session::{RdpFrame, RdpPacket, RdpSession, RdpUpdate};
+use sshboss_proto::ProtoError;
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
+
+const INPUT_QUEUE: usize = 64;
+const OUTPUT_QUEUE: usize = 1;
+const VIEWER_LEASE: Duration = Duration::from_secs(60);
+
+enum Command {
+    Input(DesktopInputEvent, oneshot::Sender<Result<(), &'static str>>),
+    Release(oneshot::Sender<Result<(), &'static str>>),
+}
+
+// Keeping packet reads separate from response writes is essential: the read
+// is cancellation-safe in select!, while a partially written response is not.
+trait SessionDriver: Send + 'static {
+    type Packet: Send;
+    fn read(&mut self) -> impl Future<Output = Result<Self::Packet, ProtoError>> + Send;
+    fn process(&mut self, packet: Self::Packet) -> impl Future<Output = Result<RdpUpdate, ProtoError>> + Send;
+    fn input(&mut self, translator: &mut RdpInputTranslator, event: &DesktopInputEvent)
+        -> impl Future<Output = Result<RdpUpdate, ProtoError>> + Send;
+    fn release(&mut self, translator: &mut RdpInputTranslator) -> impl Future<Output = Result<(), ProtoError>> + Send;
+}
+
+impl SessionDriver for RdpSession {
+    type Packet = RdpPacket;
+    async fn read(&mut self) -> Result<RdpPacket, ProtoError> { self.read_packet().await }
+    async fn process(&mut self, packet: RdpPacket) -> Result<RdpUpdate, ProtoError> { self.process_packet(packet).await }
+    async fn input(&mut self, translator: &mut RdpInputTranslator, event: &DesktopInputEvent) -> Result<RdpUpdate, ProtoError> {
+        self.send_desktop_event(translator, event).await
+    }
+    async fn release(&mut self, translator: &mut RdpInputTranslator) -> Result<(), ProtoError> {
+        self.release_desktop_input(translator).await
+    }
+}
+
+/// One bridge and its frame receiver belong to exactly one viewer. Frame data
+/// is sensitive and must never be logged or exposed to another viewer.
+pub struct RdpBridge {
+    commands: mpsc::Sender<Command>,
+    frames: mpsc::Receiver<RdpFrame>,
+    stop: watch::Sender<bool>,
+    lease: watch::Sender<Instant>,
+    task: Option<JoinHandle<()>>,
+}
+
+impl RdpBridge {
+    pub fn start(session: RdpSession) -> Self { Self::spawn(session, VIEWER_LEASE) }
+
+    fn spawn<S: SessionDriver>(session: S, lease_duration: Duration) -> Self {
+        let (commands, input) = mpsc::channel(INPUT_QUEUE);
+        let (output, frames) = mpsc::channel(OUTPUT_QUEUE);
+        let (stop, stop_rx) = watch::channel(false);
+        let (lease, lease_rx) = watch::channel(Instant::now());
+        let task = tokio::spawn(run(session, input, output, stop_rx, lease_rx, lease_duration));
+        Self { commands, frames, stop, lease, task: Some(task) }
+    }
+
+    fn touch(&self) { self.lease.send_replace(Instant::now()); }
+
+    /// Nonblocking poll renews the viewer lease. A full image replaces no
+    /// earlier delta: consumers can render each frame independently.
+    pub fn poll(&mut self) -> Result<Option<RdpFrame>, &'static str> {
+        self.touch();
+        match self.frames.try_recv() {
+            Ok(frame) => Ok(Some(frame)),
+            Err(mpsc::error::TryRecvError::Empty) => Ok(None),
+            Err(mpsc::error::TryRecvError::Disconnected) => Err("RDP viewer is closed."),
+        }
+    }
+
+    /// Successful completion confirms the event was written, not that the
+    /// remote application processed it. An overflow closes the whole viewer so
+    /// key releases cannot be silently lost.
+    pub async fn send_input(&self, value: &Value) -> Result<(), &'static str> {
+        let event = DesktopInputEvent::from_json(value).map_err(|_| "Invalid RDP input event.")?;
+        self.touch();
+        let (reply, result) = oneshot::channel();
+        self.enqueue(Command::Input(event, reply))?;
+        result.await.map_err(|_| "RDP viewer is closed.")?
+    }
+
+    pub async fn release_input(&self) -> Result<(), &'static str> {
+        self.touch();
+        let (reply, result) = oneshot::channel();
+        self.enqueue(Command::Release(reply))?;
+        result.await.map_err(|_| "RDP viewer is closed.")?
+    }
+
+    fn enqueue(&self, command: Command) -> Result<(), &'static str> {
+        match self.commands.try_send(command) {
+            Ok(()) => Ok(()),
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                self.stop.send_replace(true);
+                Err("RDP input queue is full; the viewer was closed.")
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => Err("RDP viewer is closed."),
+        }
+    }
+
+    pub fn is_finished(&self) -> bool { self.task.as_ref().is_none_or(JoinHandle::is_finished) }
+
+    /// Stop the actor and drop its connection. The stop signal survives
+    /// cancellation of this waiting future.
+    pub async fn close(mut self) {
+        self.stop.send_replace(true);
+        if let Some(task) = self.task.take() { let _ = task.await; }
+    }
+}
+
+impl Drop for RdpBridge {
+    fn drop(&mut self) { self.stop.send_replace(true); }
+}
+
+fn consume_update(update: RdpUpdate, pending: &mut Option<RdpFrame>) -> bool {
+    match update {
+        // Each frame is complete; replacing an undelivered frame is safe.
+        RdpUpdate::Frame(frame) => { *pending = Some(frame); true }
+        RdpUpdate::NoFrame => true,
+        RdpUpdate::Closed => false,
+    }
+}
+
+async fn command<S: SessionDriver>(session: &mut S, translator: &mut RdpInputTranslator,
+                                  command: Command, pending: &mut Option<RdpFrame>) -> bool {
+    match command {
+        Command::Input(event, reply) => {
+            match session.input(translator, &event).await {
+                Ok(update) => {
+                    let keep = consume_update(update, pending);
+                    let _ = reply.send(if keep { Ok(()) } else { Err("RDP viewer is closed.") });
+                    keep
+                }
+                Err(_) => { let _ = reply.send(Err("RDP input failed; the viewer was closed.")); false }
+            }
+        }
+        Command::Release(reply) => {
+            let ok = session.release(translator).await.is_ok();
+            let _ = reply.send(if ok { Ok(()) } else { Err("RDP input release failed; the viewer was closed.") });
+            ok
+        }
+    }
+}
+
+async fn run<S: SessionDriver>(mut session: S, mut commands: mpsc::Receiver<Command>, output: mpsc::Sender<RdpFrame>,
+                               mut stop: watch::Receiver<bool>, mut lease: watch::Receiver<Instant>, lease_duration: Duration) {
+    let mut translator = RdpInputTranslator::default();
+    let mut pending = None;
+    let mut deadline = *lease.borrow_and_update() + lease_duration;
+    loop {
+        if pending.is_some() {
+            // At most one queued frame and one pending full frame. While the
+            // viewer is behind, keep accepting input but stop reading the server.
+            tokio::select! {
+                permit = output.reserve() => match permit {
+                    Ok(permit) => permit.send(pending.take().expect("pending frame")),
+                    Err(_) => break,
+                },
+                value = commands.recv() => match value {
+                    Some(value) => if !command(&mut session, &mut translator, value, &mut pending).await { break; },
+                    None => break,
+                },
+                changed = stop.changed() => if changed.is_err() || *stop.borrow_and_update() { break; },
+                changed = lease.changed() => if changed.is_err() { break; } else { deadline = *lease.borrow_and_update() + lease_duration; },
+                _ = tokio::time::sleep_until(deadline) => {
+                    deadline = *lease.borrow_and_update() + lease_duration;
+                    if Instant::now() >= deadline { break; }
+                },
+            }
+        } else {
+            tokio::select! {
+                packet = session.read() => {
+                    let Ok(packet) = packet else { break; };
+                    match session.process(packet).await {
+                        Ok(update) => if !consume_update(update, &mut pending) { break; },
+                        Err(_) => break,
+                    }
+                },
+                value = commands.recv() => match value {
+                    Some(value) => if !command(&mut session, &mut translator, value, &mut pending).await { break; },
+                    None => break,
+                },
+                _ = output.closed() => break,
+                changed = stop.changed() => if changed.is_err() || *stop.borrow_and_update() { break; },
+                changed = lease.changed() => if changed.is_err() { break; } else { deadline = *lease.borrow_and_update() + lease_duration; },
+                _ = tokio::time::sleep_until(deadline) => {
+                    deadline = *lease.borrow_and_update() + lease_duration;
+                    if Instant::now() >= deadline { break; }
+                },
+            }
+        }
+    }
+    // Dropping session closes the TLS stream and owned SSH channel. Pending
+    // requests fail when their oneshot senders are dropped.
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    struct Fixture {
+        updates: mpsc::Receiver<u64>,
+        activity: mpsc::UnboundedSender<&'static str>,
+        dropped: Option<oneshot::Sender<()>>,
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) { if let Some(tx) = self.dropped.take() { let _ = tx.send(()); } }
+    }
+    impl SessionDriver for Fixture {
+        type Packet = u64;
+        async fn read(&mut self) -> Result<u64, ProtoError> {
+            self.updates.recv().await.ok_or_else(|| ProtoError::Transport("closed".into()))
+        }
+        async fn process(&mut self, packet: u64) -> Result<RdpUpdate, ProtoError> {
+            Ok(RdpUpdate::Frame(RdpFrame { sequence: packet, width: 1, height: 1, pixels: vec![1, 2, 3, 255] }))
+        }
+        async fn input(&mut self, _: &mut RdpInputTranslator, _: &DesktopInputEvent) -> Result<RdpUpdate, ProtoError> {
+            let _ = self.activity.send("input");
+            Ok(RdpUpdate::NoFrame)
+        }
+        async fn release(&mut self, _: &mut RdpInputTranslator) -> Result<(), ProtoError> {
+            let _ = self.activity.send("release");
+            Ok(())
+        }
+    }
+
+    fn fixture() -> (Fixture, mpsc::Sender<u64>, mpsc::UnboundedReceiver<&'static str>, oneshot::Receiver<()>) {
+        let (tx, updates) = mpsc::channel(4);
+        let (activity, rx) = mpsc::unbounded_channel();
+        let (dropped, drop_rx) = oneshot::channel();
+        (Fixture { updates, activity, dropped: Some(dropped) }, tx, rx, drop_rx)
+    }
+
+    #[tokio::test]
+    async fn bridge_delivers_frames_orders_input_and_closes_the_connection() {
+        let (session, updates, mut activity, dropped) = fixture();
+        let mut bridge = RdpBridge::spawn(session, Duration::from_secs(5));
+        updates.send(7).await.unwrap();
+        let frame = tokio::time::timeout(Duration::from_secs(2), bridge.frames.recv()).await.unwrap().unwrap();
+        assert_eq!(frame.sequence, 7);
+        assert_eq!(frame.pixels, [1, 2, 3, 255]);
+        bridge.send_input(&json!({"type":"key", "code":"KeyA", "down":true})).await.unwrap();
+        bridge.release_input().await.unwrap();
+        assert_eq!(activity.recv().await, Some("input"));
+        assert_eq!(activity.recv().await, Some("release"));
+        bridge.close().await;
+        tokio::time::timeout(Duration::from_secs(2), dropped).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn overflowing_input_closes_the_bridge_instead_of_losing_releases() {
+        let (session, _updates, _activity, dropped) = fixture();
+        let bridge = RdpBridge::spawn(session, Duration::from_secs(5));
+        for _ in 0..INPUT_QUEUE {
+            let (reply, _rx) = oneshot::channel();
+            assert!(bridge.enqueue(Command::Release(reply)).is_ok());
+        }
+        let (reply, _rx) = oneshot::channel();
+        assert!(bridge.enqueue(Command::Release(reply)).is_err());
+        tokio::time::timeout(Duration::from_secs(2), dropped).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn abandoned_viewer_expires_and_drops_the_connection() {
+        let (session, _updates, _activity, dropped) = fixture();
+        let _bridge = RdpBridge::spawn(session, Duration::from_millis(50));
+        tokio::time::timeout(Duration::from_secs(2), dropped).await.unwrap().unwrap();
+    }
+}
