@@ -237,7 +237,7 @@ fn test_build_artifacts_are_uploaded_as_single_files() {
     let root = repo_root();
     let expected = [
         ("windows-build.yml", "target/release/sshboss-gui.exe"),
-        ("debian-build.yml", "target/release/sshboss-gui"),
+        ("debian-build.yml", "target/release/sshboss-linux-portable.tar.gz"),
         ("android-build.yml", "android-artifacts/sshboss-android-release.apk"),
     ];
     for (filename, artifact) in expected {
