@@ -37,17 +37,6 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@1.100.1
 
-      # Temporary development step: resolve the proposed RDP dependencies on
-      # the CI runner; removed as soon as the lockfile has been captured.
-      - name: Resolve proposed RDP dependencies
-        run: |
-          if ! cargo metadata --format-version 1 > /dev/null 2> /tmp/rdp-resolve.log; then
-            tail -n 12 /tmp/rdp-resolve.log | while IFS= read -r line; do echo "::error::$line"; done
-            exit 1
-          fi
-          gzip -c Cargo.lock | base64 -w 0 | fold -w 20000 | while IFS= read -r line; do echo "::notice::$line"; done
-
-
       - uses: Swatinem/rust-cache@v2
         with:
           key: pr-workspace

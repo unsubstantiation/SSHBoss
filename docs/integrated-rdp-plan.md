@@ -74,3 +74,18 @@ an RDP connector yet.
 A destination-bound direct or authenticated SSH stream primitive retains the
 original certificate identity, keeps the SSH connection alive and never falls
 back to direct TCP. It still needs to be wired into RDP negotiation.
+
+## Dependency resolution finding
+
+The published lower-level IronRDP releases cannot currently be added to this
+workspace unchanged. CI dependency resolution found that connector 0.10.0
+requires `picky` 7.0.0-rc.25, which pins a prerelease `ecdsa` incompatible
+with the workspace's stable elliptic-curve dependencies. Connector 0.12.0
+requires `picky` 7.0.0-rc.26, which pins prerelease `pkcs1` 0.8.0-rc.4,
+conflicting with the stable `pkcs1` 0.8 used by `russh`. Both constraints also
+come through their respective `sspi` releases. `picky` 7.0.0-rc.31 uses the
+stable RSA dependency, but those connector and SSPI releases pin older
+versions exactly. Do not downgrade the existing SSH cryptography to force a
+resolution. Evaluate a compatible upstream release or a narrowly maintained,
+reviewed patch of the affected upstream crates, then regenerate the lockfile
+and run the full platform/security checks before integrating the connector.
