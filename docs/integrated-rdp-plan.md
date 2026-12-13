@@ -44,10 +44,12 @@ client exposes input and framebuffer output to an embedding application. Its
 published WebAssembly frontend uses an RDCleanPath WebSocket proxy, so it is
 not a drop-in fit for the current in-process IPC-only application: introducing
 such a proxy would require an authenticated, destination-bound transport and a
-review of certificate handling and WebView policy. The upstream native client
-also documents compatibility-oriented certificate-validation defaults; any
-integration must configure strict validation explicitly and verify it in tests.
-No specific version or dependency has been selected yet.
+review of certificate handling and WebView policy. The published `ironrdp-client` 0.1.0 uses an upstream TLS path that accepts
+certificates without verification and exposes no strict-validation setting. It
+must not be integrated unchanged. A later upstream revision offers a strict
+policy, but its published availability and Android compatibility still need
+verification. Another option is a lower-level connector with an SSHBoss-owned,
+strictly verified TLS handshake. No dependency has been selected yet.
 
 ## Verification before replacing the existing launcher
 
@@ -60,3 +62,7 @@ No specific version or dependency has been selected yet.
    well as the emulator. Record client/server versions and limitations.
 5. Only switch the RDP entry points once the integrated viewer works; do not
    remove the existing launcher to conceal an incomplete replacement.
+
+The decoded-frame WebView surface and ordered input queue have been added as
+building blocks. They are not connected to a protocol backend or exposed as a
+working RDP viewer.

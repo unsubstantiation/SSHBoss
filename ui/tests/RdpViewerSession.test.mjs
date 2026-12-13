@@ -1,0 +1,73 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { JSDOM } from 'jsdom';
+import { RdpViewerSession } from '../dist/sshboss-core.mjs';
+
+const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+function setup() {
+  const dom = new JSDOM('<div id="viewer"></div>');
+  const frames = [], events = [], errors = [];
+  let closes = 0;
+  dom.window.HTMLCanvasElement.prototype.getContext = () => ({
+    createImageData: (width, height) => ({data: new Uint8ClampedArray(width * height * 4)}),
+    putImageData: image => frames.push([...image.data]),
+  });
+  const transport = {
+    async sendInput(event) { events.push(event); },
+    async resize(width, height) { events.push({type: 'resize', width, height}); },
+    close() { closes++; },
+  };
+  const viewer = new RdpViewerSession(dom.window.document.getElementById('viewer'), transport, error => errors.push(error));
+  const key = (type, code) => viewer.element.dispatchEvent(new dom.window.KeyboardEvent(type, {code, key: 'a', bubbles: true, cancelable: true}));
+  return {dom, viewer, transport, frames, events, errors, key, get closes() { return closes; }};
+}
+
+test('RDP surface paints decoded full frames and captures input only after a frame', async () => {
+  const s = setup();
+  s.viewer.element.focus(); s.key('keydown', 'KeyA'); await tick();
+  assert.equal(s.events.length, 0);
+  s.viewer.receiveFrame({sequence: 1, width: 1, height: 1, pixels: Uint8Array.of(2, 3, 4, 255)});
+  assert.deepEqual(s.frames, [[2, 3, 4, 255]]);
+  s.viewer.element.focus(); s.key('keydown', 'KeyA'); s.key('keyup', 'KeyA');
+  await s.viewer.resize(1280, 720);
+  assert.deepEqual(s.events.map(event => event.type), ['key', 'key', 'resize']);
+  assert.deepEqual(s.events.slice(0, 2).map(event => event.down), [true, false]);
+  s.viewer.close(); s.viewer.close();
+  assert.equal(s.closes, 1); assert.equal(s.dom.window.document.querySelector('canvas'), null);
+  s.dom.window.close();
+});
+
+test('older RDP full frames do not replace a newer screen', () => {
+  const s = setup();
+  s.viewer.receiveFrame({sequence: 3, width: 1, height: 1, pixels: Uint8Array.of(1, 2, 3, 255)});
+  s.viewer.receiveFrame({sequence: 2, width: 1, height: 1, pixels: Uint8Array.of(4, 5, 6, 255)});
+  assert.deepEqual(s.frames, [[1, 2, 3, 255]]);
+  s.viewer.close(); s.dom.window.close();
+});
+
+test('invalid framebuffer closes the RDP session rather than showing partial data', () => {
+  const s = setup();
+  assert.throws(() => s.viewer.receiveFrame({sequence: 1, width: 2, height: 1, pixels: Uint8Array.of(1)}));
+  assert.equal(s.frames.length, 0); assert.equal(s.closes, 1); assert.equal(s.errors.length, 1);
+  assert.throws(() => s.viewer.receiveFrame({sequence: 2, width: 1, height: 1, pixels: Uint8Array.of(0, 0, 0, 255)}), /closed/);
+  s.dom.window.close();
+});
+
+test('a failed input delivery closes the session and reports the error', async () => {
+  const s = setup();
+  s.transport.sendInput = async () => { throw new Error('connection lost'); };
+  s.viewer.receiveFrame({sequence: 1, width: 1, height: 1, pixels: Uint8Array.of(0, 0, 0, 255)});
+  s.viewer.element.focus(); s.key('keydown', 'KeyA'); await tick();
+  assert.equal(s.closes, 1); assert.equal(s.errors[0].message, 'connection lost');
+  s.dom.window.close();
+});
+
+test('a stalled backend cannot grow an unlimited input queue', async () => {
+  const s = setup();
+  s.transport.sendInput = () => new Promise(() => {});
+  s.viewer.receiveFrame({sequence: 1, width: 1, height: 1, pixels: Uint8Array.of(0, 0, 0, 255)});
+  s.viewer.element.focus();
+  for (let i = 0; i < 257; i++) s.key('keydown', 'KeyA');
+  assert.equal(s.closes, 1); assert.match(s.errors[0].message, /queue is full/);
+  s.dom.window.close();
+});
