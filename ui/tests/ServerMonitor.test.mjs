@@ -60,6 +60,9 @@ test('selection opens normal tabs, polls once at a time, and keeps remote names 
   assert.ok(s.root.textContent.includes('<img src=x onerror=alert(1)>'));
   const meters = [...s.root.querySelectorAll('[role=meter]')];
   assert.ok(meters.some(meter => meter.getAttribute('aria-valuenow') === '42'));
+  assert.ok(s.root.querySelector('.monitor-metrics .monitor-metric-cpu [role=meter]'));
+  assert.equal(s.root.querySelector('.monitor-card-header .monitor-badge').textContent, 'Live');
+  assert.equal(s.root.querySelector('.monitor-status').dataset.state, 'active');
   s.monitor.dispose();
 });
 
@@ -86,6 +89,7 @@ test('a failed host keeps its last good values visibly stale without hiding heal
   const cards = [...s.root.querySelectorAll('.monitor-card')];
   assert.equal(cards.length, 2);
   assert.ok(cards[0].classList.contains('monitor-stale'));
+  assert.equal(s.root.querySelector('.monitor-status').dataset.state, 'warning');
   assert.ok(cards[0].textContent.includes('Last successful sample'));
   assert.ok(cards[0].textContent.includes('42.0%'));
   assert.ok(!cards[1].classList.contains('monitor-stale'));
@@ -166,6 +170,7 @@ test('persisted settings, outage notices, beeps and recovery use the shared comp
   button(s.root, 'Monitor selected servers').click();
   await flush(); await flush();
   assert.ok(s.root.querySelector('.monitor-outage'));
+  assert.equal(s.root.querySelector('.monitor-status').dataset.state, 'alert');
   assert.ok(s.root.textContent.includes('Offline for 1m 1s'));
   assert.equal(beeps, 1);
   assert.ok(notices.some(([message, tone]) => tone === 'warn' && message.includes('offline')));

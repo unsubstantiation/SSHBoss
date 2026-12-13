@@ -1721,8 +1721,11 @@
 
   <div class="modal-overlay monitor-overlay" id="serverMonitorModal" role="dialog" aria-modal="true" aria-labelledby="serverMonitorTitle">
     <div class="modal-box monitor-box">
-      <div class="modal-header">
-        <span id="serverMonitorTitle">Server monitor</span>
+      <div class="modal-header monitor-header">
+        <div class="monitor-title-group">
+          <span class="monitor-title-icon" aria-hidden="true">▤</span>
+          <span id="serverMonitorTitle">Server monitor</span>
+        </div>
         <button type="button" class="btn tiny" onclick="closeServerMonitor()" aria-label="Close server monitor">✕</button>
       </div>
       <div class="modal-body monitor-body">
