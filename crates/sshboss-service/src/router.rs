@@ -352,7 +352,15 @@ impl CommanderService {
         if method == "POST" && raw_path == "/api/tabs/close" {
             if let Some(tab_id) = tabs::parse_tab_id_value(req.body.get("tab")) {
                 self.cancel_dial(tab_id);
+                let state = self.state.lock().expect("state mutex");
+                if !remote_edit_open_for_tab(&state, tab_id) {
+                    if let Some(cancel) = state.rdp_pending.get(&tab_id) { cancel.send_replace(true); }
+                }
             }
+        }
+        if method == "POST" && matches!(raw_path.as_str(), "/api/vault/lock" | "/api/vault/retry-lock") {
+            let state = self.state.lock().expect("state mutex");
+            for cancel in state.rdp_pending.values() { cancel.send_replace(true); }
         }
         let _exclusive;
         let _shared;

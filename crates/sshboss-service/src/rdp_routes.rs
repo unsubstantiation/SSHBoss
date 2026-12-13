@@ -94,8 +94,9 @@ impl CommanderService {
             negotiate(stream, config, ca.as_deref(), NEGOTIATE_TIMEOUT).await
         };
         let connection = tokio::select! {
-            result = connect => match result { Ok(value) => value, Err(error) => return api_error(400, error.to_string()) },
+            biased;
             _ = cancelled.changed() => return api_error(409, "The RDP connection was cancelled."),
+            result = connect => match result { Ok(value) => value, Err(error) => return api_error(400, error.to_string()) },
         };
         let actual = connection.result.desktop_size;
         if u32::from(actual.width) * u32::from(actual.height) > MAX_RDP_PIXELS {
@@ -105,7 +106,7 @@ impl CommanderService {
         let registration = {
             let mut state = self.state.lock().expect("state mutex");
             let still_pending = state.rdp_pending.get(&tab_id).is_some_and(|current| current.same_channel(&cancel));
-            if !still_pending || !state.tabs.contains_key(&tab_id) || state.rdp.contains_key(&tab_id) {
+            if *cancel.borrow() || !still_pending || !state.tabs.contains_key(&tab_id) || state.rdp.contains_key(&tab_id) {
                 Err(bridge)
             } else if let Some(next) = state.rdp_next_generation.checked_add(1) {
                 state.rdp_next_generation = next;
@@ -260,7 +261,7 @@ mod tests {
         let (mut peer, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept()).await.unwrap().unwrap();
         let mut hello = [0; 512];
         assert!(tokio::time::timeout(Duration::from_secs(5), peer.read(&mut hello)).await.unwrap().unwrap() > 0);
-        let closed = service.dispatch(req("POST", "/api/tabs/close", json!({"tab":7})));
+        let closed = service.dispatch_async(req("POST", "/api/tabs/close", json!({"tab":7}))).await;
         assert_eq!(closed.status, 200);
         let reply = tokio::time::timeout(Duration::from_secs(5), open).await.unwrap().unwrap();
         assert_eq!(reply.status, 409);
