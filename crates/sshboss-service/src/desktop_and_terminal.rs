@@ -1986,6 +1986,7 @@ impl CommanderService {
         // the installer so the UI can still prompt with cancel/install.
         use sshboss_proto::remote_desktop::{server_description, server_package_name, probe_command_for_kind, install_script_for_kind};
         let kind_str = body.get("kind").and_then(|v| v.as_str()).or_else(|| body.get("protocol").and_then(|v| v.as_str()));
+        let kind_explicit = kind_str.is_some_and(|s| !s.trim().is_empty());
         let host = body.get("host").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
         let tab_id = tabs::parse_tab_id_value(body.get("tab")).or_else(|| body.get("tabId").and_then(|v| v.as_u64())).or_else(|| body.get("via_tab").and_then(|v| v.as_u64()));
         let mut kind = match Self::parse_desktop_kind_str(kind_str) { Ok(kind) => kind, Err(error) => return api_error(400, error) };
@@ -1997,9 +1998,13 @@ impl CommanderService {
             if let Some(tab) = state.tabs.get(&tid) {
                 if let Some(spec) = tab.spec.as_ref() {
                     if spec.session.protocol.is_remote_desktop() {
-                        kind = sshboss_proto::remote_desktop::RemoteDesktopKind::from_scheme(spec.session.protocol).unwrap_or(kind);
+                        if !kind_explicit {
+                            kind = sshboss_proto::remote_desktop::RemoteDesktopKind::from_scheme(spec.session.protocol).unwrap_or(kind);
+                        }
                         if target_host.is_empty() { target_host = spec.session.host.clone(); }
-                        if target_port == 0 { target_port = if spec.session.port == 0 { spec.session.protocol.default_port() } else { spec.session.port }; }
+                        if target_port == 0 && sshboss_proto::remote_desktop::RemoteDesktopKind::from_scheme(spec.session.protocol) == Some(kind) {
+                            target_port = if spec.session.port == 0 { spec.session.protocol.default_port() } else { spec.session.port };
+                        }
                     } else if target_host.is_empty() {
                         target_host = spec.session.host.clone();
                         if target_port == 0 { target_port = if spec.session.port == 0 { 22 } else { spec.session.port }; }
@@ -2065,6 +2070,7 @@ impl CommanderService {
     pub(crate) async fn handle_desktop_check_async(&self, body: Value) -> ApiReply {
         use sshboss_proto::remote_desktop::{server_description, server_package_name, probe_command_for_kind, install_script_for_kind, RemoteDesktopKind};
         let kind_str = body.get("kind").and_then(|v| v.as_str()).or_else(|| body.get("protocol").and_then(|v| v.as_str()));
+        let kind_explicit = kind_str.is_some_and(|s| !s.trim().is_empty());
         let host = body.get("host").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
         let via_tab_raw = body.get("via_tab").cloned().or_else(|| body.get("tab").cloned());
         let tab_id = tabs::parse_tab_id_value(via_tab_raw.as_ref()).or_else(|| body.get("tabId").and_then(|v| v.as_u64()));
@@ -2080,10 +2086,17 @@ impl CommanderService {
             if let Some(tab) = state.tabs.get(&tid) {
                 if let Some(spec) = tab.spec.as_ref() {
                     if spec.session.protocol.is_remote_desktop() {
-                        configured_jump = spec.session.tunnel.as_ref().is_some_and(|tun| tun.enabled && !tun.host.trim().is_empty());
-                        kind = RemoteDesktopKind::from_scheme(spec.session.protocol).unwrap_or(kind);
+                        if !kind_explicit {
+                            kind = RemoteDesktopKind::from_scheme(spec.session.protocol).unwrap_or(kind);
+                        }
+                        let same_desktop_kind = RemoteDesktopKind::from_scheme(spec.session.protocol) == Some(kind);
+                        if same_desktop_kind {
+                            configured_jump = spec.session.tunnel.as_ref().is_some_and(|tun| tun.enabled && !tun.host.trim().is_empty());
+                        }
                         if target_host.is_empty() { target_host = spec.session.host.clone(); }
-                        if target_port == 0 { target_port = if spec.session.port == 0 { spec.session.protocol.default_port() } else { spec.session.port }; }
+                        if target_port == 0 && same_desktop_kind {
+                            target_port = if spec.session.port == 0 { spec.session.protocol.default_port() } else { spec.session.port };
+                        }
                     }
                 }
                 // If this tab itself is an SSH session, use it as via
@@ -2374,6 +2387,7 @@ impl CommanderService {
         // First, perform availability check via SSH if possible. If not available,
         // return the same prompt as /api/desktop/check so the UI can show cancel/install.
         let kind_str = body.get("kind").and_then(|v| v.as_str()).or_else(|| body.get("protocol").and_then(|v| v.as_str()));
+        let kind_explicit = kind_str.is_some_and(|s| !s.trim().is_empty());
         let mut target_host = body.get("host").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let tab_id = tabs::parse_tab_id_value(body.get("tab")).or_else(|| tabs::parse_tab_id_value(body.get("via_tab"))).or_else(|| body.get("tabId").and_then(|v| v.as_u64()));
         let mut kind = match Self::parse_desktop_kind_str(kind_str) { Ok(kind) => kind, Err(error) => return api_error(400, error) };
@@ -2394,10 +2408,14 @@ impl CommanderService {
             if let Some(tab) = state.tabs.get(&tid).cloned() {
                 if let Some(spec) = tab.spec.as_ref() {
                     if spec.session.protocol.is_remote_desktop() {
-                        kind = RemoteDesktopKind::from_scheme(spec.session.protocol).unwrap_or(kind);
+                        if !kind_explicit {
+                            kind = RemoteDesktopKind::from_scheme(spec.session.protocol).unwrap_or(kind);
+                        }
                         if target_host.is_empty() { target_host = spec.session.host.clone(); }
-                        if target_port == 0 { target_port = if spec.session.port == 0 { spec.session.protocol.default_port() } else { spec.session.port }; }
-                        desktop_tab_spec = Some(tab.clone());
+                        if RemoteDesktopKind::from_scheme(spec.session.protocol) == Some(kind) {
+                            if target_port == 0 { target_port = if spec.session.port == 0 { spec.session.protocol.default_port() } else { spec.session.port }; }
+                            desktop_tab_spec = Some(tab.clone());
+                        }
                     } else if target_host.is_empty() {
                         target_host = spec.session.host.clone();
                     }

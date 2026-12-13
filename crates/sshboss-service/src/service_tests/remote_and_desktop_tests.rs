@@ -303,6 +303,68 @@ async fn x2go_does_not_assume_ssh_port_means_server_installed() {
     assert!(install.payload["error"].as_str().unwrap_or("").contains("interactive terminal"));
 }
 
+#[tokio::test]
+async fn explicit_desktop_kind_is_preserved_across_remote_desktop_tabs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = CommanderService::new(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let rdp_session = Arc::new(MockSession::new());
+    let rdp_id = insert_remote_tab(&svc, rdp_session, &tmp.path().to_string_lossy());
+    let (rdp_spec, _) = tabs::parse_gui_session_spec(
+        &json!({"protocol": "rdp", "host": "127.0.0.1", "port": 3389}),
+        None,
+        tmp.path(),
+        svc.secret_vault.as_ref(),
+    )
+    .unwrap();
+    svc.state.lock().unwrap().tabs.get_mut(&rdp_id).unwrap().spec = Some(rdp_spec);
+
+    // Explicitly checking X2Go on an RDP tab must stay X2Go (which requires SSH)
+    // rather than silently clobbering kind to RDP.
+    let x2go_on_rdp = svc
+        .dispatch_async(ApiEnvelope {
+            method: "POST".into(),
+            path: "/api/desktop/check".into(),
+            body: json!({"tab": rdp_id, "kind": "x2go", "port": 22}),
+        })
+        .await;
+    assert_eq!(x2go_on_rdp.status, 400, "{}", x2go_on_rdp.payload);
+    assert!(x2go_on_rdp.payload["error"]
+        .as_str()
+        .unwrap_or("")
+        .contains("Connect an SSH session"));
+
+    // Sync check on an X2Go tab with explicit kind="rdp" must keep kind="rdp" and port=3389
+    // while omitting kind still defaults to the tab's X2Go protocol and port.
+    let x2go_session = Arc::new(MockSession::new());
+    let x2go_id = insert_remote_tab(&svc, x2go_session, &tmp.path().to_string_lossy());
+    let (x2go_spec, _) = tabs::parse_gui_session_spec(
+        &json!({"protocol": "x2go", "host": "127.0.0.1", "port": 2222}),
+        None,
+        tmp.path(),
+        svc.secret_vault.as_ref(),
+    )
+    .unwrap();
+    svc.state.lock().unwrap().tabs.get_mut(&x2go_id).unwrap().spec = Some(x2go_spec);
+
+    let default_sync = svc.dispatch(ApiEnvelope {
+        method: "POST".into(),
+        path: "/api/desktop/check".into(),
+        body: json!({"tab": x2go_id}),
+    });
+    assert_eq!(default_sync.status, 200, "{}", default_sync.payload);
+    assert_eq!(default_sync.payload["kind"], "x2go");
+    assert_eq!(default_sync.payload["port"], 2222);
+
+    let explicit_rdp_sync = svc.dispatch(ApiEnvelope {
+        method: "POST".into(),
+        path: "/api/desktop/check".into(),
+        body: json!({"tab": x2go_id, "kind": "rdp"}),
+    });
+    assert_eq!(explicit_rdp_sync.status, 200, "{}", explicit_rdp_sync.payload);
+    assert_eq!(explicit_rdp_sync.payload["kind"], "rdp");
+    assert_eq!(explicit_rdp_sync.payload["port"], 3389);
+}
+
 #[test]
 fn alternate_fallback_only_accepts_direct_transport_failures() {
     let mut spec = sshboss_engine::url_and_raw::ParsedSiteSpec::default();
