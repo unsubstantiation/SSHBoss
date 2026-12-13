@@ -236,9 +236,9 @@ fn test_each_workflow_has_a_job_that_runs_on_master_commits() {
 fn test_build_artifacts_are_uploaded_as_single_files() {
     let root = repo_root();
     let expected = [
-        ("windows-build.yml", "target/release/sshboss-gui.exe"),
-        ("debian-build.yml", "target/release/sshboss-linux-portable.tar.gz"),
-        ("android-build.yml", "android-artifacts/sshboss-android-release.apk"),
+        ("windows-build.yml", "${{ steps.package.outputs.path }}"),
+        ("debian-build.yml", "target/release/${{ needs.debian-portable.outputs.archive-name }}"),
+        ("android-build.yml", "${{ steps.package.outputs.path }}"),
     ];
     for (filename, artifact) in expected {
         let text =
@@ -277,9 +277,9 @@ fn test_build_artifacts_are_uploaded_as_single_files() {
             assert!(envelope.contains("name: signed-apk-user-image"));
             assert!(envelope.contains("archive: true"));
             assert!(envelope.contains("if-no-files-found: error"));
-            assert!(envelope.contains(&format!(
-                "path: |\n            {artifact}\n            {artifact}.sha256"
-            )));
+            assert!(envelope.contains(
+                "path: |\n            android-artifacts/sshboss-android-release.apk\n            android-artifacts/sshboss-android-release.apk.sha256"
+            ));
         }
         let block = uploads[1].split("\n      - ").next().unwrap();
         assert!(block.contains(&format!("path: {artifact}")));
@@ -288,6 +288,21 @@ fn test_build_artifacts_are_uploaded_as_single_files() {
         assert!(!block.contains("compression-level:"));
         assert!(!block.contains("name:"));
     }
+    for (file, prefix) in [
+        ("windows-build.yml", "sshboss-windows-"),
+        ("android-build.yml", "sshboss-android-"),
+        ("debian-build.yml", "sshboss-debian-"),
+    ] {
+        let workflow = sshboss_xtask::read_text_lf(root.join(".github/workflows").join(file)).unwrap();
+        assert!(workflow.contains(prefix));
+        assert!(workflow.contains("cargo xtask artifact-version"));
+    }
+    let script = sshboss_xtask::read_text_lf(root.join(".github/scripts/debian-portable-build.sh")).unwrap();
+    assert!(script.contains("target/portable-linux/sshboss/sshboss"));
+    assert!(script.contains("unzip -q"));
+    assert!(script.contains("$dir/sshboss/sshboss/sshboss-gui"));
+    let windows = sshboss_xtask::read_text_lf(root.join(".github/workflows/windows-build.yml")).unwrap();
+    assert!(windows.contains("target/windows-portable/sshboss/sshboss"));
     let debian =
         sshboss_xtask::read_text_lf(root.join(".github/workflows/debian-build.yml")).unwrap();
     assert!(debian.contains("cargo xtask check-deb-contents"));

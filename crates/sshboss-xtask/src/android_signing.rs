@@ -1018,7 +1018,7 @@ android {
         assert!(workflow.contains("secrets.ANDROID_KEYSTORE_BASE64"));
         assert!(workflow.contains("secrets.ANDROID_KEYSTORE_PASSWORD"));
         assert!(workflow.contains("android-release-signing"));
-        assert!(workflow.contains("path: android-artifacts/sshboss-android-release.apk"));
+        assert!(workflow.contains("path: ${{ steps.package.outputs.path }}"));
         assert!(workflow.contains("archive: false"));
         // The debug APK is an archived, short-lived emulator handoff, not a
         // release artifact. Check every upload rather than banning its name
@@ -1033,7 +1033,7 @@ android {
         assert!(debug[0].contains("if-no-files-found: error"));
         assert!(!debug[0].contains("archive: false"));
         let release: Vec<&&str> = uploads.iter().filter(|part|
-            part.contains("path: android-artifacts/sshboss-android-release.apk")).collect();
+            part.contains("path: ${{ steps.package.outputs.path }}")).collect();
         assert_eq!(release.len(), 1);
         assert!(release[0].contains("archive: false"));
         assert!(release[0].contains("if-no-files-found: error"));

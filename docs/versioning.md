@@ -45,3 +45,9 @@ Regenerate the committed carriers on the day of the release:
 and prepend a `debian/changelog` entry with the same date plus `HHMM`, dots
 only. `python3 tools/tests/test_build_version.py` fails if the carriers
 drift apart.
+
+Public CI downloads use the same commit-derived build stamp as the application,
+without the leading `V`: `sshboss-android-YYYY-MM-DD-HH-MM.apk`,
+`sshboss-windows-YYYY-MM-DD-HH-MM.zip`, and
+`sshboss-debian-YYYY-MM-DD-HH-MM.zip`. Both desktop ZIPs contain the
+application under `sshboss/sshboss/`.

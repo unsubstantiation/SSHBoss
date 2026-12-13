@@ -82,9 +82,10 @@ files; keep the vault with the executable, and back it up separately. The
 application never changes that directory's permissions: do not use one writable
 by untrusted users or run as administrator to bypass a permissions error. Other
 integration and temporary files use the normal user configuration directory.
-Windows CI provides a portable executable. Linux CI provides
-`sshboss-linux-portable.tar.gz`: extract it to a trusted writable folder and
-start `sshboss-gui`, keeping `sshboss-gui.bin` beside it. The launcher reports
+Windows CI provides `sshboss-windows-YYYY-MM-DD-HH-MM.zip`; Linux CI provides
+`sshboss-debian-YYYY-MM-DD-HH-MM.zip`. Extract either to a trusted writable
+folder. The application is inside `sshboss/sshboss/`; on Linux start
+`sshboss-gui`, keeping `sshboss-gui.bin` beside it. The launcher reports
 missing shared libraries through a desktop dialog when available, or stderr
 otherwise. Older published single-file releases do not include the launcher.
 
@@ -134,7 +135,7 @@ requests) and can be started by hand from the Actions tab or with
 only where the default-branch workflow declares `workflow_dispatch`. On
 `master`, the Debian, Windows and Android jobs build, test, smoke-test and
 upload artifacts for the manual release process — the portable Linux bundle,
-the portable Windows executable, and the signed Android APK. No GitHub Release
+the portable Windows bundle, and the signed Android APK. No GitHub Release
 is created, and the Debian job's `.deb` is exercised, not published. The
 `master` Android build runs in the `android-release` environment, signing,
 verifying and launch-checking the APK with the release keystore; manual runs on

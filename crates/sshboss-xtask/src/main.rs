@@ -28,6 +28,7 @@ Subcommands:
   android-emulator-smoke
   android-release-launch-check [--application-id <PKG>] [--guard-only]
   android-saf-smoke
+  artifact-version
   check-build-version [--root <DIR>]
   cleanup-container-stage <CONTAINER> <STAGE_BASENAME>
   run-cargo-ci [--require-one-test] <COMMAND> [ARGS...]
@@ -353,6 +354,19 @@ fn run(args: &[String]) -> i32 {
                 &build_type,
                 &abis,
             ))
+        }
+        "artifact-version" => {
+            if !rest.is_empty() {
+                eprintln!("artifact-version takes no arguments");
+                return 2;
+            }
+            match std::env::var("SOURCE_DATE_EPOCH") {
+                Ok(epoch) => match ui_build::resolve_build_stamp(Some(&epoch)) {
+                    Ok(stamp) => { println!("{}", &stamp[1..]); 0 }
+                    Err(error) => { eprintln!("{error}"); 1 }
+                },
+                Err(_) => { eprintln!("SOURCE_DATE_EPOCH must be set"); 1 }
+            }
         }
         "check-build-version" => {
             let mut root = repo_root();
