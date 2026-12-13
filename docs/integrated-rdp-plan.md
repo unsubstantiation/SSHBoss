@@ -97,3 +97,11 @@ upstream revision or a later published connector may therefore resolve this
 particular conflict, but neither has yet been resolved, audited, built or
 tested in SSHBoss. Its licensing, transitive dependencies, API, Android
 support and strict TLS integration still need verification.
+
+The pinned upstream revision was subsequently resolved on CI and a prototype
+NLA connector was added. It negotiates over the destination-bound stream,
+upgrades with verified TLS before CredSSP, rejects unencrypted and graphical
+login modes, server redirection and auxiliary KDC traffic, and bounds setup
+with a deadline. This is not exposed as a viewer. Its NTLM interoperability,
+SSH routing, graphics, input, authentication lifecycle and security of the
+new transitive dependencies still require review and real-server testing.

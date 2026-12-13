@@ -37,24 +37,6 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@1.100.1
 
-      # Temporary development step to capture the proposed dependency lockfile.
-      - name: Resolve proposed RDP dependencies
-        run: |
-          if ! cargo metadata --format-version 1 > /dev/null 2> /tmp/rdp-resolve.log; then
-            tail -n 20 /tmp/rdp-resolve.log | while IFS= read -r line; do echo "::error::$line"; done
-            exit 1
-          fi
-      - name: Capture remaining proposed lockfile chunks
-        run: |
-          printf '::notice::RDPLOCKSHA:%s\n' "$(sha256sum Cargo.lock | cut -d ' ' -f 1)"
-          i=0
-          while IFS= read -r part || [[ -n "$part" ]]; do
-            if (( i >= 15 && i < 25 )); then printf '::notice::RDPLOCK%03d:%s\n' "$i" "$part"; fi
-            i=$((i + 1))
-          done < <(gzip -n -c Cargo.lock | base64 -w 0 | fold -w 3800)
-      - name: Stop temporary lockfile capture
-        run: exit 1
-
       - uses: Swatinem/rust-cache@v2
         with:
           key: pr-workspace
