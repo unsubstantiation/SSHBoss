@@ -551,6 +551,17 @@ pub struct MonitorSwap {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MonitorNetworkInterface {
+    pub name: String,
+    pub rx_bytes_total: u64,
+    pub tx_bytes_total: u64,
+    pub rx_bytes_per_sec: Option<f64>,
+    pub tx_bytes_per_sec: Option<f64>,
+    pub rx_rate_text: String,
+    pub tx_rate_text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MonitorNetwork {
     pub rx_bytes_total: u64,
     pub tx_bytes_total: u64,
@@ -561,6 +572,8 @@ pub struct MonitorNetwork {
     pub rx_rate_text: String,
     #[serde(default)]
     pub tx_rate_text: String,
+    #[serde(default)]
+    pub interfaces: Vec<MonitorNetworkInterface>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -711,12 +724,33 @@ impl Default for MonitorSettings {
     }
 }
 
+/// Optional resource thresholds. Missing limits disable that alert.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MonitorResourceAlerts {
+    pub cpu_percent: Option<f64>,
+    pub memory_percent: Option<f64>,
+    pub disk_percent: Option<f64>,
+    pub gpu_temperature_c: Option<f64>,
+    pub sustained_seconds: u32,
+    pub cooldown_seconds: u32,
+}
+
+impl Default for MonitorResourceAlerts {
+    fn default() -> Self {
+        Self { cpu_percent: None, memory_percent: None, disk_percent: None,
+            gpu_temperature_c: None, sustained_seconds: 30, cooldown_seconds: 300 }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MonitorHostConfig {
     pub enabled_metrics: Vec<String>,
     pub custom_metrics: Vec<MonitorCustomMetric>,
     #[serde(default)]
     pub paused: bool,
+    #[serde(default)]
+    pub resource_alerts: MonitorResourceAlerts,
 }
 
 impl Default for MonitorHostConfig {
@@ -725,6 +759,7 @@ impl Default for MonitorHostConfig {
             enabled_metrics: default_monitor_metrics(),
             custom_metrics: Vec::new(),
             paused: false,
+            resource_alerts: MonitorResourceAlerts::default(),
         }
     }
 }

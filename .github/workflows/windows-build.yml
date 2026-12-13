@@ -177,7 +177,10 @@ jobs:
         run: |
           set -euo pipefail
           export SOURCE_DATE_EPOCH="$(git show -s --format=%ct)"
-          [[ "${SOURCE_DATE_EPOCH}" =~ ^[1-9][0-9]*$ ]]
+          [[ "${SOURCE_DATE_EPOCH}" =~ ^[1-9][0-9]*$ ]] || {
+            echo "::error::git show did not name the commit epoch (got '${SOURCE_DATE_EPOCH}')"
+            exit 1
+          }
           version=$(cargo xtask artifact-version)
           name="sshboss-windows-$version.zip"
           mkdir -p target/windows-portable/sshboss/sshboss

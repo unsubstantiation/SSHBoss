@@ -393,6 +393,7 @@ impl CommanderService {
             ("POST", "/api/remote/rename") => self.rename_remote_any_async(req.body).await,
             ("POST", "/api/remote/delete") => self.delete_remote_any_async(req.body).await,
             ("POST", "/api/monitor/sample") => self.monitor_sample_async(req.body).await,
+            ("POST", "/api/monitor/test-custom") => self.monitor_test_custom_async(req.body).await,
             ("POST", "/api/session/terminal") => self.open_terminal_async(req.body).await,
             ("POST", "/api/x2go/open") => self.x2go_open(req.body).await,
             ("POST", "/api/x2go/sessions") => self.x2go_sessions(req.body).await,

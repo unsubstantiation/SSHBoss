@@ -14,7 +14,7 @@ use sshboss_proto::ssh::SshConnection;
 use sshboss_types::{
     MonitorCpu, MonitorCpuCore, MonitorCpuThread, MonitorCustomMetric, MonitorCustomReading,
     MonitorDisk, MonitorGpu, MonitorMemory, MonitorMetricDisplay,
-    MonitorMetricParse, MonitorNetwork, MonitorSample, MonitorSettings, MonitorSettingsDocument,
+    MonitorMetricParse, MonitorNetwork, MonitorNetworkInterface, MonitorSample, MonitorSettings, MonitorSettingsDocument,
     MonitorSnapshot, MonitorSwap,
 };
 use rand::RngExt;
@@ -133,6 +133,18 @@ pub fn validate_settings(mut doc: MonitorSettingsDocument) -> Result<MonitorSett
         if key.is_empty() || key.len() > 256 || key.chars().any(char::is_control) {
             return Err("Invalid monitor host key.".into());
         }
+        let alerts = &host.resource_alerts;
+        for value in [alerts.cpu_percent, alerts.memory_percent, alerts.disk_percent] {
+            if value.is_some_and(|v| !v.is_finite() || !(0.0..=100.0).contains(&v)) {
+                return Err("Resource percentage thresholds must be between 0 and 100.".into());
+            }
+        }
+        if alerts.gpu_temperature_c.is_some_and(|v| !v.is_finite() || !(-50.0..=200.0).contains(&v)) {
+            return Err("GPU temperature threshold must be between -50 and 200 C.".into());
+        }
+        if alerts.sustained_seconds > 3600 || alerts.cooldown_seconds > 86400 {
+            return Err("Resource alert duration or cooldown is too large.".into());
+        }
         let mut seen = BTreeSet::new();
         host.enabled_metrics.retain(|metric| matches!(metric.as_str(), "cpu" | "mem" | "swap" | "disk" | "load" | "net" | "gpu") && seen.insert(metric.clone()));
         if host.custom_metrics.len() > MAX_CUSTOM_METRICS {
@@ -187,6 +199,27 @@ pub fn build_probe_command(customs: &[MonitorCustomMetric], nonce: &str) -> Stri
     script
 }
 
+/// Execute one explicitly approved draft on an existing SSH connection without
+/// saving it, running other custom commands, or changing monitor history.
+pub async fn test_custom_metric(
+    ssh: &SshConnection, metric: MonitorCustomMetric, timeout: Duration,
+) -> Result<MonitorCustomReading, String> {
+    let mut doc = MonitorSettingsDocument::default();
+    let mut host = sshboss_types::MonitorHostConfig::default();
+    host.custom_metrics.push(metric);
+    doc.hosts.insert("test".into(), host);
+    let mut validated = validate_settings(doc)?;
+    let metric = validated.hosts.remove("test").ok_or("Missing custom metric")?.custom_metrics.remove(0);
+    let customs = [metric];
+    let nonce = probe_nonce();
+    let output = ssh.exec_command_bounded(&build_probe_command(&customs, &nonce), timeout, MAX_OUTPUT_BYTES)
+        .await.map_err(|error| format!("Custom metric test failed: {error}"))?;
+    if output.exit_code != Some(0) { return Err("The custom metric test probe failed.".into()); }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let (_, blocks) = split_custom_sections(&text, &nonce, &customs);
+    parse_custom_metrics(&customs, &blocks).into_iter().next().ok_or_else(|| "No custom metric result.".into())
+}
+
 #[derive(Default)]
 struct MonitorRegistry {
     hosts: BTreeMap<u64, Arc<tokio::sync::Mutex<MonitorState>>>,
@@ -199,6 +232,7 @@ struct MonitorState {
     counters: BTreeMap<u32, CpuTicks>,
     aggregate: Option<CpuTicks>,
     network: Option<NetworkCounters>,
+    network_interfaces: BTreeMap<String, NetworkCounters>,
     last_sample_ms: Option<u64>,
     consecutive_failures: u32,
     outage_since_ms: Option<u64>,
@@ -418,6 +452,7 @@ fn reset_rates(state: &mut MonitorState) {
     state.counters.clear();
     state.aggregate = None;
     state.network = None;
+    state.network_interfaces.clear();
     state.last_sample_ms = None;
 }
 
@@ -631,6 +666,7 @@ fn parse_swap(text: &str) -> Option<MonitorSwap> {
 fn parse_network(text: &str, state: &mut MonitorState, sampled_at: u64) -> Option<MonitorNetwork> {
     let mut counters = NetworkCounters::default();
     let mut saw_interface = false;
+    let mut interfaces = BTreeMap::new();
     for line in text.lines() {
         let Some((iface, rest)) = line.split_once(':') else { continue };
         let iface = iface.trim();
@@ -640,9 +676,12 @@ fn parse_network(text: &str, state: &mut MonitorState, sampled_at: u64) -> Optio
         let (Ok(rx), Ok(tx)) = (fields[0].parse::<u64>(), fields[8].parse::<u64>()) else { continue };
         counters.rx = counters.rx.saturating_add(rx);
         counters.tx = counters.tx.saturating_add(tx);
+        if interfaces.len() < MAX_DEVICES && iface.len() <= 256 {
+            interfaces.insert(iface.to_string(), NetworkCounters { rx, tx });
+        }
         saw_interface = true;
     }
-    if !saw_interface { return None; }
+    if !saw_interface { state.network = None; state.network_interfaces.clear(); return None; }
     let elapsed = state.last_sample_ms.and_then(|old| sampled_at.checked_sub(old)).filter(|ms| *ms > 0);
     let previous = state.network;
     let rate = |old: u64, new: u64| -> Option<f64> {
@@ -652,14 +691,26 @@ fn parse_network(text: &str, state: &mut MonitorState, sampled_at: u64) -> Optio
     };
     let rx_bps = previous.and_then(|old| rate(old.rx, counters.rx));
     let tx_bps = previous.and_then(|old| rate(old.tx, counters.tx));
+    let interface_readings = interfaces.iter().map(|(name, current)| {
+        let previous = state.network_interfaces.get(name);
+        let rx = previous.and_then(|old| rate(old.rx, current.rx));
+        let tx = previous.and_then(|old| rate(old.tx, current.tx));
+        MonitorNetworkInterface {
+            name: name.clone(), rx_bytes_total: current.rx, tx_bytes_total: current.tx,
+            rx_bytes_per_sec: rx, tx_bytes_per_sec: tx,
+            rx_rate_text: format_bits_per_sec(rx), tx_rate_text: format_bits_per_sec(tx),
+        }
+    }).collect();
     let network = MonitorNetwork {
         rx_bytes_total: counters.rx, tx_bytes_total: counters.tx,
         rx_bytes_per_sec: rx_bps,
         tx_bytes_per_sec: tx_bps,
         rx_rate_text: format_bits_per_sec(rx_bps),
         tx_rate_text: format_bits_per_sec(tx_bps),
+        interfaces: interface_readings,
     };
     state.network = Some(counters);
+    state.network_interfaces = interfaces;
     Some(network)
 }
 
@@ -1140,11 +1191,16 @@ mod tests {
         let first = parse_snapshot_with_customs(&with_net(1000, 2000), &mut state, &[], "", 1000).unwrap();
         assert_eq!(first.swap.as_ref().unwrap().percent, 75.0);
         assert_eq!(first.network.as_ref().unwrap().rx_bytes_per_sec, None);
+        assert_eq!(first.network.as_ref().unwrap().interfaces.len(), 1);
+        assert_eq!(first.network.as_ref().unwrap().interfaces[0].name, "eth0");
+        assert_eq!(first.network.as_ref().unwrap().interfaces[0].rx_bytes_per_sec, None);
         let second = parse_snapshot_with_customs(&with_net(3000, 2500), &mut state, &[], "", 2000).unwrap();
         assert_eq!(second.network.as_ref().unwrap().rx_bytes_per_sec, Some(2000.0));
         assert_eq!(second.network.as_ref().unwrap().tx_bytes_per_sec, Some(500.0));
+        assert_eq!(second.network.as_ref().unwrap().interfaces[0].rx_bytes_per_sec, Some(2000.0));
         let reset = parse_snapshot_with_customs(&with_net(10, 20), &mut state, &[], "", 3000).unwrap();
         assert_eq!(reset.network.as_ref().unwrap().rx_bytes_per_sec, None);
+        assert_eq!(reset.network.as_ref().unwrap().interfaces[0].rx_bytes_per_sec, None);
     }
 
     #[test]
@@ -1318,10 +1374,17 @@ mod tests {
                 parse: MonitorMetricParse::Number, regex: None, display: MonitorMetricDisplay::Sparkline, unit: String::new(),
             }],
             paused: false,
+            ..Default::default()
         });
         let saved = save_settings(&root, doc).unwrap();
         assert_eq!(saved.hosts["site:test"].enabled_metrics, vec!["cpu", "net"]);
         assert_eq!(load_settings(&root), saved);
+        let mut bad_threshold = saved.clone();
+        bad_threshold.hosts.get_mut("site:test").unwrap().resource_alerts.cpu_percent = Some(101.0);
+        assert!(validate_settings(bad_threshold).is_err());
+        let mut bad_duration = saved.clone();
+        bad_duration.hosts.get_mut("site:test").unwrap().resource_alerts.cooldown_seconds = 86401;
+        assert!(validate_settings(bad_duration).is_err());
         let mut bad = saved.clone();
         bad.hosts.get_mut("site:test").unwrap().custom_metrics[0].command = "rm -rf /".into();
         // Commands are user-approved, but empty/NUL/oversized definitions are refused.
