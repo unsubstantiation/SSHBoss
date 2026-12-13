@@ -1069,7 +1069,7 @@ android {
             "ANDROID_KEYSTORE_PASSWORD",
             "android-release",
             "android-release-signing",
-            "sshboss-android-release.apk",
+            "sshboss-android-YYYY-MM-DD-HH-MM.apk",
         ] {
             assert!(docs.contains(tok), "docs/android.md missing {tok}");
         }

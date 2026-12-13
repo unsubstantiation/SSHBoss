@@ -983,6 +983,11 @@ async fn monitor_routes_validate_selection_and_never_expose_site_secrets() {
         json!({"tabs": (0..33).collect::<Vec<u32>>()})] {
         assert_eq!(svc.dispatch_async(sample(body.clone())).await.status, 400, "{body}");
     }
+    let test_custom = |body: Value| ApiEnvelope { method: "POST".into(), path: "/api/monitor/test-custom".into(), body };
+    assert_eq!(svc.dispatch_async(test_custom(json!({"tab": 999}))).await.status, 400);
+    assert_eq!(svc.dispatch_async(test_custom(json!({"tab": 999, "approved": true, "metric": {
+        "id": "one", "name": "One", "command": "echo 1", "parse": "number", "display": "sparkline", "unit": ""
+    }}))).await.status, 400);
     let missing = svc.dispatch_async(sample(json!({"tabs": [999]}))).await;
     assert_eq!(missing.status, 200);
     assert_eq!(missing.payload["samples"][0]["status"], "disconnected");

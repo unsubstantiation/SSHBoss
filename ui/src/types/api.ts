@@ -314,6 +314,15 @@ export interface MonitorSwap {
   free_bytes: number;
   percent: number;
 }
+export interface MonitorNetworkInterface {
+  name: string;
+  rx_bytes_total: number;
+  tx_bytes_total: number;
+  rx_bytes_per_sec: number | null;
+  tx_bytes_per_sec: number | null;
+  rx_rate_text: string;
+  tx_rate_text: string;
+}
 export interface MonitorNetwork {
   rx_bytes_total: number;
   tx_bytes_total: number;
@@ -321,6 +330,7 @@ export interface MonitorNetwork {
   tx_bytes_per_sec: number | null;
   rx_rate_text?: string;
   tx_rate_text?: string;
+  interfaces?: MonitorNetworkInterface[];
 }
 export type MonitorMetricParse = 'number' | 'regex' | 'text';
 export type MonitorMetricDisplay = 'sparkline' | 'big_number' | 'text';
@@ -422,10 +432,19 @@ export interface MonitorSettings {
   beep_on_outage: boolean;
   beep_cooldown_secs: number;
 }
+export interface MonitorResourceAlerts {
+  cpu_percent: number | null;
+  memory_percent: number | null;
+  disk_percent: number | null;
+  gpu_temperature_c: number | null;
+  sustained_seconds: number;
+  cooldown_seconds: number;
+}
 export interface MonitorHostConfig {
   enabled_metrics: MonitorBuiltinMetric[];
   custom_metrics: MonitorCustomMetric[];
   paused: boolean;
+  resource_alerts?: MonitorResourceAlerts;
 }
 export interface MonitorSettingsDocument {
   version: number;

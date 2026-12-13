@@ -49,6 +49,30 @@ impl CommanderService {
         }
     }
 
+    /// Tests exactly one approved draft command without saving or scheduling it.
+    pub(crate) async fn monitor_test_custom_async(&self, body: Value) -> ApiReply {
+        if body.get("approved").and_then(Value::as_bool) != Some(true) {
+            return api_error(400, "Approve running this command once before testing it.");
+        }
+        let Some(id) = tabs::parse_tab_id_value(body.get("tab")) else { return api_error(400, "Invalid monitor tab ID."); };
+        let timeout = match monitor::validate_timeout(body.get("timeout")) {
+            Ok(timeout) => timeout, Err(error) => return api_error(400, error),
+        };
+        let metric = match body.get("metric").cloned().and_then(|value| serde_json::from_value::<sshboss_types::MonitorCustomMetric>(value).ok()) {
+            Some(metric) => metric, None => return api_error(400, "Invalid custom metric."),
+        };
+        let ssh = {
+            let state = self.state.lock().expect("state mutex");
+            state.tabs.get(&id).filter(|tab| tab.connected).and_then(|tab| tab.remote.as_ref())
+                .and_then(|remote| remote.ssh_connection()).cloned()
+        };
+        let Some(ssh) = ssh else { return api_error(400, "An existing connected SSH session is required."); };
+        match monitor::test_custom_metric(&ssh, metric, timeout).await {
+            Ok(reading) => ApiReply { status: 200, payload: json!({"success": true, "reading": reading}) },
+            Err(error) => api_error(400, error),
+        }
+    }
+
     /// Samples selected open tabs concurrently. Selection and polling live in
     /// the shared UI; closing the display stops requests, not SSH sessions.
     pub(crate) async fn monitor_sample_async(&self, body: Value) -> ApiReply {

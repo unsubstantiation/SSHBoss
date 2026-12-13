@@ -201,7 +201,7 @@ test('per-server pause and metric/custom configuration are persisted and applied
       return { success: true, samples: body.tabs.map(id => {
         const base = sample(id);
         base.snapshot.swap = { total_bytes: 1000, used_bytes: 250, free_bytes: 750, percent: 25 };
-        base.snapshot.network = { rx_bytes_total: 1000, tx_bytes_total: 2000, rx_bytes_per_sec: 125000, tx_bytes_per_sec: 250000, rx_rate_text: '1.00 Mbps', tx_rate_text: '2.00 Mbps' };
+        base.snapshot.network = { rx_bytes_total: 1000, tx_bytes_total: 2000, rx_bytes_per_sec: 125000, tx_bytes_per_sec: 250000, rx_rate_text: '1.00 Mbps', tx_rate_text: '2.00 Mbps', interfaces: [{ name: 'eth0', rx_bytes_total: 1000, tx_bytes_total: 2000, rx_bytes_per_sec: 125000, tx_bytes_per_sec: 250000, rx_rate_text: '1.00 Mbps', tx_rate_text: '2.00 Mbps' }] };
         base.snapshot.custom = [{ id: 'users', name: 'Users', parse: 'number', display: 'sparkline', unit: '', value: 3, text: '', display_text: '3.00', error: '' }];
         return { ...base, key: `ssh:10.0.0.${id + 1}:22` };
       }) };
@@ -214,6 +214,9 @@ test('per-server pause and metric/custom configuration are persisted and applied
   assert.ok(s.root.textContent.includes('25.0%'));
   assert.ok(s.root.textContent.includes('1.00 Mbps'));
   assert.ok(s.root.textContent.includes('Users'));
+  s.monitor.toggleOverview();
+  assert.ok(s.root.querySelector('.monitor-interface').textContent.includes('eth0'));
+  s.monitor.toggleOverview();
   const firstPause = s.root.querySelector('.monitor-card [aria-label="Pause monitoring this server"]');
   firstPause.click(); await flush();
   assert.equal(saved.hosts['ssh:10.0.0.2:22'].paused, true);
@@ -229,7 +232,7 @@ test('per-server pause and metric/custom configuration are persisted and applied
   button(s.root, 'Apply server metrics').click(); await flush();
   assert.ok(s.errors.some(message => message.includes('Approve the custom commands')));
   const approval = [...s.root.querySelectorAll('.monitor-config-panel input[type=checkbox]')]
-    .find(input => input.closest('label').textContent.includes('I approve'));
+    .find(input => input.closest('label').textContent.includes('I approve running these custom commands'));
   approval.click();
   button(s.root, 'Apply server metrics').click(); await flush();
   const configured = saved.hosts['ssh:10.0.0.3:22'] ?? saved.hosts['tab:2'];
@@ -307,4 +310,110 @@ test('closed-monitor continuation schedules polls until disabled on reopening', 
     await new Promise(resolve => setTimeout(resolve, 250));
     assert.equal(posts, stopped, 'closing without opt-in cancels the timer');
   } finally { s.monitor.dispose(); }
+});
+
+test('fleet summary and filters distinguish waiting, stale and live hosts', async () => {
+  let resolveSamples;
+  const s = setup({ transport: { async post() { return new Promise(resolve => { resolveSamples = resolve; }); } } });
+  await s.monitor.open();
+  s.root.querySelectorAll('.monitor-picker-item input')[0].click();
+  s.root.querySelectorAll('.monitor-picker-item input')[1].click();
+  button(s.root, 'Monitor selected servers').click(); await flush(); await flush();
+  assert.match(s.root.querySelector('.monitor-fleet-waiting').textContent, /2/);
+  resolveSamples({ success: true, samples: [sample(1), sample(2, 'error', 'disconnected')] }); await flush(); await flush();
+  assert.match(s.root.querySelector('.monitor-fleet-live').textContent, /1/);
+  assert.match(s.root.querySelector('.monitor-fleet-stale').textContent, /1/);
+  const filter = s.root.querySelector('[aria-label="Filter servers"]');
+  filter.value = 'attention'; filter.dispatchEvent(new dom.window.Event('change'));
+  assert.equal(s.root.querySelectorAll('.monitor-card').length, 1);
+  assert.ok(s.root.querySelector('.monitor-card').textContent.includes('server-2'));
+  const search = s.root.querySelector('[aria-label="Search servers"]');
+  search.value = 'not found'; search.dispatchEvent(new dom.window.Event('input'));
+  assert.equal(s.root.querySelectorAll('.monitor-card').length, 0);
+  assert.ok(s.root.textContent.includes('No servers match'));
+  s.monitor.dispose();
+});
+
+test('detail history is session-only and background commands are clearly disclosed', async () => {
+  const s = setup(); await s.monitor.open();
+  s.root.querySelector('.monitor-picker-item input').click();
+  button(s.root, 'Monitor selected servers').click(); await flush(); await flush();
+  const configure = button(s.root, 'Configure'); configure.focus();
+  await s.monitor.refresh();
+  assert.equal(doc.activeElement?.textContent, 'Configure');
+  s.monitor.toggleOverview();
+  assert.equal(s.root.querySelectorAll('.monitor-history-chart').length, 3);
+  const range = s.root.querySelector('.monitor-history-range select');
+  range.value = '15'; range.dispatchEvent(new dom.window.Event('change'));
+  assert.equal(s.root.querySelector('.monitor-history-range select').value, '15');
+  const notice = s.root.querySelector('.monitor-background-notice');
+  assert.equal(notice.hidden, true);
+  button(s.root, 'Continue monitoring when closed').click();
+  assert.equal(notice.hidden, false);
+  assert.match(notice.textContent, /custom commands continue to run/);
+  s.monitor.dispose();
+});
+
+test('backend monitoring failures remain visible after the request finishes', async () => {
+  const s = setup({ transport: { async post() { throw new Error('offline'); } } });
+  await s.monitor.open(); s.root.querySelector('.monitor-picker-item input').click();
+  button(s.root, 'Monitor selected servers').click(); await flush(); await flush();
+  assert.match(s.root.querySelector('.monitor-status').textContent, /could not reach the backend/);
+  s.monitor.dispose();
+});
+
+test('resource alerts require sustained fresh samples and observe cooldown', async () => {
+  const originalNow = Date.now; let now = 100_000; Date.now = () => now;
+  let cpu = 95; const notices = [];
+  const document = { version: 1, settings: { interval_secs: 5, connect_timeout_secs: 10, poll_timeout_secs: 10,
+    outage_threshold: 3, notify_on_outage: true, beep_on_outage: false, beep_cooldown_secs: 10 },
+    hosts: { 'ssh:10.0.0.2:22': { enabled_metrics: ['cpu'], custom_metrics: [], paused: false,
+      resource_alerts: { cpu_percent: 90, memory_percent: null, disk_percent: null, gpu_temperature_c: null, sustained_seconds: 1, cooldown_seconds: 10 } } } };
+  const s = setup({ transport: {
+    async get(path) { return path === '/api/monitor/settings' ? { success: true, document } : { success: true, tabs: [{ tab: 1, name: 'one', host: '10.0.0.2', port: 22, protocol: 'ssh', site: null, key: 'ssh:10.0.0.2:22' }], sites: [] }; },
+    async post() { const item = sample(1); item.key = 'ssh:10.0.0.2:22'; item.snapshot.cpu.percent = cpu; return { success: true, samples: [item] }; },
+  }, options: { onNotice: (message, tone) => notices.push([message, tone]) } });
+  try {
+    await s.monitor.open(); s.root.querySelector('.monitor-picker-item input').click();
+    button(s.root, 'Monitor selected servers').click(); await flush(); await flush();
+    assert.equal(notices.length, 0);
+    now += 1100; await s.monitor.refresh();
+    assert.equal(notices.filter(item => item[1] === 'warn').length, 1);
+    assert.ok(s.root.querySelector('.monitor-resource-alert'));
+    await s.monitor.refresh(); assert.equal(notices.filter(item => item[1] === 'warn').length, 1);
+    cpu = 20; now += 1000; await s.monitor.refresh();
+    assert.equal(notices.filter(item => item[1] === 'success').length, 1);
+    cpu = 95; now += 1000; await s.monitor.refresh(); now += 1100; await s.monitor.refresh();
+    assert.equal(notices.filter(item => item[1] === 'warn').length, 1);
+    now += 8000; await s.monitor.refresh();
+    assert.equal(notices.filter(item => item[1] === 'warn').length, 2);
+  } finally { s.monitor.dispose(); Date.now = originalNow; }
+});
+
+test('testing a draft command requires separate one-time approval and does not save it', async () => {
+  const requests = [];
+  const s = setup({ transport: { async post(path, body) {
+    requests.push([path, structuredClone(body)]);
+    if (path === '/api/monitor/test-custom') return { success: true, reading: { display_text: '42', error: '' } };
+    return { success: true, samples: body.tabs.map(id => sample(id)) };
+  } } });
+  await s.monitor.open(); s.root.querySelector('.monitor-picker-item input').click();
+  button(s.root, 'Monitor selected servers').click(); await flush(); await flush();
+  button(s.root, 'Configure').click(); button(s.root, 'Add custom metric').click();
+  const name = s.root.querySelector('[aria-label="Custom metric name"]'); name.value = 'test'; name.dispatchEvent(new dom.window.Event('input'));
+  const command = s.root.querySelector('[aria-label="Custom metric command"]'); command.value = 'echo 42'; command.dispatchEvent(new dom.window.Event('input'));
+  button(s.root, 'Test command once').click(); await flush();
+  assert.ok(!requests.some(([path]) => path === '/api/monitor/test-custom'));
+  const approve = s.root.querySelector('.monitor-test-approval input'); approve.click();
+  command.value = 'echo 43'; command.dispatchEvent(new dom.window.Event('input'));
+  assert.equal(approve.checked, false);
+  approve.click(); button(s.root, 'Test command once').click(); await flush();
+  const repeated = s.root.querySelector('.monitor-repeat-approval input');
+  repeated.click(); assert.equal(repeated.checked, true);
+  command.value = 'echo 44'; command.dispatchEvent(new dom.window.Event('input'));
+  assert.equal(repeated.checked, false);
+  assert.equal(requests.find(([path]) => path === '/api/monitor/test-custom')[1].metric.command, 'echo 43');
+  assert.equal(s.root.querySelector('.monitor-test-result').textContent, '42');
+  assert.ok(!requests.some(([path]) => path === '/api/monitor/settings'));
+  s.monitor.dispose();
 });

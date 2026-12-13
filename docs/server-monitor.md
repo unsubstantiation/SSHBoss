@@ -9,6 +9,8 @@ hosts call the same Rust service routes:
   passwords, keys or passphrases.
 - `POST /api/monitor/sample` accepts `{ "tabs": [1, 2], "timeout": 10 }` and
   samples up to 32 distinct open tabs concurrently. Timeout is 0.1–30 seconds.
+- `POST /api/monitor/test-custom` runs a single explicitly approved draft
+  command once on an existing connected SSH tab, without saving it.
 - `GET/POST /api/monitor/settings` reads and validates the device-local
   `monitor.json` document: global interval/timeouts/outage settings and
   per-server enabled metrics, custom metrics and paused state.
@@ -24,7 +26,11 @@ hosts call the same Rust service routes:
    the fullest mounted filesystem, 1-minute load, network in/out rates, GPU
    usage and reported GPU power per server, with recent sparklines. Click a
    server name for per-core/thread topology, all parsed mounts, GPU memory,
-   temperature, power, driver and current PCIe link details.
+   temperature, power, driver and current PCIe link details. Search, filter and
+   sort the overview without changing the monitored selection; fleet counts
+   distinguish live, paused, waiting, stale and offline hosts. The disk tile
+   names the fullest mounts. Server detail breaks network rates down by
+   interface; an interface that is new, reset or missing has an unknown rate.
 3. Open **Monitor settings** to set **Refresh every** (0.1–60 seconds,
    default 5), **Sample timeout** (0.1–30 seconds, default 10), **Connection
    timeout** (1–60 seconds, default 10, applied when the monitor opens a saved
@@ -34,7 +40,13 @@ hosts call the same Rust service routes:
    on the device running the backend.
 4. Use **Pause** to stop all polling without disconnecting SSH. Each card also
    has **Pause/Resume**, **Configure** and **Remove**. Configure toggles
-   built-in metrics and edits up to eight custom metrics for that server.
+   built-in metrics and edits up to eight custom metrics for that server. It
+   also configures optional CPU, RAM, fullest-disk and maximum GPU temperature
+   thresholds, a sustained duration and cooldown. Leave a threshold blank to
+   disable it. Alerts and recovery notices are evaluated by the current app page
+   only while it polls; they are not an OS background service. Missing readings,
+   failed samples, pauses and long gaps reset the sustained period. Cooldowns
+   and active alert state are in memory and reset when the page reloads.
    **SSH shell** opens the existing embedded terminal on the current server and
    pauses the monitor; closing that terminal resumes the same selection.
    Closing the monitor normally stops polling but leaves sessions and transfers alone.
@@ -51,7 +63,11 @@ host-key dialog is open. Selection persists while the display is closed during
 the page lifetime. Settings, per-server metric choices, custom commands and
 paused state persist in `monitor.json`; sparkline history is an in-memory ring
 of the last 60 successful samples per metric (about five minutes at the default
-interval) and is not written to disk.
+interval) and is not written to disk. Detail view also keeps timestamped
+CPU, RAM and disk readings for the current page session, bounded to 15 minutes
+and 900 samples per selected server. Select 1, 5 or 15 minutes; missing samples
+and long polling gaps break the lines. This history is not saved to disk and
+is removed when the server is removed from the selection or the page closes.
 
 ## Telemetry and safety
 
@@ -66,7 +82,11 @@ channel closes.
 
 Custom metrics are the explicit exception to the read-only built-in probe: they
 are user-approved remote shell commands saved per server and run every poll.
-The UI requires an approval checkbox before applying them. Each command runs in
+The UI requires an approval checkbox before applying them. The editor also
+has a separately approved **Test command once** action: it executes only that
+unsaved draft custom command (alongside the fixed read-only probe) on the
+existing selected SSH session; it does not save or schedule it. A command may
+change the remote system even when tested, so review it first. Each command runs in
 its own subshell with stderr discarded; stdout is capped at 64 KiB with `dd`.
 Per-poll nonce markers delimit each custom block, and built-in sections are
 parsed only before the first custom block, so custom output cannot spoof a

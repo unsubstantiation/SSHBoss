@@ -1,7 +1,7 @@
 import type { TransportClient } from '../transport/client.js';
 import type {
   MonitorBuiltinMetric, MonitorCustomMetric, MonitorCustomReading, MonitorGpu, MonitorHostConfig, MonitorHostsResponse,
-  MonitorSample, MonitorSampleResponse, MonitorSettingsDocument, MonitorSettingsResponse,
+  MonitorSample, MonitorSampleResponse, MonitorResourceAlerts, MonitorSettingsDocument, MonitorSettingsResponse,
   MonitorSiteCandidate, MonitorSnapshot, MonitorTabCandidate,
 } from '../types/api.js';
 
@@ -25,6 +25,10 @@ const BUILTIN_METRICS: MonitorBuiltinMetric[] = ['cpu', 'mem', 'swap', 'disk', '
 const METRIC_LABELS: Record<MonitorBuiltinMetric, string> = {
   cpu: 'CPU', mem: 'RAM', swap: 'Swap', disk: 'Disk', load: 'Load 1m', net: 'Network', gpu: 'GPU',
 };
+
+function defaultResourceAlerts(): MonitorResourceAlerts {
+  return { cpu_percent: null, memory_percent: null, disk_percent: null, gpu_temperature_c: null, sustained_seconds: 30, cooldown_seconds: 300 };
+}
 
 function defaultHostConfig(): MonitorHostConfig {
   return { enabled_metrics: [...BUILTIN_METRICS], custom_metrics: [], paused: false };
@@ -58,6 +62,9 @@ export class ServerMonitor {
   private readonly selected = new Set<number>();
   private readonly samples = new Map<number, MonitorSample>();
   private readonly keys = new Map<number, string>();
+  private readonly alertStates = new Map<number, Map<string, { since: number | null; last: number; lastNotice: number | null; active: boolean }>>();
+  private readonly history = new Map<number, { time: number; cpu: number | null; mem: number | null; disk: number | null }[]>();
+  private historyMinutes = 5;
   private sites: MonitorSiteCandidate[] = [];
   private tabs: MonitorTabCandidate[] = [];
   private maxHosts = 32;
@@ -78,6 +85,11 @@ export class ServerMonitor {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private document: MonitorSettingsDocument = defaultDocument();
   private settingsOpen = false;
+  private backendError = '';
+  private search = '';
+  private filter = 'all';
+  private sort = 'name';
+  private overviewTools!: HTMLElement;
   private configKey: string | null = null;
   private configDraft: MonitorHostConfig | null = null;
   private configApproved = false;
@@ -93,6 +105,7 @@ export class ServerMonitor {
   private shellButton!: HTMLButtonElement;
   private settingsButton!: HTMLButtonElement;
   private backgroundButton!: HTMLButtonElement;
+  private backgroundNotice!: HTMLElement;
 
   public constructor(options: ServerMonitorOptions) {
     this.options = options;
@@ -125,6 +138,7 @@ export class ServerMonitor {
     this.opened = false;
     if (!this.continueWhenClosed) {
       this.pollRequested = false;
+      this.resetResourceAlerts();
       this.generation++;
       this.stopTimer();
     }
@@ -134,10 +148,12 @@ export class ServerMonitor {
 
   public pause(): void {
     this.paused = true;
+    this.resetResourceAlerts();
     this.pollRequested = false;
     this.generation++;
     this.stopTimer();
     this.renderStatus();
+    if (this.opened && !this.picking) this.renderContent();
   }
 
   public resume(): void {
@@ -145,7 +161,7 @@ export class ServerMonitor {
     this.paused = false;
     this.generation++;
     this.renderStatus();
-    if (!this.picking) this.requestPoll();
+    if (!this.picking) { this.renderContent(); this.requestPoll(); }
   }
 
   public toggleOverview(): void {
@@ -187,17 +203,32 @@ export class ServerMonitor {
         { tabs: ids, timeout: this.timeout });
       if (!this.pollingAllowed() || generation !== this.generation || this.paused || this.picking) return;
       if (!reply.success || !Array.isArray(reply.samples)) throw new Error(this.t('The monitoring request failed.'));
+      this.backendError = '';
       for (const sample of reply.samples) {
         if (!this.selected.has(sample.tab)) continue;
         if (sample.key) this.keys.set(sample.tab, sample.key);
         this.samples.set(sample.tab, sample);
+        this.recordHistory(sample);
+        this.evaluateResourceAlerts(sample);
         this.notifyOutage(sample);
       }
-      this.renderContent();
+      // Do not replace an editor containing an in-flight one-time test or
+      // unsaved approval while polling continues in the background.
+      if (!this.configDraft) this.renderContent(); else this.renderStatus();
     } catch (error) {
       if (this.pollingAllowed() && generation === this.generation) {
         this.options.onError?.(String((error as Error)?.message ?? error));
-        this.statusElement.textContent = this.t('Monitoring could not reach the backend.');
+        this.backendError = this.t('Monitoring could not reach the backend.');
+        this.resetResourceAlerts();
+        for (const id of ids) {
+          const series = this.history.get(id);
+          if (series) {
+            const now = Date.now();
+            series.push({ time: now, cpu: null, mem: null, disk: null });
+            while (series.length > 900 || (series.length && series[0]!.time < now - 15 * 60_000)) series.shift();
+          }
+        }
+        if (!this.configDraft) this.renderContent();
       }
     } finally {
       this.inFlight = false;
@@ -234,6 +265,8 @@ export class ServerMonitor {
     this.generation++;
     this.stopTimer();
     this.root.replaceChildren();
+    this.history.clear();
+    this.alertStates.clear();
   }
 
   private pollingAllowed(): boolean { return this.opened || this.continueWhenClosed; }
@@ -286,6 +319,7 @@ export class ServerMonitor {
     this.backgroundButton = this.button('Continue monitoring when closed', () => {
       this.continueWhenClosed = !this.continueWhenClosed;
       this.backgroundButton.setAttribute('aria-pressed', String(this.continueWhenClosed));
+      this.backgroundNotice.hidden = !this.continueWhenClosed;
     });
     this.backgroundButton.setAttribute('aria-pressed', 'false');
     this.backgroundButton.title = this.t('For this app session only. Approved custom commands keep running while the monitor is closed.');
@@ -297,8 +331,24 @@ export class ServerMonitor {
     this.statusElement = this.element('div', 'monitor-status');
     this.statusElement.setAttribute('role', 'status');
     this.statusElement.setAttribute('aria-live', 'polite');
+    this.backgroundNotice = this.element('p', 'monitor-background-notice', this.t('Monitoring continues while this app is running. Approved custom commands continue to run on their servers every poll. Pause monitoring to stop them.'));
+    this.backgroundNotice.hidden = true;
     this.content = this.element('div', 'monitor-content');
-    this.root.append(controls, this.settingsPanel, this.statusElement, this.content);
+    this.overviewTools = this.element('div', 'monitor-overview-tools');
+    const search = this.element('input', 'input-field');
+    search.type = 'search'; search.placeholder = this.t('Search servers');
+    search.setAttribute('aria-label', this.t('Search servers'));
+    search.addEventListener('input', () => { this.search = search.value; this.renderContent(); });
+    const select = (label: string, items: [string, string][], change: (value: string) => void): HTMLSelectElement => {
+      const node = this.element('select', 'input-field'); node.setAttribute('aria-label', this.t(label));
+      for (const [value, text] of items) { const option = this.element('option', '', this.t(text)); option.value = value; node.append(option); }
+      node.addEventListener('change', () => { change(node.value); this.renderContent(); });
+      return node;
+    };
+    this.overviewTools.append(search,
+      select('Filter servers', [['all', 'All servers'], ['attention', 'Needs attention'], ['live', 'Live'], ['paused', 'Paused'], ['waiting', 'Waiting for sample']], value => { this.filter = value; }),
+      select('Sort servers', [['name', 'Name'], ['status', 'Status'], ['cpu', 'CPU'], ['mem', 'RAM'], ['disk', 'Disk']], value => { this.sort = value; }));
+    this.root.append(controls, this.settingsPanel, this.statusElement, this.backgroundNotice, this.overviewTools, this.content);
   }
 
   private numericInput(label: string, value: number, min: number, max: number, step: number): { wrapper: HTMLElement; input: HTMLInputElement } {
@@ -398,7 +448,7 @@ export class ServerMonitor {
       this.sites = Array.isArray(reply.sites) ? reply.sites : [];
       this.maxHosts = Math.max(1, Math.min(32, reply.max_hosts || 32));
       const live = new Set(this.tabs.map(tab => tab.tab));
-      for (const id of this.selected) if (!live.has(id)) { this.selected.delete(id); this.samples.delete(id); this.keys.delete(id); }
+      for (const id of this.selected) if (!live.has(id)) { this.selected.delete(id); this.samples.delete(id); this.keys.delete(id); this.history.delete(id); this.alertStates.delete(id); }
       if (this.picking) this.renderPicker(); else this.renderContent();
       this.renderStatus();
     } catch (error) {
@@ -416,11 +466,14 @@ export class ServerMonitor {
     this.previousButton.disabled = this.selected.size < 2;
     this.nextButton.disabled = this.selected.size < 2;
     this.shellButton.disabled = !this.selected.size || this.picking;
+    this.overviewTools.hidden = this.picking || !this.overview || !this.selected.size;
     const samples = [...this.samples.values()].filter(sample => this.selected.has(sample.tab));
     const failed = samples.filter(sample => sample.status !== 'ok').length;
-    const outages = samples.filter(sample => sample.outage).length;
-    this.statusElement.dataset.state = this.picking ? 'picking' : this.paused || (!this.activeHosts().length && this.selected.size > 0) ? 'paused' : outages ? 'alert' : failed ? 'warning' : 'active';
+    const outages = samples.filter(sample => sample.outage && !this.paused && !this.isHostPaused(sample.tab)).length;
+    const resourceAlerts = this.selectedHosts.filter(id => this.hostState(id) === 'alert').length;
+    this.statusElement.dataset.state = this.picking ? 'picking' : this.backendError ? 'warning' : this.paused || (!this.activeHosts().length && this.selected.size > 0) ? 'paused' : outages || resourceAlerts ? 'alert' : failed ? 'warning' : 'active';
     this.statusElement.textContent = this.picking ? this.t('Choose up to {count} Linux servers.', { count: this.maxHosts })
+      : this.backendError ? this.backendError
       : this.paused ? this.t('Monitoring paused. SSH sessions stay connected.')
       : !this.activeHosts().length && this.selected.size ? this.t('All selected servers are paused.')
       : this.inFlight ? this.t('Sampling selected servers…')
@@ -482,7 +535,7 @@ export class ServerMonitor {
         updateCount(); return;
       }
       this.selected.clear(); pendingTabs.forEach(id => this.selected.add(id));
-      for (const id of this.samples.keys()) if (!this.selected.has(id)) this.samples.delete(id);
+      for (const id of this.samples.keys()) if (!this.selected.has(id)) { this.samples.delete(id); this.history.delete(id); this.alertStates.delete(id); }
       this.current = this.selectedHosts[0] ?? 0;
       this.picking = false;
       await this.loadHosts();
@@ -493,44 +546,120 @@ export class ServerMonitor {
     this.content.append(intro, list, actions);
   }
 
+  private hostState(id: number): 'live' | 'paused' | 'waiting' | 'stale' | 'offline' | 'alert' {
+    if (this.paused || this.isHostPaused(id)) return 'paused';
+    const sample = this.samples.get(id);
+    if (!sample) return 'waiting';
+    if (this.backendError) return 'stale';
+    if (sample.outage) return 'offline';
+    if (sample.status === 'ok' && [...(this.alertStates.get(id)?.values() ?? [])].some(state => state.active)) return 'alert';
+    return sample.status === 'ok' && sample.snapshot ? 'live' : 'stale';
+  }
+
+  private hostName(id: number): string {
+    return this.samples.get(id)?.name || this.tabs.find(tab => tab.tab === id)?.name || `#${id}`;
+  }
+
+  private filteredHosts(): number[] {
+    const query = this.search.trim().toLocaleLowerCase();
+    const rank: Record<string, number> = { offline: 0, alert: 1, stale: 2, waiting: 3, paused: 4, live: 5 };
+    const value = (id: number): number => {
+      const sample = this.samples.get(id);
+      const snap = ['live', 'alert'].includes(this.hostState(id)) ? sample?.snapshot : null;
+      const reading = this.sort === 'cpu' ? snap?.cpu.percent : this.sort === 'mem' ? snap?.memory?.percent : snap?.disk_max_percent;
+      return typeof reading === 'number' && Number.isFinite(reading) ? reading : -Infinity;
+    };
+    return this.selectedHosts.filter(id => {
+      const state = this.hostState(id);
+      const sample = this.samples.get(id);
+      const tab = this.tabs.find(item => item.tab === id);
+      const name = [this.hostName(id), sample?.host, sample?.snapshot?.hostname, sample?.snapshot?.primary_ip, tab?.host].join(' ').toLocaleLowerCase();
+      return (!query || name.includes(query)) && (this.filter === 'all' || this.filter === state || (this.filter === 'attention' && (state === 'stale' || state === 'offline' || state === 'alert')));
+    }).sort((a, b) => {
+      const primary = this.sort === 'status' ? rank[this.hostState(a)]! - rank[this.hostState(b)]!
+        : this.sort === 'name' ? 0 : value(b) - value(a);
+      return (Number.isNaN(primary) ? 0 : primary) || this.hostName(a).localeCompare(this.hostName(b)) || a - b;
+    });
+  }
+
+  private fleetSummary(): HTMLElement {
+    const summary = this.element('section', 'monitor-fleet-summary');
+    summary.setAttribute('aria-label', this.t('Fleet summary'));
+    for (const [state, label] of [['live', 'Live'], ['paused', 'Paused'], ['waiting', 'Waiting for sample'], ['stale', 'Stale / unavailable'], ['offline', 'Offline'], ['alert', 'Resource alert']] as const) {
+      const count = this.selectedHosts.filter(id => this.hostState(id) === state).length;
+      const item = this.element('span', `monitor-fleet-item monitor-fleet-${state}`);
+      item.append(this.element('strong', '', String(count)), this.element('span', '', this.t(label)));
+      summary.append(item);
+    }
+    for (const [metric, label] of [['cpu', 'CPU'], ['mem', 'RAM'], ['disk', 'Disk']] as const) {
+      let highest: { id: number; value: number } | null = null;
+      for (const id of this.selectedHosts) {
+        const snapshot = ['live', 'alert'].includes(this.hostState(id)) ? this.samples.get(id)?.snapshot : null;
+        const value = metric === 'cpu' ? snapshot?.cpu.percent : metric === 'mem' ? snapshot?.memory?.percent : snapshot?.disk_max_percent;
+        if (typeof value === 'number' && Number.isFinite(value) && (!highest || value > highest.value)) highest = { id, value };
+      }
+      if (highest) {
+        const item = this.element('span', 'monitor-fleet-item monitor-fleet-peak');
+        item.append(this.element('strong', '', `${this.t(label)} ${highest.value.toFixed(1)}%`), this.element('span', '', this.hostName(highest.id)));
+        summary.append(item);
+      }
+    }
+    return summary;
+  }
+
   private renderContent(): void {
+    const active = this.doc.activeElement as HTMLElement | null;
+    const focusKey = active && this.content.contains(active) ? active.dataset.monitorFocus : undefined;
+    this.overviewTools.hidden = this.picking || !this.overview || !this.selected.size;
     this.content.replaceChildren();
     if (this.configKey && this.configDraft) this.content.append(this.renderConfigPanel());
     if (!this.selected.size) {
       this.content.append(this.element('p', 'monitor-empty', this.t('Choose servers to start monitoring.')));
       return;
     }
-    const ids = this.overview ? this.selectedHosts : [this.current];
+    if (this.overview) this.content.append(this.fleetSummary());
+    const ids = this.overview ? this.filteredHosts() : [this.current];
+    if (!ids.length && this.overview) this.content.append(this.element('p', 'monitor-empty', this.t('No servers match the current filters.')));
     const grid = this.element('div', this.overview ? 'monitor-grid' : 'monitor-detail');
     for (const id of ids) grid.append(this.renderCard(id, this.samples.get(id)));
     this.content.append(grid);
+    if (focusKey) {
+      const replacement = [...this.content.querySelectorAll<HTMLElement>('[data-monitor-focus]')]
+        .find(node => node.dataset.monitorFocus === focusKey);
+      replacement?.focus({ preventScroll: true });
+    }
     this.renderStatus();
   }
 
   private renderCard(id: number, sample?: MonitorSample): HTMLElement {
     const snapshot = (sample?.status === 'ok' ? sample.snapshot : null) ?? sample?.stale_snapshot ?? null;
-    const paused = this.isHostPaused(id);
-    const stale = !sample || sample.status !== 'ok';
+    const paused = this.paused || this.isHostPaused(id);
+    const hostPaused = this.isHostPaused(id);
+    const stale = Boolean(this.backendError) || !sample || sample.status !== 'ok';
     const outage = Boolean(sample?.outage) && !paused;
-    const card = this.element('article', `monitor-card${stale ? ' monitor-stale' : ''}${outage ? ' monitor-outage' : ''}${paused ? ' monitor-paused' : ''}`);
+    const resourceAlert = !paused && !stale && this.hostState(id) === 'alert';
+    const card = this.element('article', `monitor-card${stale ? ' monitor-stale' : ''}${outage ? ' monitor-outage' : ''}${resourceAlert ? ' monitor-resource-alert' : ''}${paused ? ' monitor-paused' : ''}`);
     const header = this.element('header', 'monitor-card-header');
     const identity = this.element('div', 'monitor-identity');
     const title = this.element('h3', '', sample?.name || this.tabs.find(tab => tab.tab === id)?.name || `#${id}`);
     identity.append(title, this.element('p', 'hint', snapshot?.primary_ip || sample?.host || ''));
     if (snapshot?.hostname) identity.append(this.element('small', 'hint', snapshot.hostname));
-    const badge = this.element('span', `monitor-badge ${paused ? 'monitor-badge-paused' : outage || stale ? 'monitor-badge-warn' : 'monitor-badge-ok'}`,
-      this.t(paused ? 'Paused' : outage ? 'Offline' : !sample ? 'Waiting for sample' : stale ? 'Stale / unavailable' : 'Live'));
+    const badge = this.element('span', `monitor-badge ${paused ? 'monitor-badge-paused' : outage || stale || resourceAlert ? 'monitor-badge-warn' : 'monitor-badge-ok'}`,
+      this.t(paused ? 'Paused' : outage ? 'Offline' : !sample ? 'Waiting for sample' : stale ? 'Stale / unavailable' : resourceAlert ? 'Resource alert' : 'Live'));
     const actions = this.element('div', 'monitor-card-actions');
-    const pause = this.button(paused ? 'Resume' : 'Pause', () => void this.toggleHostPaused(id), 'btn tiny');
-    pause.setAttribute('aria-label', this.t(paused ? 'Resume monitoring this server' : 'Pause monitoring this server'));
+    const pause = this.button(hostPaused ? 'Resume' : 'Pause', () => void this.toggleHostPaused(id), 'btn tiny');
+    pause.setAttribute('aria-label', this.t(hostPaused ? 'Resume monitoring this server' : 'Pause monitoring this server'));
     const configure = this.button('Configure', () => this.openConfig(id), 'btn tiny');
     const remove = this.button('Remove', () => {
-      this.selected.delete(id); this.samples.delete(id);
+      this.selected.delete(id); this.samples.delete(id); this.history.delete(id); this.alertStates.delete(id);
       if (this.current === id) this.current = this.selectedHosts[0] ?? 0;
       if (this.configKey === this.hostKey(id)) { this.configKey = null; this.configDraft = null; }
       this.render();
     }, 'btn tiny');
     remove.setAttribute('aria-label', this.t('Stop monitoring this server'));
+    pause.dataset.monitorFocus = `${id}:pause`;
+    configure.dataset.monitorFocus = `${id}:configure`;
+    remove.dataset.monitorFocus = `${id}:remove`;
     actions.append(pause, configure, remove);
     const identityRow = this.element('div', 'monitor-identity-row');
     const serverIcon = this.element('span', 'monitor-server-icon', '▤');
@@ -539,7 +668,7 @@ export class ServerMonitor {
     header.append(identityRow, badge);
     card.append(header, actions);
     if (this.overview) {
-      title.tabIndex = 0; title.setAttribute('role', 'button');
+      title.tabIndex = 0; title.setAttribute('role', 'button'); title.dataset.monitorFocus = `${id}:detail`;
       const detail = () => { this.current = id; this.overview = false; this.render(); };
       title.addEventListener('click', detail);
       title.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); detail(); } });
@@ -565,7 +694,7 @@ export class ServerMonitor {
     const sparklines = sample?.sparklines ?? {};
     const metrics = this.element('div', 'monitor-metrics');
     if (this.enabled(id, 'cpu')) {
-      metrics.append(this.metric('CPU', snapshot.cpu.percent, snapshot.cpu.model || this.t('{count} logical CPUs', { count: snapshot.cpu.logical_count }), undefined, sparklines.cpu));
+      metrics.append(this.metric('CPU', snapshot.cpu.percent, snapshot.cpu.percent === null ? this.t('Waiting for two successful samples; reconnects and counter resets also reset CPU rates.') : snapshot.cpu.model || this.t('{count} logical CPUs', { count: snapshot.cpu.logical_count }), undefined, sparklines.cpu));
     }
     if (this.enabled(id, 'mem')) {
       metrics.append(this.metric('RAM', snapshot.memory?.percent ?? null, snapshot.memory
@@ -576,7 +705,7 @@ export class ServerMonitor {
         ? `${formatBytes(snapshot.swap.used_bytes)} / ${formatBytes(snapshot.swap.total_bytes)}` : this.t('Unavailable'), undefined, sparklines.swap));
     }
     if (this.enabled(id, 'disk')) {
-      metrics.append(this.metric('Disk', snapshot.disk_max_percent ?? null, snapshot.disks.length ? this.t('Fullest of {count} mounts', { count: snapshot.disks.length }) : this.t('Unavailable'), undefined, sparklines.disk));
+      metrics.append(this.metric('Disk', snapshot.disk_max_percent ?? null, snapshot.disks.length ? [...snapshot.disks].sort((a, b) => b.percent - a.percent).slice(0, 2).map(disk => `${disk.mount} · ${disk.percent.toFixed(1)}%`).join(' / ') : this.t('Unavailable'), undefined, sparklines.disk));
     }
     if (this.enabled(id, 'load')) {
       const load = snapshot.load_average[0] ?? null;
@@ -588,9 +717,9 @@ export class ServerMonitor {
       const rxText = network?.rx_rate_text || this.t('N/A');
       const txText = network?.tx_rate_text || this.t('N/A');
       metrics.append(this.scalarMetric('Net in', rxText, sparklines.net_in,
-        network ? this.t('Total received: {bytes}', { bytes: formatBytes(network.rx_bytes_total) }) : this.t('Unavailable')));
+        network && network.rx_bytes_per_sec === null ? this.t('Waiting for two successful samples; reconnects and counter resets also reset network rates.') : network ? this.t('Total received: {bytes}', { bytes: formatBytes(network.rx_bytes_total) }) : this.t('Network telemetry is unavailable.')));
       metrics.append(this.scalarMetric('Net out', txText, sparklines.net_out,
-        network ? this.t('Total sent: {bytes}', { bytes: formatBytes(network.tx_bytes_total) }) : this.t('Unavailable')));
+        network && network.tx_bytes_per_sec === null ? this.t('Waiting for two successful samples; reconnects and counter resets also reset network rates.') : network ? this.t('Total sent: {bytes}', { bytes: formatBytes(network.tx_bytes_total) }) : this.t('Network telemetry is unavailable.')));
     }
     const gpus = snapshot.gpus;
     if (this.enabled(id, 'gpu')) {
@@ -656,7 +785,69 @@ export class ServerMonitor {
     svg.append(line); return svg;
   }
 
+  private recordHistory(sample: MonitorSample): void {
+    const now = Date.now();
+    const snap = sample.status === 'ok' ? sample.snapshot : null;
+    const valid = (value: number | null | undefined): number | null => typeof value === 'number' && Number.isFinite(value) ? value : null;
+    const series = this.history.get(sample.tab) ?? [];
+    const previous = series.at(-1);
+    if (previous && now - previous.time > Math.max(2 * (this.interval + this.timeout) * 1000, 10_000)) {
+      series.push({ time: previous.time + 1, cpu: null, mem: null, disk: null });
+    }
+    series.push({ time: now, cpu: valid(snap?.cpu.percent), mem: valid(snap?.memory?.percent), disk: valid(snap?.disk_max_percent) });
+    while (series.length > 900 || (series.length && series[0]!.time < now - 15 * 60_000)) series.shift();
+    this.history.set(sample.tab, series);
+  }
+
+  private renderHistory(id: number): HTMLElement {
+    const section = this.element('section', 'monitor-section monitor-history');
+    section.append(this.element('h4', '', this.t('Recent resource history')));
+    const label = this.element('label', 'monitor-history-range');
+    label.append(this.element('span', '', this.t('Time range')));
+    const select = this.element('select', 'input-field');
+    for (const minutes of [1, 5, 15]) {
+      const option = this.element('option', '', this.t('{count} minutes', { count: minutes })); option.value = String(minutes); select.append(option);
+    }
+    select.value = String(this.historyMinutes);
+    select.dataset.monitorFocus = `${id}:history`;
+    select.addEventListener('change', () => { this.historyMinutes = Number(select.value); this.renderContent(); });
+    label.append(select); section.append(label);
+    section.append(this.element('p', 'hint', this.t('Session-only history, up to 15 minutes or 900 samples per server. Gaps indicate unavailable data.')));
+    const series = this.history.get(id) ?? [];
+    const end = Date.now(); const start = end - this.historyMinutes * 60_000;
+    const points = series.filter(point => point.time >= start && point.time <= end);
+    if (points.length < 2) {
+      section.append(this.element('p', 'hint', this.t('Waiting for more samples.')));
+      return section;
+    }
+    for (const [key, title] of [['cpu', 'CPU'], ['mem', 'RAM'], ['disk', 'Disk']] as const) {
+      const wrapper = this.element('div', `monitor-history-chart monitor-history-${key}`);
+      wrapper.append(this.element('strong', '', this.t(title)));
+      const svg = this.doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('viewBox', '0 0 400 100'); svg.setAttribute('preserveAspectRatio', 'none');
+      svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', this.t('{metric} history, 0 to 100 percent', { metric: this.t(title) }));
+      let line: string[] = [];
+      const flush = (): void => {
+        if (line.length > 1) {
+          const polyline = this.doc.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+          polyline.setAttribute('points', line.join(' ')); polyline.setAttribute('fill', 'none');
+          polyline.setAttribute('stroke', 'currentColor'); polyline.setAttribute('stroke-width', '2');
+          polyline.setAttribute('vector-effect', 'non-scaling-stroke'); svg.append(polyline);
+        }
+        line = [];
+      };
+      for (const point of points) {
+        const value = point[key];
+        if (value === null) { flush(); continue; }
+        line.push(`${((point.time - start) / (end - start) * 400).toFixed(1)},${(100 - Math.max(0, Math.min(100, value))).toFixed(1)}`);
+      }
+      flush(); wrapper.append(svg); section.append(wrapper);
+    }
+    return section;
+  }
+
   private renderDetail(card: HTMLElement, snapshot: MonitorSnapshot, id: number): void {
+    card.append(this.renderHistory(id));
     if (snapshot.uptime_seconds !== null) card.append(this.element('p', 'hint', this.t('Uptime: {seconds} s · Load: {load}', {
       seconds: Math.floor(snapshot.uptime_seconds), load: snapshot.load_average.map(n => n.toFixed(2)).join(', ') || this.t('N/A'),
     })));
@@ -685,6 +876,19 @@ export class ServerMonitor {
         `${disk.device} · ${formatBytes(disk.used_bytes)} / ${formatBytes(disk.total_bytes)} · ${formatBytes(disk.available_bytes)} ${this.t('available')}`));
       if (!snapshot.disks.length) disks.append(this.element('p', 'hint', this.t('Disk telemetry is unavailable.')));
       card.append(disks);
+    }
+    if (this.enabled(id, 'net')) {
+      const network = this.element('section', 'monitor-section');
+      network.append(this.element('h4', '', this.t('Network interfaces')));
+      for (const iface of snapshot.network?.interfaces ?? []) {
+        const row = this.element('div', 'monitor-interface');
+        row.append(this.element('strong', '', iface.name),
+          this.element('span', '', `${this.t('Net in')}: ${iface.rx_rate_text || this.t('N/A')}`),
+          this.element('span', '', `${this.t('Net out')}: ${iface.tx_rate_text || this.t('N/A')}`));
+        network.append(row);
+      }
+      if (!snapshot.network?.interfaces?.length) network.append(this.element('p', 'hint', this.t('Per-interface network telemetry is unavailable.')));
+      card.append(network);
     }
     if (this.enabled(id, 'gpu')) {
       const gpuSection = this.element('section', 'monitor-section');
@@ -749,6 +953,26 @@ export class ServerMonitor {
       metrics.append(check.wrapper);
     }
     panel.append(metrics);
+    panel.append(this.element('h4', '', this.t('Resource alerts')));
+    panel.append(this.element('p', 'hint', this.t('Leave a threshold blank to disable it. Alerts run only while this app is polling; unavailable readings reset the sustained period.')));
+    const alerts = draft.resource_alerts ?? defaultResourceAlerts();
+    draft.resource_alerts = alerts;
+    const alertFields = this.element('div', 'monitor-settings-grid');
+    for (const [key, label, min, max] of [
+      ['cpu_percent', 'CPU threshold %', 0, 100], ['memory_percent', 'RAM threshold %', 0, 100],
+      ['disk_percent', 'Disk threshold %', 0, 100], ['gpu_temperature_c', 'GPU temperature threshold °C', -50, 200],
+    ] as const) {
+      const field = this.numericInput(label, alerts[key] ?? 0, min, max, 1);
+      field.input.value = alerts[key] === null ? '' : String(alerts[key]);
+      field.input.placeholder = this.t('Off');
+      field.input.addEventListener('input', () => { alerts[key] = field.input.value === '' ? null : field.input.valueAsNumber; });
+      alertFields.append(field.wrapper);
+    }
+    const duration = this.numericInput('Sustained seconds', alerts.sustained_seconds, 0, 3600, 1);
+    const cooldown = this.numericInput('Alert cooldown seconds', alerts.cooldown_seconds, 0, 86400, 1);
+    duration.input.addEventListener('input', () => { alerts.sustained_seconds = duration.input.valueAsNumber; });
+    cooldown.input.addEventListener('input', () => { alerts.cooldown_seconds = cooldown.input.valueAsNumber; });
+    alertFields.append(duration.wrapper, cooldown.wrapper); panel.append(alertFields);
     panel.append(this.element('h4', '', this.t('Custom metrics')));
     panel.append(this.element('p', 'hint', this.t('Custom commands run on the remote server every poll. Add only commands you trust; output is capped and parsed as a number, regex capture, or text.')));
     const list = this.element('div', 'monitor-custom-list');
@@ -757,10 +981,12 @@ export class ServerMonitor {
     panel.append(list);
     const add = this.button('Add custom metric', () => {
       if (draft.custom_metrics.length >= 8) { this.options.onError?.(this.t('At most {count} custom metrics are allowed per server.', { count: 8 })); return; }
+      this.configApproved = false;
       draft.custom_metrics.push({ id: `m-${Date.now().toString(36)}-${this.customCounter++}`, name: '', command: '', parse: 'number', display: 'sparkline', unit: '' });
       this.renderContent();
     });
     const approval = this.checkbox('I approve running these custom commands on this server every poll.', this.configApproved);
+    approval.wrapper.classList.add('monitor-repeat-approval');
     approval.input.addEventListener('change', () => { this.configApproved = approval.input.checked; });
     const actions = this.element('div', 'monitor-picker-actions');
     const cancel = this.button('Cancel', () => { this.configKey = null; this.configDraft = null; this.renderContent(); });
@@ -803,8 +1029,38 @@ export class ServerMonitor {
     });
     display.disabled = metric.parse === 'text';
     display.addEventListener('change', () => { metric.display = display.value as MonitorCustomMetric['display']; });
-    const remove = this.button('Remove', () => { this.configDraft?.custom_metrics.splice(index, 1); this.renderContent(); }, 'btn tiny');
-    row.append(name, command, parse, display, unit, regex, remove);
+    const remove = this.button('Remove', () => { this.configApproved = false; this.configDraft?.custom_metrics.splice(index, 1); this.renderContent(); }, 'btn tiny');
+    const onceApproval = this.checkbox('I approve running this command once on the remote server.', false);
+    onceApproval.wrapper.classList.add('monitor-test-approval');
+    for (const field of [name, command, parse, display, unit, regex]) {
+      const revoke = (): void => {
+        onceApproval.input.checked = false;
+        this.configApproved = false;
+        const repeatApproval = this.root.querySelector<HTMLInputElement>('.monitor-repeat-approval input');
+        if (repeatApproval) repeatApproval.checked = false;
+      };
+      field.addEventListener('input', revoke);
+      field.addEventListener('change', revoke);
+    }
+    const result = this.element('p', 'monitor-test-result hint');
+    result.setAttribute('role', 'status');
+    const test = this.button('Test command once', () => {
+      if (!onceApproval.input.checked) { result.textContent = this.t('Approve this one-time remote command before testing.'); return; }
+      const tab = this.selectedHosts.find(id => this.hostKey(id) === this.configKey);
+      if (tab === undefined) { result.textContent = this.t('Select a connected server before testing.'); return; }
+      const draft = structuredClone(metric);
+      onceApproval.input.checked = false;
+      test.disabled = true;
+      result.textContent = this.t('Running the command once on the remote server…');
+      void this.options.transport.post<{ success: boolean; reading?: MonitorCustomReading }>('/api/monitor/test-custom',
+        { tab, timeout: this.timeout, metric: draft, approved: true })
+        .then(reply => {
+          if (!reply.success || !reply.reading) throw new Error(this.t('The custom metric test failed.'));
+          result.textContent = reply.reading.error || reply.reading.display_text || reply.reading.text || this.t('N/A');
+        }).catch(error => { result.textContent = String((error as Error)?.message ?? error); })
+        .finally(() => { test.disabled = false; });
+    });
+    row.append(name, command, parse, display, unit, regex, remove, onceApproval.wrapper, test, result);
     return row;
   }
 
@@ -815,6 +1071,17 @@ export class ServerMonitor {
       this.options.onError?.(this.t('Approve the custom commands before applying them.'));
       return;
     }
+    const alerts = draft.resource_alerts ?? defaultResourceAlerts();
+    for (const [value, min, max] of [[alerts.cpu_percent, 0, 100], [alerts.memory_percent, 0, 100],
+      [alerts.disk_percent, 0, 100], [alerts.gpu_temperature_c, -50, 200]] as const) {
+      if (value !== null && (!Number.isFinite(value) || value < min || value > max)) {
+        this.options.onError?.(this.t('Resource alert threshold is out of range.')); return;
+      }
+    }
+    if (!Number.isInteger(alerts.sustained_seconds) || alerts.sustained_seconds < 0 || alerts.sustained_seconds > 3600 ||
+        !Number.isInteger(alerts.cooldown_seconds) || alerts.cooldown_seconds < 0 || alerts.cooldown_seconds > 86400) {
+      this.options.onError?.(this.t('Resource alert duration or cooldown is out of range.')); return;
+    }
     for (const metric of draft.custom_metrics) {
       if (!metric.name.trim() || !metric.command.trim()) { this.options.onError?.(this.t('A custom metric name and command are required.')); return; }
       if (metric.parse === 'regex' && !(metric.regex ?? '').trim()) { this.options.onError?.(this.t('A regex custom metric needs a pattern.')); return; }
@@ -822,6 +1089,7 @@ export class ServerMonitor {
     const next = { ...this.document, hosts: { ...this.document.hosts, [this.configKey]: draft } };
     if (await this.saveDocument(next)) {
       this.configKey = null; this.configDraft = null; this.configApproved = false;
+      this.alertStates.clear();
       this.render(); this.requestPoll();
     }
   }
@@ -831,9 +1099,54 @@ export class ServerMonitor {
     const config = this.hostConfig(key);
     const next = { ...this.document, hosts: { ...this.document.hosts, [key]: { ...config, paused: !config.paused } } };
     if (await this.saveDocument(next)) {
+      this.resetResourceAlerts(id);
       this.render();
       if (!config.paused) this.stopTimer(); else this.requestPoll();
     }
+  }
+
+  private resetResourceAlerts(id?: number): void {
+    for (const [tab, states] of this.alertStates) {
+      if (id !== undefined && tab !== id) continue;
+      for (const state of states.values()) { state.since = null; state.active = false; }
+    }
+  }
+
+  private evaluateResourceAlerts(sample: MonitorSample): void {
+    const config = this.hostConfig(this.hostKey(sample.tab)).resource_alerts;
+    const snapshot = sample.status === 'ok' && !this.isHostPaused(sample.tab) ? sample.snapshot : null;
+    if (!config || !snapshot) { this.resetResourceAlerts(sample.tab); return; }
+    const temperatures = snapshot.gpus.map(gpu => gpu.temperature_c).filter((n): n is number => typeof n === 'number' && Number.isFinite(n));
+    const readings: [string, string, number | null | undefined, number | null][] = [
+      ['cpu', 'CPU', snapshot.cpu.percent, config.cpu_percent],
+      ['memory', 'RAM', snapshot.memory?.percent, config.memory_percent],
+      ['disk', 'Disk', snapshot.disk_max_percent, config.disk_percent],
+      ['temperature', 'GPU temperature', temperatures.length ? Math.max(...temperatures) : null, config.gpu_temperature_c],
+    ];
+    const now = Date.now();
+    const states = this.alertStates.get(sample.tab) ?? new Map();
+    for (const [key, label, value, limit] of readings) {
+      const state = states.get(key) ?? { since: null, last: now, lastNotice: null, active: false };
+      if (now - state.last > Math.max(10_000, (this.interval + this.timeout) * 2000)) { state.since = null; state.active = false; }
+      state.last = now;
+      if (limit === null || typeof value !== 'number' || !Number.isFinite(value)) {
+        state.since = null; state.active = false;
+      } else if (value < limit) {
+        if (state.active) this.options.onNotice?.(this.t('{name}: {metric} recovered.', { name: sample.name, metric: this.t(label) }), 'success');
+        state.since = null; state.active = false;
+      } else {
+        state.since ??= now;
+        if (!state.active && now - state.since >= config.sustained_seconds * 1000 &&
+            (state.lastNotice === null || now - state.lastNotice >= config.cooldown_seconds * 1000)) {
+          state.active = true; state.lastNotice = now;
+          this.options.onNotice?.(this.t('{name}: {metric} is {value} (threshold {limit}).', {
+            name: sample.name, metric: this.t(label), value: value.toFixed(1), limit,
+          }), 'warn');
+        }
+      }
+      states.set(key, state);
+    }
+    this.alertStates.set(sample.tab, states);
   }
 
   private notifyOutage(sample: MonitorSample): void {
