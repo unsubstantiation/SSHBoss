@@ -1123,6 +1123,7 @@ mod tests {
             "Español",
             "{mode} {path}",
             "SSHBoss Commander",
+            "https://fairuniversal.com",
             "Kerberos (GSSAPI)",
             "SFTP (SSH)",
             "WebDAV (HTTPS)",
