@@ -293,6 +293,11 @@ pub fn resolve_tauri_cli_paths(root: &Path) -> Result<(PathBuf, PathBuf), String
 
 pub fn run_tauri_cli(root: &Path, args: &[String]) -> Result<(), String> {
     let (tauri_js, tauri_dir) = resolve_tauri_cli_paths(root)?;
+    if args.first().map(String::as_str) == Some("android")
+        && args.get(1).map(String::as_str) == Some("build")
+    {
+        install_android_launcher_icons(root)?;
+    }
     let status = Command::new("node")
         .arg(&tauri_js)
         .args(args)
@@ -306,6 +311,45 @@ pub fn run_tauri_cli(root: &Path, args: &[String]) -> Result<(), String> {
         && args.get(1).map(String::as_str) == Some("init")
     {
         crate::android_project::patch_android_build_task(root)?;
+        install_android_launcher_icons(root)?;
+    }
+    Ok(())
+}
+
+// Tauri regenerates the Android project on init. Restore our checked-in launcher
+// resources after init and before each build so stale generated projects cannot
+// replace the app icon.
+fn install_android_launcher_icons(root: &Path) -> Result<(), String> {
+    let source = root.join("crates/sshboss-tauri/icons/android");
+    let android_main = root.join("crates/sshboss-tauri/gen/android/app/src/main");
+    if !android_main.join("AndroidManifest.xml").is_file() {
+        return Err("Android project is missing; run cargo xtask tauri android init first".to_string());
+    }
+    let destination = android_main.join("res");
+    let mut files = vec![
+        ("mipmap-anydpi-v26", "ic_launcher.xml"),
+        ("values", "ic_launcher_background.xml"),
+    ];
+    for density in ["mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"] {
+        let folder = match density {
+            "mdpi" => "mipmap-mdpi",
+            "hdpi" => "mipmap-hdpi",
+            "xhdpi" => "mipmap-xhdpi",
+            "xxhdpi" => "mipmap-xxhdpi",
+            _ => "mipmap-xxxhdpi",
+        };
+        for name in ["ic_launcher.png", "ic_launcher_round.png", "ic_launcher_foreground.png"] {
+            files.push((folder, name));
+        }
+    }
+    for (folder, name) in files {
+        let dir = destination.join(folder);
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("failed to create {}: {e}", dir.display()))?;
+        let from = source.join(folder).join(name);
+        let to = dir.join(name);
+        std::fs::copy(&from, &to)
+            .map_err(|e| format!("failed to copy {} to {}: {e}", from.display(), to.display()))?;
     }
     Ok(())
 }
@@ -410,7 +454,7 @@ pub fn run_ui_build(root: &Path) -> Result<(), String> {
         ],
     )?;
 
-    for asset in ["theme.css", "icon.svg", "InterVariable.ttf"] {
+    for asset in ["theme.css", "icon.svg", "favicon.png", "InterVariable.ttf"] {
         let src = web_dir.join(asset);
         let dst = dist_dir.join(asset);
         std::fs::copy(&src, &dst).map_err(|e| {
@@ -439,7 +483,7 @@ pub fn run_ui_build(root: &Path) -> Result<(), String> {
         .map_err(|e| format!("failed to write ui/dist/index.html: {e}"))?;
 
     println!(
-        "Built ui/dist (sshboss-core.mjs, sshboss-core.iife.js, sshboss-editor.iife.js, index.html, theme.css, InterVariable.ttf). Version: {build_stamp}"
+        "Built ui/dist (sshboss-core.mjs, sshboss-core.iife.js, sshboss-editor.iife.js, index.html, theme.css, icon.svg, favicon.png, InterVariable.ttf). Version: {build_stamp}"
     );
     Ok(())
 }
@@ -448,6 +492,36 @@ pub fn run_ui_build(root: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::repo_root;
+
+    #[test]
+    fn android_launcher_resources_are_restored_after_init() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = repo_root().join("crates/sshboss-tauri/icons/android");
+        let fixture = tmp.path().join("crates/sshboss-tauri/icons/android");
+        for folder in ["mipmap-anydpi-v26", "values", "mipmap-mdpi", "mipmap-hdpi",
+            "mipmap-xhdpi", "mipmap-xxhdpi", "mipmap-xxxhdpi"] {
+            std::fs::create_dir_all(fixture.join(folder)).unwrap();
+            for entry in std::fs::read_dir(source.join(folder)).unwrap() {
+                let entry = entry.unwrap();
+                std::fs::copy(entry.path(), fixture.join(folder).join(entry.file_name())).unwrap();
+            }
+        }
+        let android_main = tmp.path().join("crates/sshboss-tauri/gen/android/app/src/main");
+        std::fs::create_dir_all(&android_main).unwrap();
+        std::fs::write(android_main.join("AndroidManifest.xml"), "<manifest/>").unwrap();
+        install_android_launcher_icons(tmp.path()).unwrap();
+        let dest = tmp.path().join("crates/sshboss-tauri/gen/android/app/src/main/res");
+        for folder in ["mipmap-anydpi-v26", "values", "mipmap-mdpi", "mipmap-hdpi",
+            "mipmap-xhdpi", "mipmap-xxhdpi", "mipmap-xxxhdpi"] {
+            for entry in std::fs::read_dir(source.join(folder)).unwrap() {
+                let entry = entry.unwrap();
+                assert_eq!(std::fs::read(entry.path()).unwrap(),
+                    std::fs::read(dest.join(folder).join(entry.file_name())).unwrap());
+            }
+        }
+        std::fs::remove_file(fixture.join("mipmap-mdpi/ic_launcher.png")).unwrap();
+        assert!(install_android_launcher_icons(tmp.path()).is_err());
+    }
 
     #[test]
     fn akst_build_stamp_matches_utc_minus_nine_and_rejects_bad_epochs() {
