@@ -1,0 +1,62 @@
+# Integrated RDP viewer: implementation plan
+
+## Goal and current state
+
+Provide an in-app RDP viewer on Linux, Windows and Android instead of handing
+RDP sessions to external applications. The existing RDP launcher is still the
+only implementation; this document does not claim that the viewer exists.
+Keep that launcher working until the integrated path has been implemented and
+verified. VNC, SPICE and X2Go are separate features and remain unchanged.
+
+## Design requirements
+
+- Use a maintained RDP implementation rather than implementing the protocol
+  from scratch. Assess its release versions, license, transitive dependencies,
+  security policy and compatibility with all three targets before adopting it.
+- Support direct connections and the existing SSH jump-tunnel configuration.
+  If an SSH tunnel is requested, failure must not fall back to a direct
+  connection. Keep the RDP destination hostname separate from the network
+  endpoint so certificate and CredSSP identity checks do not accidentally use
+  the loopback address.
+- Verify TLS certificates and hostnames by default. If user-authorized trust of
+  a self-signed certificate is added, show the identity and fingerprint, store
+  decisions safely and reject unexpected changes. Never silently disable
+  certificate verification. Credentials must not appear in arguments, logs,
+  crash reports or unencrypted files.
+- Support password-based authentication and NLA/CredSSP, as well as a clear
+  error for unsupported security modes. Handle cancellation and timeouts across
+  DNS, connection, authentication and shutdown.
+- Render the remote framebuffer inside the application, with bounded frame and
+  input queues, keyboard and pointer input, Android touch controls, focus
+  isolation, resize behavior and explicit session cleanup. Avoid exposing a
+  general-purpose local network proxy to the WebView or other local processes.
+- Treat clipboard, audio and drive redirection as separate, explicit opt-ins;
+  preserve the user's existing preferences only when their behavior can be
+  provided safely. Clearly report unsupported capabilities.
+- Integrate the existing vault, saved sessions, host-key challenges and session
+  lifecycle without storing new secrets outside the protected store. Closing the
+  viewer or session must end its connection and release any tunnel.
+
+## Candidate and integration questions
+
+IronRDP is a potential protocol implementation (MIT OR Apache-2.0). Its native
+client exposes input and framebuffer output to an embedding application. Its
+published WebAssembly frontend uses an RDCleanPath WebSocket proxy, so it is
+not a drop-in fit for the current in-process IPC-only application: introducing
+such a proxy would require an authenticated, destination-bound transport and a
+review of certificate handling and WebView policy. The upstream native client
+also documents compatibility-oriented certificate-validation defaults; any
+integration must configure strict validation explicitly and verify it in tests.
+No specific version or dependency has been selected yet.
+
+## Verification before replacing the existing launcher
+
+1. Exercise connector behavior, certificate acceptance and rejection, NLA,
+   bounded frame/input processing and cleanup with product-level tests.
+2. Build and run the native and UI suites for Linux, Windows and Android in CI.
+3. Verify interactive use against real Windows RDP and xrdp servers, directly
+   and through SSH, including certificate errors, resize and disconnection.
+4. Verify Android rendering, keyboard and touch input on a physical device as
+   well as the emulator. Record client/server versions and limitations.
+5. Only switch the RDP entry points once the integrated viewer works; do not
+   remove the existing launcher to conceal an incomplete replacement.
