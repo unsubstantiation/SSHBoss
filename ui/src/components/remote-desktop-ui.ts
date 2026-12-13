@@ -31,10 +31,11 @@ export interface RemoteDesktopElementLike {
 export interface RemoteDesktopTabLike {
   id: number | string;
   name?: string;
+  connected?: boolean;
   session?: {
     protocol?: string;
     host?: string;
-    port?: number;
+    port?: number | string;
   };
 }
 
@@ -156,6 +157,8 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
   const askConfirm = (msg: string): boolean =>
     deps.confirmDialog ? deps.confirmDialog(msg) : confirm(msg);
 
+  const SSH_DESKTOP_CARRIER_PROTOCOLS = ['sftp', 'scp', 'ssh', 'x2go'];
+
   const remoteDesktopState: {
     lastCheck: {
       data: DesktopCheckData;
@@ -166,9 +169,34 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     } | null;
     generation: number;
     defaultPort: string;
+    selectedTab: string;
+    autoHost: string;
     scriptDirty?: boolean;
     loadedScriptMeta?: LoadedScriptMeta | null;
-  } = { lastCheck: null, generation: 0, defaultPort: '' };
+  } = { lastCheck: null, generation: 0, defaultPort: '', selectedTab: '', autoHost: '' };
+
+  function tabProtocol(tab: RemoteDesktopTabLike | undefined): string {
+    return ((tab && tab.session && tab.session.protocol) || '').toLowerCase();
+  }
+
+  function sshPortForTab(tab: RemoteDesktopTabLike | undefined): string {
+    if (tab && tab.session && SSH_DESKTOP_CARRIER_PROTOCOLS.includes(tabProtocol(tab))) {
+      const parsed = parseInt(String(tab.session.port ?? ''), 10);
+      if (parsed >= 1 && parsed <= 65535) return String(parsed);
+    }
+    return '22';
+  }
+
+  function resetX2GoSessionPicker(): void {
+    const sel = $('x2goSessionSelect');
+    if (!sel) return;
+    const d = getDoc();
+    sel.innerHTML = '';
+    const freshOpt = d.createElement('option');
+    freshOpt.value = '';
+    freshOpt.textContent = t('Start new X2Go session');
+    sel.appendChild(freshOpt);
+  }
 
   let cachedDesktopRecommendations: string | null = null;
   let androidDesktopTunnelKeepalive: {
@@ -219,12 +247,21 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
           opt.textContent = (tb.name || '') + ' (' + ((tb.session && tb.session.host) || '') + ')';
           sel.appendChild(opt);
         });
-        if (requestedTab !== null) sel.value = String(requestedTab);
-        else if (state.activeTab) sel.value = String(state.activeTab);
+        if (requestedTab !== null && tabs.some(tb => String(tb.id) === String(requestedTab))) {
+          sel.value = String(requestedTab);
+        } else if (state.activeTab && tabs.some(tb => String(tb.id) === String(state.activeTab))) {
+          sel.value = String(state.activeTab);
+        } else {
+          const fallbackTab =
+            tabs.find(tb => tb.connected && SSH_DESKTOP_CARRIER_PROTOCOLS.includes(tabProtocol(tb))) ||
+            tabs.find(tb => tb.connected) ||
+            tabs[0];
+          sel.value = fallbackTab ? String(fallbackTab.id) : '';
+        }
       }
     }
     const selected = sel ? tabs.find(tab => String(tab.id) === sel.value) : undefined;
-    const selectedProto = selected && selected.session && (selected.session.protocol || '').toLowerCase();
+    const selectedProto = tabProtocol(selected);
     if (kindSelect && selectedProto && ['rdp', 'x2go'].includes(selectedProto)) {
       const candidateOption = Array.from(kindSelect.options).find(o => o.value === selectedProto);
       if (candidateOption && !candidateOption.disabled) kindSelect.value = selectedProto;
@@ -244,6 +281,9 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
         ? String(selected.session.port)
         : '';
     }
+    remoteDesktopState.autoHost = hostEl ? hostEl.value : '';
+    remoteDesktopState.defaultPort = portEl ? portEl.value : '';
+    resetX2GoSessionPicker();
     if (statusEl) statusEl.textContent = '';
     setScriptEditorValue('remoteDesktopScript', '');
     remoteDesktopState.scriptDirty = false;
@@ -252,7 +292,6 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     if (promptEl) promptEl.style.display = 'none';
     if (installStatusEl) installStatusEl.textContent = '';
     openModal('remoteDesktopModal');
-    remoteDesktopState.defaultPort = '';
     remoteDesktopKindChanged();
     void refreshActiveDesktopTunnels();
     void loadDesktopRecommendations();
@@ -571,7 +610,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     }
   }
 
-  function remoteDesktopSelectionChanged(): void {
+  function resetRemoteDesktopCheckState(): void {
     remoteDesktopState.lastCheck = null;
     remoteDesktopState.scriptDirty = false;
     remoteDesktopState.loadedScriptMeta = null;
@@ -590,23 +629,104 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     if (statusEl) statusEl.textContent = '';
   }
 
-  function remoteDesktopKindChanged(): void {
-    const kind = $('remoteDesktopKind')?.value || 'rdp';
-    const tabVal = $('remoteDesktopTab')?.value || '';
-    const tab = (state.tabs || []).find(item => String(item.id) === tabVal);
-    const sshPort = tab && tab.session && tab.session.port ? String(tab.session.port) : '22';
-    const portMap: Record<string, string> = { rdp: '3389', x2go: sshPort };
-    const port = $('remoteDesktopPort');
-    if (port && (!port.value || port.value === remoteDesktopState.defaultPort)) {
-      port.value = portMap[kind] || '';
+  function syncRemoteDesktopControls(kind: string, tab: RemoteDesktopTabLike | undefined): void {
+    const hostEl = $('remoteDesktopHost');
+    const portEl = $('remoteDesktopPort');
+    const proto = tabProtocol(tab);
+    if (kind === 'x2go') {
+      const sshPort = sshPortForTab(tab);
+      // X2Go runs exclusively over the selected SSH session; stale or RDP
+      // host/port values cannot be used and cause port/host mismatch errors.
+      if (hostEl) {
+        hostEl.value = '';
+        hostEl.disabled = true;
+      }
+      remoteDesktopState.autoHost = '';
+      if (portEl) {
+        portEl.value = sshPort;
+        portEl.disabled = true;
+      }
+      remoteDesktopState.defaultPort = sshPort;
+    } else {
+      const rdpDefaultPort = proto === 'rdp' && tab?.session?.port
+        ? String(tab.session.port)
+        : '3389';
+      if (hostEl) {
+        hostEl.disabled = false;
+        if (proto === 'rdp') {
+          if (!hostEl.value || hostEl.value === remoteDesktopState.autoHost) {
+            hostEl.value = tab?.session?.host || '';
+            remoteDesktopState.autoHost = hostEl.value;
+          }
+        } else if (remoteDesktopState.autoHost && hostEl.value === remoteDesktopState.autoHost) {
+          hostEl.value = '';
+          remoteDesktopState.autoHost = '';
+        }
+      }
+      if (portEl) {
+        portEl.disabled = false;
+        if (!portEl.value || portEl.value === remoteDesktopState.defaultPort) {
+          portEl.value = rdpDefaultPort;
+        }
+      }
+      remoteDesktopState.defaultPort = rdpDefaultPort;
     }
-    remoteDesktopState.defaultPort = portMap[kind] || '';
     const x2goRow = $('x2goSessionRow');
     const tunnelRow = $('remoteDesktopTunnelRow');
     if (x2goRow) x2goRow.style.display = kind === 'x2go' ? 'block' : 'none';
     if (tunnelRow) tunnelRow.style.display = ['rdp'].includes(kind) ? 'flex' : 'none';
     updateDesktopRecommendationHint();
-    remoteDesktopSelectionChanged();
+  }
+
+  function remoteDesktopSelectionChanged(): void {
+    const sel = $('remoteDesktopTab');
+    const nextTabVal = sel ? (sel.value || '') : '';
+    if (nextTabVal !== remoteDesktopState.selectedTab) {
+      remoteDesktopState.selectedTab = nextTabVal;
+      const tab = (state.tabs || []).find(item => String(item.id) === nextTabVal);
+      const proto = tabProtocol(tab);
+      const kindSelect = $('remoteDesktopKind');
+      if (kindSelect && (proto === 'rdp' || proto === 'x2go')) {
+        const candidateOption = Array.from(kindSelect.options).find(o => o.value === proto);
+        if (candidateOption && !candidateOption.disabled) kindSelect.value = proto;
+      }
+      const kind = kindSelect?.value || 'rdp';
+      resetX2GoSessionPicker();
+      syncRemoteDesktopControls(kind, tab);
+      resetRemoteDesktopCheckState();
+      void refreshActiveDesktopTunnels();
+      if (parseInt(nextTabVal, 10)) void checkRemoteDesktop();
+      return;
+    }
+    resetRemoteDesktopCheckState();
+  }
+
+  function remoteDesktopKindChanged(): void {
+    const kind = $('remoteDesktopKind')?.value || 'rdp';
+    const sel = $('remoteDesktopTab');
+    let tabVal = sel ? (sel.value || '') : '';
+    let tab = (state.tabs || []).find(item => String(item.id) === tabVal);
+    if (kind === 'x2go' && (!tab || !SSH_DESKTOP_CARRIER_PROTOCOLS.includes(tabProtocol(tab))) && sel) {
+      const optionIds = new Set(Array.from(sel.options).map(o => o.value).filter(Boolean));
+      const candidates = (state.tabs || []).filter(
+        item => optionIds.has(String(item.id)) && SSH_DESKTOP_CARRIER_PROTOCOLS.includes(tabProtocol(item)),
+      );
+      const currentHost = ((tab && tab.session && tab.session.host) || '').toLowerCase();
+      const preferred =
+        (currentHost && candidates.find(item => item.connected && (item.session?.host || '').toLowerCase() === currentHost)) ||
+        candidates.find(item => item.connected) ||
+        (currentHost && candidates.find(item => (item.session?.host || '').toLowerCase() === currentHost)) ||
+        candidates[0];
+      if (preferred) {
+        tabVal = String(preferred.id);
+        sel.value = tabVal;
+        tab = preferred;
+        resetX2GoSessionPicker();
+      }
+    }
+    remoteDesktopState.selectedTab = tabVal;
+    syncRemoteDesktopControls(kind, tab);
+    resetRemoteDesktopCheckState();
     if (parseInt(tabVal, 10)) void checkRemoteDesktop();
   }
 

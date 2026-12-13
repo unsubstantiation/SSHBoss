@@ -508,6 +508,86 @@ test('createRemoteDesktopController and createVaultAndBackupController validate 
   assert.equal(doc.getElementById('remoteDesktopPort').value, '3389');
   assert.equal(rd.isAndroidDesktopTunnelKeepaliveRunning(), false);
 
+  // Regression: Android X2Go port & session synchronization when activeTab is
+  // non-SSH/local, when switching sessions, or when switching from RDP to X2Go.
+  const desktopChecks = [];
+  const multiState = {
+    tabs: [
+      { id: 1, name: 'Local files', connected: true, session: { protocol: 'local' } },
+      { id: 2, name: 'Win RDP', connected: true, session: { protocol: 'rdp', host: 'box.test', port: 3390 } },
+      { id: 3, name: 'Android Termux SSH', connected: true, session: { protocol: 'sftp', host: 'box.test', port: 8022 } },
+      { id: 4, name: 'Alt SSH', connected: true, session: { protocol: 'x2go', host: 'alt.test', port: 2222 } },
+    ],
+    activeTab: 1,
+  };
+  const rdAndroid = createRemoteDesktopController({
+    $,
+    doc,
+    t: (k) => k,
+    state: multiState,
+    hostCaps: () => ({ platform: 'android', desktopLaunchers: true }),
+    setScriptEditorValue: (_id, v) => { scriptBuf = v; },
+    getScriptEditorValue: () => scriptBuf,
+    normalizeScriptText: (s) => s.trim(),
+    utf8ToBase64: (s) => Buffer.from(s, 'utf8').toString('base64'),
+    openTerminal: async () => true,
+    openModal: () => {},
+    closeModal: () => {},
+    toast: () => {},
+    errorMessage: (r, fb) => String(r || fb),
+    apiGet: async () => ({ success: true }),
+    apiPost: async (path, body) => {
+      if (path === '/api/desktop/check') desktopChecks.push(body);
+      return { success: true, available: true, via_ssh: true, desktop_checked: true, desktop: 'XFCE' };
+    },
+  });
+
+  // 1) Opening while activeTab is a local tab selects the connected SSH carrier (port 8022).
+  doc.getElementById('remoteDesktopKind').value = 'rdp';
+  rdAndroid.openRemoteDesktop();
+  assert.equal(doc.getElementById('remoteDesktopTab').value, '3');
+  assert.equal(doc.getElementById('remoteDesktopPort').value, '3389');
+
+  // 2) Editing Display/Port in RDP mode (e.g. typing 50) then switching Kind to X2Go
+  //    always resets port to the SSH session's actual port (8022) and disables manual edits.
+  doc.getElementById('remoteDesktopPort').value = '50';
+  rdAndroid.remoteDesktopSelectionChanged();
+  doc.getElementById('remoteDesktopKind').value = 'x2go';
+  rdAndroid.remoteDesktopKindChanged();
+  assert.equal(doc.getElementById('remoteDesktopPort').value, '8022');
+  assert.equal(doc.getElementById('remoteDesktopPort').disabled, true);
+  assert.equal(doc.getElementById('remoteDesktopHost').value, '');
+  assert.equal(doc.getElementById('remoteDesktopHost').disabled, true);
+  assert.deepEqual(
+    { tab: desktopChecks.at(-1).tab, kind: desktopChecks.at(-1).kind, host: desktopChecks.at(-1).host, port: desktopChecks.at(-1).port },
+    { tab: 3, kind: 'x2go', host: '', port: 8022 },
+  );
+
+  // 3) Switching #remoteDesktopTab to another SSH/X2Go session on port 2222 updates #remoteDesktopPort.
+  doc.getElementById('remoteDesktopTab').value = '4';
+  rdAndroid.remoteDesktopSelectionChanged();
+  assert.equal(doc.getElementById('remoteDesktopPort').value, '2222');
+  assert.deepEqual(
+    { tab: desktopChecks.at(-1).tab, kind: desktopChecks.at(-1).kind, host: desktopChecks.at(-1).host, port: desktopChecks.at(-1).port },
+    { tab: 4, kind: 'x2go', host: '', port: 2222 },
+  );
+
+  // 4) Opening on an RDP tab (3390, host='box.test') then switching Kind to X2Go
+  //    selects the matching SSH session on box.test:8022 and clears RDP host/port.
+  rdAndroid.openRemoteDesktop(2);
+  assert.equal(doc.getElementById('remoteDesktopKind').value, 'rdp');
+  assert.equal(doc.getElementById('remoteDesktopHost').value, 'box.test');
+  assert.equal(doc.getElementById('remoteDesktopPort').value, '3390');
+  doc.getElementById('remoteDesktopKind').value = 'x2go';
+  rdAndroid.remoteDesktopKindChanged();
+  assert.equal(doc.getElementById('remoteDesktopTab').value, '3');
+  assert.equal(doc.getElementById('remoteDesktopHost').value, '');
+  assert.equal(doc.getElementById('remoteDesktopPort').value, '8022');
+  assert.deepEqual(
+    { tab: desktopChecks.at(-1).tab, kind: desktopChecks.at(-1).kind, host: desktopChecks.at(-1).host, port: desktopChecks.at(-1).port },
+    { tab: 3, kind: 'x2go', host: '', port: 8022 },
+  );
+
   const vb = createVaultAndBackupController({
     $,
     doc,
