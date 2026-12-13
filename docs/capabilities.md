@@ -26,8 +26,8 @@ Android.
   GUI upload resume is currently refused; see [resume safety](transfer-resume-safety.md).
 - **Interactive Shells, Mosh & Remote Desktop (`crates/sshboss-terminal`,
   `crates/sshboss-service`)**: Embedded VT terminal emulator, Mosh UDP state
-  synchronization (`crates/sshboss-proto/src/mosh.rs`), SSH port-forwarded RDP,
-  VNC, SPICE, X11, and an experimental built-in X2Go KDrive viewer. NX3 is
+  synchronization (`crates/sshboss-proto/src/mosh.rs`), SSH port-forwarded RDP
+  and an experimental built-in X2Go KDrive viewer. NX3 is
   unsupported; see [X2Go rendering](x2go-rendering.md).
 
 ## Security, Vault, and Portability

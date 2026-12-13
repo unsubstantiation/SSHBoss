@@ -12,10 +12,7 @@ export type ProtocolScheme =
   | 's3'
   | 'local'
   | 'rdp'
-  | 'vnc'
-  | 'spice'
-  | 'x2go'
-  | 'x11';
+  | 'x2go';
 
 export interface TunnelConfig {
   enabled: boolean;
@@ -103,13 +100,10 @@ export interface DesktopTicket {
   file_content?: string;
   tunneled: boolean;
   local_endpoint: string;
-  /** A second loopback forward, when the session has one: a SPICE session's
-   *  separate TLS port through the SSH tunnel. Forwarded, never terminated. */
-  local_tls_endpoint?: string | null;
   has_file: boolean;
 }
 
-export const DESKTOP_PROTOCOLS: ProtocolScheme[] = ['rdp', 'vnc', 'spice', 'x2go', 'x11'];
+export const DESKTOP_PROTOCOLS: ProtocolScheme[] = ['rdp', 'x2go'];
 export function isDesktopProtocol(p?: ProtocolScheme): boolean {
   return !!p && (DESKTOP_PROTOCOLS as string[]).includes(p);
 }

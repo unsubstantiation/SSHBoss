@@ -145,7 +145,7 @@
           <button role="menuitem" onclick="menuAction(() => openTerminal(null, false, null, { mosh: true }))">Open Mosh terminal…</button>
           <button role="menuitem" onclick="menuAction(() => switchTab('cli'))">SSHBoss command console</button>
           <button role="menuitem" id="serverMonitorMenuItem" onclick="menuAction(openServerMonitor)">Server monitor</button>
-          <button role="menuitem" onclick="menuAction(openRemoteDesktop)">Remote desktop (RDP/VNC/SPICE)…</button>
+          <button role="menuitem" onclick="menuAction(openRemoteDesktop)">Remote desktop (RDP)…</button>
           <div class="menu-separator"></div>
           <div class="menu-section-title">Server Utilities</div>
           <button role="menuitem" onclick="menuAction(promptRemoteCopy)">Copy on the server</button>
@@ -254,7 +254,7 @@
           <button class="toolbar-button tertiary" onclick="openTerminal()" title="Open a terminal on the remote server">
             <svg class="tool-svg" viewBox="0 0 16 16"><path d="M3 4.5l3.5 3.5L3 11.5M8 11.5h5"/></svg><span class="tool-label">Terminal</span>
           </button>
-          <button class="toolbar-button" onclick="openRemoteDesktop()" title="Open remote desktop (RDP/VNC/SPICE via SSH)" id="remoteDesktopToolbarBtn">
+          <button class="toolbar-button" onclick="openRemoteDesktop()" title="Open remote desktop (RDP via SSH)" id="remoteDesktopToolbarBtn">
             <svg class="tool-svg" viewBox="0 0 16 16"><rect x="2" y="2.5" width="12" height="8.5" rx="1.2"/><path d="M5.5 13.5h5M8 11v2.5"/></svg><span class="tool-label">Desktop</span>
           </button>
           <button class="toolbar-button" onclick="openServerMonitor()" id="serverMonitorToolbarBtn" title="Monitor CPU, memory, disks and GPUs across SSH servers">
@@ -836,11 +836,8 @@
               <select id="prefInstallScriptTarget" class="select-field" onchange="loadPrefInstallScriptTarget()">
                 <option value="mosh">Mosh (mosh-server)</option>
                 <option value="rdp">RDP (xrdp)</option>
-                <option value="vnc">VNC (TigerVNC)</option>
-                <option value="spice">SPICE (spice-vdagent)</option>
                 <option value="x2go">X2Go (KDrive)</option>
                 <option value="x2go_xfce">X2Go desktop (XFCE)</option>
-                <option value="x11">X11 forwarding (xauth)</option>
               </select>
             </div>
             <textarea id="prefInstallScriptEditor" class="script-block script-editor" rows="8" spellcheck="false" aria-label="Installer script" oninput="onPrefInstallScriptInput()"></textarea>
@@ -902,7 +899,7 @@
     </div>
   </div>
 
-  <!-- Remote Desktop (RDP/VNC/SPICE/X2Go/X11 via SSH, with server probe and per-OS installer) -->
+  <!-- Remote Desktop (RDP/X2Go via SSH, with server probe and per-OS installer) -->
   <div class="modal-overlay" id="remoteDesktopModal" role="dialog" aria-modal="true" aria-label="Remote desktop">
     <div class="modal-box" style="width:680px; max-width:96vw;">
       <div class="modal-header">
@@ -910,7 +907,7 @@
         <button type="button" class="modal-close" onclick="closeModal('remoteDesktopModal')" aria-label="Close">&#10005;</button>
       </div>
       <div class="modal-body">
-        <div class="hint">Open a desktop session on the remote host. RDP (3389, xrdp), VNC (5900, TigerVNC) and SPICE (spice-vdagent) ride the SSH tunnel when a jump is configured. X11 uses SSH. The built-in X2Go KDrive viewer is experimental and requires the KDrive server backend; NX support has been removed.</div>
+        <div class="hint">Open a desktop session on the remote host. RDP (3389, xrdp) rides the SSH tunnel when a jump is configured. The built-in X2Go KDrive viewer is experimental and requires the KDrive server backend; NX support has been removed.</div>
         <div class="dialog-section">
           <div class="dialog-section-title">Target Session &amp; Protocol</div>
           <div class="form-grid-2">
@@ -920,19 +917,15 @@
             <div class="field-stack"><label for="remoteDesktopKind">Kind:</label>
               <select id="remoteDesktopKind" class="select-field" onchange="remoteDesktopKindChanged()">
                 <option value="rdp">RDP — xrdp :3389 (xfreerdp / mstsc)</option>
-                <option value="vnc">VNC — TigerVNC :5900</option>
-                <option value="spice">SPICE — remote-viewer :5900</option>
                 <option value="x2go">X2Go / KDrive — experimental viewer</option>
-                <option value="x11">X11 — waypipe / ssh -X</option>
               </select>
             </div>
             <div class="field-stack"><label for="remoteDesktopHost">Host:</label><input type="text" id="remoteDesktopHost" class="input-field" oninput="remoteDesktopSelectionChanged()" placeholder="127.0.0.1 (empty = session host)"></div>
-            <div class="field-stack"><label for="remoteDesktopPort">Display / port:</label><input type="number" id="remoteDesktopPort" class="input-field" oninput="remoteDesktopSelectionChanged()" placeholder="3389 for RDP, 5900 for VNC/SPICE"></div>
+            <div class="field-stack"><label for="remoteDesktopPort">Display / port:</label><input type="number" id="remoteDesktopPort" class="input-field" oninput="remoteDesktopSelectionChanged()" placeholder="3389 for RDP"></div>
           </div>
           <div class="form-row" id="remoteDesktopTunnelRow"><label>SSH tunnel:</label>
             <label><input type="checkbox" id="remoteDesktopTunnel"> Forward desktop port over SSH</label>
           </div>
-          <div class="hint">Wayland sessions use waypipe; X11 uses ssh -X.</div>
         </div>
         <div id="x2goSessionRow" class="dialog-section" style="display:none;">
           <div class="dialog-section-title">X2Go Session</div>
@@ -1324,10 +1317,7 @@
                     <option value="webdav">WebDAV (HTTPS)</option>
                     <option value="s3">Amazon S3</option>
                     <option value="rdp">RDP — Remote Desktop (xfreerdp/mstsc :3389)</option>
-                    <option value="vnc">VNC (TigerVNC :5900)</option>
-                    <option value="spice">SPICE (remote-viewer :5900)</option>
                     <option value="x2go">X2Go / KDrive (experimental viewer)</option>
-                    <option value="x11">X11 Forwarding (waypipe/ssh -X)</option>
                     <option value="local">Local (two local directories)</option>
                   </select>
                 </div>
@@ -1612,9 +1602,6 @@
               <label class="checkbox-row"><input type="checkbox" id="siteRdpDrives"><span>Redirect local drives:</span></label>
               <label class="checkbox-row"><input type="checkbox" id="siteRdpCompression"><span>Enable compression:</span></label>
             </div>
-            <div class="form-row desktop-opt-vnc stack-top"><label for="siteVncViewOnly">View-only VNC session:</label><input type="checkbox" id="siteVncViewOnly"></div>
-            <div class="form-row desktop-opt-vnc"><label for="siteVncQuality">VNC quality (0-9):</label><input type="number" id="siteVncQuality" class="input-field" min="0" max="9" placeholder="6"></div>
-            <div class="form-row desktop-opt-spice"><label for="siteSpiceTlsPort">SPICE TLS port:</label><input type="number" id="siteSpiceTlsPort" class="input-field" min="0" max="65535" placeholder="5901"></div>
             <div class="form-row desktop-opt-x2go"><label for="siteX2goSessionType">X2Go desktop session:</label>
               <select id="siteX2goSessionType" class="select-field">
                 <option value="">Auto-detect</option>
@@ -1626,9 +1613,7 @@
               </select>
             </div>
             <div class="form-row desktop-opt-x2go"><label for="siteX2goCommand">Custom X2Go command:</label><input type="text" id="siteX2goCommand" class="input-field" placeholder="xfce4-session" autocomplete="off"></div>
-            <div class="form-row desktop-opt-x11"><label for="siteX11Display">X11 display:</label><input type="text" id="siteX11Display" class="input-field" placeholder=":0" autocomplete="off"></div>
-            <div class="form-row desktop-opt-x11"><label for="siteWaypipe">Use Waypipe on Wayland:</label><input type="checkbox" id="siteWaypipe"></div>
-            <div class="hint stack-top">Applied when launching native desktop viewers or generating .rdp/.vv connection tickets.</div>
+            <div class="hint stack-top">Applied when launching native desktop viewers or generating .rdp connection tickets.</div>
           </details>
           </div>
         </div>
@@ -3023,9 +3008,9 @@
     }
     const btn = $('remoteDesktopToolbarBtn');
     if (!btn) return;
-    const hasSsh = (state.tabs||[]).some(t=> t.connected && t.session && ['sftp','scp','ssh','x2go','x11'].includes((t.session.protocol||'').toLowerCase()));
+    const hasSsh = (state.tabs||[]).some(t=> t.connected && t.session && ['sftp','scp','ssh','x2go'].includes((t.session.protocol||'').toLowerCase()));
     btn.style.opacity = hasSsh ? '1' : '.72';
-    btn.title = hasSsh ? t('Open remote desktop (RDP/VNC/SPICE via SSH)') : t('Open remote desktop — connect an SSH session first, then check/install xrdp etc. via the prompt');
+    btn.title = hasSsh ? t('Open remote desktop (RDP via SSH)') : t('Open remote desktop — connect an SSH session first, then check/install xrdp etc. via the prompt');
     if (!hasSsh) { btn.classList.remove('is-new'); return; }
     if (!btn.dataset.pulsed) {
       btn.dataset.pulsed = '1';
@@ -7100,7 +7085,7 @@
     openModal, toast, errorMessage, refreshPanes, apiPost,
   }));
 
-  // --- Remote desktop (RDP/VNC/SPICE/X2Go/X11), vault password, and full backup ---
+  // --- Remote desktop (RDP/X2Go), vault password, and full backup ---
   Object.assign(window, window.SSHBossCore.createRemoteDesktopController({
     $, t, state, hostCaps, setScriptEditorValue, getScriptEditorValue,
     normalizeScriptText, utf8ToBase64, openTerminal, openModal, closeModal,

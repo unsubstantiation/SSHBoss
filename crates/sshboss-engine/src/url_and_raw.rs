@@ -304,12 +304,9 @@ pub fn parse_site_url(url: &str) -> Result<ParsedSiteSpec, String> {
             (ProtocolScheme::S3, 443u16)
         }
         "rdp" | "rdps" | "msrdp" => (ProtocolScheme::Rdp, 3389u16),
-        "vnc" | "rfb" => (ProtocolScheme::Vnc, 5900u16),
-        "spice" => (ProtocolScheme::Spice, 5900u16),
         "x2go" => (ProtocolScheme::X2Go, 22u16),
-        "x11" | "x" | "waypipe" => (ProtocolScheme::X11, 22u16),
         _ => {
-            return Err("Unsupported URL protocol scheme (expected sftp, scp, ftp, ftps, ftpes, http, https, dav, davs, webdav, webdavs, s3, rdp, vnc, spice, x2go or x11).".to_string());
+            return Err("Unsupported URL protocol scheme (expected sftp, scp, ftp, ftps, ftpes, http, https, dav, davs, webdav, webdavs, s3, rdp or x2go).".to_string());
         }
     };
 
@@ -624,10 +621,7 @@ pub fn is_desktop_scheme(p: ProtocolScheme) -> bool {
     matches!(
         p,
         ProtocolScheme::Rdp
-            | ProtocolScheme::Vnc
-            | ProtocolScheme::Spice
             | ProtocolScheme::X2Go
-            | ProtocolScheme::X11
     )
 }
 
@@ -658,11 +652,24 @@ mod tests {
 
     #[test]
     fn ssh_desktop_host_keys_are_not_treated_as_tls_pins() {
-        for protocol in [ProtocolScheme::X2Go, ProtocolScheme::X11] {
+        for protocol in [ProtocolScheme::X2Go] {
             let mut spec = ParsedSiteSpec::default();
             spec.session.protocol = protocol;
             spec.session.hostkey = "ssh-ed25519 SHA256:example".into();
             assert!(build_tls_settings(&spec).is_ok());
+        }
+    }
+
+    #[test]
+    fn removed_forwarding_schemes_are_rejected() {
+        for scheme in ["x11", "x", "waypipe"] {
+            assert!(ProtocolScheme::parse(scheme).is_none());
+            assert!(parse_site_url(&format!("{scheme}://example.test")).is_err());
+            assert!(crate::canonical_install_script_target(scheme).is_none());
+        }
+        for option in ["X11Display=:0", "Waypipe=1"] {
+            let mut spec = ParsedSiteSpec::default();
+            assert!(apply_raw_settings(&mut spec, &[option.to_string()]).is_err());
         }
     }
 

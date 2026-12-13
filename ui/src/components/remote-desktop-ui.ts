@@ -1,5 +1,5 @@
 /**
- * Remote desktop (RDP/VNC/SPICE/X2Go/X11) probe, custom installer scripts,
+ * Remote desktop (RDP/X2Go) probe, custom installer scripts,
  * SSH desktop tunnels, connection tickets, and KDrive/X2Go viewer controller.
  *
  * Extracted from inline `<script>` in `ui/web/index.html` into the typed
@@ -190,18 +190,19 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
   function openRemoteDesktop(requestedTab: number | string | null = null): void {
     const d = getDoc();
     const caps = hostCaps();
-    const androidViewers = ['rdp', 'vnc', 'spice'];
+    // X2Go uses our built-in viewer, not an external Android viewer app.
+    const androidDesktopOptions = ['rdp', 'x2go'];
     const kindSelect = $('remoteDesktopKind');
     if (kindSelect) {
       for (const option of Array.from(kindSelect.options)) {
-        const unavailable = caps && caps.platform === 'android' && !androidViewers.includes(option.value);
+        const unavailable = caps && caps.platform === 'android' && !androidDesktopOptions.includes(option.value);
         option.hidden = !!unavailable;
         option.disabled = !!unavailable;
       }
       if (kindSelect.selectedOptions[0]?.disabled) kindSelect.value = 'rdp';
     }
     const tabs = (state.tabs || []).filter(tb =>
-      tb.session && ['sftp', 'scp', 'ssh', 'rdp', 'vnc', 'spice', 'x2go', 'x11'].includes((tb.session.protocol || '').toLowerCase()),
+      tb.session && ['sftp', 'scp', 'ssh', 'rdp', 'x2go'].includes((tb.session.protocol || '').toLowerCase()),
     );
     const sel = $('remoteDesktopTab');
     if (sel) {
@@ -224,7 +225,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     }
     const selected = sel ? tabs.find(tab => String(tab.id) === sel.value) : undefined;
     const selectedProto = selected && selected.session && (selected.session.protocol || '').toLowerCase();
-    if (kindSelect && selectedProto && ['rdp', 'vnc', 'spice', 'x2go', 'x11'].includes(selectedProto)) {
+    if (kindSelect && selectedProto && ['rdp', 'x2go'].includes(selectedProto)) {
       const candidateOption = Array.from(kindSelect.options).find(o => o.value === selectedProto);
       if (candidateOption && !candidateOption.disabled) kindSelect.value = selectedProto;
     }
@@ -234,12 +235,12 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     const promptEl = $('remoteDesktopPrompt');
     const installStatusEl = $('remoteDesktopInstallStatus');
     if (hostEl) {
-      hostEl.value = (selectedProto && ['rdp', 'vnc', 'spice'].includes(selectedProto) && selected?.session)
+      hostEl.value = (selectedProto && ['rdp'].includes(selectedProto) && selected?.session)
         ? (selected.session.host || '')
         : '';
     }
     if (portEl) {
-      portEl.value = (selectedProto && ['rdp', 'vnc', 'spice'].includes(selectedProto) && selected?.session?.port)
+      portEl.value = (selectedProto && ['rdp'].includes(selectedProto) && selected?.session?.port)
         ? String(selected.session.port)
         : '';
     }
@@ -275,10 +276,10 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     const kind = $('remoteDesktopKind')?.value || 'rdp';
     const ticketBtn = $('remoteDesktopTicketBtn');
     if (ticketBtn) {
-      ticketBtn.style.display = ['rdp', 'spice'].includes(kind) ? 'inline-block' : 'none';
+      ticketBtn.style.display = ['rdp'].includes(kind) ? 'inline-block' : 'none';
     }
     if (!cachedDesktopRecommendations) { el.textContent = ''; return; }
-    const prefixMap: Record<string, string> = { rdp: 'RDP', vnc: 'VNC', spice: 'SPICE', x2go: 'X2Go', x11: 'X11' };
+    const prefixMap: Record<string, string> = { rdp: 'RDP', x2go: 'X2Go' };
     const needle = prefixMap[kind] || kind.toUpperCase();
     const line = cachedDesktopRecommendations
       .split(/\r?\n/)
@@ -310,13 +311,13 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     } catch (_) { /* ignore */ }
   }
 
-  function triggerDesktopTicketDownload(content: string, ext?: string, targetLabel?: string): boolean {
+  function triggerDesktopTicketDownload(content: string, _ext?: string, targetLabel?: string): boolean {
     if (!content || typeof Blob === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
       return false;
     }
     const safeBase = String(targetLabel || 'desktop').replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^_+|_+$/g, '') || 'desktop';
-    const safeExt = ext === '.vv' ? '.vv' : '.rdp';
-    const mime = safeExt === '.vv' ? 'application/x-virt-viewer' : 'application/x-rdp';
+    const safeExt = '.rdp';
+    const mime = 'application/x-rdp';
     const blob = new Blob([content], { type: mime });
     const url = URL.createObjectURL(blob);
     const d = getDoc();
@@ -334,8 +335,8 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     const selectedTab = parseInt($('remoteDesktopTab')?.value || '', 10);
     const kind = $('remoteDesktopKind')?.value || 'rdp';
     if (!selectedTab) { toast(t('No SSH session selected.'), true); return; }
-    if (!['rdp', 'spice'].includes(kind)) {
-      toast(t('Connection tickets are available for RDP and SPICE.'), true);
+    if (!['rdp'].includes(kind)) {
+      toast(t('Connection tickets are available for RDP.'), true);
       return;
     }
     const host = $('remoteDesktopHost')?.value || '';
@@ -594,7 +595,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     const tabVal = $('remoteDesktopTab')?.value || '';
     const tab = (state.tabs || []).find(item => String(item.id) === tabVal);
     const sshPort = tab && tab.session && tab.session.port ? String(tab.session.port) : '22';
-    const portMap: Record<string, string> = { rdp: '3389', vnc: '5900', spice: '5900', x2go: sshPort, x11: sshPort };
+    const portMap: Record<string, string> = { rdp: '3389', x2go: sshPort };
     const port = $('remoteDesktopPort');
     if (port && (!port.value || port.value === remoteDesktopState.defaultPort)) {
       port.value = portMap[kind] || '';
@@ -603,7 +604,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     const x2goRow = $('x2goSessionRow');
     const tunnelRow = $('remoteDesktopTunnelRow');
     if (x2goRow) x2goRow.style.display = kind === 'x2go' ? 'block' : 'none';
-    if (tunnelRow) tunnelRow.style.display = ['rdp', 'vnc', 'spice'].includes(kind) ? 'flex' : 'none';
+    if (tunnelRow) tunnelRow.style.display = ['rdp'].includes(kind) ? 'flex' : 'none';
     updateDesktopRecommendationHint();
     remoteDesktopSelectionChanged();
     if (parseInt(tabVal, 10)) void checkRemoteDesktop();

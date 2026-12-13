@@ -340,7 +340,7 @@ fn test_android_native_bridge_is_copied_and_registered() {
     ] {
         assert!(kotlin.contains(&format!("fun {cmd}(")), "missing {cmd}");
     }
-    assert!(kotlin.contains("\"rdp\", \"vnc\", \"spice\""));
+    assert!(kotlin.contains("\"http\", \"https\", \"rdp\""));
 
     for cmd in [
         "safGrants",

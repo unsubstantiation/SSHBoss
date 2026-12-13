@@ -415,6 +415,27 @@ module.exports = async function runSuite(ctx) {
       JSON.parse(calls.filter(call => call.path === '/api/x2go/close').pop().options.body).generation === '2' &&
       !doc.getElementById('x2goViewerModal').classList.contains('open'));
     window.SSHBossTransport.request = realX2GoRequest;
+    const savedCoreForX2GoAndroid = window.SSHBossCore;
+    window.SSHBossCore = new Proxy(savedCoreForX2GoAndroid, {
+      get(target, key) {
+        if (key === 'hostCapabilities') return () => ({ ...target.hostCapabilities({ host: window }), platform: 'android', desktopLaunchers: true });
+        return Reflect.get(target, key);
+      }
+    });
+    const opensBeforeAndroid = calls.filter(call => call.path === '/api/x2go/open').length;
+    const externalLaunchesBeforeAndroid = calls.filter(call => call.path === '/api/desktop/launch').length;
+    window.openRemoteDesktop();
+    doc.getElementById('remoteDesktopKind').value = 'x2go';
+    window.remoteDesktopKindChanged();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    await window.launchRemoteDesktop();
+    check('Android X2Go launch uses the built-in viewer, not an external desktop launcher',
+      calls.filter(call => call.path === '/api/x2go/open').length === opensBeforeAndroid + 1 &&
+      calls.filter(call => call.path === '/api/desktop/launch').length === externalLaunchesBeforeAndroid &&
+      doc.getElementById('x2goViewerModal').classList.contains('open'),
+      JSON.stringify({ opensBeforeAndroid, opens: calls.filter(call => call.path === '/api/x2go/open').length, toast: text('toast') }));
+    window.closeX2GoViewer();
+    window.SSHBossCore = savedCoreForX2GoAndroid;
     window.HTMLCanvasElement.prototype.getContext = savedContext;
     window.createImageBitmap = savedBitmap;
     delete responses['/api/x2go/open']; delete responses['/api/x2go/input'];
@@ -1066,6 +1087,9 @@ module.exports = async function runSuite(ctx) {
     };
     responses['/api/desktop/tunnel-close'] = { success: true, closed: true };
     window.openRemoteDesktop();
+    const androidX2Go = doc.querySelector('#remoteDesktopKind option[value="x2go"]');
+    check('Android offers the built-in X2Go viewer alongside RDP',
+      !!androidX2Go && !androidX2Go.disabled && !androidX2Go.hidden);
     doc.getElementById('remoteDesktopKind').value = 'rdp';
     window.remoteDesktopKindChanged();
     doc.getElementById('remoteDesktopTunnel').checked = true;

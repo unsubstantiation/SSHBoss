@@ -403,7 +403,6 @@ pub(crate) fn allowed_session_hostkey_endpoints(site: &StoredSite) -> std::colle
             | sshboss_types::ProtocolScheme::Scp
             | sshboss_types::ProtocolScheme::Ssh
             | sshboss_types::ProtocolScheme::X2Go
-            | sshboss_types::ProtocolScheme::X11
     ) {
         if !site.host.trim().is_empty() {
             let primary_port = if site.port == 0 { site.protocol.default_port() } else { site.port };

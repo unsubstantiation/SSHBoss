@@ -2127,29 +2127,11 @@ async fn s3_dav_x2go_and_desktop_tunnel_routes_validate_and_track_state() {
     .await
     .unwrap();
     let bound_port = relay.local_port();
-    // A SPICE session with a separate TLS port owns a second relay under
-    // the same tunnel id: one row lists both endpoints, and one close
-    // shuts both down, so neither port outlives the tunnel.
-    let tls_upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let tls_upstream_addr = tls_upstream.local_addr().unwrap();
-    let tls_relay = sshboss_proto::tunnel::start_local_forward_relay_with_connector(
-        std::time::Duration::from_secs(60),
-        move || async move {
-            let stream = tokio::net::TcpStream::connect(tls_upstream_addr)
-                .await
-                .map_err(|e| sshboss_proto::ProtoError::Transport(e.to_string()))?;
-            let boxed: Box<dyn sshboss_platform::AsyncStream> = Box::new(stream);
-            Ok(boxed)
-        },
-    )
-    .await
-    .unwrap();
-    let tls_bound_port = tls_relay.local_port();
     svc.state
         .lock()
         .unwrap()
         .desktop_tunnels
-        .insert(1, DesktopTunnelState { owner: Some(1), relays: vec![relay, tls_relay] });
+        .insert(1, DesktopTunnelState { owner: Some(1), relays: vec![relay] });
 
     let listed = svc
         .dispatch_async(ApiEnvelope {
@@ -2164,11 +2146,6 @@ async fn s3_dav_x2go_and_desktop_tunnel_routes_validate_and_track_state() {
         listed.payload["tunnels"][0]["local_endpoint"],
         format!("127.0.0.1:{bound_port}")
     );
-    assert_eq!(
-        listed.payload["tunnels"][0]["local_tls_endpoint"],
-        format!("127.0.0.1:{tls_bound_port}")
-    );
-
     let closed = svc
         .dispatch_async(ApiEnvelope {
             method: "POST".into(),
@@ -2179,7 +2156,7 @@ async fn s3_dav_x2go_and_desktop_tunnel_routes_validate_and_track_state() {
     assert_eq!(closed.status, 200);
     assert_eq!(closed.payload["closed"], true);
     assert!(svc.state.lock().unwrap().desktop_tunnels.is_empty(),
-            "closing the tunnel left a relay behind: both forwards end together");
+            "closing the tunnel left a relay behind");
 
     // S3 versioning, WebDAV lock/property, and X2Go session/suspend/clipboard routes
     // fail closed when disconnected or on a local tab.

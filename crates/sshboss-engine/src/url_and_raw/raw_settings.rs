@@ -165,7 +165,7 @@ pub fn apply_raw_settings(spec: &mut ParsedSiteSpec, pairs: &[String]) -> Result
 
             // Mosh (Mobile Shell) terminal transport over SSH + UDP
             "mosh" => {
-                if !is_ssh && !matches!(proto, ProtocolScheme::X2Go | ProtocolScheme::X11) {
+                if !is_ssh && !matches!(proto, ProtocolScheme::X2Go) {
                     return Err(format!(
                         "Raw setting '{key_trimmed}' is supported only for SSH-backed sessions."
                     ));
@@ -176,7 +176,7 @@ pub fn apply_raw_settings(spec: &mut ParsedSiteSpec, pairs: &[String]) -> Result
                     .insert("mosh".to_string(), if b { "1" } else { "0" }.to_string());
             }
             "moshport" | "mosh_port" => {
-                if !is_ssh && !matches!(proto, ProtocolScheme::X2Go | ProtocolScheme::X11) {
+                if !is_ssh && !matches!(proto, ProtocolScheme::X2Go) {
                     return Err(format!(
                         "Raw setting '{key_trimmed}' is supported only for SSH-backed sessions."
                     ));
@@ -592,7 +592,7 @@ pub fn apply_raw_settings(spec: &mut ParsedSiteSpec, pairs: &[String]) -> Result
                 );
             }
 
-            // Remote desktop — RDP / VNC / SPICE / X2Go / X11 (only for desktop schemes)
+            // Remote desktop — RDP / X2Go (only for desktop schemes)
             "rdpdomain" | "domain" | "rdp_domain" => {
                 if !is_desktop_scheme(proto) {
                     return Err(format!(
@@ -701,54 +701,6 @@ pub fn apply_raw_settings(spec: &mut ParsedSiteSpec, pairs: &[String]) -> Result
                     if b { "1" } else { "0" }.to_string(),
                 );
             }
-            "vncviewonly" | "vnc_view_only" => {
-                if !is_desktop_scheme(proto) {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for VNC sessions."
-                    ));
-                }
-                let b = parse_zero_one(val)
-                    .ok_or_else(|| format!("Invalid VncViewOnly '{val}'."))?;
-                spec.raw_fields.insert(
-                    "vnc_view_only".to_string(),
-                    if b { "1" } else { "0" }.to_string(),
-                );
-            }
-            "vncquality" | "vnc_quality" => {
-                if !is_desktop_scheme(proto) {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for VNC sessions."
-                    ));
-                }
-                let q: u8 = val.parse().ok().filter(|&n| n <= 9).ok_or_else(|| {
-                    format!("Invalid VncQuality '{val}' (expected 0..9).")
-                })?;
-                spec.raw_fields.insert("vnc_quality".to_string(), q.to_string());
-            }
-            "spicetlsport" | "spice_tls_port" => {
-                if !is_desktop_scheme(proto) {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for SPICE sessions."
-                    ));
-                }
-                let p: u16 = val.parse().ok().filter(|&n| n > 0).ok_or_else(|| {
-                    format!("Invalid SpiceTlsPort '{val}'.")
-                })?;
-                spec.raw_fields.insert("spice_tls_port".to_string(), p.to_string());
-            }
-            "spicetlsinsecure" | "spice_tls_insecure" => {
-                if !is_desktop_scheme(proto) {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for SPICE sessions."
-                    ));
-                }
-                let b = parse_zero_one(val)
-                    .ok_or_else(|| format!("Invalid SpiceTlsInsecure '{val}'."))?;
-                spec.raw_fields.insert(
-                    "spice_tls_insecure".to_string(),
-                    if b { "1" } else { "0" }.to_string(),
-                );
-            }
             "x2gosessiontype" | "x2go_session_type" => {
                 if !is_desktop_scheme(proto) {
                     return Err(format!(
@@ -781,31 +733,9 @@ pub fn apply_raw_settings(spec: &mut ParsedSiteSpec, pairs: &[String]) -> Result
                 }
                 spec.raw_fields.insert("x2go_pack".to_string(), val.to_ascii_lowercase());
             }
-            "x11display" | "x11_display" => {
-                if !is_desktop_scheme(proto) {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for X11/Waypipe sessions."
-                    ));
-                }
-                spec.raw_fields.insert("x11_display".to_string(), val.to_string());
-            }
-            "waypipe" => {
-                if !is_desktop_scheme(proto) {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for X11/Waypipe sessions."
-                    ));
-                }
-                let b = parse_zero_one(val)
-                    .ok_or_else(|| format!("Invalid Waypipe '{val}'."))?;
-                spec.raw_fields.insert(
-                    "waypipe".to_string(),
-                    if b { "1" } else { "0" }.to_string(),
-                );
-            }
-
             _ => {
                 return Err(format!(
-                    "Unsupported raw session setting '{key_trimmed}'; supported settings include ProxyMethod, ProxyHost, ProxyPort, Tunnel, Ftps, S3UrlStyle, AuthGSSAPI, RdpDomain, RdpSecurity, VncViewOnly and X2GoSessionType."
+                    "Unsupported raw session setting '{key_trimmed}'; supported settings include ProxyMethod, ProxyHost, ProxyPort, Tunnel, Ftps, S3UrlStyle, AuthGSSAPI, RdpDomain, RdpSecurity and X2GoSessionType."
                 ));
             }
         }
@@ -867,7 +797,7 @@ pub fn validate_session_settings(spec: &ParsedSiteSpec) -> Result<(), String> {
 /// direct Mosh UDP traffic (non-SSH protocol, SSH jump tunnel, or TCP proxy).
 pub fn mosh_direct_udp_incompatibility(spec: &ParsedSiteSpec) -> Option<String> {
     let proto = spec.session.protocol;
-    if !is_ssh_scheme(proto) && !matches!(proto, ProtocolScheme::X2Go | ProtocolScheme::X11) {
+    if !is_ssh_scheme(proto) && !matches!(proto, ProtocolScheme::X2Go) {
         return Some(format!(
             "Mosh requires an SSH-backed session (SFTP or SCP), not '{}'.",
             proto.as_str()

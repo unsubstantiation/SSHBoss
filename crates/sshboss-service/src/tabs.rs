@@ -743,15 +743,10 @@ pub fn parse_gui_session_spec(
         "rdp_drive_redirection",
         "rdp_audio_mode",
         "rdp_compression",
-        "vnc_view_only",
-        "vnc_quality",
-        "spice_tls_port",
         "x2go_session_type",
         "x2go_command",
         "x2go_link",
         "x2go_pack",
-        "x11_display",
-        "waypipe",
     ];
     for k in extra_keys {
         if let Some(v) = session.get(k) {
@@ -1023,7 +1018,6 @@ pub fn parse_gui_session_spec(
         "x2go_command",
         "x2go_link",
         "x2go_pack",
-        "x11_display",
     ] {
         if let Some(val) = spec.raw_fields.get(desktop_opt).cloned() {
             let trimmed = val.trim();
@@ -1063,35 +1057,6 @@ pub fn parse_gui_session_spec(
             }
         }
     }
-    if let Some(raw_q) = spec.raw_fields.get("vnc_quality").cloned() {
-        let trimmed = raw_q.trim();
-        if trimmed.is_empty() {
-            spec.raw_fields.remove("vnc_quality");
-        } else if let Ok(q) = trimmed.parse::<u8>() {
-            if q <= 9 {
-                spec.raw_fields.insert("vnc_quality".to_string(), q.to_string());
-            } else {
-                return Err("VNC quality must be between 0 and 9.".to_string());
-            }
-        } else {
-            return Err("VNC quality must be an integer between 0 and 9.".to_string());
-        }
-    }
-    if let Some(raw_spice_tls) = spec.raw_fields.get("spice_tls_port").cloned() {
-        let trimmed = raw_spice_tls.trim();
-        if trimmed.is_empty() || trimmed == "0" {
-            spec.raw_fields.remove("spice_tls_port");
-        } else if let Ok(p) = trimmed.parse::<u16>() {
-            if p > 0 {
-                spec.raw_fields.insert("spice_tls_port".to_string(), p.to_string());
-            } else {
-                return Err("SPICE TLS port must be between 1 and 65535.".to_string());
-            }
-        } else {
-            return Err("SPICE TLS port must be between 1 and 65535.".to_string());
-        }
-    }
-
     // Translate GUI TLS option names to the names consumed by the engine.
     for (gui, engine) in [
         ("tls_ca_file", "ca_certificate_file"),
@@ -1620,6 +1585,15 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_protocol_is_rejected() {
+        let dir = test_config_dir("unsupported-protocol");
+        let vault = sshboss_platform::NativeSecretVault::new();
+        let session = json!({"protocol": "unsupported", "host": "host.example"});
+        assert!(parse_gui_session_spec(&session, None, &dir, &vault).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn gui_sudo_opt_in_round_trips_without_exposing_password() {
         let dir = test_config_dir("sudo-option");
         let vault = sshboss_platform::NativeSecretVault::new();
@@ -1856,11 +1830,7 @@ mod tests {
             "rdp_fullscreen": true,
             "rdp_drive_redirection": false,
             "rdp_compression": true,
-            "vnc_quality": "7",
-            "spice_tls_port": 5901,
             "x2go_session_type": "XFCE",
-            "x11_display": ":0",
-            "waypipe": true,
         });
         let (spec, _) = parse_gui_session_spec(&session, None, &dir, &vault).unwrap();
         let opts = sshboss_proto::remote_desktop::DesktopOptions::from_raw_fields(&spec.raw_fields);
@@ -1872,11 +1842,7 @@ mod tests {
         assert!(opts.fullscreen);
         assert!(!opts.drive_redirection);
         assert!(opts.compression);
-        assert_eq!(opts.vnc_quality, Some(7));
-        assert_eq!(opts.spice_tls_port, Some(5901));
         assert_eq!(opts.x2go_session_type.as_deref(), Some("XFCE"));
-        assert_eq!(opts.x11_display.as_deref(), Some(":0"));
-        assert!(opts.waypipe);
 
         let site = build_stored_site_for_save("corp-rdp", &spec);
         let gui_json = stored_site_to_gui_json(&site);
@@ -1884,7 +1850,6 @@ mod tests {
         assert_eq!(gui_json["note"], "Primary jump workstation");
         assert_eq!(gui_json["rdp_domain"], "CORP");
         assert_eq!(gui_json["rdp_width"], "1920");
-        assert_eq!(gui_json["spice_tls_port"], "5901");
         assert_eq!(gui_json["has_unreadable_credential"], false);
         assert!(!gui_json.to_string().contains("secret"));
         let _ = std::fs::remove_dir_all(&dir);
