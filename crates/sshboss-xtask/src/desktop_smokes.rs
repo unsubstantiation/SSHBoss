@@ -209,7 +209,17 @@ fn verify_x11_window_icon_and_class(window_id: &str) -> Result<(), String> {
     }
 
     let icon_out = Command::new("xprop")
-        .args(["-id", window_id, "-len", "2", "-f", "_NET_WM_ICON", "32c", "_NET_WM_ICON"])
+        .args([
+            "-id",
+            window_id,
+            "-len",
+            "32",
+            "-f",
+            "_NET_WM_ICON",
+            "32c",
+            " = $0, $1\n",
+            "_NET_WM_ICON",
+        ])
         .output()
         .map_err(|e| format!("xprop _NET_WM_ICON on {window_id}: {e}"))?;
     let icon_text = String::from_utf8_lossy(&icon_out.stdout);
