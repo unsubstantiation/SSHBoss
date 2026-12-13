@@ -188,7 +188,7 @@ pub trait ShareBridge: Send + Sync {
 }
 
 /// Opens a safe external URI through Android's package resolver. This is used
-/// for Android RDP/VNC/SPICE viewer apps and ordinary web URLs; the native
+/// for Android RDP viewer apps and ordinary web URLs; the native
 /// plugin validates the scheme and never starts a shell command.
 pub trait ExternalUriBridge: Send + Sync {
     fn open_external_uri(&self, uri: &str) -> Result<(), PlatformError>;

@@ -475,7 +475,7 @@ const MAX_LOCAL_FORWARD_CLIENTS: usize = 64;
 
 /// Loopback (`127.0.0.1:<port>`) port-forwarding relay backed by an active
 /// `SshConnection`, used for external remote-desktop viewers (e.g. Android
-/// RDP/VNC/SPICE viewers) over SSH tunnels with an automatic idle lease.
+/// RDP viewers) over SSH tunnels with an automatic idle lease.
 pub struct LocalForwardRelay {
     local_port: u16,
     shutdown_tx: watch::Sender<bool>,

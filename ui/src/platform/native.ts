@@ -47,7 +47,7 @@ export function androidDesktopViewerUri(
   tunneled = false,
 ): string | null {
   const normalizedKind = kind.toLowerCase();
-  const scheme = ['rdp', 'vnc', 'spice'].includes(normalizedKind) ? normalizedKind : null;
+  const scheme = ['rdp'].includes(normalizedKind) ? normalizedKind : null;
   if (!scheme) return null;
   try {
     const target = new URL(`${scheme}://${endpoint}`);
@@ -70,11 +70,11 @@ export async function openExternalUri(
   try {
     if (/[\s\u0000-\u001f\u007f\\]/.test(uri)) return false;
     const parsed = new URL(uri);
-    if (!['http:', 'https:', 'rdp:', 'vnc:', 'spice:'].includes(parsed.protocol) ||
+    if (!['http:', 'https:', 'rdp:'].includes(parsed.protocol) ||
         !parsed.hostname || parsed.username || parsed.password) return false;
     // Viewer URIs are only an authority. Never hand a viewer path, query or
     // fragment that could contain credentials or alter its launch behavior.
-    if (['rdp:', 'vnc:', 'spice:'].includes(parsed.protocol) &&
+    if (['rdp:'].includes(parsed.protocol) &&
         ((parsed.pathname !== '' && parsed.pathname !== '/') || uri.includes('?') || uri.includes('#'))) return false;
     const reply = await invoker.invoke<{ opened?: boolean }>('sshboss_open_external_uri', { uri });
     return reply?.opened === true;

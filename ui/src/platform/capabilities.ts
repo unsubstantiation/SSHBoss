@@ -40,7 +40,7 @@ export interface HostCapabilities {
   fileDrop: boolean;
   /** The shell reports OS file drops as events instead of HTML5 drops. */
   nativeFileDrop: boolean;
-  /** Remote desktop viewers (RDP/VNC/SPICE/X2Go/X11) can be launched. */
+  /** Remote desktop viewers (RDP/X2Go) can be launched. */
   desktopLaunchers: boolean;
   /** An interactive terminal can be opened on a session. */
   terminal: boolean;

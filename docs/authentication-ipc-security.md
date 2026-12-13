@@ -116,7 +116,7 @@ themselves stay owner-only.
 downloads and the script engine's `get` refuse any name that is not a single file
 name (`../escape`, an absolute path, an embedded separator, a control character) -
 the rule the GUI transfer queue already enforced - and refuse instead of writing
-outside the chosen directory. RDP, VNC and SPICE launch tickets built from an
+outside the chosen directory. RDP launch tickets built from an
 endpoint that is not a plain `host:port` carry no viewer and no argv, and the
 launcher refuses a ticket with no command line rather than starting a viewer with
 arguments this build did not construct. A hostile listing (name, symlink target,

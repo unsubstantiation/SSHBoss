@@ -238,6 +238,16 @@ async fn closing_a_tab_releases_its_x2go_bridge() {
     assert!(tokio::time::timeout(std::time::Duration::from_secs(2), cleanup).await.unwrap().is_ok());
 }
 
+#[test]
+fn desktop_kind_recognizes_supported_protocols_and_rdp_aliases() {
+    use sshboss_proto::remote_desktop::RemoteDesktopKind;
+    for name in ["rdp", "rdps", "msrdp", "ms-rdp"] {
+        assert_eq!(CommanderService::parse_desktop_kind_str(Some(name)), Ok(RemoteDesktopKind::Rdp));
+    }
+    assert_eq!(CommanderService::parse_desktop_kind_str(Some("x2go")), Ok(RemoteDesktopKind::X2Go));
+    assert!(CommanderService::parse_desktop_kind_str(Some("unsupported")).is_err());
+}
+
 #[tokio::test]
 async fn desktop_requested_tunnels_do_not_fall_back_to_direct_connections() {
     let tmp = tempfile::tempdir().unwrap();
@@ -246,6 +256,12 @@ async fn desktop_requested_tunnels_do_not_fall_back_to_direct_connections() {
     for path in ["/api/desktop/check", "/api/desktop/launch"] {
         let reply = svc.dispatch_async(request(path, json!({"kind":"rdp", "host":"192.0.2.1", "tunnel_via_ssh":true}))).await;
         assert_eq!(reply.status, 400, "{}", reply.payload);
+    }
+    for kind in ["x11", "x", "waypipe"] {
+        for path in ["/api/desktop/check", "/api/desktop/launch"] {
+            let reply = svc.dispatch_async(request(path, json!({"kind":kind, "host":"example.test"}))).await;
+            assert_eq!(reply.status, 400, "{}", reply.payload);
+        }
     }
     for port in [json!(65536), json!(-1), json!("3389")] {
         let reply = svc.dispatch_async(request("/api/desktop/launch", json!({"kind":"rdp", "host":"example.test", "port":port}))).await;
@@ -633,7 +649,7 @@ fn a_host_that_cannot_show_a_viewer_gets_a_safe_ticket_body() {
         proxy: None,
         timeout: std::time::Duration::from_secs(15),
     };
-    let ticket = ticket_from_config(&cfg, RemoteDesktopKind::Rdp, "example.test:3389", false, None, None);
+    let ticket = ticket_from_config(&cfg, RemoteDesktopKind::Rdp, "example.test:3389", false, None);
     let content = ticket.file_content.as_deref().expect("mstsc is given a .rdp document");
     assert!(
         !content.contains(secret),

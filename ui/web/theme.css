@@ -1969,8 +1969,6 @@ body {
 
 /* Site manager: protocol group affordance — desktop protocols are first-class */
 #siteProtocol option[value="rdp"] { font-weight: var(--fw-bold); }
-#siteProtocol option[value="vnc"],
-#siteProtocol option[value="spice"] { color: var(--accent-hover); }
 .site-form details,
 #siteForm details { border: 1px solid var(--border); border-radius: var(--r-md); padding: var(--space-2) var(--space-4); background: var(--surface); }
 .site-form details[open],

@@ -838,7 +838,11 @@ module.exports = async function runSuite(ctx) {
     await window.eval('refreshStatus()');
     delete responses['/api/tabs/local'];
 
-    // 4. Remote Desktop active tunnels, recommendations & SPICE .vv ticket download.
+    // 4. Remote Desktop active tunnels, recommendations & RDP .rdp ticket download.
+    check('Remote desktop selectors expose only the remaining desktop protocols',
+      !doc.querySelector('#remoteDesktopKind option[value="x11"]') &&
+      !doc.querySelector('#siteProtocol option[value="x11"]') &&
+      !doc.querySelector('#siteDesktopSettings .desktop-opt-x11'));
     responses['/api/desktop/tunnels'] = {
       success: true,
       active: 1,
@@ -846,17 +850,17 @@ module.exports = async function runSuite(ctx) {
     };
     responses['/api/desktop/recommendations'] = {
       success: true,
-      recommendations: 'RDP: xfreerdp3\nSPICE: virt-viewer (remote-viewer)\n'
+      recommendations: 'RDP: xfreerdp3\n'
     };
     responses['/api/desktop/check'] = { success: true, available: true, checked: true, via_ssh: true };
     responses['/api/desktop/ticket'] = {
       success: true,
       tab: 1,
       ticket: {
-        kind: 'spice',
-        target: 'srv.example.test:5900',
-        file_extension: '.vv',
-        file_content: '[virt-viewer]\ntype=spice\nhost=srv.example.test\nport=5900\n',
+        kind: 'rdp',
+        target: 'srv.example.test:3389',
+        file_extension: '.rdp',
+        file_content: 'full address:s:srv.example.test:3389\n',
         has_file: true
       }
     };
@@ -864,22 +868,22 @@ module.exports = async function runSuite(ctx) {
     const prevCreateObjectUrl = window.URL && window.URL.createObjectURL;
     const prevRevokeObjectUrl = window.URL && window.URL.revokeObjectURL;
     if (window.URL) {
-      window.URL.createObjectURL = () => { createdBlobUrl = true; return 'blob:sshboss-spice-test'; };
+      window.URL.createObjectURL = () => { createdBlobUrl = true; return 'blob:sshboss-rdp-test'; };
       window.URL.revokeObjectURL = () => {};
     }
     window.openRemoteDesktop(1);
     await wait(40);
-    doc.getElementById('remoteDesktopKind').value = 'spice';
+    doc.getElementById('remoteDesktopKind').value = 'rdp';
     window.remoteDesktopKindChanged();
     await wait(40);
-    check('Remote Desktop modal loads active tunnel Close button and SPICE viewer recommendation',
+    check('Remote Desktop modal loads active tunnel Close button and RDP viewer recommendation',
       doc.getElementById('remoteDesktopCloseTunnelBtn').style.display === 'inline-block' &&
-      doc.getElementById('remoteDesktopViewerHint').textContent.includes('SPICE: virt-viewer'));
+      doc.getElementById('remoteDesktopViewerHint').textContent.includes('RDP: xfreerdp3'));
     await window.downloadRemoteDesktopTicket();
     const ticketCall = calls.filter(c => c.path === '/api/desktop/ticket').pop();
-    check('Download ticket posts /api/desktop/ticket with kind=spice and triggers .vv blob download',
+    check('Download ticket posts /api/desktop/ticket with kind=rdp and triggers .rdp blob download',
       !!ticketCall &&
-      JSON.parse(ticketCall.options.body).kind === 'spice' &&
+      JSON.parse(ticketCall.options.body).kind === 'rdp' &&
       createdBlobUrl === true);
     if (window.URL) {
       window.URL.createObjectURL = prevCreateObjectUrl;
@@ -1079,8 +1083,7 @@ module.exports = async function runSuite(ctx) {
     window.siteProtocolChanged();
     check('Selecting RDP in Site Manager reveals #siteDesktopSettings and RDP-specific controls',
       doc.getElementById('siteDesktopSettings').style.display !== 'none' &&
-      doc.querySelector('#siteDesktopSettings .desktop-opt-rdp').style.display !== 'none' &&
-      doc.querySelector('#siteDesktopSettings .desktop-opt-vnc').style.display === 'none');
+      doc.querySelector('#siteDesktopSettings .desktop-opt-rdp').style.display !== 'none');
     doc.getElementById('siteHost').value = 'win.example.test';
     doc.getElementById('siteColor').value = '#3b82f6';
     doc.getElementById('siteNote').value = 'Primary Windows jump host';

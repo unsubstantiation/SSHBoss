@@ -29,10 +29,9 @@ upload to the Play Store. The following capabilities and limitations apply:
   incoming share intents, foreground transfers, and external viewer intents are
   reported for the registered native Android build; a browser running on Android
   does not inherit those native capabilities. Android can hand direct or
-  SSH-tunneled RDP, VNC, and SPICE targets to installed viewer apps (tunneling
+  SSH-tunneled RDP targets to installed viewer apps (tunneling
   binds an ephemeral `127.0.0.1` loopback forwarder over either an open SSH tab
-  or the site's standalone SSH jump-tunnel settings). X2Go/X11 external Android
-  intents are not supported (X2Go uses the built-in experimental KDrive viewer).
+  or the site's standalone SSH jump-tunnel settings). X2Go uses the built-in experimental KDrive viewer rather than an external Android intent.
   Debian/Windows use native desktop viewers and OS file-drop events; Android
   uses document grants and share intents instead. Emulator tests use explicit
   intents; real share-sheet selection and other providers remain unverified. `hostDifferenceReason()`

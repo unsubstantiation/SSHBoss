@@ -1696,7 +1696,7 @@ impl CommanderService {
     }
     pub(crate) fn handle_desktop_recommendations(&self) -> ApiReply {
         let rec = sshboss_platform::desktop::desktop_recommendations();
-        ApiReply{ status:200, payload: json!({"success": true, "recommendations": rec, "protocols": ["rdp","vnc","spice","x2go","x11"]})}
+        ApiReply{ status:200, payload: json!({"success": true, "recommendations": rec, "protocols": ["rdp","x2go"]})}
     }
 
     pub(crate) fn handle_desktop_ticket(&self, body: Value) -> ApiReply {
@@ -1738,7 +1738,6 @@ impl CommanderService {
         }
         let default_kind_port = match kind {
             sshboss_proto::remote_desktop::RemoteDesktopKind::Rdp => 3389,
-            sshboss_proto::remote_desktop::RemoteDesktopKind::Vnc | sshboss_proto::remote_desktop::RemoteDesktopKind::Spice => 5900,
             _ => if spec.session.port == 0 { 22 } else { spec.session.port },
         };
         let port = body
@@ -1757,10 +1756,7 @@ impl CommanderService {
             });
         let scheme = match kind {
             sshboss_proto::remote_desktop::RemoteDesktopKind::Rdp => sshboss_types::ProtocolScheme::Rdp,
-            sshboss_proto::remote_desktop::RemoteDesktopKind::Vnc => sshboss_types::ProtocolScheme::Vnc,
-            sshboss_proto::remote_desktop::RemoteDesktopKind::Spice => sshboss_types::ProtocolScheme::Spice,
             sshboss_proto::remote_desktop::RemoteDesktopKind::X2Go => sshboss_types::ProtocolScheme::X2Go,
-            sshboss_proto::remote_desktop::RemoteDesktopKind::X11 => sshboss_types::ProtocolScheme::X11,
         };
         let desktop_opts = sshboss_proto::remote_desktop::DesktopOptions::from_raw_fields(&spec.raw_fields);
         let tunneled = body.get("tunnel_via_ssh").and_then(Value::as_bool).unwrap_or(false)
@@ -1782,7 +1778,7 @@ impl CommanderService {
             timeout: std::time::Duration::from_secs(15),
         };
         let target = cfg.target();
-        let ticket = sshboss_proto::remote_desktop::ticket_from_config(&cfg, kind, &target, tunneled, None, None);
+        let ticket = sshboss_proto::remote_desktop::ticket_from_config(&cfg, kind, &target, tunneled, None);
         ApiReply{ status:200, payload: json!({
             "success": true,
             "tab": tab_id,
@@ -1845,7 +1841,7 @@ impl CommanderService {
             proxy: None,
             timeout: std::time::Duration::from_secs(15),
         };
-        let proto_ticket = sshboss_proto::remote_desktop::ticket_from_config(&cfg, kind, &target, tunneled, None, None);
+        let proto_ticket = sshboss_proto::remote_desktop::ticket_from_config(&cfg, kind, &target, tunneled, None);
         let ticket = sshboss_platform::desktop::DesktopTicket {
             kind: proto_ticket.kind.clone(),
             target: proto_ticket.target.clone(),
@@ -1855,10 +1851,9 @@ impl CommanderService {
             file_extension: proto_ticket.file_extension.clone(),
             tunneled: proto_ticket.tunneled,
             local_endpoint: proto_ticket.local_endpoint.clone(),
-            local_tls_endpoint: proto_ticket.local_tls_endpoint.clone(),
         };
         // A file ticket is the honest answer here: this host cannot show the viewer
-        // (or the caller said it cannot), so the client gets the `.rdp`/`.vv` body.
+        // (or the caller said it cannot), so the client gets the `.rdp` body.
         let force_file_ticket = !self.desktop_spawn_allowed;
         match sshboss_platform::desktop::launch_remote_desktop(&ticket, &config_root, force_file_ticket) {
             Ok(sshboss_platform::desktop::DesktopLaunchResult::Spawned { pid, viewer, argv }) => {
@@ -1879,12 +1874,10 @@ impl CommanderService {
     pub(crate) fn parse_desktop_kind_str(raw: Option<&str>) -> Result<sshboss_proto::remote_desktop::RemoteDesktopKind, &'static str> {
         use sshboss_proto::remote_desktop::RemoteDesktopKind;
         Ok(match raw.unwrap_or("").trim().to_ascii_lowercase().as_str() {
-            "vnc" | "rfb" => RemoteDesktopKind::Vnc,
-            "spice" => RemoteDesktopKind::Spice,
             "x2go" => RemoteDesktopKind::X2Go,
             "nx" | "nx3" => return Err("NX is no longer supported; use the experimental X2Go KDrive viewer."),
-            "x11" | "x" | "waypipe" => RemoteDesktopKind::X11,
-            _ => RemoteDesktopKind::Rdp,
+            "" | "rdp" | "rdps" | "msrdp" | "ms-rdp" => RemoteDesktopKind::Rdp,
+            _ => return Err("Unsupported remote desktop protocol."),
         })
     }
 
@@ -2027,8 +2020,6 @@ impl CommanderService {
         if target_port == 0 {
             target_port = match kind {
                 sshboss_proto::remote_desktop::RemoteDesktopKind::Rdp => 3389,
-                sshboss_proto::remote_desktop::RemoteDesktopKind::Vnc => 5900,
-                sshboss_proto::remote_desktop::RemoteDesktopKind::Spice => 5900,
                 _ => 22,
             };
         }
@@ -2128,7 +2119,7 @@ impl CommanderService {
             }
         }
         if target_host.is_empty() { target_host = "server".to_string(); }
-        if target_port == 0 { target_port = match kind { RemoteDesktopKind::Rdp => 3389, RemoteDesktopKind::Vnc => 5900, RemoteDesktopKind::Spice => 5900, _ => 22 }; }
+        if target_port == 0 { target_port = if kind == RemoteDesktopKind::Rdp { 3389 } else { 22 }; }
         let pkg = server_package_name(kind);
         let descr = server_description(kind);
         let (script, default_script, is_custom) = self
@@ -2345,7 +2336,7 @@ impl CommanderService {
                 .map(|(eff, _, _)| eff)
                 .unwrap_or_else(|| install_script_for_kind(kind))
         });
-        // For X11/SPICE etc the script is short; for RDP/VNC/X2Go it may take minutes
+        // Installers for RDP and X2Go may take minutes
         match sess.exec_command(&script).await {
             Ok(out) => {
                 let stdout = String::from_utf8_lossy(&out.stdout).to_string();
@@ -2447,14 +2438,11 @@ impl CommanderService {
         if target_host.is_empty() {
             if let Some(tab) = desktop_tab_spec.as_ref() { if let Some(spec) = tab.spec.as_ref() { target_host = spec.session.host.clone(); } }
         }
-        if target_port == 0 { target_port = match kind { RemoteDesktopKind::Rdp => 3389, RemoteDesktopKind::Vnc => 5900, RemoteDesktopKind::Spice => 5900, _ => 22 }; }
+        if target_port == 0 { target_port = if kind == RemoteDesktopKind::Rdp { 3389 } else { 22 }; }
         let want_ssh_tunnel = body.get("tunnel_via_ssh").and_then(Value::as_bool).unwrap_or(false);
         let configured_jump = desktop_tab_spec.as_ref().and_then(|tab| tab.spec.as_ref())
             .and_then(|spec| spec.session.tunnel.as_ref())
             .is_some_and(|tun| tun.enabled && !tun.host.trim().is_empty());
-        if (want_ssh_tunnel || configured_jump) && kind == RemoteDesktopKind::X11 {
-            return api_error(400, "SSH jump forwarding is not supported for external X11 or Waypipe viewers.");
-        }
         if want_ssh_tunnel && via_session.is_none() && !configured_jump {
             return api_error(400, "SSH desktop tunnel requested but no connected SSH session or configured jump is available.");
         }
@@ -2509,7 +2497,7 @@ impl CommanderService {
                 },
                 Err(e) => return api_error(400, format!("Could not verify the remote desktop server: {e}")),
             }
-        } else if !target_host.is_empty() && matches!(kind, RemoteDesktopKind::Rdp | RemoteDesktopKind::Vnc | RemoteDesktopKind::Spice) {
+        } else if !target_host.is_empty() && matches!(kind, RemoteDesktopKind::Rdp) {
             let has_jump_tunnel = configured_jump || want_ssh_tunnel;
             // When no SSH jump tunnel is configured, probe direct TCP reachability;
             // when a jump tunnel is configured, the desktop port is reached via SSH forwarding below.
@@ -2548,12 +2536,14 @@ impl CommanderService {
         }
         // Proceed with actual launch (reuse sync logic but with async context)
         // Reuse the desktop tab if provided, otherwise require host/port
-        let (spec_host, spec_port, spec_protocol) = if let Some(tab) = desktop_tab_spec.as_ref() {
-            if let Some(spec) = tab.spec.as_ref() {
-                (spec.session.host.clone(), if spec.session.port == 0 { spec.session.protocol.default_port() } else { spec.session.port }, spec.session.protocol)
-            } else { (target_host.clone(), target_port, match kind { RemoteDesktopKind::Rdp => sshboss_types::ProtocolScheme::Rdp, RemoteDesktopKind::Vnc => sshboss_types::ProtocolScheme::Vnc, RemoteDesktopKind::Spice => sshboss_types::ProtocolScheme::Spice, RemoteDesktopKind::X2Go => sshboss_types::ProtocolScheme::X2Go, RemoteDesktopKind::X11 => sshboss_types::ProtocolScheme::X11 }) }
+        let fallback_protocol = match kind {
+            RemoteDesktopKind::Rdp => sshboss_types::ProtocolScheme::Rdp,
+            RemoteDesktopKind::X2Go => sshboss_types::ProtocolScheme::X2Go,
+        };
+        let (spec_host, spec_port, spec_protocol) = if let Some(spec) = desktop_tab_spec.as_ref().and_then(|tab| tab.spec.as_ref()) {
+            (spec.session.host.clone(), if spec.session.port == 0 { spec.session.protocol.default_port() } else { spec.session.port }, spec.session.protocol)
         } else {
-            (target_host.clone(), target_port, match kind { RemoteDesktopKind::Rdp => sshboss_types::ProtocolScheme::Rdp, RemoteDesktopKind::Vnc => sshboss_types::ProtocolScheme::Vnc, RemoteDesktopKind::Spice => sshboss_types::ProtocolScheme::Spice, RemoteDesktopKind::X2Go => sshboss_types::ProtocolScheme::X2Go, RemoteDesktopKind::X11 => sshboss_types::ProtocolScheme::X11 })
+            (target_host.clone(), target_port, fallback_protocol)
         };
         // Try to find the desktop tab to get full spec (including raw_fields, tunnel)
         let tab_for_launch = if let Some(tid) = tab_id { self.state.lock().expect("m").tabs.get(&tid).cloned() } else { None };
@@ -2584,11 +2574,8 @@ impl CommanderService {
         };
         let target = cfg.target();
         let mut tunnel_port_opt = None;
-        // A SPICE session with a separate TLS port gets a second forward; the
-        // refusal this replaced existed because only one port was forwarded.
-        let mut tunnel_tls_port_opt: Option<u16> = None;
         let mut tunnel_id_opt: Option<u64> = None;
-        if (tunneled || want_ssh_tunnel) && matches!(kind, RemoteDesktopKind::Rdp | RemoteDesktopKind::Vnc | RemoteDesktopKind::Spice) {
+        if (tunneled || want_ssh_tunnel) && matches!(kind, RemoteDesktopKind::Rdp) {
             let ssh_opt = if let Some(ssh) = via_session.as_ref().and_then(|s| s.ssh_connection()).cloned() {
                 Some(ssh)
             } else if let Some(mut spec) = tab_for_launch
@@ -2651,38 +2638,7 @@ impl CommanderService {
                 {
                     Ok(relay) => {
                         let bound = relay.local_port();
-                        let mut relays = vec![relay];
-                        // The TLS port is forwarded like the main port, never
-                        // terminated here: the viewer still speaks TLS to the
-                        // server through this second relay. Relaying only the
-                        // main port would send the viewer around the tunnel for
-                        // its TLS bytes, which is what the old refusal existed
-                        // to prevent; refusing the whole session is no longer
-                        // the safer answer now that both ports can be forwarded
-                        // and closed together.
-                        if kind == RemoteDesktopKind::Spice {
-                            if let Some(tls_port) = cfg.desktop_opts.spice_tls_port {
-                                match sshboss_proto::tunnel::start_local_forward_relay(
-                                    std::sync::Arc::clone(&ssh),
-                                    cfg.host.clone(),
-                                    tls_port,
-                                    std::time::Duration::from_secs(900),
-                                )
-                                .await
-                                {
-                                    Ok(tls_relay) => {
-                                        tunnel_tls_port_opt = Some(tls_relay.local_port());
-                                        relays.push(tls_relay);
-                                    }
-                                    Err(e) => {
-                                        for relay in relays {
-                                            relay.shutdown().await;
-                                        }
-                                        return api_error(500, format!("Could not open the local SSH forwarder for the SPICE TLS port: {e}"));
-                                    }
-                                }
-                            }
-                        }
+                        let relays = vec![relay];
                         let mut state = self.state.lock().expect("m");
                         state.next_desktop_tunnel_id = state.next_desktop_tunnel_id.saturating_add(1);
                         let tid = state.next_desktop_tunnel_id;
@@ -2703,18 +2659,17 @@ impl CommanderService {
             &target,
             tunneled,
             tunnel_port_opt.map(|p| format!("127.0.0.1:{p}")),
-            tunnel_tls_port_opt.map(|p| format!("127.0.0.1:{p}")).as_deref(),
         );
-        let ticket = sshboss_platform::desktop::DesktopTicket{ kind: proto_ticket.kind.clone(), target: proto_ticket.target.clone(), viewer: proto_ticket.viewer.clone(), argv: proto_ticket.argv.clone(), file_content: proto_ticket.file_content.clone(), file_extension: proto_ticket.file_extension.clone(), tunneled: proto_ticket.tunneled, local_endpoint: proto_ticket.local_endpoint.clone(), local_tls_endpoint: proto_ticket.local_tls_endpoint.clone() };
+        let ticket = sshboss_platform::desktop::DesktopTicket{ kind: proto_ticket.kind.clone(), target: proto_ticket.target.clone(), viewer: proto_ticket.viewer.clone(), argv: proto_ticket.argv.clone(), file_content: proto_ticket.file_content.clone(), file_extension: proto_ticket.file_extension.clone(), tunneled: proto_ticket.tunneled, local_endpoint: proto_ticket.local_endpoint.clone() };
         let config_root = self.state.lock().expect("m").config_root.clone();
         let force_file_ticket = !self.desktop_spawn_allowed;
         match sshboss_platform::desktop::launch_remote_desktop(&ticket, &config_root, force_file_ticket) {
-            Ok(sshboss_platform::desktop::DesktopLaunchResult::Spawned{ pid, viewer, argv }) => ApiReply{ status:200, payload: json!({"success": true, "launched": true, "available": true, "pid": pid, "viewer": viewer.display().to_string(), "argv": argv, "kind": kind.as_str(), "host": target_host, "target": ticket.target, "local_endpoint": ticket.local_endpoint, "local_tls_endpoint": ticket.local_tls_endpoint, "tunneled": ticket.tunneled, "tunnel_id": tunnel_id_opt})},
+            Ok(sshboss_platform::desktop::DesktopLaunchResult::Spawned{ pid, viewer, argv }) => ApiReply{ status:200, payload: json!({"success": true, "launched": true, "available": true, "pid": pid, "viewer": viewer.display().to_string(), "argv": argv, "kind": kind.as_str(), "host": target_host, "target": ticket.target, "local_endpoint": ticket.local_endpoint, "tunneled": ticket.tunneled, "tunnel_id": tunnel_id_opt})},
             Ok(sshboss_platform::desktop::DesktopLaunchResult::FileTicket{ path, viewer_hint }) => {
                 let file_content = proto_ticket.file_content.clone().or_else(|| std::fs::read_to_string(&path).ok());
-                ApiReply{ status:200, payload: json!({"success": true, "launched": false, "available": true, "file": path.display().to_string(), "file_content": file_content, "file_extension": proto_ticket.file_extension, "viewer_hint": viewer_hint, "kind": ticket.kind, "target": ticket.target, "local_endpoint": ticket.local_endpoint, "local_tls_endpoint": ticket.local_tls_endpoint, "tunneled": ticket.tunneled, "tunnel_id": tunnel_id_opt})}
+                ApiReply{ status:200, payload: json!({"success": true, "launched": false, "available": true, "file": path.display().to_string(), "file_content": file_content, "file_extension": proto_ticket.file_extension, "viewer_hint": viewer_hint, "kind": ticket.kind, "target": ticket.target, "local_endpoint": ticket.local_endpoint, "tunneled": ticket.tunneled, "tunnel_id": tunnel_id_opt})}
             },
-            Ok(sshboss_platform::desktop::DesktopLaunchResult::BrowserGateway{ url_hint }) => ApiReply{ status:200, payload: json!({"success": true, "launched": false, "available": true, "gateway": url_hint, "kind": ticket.kind, "viewer": ticket.viewer, "argv": ticket.argv, "target": ticket.target, "local_endpoint": ticket.local_endpoint, "local_tls_endpoint": ticket.local_tls_endpoint, "tunneled": ticket.tunneled, "tunnel_id": tunnel_id_opt})},
+            Ok(sshboss_platform::desktop::DesktopLaunchResult::BrowserGateway{ url_hint }) => ApiReply{ status:200, payload: json!({"success": true, "launched": false, "available": true, "gateway": url_hint, "kind": ticket.kind, "viewer": ticket.viewer, "argv": ticket.argv, "target": ticket.target, "local_endpoint": ticket.local_endpoint, "tunneled": ticket.tunneled, "tunnel_id": tunnel_id_opt})},
             Err(e) => {
                 if let Some(tid) = tunnel_id_opt {
                     let removed = self.state.lock().expect("m").desktop_tunnels.remove(&tid);
@@ -2761,19 +2716,12 @@ impl CommanderService {
             .desktop_tunnels
             .iter()
             .map(|(id, tunnel)| {
-                // The main forward is the first relay; a SPICE session's TLS
-                // forward is the second. One row per tunnel, both endpoints
-                // named, because they open and close together.
-                let mut row = json!({
+                json!({
                     "tunnel_id": id,
                     "tab": tunnel.owner,
                     "local_endpoint": tunnel.relays.first()
                         .map(|relay| format!("127.0.0.1:{}", relay.local_port())),
-                });
-                if let Some(tls_relay) = tunnel.relays.get(1) {
-                    row["local_tls_endpoint"] = json!(format!("127.0.0.1:{}", tls_relay.local_port()));
-                }
-                row
+                })
             })
             .collect();
         ApiReply {
