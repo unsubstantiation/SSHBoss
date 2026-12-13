@@ -49,6 +49,7 @@ pub mod x2go_bridge;
 mod vault;
 mod backup;
 mod desktop_and_terminal;
+mod rdp_routes;
 mod interchange;
 mod local_and_drop_ops;
 mod remote_ops;
@@ -144,6 +145,9 @@ struct InnerState {
     /// Embedded terminals, one per open terminal window.
     terminals: terminal_bridge::TerminalRegistry,
     x2go: HashMap<u64, X2GoRegistered>,
+    rdp: HashMap<u64, RdpRegistered>,
+    rdp_pending: HashMap<u64, tokio::sync::watch::Sender<bool>>,
+    rdp_next_generation: u64,
     x2go_next_generation: u64,
     x2go_pending: std::collections::HashSet<u64>,
     x2go_stopping: std::collections::HashSet<u64>,
@@ -193,6 +197,36 @@ impl Drop for InnerState {
 /// refused does not take the tab's connection attempt down with it.
 fn remote_edit_open_for_tab(state: &InnerState, tab_id: u64) -> bool {
     state.external_edits.values().any(|edit| edit.is_remote && edit.tab_id == Some(tab_id))
+}
+
+struct RdpRegistered {
+    generation: String,
+    bridge: rdp_bridge::RdpBridge,
+    frame: Option<RdpFrameTransfer>,
+}
+struct RdpFrameTransfer { frame: sshboss_proto::rdp_session::RdpFrame, offset: usize }
+
+impl InnerState {
+    /// Cancel an in-flight dial and drop the active viewer for a changed tab.
+    fn close_rdp_for_tab(&mut self, tab: u64) {
+        if let Some(cancel) = self.rdp_pending.remove(&tab) { cancel.send_replace(true); }
+        self.rdp.remove(&tab);
+    }
+}
+
+struct RdpOpenReservation {
+    state: Arc<Mutex<InnerState>>,
+    tab: u64,
+    cancel: tokio::sync::watch::Sender<bool>,
+}
+impl Drop for RdpOpenReservation {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.state.lock() {
+            if state.rdp_pending.get(&self.tab).is_some_and(|current| current.same_channel(&self.cancel)) {
+                state.rdp_pending.remove(&self.tab);
+            }
+        }
+    }
 }
 
 // A generation correlates delayed browser requests with the bridge that issued
@@ -409,6 +443,9 @@ impl CommanderService {
                 preferences,
                 terminals: terminal_bridge::TerminalRegistry::default(),
                 x2go: HashMap::new(),
+                rdp: HashMap::new(),
+                rdp_pending: HashMap::new(),
+                rdp_next_generation: 0,
                 x2go_pending: std::collections::HashSet::new(),
                 x2go_stopping: std::collections::HashSet::new(),
                 x2go_next_generation: 0,

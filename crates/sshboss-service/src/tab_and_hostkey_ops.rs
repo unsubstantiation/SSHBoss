@@ -402,6 +402,7 @@ impl CommanderService {
             if let Some(current) = state.tabs.get_mut(&id) { current.connected = false; current.remote = None; current.error.clear(); }
             state.desktop_tunnels.retain(|_, tunnel| tunnel.owner != Some(id));
             let ended_viewer = state.x2go.remove(&id);
+            state.close_rdp_for_tab(id);
             (tab, ended_viewer)
         };
         drop(ended_viewer);
@@ -848,6 +849,7 @@ impl CommanderService {
             state.auto_retry_at.insert(format!("tab:{tab_id}"), std::time::Instant::now());
             state.desktop_tunnels.retain(|_, tunnel| tunnel.owner != Some(tab_id));
             let ended_viewer = state.x2go.remove(&tab_id);
+            state.close_rdp_for_tab(tab_id);
             (format!("[Session] {name}: {}", REASON.to_lowercase()), ended, ended_viewer)
         };
         drop(ended_viewer);
@@ -1142,6 +1144,7 @@ impl CommanderService {
         g.terminals.close_for_tab(tab_id);
         g.desktop_tunnels.retain(|_, tunnel| tunnel.owner != Some(tab_id));
         let ended_viewer = g.x2go.remove(&tab_id);
+        g.close_rdp_for_tab(tab_id);
         g.x2go_pending.remove(&tab_id);
         g.monitors.forget(tab_id);
         let closed_edit_ids: Vec<String> = g

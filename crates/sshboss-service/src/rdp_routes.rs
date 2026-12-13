@@ -1,0 +1,284 @@
+//! Experimental RDP viewer routes. They are not yet exposed in the GUI.
+//!
+//! Each bridge is bound to an existing tab and a generation. Opening never
+//! replaces the existing external viewer path.
+use super::*;
+use std::time::Duration;
+use sshboss_proto::rdp_connector::{desktop_config, negotiate};
+use sshboss_proto::rdp_session::RdpSession;
+use sshboss_proto::rdp_transport::{self, RdpRoute};
+
+const MAX_RDP_VIEWERS: usize = 2;
+const MAX_RDP_PIXELS: u32 = 2_097_152;
+const FRAME_CHUNK_BYTES: usize = 512 * 1024;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const NEGOTIATE_TIMEOUT: Duration = Duration::from_secs(45);
+
+fn take_text(body: &mut Value, field: &str, max: usize) -> Option<String> {
+    match body.as_object_mut()?.remove(field)? {
+        Value::String(value) if value.len() <= max => Some(value),
+        _ => None,
+    }
+}
+
+impl CommanderService {
+    /// Open an explicitly requested NLA session. Credentials are supplied for
+    /// this attempt and are never stored or included in responses. SSH routes
+    /// use an already authenticated tab; failures do not fall back to direct.
+    pub(crate) async fn rdp_open(&self, mut body: Value) -> ApiReply {
+        let Some(tab_id) = tabs::parse_tab_id_value(body.get("tab")) else { return api_error(400, "No active tab."); };
+        let Some(host) = take_text(&mut body, "host", 253).filter(|s| !s.is_empty()) else { return api_error(400, "Invalid RDP host."); };
+        let Some(username) = take_text(&mut body, "username", 512).filter(|s| !s.is_empty()) else { return api_error(400, "RDP username required."); };
+        let Some(password) = take_text(&mut body, "password", 4096) else { return api_error(400, "RDP password required."); };
+        let mut password = zeroize::Zeroizing::new(password);
+        let domain = match body.get("domain") {
+            None | Some(Value::Null) => None,
+            Some(_) => match take_text(&mut body, "domain", 512) {
+                Some(value) if value.is_empty() => None,
+                Some(value) => Some(value),
+                None => return api_error(400, "Invalid RDP domain."),
+            },
+        };
+        let port = match body.get("port") {
+            None | Some(Value::Null) => 3389,
+            Some(value) => match value.as_u64().and_then(|n| u16::try_from(n).ok()).filter(|n| *n != 0) {
+                Some(port) => port, None => return api_error(400, "Invalid RDP port."),
+            },
+        };
+        let width = body.get("width").and_then(Value::as_u64).and_then(|n| u16::try_from(n).ok()).unwrap_or(0);
+        let height = body.get("height").and_then(Value::as_u64).and_then(|n| u16::try_from(n).ok()).unwrap_or(0);
+        if width == 0 || height == 0 || width > 8192 || height > 8192 || u32::from(width) * u32::from(height) > MAX_RDP_PIXELS {
+            return api_error(400, "Invalid or excessive RDP desktop dimensions.");
+        }
+        let via_ssh = match body.get("via_ssh") {
+            None => false,
+            Some(Value::Bool(value)) => *value,
+            _ => return api_error(400, "Invalid RDP SSH route."),
+        };
+        let ca = match body.get("ca_pem") {
+            None | Some(Value::Null) => None,
+            Some(_) => match take_text(&mut body, "ca_pem", 65_536) {
+                Some(value) => Some(value.into_bytes()),
+                None => return api_error(400, "Invalid RDP CA bundle."),
+            },
+        };
+        let (cancel, mut cancelled) = tokio::sync::watch::channel(false);
+        let ssh = {
+            let mut state = self.state.lock().expect("state mutex");
+            state.rdp.retain(|_, entry| !entry.bridge.is_finished());
+            if state.rdp.contains_key(&tab_id) || state.rdp_pending.contains_key(&tab_id) {
+                return api_error(409, "An RDP viewer is already open or starting for this tab.");
+            }
+            if state.rdp.len() + state.rdp_pending.len() >= MAX_RDP_VIEWERS {
+                return api_error(409, "Too many RDP viewers are open or starting.");
+            }
+            let Some(tab) = state.tabs.get(&tab_id) else { return api_error(400, "No such tab."); };
+            let configured_jump = tab.spec.as_ref().and_then(|spec| spec.session.tunnel.as_ref())
+                .is_some_and(|tunnel| tunnel.enabled && !tunnel.host.trim().is_empty());
+            if configured_jump && !via_ssh { return api_error(400, "The configured SSH tunnel must not be bypassed."); }
+            let ssh = if via_ssh {
+                let Some(ssh) = tab.remote.as_ref().filter(|_| tab.connected)
+                    .and_then(|remote| remote.ssh_connection()).cloned() else {
+                    return api_error(400, "A connected SSH session is required for RDP tunneling.");
+                };
+                Some(ssh)
+            } else { None };
+            state.rdp_pending.insert(tab_id, cancel.clone());
+            ssh
+        };
+        let _reservation = RdpOpenReservation { state: self.state.clone(), tab: tab_id, cancel: cancel.clone() };
+        let connect = async {
+            let route = match ssh { Some(ssh) => RdpRoute::Ssh(ssh), None => RdpRoute::Direct };
+            let stream = rdp_transport::connect(&host, port, route, CONNECT_TIMEOUT).await?;
+            let config = desktop_config(username, std::mem::take(&mut *password), domain, width, height);
+            negotiate(stream, config, ca.as_deref(), NEGOTIATE_TIMEOUT).await
+        };
+        let connection = tokio::select! {
+            result = connect => match result { Ok(value) => value, Err(error) => return api_error(400, error.to_string()) },
+            _ = cancelled.changed() => return api_error(409, "The RDP connection was cancelled."),
+        };
+        let actual = connection.result.desktop_size;
+        if u32::from(actual.width) * u32::from(actual.height) > MAX_RDP_PIXELS {
+            return api_error(400, "The server selected an excessive RDP desktop size.");
+        }
+        let bridge = rdp_bridge::RdpBridge::start(RdpSession::new(connection));
+        let registration = {
+            let mut state = self.state.lock().expect("state mutex");
+            let still_pending = state.rdp_pending.get(&tab_id).is_some_and(|current| current.same_channel(&cancel));
+            if !still_pending || !state.tabs.contains_key(&tab_id) || state.rdp.contains_key(&tab_id) {
+                Err(bridge)
+            } else if let Some(next) = state.rdp_next_generation.checked_add(1) {
+                state.rdp_next_generation = next;
+                let generation = next.to_string();
+                state.rdp.insert(tab_id, RdpRegistered { generation: generation.clone(), bridge, frame: None });
+                Ok(generation)
+            } else {
+                Err(bridge)
+            }
+        };
+        let generation = match registration {
+            Ok(generation) => generation,
+            Err(bridge) => {
+                bridge.close().await;
+                return api_error(409, "The tab changed while RDP was connecting.");
+            }
+        };
+        ApiReply { status: 200, payload: json!({ "success": true, "tab": tab_id, "generation": generation,
+            "width": width, "height": height, "chunk_bytes": FRAME_CHUNK_BYTES }) }
+    }
+
+    /// Retrieve an ordered slice of one complete framebuffer. Each call is
+    /// bounded; a missing/replayed chunk fails rather than mixing frame data.
+    pub(crate) fn rdp_poll(&self, query: &BTreeMap<String, String>) -> ApiReply {
+        let Some(tab) = query.get("tab").and_then(|s| s.parse::<u64>().ok()) else { return api_error(400, "Invalid tab."); };
+        let requested_offset = match query.get("offset") {
+            Some(value) => match value.parse::<usize>() { Ok(value) => value, Err(_) => return api_error(400, "Invalid RDP frame offset.") },
+            None => 0,
+        };
+        let requested_sequence = match query.get("sequence") {
+            Some(value) => match value.parse::<u64>() { Ok(value) => Some(value), Err(_) => return api_error(400, "Invalid RDP frame sequence.") },
+            None => None,
+        };
+        let mut state = self.state.lock().expect("state mutex");
+        let Some(entry) = state.rdp.get_mut(&tab).filter(|entry| query.get("generation") == Some(&entry.generation)) else {
+            return api_error(400, "RDP viewer is not open.");
+        };
+        if entry.frame.is_none() {
+            if requested_offset != 0 || requested_sequence.is_some() { return api_error(409, "RDP frame is no longer available."); }
+            match entry.bridge.poll() {
+                Ok(Some(frame)) => entry.frame = Some(RdpFrameTransfer { frame, offset: 0 }),
+                Ok(None) => return ApiReply { status: 200, payload: json!({"success": true, "frame": null}) },
+                Err(error) => return api_error(400, error),
+            }
+        } else {
+            // Renew the lease without removing another queued frame while the
+            // caller is still assembling this one.
+            entry.bridge.renew_lease();
+        }
+        let transfer = entry.frame.as_mut().expect("frame initialized");
+        if requested_offset != transfer.offset || (transfer.offset != 0 && requested_sequence != Some(transfer.frame.sequence)) {
+            return api_error(409, "RDP frame chunk is out of order.");
+        }
+        let start = transfer.offset;
+        let end = start.saturating_add(FRAME_CHUNK_BYTES).min(transfer.frame.pixels.len());
+        let payload = json!({ "sequence": transfer.frame.sequence, "width": transfer.frame.width, "height": transfer.frame.height,
+            "offset": start, "total": transfer.frame.pixels.len(), "data": BASE64_STD.encode(&transfer.frame.pixels[start..end]), "complete": end == transfer.frame.pixels.len() });
+        transfer.offset = end;
+        if end == transfer.frame.pixels.len() { entry.frame = None; }
+        ApiReply { status: 200, payload: json!({"success": true, "frame": payload}) }
+    }
+
+    pub(crate) async fn rdp_input(&self, body: Value) -> ApiReply {
+        let Some(tab) = tabs::parse_tab_id_value(body.get("tab")) else { return api_error(400, "Invalid tab."); };
+        let handle = {
+            let state = self.state.lock().expect("state mutex");
+            state.rdp.get(&tab).filter(|entry| body.get("generation").and_then(Value::as_str) == Some(entry.generation.as_str()))
+                .map(|entry| entry.bridge.input())
+        };
+        let Some(handle) = handle else { return api_error(400, "RDP viewer is not open."); };
+        let result = if body.get("release").and_then(Value::as_bool) == Some(true) {
+            handle.release().await
+        } else if let Some(event) = body.get("event") {
+            handle.send(event).await
+        } else { return api_error(400, "Invalid RDP input event."); };
+        match result { Ok(()) => ApiReply { status: 200, payload: json!({"success": true}) }, Err(error) => api_error(400, error) }
+    }
+
+    pub(crate) async fn rdp_close(&self, body: Value) -> ApiReply {
+        let Some(tab) = tabs::parse_tab_id_value(body.get("tab")) else { return api_error(400, "Invalid tab."); };
+        let bridge = {
+            let mut state = self.state.lock().expect("state mutex");
+            if !state.rdp.get(&tab).is_some_and(|entry| body.get("generation").and_then(Value::as_str) == Some(entry.generation.as_str())) {
+                return api_error(400, "RDP viewer is not open.");
+            }
+            state.rdp.remove(&tab).map(|entry| entry.bridge)
+        };
+        if let Some(bridge) = bridge { bridge.close().await; }
+        ApiReply { status: 200, payload: json!({"success": true}) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+
+    fn test_tab(id: u64) -> tabs::TabRuntime {
+        tabs::TabRuntime {
+            id, name: "test".into(), site_name: None, is_local: true, connected: true,
+            local_dir: String::new(), remote_dir: String::new(), other_local_dir: String::new(),
+            observed_hostkey: String::new(), hostkey_role: String::new(), hostkey_changed: false,
+            error: String::new(), spec: None, session_json: json!({}), remote: None,
+        }
+    }
+    fn req(method: &str, path: &str, body: Value) -> ApiEnvelope {
+        ApiEnvelope { method: method.into(), path: path.into(), body }
+    }
+
+    #[tokio::test]
+    async fn chunks_are_ordered_generation_bound_and_closeable() {
+        let temp = tempfile::tempdir().unwrap();
+        let service = CommanderService::new(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
+        let bytes = vec![0x5a; 512 * 257 * 4];
+        let frame = sshboss_proto::rdp_session::RdpFrame { sequence: 5, width: 512, height: 257, pixels: bytes.clone() };
+        service.state.lock().unwrap().rdp.insert(7, RdpRegistered { generation: "9".into(), bridge: rdp_bridge::test_bridge(frame), frame: None });
+        assert_eq!(service.dispatch(req("GET", "/api/rdp/poll?tab=7&generation=old", json!({}))).status, 400);
+        let first = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let reply = service.dispatch(req("GET", "/api/rdp/poll?tab=7&generation=9", json!({})));
+                if !reply.payload["frame"].is_null() { break reply; }
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+        assert_eq!(first.payload["frame"]["offset"], 0);
+        assert_eq!(first.payload["frame"]["complete"], false);
+        let chunk = BASE64_STD.decode(first.payload["frame"]["data"].as_str().unwrap()).unwrap();
+        assert_eq!(chunk, bytes[..FRAME_CHUNK_BYTES]);
+        let stale = service.dispatch(req("GET", "/api/rdp/poll?tab=7&generation=9&sequence=5&offset=0", json!({})));
+        assert_eq!(stale.status, 409);
+        let last = service.dispatch(req("GET", &format!("/api/rdp/poll?tab=7&generation=9&sequence=5&offset={FRAME_CHUNK_BYTES}"), json!({})));
+        assert_eq!(last.payload["frame"]["complete"], true);
+        assert_eq!(BASE64_STD.decode(last.payload["frame"]["data"].as_str().unwrap()).unwrap(), bytes[FRAME_CHUNK_BYTES..]);
+        let stale_close = service.dispatch_async(req("POST", "/api/rdp/close", json!({"tab":7,"generation":"old"}))).await;
+        assert_eq!(stale_close.status, 400);
+        let close = service.dispatch_async(req("POST", "/api/rdp/close", json!({"tab":7,"generation":"9"}))).await;
+        assert_eq!(close.status, 200);
+        assert!(!service.state.lock().unwrap().rdp.contains_key(&7));
+    }
+
+    #[tokio::test]
+    async fn closing_tab_cancels_a_pending_handshake() {
+        let temp = tempfile::tempdir().unwrap();
+        let service = CommanderService::new(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
+        service.state.lock().unwrap().tabs.insert(7, test_tab(7));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let copy = service.clone();
+        let open = tokio::spawn(async move {
+            copy.dispatch_async(req("POST", "/api/rdp/open", json!({"tab":7,"host":"127.0.0.1","port":port,"username":"u","password":"secret","width":800,"height":600}))).await
+        });
+        let (mut peer, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept()).await.unwrap().unwrap();
+        let mut hello = [0; 512];
+        assert!(tokio::time::timeout(Duration::from_secs(5), peer.read(&mut hello)).await.unwrap().unwrap() > 0);
+        let closed = service.dispatch(req("POST", "/api/tabs/close", json!({"tab":7})));
+        assert_eq!(closed.status, 200);
+        let reply = tokio::time::timeout(Duration::from_secs(5), open).await.unwrap().unwrap();
+        assert_eq!(reply.status, 409);
+        assert!(!reply.payload.to_string().contains("secret"));
+        assert_eq!(tokio::time::timeout(Duration::from_secs(5), peer.read(&mut hello)).await.unwrap().unwrap(), 0);
+        let state = service.state.lock().unwrap();
+        assert!(state.rdp_pending.is_empty());
+        assert!(state.rdp.is_empty());
+    }
+
+    #[tokio::test]
+    async fn ssh_route_never_falls_back_to_direct_tcp() {
+        let temp = tempfile::tempdir().unwrap();
+        let service = CommanderService::new(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
+        service.state.lock().unwrap().tabs.insert(7, test_tab(7));
+        let reply = service.dispatch_async(req("POST", "/api/rdp/open", json!({"tab":7,"host":"127.0.0.1","username":"u","password":"secret","width":800,"height":600,"via_ssh":true}))).await;
+        assert_eq!(reply.status, 400);
+        assert!(!reply.payload.to_string().contains("secret"));
+        assert!(service.state.lock().unwrap().rdp_pending.is_empty());
+    }
+}

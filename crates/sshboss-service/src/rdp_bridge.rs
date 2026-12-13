@@ -47,6 +47,42 @@ impl SessionDriver for RdpSession {
     }
 }
 
+/// A clonable command handle; dropping it does not extend viewer ownership.
+#[derive(Clone)]
+pub struct RdpInput {
+    commands: mpsc::Sender<Command>,
+    stop: watch::Sender<bool>,
+    lease: watch::Sender<Instant>,
+}
+
+impl RdpInput {
+    pub async fn send(&self, value: &Value) -> Result<(), &'static str> {
+        let event = DesktopInputEvent::from_json(value).map_err(|_| "Invalid RDP input event.")?;
+        self.lease.send_replace(Instant::now());
+        let (reply, result) = oneshot::channel();
+        self.enqueue(Command::Input(event, reply))?;
+        result.await.map_err(|_| "RDP viewer is closed.")?
+    }
+
+    pub async fn release(&self) -> Result<(), &'static str> {
+        self.lease.send_replace(Instant::now());
+        let (reply, result) = oneshot::channel();
+        self.enqueue(Command::Release(reply))?;
+        result.await.map_err(|_| "RDP viewer is closed.")?
+    }
+
+    fn enqueue(&self, command: Command) -> Result<(), &'static str> {
+        match self.commands.try_send(command) {
+            Ok(()) => Ok(()),
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                self.stop.send_replace(true);
+                Err("RDP input queue is full; the viewer was closed.")
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => Err("RDP viewer is closed."),
+        }
+    }
+}
+
 /// One bridge and its frame receiver belong to exactly one viewer. Frame data
 /// is sensitive and must never be logged or exposed to another viewer.
 pub struct RdpBridge {
@@ -71,6 +107,8 @@ impl RdpBridge {
 
     fn touch(&self) { self.lease.send_replace(Instant::now()); }
 
+    pub fn renew_lease(&self) { self.touch(); }
+
     /// Nonblocking poll renews the viewer lease. A full image replaces no
     /// earlier delta: consumers can render each frame independently.
     pub fn poll(&mut self) -> Result<Option<RdpFrame>, &'static str> {
@@ -82,34 +120,12 @@ impl RdpBridge {
         }
     }
 
-    /// Successful completion confirms the event was written, not that the
-    /// remote application processed it. An overflow closes the whole viewer so
-    /// key releases cannot be silently lost.
-    pub async fn send_input(&self, value: &Value) -> Result<(), &'static str> {
-        let event = DesktopInputEvent::from_json(value).map_err(|_| "Invalid RDP input event.")?;
-        self.touch();
-        let (reply, result) = oneshot::channel();
-        self.enqueue(Command::Input(event, reply))?;
-        result.await.map_err(|_| "RDP viewer is closed.")?
+    pub fn input(&self) -> RdpInput {
+        RdpInput { commands: self.commands.clone(), stop: self.stop.clone(), lease: self.lease.clone() }
     }
 
-    pub async fn release_input(&self) -> Result<(), &'static str> {
-        self.touch();
-        let (reply, result) = oneshot::channel();
-        self.enqueue(Command::Release(reply))?;
-        result.await.map_err(|_| "RDP viewer is closed.")?
-    }
-
-    fn enqueue(&self, command: Command) -> Result<(), &'static str> {
-        match self.commands.try_send(command) {
-            Ok(()) => Ok(()),
-            Err(mpsc::error::TrySendError::Full(_)) => {
-                self.stop.send_replace(true);
-                Err("RDP input queue is full; the viewer was closed.")
-            }
-            Err(mpsc::error::TrySendError::Closed(_)) => Err("RDP viewer is closed."),
-        }
-    }
+    pub async fn send_input(&self, value: &Value) -> Result<(), &'static str> { self.input().send(value).await }
+    pub async fn release_input(&self) -> Result<(), &'static str> { self.input().release().await }
 
     pub fn is_finished(&self) -> bool { self.task.as_ref().is_none_or(JoinHandle::is_finished) }
 
@@ -267,10 +283,10 @@ mod tests {
         let bridge = RdpBridge::spawn(session, Duration::from_secs(5));
         for _ in 0..INPUT_QUEUE {
             let (reply, _rx) = oneshot::channel();
-            assert!(bridge.enqueue(Command::Release(reply)).is_ok());
+            assert!(bridge.input().enqueue(Command::Release(reply)).is_ok());
         }
         let (reply, _rx) = oneshot::channel();
-        assert!(bridge.enqueue(Command::Release(reply)).is_err());
+        assert!(bridge.input().enqueue(Command::Release(reply)).is_err());
         tokio::time::timeout(Duration::from_secs(2), dropped).await.unwrap().unwrap();
     }
 
@@ -280,4 +296,27 @@ mod tests {
         let _bridge = RdpBridge::spawn(session, Duration::from_millis(50));
         tokio::time::timeout(Duration::from_secs(2), dropped).await.unwrap().unwrap();
     }
+}
+
+#[cfg(test)]
+pub(crate) fn test_bridge(frame: RdpFrame) -> RdpBridge {
+    struct FrameFixture {
+        frame: Option<RdpFrame>,
+        keep_open: tokio::sync::watch::Sender<bool>,
+        wait: tokio::sync::watch::Receiver<bool>,
+    }
+    impl SessionDriver for FrameFixture {
+        type Packet = RdpFrame;
+        async fn read(&mut self) -> Result<RdpFrame, ProtoError> {
+            if let Some(frame) = self.frame.take() { return Ok(frame); }
+            let _keep = &self.keep_open;
+            let _ = self.wait.changed().await;
+            Err(ProtoError::Transport("closed".into()))
+        }
+        async fn process(&mut self, frame: RdpFrame) -> Result<RdpUpdate, ProtoError> { Ok(RdpUpdate::Frame(frame)) }
+        async fn input(&mut self, _: &mut RdpInputTranslator, _: &DesktopInputEvent) -> Result<RdpUpdate, ProtoError> { Ok(RdpUpdate::NoFrame) }
+        async fn release(&mut self, _: &mut RdpInputTranslator) -> Result<(), ProtoError> { Ok(()) }
+    }
+    let (keep_open, wait) = tokio::sync::watch::channel(false);
+    RdpBridge::spawn(FrameFixture { frame: Some(frame), keep_open, wait }, Duration::from_secs(60))
 }

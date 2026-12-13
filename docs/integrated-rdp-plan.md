@@ -120,3 +120,8 @@ verified against a real server or mobile keyboard.
 A bounded, in-process RDP bridge prototype now serializes packet processing
 and input, limits queued frames and events, and closes an abandoned viewer. It
 is not registered with the service, exposed over IPC, or wired to tab lifecycle.
+
+Experimental service routes now bind the bridge to a tab and generation,
+cancel pending connection attempts on tab closure, and deliver full frames in
+bounded ordered chunks. They are not yet called by the GUI; real-server and
+security review are still required before replacing the external viewer.
