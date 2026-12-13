@@ -5501,6 +5501,7 @@ dependencies = [
  "futures-core",
  "http",
  "ironrdp-connector",
+ "ironrdp-graphics",
  "ironrdp-pdu",
  "ironrdp-session",
  "ironrdp-tokio",

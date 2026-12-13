@@ -105,3 +105,9 @@ login modes, server redirection and auxiliary KDC traffic, and bounds setup
 with a deadline. This is not exposed as a viewer. Its NTLM interoperability,
 SSH routing, graphics, input, authentication lifecycle and security of the
 new transitive dependencies still require review and real-server testing.
+
+The prototype now also includes an in-process active-stage adapter for decoded
+RGBA frames and typed fast-path input. It has no application bridge yet;
+slow-path input, reactivation, resize, browser input translation and real-server
+verification remain unimplemented. Its caller must provide bounded queues and
+lifecycle handling before it can be exposed.
