@@ -264,6 +264,14 @@ impl SmokeSession {
         windows_uia_click_control(hwnd, name, kind)
     }
 
+    // Search for the live menu action rather than relying on its position in a
+    // potentially scrollable dropdown on smaller Windows CI desktops.
+    fn open_full_backup(&mut self) -> Result<(), String> {
+        self.click_control("Browse all actions", "Button")?;
+        self.set_control_text("Search actions", "Full application backup")?;
+        self.click_control("Full application backup\u{2026}", "Button")
+    }
+
     fn set_control_text(&mut self, name: &str, value: &str) -> Result<(), String> {
         let mut observed = String::new();
         for attempt in 1..=3 {
@@ -547,8 +555,7 @@ fn run_smoke_inner(binary: &Path) -> Result<(), String> {
     windows_send_escape()?;
     thread::sleep(Duration::from_secs(1));
 
-    session.click_control("Options", "Button")?;
-    session.click_control("Full application backup\u{2026}", "")?;
+    session.open_full_backup()?;
     session.set_control_text("Backup password:", "backupPassword123")?;
     session.set_control_text("Confirm password (export):", "backupPassword123")?;
     session.click_control("Export encrypted backup", "Button")?;
@@ -585,8 +592,7 @@ fn run_smoke_inner(binary: &Path) -> Result<(), String> {
     windows_send_escape()?;
     thread::sleep(Duration::from_secs(1));
 
-    session.click_control("Options", "Button")?;
-    session.click_control("Full application backup\u{2026}", "")?;
+    session.open_full_backup()?;
     session.click_control("Backup file (restore):", "")?;
     thread::sleep(Duration::from_secs(3));
 
@@ -641,8 +647,7 @@ fn run_smoke_inner(binary: &Path) -> Result<(), String> {
         return Err("Restore retained the later site".to_string());
     }
 
-    session.click_control("Options", "Button")?;
-    session.click_control("Preferences...", "")?;
+    session.click_control("Preferences", "Button")?;
     session.click_control("Confirmations & Logging", "")?;
     session.click_control("Change vault password\u{2026}", "Button")?;
 

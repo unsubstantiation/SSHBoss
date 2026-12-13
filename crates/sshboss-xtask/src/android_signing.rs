@@ -1020,7 +1020,23 @@ android {
         assert!(workflow.contains("android-release-signing"));
         assert!(workflow.contains("path: android-artifacts/sshboss-android-release.apk"));
         assert!(workflow.contains("archive: false"));
-        assert!(!workflow.contains("sshboss-android-debug"));
+        // The debug APK is an archived, short-lived emulator handoff, not a
+        // release artifact. Check every upload rather than banning its name
+        // throughout the workflow (the parallel smoke job needs that file).
+        let uploads: Vec<&str> = workflow.split("uses: actions/upload-artifact@v7")
+            .skip(1).map(|part| part.split("\n      - ").next().unwrap()).collect();
+        let debug: Vec<&&str> = uploads.iter().filter(|part|
+            part.contains("path: android-artifacts/sshboss-android-debug.apk")).collect();
+        assert_eq!(debug.len(), 1);
+        assert!(debug[0].contains("name: android-debug-emulator"));
+        assert!(debug[0].contains("archive: true"));
+        assert!(debug[0].contains("if-no-files-found: error"));
+        assert!(!debug[0].contains("archive: false"));
+        let release: Vec<&&str> = uploads.iter().filter(|part|
+            part.contains("path: android-artifacts/sshboss-android-release.apk")).collect();
+        assert_eq!(release.len(), 1);
+        assert!(release[0].contains("archive: false"));
+        assert!(release[0].contains("if-no-files-found: error"));
 
         let build_cmds: Vec<&str> = workflow
             .lines()
@@ -1028,7 +1044,7 @@ android {
             .collect();
         let release_cmds: Vec<&&str> = build_cmds.iter().filter(|l| !l.contains("--debug")).collect();
         assert_eq!(release_cmds.len(), 1, "{build_cmds:?}");
-        assert_eq!(workflow.matches("actions/upload-artifact").count(), 3);
+        assert_eq!(workflow.matches("actions/upload-artifact").count(), 4);
         assert!(workflow.contains("verify-android-apk --build-type release"));
         assert!(workflow.contains("verify-android-apk --build-type debug"));
         assert!(workflow.contains("cargo xtask android-emulator-ci release"));
