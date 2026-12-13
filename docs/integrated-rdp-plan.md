@@ -131,3 +131,8 @@ forwards input, and closes a late successful connection if its surface was
 closed during startup. It is deliberately not exposed by the launcher yet.
 Resize is explicitly unsupported; authentication UI, tab ownership wiring,
 reliable error presentation, and real RDP server verification remain blockers.
+
+The active-stage adapter now encodes standard slow-path input for servers that
+do not advertise fast-path input. It uses the negotiated MCS channels and share
+ID and continues to close on interrupted writes. Interoperability with a real
+slow-path server is not yet verified.

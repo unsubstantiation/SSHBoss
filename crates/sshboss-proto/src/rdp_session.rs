@@ -52,6 +52,9 @@ pub struct RdpSession {
     stage: ActiveStage,
     image: DecodedImage,
     fastpath_input: bool,
+    user_channel_id: u16,
+    io_channel_id: u16,
+    share_id: u32,
     sequence: u64,
     healthy: bool,
     packet_pending: bool,
@@ -65,6 +68,9 @@ impl RdpSession {
         let RdpConnection { result, framed } = connection;
         let fastpath_input = result.input_flags.intersects(InputFlags::FASTPATH_INPUT | InputFlags::FASTPATH_INPUT_2);
         let size = result.desktop_size;
+        let user_channel_id = result.user_channel_id;
+        let io_channel_id = result.io_channel_id;
+        let share_id = result.share_id;
         let image = DecodedImage::new(PixelFormat::RgbA32, size.width, size.height);
         let stage = ActiveStageBuilder {
             static_channels: result.static_channels,
@@ -76,7 +82,7 @@ impl RdpSession {
             enable_server_pointer: result.enable_server_pointer,
             pointer_software_rendering: result.pointer_software_rendering,
         }.build();
-        Self { framed, stage, image, fastpath_input, sequence: 0, healthy: true, packet_pending: false,
+        Self { framed, stage, image, fastpath_input, user_channel_id, io_channel_id, share_id, sequence: 0, healthy: true, packet_pending: false,
                id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed) }
     }
 
@@ -120,17 +126,27 @@ impl RdpSession {
     }
 
     /// Encode already-validated RDP input. The caller must translate and check
-    /// browser events and coordinate bounds before calling this method. Fast
-    /// path input is refused if the server did not advertise it; slow-path
-    /// fallback is not yet implemented. Cancelling a write poisons the session.
+    /// browser events and coordinate bounds before calling this method. Servers
+    /// without fast-path input receive standard slow-path input instead.
+    /// Cancelling a write poisons the session.
     pub async fn send_input(&mut self, events: &[FastPathInputEvent]) -> Result<RdpUpdate, ProtoError> {
         self.ensure_healthy()?;
         if self.packet_pending { return Err(error("A previous RDP packet has not been processed.")); }
-        if !self.fastpath_input { return Err(error("Server does not support fast-path RDP input.")); }
         if events.len() > MAX_INPUT_BATCH { return Err(error("RDP input batch is too large.")); }
         self.healthy = false;
-        let outputs = self.stage.process_fastpath_input(&mut self.image, events)
-            .map_err(|_| error("Could not encode RDP input."))?;
+        let outputs = if self.fastpath_input {
+            self.stage.process_fastpath_input(&mut self.image, events)
+                .map_err(|_| error("Could not encode RDP input."))?
+        } else if events.is_empty() {
+            Vec::new()
+        } else {
+            let bytes = encode_slowpath_input(self.user_channel_id, self.io_channel_id, self.share_id, events)?;
+            let pointer = self.stage.process_input_pointer(&mut self.image, events)
+                .map_err(|_| error("Could not update RDP pointer."))?;
+            let mut outputs = vec![ActiveStageOutput::ResponseFrame(bytes)];
+            outputs.extend(pointer);
+            outputs
+        };
         self.handle_outputs(outputs).await
     }
 
@@ -143,7 +159,6 @@ impl RdpSession {
     ) -> Result<RdpUpdate, ProtoError> {
         self.ensure_healthy()?;
         if self.packet_pending { return Err(error("A previous RDP packet has not been processed.")); }
-        if !self.fastpath_input { return Err(error("Server does not support fast-path RDP input.")); }
         let events = translator.translate_json(value, self.image.width(), self.image.height())?;
         self.send_input(&events).await
     }
@@ -156,7 +171,6 @@ impl RdpSession {
     ) -> Result<RdpUpdate, ProtoError> {
         self.ensure_healthy()?;
         if self.packet_pending { return Err(error("A previous RDP packet has not been processed.")); }
-        if !self.fastpath_input { return Err(error("Server does not support fast-path RDP input.")); }
         let events = translator.translate(value, self.image.width(), self.image.height())?;
         self.send_input(&events).await
     }
@@ -169,7 +183,6 @@ impl RdpSession {
     ) -> Result<(), ProtoError> {
         self.ensure_healthy()?;
         if self.packet_pending { return Err(error("A previous RDP packet has not been processed.")); }
-        if !self.fastpath_input { return Err(error("Server does not support fast-path RDP input.")); }
         let events = translator.release_all();
         for batch in events.chunks(MAX_INPUT_BATCH) { self.send_input(batch).await?; }
         Ok(())
@@ -214,3 +227,72 @@ impl RdpSession {
 }
 
 fn error(message: &str) -> ProtoError { ProtoError::Transport(message.to_owned()) }
+
+/// Encode bounded slow-path input using IronRDP's MCS and share-data framing.
+fn encode_slowpath_input(user: u16, channel: u16, share: u32, events: &[FastPathInputEvent]) -> Result<Vec<u8>, ProtoError> {
+    use ironrdp_pdu::input::{InputEvent, InputEventPdu, ScanCodePdu, UnicodePdu, SyncPdu};
+    use ironrdp_pdu::input::fast_path::KeyboardFlags as FastFlags;
+    use ironrdp_pdu::input::scan_code::KeyboardFlags as ScanFlags;
+    use ironrdp_pdu::input::unicode::KeyboardFlags as UnicodeFlags;
+    use ironrdp_pdu::input::sync::SyncToggleFlags;
+    use ironrdp_pdu::rdp::headers::{encode_share_data, ShareDataPdu};
+    if events.is_empty() || events.len() > MAX_INPUT_BATCH { return Err(error("Invalid RDP input batch.")); }
+    let mut converted = Vec::with_capacity(events.len());
+    for event in events {
+        converted.push(match *event {
+            FastPathInputEvent::KeyboardEvent(flags, code) => {
+                let mut slow = if flags.contains(FastFlags::RELEASE) { ScanFlags::RELEASE } else { ScanFlags::DOWN };
+                if flags.contains(FastFlags::EXTENDED) { slow |= ScanFlags::EXTENDED; }
+                if flags.contains(FastFlags::EXTENDED1) { slow |= ScanFlags::EXTENDED_1; }
+                InputEvent::ScanCode(ScanCodePdu { flags: slow, key_code: u16::from(code) })
+            }
+            FastPathInputEvent::UnicodeKeyboardEvent(flags, code) => {
+                if flags.intersects(FastFlags::EXTENDED | FastFlags::EXTENDED1) { return Err(error("Unsupported RDP Unicode input flags.")); }
+                let slow = if flags.contains(FastFlags::RELEASE) { UnicodeFlags::RELEASE } else { UnicodeFlags::empty() };
+                InputEvent::Unicode(UnicodePdu { flags: slow, unicode_code: code })
+            }
+            FastPathInputEvent::MouseEvent(mouse) => InputEvent::Mouse(mouse),
+            FastPathInputEvent::MouseEventEx(mouse) => InputEvent::MouseX(mouse),
+            FastPathInputEvent::MouseEventRel(mouse) => InputEvent::MouseRel(mouse),
+            FastPathInputEvent::SyncEvent(flags) => InputEvent::Sync(SyncPdu { flags: SyncToggleFlags::from_bits_retain(u32::from(flags.bits())) }),
+            FastPathInputEvent::QoeEvent(_) => return Err(error("Unsupported RDP input event.")),
+        });
+    }
+    let mut out = ironrdp_pdu::WriteBuf::new();
+    encode_share_data(user, channel, share, ShareDataPdu::Input(InputEventPdu(converted)), &mut out)
+        .map_err(|_| error("Could not encode slow-path RDP input."))?;
+    Ok(out.filled().to_vec())
+}
+
+#[cfg(test)]
+mod slow_input_tests {
+    use super::*;
+    use ironrdp_pdu::input::{InputEvent, fast_path::KeyboardFlags, scan_code::KeyboardFlags as ScanFlags};
+    use ironrdp_pdu::rdp::headers::{ShareControlHeader, ShareControlPdu, ShareDataPdu};
+    use ironrdp_pdu::{decode, mcs, x224::X224};
+
+    #[test]
+    fn slow_path_encodes_routed_press_and_release() {
+        let mouse = ironrdp_pdu::input::MousePdu {
+            flags: ironrdp_pdu::input::mouse::PointerFlags::MOVE,
+            number_of_wheel_rotation_units: 0, x_position: 42, y_position: 73,
+        };
+        let events = [
+            FastPathInputEvent::KeyboardEvent(KeyboardFlags::EXTENDED, 0x1d),
+            FastPathInputEvent::KeyboardEvent(KeyboardFlags::EXTENDED | KeyboardFlags::RELEASE, 0x1d),
+            FastPathInputEvent::MouseEvent(mouse),
+        ];
+        let encoded = encode_slowpath_input(1002, 1003, 0x10000, &events).unwrap();
+        let X224(request) = decode::<X224<mcs::SendDataRequest<'_>>>(&encoded).unwrap();
+        assert_eq!((request.initiator_id, request.channel_id), (1002, 1003));
+        let header = decode::<ShareControlHeader>(&request.user_data).unwrap();
+        assert_eq!(header.share_id, 0x10000);
+        let ShareControlPdu::Data(data) = header.share_control_pdu else { panic!("not share data") };
+        let ShareDataPdu::Input(input) = data.share_data_pdu else { panic!("not input") };
+        let [InputEvent::ScanCode(down), InputEvent::ScanCode(up), InputEvent::Mouse(pointer)] = input.0.as_slice() else { panic!("unexpected input") };
+        assert_eq!(down.key_code, 0x1d);
+        assert_eq!(down.flags, ScanFlags::DOWN | ScanFlags::EXTENDED);
+        assert_eq!(up.flags, ScanFlags::RELEASE | ScanFlags::EXTENDED);
+        assert_eq!(*pointer, mouse);
+    }
+}
