@@ -70,3 +70,7 @@ working RDP viewer.
 A strict TLS upgrade helper now verifies the original server name and chain and
 extracts the verified certificate public key for CredSSP. It is not connected to
 an RDP connector yet.
+
+A destination-bound direct or authenticated SSH stream primitive retains the
+original certificate identity, keeps the SSH connection alive and never falls
+back to direct TCP. It still needs to be wired into RDP negotiation.

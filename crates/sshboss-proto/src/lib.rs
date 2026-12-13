@@ -28,6 +28,7 @@ pub mod listing;
 pub mod mosh;
 pub mod proxy;
 pub mod rdp_tls;
+pub mod rdp_transport;
 pub mod remote_desktop;
 pub mod s3;
 pub mod scp;

@@ -16,6 +16,17 @@ use crate::{tls, ProtoError};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Upgrade a negotiated destination-bound stream without substituting the
+/// SSH endpoint for the original certificate identity. RDP security negotiation
+/// must already have selected TLS before this function is called.
+pub async fn upgrade_rdp(
+    stream: crate::rdp_transport::RdpStream,
+    additional_ca: Option<&[u8]>,
+) -> Result<(TlsStream<crate::rdp_transport::RdpStream>, Vec<u8>), ProtoError> {
+    let server_name = stream.server_name().to_string();
+    upgrade(stream, &server_name, additional_ca).await
+}
+
 /// Upgrade an RDP stream using chain and hostname verification. `additional_ca`
 /// is an optional PEM CA bundle; it never disables verification. The returned
 /// public key is the certificate's byte-aligned subjectPublicKey, for CredSSP.
