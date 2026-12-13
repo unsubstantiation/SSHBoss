@@ -275,6 +275,10 @@ module.exports = async function runSuite(ctx) {
   check('function-key strip exposes all ten Commander actions',
     doc.querySelectorAll('.function-keys .fn-key').length === 10 &&
       text('helpModal').indexOf('F5 copy') >= 0);
+  check('help describes the session manager and per-tab connections',
+    text('helpModal').includes('opens the site manager. Each tab keeps its own connection open.'));
+  check('transfer settings identify the built-in console',
+    text('transferModal').includes("built-in console's get and put commands"));
   check('local pane rendered 3 rows',
     doc.getElementById('localFileList').children.length === 3,
     doc.getElementById('localFileList').children.length);

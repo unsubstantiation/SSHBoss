@@ -4,8 +4,7 @@
 
 SSHBoss is an experimental, noncommercial graphical file-transfer client for
 Linux, Windows and Android. Its Tauri application uses an in-process Rust
-service; there is no standalone browser/server build or separate CLI. The
-**native GUI is not ready for production transfers**.
+service. The **native GUI is not ready for production transfers**.
 
 The Commander provides local and remote panes, saved sites, a transfer queue,
 synchronization, editing and an SSH terminal. A multi-server monitor provides
@@ -144,7 +143,5 @@ without release secrets.
 
 ## Historical material
 
-Older parity reports, scripts and live-test harnesses in `docs/` and `source/`
-may describe the retired CLI and browser-server architecture; they are not
-current instructions, and CLI-dependent harnesses cannot run against the native
-application.
+Older parity reports and live-test harnesses may describe previous architectures
+and are not current instructions for the native application.

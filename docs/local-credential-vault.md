@@ -130,8 +130,8 @@ at rest, not an actively compromised account.
 ## Concurrent instances
 
 `CommanderService` holds an advisory `config.lock` (`ConfigDirectoryLock`) for
-its lifetime, preventing a second participating service instance or standalone
-`backup import` from modifying the same configuration directory concurrently.
+its lifetime, preventing another participating service or restore operation from
+modifying the same configuration directory concurrently.
 Vault-key deletion also checks stored sessions, including tunnel keys, under an
 in-process lock and refuses keys currently referenced by them. Advisory locking
 cannot stop external editors or older binaries that do not acquire
@@ -146,8 +146,8 @@ settings, and other fields) with the vault key using authenticated encryption.
 Reconnect restore intentions are encrypted as well. Existing plaintext stores
 are validated and atomically replaced on unlock; an unreadable store causes
 unlock to fail rather than being overwritten. Locking prevents reading or
-writing these encrypted files. Older clients and the native CLI that do not
-unlock the local password vault cannot read them and must not be used to edit
+writing these encrypted files. Older clients that do not unlock the local
+password vault cannot read them and must not be used to edit
 those files. Migration cannot erase plaintext from old backups, filesystem
 snapshots, deleted blocks, or copies made before migration.
 

@@ -378,7 +378,7 @@ mod tests {
         // The definitions are built inside `install_shell_integration`, which writes
         // them to `$XDG_DATA_HOME`; running it is the only way to read the real text.
         // A scratch data home keeps the developer's menus untouched.
-        let scratch = std::env::temp_dir().join("sshboss-cli-args-definitions");
+        let scratch = std::env::temp_dir().join("sshboss-args-definitions");
         let _ = std::fs::remove_dir_all(&scratch);
         std::fs::create_dir_all(&scratch).expect("scratch data home");
         let previous = std::env::var_os("XDG_DATA_HOME");

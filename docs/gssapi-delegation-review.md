@@ -36,8 +36,7 @@ The Linux CI isolated MIT Kerberos/OpenSSH fixture exercises missing
 credentials, wrong service identity, mutual authentication and opt-in
 delegation. `cargo xtask live-kerberos-ci` runs it when its dependencies are
 installed; see [capabilities and verification](capabilities.md) for the relevant
-CI scope. Historical `source/linux/tests/LiveSftpTest.py` cases used a
-retired executable and are not current-runtime evidence.
+CI scope.
 
 Windows SSPI has automated tests but no documented production Active Directory
 acceptance; Android, production KDCs, other SSH servers, cross-realm and

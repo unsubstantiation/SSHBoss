@@ -1,7 +1,6 @@
 //! Rust ports of the `live-scp` cases the parity ledger (`docs/upstream-parity.json`,
-//! suite `engine-scp`) cites. The retired Python suite drove a `sshboss`
-//! binary this repository does not build; these cases drive the same
-//! behaviour through the engine against the shared in-memory mock SSH
+//! suite `engine-scp`) cites. These cases exercise behavior through the
+//! engine against the shared in-memory mock SSH
 //! server, which serves the remote shell (`ls -l -a --full-time`, `mkdir`,
 //! `rm`, `rmdir`, `mv`, `cp`, `chmod`, `ln`, `touch -t`, `readlink`,
 //! `sha256sum`) and the server's own `scp -f` / `scp -t`.

@@ -1,12 +1,9 @@
 //! Signal dispositions are process-wide. The parent launches this test binary
 //! again so the signal test cannot alter the rest of the test runner.
 //!
-//! `ensure_default_sigint` has no shipped caller: the distribution is a window and
-//! its one-shot actions, and the console client that would call it is out of scope
-//! (`automation.command-interpreter`). The decision and its reasoning are recorded
-//! on the function itself in `src/terminal.rs`; this case pins the behaviour so it
-//! is still true if that entry point ever ships. It is not evidence about the
-//! running application.
+//! `ensure_default_sigint` has no shipped caller. The function documentation in
+//! `src/terminal.rs` explains why the window does not use it. This test covers
+//! the helper, not signal handling in the running application.
 #![cfg(unix)]
 
 use std::os::unix::process::ExitStatusExt;

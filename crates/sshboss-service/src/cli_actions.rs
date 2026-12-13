@@ -135,7 +135,7 @@ mod tests {
 
     fn scratch(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!(
-            "sshboss-cli-actions-{}-{name}",
+            "sshboss-automation-actions-{}-{name}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&root);

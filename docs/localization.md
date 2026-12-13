@@ -16,7 +16,7 @@ Translated surfaces:
   host-key verification, queue states and controls, synchronization summaries
   and reasons, search results, editor states and confirmation/error messages.
 - The internal script engine has a separate catalog for help, status and
-  prompts. The retired standalone command-line executable is not shipped.
+  prompts.
 - Browser plural forms and decimal/date presentation. CLI/protocol numbers
   remain locale independent.
 
@@ -39,7 +39,7 @@ The backend checks `SSHBOSS_LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, then `LANG`.
 Supported region variants fall back to their language; unknown locales and
 `C`/`POSIX` fall back to English. The internal interpreter accepts each
 catalog's confirmation letter and `y`/`Y`; noninteractive destructive actions
-still fail closed. These settings do not imply a standalone CLI is shipped.
+still fail closed.
 
 ## Browser selection
 
@@ -56,16 +56,14 @@ Browser region tags such as `es-MX`, `de-AT` and `fr-CA` are supported. When sto
 the default still works; a preference change reports the storage failure rather
 than silently losing it.
 
-The native GUI communicates with the in-process service rather than spawning
-an external CLI. Locale selection must not alter protocol data, paths or API
-enumerations.
+The native GUI communicates with the in-process service. Locale selection must
+not alter protocol data, paths or API enumerations.
 
 ## Catalog development
 
-1. Edit `source/linux/locales/*.json` for CLI messages, or
-   `source/gui/locales/*.json` for browser messages. Both are UTF-8 JSON
-   objects; English is an identity catalog and every language must have the
-   same keys.
+1. Edit the `cli` (script-engine) or `gui` (browser) section in
+   `locales/*.json`. English is an identity catalog and every language must
+   have the same keys.
 2. Use named placeholders such as `{path}`. Preserve spelling and occurrence
    counts; translations may reorder them. Runtime values are substituted once
    and cannot become more placeholders or format directives.
@@ -76,16 +74,10 @@ enumerations.
    Command names, protocol values and placeholders must remain literal. The
    catalog tests check known literals and placeholders, but they do not discover
    every possible runtime string or establish translation quality.
-4. Run `python3 tools/update_translations.py` from the repository root. This
-   validates both source catalog sets and regenerates the inline GUI catalog
-   in `source/gui/web/index.html`, the unified `locales/*.json`, and the legacy
-   `source/linux/Translations.inc` only when that legacy output exists. Commit
-   the changed generated files with the source catalogs; do not edit generated
-   files by hand. Unexpected files in `locales/` are reported rather than deleted.
-   Validation happens before writes, but an I/O error during writing may still
-   leave partial output; fix the error and rerun the command.
-5. Run the tests below. CI also checks generated-output drift, untranslated
-   static browser text, literal `t`/`tn` keys and literal CLI `Translate` keys.
+4. Run `cargo run --locked -p sshboss-xtask -- update-translations` to validate
+   and format the catalogs. The UI build embeds the GUI catalog in the page.
+5. Run the checks below. CI checks catalog formatting and coverage for static
+   browser text and literal translation keys.
 
 The compiler rejects duplicate/missing keys and malformed/mismatched
 placeholders. Inline JSON escapes HTML-significant characters and Unicode line
@@ -128,9 +120,7 @@ Each catalog follows a few choices, so new messages stay consistent with it:
 ## Reproducible checks
 
 ```sh
-python3 tools/update_translations.py --check   # checks all outputs without writing
-python3 tools/tests/test_translations.py
-make -C source/linux check
+cargo run --locked -p sshboss-xtask -- update-translations --check
 ```
 
 Run `npm ci --prefix ui && npm test --prefix ui` to build and test the shared

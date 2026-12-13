@@ -1,9 +1,7 @@
 # Full application restore: crash-recovery transaction
 
 Full application restore is enabled in the GUI (`POST /api/backup/import`),
-and the GUI-hosted console (`backup import <file>`). The internal script
-interpreter supports the same command, but no standalone CLI is shipped. Full
-restore paths execute the same
+and the GUI-hosted console (`backup import <file>`). Full restore paths execute the same
 preflight-first, undo-journaled transaction in
 `crates/sshboss-engine/src/backup.rs` backed by
 `crates/sshboss-engine/src/restore_journal.rs`. Legacy non-transactional restore

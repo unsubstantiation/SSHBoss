@@ -1,9 +1,6 @@
 # Local automation channel
 
-SSHBoss ships as one native application: there is no CLI, and `crates/sshboss-cli`
-is not a workspace member — `tools/tests/test_gui_distribution.py` asserts that.
-Automation therefore attaches to the **running window**, not to a second
-executable.
+Automation attaches to the **running window** of the native application.
 
 ## What exists
 
@@ -228,9 +225,8 @@ same list in both directions: a name documented but not resolvable, a name
 resolvable but undocumented, or a route the service has stopped dispatching fails
 the check. What the vocabulary deliberately does not have is variables,
 conditionals, loops, includes or piping - a script is a sequence of requests, and
-a name that is not on this list cannot be invented into one. There is no
-standalone interpreter binary either: a script runs through the API of the
-instance it is talking to.
+a name that is not on this list cannot be invented into one. A script runs
+through the API of the instance it is talking to.
 
 A name is a convenience for a script author; the channel's guarantees are the
 route's. Every guard the page meets applies unchanged, because it is the same

@@ -174,7 +174,7 @@ until it was moved onto the retained-decision contract.
   different client may have replaced. The script engine also has an explicitly
   enabled, racy SFTP staged-overwrite mode. The GUI queue uses staged SFTP
   publication for approved overwrites, and synchronization asks separately for
-  staged-publish risk acceptance. No standalone CLI is shipped.
+  staged-publish risk acceptance.
 - On WebDAV servers supporting conditional lock-null resources, new uploads can
   stage under a random locked name and attempt lock-conditional cleanup. Failed
   cleanup is retried in memory, not durably; locks can expire. Servers without

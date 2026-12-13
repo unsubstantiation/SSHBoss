@@ -386,9 +386,8 @@ impl Default for ScriptRunConfig {
     }
 }
 
-/// Where an embedded interpreter's messages go. The console client prints to
-/// the process's own streams; the GUI shows what a command wrote in its output
-/// panel, so it installs a sink instead of reading the terminal's stdout.
+/// Where an embedded interpreter's messages go. The GUI installs a sink to
+/// show command output in its console panel instead of the process streams.
 pub type ScriptConsoleSink = Arc<dyn Fn(&str, bool) + Send + Sync>;
 
 pub struct ScriptInterpreter {
@@ -540,7 +539,7 @@ impl ScriptInterpreter {
     }
 
     /// The working directories after a command ran, so the panes follow `cd`
-    /// and `lcd` exactly as they do in the console client.
+    /// and `lcd` in the built-in console.
     pub fn working_directories(&self) -> Option<(PathBuf, String)> {
         let slot = self.slots.get(self.active_slot)?;
         Some((self.local_cwd.clone(), slot.remote_cwd.clone()))
@@ -1715,8 +1714,7 @@ mod console_sink_tests {
         assert!(!stdout.contains("nonexistent"), "and not on the output side: {stdout:?}");
     }
 
-    /// Without a console the interpreter still works the way the console
-    /// client always did; the sink is an addition, not a replacement.
+    /// Without an output sink the interpreter still runs commands.
     #[tokio::test]
     async fn without_a_console_the_interpreter_still_runs() {
         let dir = temp_dir("plain");
