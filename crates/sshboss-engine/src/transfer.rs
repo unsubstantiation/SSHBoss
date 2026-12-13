@@ -356,18 +356,6 @@ async fn remove_download_source_if_unchanged(session: &dyn RemoteSession, path: 
     session.remove_file(path).await.map_err(|e| format!("Copy completed; remote source deletion failed or is uncertain: {e}"))
 }
 
-fn same_directory_snapshot(before: &std::fs::Metadata, after: &std::fs::Metadata) -> std::io::Result<bool> {
-    let mut same = before.is_dir() && after.is_dir() && before.modified()? == after.modified()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        same &= before.dev() == after.dev() && before.ino() == after.ino()
-            && before.ctime() == after.ctime() && before.ctime_nsec() == after.ctime_nsec();
-    }
-    #[cfg(windows)]
-    { same &= before.created()? == after.created()?; }
-    Ok(same)
-}
 
 fn remove_copied_source_link(path: &Path, before: &std::fs::Metadata, link_target: &Path) -> Result<(), String> {
     let after = std::fs::symlink_metadata(path).map_err(|e| format!("Copy completed; cannot inspect source link: {e}"))?;
@@ -377,20 +365,9 @@ fn remove_copied_source_link(path: &Path, before: &std::fs::Metadata, link_targe
         || current_target != link_target {
         return Err("Copy completed; source link changed and was not removed. Inspect both copies.".to_string());
     }
-    // Keep the original OS path: a lossy string conversion could name a
-    // different entry. Windows directory links require RemoveDirectory.
-    #[cfg(windows)]
-    let removal = match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
-                std::fs::remove_dir(path)
-            } else { Err(error) }
-        }
-    };
-    #[cfg(not(windows))]
-    let removal = std::fs::remove_file(path);
-    removal.map_err(|e| format!("Copy completed; source link could not be removed: {e}"))
+    // Keep the original OS path; Windows directory links need OS-specific removal.
+    sshboss_platform::gui_os::remove_local_symlink(path)
+        .map_err(|e| format!("Copy completed; source link could not be removed: {e}"))
 }
 
 fn remove_upload_source_if_unchanged(path: &Path, before: &std::fs::Metadata) -> Result<(), String> {
@@ -1841,7 +1818,7 @@ async fn upload_directory_recursive_inner(
     }
     if let Some(before) = directory_snapshot {
         let after = std::fs::metadata(local_dir).map_err(|e| format!("Copy completed; cannot inspect source directory '{}': {e}", local_dir.display()))?;
-        if !same_directory_snapshot(&before, &after).map_err(|e| e.to_string())? {
+        if !sshboss_platform::gui_os::same_directory_snapshot(&before, &after).map_err(|e| e.to_string())? {
             return Err(format!("Copy completed; source directory '{}' changed and its containing link was retained.", local_dir.display()));
         }
     }

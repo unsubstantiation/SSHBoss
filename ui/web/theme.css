@@ -9,6 +9,10 @@
 :root {
   color-scheme: dark;
   --bg: #0e131a;
+  --dialog-viewport-left: 0px;
+  --dialog-viewport-top: 0px;
+  --dialog-viewport-width: 100vw;
+  --dialog-viewport-height: 100vh;
 
   /* ==================================================================
      Design tokens

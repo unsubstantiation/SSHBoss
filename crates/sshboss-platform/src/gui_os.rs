@@ -32,6 +32,21 @@ pub fn same_file_snapshot(before: &std::fs::Metadata, after: &std::fs::Metadata)
     Ok(same)
 }
 
+/// Best-effort directory identity check; not an atomic deletion guard.
+pub fn same_directory_snapshot(before: &std::fs::Metadata, after: &std::fs::Metadata) -> std::io::Result<bool> {
+    let mut same = before.is_dir() && after.is_dir() && before.modified()? == after.modified()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        same &= before.dev() == after.dev() && before.ino() == after.ino()
+            && before.ctime() == after.ctime() && before.ctime_nsec() == after.ctime_nsec();
+    }
+    #[cfg(windows)]
+    { same &= before.created()? == after.created()?; }
+    Ok(same)
+}
+
+
 /// Rich local metadata snapshot used by the Commander GUI properties dialog
 /// and atomic local text editor (`mtime_ns` conflict guard).
 #[derive(Debug, Clone)]
