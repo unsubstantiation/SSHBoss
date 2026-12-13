@@ -19,6 +19,7 @@ futures-core.workspace = true
 http.workspace = true
 ironrdp-connector = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f" }
 ironrdp-tokio = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f" }
+ironrdp-pdu = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f" }
 ironrdp-session = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f" }
 sshboss-crypto.workspace = true
 sshboss-platform.workspace = true
