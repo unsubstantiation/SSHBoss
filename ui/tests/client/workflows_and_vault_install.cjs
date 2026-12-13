@@ -54,6 +54,26 @@ module.exports = async function runSuite(ctx) {
     check('tab labels and identifiers cannot inject executable markup',
       !doc.querySelector('#tabStrip img, #tabStrip [onmouseover]') &&
       doc.getElementById('tabStrip').textContent.includes('<img src=x onerror=alert(1)>'));
+    const strip = doc.getElementById('tabStrip');
+    strip.scrollLeft = 37;
+    window.renderTabs();
+    check('refreshing session tabs preserves the horizontal scroll position', strip.scrollLeft === 37);
+    strip.querySelector('.tab-close').focus();
+    window.renderTabs();
+    const closeButton = strip.querySelector('.tab-close');
+    check('refreshing session tabs preserves close-button focus', doc.activeElement === closeButton);
+    check('session close control is a named keyboard-accessible button',
+      closeButton.tagName === 'BUTTON' && closeButton.type === 'button' &&
+      closeButton.getAttribute('aria-label').includes('<img src=x onerror=alert(1)>'));
+    const closeCount = calls.length;
+    responses['/api/tabs/close'] = { success: false, error: 'test refusal' };
+    closeButton.click();
+    await wait(10);
+    check('session close control closes its own tab without selecting it',
+      calls.slice(closeCount).some(call => call.path === '/api/tabs/close' &&
+        JSON.parse(call.options.body).tab === '1)\" onmouseover=\"window.__tabPwned=1') &&
+      !calls.slice(closeCount).some(call => call.path === '/api/tabs/select'));
+    delete responses['/api/tabs/close'];
     wfState.tabs = safeTabs; wfState.activeTab = safeActive;
     window.renderTabs();
     const savedWfRemoteEntries = wfState.remote.entries.slice();
@@ -767,11 +787,32 @@ module.exports = async function runSuite(ctx) {
     window.renderSites();
     check('Site Manager Recent sort orders most recently connected site first',
       doc.querySelector('#siteList .site-item span').textContent.includes('Beta/two'));
+    const siteKey = (key, options = {}) => doc.activeElement.dispatchEvent(
+      new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...options }));
+    doc.querySelector('#siteList .site-item').focus();
+    siteKey('ArrowDown');
+    check('Site Manager arrow navigation selects the next displayed session and retains focus',
+      wfState.selectedSite === 'Alpha/one' && doc.getElementById('siteName').value === 'Alpha/one' &&
+      doc.activeElement.classList.contains('selected'));
+    siteKey('w');
+    check('Site Manager WASD navigation follows displayed order', wfState.selectedSite === 'Beta/two');
+    siteKey('d');
+    check('Site Manager D selects the next session', wfState.selectedSite === 'Alpha/one');
+    siteKey('s', { ctrlKey: true });
+    check('Site Manager leaves modified shortcuts alone', wfState.selectedSite === 'Alpha/one');
     doc.getElementById('siteSearchInput').value = 'alpha.example';
     window.renderSites();
     check('Site Manager filter narrows #siteList by host/name',
       doc.querySelectorAll('#siteList .site-item').length === 1 &&
       doc.querySelector('#siteList .site-item span').textContent.includes('Alpha/one'));
+    doc.querySelector('#siteList .site-item').focus();
+    siteKey('ArrowDown');
+    check('Site Manager navigation stays within filtered sessions',
+      wfState.selectedSite === 'Alpha/one' && doc.activeElement.classList.contains('site-item'));
+    doc.getElementById('siteSearchInput').focus();
+    siteKey('s');
+    check('Site Manager navigation does not intercept typing in the filter',
+      doc.activeElement === doc.getElementById('siteSearchInput') && wfState.selectedSite === 'Alpha/one');
     window.fillSiteForm(wfState.sessions[1]);
     check('fillSiteForm displays Last connected timestamp when last_used is present',
       doc.getElementById('siteLastUsedHint').style.display !== 'none' &&
@@ -1122,8 +1163,24 @@ module.exports = async function runSuite(ctx) {
       localHeaderGroups[2] === 'path-input-group' &&
       localHeaderGroups[3] === 'pane-create-group');
     const spineLabels = Array.from(doc.querySelectorAll('.commander-actions .action-label')).map(el => el.textContent.trim());
-    check('commander-actions spine contains exclusively cross-pane transfer and directory comparison actions',
-      JSON.stringify(spineLabels) === JSON.stringify(['Upload', 'Download', 'Copy', 'Move', 'Compare', 'Synchronize']));
+    const expectedActions = ['Copy', 'Move', 'Delete', 'Edit', 'Compare', 'Synchronize', 'Select all', 'Deselect'];
+    check('file actions offer the eight requested operations without duplicate upload and download',
+      JSON.stringify(spineLabels) === JSON.stringify(expectedActions));
+    check('narrow-screen file actions match the spine without a floating selection bar',
+      JSON.stringify(Array.from(doc.querySelectorAll('.mobile-file-actions .action-label')).map(el => el.textContent.trim())) === JSON.stringify(expectedActions) &&
+      !doc.querySelector('.floating-action-bar'));
+    const originalFocus = wfState.focusPane;
+    window.focusPane('local');
+    doc.querySelector('.mobile-file-actions [onclick="selectAllInFocusedPane()"]').click();
+    check('narrow-screen select all acts on the focused local pane', wfState.local.selection.size === wfState.local.entries.length);
+    doc.querySelector('.mobile-file-actions [onclick="clearFocusedSelection()"]').click();
+    check('narrow-screen deselect clears the focused pane', wfState.local.selection.size === 0);
+    window.focusPane('remote');
+    doc.querySelector('.mobile-file-actions [onclick="selectAllInFocusedPane()"]').click();
+    check('narrow-screen select all acts on the focused remote pane', wfState.remote.selection.size === wfState.remote.entries.length);
+    doc.querySelector('.mobile-file-actions [onclick="clearFocusedSelection()"]').click();
+    check('narrow-screen deselect clears the remote pane', wfState.remote.selection.size === 0);
+    window.focusPane(originalFocus);
 
     window.switchSiteFormTab('network');
     check('switchSiteFormTab("network") activates Tunnel & Proxy pane and hides Connection pane',
@@ -1639,5 +1696,74 @@ module.exports = async function runSuite(ctx) {
     else responses['/api/vault/keys/use'] = savedUseKey;
     if (savedSave === undefined) delete responses['/api/sessions/save'];
     else responses['/api/sessions/save'] = savedSave;
+  }
+
+  {
+    const state = window.eval('state');
+    const savedTabs = state.tabs, savedActive = state.activeTab;
+    const savedQueue = responses['/api/transfers'];
+    const savedLocal = responses['/api/local/list'], savedRemote = responses['/api/remote/list'];
+    state.tabs = [{ id: 41, connected: true, is_local: false }];
+    state.activeTab = 41;
+    state.local.path = '/test/local';
+    state.remote.path = '/test/remote';
+    responses['/api/local/list'] = { success: true, path: '/test/local', entries: [
+      { name: 'alpha', is_dir: false }, { name: 'apple', is_dir: false }, { name: 'beta', is_dir: false }
+    ] };
+    responses['/api/remote/list'] = { success: true, path: '/test/remote', entries: [
+      { name: 'alpha', is_dir: false }, { name: 'apple', is_dir: false }
+    ] };
+    LOCAL_DIRS['/test/local'] = responses['/api/local/list'].entries;
+    REMOTE_DIRS['/test/remote'] = responses['/api/remote/list'].entries;
+    await window.loadLocal('/test/local');
+    await window.loadRemote('/test/remote');
+    for (const side of ['local', 'remote']) {
+      window.focusPane(side);
+      window.selectEntry(side, state[side].entries.find(e => e.name === 'alpha'));
+      doc.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'A', bubbles: true, cancelable: true }));
+      check(side + ' letter navigation advances case-insensitively', state[side].selection.has('apple'));
+      doc.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true }));
+      check(side + ' letter navigation wraps', state[side].selection.has('alpha'));
+      doc.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }));
+      check(side + ' letter navigation leaves shortcuts alone', state[side].selection.has('alpha'));
+    }
+    window.focusPane('local');
+    state.local.filter = 'alpha';
+    window.selectEntry('local', state.local.entries.find(e => e.name === 'alpha'));
+    doc.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'a', bubbles: true }));
+    check('letter navigation skips filtered-out entries', state.local.selection.has('alpha'));
+    state.local.filter = '';
+    const input = doc.getElementById('localPathInput');
+    input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'a', bubbles: true }));
+    check('letter navigation does not intercept text inputs', state.local.selection.has('alpha'));
+    responses['/api/transfers'] = { transfers: [] };
+    await window.refreshQueue();
+    const localCalls = () => calls.filter(c => c.path === '/api/local/list').length;
+    const remoteCalls = () => calls.filter(c => c.path === '/api/remote/list').length;
+    let localCount = localCalls(), remoteCount = remoteCalls();
+    responses['/api/transfers'] = { transfers: [
+      { id: 8101, tab_id: 41, direction: 'upload', status: 'Completed', destination: '/test/remote/new' },
+      { id: 8102, tab_id: 41, direction: 'download', status: 'Completed', destination: '/test/local/new' },
+      { id: 8103, tab_id: 42, direction: 'upload', status: 'Completed', destination: '/test/remote/other' }
+    ] };
+    await window.refreshQueue();
+    await wait(30);
+    check('completed upload and download refresh only their visible destinations',
+      localCalls() === localCount + 1 && remoteCalls() === remoteCount + 1);
+    check('transfer destination refresh preserves selected entries',
+      state.local.selection.has('alpha') && state.remote.selection.has('alpha'));
+    localCount = localCalls(); remoteCount = remoteCalls();
+    await window.refreshQueue();
+    await wait(30);
+    check('completed transfers do not repeatedly refresh folders', localCalls() === localCount && remoteCalls() === remoteCount);
+    responses['/api/transfers'].transfers.push({ id: 8104, tab_id: 41, direction: 'upload', status: 'Completed', destination: '/elsewhere/new' });
+    await window.refreshQueue();
+    await wait(30);
+    check('completed transfer does not navigate to a different destination', remoteCalls() === remoteCount && state.remote.path === '/test/remote');
+    delete LOCAL_DIRS['/test/local']; delete REMOTE_DIRS['/test/remote'];
+    responses['/api/transfers'] = savedQueue;
+    responses['/api/local/list'] = savedLocal;
+    responses['/api/remote/list'] = savedRemote;
+    state.tabs = savedTabs; state.activeTab = savedActive;
   }
 };

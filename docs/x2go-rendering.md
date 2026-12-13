@@ -142,8 +142,7 @@ input only after a main image, forwards structured `DesktopInputEvent`s to
 `/api/x2go/input`, and closes on overflow, decode errors, input transport
 failure or disconnect.
 The page connects the opted-in text clipboard callbacks to native clipboard APIs, falling back to WebView clipboard access where available; malformed or interleaved selection chunks are discarded, and selection-demand replies preserve the requested selection (0 or 1). Server start and resume commands request clipboard mode `both` only when this viewer opts in, otherwise `none`. Clipboard permissions, provider behavior and actual protocol interoperability remain platform-dependent. Tests exercise this wiring with a simulated transport and WebView. The page
-uses `/api/x2go/open`, poll, input and close; this page path has not been tested against an
-actual X2Go server. Generic desktop launch/ticket requests still reject X2Go.
+uses `/api/x2go/open`, poll, input and close. Its viewer can be resized using the lower-right corner; it requests matching remote geometry after resizing. The Fit window button retries fitting manually. This page path and remote resize have not been tested against an actual X2Go server. Generic desktop launch/ticket requests still reject X2Go.
 
 `DesktopInput` captures keyboard, mouse buttons, motion and vertical/horizontal wheel events on the
 focused canvas, and releases held keys and buttons on focus loss or teardown.

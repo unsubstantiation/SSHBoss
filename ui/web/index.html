@@ -369,28 +369,16 @@
       </div>
     </div>
 
-    <!-- Center Cross-Pane Transfer & Directory Sync Spine -->
+    <!-- Actions apply to the focused pane. -->
     <div class="commander-actions" role="toolbar" aria-label="File operations">
-      <button class="action-btn primary-spine" title="Upload selected local items to remote" aria-label="Upload" onclick="transfer('upload')">
-        <span class="action-icon">→</span><span class="action-label">Upload</span>
-      </button>
-      <button class="action-btn primary-spine" title="Download selected remote items to local" aria-label="Download" onclick="transfer('download')">
-        <span class="action-icon">←</span><span class="action-label">Download</span>
-      </button>
-      <div class="spine-divider" aria-hidden="true"></div>
-      <button class="action-btn" title="Copy the selection to the opposite panel (F5)" onclick="copyToOtherPane()">
-        <span class="action-icon">⇄</span><span class="action-label">Copy</span><span class="action-key">F5</span>
-      </button>
-      <button class="action-btn" title="Move files to the opposite panel (F6)" onclick="moveToOtherPane()">
-        <span class="action-icon">➜</span><span class="action-label">Move</span><span class="action-key">F6</span>
-      </button>
-      <div class="spine-divider" aria-hidden="true"></div>
-      <button class="action-btn" title="Compare directories" onclick="compareDirectories()">
-        <span class="action-icon">≠</span><span class="action-label">Compare</span>
-      </button>
-      <button class="action-btn" title="Preview or run a directory synchronization" onclick="openSynchronize()">
-        <span class="action-icon">⟳</span><span class="action-label">Synchronize</span>
-      </button>
+      <button type="button" class="action-btn" title="Copy the selection to the opposite panel (F5)" aria-label="Copy to other panel" onclick="copyToOtherPane()"><span class="action-icon" aria-hidden="true">⇄</span><span class="action-label">Copy</span></button>
+      <button type="button" class="action-btn" title="Move the selection to the opposite panel (F6)" aria-label="Move to other panel" onclick="moveToOtherPane()"><span class="action-icon" aria-hidden="true">➜</span><span class="action-label">Move</span></button>
+      <button type="button" class="action-btn danger-spine" title="Delete selected items (F8)" aria-label="Delete" onclick="deletePrompt(state.focusPane)"><span class="action-icon" aria-hidden="true">✕</span><span class="action-label">Delete</span></button>
+      <button type="button" class="action-btn" title="Edit selected file (F4)" aria-label="Edit" onclick="editSelected()"><span class="action-icon" aria-hidden="true">✎</span><span class="action-label">Edit</span></button>
+      <button type="button" class="action-btn" title="Compare directories" aria-label="Compare directories" onclick="compareDirectories()"><span class="action-icon" aria-hidden="true">≠</span><span class="action-label">Compare</span></button>
+      <button type="button" class="action-btn" title="Preview or run a directory synchronization" aria-label="Synchronize directories" onclick="openSynchronize()"><span class="action-icon" aria-hidden="true">⟳</span><span class="action-label">Synchronize</span></button>
+      <button type="button" class="action-btn" title="Select all visible items" aria-label="Select all" onclick="selectAllInFocusedPane()"><span class="action-icon" aria-hidden="true">☑</span><span class="action-label">Select all</span></button>
+      <button type="button" class="action-btn" title="Clear selection" aria-label="Clear selection" onclick="clearFocusedSelection()"><span class="action-icon" aria-hidden="true">☐</span><span class="action-label">Deselect</span></button>
     </div>
 
     <!-- RIGHT PANE: REMOTE -->
@@ -502,6 +490,9 @@
 
   </div>
 
+  <!-- The same actions remain available without covering files in a narrow layout. -->
+  <div class="mobile-file-actions" role="toolbar" aria-label="File operations"></div>
+
   <!-- Bottom Panel Dock (Queue, Log, CLI) -->
   <div class="lower-panel" id="lowerPanel">
     <div class="tabs">
@@ -602,12 +593,8 @@
     <button class="fn-key" onclick="disconnectActiveTab()" title="Close the active session"><strong>F10</strong><span>Close</span></button>
   </div>
 
-  <!-- The touch shell's own controls. They are empty here: the shared bundle
-       fills them (AppShell), so the desktop window and the Android app draw
-       the same bottom navigation and the same selection bar.
-       The stylesheet shows them only for a coarse pointer or a narrow window. -->
+  <!-- The shared touch shell fills this navigation on narrow screens. -->
   <nav class="mobile-bottom-nav" id="mobileBottomNav" aria-label="Panels"></nav>
-  <div class="floating-action-bar" id="shellActionBar" aria-label="Selected items"></div>
 
   <div id="toast" class="toast"></div>
 
@@ -1000,14 +987,14 @@
 
   <!-- Built-in KDrive viewer. It is experimental until tested on a live server. -->
   <div class="modal-overlay" id="x2goViewerModal" role="dialog" aria-modal="true" aria-label="X2Go desktop">
-    <div class="modal-box" style="width:1100px; max-width:98vw;">
+    <div class="modal-box x2go-viewer-box">
       <div class="modal-header"><span>X2Go desktop (experimental)</span>
         <button type="button" class="modal-close" onclick="closeX2GoViewer()" aria-label="Close">&#10005;</button>
       </div>
-      <div class="modal-body">
+      <div class="modal-body x2go-viewer-body">
         <div class="hint" id="x2goViewerStatus">Starting X2Go…</div>
         <div class="hint">Closing terminates the remote session. Suspend it to resume later.</div>
-        <div id="x2goSurface" style="overflow:auto; max-height:75vh; background:#000;"></div>
+        <div id="x2goSurface"></div>
       </div>
       <div class="modal-footer">
         <button class="btn" id="x2goFitWindowBtn" onclick="fitX2GoViewer()">Fit window</button>
@@ -2516,6 +2503,7 @@
         can still be copied, but are not moved by the cross-panel move action.</p>
         <p><b>Terminal:</b> Open an interactive SSH or Mosh shell from Commands or the toolbar; all keys go directly to the shell while the terminal is active, and its Help button lists terminal shortcuts.</p>
         <p>The SSHBoss command console runs commands in the live session of the current tab.</p>
+        <p><b>Website:</b> <a href="https://fairuniversal.com" onclick="event.preventDefault(); openProjectWebsite()">https://fairuniversal.com</a></p>
       </div>
       <div class="modal-footer">
         <span class="hint" id="buildVersion" style="margin-right: auto;"></span>
@@ -3049,11 +3037,17 @@
 
   function renderTabs() {
     const strip = $('tabStrip');
+    const scrollLeft = strip.scrollLeft;
+    const focusedClose = document.activeElement && document.activeElement.closest('.tab-close');
+    const focusedId = focusedClose && strip.contains(focusedClose)
+      ? focusedClose.parentElement.dataset.tabId : null;
+    let restoreFocus = null;
     strip.innerHTML = '';
     if ($('emptyTabHint')) $('emptyTabHint').hidden = state.tabs.length > 0;
     for (const tab of state.tabs) {
       const div = document.createElement('div');
       div.className = 'session-tab' + (tab.id === state.activeTab ? ' active' : '');
+      div.dataset.tabId = String(tab.id);
       const rawColor = (tab.session && tab.session.color) ||
         ((state.sessions || []).find(s => tab.site && s.name === tab.site) || {}).color || '';
       if (/^#[0-9a-f]{6}$/i.test(rawColor)) {
@@ -3062,11 +3056,17 @@
       }
       div.innerHTML = '<span class="dot ' + (tab.connected ? 'on' : 'off') + '"></span>' +
         '<span>' + escapeHtml(tab.name) + '</span>' +
-        '<span class="tab-close">✕</span>';
-      div.querySelector('.tab-close').onclick = (event) => { event.stopPropagation(); closeTab(tab.id); };
+        '<button type="button" class="tab-close">✕</button>';
+      const closeButton = div.querySelector('.tab-close');
+      closeButton.setAttribute('aria-label', t('Close') + ': ' + tab.name);
+      closeButton.title = t('Close') + ': ' + tab.name;
+      if (focusedId !== null && focusedId === String(tab.id)) restoreFocus = closeButton;
+      closeButton.onclick = (event) => { event.stopPropagation(); closeTab(tab.id); };
       div.onclick = () => selectTab(tab.id);
       strip.appendChild(div);
     }
+    if (restoreFocus) restoreFocus.focus({ preventScroll: true });
+    strip.scrollLeft = scrollLeft;
     renderRemoteEmptyHub();
   }
 
@@ -3267,13 +3267,16 @@
   let localListingQueue = Promise.resolve();
   let remoteListingQueue = Promise.resolve();
 
-  async function loadLocal(path) {
+  async function loadLocal(path, options = {}) {
+    const preserveSelection = options.preserveSelection === true;
     const generation = ++localListingGeneration;
     const requestedTab = tabId();
     const previousEntries = state.local.entries;
-    state.local.selection.clear();
-    state.local.entries = [];
-    renderPane('local');
+    if (!preserveSelection) {
+      state.local.selection.clear();
+      state.local.entries = [];
+      renderPane('local');
+    }
     const query = path ? '?path=' + encodePath(path) : '';
     const request = () => apiGet('/api/local/list' + query + (query ? '&' : '?') + 'tab=' + requestedTab);
     const pending = localListingQueue.then(request, request);
@@ -3288,7 +3291,8 @@
     }
     state.local.path = data.path;
     state.local.entries = listingEntries(data.entries);
-    state.local.selection.clear();
+    if (preserveSelection) pruneInvisibleSelection('local');
+    else state.local.selection.clear();
     $('localPathInput').value = data.path;
     syncLocalRootSelect(data.path);
     renderPane('local');
@@ -3476,11 +3480,9 @@
       bottomNavElement: $('mobileBottomNav'),
       swipeContainer: document.querySelector('.commander-main'),
       extraKeysElement: $('terminalExtraKeys'),
-      actionBarElement: $('shellActionBar'),
       paneLabel: pane => t(pane === 'local' ? 'Local' : pane === 'remote' ? 'Remote'
         : pane === 'queue' ? 'Transfer queue' : 'Terminal'),
       extraKeyLabel: label => t(label),
-      actionLabel: action => t(SHELL_ACTION_LABELS[action]),
       onPaneChange: pane => {
         if (pane === 'local' || pane === 'remote') {
           focusPane(pane);
@@ -3519,49 +3521,35 @@
         // One selection, two owners: the pane's own Set and the touch shell
         // stay in step, so F5/F8 in a narrow window act on what was tapped.
         state[selection.pane].selection = new Set(selection.names);
+        if (state.focusPane !== selection.pane) focusPane(selection.pane);
         renderPane(selection.pane);
       },
-      onAction: action => runShellAction(action),
     });
     appShell.syncPane(state.focusPane);
   }
 
-  /* The five floating-bar actions, in one reviewed order. Two of them are
-   * phrases the page did not have yet; they are added to every catalog, so the
-   * row is not English-only in a translated app. */
-  const SHELL_ACTION_LABELS = {
-    copy: 'Copy to other panel',
-    delete: 'Delete',
-    selectAll: 'Select all',
-    clear: 'Clear selection',
-    cancel: 'Cancel',
-  };
-  window.SSHBOSS_SHELL_LABELS = SHELL_ACTION_LABELS;
-
-  function runShellAction(action) {
-    if (action === 'copy') { copyToOtherPane(); return; }
-    if (action === 'delete') { deletePrompt(state.focusPane); return; }
-    if (action === 'selectAll') { selectAllInFocusedPane(); return; }
-    if (action === 'clear') { clearFocusedSelection(); return; }
-    if (action === 'cancel') {
-      if (appShell) appShell.setSelection(state.focusPane, []);
-      state[state.focusPane].selection.clear();
-      renderPane(state.focusPane);
-    }
+  function populateMobileFileActions() {
+    const mobile = document.querySelector('.mobile-file-actions');
+    const spine = document.querySelector('.commander-actions');
+    if (!mobile || !spine) return;
+    mobile.replaceChildren(...Array.from(spine.children, button => button.cloneNode(true)));
   }
 
   /* Terminal bytes for the shell's key row. The row is usable before a
    * terminal exists (the Android keyboard can open on the terminal panel), so
    * this reports the missing session instead of throwing into the key handler. */
 
-  async function loadRemote(path) {
+  async function loadRemote(path, options = {}) {
+    const preserveSelection = options.preserveSelection === true;
     const generation = ++remoteListingGeneration;
     const tab = activeTab();
     const requestedTab = tabId();
     const previousEntries = state.remote.entries;
-    state.remote.selection.clear();
-    state.remote.entries = [];
-    renderPane('remote');
+    if (!preserveSelection) {
+      state.remote.selection.clear();
+      state.remote.entries = [];
+      renderPane('remote');
+    }
     if (!tab || !tab.connected) {
       state.remote.entries = [];
       renderPane('remote');
@@ -3581,7 +3569,8 @@
     }
     state.remote.path = data.path;
     state.remote.entries = listingEntries(data.entries);
-    state.remote.selection.clear();
+    if (preserveSelection) pruneInvisibleSelection('remote');
+    else state.remote.selection.clear();
     $('remotePathInput').value = data.path;
     renderPane('remote');
     return true;
@@ -3819,7 +3808,7 @@
       const row = document.createElement('tr');
       row.setAttribute('role', 'row');
       // The touch shell addresses rows by the name the pane selection uses,
-      // so a long-press, the floating bar and the desktop click path all
+      // so a long-press, touch selection and the desktop click path all
       // operate on one set of names instead of three.
       row.dataset.name = entry.name;
       row.setAttribute('aria-selected', pane.selection.has(entry.name) ? 'true' : 'false');
@@ -3877,7 +3866,7 @@
   function selectEntry(side, entry, event) {
     const pane = state[side];
     // A plain click is the same act as a tap: the touch shell follows it, so
-    // the floating bar does not count a selection the pane no longer has.
+    // the touch shell does not retain a selection the pane no longer has.
     if (appShell && !(event && (event.ctrlKey || event.metaKey || event.shiftKey))) {
       appShell.setSelection(side, [entry.name]);
     }
@@ -4035,7 +4024,7 @@
    * A drop reuses the same transfer call as the HTML5 drop and the F5
    * button, so files and folders behave exactly alike and the backend
    * walks directory trees as it does for the other routes. Touch keeps
-   * the shell's long-press selection and the floating copy bar, and an
+   * the shell's long-press selection, and an
    * operating-system drop onto the window keeps the native path. */
   const POINTER_DRAG_THRESHOLD = 6;
   let pointerDrag = null;
@@ -5279,12 +5268,72 @@
       : t("Transfer Queue ({count})", {count: state.queue.length});
   }
 
+  let queueRequestSequence = 0;
+  let queueAppliedSequence = 0;
+  let previousQueueStatuses = null;
+
+  function sameTransferDirectory(left, right, local) {
+    if (typeof left !== 'string' || typeof right !== 'string' || !left || !right) return false;
+    const normalize = value => {
+      if (isSafPath(value)) return value.replace(/\/+$/, '');
+      if (local && /^[A-Za-z]:[\\/]/.test(value)) return value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+      return value.replace(/\/+$/, '') || '/';
+    };
+    return normalize(left) === normalize(right);
+  }
+
+  async function refreshTransferDestination(side, tab, destination) {
+    const localPaths = side === 'local' || !!tab.is_local;
+    const parent = localPaths ? localParentPath(destination) : parentPath(destination);
+    // Let any navigation already in progress finish before deciding whether
+    // this is still the directory on screen; never navigate back to an old one.
+    const pending = side === 'local' ? localListingQueue : remoteListingQueue;
+    await pending;
+    if (tabId() !== tab.id || (side === 'remote' && !activeTab()?.connected) ||
+        !sameTransferDirectory(state[side].path, parent, localPaths)) return;
+    if (side === 'local') await loadLocal(state.local.path, { preserveSelection: true });
+    else await loadRemote(state.remote.path, { preserveSelection: true });
+  }
+
+  function refreshCompletedTransfers(tasks) {
+    const previous = previousQueueStatuses;
+    previousQueueStatuses = new Map(tasks.map(task => [task.id, task.status]));
+    if (!previous) return; // Existing completed history is not a new transfer.
+    const tab = activeTab();
+    if (!tab) return;
+    const refreshes = new Map();
+    for (const task of tasks) {
+      if (task.status !== 'Completed' || previous.get(task.id) === 'Completed' ||
+          typeof task.destination !== 'string' || !task.destination) continue;
+      const direction = String(task.direction || task.type || '').toLowerCase();
+      let side;
+      if (direction === 'download') side = 'local';
+      else if (direction === 'upload' || direction === 'copy' || direction === 'move') side = 'remote';
+      else continue;
+      // A remote path belongs to one session; local downloads may be shown in
+      // another tab if its local pane is displaying that same directory.
+      if (side === 'remote' && task.tab_id !== tab.id) continue;
+      const localPaths = side === 'local' || !!tab.is_local;
+      const parent = localPaths ? localParentPath(task.destination) : parentPath(task.destination);
+      const key = side + ':' + parent;
+      if (!refreshes.has(key)) refreshes.set(key, { side, destination: task.destination });
+    }
+    for (const item of refreshes.values()) {
+      void refreshTransferDestination(item.side, tab, item.destination).catch(error => {
+        console.warn('Unable to refresh the transfer destination:', error);
+      });
+    }
+  }
+
   async function refreshQueue() {
+    const sequence = ++queueRequestSequence;
     const data = await apiGet('/api/transfers');
-    if (!data) return;
+    if (!data || data.success === false || !Array.isArray(data.transfers) || sequence < queueAppliedSequence) return;
+    queueAppliedSequence = sequence;
     state.queue = Array.isArray(data.transfers)
       ? data.transfers.filter(task => task && typeof task === 'object' && Number.isSafeInteger(task.id) && task.id >= 0)
       : [];
+    refreshCompletedTransfers(state.queue);
     state.paused = !!data.paused;
     state.pendingConflicts = Array.isArray(data.pending_conflicts) ? data.pending_conflicts : [];
     renderPendingConflicts();
@@ -6758,6 +6807,12 @@
   const { openActionCenter, closeActionCenter } = Object.assign(window,
     window.SSHBossCore.createActionCenter({ doc: document, t, openModal, closeModal, closeMenus }));
 
+  async function openProjectWebsite() {
+    const url = 'https://fairuniversal.com';
+    const open = window.SSHBossCore && window.SSHBossCore.openExternalUri;
+    if (!open || !await open(url)) toast(t('Could not open: {names}', {names: url}), true);
+  }
+
   function showHelp() {
     // The build stamps its Alaska Standard Time version (YY-MM-DD-HH)
     // into the page; a page served without that stamp shows no version line
@@ -6962,6 +7017,33 @@
       event.preventDefault();
       toggleHiddenFiles();
       return;
+    }
+    // Repeated letters cycle through the currently visible, sorted entries.
+    // Do not steal text from controls, dialogs, IME input or modified shortcuts.
+    const paneTarget = event.target === document || event.target === document.body ||
+      (event.target && event.target.closest && event.target.closest('#localPane, #remotePane'));
+    if (paneTarget && !document.querySelector('.modal-overlay.open') &&
+        !event.ctrlKey && !event.altKey && !event.metaKey && !event.isComposing &&
+        Array.from(event.key).length === 1 && /^\p{L}$/u.test(event.key)) {
+      const pane = state[state.focusPane];
+      const visible = visiblePaneEntries(state.focusPane);
+      if (pane && pane.selection.size && visible.length) {
+        const selected = pane.lastClicked && pane.selection.has(pane.lastClicked)
+          ? pane.lastClicked : selectedNames(state.focusPane)[0];
+        const current = visible.findIndex(entry => entry.name === selected);
+        const letter = event.key.toLocaleLowerCase(languageTag);
+        for (let step = 1; step <= visible.length; step++) {
+          const entry = visible[(current + step + visible.length) % visible.length];
+          if (String(entry.name || '').toLocaleLowerCase(languageTag).startsWith(letter)) {
+            event.preventDefault();
+            selectEntry(state.focusPane, entry);
+            const row = Array.from($(state.focusPane + 'FileList').children)
+              .find(item => item.dataset.name === entry.name);
+            if (row && typeof row.scrollIntoView === 'function') row.scrollIntoView({ block: 'nearest' });
+            return;
+          }
+        }
+      }
     }
     switch (event.key) {
       case 'F1': event.preventDefault(); showHelp(); break;
@@ -7452,6 +7534,7 @@
     if (terminalOnly) { bootTerminalWindow(terminalOnly); return; }
     applyExplorerMode();
     updateHiddenFilesMenuLabel();
+    populateMobileFileActions();
     mountShell();
     const caps = hostCaps();
     if ($('androidShareMenuItem')) $('androidShareMenuItem').hidden = !(caps && caps.platform === 'android' && caps.nativeIpc && window.SSHBossCore?.nativeInvoker(window));

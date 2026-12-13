@@ -34,7 +34,7 @@ function setup(overrides = {}) {
     async get(path) { calls.push(['GET', path]); if (path === '/api/monitor/settings') return { success: true, document: { version: 1, hosts: {}, settings: { interval_secs: 5, connect_timeout_secs: 10, poll_timeout_secs: 10, outage_threshold: 3, notify_on_outage: true, beep_on_outage: false, beep_cooldown_secs: 10 } } }; return { success: true, max_hosts: 32, default_interval: 5, default_timeout: 10,
       tabs: [{ tab: 1, name: 'server-1', host: '10.0.0.2', port: 22, protocol: 'sftp', site: null },
         { tab: 2, name: 'server-2', host: '10.0.0.3', port: 22, protocol: 'ssh', site: 'saved' }],
-      sites: [{ name: 'saved', host: '10.0.0.3', port: 22, protocol: 'ssh' }] }; },
+      sites: [{ name: 'saved', host: '10.0.0.4', port: 22, protocol: 'ssh' }] }; },
     async post(path, body) { calls.push(['POST', path, body]); return { success: true, samples: body.tabs.map(id => sample(id)) }; },
     ...overrides.transport,
   };
@@ -433,5 +433,89 @@ test('failed settings load cannot overwrite saved settings with defaults', async
   await flush();
   assert.equal(posts.length, 0);
   assert.ok(s.errors.some(error => error.includes('settings unavailable')));
+  s.monitor.dispose();
+});
+
+test('picker shows each connected or saved endpoint only once and keeps the selected tab', async () => {
+  const hosts = { success: true, max_hosts: 32,
+    tabs: [{tab: 7, name:'other tab', host:'EXAMPLE.COM', port:22, protocol:'sftp', site:'main'},
+      {tab: 8, name:'selected tab', host:'example.com', port:22, protocol:'ssh', site:'main'}],
+    sites: [{name:'main', host:'example.com', port:22, protocol:'ssh'},
+      {name:'alias', host:'EXAMPLE.COM', port:22, protocol:'sftp'},
+      {name:'other port', host:'example.com', port:2222, protocol:'ssh'}] };
+  const s = setup({transport: { async get(path) {
+    if (path === '/api/monitor/settings') return {success:true, document: {version:1, hosts:{}, settings:{interval_secs:5, connect_timeout_secs:10, poll_timeout_secs:10, outage_threshold:3, notify_on_outage:true, beep_on_outage:false, beep_cooldown_secs:10}}};
+    return hosts;
+  } }});
+  await s.monitor.open();
+  assert.equal(s.root.querySelectorAll('.monitor-picker-item').length, 2);
+  assert.ok(s.root.textContent.includes('other port'));
+  s.root.querySelector('.monitor-picker-item input').click();
+  button(s.root, 'Monitor selected servers').click(); await flush(); await flush();
+  assert.deepEqual(s.monitor.selectedHosts, [7]);
+  // The selected tab remains the representative even if another tab sorts first.
+  hosts.tabs.reverse();
+  await s.monitor.showPicker();
+  assert.equal(s.root.querySelectorAll('.monitor-picker-item').length, 2);
+  assert.equal(s.root.querySelector('.monitor-picker-item input').checked, true);
+  assert.ok(s.root.querySelector('.monitor-picker-item').textContent.includes('other tab'));
+  assert.equal(s.connected(), 0);
+  s.monitor.dispose();
+});
+
+test('a saved site connected while the picker is open reuses that connection', async () => {
+  let tabs = [];
+  let connections = 0;
+  const site = {name:'saved', host:'server.example', port:22, protocol:'ssh'};
+  const s = setup({ transport: { async get(path) {
+    if (path === '/api/monitor/settings') return {success:true, document: {version:1, hosts:{}, settings:{interval_secs:5, connect_timeout_secs:10, poll_timeout_secs:10, outage_threshold:3, notify_on_outage:true, beep_on_outage:false, beep_cooldown_secs:10}}};
+    return {success:true, max_hosts:32, tabs, sites:[site]};
+  } }, options: { connectSite: async () => { connections++; return 9; } } });
+  await s.monitor.open();
+  s.root.querySelector('.monitor-picker-item input').click();
+  tabs = [{tab:9, name:'existing', host:'SERVER.EXAMPLE', port:22, protocol:'ssh', site:'saved'}];
+  button(s.root, 'Monitor selected servers').click(); await flush(); await flush();
+  assert.equal(connections, 0);
+  assert.deepEqual(s.monitor.selectedHosts, [9]);
+  await s.monitor.showPicker();
+  assert.equal(s.root.querySelectorAll('.monitor-picker-item').length, 1);
+  assert.equal(s.root.querySelector('.monitor-picker-item input').checked, true);
+  s.monitor.dispose();
+});
+
+test('monitoring a saved site does not add a second picker entry after connecting', async () => {
+  const site = {name:'production', host:'host.example', port:22, protocol:'sftp'};
+  let tabs = [];
+  const s = setup({ transport: { async get(path) {
+    if (path === '/api/monitor/settings') return {success:true, document: {version:1, hosts:{}, settings:{interval_secs:5, connect_timeout_secs:10, poll_timeout_secs:10, outage_threshold:3, notify_on_outage:true, beep_on_outage:false, beep_cooldown_secs:10}}};
+    return {success:true, max_hosts:32, tabs, sites:[site]};
+  } }, options: {connectSite: async () => {
+    tabs = [{tab:5, name:'production', host:site.host, port:site.port, protocol:site.protocol, site:site.name}];
+    return 5;
+  }} });
+  await s.monitor.open();
+  s.root.querySelector('.monitor-picker-item input').click();
+  button(s.root, 'Monitor selected servers').click(); await flush(); await flush();
+  assert.deepEqual(s.monitor.selectedHosts, [5]);
+  await s.monitor.showPicker();
+  assert.equal(s.root.querySelectorAll('.monitor-picker-item').length, 1);
+  assert.equal(s.root.querySelector('.monitor-picker-item input').checked, true);
+  s.monitor.dispose();
+});
+
+test('a failed connection recheck keeps the picker open and opens no new connection', async () => {
+  let requests = 0;
+  const errors = [];
+  const s = setup({transport: { async get(path) {
+    if (path === '/api/monitor/settings') return {success:true, document: {version:1, hosts:{}, settings:{interval_secs:5, connect_timeout_secs:10, poll_timeout_secs:10, outage_threshold:3, notify_on_outage:true, beep_on_outage:false, beep_cooldown_secs:10}}};
+    if (++requests > 1) throw new Error('cannot refresh');
+    return {success:true, max_hosts:32, tabs:[], sites:[{name:'site', host:'example', port:22, protocol:'ssh'}]};
+  }}, options: {onError: error => errors.push(error)} });
+  await s.monitor.open();
+  s.root.querySelector('.monitor-picker-item input').click();
+  button(s.root, 'Monitor selected servers').click(); await flush();
+  assert.equal(s.connected(), 0);
+  assert.equal(s.root.querySelector('.monitor-picker-item input').checked, true);
+  assert.ok(errors.some(error => error.includes('cannot refresh')));
   s.monitor.dispose();
 });

@@ -1144,11 +1144,10 @@ export class TerminalSession {
     const endCell = this.selectionEnd ?? startCell;
     const box = this.renderer.element.getBoundingClientRect?.() ?? { left: 0, top: 0 };
     const size = this.renderer.cellSize();
-    const cw = size.width || 9;
     const ch = size.height || 18;
-    const startX = box.left + startCell.column * cw;
+    const startX = box.left + this.renderer.cellRect(startCell.row, startCell.column).left;
     const startY = box.top + startCell.row * ch + ch * 0.25;
-    const endX = box.left + (endCell.column + 1) * cw;
+    const endX = box.left + this.renderer.cellRect(endCell.row, endCell.column + 1).left;
     const endY = box.top + endCell.row * ch + ch * 0.75;
     const distStart = Math.hypot(touch.clientX - startX, touch.clientY - startY);
     const distEnd = Math.hypot(touch.clientX - endX, touch.clientY - endY);
@@ -1304,17 +1303,13 @@ export class TerminalSession {
   private cellAt(touch: { clientX: number; clientY: number }): Cell {
     const box = this.renderer.element.getBoundingClientRect?.() ?? { left: 0, top: 0 };
     const size = this.renderer.cellSize();
-    const width = size.width || 9;
     const height = size.height || 18;
     // A mouse drag is allowed to leave the canvas, and the selection it is
     // making should reach the edge of the screen rather than a row or column
     // the grid does not have.
-    return {
-      row: Math.min(Math.max(0, Math.floor((touch.clientY - box.top) / height)),
-        Math.max(0, this.grid.lines - 1)),
-      column: Math.min(Math.max(0, Math.floor((touch.clientX - box.left) / width)),
-        Math.max(0, this.grid.columns - 1)),
-    };
+    const row = Math.min(Math.max(0, Math.floor((touch.clientY - box.top) / height)),
+      Math.max(0, this.grid.lines - 1));
+    return { row, column: this.renderer.columnAt(row, touch.clientX - box.left, this.grid.columns) };
   }
 
   /** True while a touch is close enough that these mouse events are its echoes. */

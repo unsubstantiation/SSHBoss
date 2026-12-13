@@ -137,7 +137,6 @@ export class MobileShellController {
   private selectionMode = false;
   private shouldSwipe: ((event: TouchEvent) => boolean) | null = null;
   private readonly cleanupFns: Array<() => void> = [];
-  // Tracked for floating bar count display; read via getter for tests.
   private _selectedCount = 0;
   private selection = new Set<string>();
 
@@ -434,10 +433,7 @@ export class MobileShellController {
 
   // Touch selection / long-press -------------------------------------------
 
-  /**
-   * Enters or exits multi-select mode. When entering, the floating action bar
-   * (`.floating-action-bar`) becomes visible and file rows show checkboxes.
-   */
+  /** Enters or exits touch multi-select mode. */
   public setSelectionMode(enabled: boolean, selectedCount = 0): void {
     this.selectionMode = enabled;
     this._selectedCount = selectedCount;
@@ -445,7 +441,6 @@ export class MobileShellController {
     if (!enabled) {
       this.selection.clear();
     }
-    this.syncFloatingBar();
   }
 
   public get selectedCount(): number {
@@ -463,7 +458,6 @@ export class MobileShellController {
     this.selectionMode = true;
     this._selectedCount = this.selection.size;
     this.root.dataset['selectionMode'] = 'on';
-    this.syncFloatingBar();
     return !selected;
   }
 
@@ -473,20 +467,10 @@ export class MobileShellController {
     this._selectedCount = this.selection.size;
     this.selectionMode = this.selection.size > 0;
     this.root.dataset['selectionMode'] = this.selectionMode ? 'on' : 'off';
-    this.syncFloatingBar();
   }
 
   public clearSelection(): void {
     this.setSelection([]);
-  }
-
-  private syncFloatingBar(): void {
-    const bar = this.root.ownerDocument.querySelector('.floating-action-bar') as HTMLElement | null;
-    if (!bar) return;
-    const visible = this.selectionMode && this._selectedCount > 0;
-    bar.classList.toggle('visible', visible);
-    const countEl = bar.querySelector('.fab-count') as HTMLElement | null;
-    if (countEl) countEl.textContent = String(this._selectedCount);
   }
 
   /**

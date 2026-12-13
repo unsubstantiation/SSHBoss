@@ -364,6 +364,15 @@ module.exports = async function runSuite(ctx) {
   window.showHelp();
   check('help opens the shortcut reference',
     doc.getElementById('helpModal').classList.contains('open'));
+  const website = doc.querySelector('#helpModal a[href="https://fairuniversal.com"]');
+  const previousOpenExternal = window.SSHBossCore.openExternalUri;
+  let openedWebsite = '';
+  window.SSHBossCore.openExternalUri = async url => { openedWebsite = url; return true; };
+  if (website) website.click();
+  await wait(0);
+  check('help website opens in the external browser', !!website && openedWebsite === 'https://fairuniversal.com' &&
+    doc.getElementById('helpModal').classList.contains('open'));
+  window.SSHBossCore.openExternalUri = previousOpenExternal;
   window.closeModal('helpModal');
 
   // A byte drop saves directly to the local panel via /api/local/drop.

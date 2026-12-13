@@ -63,7 +63,7 @@ export interface RemoteDesktopCoreGlobals {
     },
   ) => {
     close(): void;
-    resize?(w: number, h: number): void;
+    resize?(w: number, h: number): Promise<void> | void;
     receiveIpc(message: unknown): Promise<void>;
   };
 }
@@ -132,11 +132,16 @@ interface X2GoViewerRun {
   timer: ReturnType<typeof setTimeout> | null;
   viewer: {
     close(): void;
-    resize?(w: number, h: number): void;
+    resize?(w: number, h: number): Promise<void> | void;
     receiveIpc(message: unknown): Promise<void>;
   } | null;
   writes: Promise<void>;
   allowClipboard: boolean;
+  resizeObserver: ResizeObserver | null;
+  resizeTimer: ReturnType<typeof setTimeout> | null;
+  removeResizeListener: (() => void) | null;
+  width: number;
+  height: number;
 }
 
 export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
@@ -882,10 +887,20 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     }
   }
 
+  function stopX2GoResize(run: X2GoViewerRun): void {
+    run.resizeObserver?.disconnect();
+    run.resizeObserver = null;
+    if (run.resizeTimer) clearTimeout(run.resizeTimer);
+    run.resizeTimer = null;
+    run.removeResizeListener?.();
+    run.removeResizeListener = null;
+  }
+
   function closeX2GoViewer(failed?: boolean): void {
     const run = x2goViewerRun;
     if (!run) { closeModal('x2goViewerModal'); return; }
     run.cancelled = true;
+    stopX2GoResize(run);
     run.failed = failed === true;
     if (run.timer) clearTimeout(run.timer);
     if (run.viewer) run.viewer.close();
@@ -896,6 +911,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     const run = x2goViewerRun;
     if (!run || !run.opened) return;
     run.cancelled = true;
+    stopX2GoResize(run);
     run.closeSent = true;
     if (run.timer) clearTimeout(run.timer);
     if (run.viewer) run.viewer.close();
@@ -915,13 +931,43 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     }
   }
 
-  function fitX2GoViewer(): void {
+  function fitX2GoViewer(force = true): void {
     const run = x2goViewerRun;
     const surface = $('x2goSurface');
-    if (!run || !run.viewer || typeof run.viewer.resize !== 'function' || !surface) return;
-    const w = Math.max(320, Math.min(4096, Math.floor(surface.clientWidth || 1024)));
-    const h = Math.max(240, Math.min(4096, Math.floor(surface.clientHeight || 768)));
-    run.viewer.resize(w, h);
+    if (!run || !run.opened || run.cancelled || !run.viewer?.resize || !surface ||
+        !surface.clientWidth || !surface.clientHeight) return;
+    const width = Math.max(320, Math.min(4096, Math.floor(surface.clientWidth)));
+    const height = Math.max(240, Math.min(4096, Math.floor(surface.clientHeight)));
+    if (!force && width === run.width && height === run.height) return;
+    run.width = width;
+    run.height = height;
+    void Promise.resolve(run.viewer.resize(width, height)).catch(() => {
+      if (!run.cancelled) closeX2GoViewer(true);
+    });
+  }
+
+  function watchX2GoResize(run: X2GoViewerRun): void {
+    const surface = getDoc().getElementById('x2goSurface');
+    if (!surface) return;
+    const schedule = () => {
+      if (run.cancelled) return;
+      if (run.resizeTimer) clearTimeout(run.resizeTimer);
+      run.resizeTimer = setTimeout(() => {
+        run.resizeTimer = null;
+        if (x2goViewerRun === run) fitX2GoViewer(false);
+      }, 150);
+    };
+    const win = getWin();
+    const Observer = (win as Window & { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
+    if (Observer) {
+      const observer = new Observer(schedule);
+      run.resizeObserver = observer;
+      observer.observe(surface);
+    } else {
+      win.addEventListener('resize', schedule);
+      run.removeResizeListener = () => win.removeEventListener('resize', schedule);
+    }
+    schedule();
   }
 
   async function receiveX2GoClipboard(text: string): Promise<void> {
@@ -1002,6 +1048,11 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
       viewer: null,
       writes: Promise.resolve(),
       allowClipboard,
+      resizeObserver: null,
+      resizeTimer: null,
+      removeResizeListener: null,
+      width,
+      height,
     };
     x2goViewerRun = run;
     closeModal('remoteDesktopModal');
@@ -1042,7 +1093,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
         sendInput: event => postInput({ event }),
         resize: (rw, rh) => postInput({ geometry: { width: rw, height: rh } }),
         close: closeRemote,
-        requestMainImage: () => postInput({ geometry: { width, height } }),
+        requestMainImage: () => postInput({ geometry: { width: run.width, height: run.height } }),
       }, {
         onSelection: allowClipboard ? text => { void receiveX2GoClipboard(text); } : undefined,
         onSelectionDemand: allowClipboard ? selection => { void sendX2GoClipboard(selection); } : undefined,
@@ -1078,6 +1129,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
         return;
       }
       if (!run.opened) throw new Error((opened && opened.error) || 'Could not open X2Go.');
+      watchX2GoResize(run);
       if (statusEl) statusEl.textContent = t('Waiting for the remote desktop…');
       const poll = async (): Promise<void> => {
         if (run.cancelled) return;

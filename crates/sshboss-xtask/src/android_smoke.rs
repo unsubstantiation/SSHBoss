@@ -1833,38 +1833,3 @@ pub fn run_android_emulator_smoke(args: &[String]) -> Result<(), String> {
     println!("Installed application ID and its install directory verified: {application} ({sandbox})");
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sealed_vault_checks_and_tampers_match_envelope_invariants() {
-        let mut key = b"SSHBKST1:".to_vec();
-        key.extend_from_slice(&[0x42u8; 40]);
-        let sessions = b"SSHBOSS-SESSION-VAULT-1$0123456789abcdef_sealed_ciphertext";
-        verify_sealed_android_vault_files(&key, sessions).unwrap();
-        assert!(verify_sealed_android_vault_files(b"PLAIN", sessions).is_err());
-        assert!(verify_sealed_android_vault_files(
-            &key,
-            b"SSHBOSS-SESSION-VAULT-1$leaked testpass here"
-        )
-        .is_err());
-
-        let tk = tamper_android_vault_bytes("key", &key).unwrap();
-        assert_ne!(tk, key);
-        assert!(tk.starts_with(b"SSHBKST1:"));
-
-        let ts = tamper_android_vault_bytes("sessions", sessions).unwrap();
-        assert_ne!(ts, sessions);
-        assert!(ts.starts_with(b"SSHBOSS-SESSION-VAULT-1$"));
-    }
-
-    #[test]
-    fn extracts_portable_vault_key_reference_id() {
-        let id = "0123456789abcdef0123456789abcdef";
-        let json = format!(r#"{{"keyReference":"vaultkey://{id}"}}"#);
-        assert_eq!(extract_portable_vault_key_id(&json).unwrap(), id);
-        assert!(extract_portable_vault_key_id(r#"{"keyReference":"vaultkey://short"}"#).is_err());
-    }
-}

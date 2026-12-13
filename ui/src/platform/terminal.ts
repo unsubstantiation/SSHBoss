@@ -105,7 +105,7 @@ const ATTR = {
   wide: 1 << 7,
 } as const;
 
-/** Bundled InterVariable 4.1 font family used by the terminal canvas renderer. */
+/** Bundled Inter font used by the terminal canvas renderer. */
 export const DEFAULT_TERMINAL_FONT_FAMILY = '"InterVariable"';
 
 /** Default terminal font size in CSS pixels (3 single-pixel steps smaller than 14px). */
@@ -157,6 +157,8 @@ export class TerminalRenderer {
   private frame: TerminalFrame | null = null;
   private cellWidth = 9;
   private cellHeight = 18;
+  private rowOffsets: number[][] = [];
+  private glyphWidths = new Map<string, number>();
   private destroyed = false;
   /** False until the constructor has returned, so measuring cannot call back
    * into an owner whose own fields are not assigned yet. */
@@ -193,13 +195,16 @@ export class TerminalRenderer {
     this.constructed = true;
     const doc = this.container.ownerDocument
       ?? (typeof document !== 'undefined' ? document : null);
-    const fonts = (doc as { fonts?: { ready?: Promise<unknown> } } | null)?.fonts;
-    if (fonts?.ready && typeof fonts.ready.then === 'function') {
-      void fonts.ready.then(() => {
-        if (!this.destroyed) {
-          this.measureCell();
-        }
-      });
+    const fonts = doc?.fonts;
+    // Canvas text alone may not initiate a CSS font download. Explicitly load
+    // it before measuring again so the first fallback metrics are not permanent.
+    const ready = typeof fonts?.load === 'function'
+      ? fonts.load(`${this.fontSize}px ${this.fontFamily}`)
+      : fonts?.ready;
+    if (ready) {
+      void ready.then(() => {
+        if (!this.destroyed) this.measureCell();
+      }).catch(() => { /* Keep the fallback if the font cannot load. */ });
     }
   }
 
@@ -239,14 +244,14 @@ export class TerminalRenderer {
     }
     const font = `${this.fontSize}px ${this.fontFamily}`;
     ctx.font = font;
-    // A monospace advance is the same for every character in the font, so one
-    // sample is enough; `M` is wide enough that a proportional fallback font
-    // would measure differently and be caught by the rounding below.
-    const metrics = ctx.measureText('MMMMMMMMMM');
-    const advance = (metrics.width || this.fontSize * 10) / 10;
-    // Whole pixels keep the grid from drifting against the canvas' device
-    // pixel grid, which shows up as a seam of background between columns.
-    this.cellWidth = Math.max(1, Math.round(advance));
+    // Reserve a conservative number of logical columns for the PTY. Actual
+    // painted cells use their glyph advances rather than this maximum width.
+    let advance = 0;
+    for (let code = 32; code <= 126; code++) {
+      advance = Math.max(advance, ctx.measureText(String.fromCharCode(code)).width);
+    }
+    this.cellWidth = Math.max(1, Math.ceil(advance || this.fontSize));
+    this.glyphWidths.clear();
     this.cellHeight = Math.max(1, Math.round(this.fontSize * 1.32));
     if (this.constructed) {
       this.onCellSize?.({ width: this.cellWidth, height: this.cellHeight });
@@ -312,6 +317,7 @@ export class TerminalRenderer {
     ctx.fillRect(0, 0, clearWidth, clearHeight);
     ctx.font = `${this.fontSize}px ${this.fontFamily}`;
     ctx.textBaseline = 'top';
+    this.layoutRows(frame);
 
     for (let line = 0; line < frame.lines; line++) {
       const rowStart = line * frame.columns;
@@ -330,18 +336,23 @@ export class TerminalRenderer {
         const bg = this.backgroundOf(cell);
         if (bg !== this.theme.background) {
           ctx.fillStyle = bg;
-          ctx.fillRect(column * cw, line * ch, width * cw, ch);
+          const left = this.cellRect(line, column).left;
+          const right = this.cellRect(line, Math.min(frame.columns, column + width)).left;
+          ctx.fillRect(left, line * ch, right - left, ch);
         }
+        const rect = this.cellRect(line, column);
+        const right = this.cellRect(line, Math.min(frame.columns, column + width)).left;
+        const cellPixels = right - rect.left;
         const text = cell.text;
         if (text.length > 0 && (cell.attrs & ATTR.hidden) === 0) {
           ctx.fillStyle = this.foregroundOf(cell);
           const glyph = String.fromCodePoint(...text);
-          ctx.fillText(glyph, column * cw, line * ch);
+          ctx.fillText(glyph, rect.left, line * ch);
           if ((cell.attrs & ATTR.underline) !== 0) {
-            ctx.fillRect(column * cw, line * ch + ch - 2, width * cw, 1);
+            ctx.fillRect(rect.left, line * ch + ch - 2, cellPixels, 1);
           }
           if ((cell.attrs & ATTR.strike) !== 0) {
-            ctx.fillRect(column * cw, line * ch + Math.floor(ch / 2), width * cw, 1);
+            ctx.fillRect(rect.left, line * ch + Math.floor(ch / 2), cellPixels, 1);
           }
         }
         column += width;
@@ -351,6 +362,57 @@ export class TerminalRenderer {
     this.paintSelection(frame, cw, ch);
     this.paintScrollPosition(frame);
     this.paintCursor(frame.cursor, cw, ch);
+  }
+
+  /** Lay out logical cells independently on each row, retaining column indices. */
+  private layoutRows(frame: TerminalFrame): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const rows: number[][] = [];
+    for (let row = 0; row < frame.lines; row++) {
+      const offsets = [0];
+      let x = 0;
+      for (let col = 0; col < frame.columns;) {
+        const cell = frame.cells[row * frame.columns + col];
+        const wide = !!cell && (cell.attrs & ATTR.wide) !== 0 && col + 1 < frame.columns;
+        const glyph = cell?.text.length ? String.fromCodePoint(...cell.text) : ' ';
+        let advance = this.glyphWidths.get(glyph);
+        if (advance === undefined) {
+          advance = ctx.measureText(glyph).width;
+          if (!Number.isFinite(advance) || advance <= 0) advance = this.cellWidth;
+          if (this.glyphWidths.size < 4096) this.glyphWidths.set(glyph, advance);
+        }
+        if (wide) offsets.push(x + advance / 2);
+        x += advance;
+        offsets.push(x);
+        col += wide ? 2 : 1;
+      }
+      rows.push(offsets);
+    }
+    this.rowOffsets = rows;
+  }
+
+  private columnOffset(row: number, column: number): number {
+    const offsets = this.rowOffsets[row];
+    if (!offsets || !offsets.length) return column * this.cellWidth;
+    if (column < offsets.length) return offsets[column] ?? 0;
+    const blankWidth = this.glyphWidths.get(' ') ?? this.cellWidth;
+    return (offsets[offsets.length - 1] ?? 0) + (column - offsets.length + 1) * blankWidth;
+  }
+
+  /** Visual bounds for a model cell, including the boundary after the last cell. */
+  public cellRect(row: number, column: number): { left: number; top: number; width: number; height: number } {
+    const left = this.columnOffset(row, column);
+    const right = this.columnOffset(row, column + 1);
+    return { left, top: row * this.cellHeight, width: right - left, height: this.cellHeight };
+  }
+
+  /** Resolve a pixel position to the logical column on its own row. */
+  public columnAt(row: number, x: number, columns: number): number {
+    for (let col = 0; col < columns; col++) {
+      if (x < this.columnOffset(row, col + 1)) return col;
+    }
+    return Math.max(0, columns - 1);
   }
 
   /**
@@ -409,14 +471,16 @@ export class TerminalRenderer {
       if (to < from) {
         continue;
       }
-      ctx.fillRect(from * cw, row * ch, (to - from + 1) * cw, ch);
+      const left = this.cellRect(row, from).left;
+      const right = this.cellRect(row, to + 1).left;
+      ctx.fillRect(left, row * ch, right - left, ch);
     }
     if (this.selectionHandles) {
       const barWidth = 2;
       const knobSize = Math.max(6, Math.round(Math.min(cw, ch) * 0.55));
-      const startX = Math.max(0, firstColumn * cw);
+      const startX = Math.max(0, this.cellRect(top, firstColumn).left);
       const startY = top * ch;
-      const endX = Math.max(barWidth, (lastColumn + 1) * cw);
+      const endX = Math.max(barWidth, this.cellRect(bottom, lastColumn + 1).left);
       const endY = bottom * ch;
       ctx.fillStyle = this.theme.cursor || '#5ea1ff';
       ctx.fillRect(startX, startY, barWidth, ch);
@@ -433,8 +497,10 @@ export class TerminalRenderer {
       return;
     }
     ctx.fillStyle = this.theme.cursor;
-    const x = cursor.column * cw;
-    const y = cursor.line * ch;
+    const rect = this.cellRect(cursor.line, cursor.column);
+    const x = rect.left;
+    const y = rect.top;
+    cw = rect.width;
     if (cursor.shape === 'underline') {
       ctx.fillRect(x, y + ch - 2, cw, 2);
     } else if (cursor.shape === 'beam') {
@@ -551,12 +617,7 @@ export class TerminalRenderer {
     if (!frame) {
       return null;
     }
-    return {
-      left: frame.cursor.column * this.cellWidth,
-      top: frame.cursor.line * this.cellHeight,
-      width: this.cellWidth,
-      height: this.cellHeight,
-    };
+    return this.cellRect(frame.cursor.line, frame.cursor.column);
   }
 
   /** Removes the canvas and every listener this renderer installed. */

@@ -64,9 +64,8 @@ window spawned could have published a listener and the check would have passed -
 and this paragraph described the tree rule anyway. It now walks
 `/proc/<pid>/task/*/children` to the bottom of the tree, holds a descendant to the
 loopback interface (the window itself to the activation socket alone), samples the
-tree for three seconds as well as at the idle moment, and prints what it audited;
-`crates/sshboss-xtask/tests/native_listeners.rs` pins the walk against a synthetic `/proc`,
-including a grandchild, a cycle and a child that exits mid-walk. The Windows smoke additionally checks that
+tree for three seconds as well as at the idle moment, and prints what it audited.
+The Windows smoke additionally checks that
 a forcibly exited instance leaves no usable endpoint, that a restart publishes a
 fresh token, and that a second launch hands off to the primary and exits instead
 of opening another listener

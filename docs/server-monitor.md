@@ -21,7 +21,12 @@ hosts call the same Rust service routes:
    servers** and tick open sessions and saved sites. Saved sites connect one
    at a time through SSHBoss's normal connection flow. Unknown or changed host
    keys still open the existing verification dialog; cancelling abandons that
-   connection. Monitor never accepts a wildcard host key.
+   connection. Monitor never accepts a wildcard host key. Open sessions take
+   precedence over saved sites with the same host and port, and only one entry
+   per matching endpoint is shown. A connection opened while the picker is
+   displayed is reused. Hostname comparisons ignore case; DNS aliases are not
+   resolved, and the same endpoint reached through different tunnels is still
+   treated as one entry.
 2. Select **Monitor selected servers**. The overview shows CPU, RAM, swap,
    the fullest mounted filesystem, 1-minute load, network in/out rates, GPU
    usage and reported GPU power per server, with recent sparklines. Click a

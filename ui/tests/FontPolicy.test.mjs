@@ -57,13 +57,13 @@ test('TerminalRenderer defaults to InterVariable and re-measures when document f
   });
 
   assert.equal(seenFonts[0], `${DEFAULT_TERMINAL_FONT_SIZE}px "InterVariable"`);
-  assert.equal(renderer.cellSize().width, 9);
+  assert.equal(renderer.cellSize().width, 10);
 
   readyResolved = true;
   resolveFonts();
   await fontsReady;
   await Promise.resolve();
 
-  assert.equal(renderer.cellSize().width, 7);
-  assert.deepEqual(reportedSizes, [{ width: 7, height: Math.round(DEFAULT_TERMINAL_FONT_SIZE * 1.32) }]);
+  assert.equal(renderer.cellSize().width, 8);
+  assert.deepEqual(reportedSizes, [{ width: 8, height: Math.round(DEFAULT_TERMINAL_FONT_SIZE * 1.32) }]);
 });

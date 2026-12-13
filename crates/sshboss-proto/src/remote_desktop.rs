@@ -597,6 +597,8 @@ fn build_rdp_argv(viewer: &str, sess: &RemoteDesktopSession, tunneled: bool, end
         if let Some(mode) = opts.audio_mode {
             argv.push(format!("/audio-mode:{mode}"));
         }
+        // Ask compatible RDP servers to follow the FreeRDP window size.
+        argv.push("/dynamic-resolution".to_string());
         // Clipboard + home dir redirection by default like upstream defaults
         argv.push("/clipboard".to_string());
         if tunneled {
@@ -1152,6 +1154,7 @@ mod tests {
             DesktopViewerPlan::FreeRdp => {
                 assert_eq!(ticket.viewer, "xfreerdp");
                 assert!(!ticket.argv[0].ends_with("mstsc"), "{:?}", ticket.argv);
+                assert!(ticket.argv.iter().any(|arg| arg == "/dynamic-resolution"));
                 assert!(carries_freerdp(&ticket.argv), "FreeRDP argv: {:?}", ticket.argv);
             }
         }
