@@ -271,7 +271,8 @@ export class ServerMonitor {
     this.root.tabIndex = -1;
     this.root.replaceChildren();
     const controls = this.element('div', 'monitor-controls');
-    controls.append(this.button('Choose servers', () => void this.showPicker()));
+    const choose = this.button('Choose servers', () => void this.showPicker(), 'btn btn-primary');
+    controls.append(choose);
     this.viewButton = this.button('Overview', () => this.toggleOverview());
     this.viewButton.title = this.t('Toggle overview and single-server detail (t)');
     this.previousButton = this.button('Previous server', () => this.nextHost(-1));
@@ -418,6 +419,7 @@ export class ServerMonitor {
     const samples = [...this.samples.values()].filter(sample => this.selected.has(sample.tab));
     const failed = samples.filter(sample => sample.status !== 'ok').length;
     const outages = samples.filter(sample => sample.outage).length;
+    this.statusElement.dataset.state = this.picking ? 'picking' : this.paused || (!this.activeHosts().length && this.selected.size > 0) ? 'paused' : outages ? 'alert' : failed ? 'warning' : 'active';
     this.statusElement.textContent = this.picking ? this.t('Choose up to {count} Linux servers.', { count: this.maxHosts })
       : this.paused ? this.t('Monitoring paused. SSH sessions stay connected.')
       : !this.activeHosts().length && this.selected.size ? this.t('All selected servers are paused.')
@@ -516,7 +518,7 @@ export class ServerMonitor {
     const title = this.element('h3', '', sample?.name || this.tabs.find(tab => tab.tab === id)?.name || `#${id}`);
     identity.append(title, this.element('p', 'hint', snapshot?.primary_ip || sample?.host || ''));
     if (snapshot?.hostname) identity.append(this.element('small', 'hint', snapshot.hostname));
-    const badge = this.element('span', `monitor-badge ${outage ? 'monitor-badge-warn' : stale ? 'monitor-badge-warn' : 'monitor-badge-ok'}`,
+    const badge = this.element('span', `monitor-badge ${paused ? 'monitor-badge-paused' : outage || stale ? 'monitor-badge-warn' : 'monitor-badge-ok'}`,
       this.t(paused ? 'Paused' : outage ? 'Offline' : !sample ? 'Waiting for sample' : stale ? 'Stale / unavailable' : 'Live'));
     const actions = this.element('div', 'monitor-card-actions');
     const pause = this.button(paused ? 'Resume' : 'Pause', () => void this.toggleHostPaused(id), 'btn tiny');
@@ -530,14 +532,18 @@ export class ServerMonitor {
     }, 'btn tiny');
     remove.setAttribute('aria-label', this.t('Stop monitoring this server'));
     actions.append(pause, configure, remove);
-    header.append(identity, badge, actions);
+    const identityRow = this.element('div', 'monitor-identity-row');
+    const serverIcon = this.element('span', 'monitor-server-icon', '▤');
+    serverIcon.setAttribute('aria-hidden', 'true');
+    identityRow.append(serverIcon, identity);
+    header.append(identityRow, badge);
+    card.append(header, actions);
     if (this.overview) {
       title.tabIndex = 0; title.setAttribute('role', 'button');
       const detail = () => { this.current = id; this.overview = false; this.render(); };
       title.addEventListener('click', detail);
       title.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); detail(); } });
     }
-    card.append(header);
     if (outage && (sample?.outage_duration_text || sample?.outage_since_ms)) {
       const duration = sample.outage_duration_text ?? '0s';
       card.append(this.element('p', 'monitor-outage-strip', this.t('Offline for {duration}: {error}', {
@@ -557,41 +563,43 @@ export class ServerMonitor {
       })));
     }
     const sparklines = sample?.sparklines ?? {};
+    const metrics = this.element('div', 'monitor-metrics');
     if (this.enabled(id, 'cpu')) {
-      card.append(this.metric('CPU', snapshot.cpu.percent, snapshot.cpu.model || this.t('{count} logical CPUs', { count: snapshot.cpu.logical_count }), undefined, sparklines.cpu));
+      metrics.append(this.metric('CPU', snapshot.cpu.percent, snapshot.cpu.model || this.t('{count} logical CPUs', { count: snapshot.cpu.logical_count }), undefined, sparklines.cpu));
     }
     if (this.enabled(id, 'mem')) {
-      card.append(this.metric('RAM', snapshot.memory?.percent ?? null, snapshot.memory
+      metrics.append(this.metric('RAM', snapshot.memory?.percent ?? null, snapshot.memory
         ? `${formatBytes(snapshot.memory.used_bytes)} / ${formatBytes(snapshot.memory.total_bytes)}` : this.t('Unavailable'), undefined, sparklines.mem));
     }
     if (this.enabled(id, 'swap')) {
-      card.append(this.metric('Swap', snapshot.swap?.percent ?? null, snapshot.swap
+      metrics.append(this.metric('Swap', snapshot.swap?.percent ?? null, snapshot.swap
         ? `${formatBytes(snapshot.swap.used_bytes)} / ${formatBytes(snapshot.swap.total_bytes)}` : this.t('Unavailable'), undefined, sparklines.swap));
     }
     if (this.enabled(id, 'disk')) {
-      card.append(this.metric('Disk', snapshot.disk_max_percent ?? null, snapshot.disks.length ? this.t('Fullest of {count} mounts', { count: snapshot.disks.length }) : this.t('Unavailable'), undefined, sparklines.disk));
+      metrics.append(this.metric('Disk', snapshot.disk_max_percent ?? null, snapshot.disks.length ? this.t('Fullest of {count} mounts', { count: snapshot.disks.length }) : this.t('Unavailable'), undefined, sparklines.disk));
     }
     if (this.enabled(id, 'load')) {
       const load = snapshot.load_average[0] ?? null;
-      card.append(this.scalarMetric('Load 1m', load === null ? this.t('N/A') : load.toFixed(2), sparklines.load,
+      metrics.append(this.scalarMetric('Load 1m', load === null ? this.t('N/A') : load.toFixed(2), sparklines.load,
         snapshot.load_average.map(n => n.toFixed(2)).join(', ') || this.t('Unavailable')));
     }
     if (this.enabled(id, 'net')) {
       const network = snapshot.network;
       const rxText = network?.rx_rate_text || this.t('N/A');
       const txText = network?.tx_rate_text || this.t('N/A');
-      card.append(this.scalarMetric('Net in', rxText, sparklines.net_in,
+      metrics.append(this.scalarMetric('Net in', rxText, sparklines.net_in,
         network ? this.t('Total received: {bytes}', { bytes: formatBytes(network.rx_bytes_total) }) : this.t('Unavailable')));
-      card.append(this.scalarMetric('Net out', txText, sparklines.net_out,
+      metrics.append(this.scalarMetric('Net out', txText, sparklines.net_out,
         network ? this.t('Total sent: {bytes}', { bytes: formatBytes(network.tx_bytes_total) }) : this.t('Unavailable')));
     }
     const gpus = snapshot.gpus;
     if (this.enabled(id, 'gpu')) {
-      card.append(this.metric('GPU', snapshot.gpu_mean_percent ?? null, gpus.length ? this.t('{count} GPUs · mean reported usage', { count: gpus.length }) : this.t('No GPU telemetry'), undefined, sparklines.gpu));
+      metrics.append(this.metric('GPU', snapshot.gpu_mean_percent ?? null, gpus.length ? this.t('{count} GPUs · mean reported usage', { count: gpus.length }) : this.t('No GPU telemetry'), undefined, sparklines.gpu));
       const totalPower = snapshot.gpu_total_power_watts ?? null;
-      if (totalPower !== null) card.append(this.element('p', 'monitor-power', this.t('GPU power: {watts} W reported', { watts: totalPower.toFixed(1) })));
+      if (totalPower !== null) metrics.append(this.element('p', 'monitor-power', this.t('GPU power: {watts} W reported', { watts: totalPower.toFixed(1) })));
     }
-    for (const reading of snapshot.custom ?? []) card.append(this.customReading(reading, sparklines));
+    for (const reading of snapshot.custom ?? []) metrics.append(this.customReading(reading, sparklines));
+    card.append(metrics);
     if (!this.overview) this.renderDetail(card, snapshot, id);
     else if (snapshot.warnings.length) card.append(this.element('p', 'hint monitor-warning', snapshot.warnings.map(warning => this.t(warning)).join(' ')));
     if (sample) card.append(this.element('footer', 'monitor-card-footer hint', `${sample.latency_ms} ms · ${new Date(sample.sampled_at).toLocaleTimeString()}`));
@@ -600,6 +608,7 @@ export class ServerMonitor {
 
   private metric(label: string, value: number | null, description: string, fill = value, sparklinePoints?: string): HTMLElement {
     const wrapper = this.element('div', 'monitor-metric');
+    if (['CPU', 'RAM', 'Swap', 'Disk', 'GPU'].includes(label)) wrapper.classList.add(`monitor-metric-${label.toLowerCase()}`);
     const heading = this.element('div', 'monitor-metric-label');
     heading.append(this.element('strong', '', this.t(label)), this.element('span', '', value === null ? this.t('N/A') : `${value.toFixed(1)}%`));
     const track = this.element('div', 'monitor-meter');

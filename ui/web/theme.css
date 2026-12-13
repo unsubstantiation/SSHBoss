@@ -2132,6 +2132,65 @@ body {
 .monitor-big-number { font-size: var(--fs-lg); font-weight: var(--fw-bold); }
 .monitor-custom { padding: var(--space-4); border: 1px solid color-mix(in srgb, var(--warning) 35%, transparent); border-radius: var(--r-md); background: color-mix(in srgb, var(--warning) 6%, transparent); }
 .monitor-custom-error { border-color: var(--danger); }
+/* Monitor dashboard: use the application theme roles in both colour schemes. */
+.monitor-box { border-color: var(--border-strong); box-shadow: var(--shadow-xl); }
+.monitor-header { padding: var(--space-8) var(--space-10); background: var(--surface-raised); }
+.monitor-title-group { display: flex; align-items: center; gap: var(--space-6); font-size: var(--fs-lg); font-weight: var(--fw-bold); }
+.monitor-title-icon, .monitor-server-icon {
+  display: inline-flex; flex: none; align-items: center; justify-content: center;
+  width: var(--control-lg); height: var(--control-lg); border-radius: var(--r-md);
+  background: var(--accent-soft); color: var(--accent); font-size: var(--fs-lg); font-weight: var(--fw-bold);
+}
+.monitor-body { background: var(--bg); }
+.monitor-controls { gap: var(--space-3); padding: var(--space-8) var(--space-10); background: var(--surface); border-bottom: 1px solid var(--border); }
+.monitor-controls .btn { min-height: var(--control-lg); border-radius: var(--r-md); }
+.monitor-controls .btn[aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--accent); }
+.monitor-status { display: flex; align-items: center; gap: var(--space-4); margin: var(--space-6) var(--space-10); padding: 0; color: var(--muted); font-weight: var(--fw-medium); }
+.monitor-status::before { content: ""; width: var(--space-4); height: var(--space-4); flex: none; border-radius: var(--r-pill); background: var(--success); }
+.monitor-status[data-state="picking"]::before, .monitor-status[data-state="paused"]::before { background: var(--muted); }
+.monitor-status[data-state="warning"]::before { background: var(--warning); }
+.monitor-status[data-state="alert"]::before { background: var(--danger); }
+.monitor-content { padding: 0 var(--space-10) var(--space-10); }
+.monitor-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: var(--space-8); }
+.monitor-card { padding: var(--space-9); background: var(--surface-raised); box-shadow: var(--shadow-sm); }
+.monitor-card-header { align-items: flex-start; justify-content: space-between; margin-bottom: var(--space-5); }
+.monitor-identity-row { display: flex; align-items: flex-start; gap: var(--space-5); min-width: 0; flex: 1; }
+.monitor-identity h3 { color: var(--text); font-weight: var(--fw-bold); }
+.monitor-identity h3[role="button"] { color: var(--text); text-decoration: underline; text-decoration-color: transparent; text-underline-offset: var(--space-2); }
+.monitor-identity h3[role="button"]:hover, .monitor-identity h3[role="button"]:focus-visible { color: var(--accent); text-decoration-color: currentColor; }
+.monitor-identity h3[role="button"]:focus-visible { outline: 2px solid var(--accent); outline-offset: var(--space-2); border-radius: var(--r-sm); }
+.monitor-badge { display: inline-flex; align-items: center; gap: var(--space-3); border-radius: var(--r-pill); white-space: normal; }
+.monitor-badge-paused { color: var(--muted); background: var(--surface-input); }
+.monitor-card-header .monitor-badge::before { content: ""; width: var(--space-3); height: var(--space-3); flex: none; border-radius: var(--r-pill); background: currentColor; }
+.monitor-card-actions { justify-content: flex-start; margin: 0 0 var(--space-7); padding-bottom: var(--space-6); border-bottom: 1px solid var(--border); }
+.monitor-card-actions .btn.tiny { min-height: var(--control-sm); }
+.monitor-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); }
+.monitor-metrics > .monitor-metric { margin: 0; padding: var(--space-6); border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); }
+.monitor-metrics > .monitor-custom { border-color: color-mix(in srgb, var(--warning) 35%, transparent); background: color-mix(in srgb, var(--warning) 6%, var(--surface)); }
+.monitor-metrics > .monitor-custom-error { border-color: var(--danger); }
+.monitor-metric-label { align-items: baseline; }
+.monitor-metric-label strong { color: var(--muted); font-size: var(--fs-xs); letter-spacing: var(--tracking-caps); }
+.monitor-metric-label > span { color: var(--text); font-size: var(--fs-lg); font-weight: var(--fw-bold); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; text-align: right; }
+.monitor-meter { height: var(--space-4); border: 0; border-radius: var(--r-pill); }
+.monitor-meter-fill { border-radius: inherit; }
+.monitor-metric-ram .monitor-meter-fill, .monitor-metric-ram .monitor-sparkline { color: var(--success); background-color: var(--success); }
+.monitor-metric-disk .monitor-meter-fill, .monitor-metric-disk .monitor-sparkline { color: var(--warning); background-color: var(--warning); }
+.monitor-metric-ram .monitor-sparkline, .monitor-metric-disk .monitor-sparkline { background-color: var(--surface-input); }
+.monitor-metric .monitor-meter-hot { background: var(--danger); }
+.monitor-metric small { line-height: var(--lh-base); }
+.monitor-sparkline { border: 1px solid var(--border); }
+.monitor-power { grid-column: 1 / -1; margin: 0; }
+.monitor-card-footer { display: flex; align-items: center; gap: var(--space-4); font-variant-numeric: tabular-nums; }
+.monitor-card-footer::before { content: ""; width: var(--space-3); height: var(--space-3); border-radius: var(--r-pill); background: var(--muted); }
+.monitor-stale .monitor-card-footer::before { background: var(--warning); }
+.monitor-stale { border-color: var(--warning); }
+.monitor-outage.monitor-stale { border-color: var(--danger); }
+.monitor-settings-panel { max-height: 40%; overflow: auto; }
+.monitor-picker-item { box-shadow: var(--shadow-sm); }
+.monitor-picker-item:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.monitor-empty { border: 1px dashed var(--border-strong); border-radius: var(--r-lg); background: var(--surface-raised); }
+.monitor-help { background: var(--surface); line-height: var(--lh-base); }
+
 /* The terminal modal on Android / touch devices fills the entire display
  * edge-to-edge in both portrait and landscape: overlay padding, inline box
  * caps, borders, and body padding would all steal columns from the shell. */
@@ -2221,18 +2280,23 @@ body {
 
 @media (max-width: 600px) {
   .monitor-overlay { padding: var(--space-2); }
+  .monitor-header { padding: var(--space-5); }
+  .monitor-status { margin: var(--space-5); }
   .monitor-box { width: 100%; max-height: 98vh; height: 98vh; }
   .monitor-controls, .monitor-settings { padding-left: var(--space-5); padding-right: var(--space-5); }
+  .monitor-controls { max-height: 30vh; overflow-y: auto; }
   .monitor-controls .btn { min-height: var(--control-lg); }
   .monitor-content { padding: 0 var(--space-4) var(--space-6); }
   .monitor-grid { grid-template-columns: minmax(0, 1fr); }
   .monitor-card { padding: var(--space-5); }
+  .monitor-metrics > .monitor-metric { padding: var(--space-4); }
   .monitor-number { flex-wrap: wrap; }
   .monitor-custom-editor { grid-template-columns: 1fr 1fr; }
   .monitor-custom-editor textarea { grid-column: 1 / -1; }
   .monitor-card-actions { justify-content: flex-start; }
   .monitor-help { font-size: var(--fs-xs); }
 }
+@media (max-width: 380px) { .monitor-metrics { grid-template-columns: minmax(0, 1fr); } }
 @media (prefers-reduced-motion: reduce) { .monitor-meter-fill { transition: none; } }
 
 /* The terminal. The cells are painted by the shared renderer, so the styles
