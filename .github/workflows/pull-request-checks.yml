@@ -44,7 +44,11 @@ jobs:
             tail -n 20 /tmp/rdp-resolve.log | while IFS= read -r line; do echo "::error::$line"; done
             exit 1
           fi
-          python3 -c 'import base64,gzip; data=base64.b64encode(gzip.compress(open("Cargo.lock","rb").read())).decode(); [print("::notice::RDPLOCK%03d:%s" % (i, data[i*16000:(i+1)*16000])) for i in range((len(data)+15999)//16000)]'
+          i=0
+          while IFS= read -r part; do
+            printf '::notice::RDPLOCK%03d:%s\n' "$i" "$part"
+            i=$((i + 1))
+          done < <(gzip -c Cargo.lock | base64 -w 0 | fold -w 3800)
 
       - uses: Swatinem/rust-cache@v2
         with:
