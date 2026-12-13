@@ -125,3 +125,9 @@ Experimental service routes now bind the bridge to a tab and generation,
 cancel pending connection attempts on tab closure, and deliver full frames in
 bounded ordered chunks. They are not yet called by the GUI; real-server and
 security review are still required before replacing the external viewer.
+
+The experimental WebView service adapter assembles bounded ordered chunks,
+forwards input, and closes a late successful connection if its surface was
+closed during startup. It is deliberately not exposed by the launcher yet.
+Resize is explicitly unsupported; authentication UI, tab ownership wiring,
+reliable error presentation, and real RDP server verification remain blockers.

@@ -14,6 +14,7 @@ export * from './platform/terminal-input.js';
 export * from './platform/desktop-frame-renderer.js';
 export * from './platform/desktop-input.js';
 export * from './platform/rdp-viewer-session.js';
+export * from './platform/rdp-service-viewer.js';
 export * from './platform/drops.js';
 export * from './platform/page-bridge.js';
 export * from './components/monitor.js';
