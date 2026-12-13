@@ -78,13 +78,16 @@ pub fn config_key_for_session(site: Option<&str>, host: &str, port: u16) -> Stri
     }
 }
 
-pub fn load_settings(config_root: &Path) -> MonitorSettingsDocument {
+pub fn load_settings(config_root: &Path) -> Result<MonitorSettingsDocument, String> {
     let path = config_root.join("monitor.json");
-    let Ok(raw) = std::fs::read_to_string(path) else { return MonitorSettingsDocument::default() };
-    serde_json::from_str::<MonitorSettingsDocument>(&raw)
-        .ok()
-        .and_then(|doc| validate_settings(doc).ok())
-        .unwrap_or_default()
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(MonitorSettingsDocument::default()),
+        Err(error) => return Err(format!("Cannot read monitor settings: {error}")),
+    };
+    let doc = serde_json::from_str::<MonitorSettingsDocument>(&raw)
+        .map_err(|error| format!("Invalid monitor settings: {error}"))?;
+    validate_settings(doc)
 }
 
 pub fn save_settings(config_root: &Path, doc: MonitorSettingsDocument) -> Result<MonitorSettingsDocument, String> {
@@ -96,7 +99,7 @@ pub fn save_settings(config_root: &Path, doc: MonitorSettingsDocument) -> Result
 }
 
 pub fn load_settings_with_vault(config_root: &Path, vault: &dyn sshboss_platform::SecretVault) -> Result<MonitorSettingsDocument, String> {
-    if !vault.supports_session_material_transactions() { return Ok(load_settings(config_root)); }
+    if !vault.supports_session_material_transactions() { return load_settings(config_root); }
     match sshboss_engine::protected_file::read(&config_root.join("monitor.json"), "monitor", vault)? {
         None => Ok(MonitorSettingsDocument::default()),
         Some(bytes) => {
@@ -190,9 +193,11 @@ fn probe_nonce() -> String {
 pub fn build_probe_command(customs: &[MonitorCustomMetric], nonce: &str) -> String {
     let mut script = String::from(PROBE_COMMAND);
     for (idx, metric) in customs.iter().take(MAX_CUSTOM_METRICS).enumerate() {
-        let command = metric.command.replace('\r', "");
+        // Quote the command as one shell argument so its syntax cannot escape
+        // the wrapper and alter later metric blocks. This is not a sandbox.
+        let command = metric.command.replace('\r', "").replace('\'', "'\\''");
         script.push_str(&format!(
-            "\nprintf '\\n%s\\n' '{CUSTOM_BEGIN}{nonce}_{idx}'\n(\n{command}\n) 2>/dev/null | command dd bs=1024 count={} 2>/dev/null\nprintf '\\n%s\\n' '{CUSTOM_END}{nonce}_{idx}'\n",
+            "\nprintf '\\n%s\\n' '{CUSTOM_BEGIN}{nonce}_{idx}'\ncommand sh -c '{command}' 2>/dev/null | command dd bs=1024 count={} 2>/dev/null\nprintf '\\n%s\\n' '{CUSTOM_END}{nonce}_{idx}'\n",
             MAX_CUSTOM_OUTPUT_BYTES / 1024,
         ));
     }
@@ -1229,6 +1234,24 @@ mod tests {
         assert!(snapshot.custom[0].error.contains("no complete output"));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn custom_shell_syntax_cannot_escape_its_wrapper() {
+        let metric = |command: &str| MonitorCustomMetric {
+            id: "metric".into(), name: "Metric".into(), command: command.into(),
+            parse: MonitorMetricParse::Text, regex: None, display: MonitorMetricDisplay::Text, unit: String::new(),
+        };
+        let customs = [metric("printf 'quoted value'"), metric(")\nprintf escaped\n#"), metric("printf 'after' ")];
+        let script = build_probe_command(&customs, "testnonce");
+        let output = std::process::Command::new("sh").arg("-c").arg(script).output().unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        let (_, blocks) = split_custom_sections(&text, "testnonce", &customs);
+        assert_eq!(blocks.get(&0).map(String::as_str), Some("quoted value"));
+        assert_eq!(blocks.get(&1).map(String::as_str), Some(""));
+        assert_eq!(blocks.get(&2).map(String::as_str), Some("after"));
+        assert!(!text.contains("escaped"));
+    }
+
     #[test]
     fn outage_threshold_fires_once_and_recovery_clears_it() {
         let mut state = MonitorState::default();
@@ -1378,7 +1401,11 @@ mod tests {
         });
         let saved = save_settings(&root, doc).unwrap();
         assert_eq!(saved.hosts["site:test"].enabled_metrics, vec!["cpu", "net"]);
-        assert_eq!(load_settings(&root), saved);
+        assert_eq!(load_settings(&root).unwrap(), saved);
+        let original = b"{broken json";
+        std::fs::write(root.join("monitor.json"), original).unwrap();
+        assert!(load_settings(&root).is_err());
+        assert_eq!(std::fs::read(root.join("monitor.json")).unwrap(), original);
         let mut bad_threshold = saved.clone();
         bad_threshold.hosts.get_mut("site:test").unwrap().resource_alerts.cpu_percent = Some(101.0);
         assert!(validate_settings(bad_threshold).is_err());

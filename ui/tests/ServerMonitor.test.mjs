@@ -31,7 +31,7 @@ function setup(overrides = {}) {
   const root = doc.createElement('div'); doc.body.append(root);
   const calls = []; const errors = []; const terminals = []; let closed = 0; let connected = 0;
   const transport = {
-    async get(path) { calls.push(['GET', path]); return { success: true, max_hosts: 32, default_interval: 5, default_timeout: 10,
+    async get(path) { calls.push(['GET', path]); if (path === '/api/monitor/settings') return { success: true, document: { version: 1, hosts: {}, settings: { interval_secs: 5, connect_timeout_secs: 10, poll_timeout_secs: 10, outage_threshold: 3, notify_on_outage: true, beep_on_outage: false, beep_cooldown_secs: 10 } } }; return { success: true, max_hosts: 32, default_interval: 5, default_timeout: 10,
       tabs: [{ tab: 1, name: 'server-1', host: '10.0.0.2', port: 22, protocol: 'sftp', site: null },
         { tab: 2, name: 'server-2', host: '10.0.0.3', port: 22, protocol: 'ssh', site: 'saved' }],
       sites: [{ name: 'saved', host: '10.0.0.3', port: 22, protocol: 'ssh' }] }; },
@@ -415,5 +415,23 @@ test('testing a draft command requires separate one-time approval and does not s
   assert.equal(requests.find(([path]) => path === '/api/monitor/test-custom')[1].metric.command, 'echo 43');
   assert.equal(s.root.querySelector('.monitor-test-result').textContent, '42');
   assert.ok(!requests.some(([path]) => path === '/api/monitor/settings'));
+  s.monitor.dispose();
+});
+
+test('failed settings load cannot overwrite saved settings with defaults', async () => {
+  const posts = [];
+  const s = setup({ transport: {
+    async get(path) {
+      if (path === '/api/monitor/settings') throw new Error('settings unavailable');
+      return { success: true, tabs: [], sites: [] };
+    },
+    async post(path, body) { posts.push([path, body]); return { success: true, document: body }; },
+  } });
+  await s.monitor.open();
+  button(s.root, 'Monitor settings').click();
+  button(s.root, 'Save monitor settings').click();
+  await flush();
+  assert.equal(posts.length, 0);
+  assert.ok(s.errors.some(error => error.includes('settings unavailable')));
   s.monitor.dispose();
 });

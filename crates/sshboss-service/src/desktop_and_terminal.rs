@@ -43,6 +43,9 @@ impl CommanderService {
             Err(error) => return api_error(400, format!("Invalid monitor settings: {error}")),
         };
         let config_root = self.config_root();
+        if let Err(error) = monitor::load_settings_with_vault(&config_root, self.secret_vault.as_ref()) {
+            return api_error(500, format!("Cannot replace unreadable monitor settings: {error}"));
+        }
         match monitor::save_settings_with_vault(&config_root, self.secret_vault.as_ref(), doc) {
             Ok(doc) => ApiReply { status: 200, payload: json!({"success": true, "document": doc}) },
             Err(error) => api_error(400, error),
@@ -1312,10 +1315,8 @@ impl CommanderService {
         Ok(interpreter)
     }
 
-    /// Runs one console-client command from the GUI's CLI panel. The same
-    /// `ScriptInterpreter` the `sshboss -command` runner uses executes the line,
-    /// so `ls`, `option`, `put` and the rest cannot drift between the two
-    /// applications; the active tab's session is adopted as the first slot.
+    /// Runs one script-interpreter command in the GUI's CLI panel, adopting
+    /// the active tab's session as the first slot.
     pub(crate) async fn exec_cli_command_async(&self, body: Value) -> ApiReply {
         let line = body.get("command").and_then(Value::as_str).unwrap_or("").trim().to_string();
         if line.is_empty() { return api_error(400, "Type a command.") }

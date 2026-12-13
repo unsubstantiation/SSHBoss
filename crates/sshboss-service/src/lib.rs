@@ -100,7 +100,7 @@ struct ExternalEditSession {
     target_path: String,
     staged_path: PathBuf,
     staged_dir: Option<PathBuf>,
-    last_mtime_ns: i128,
+    last_content_hash: Option<String>,
     base_remote_mtime: Option<i64>,
     base_remote_etag: Option<String>,
     editor_label: String,

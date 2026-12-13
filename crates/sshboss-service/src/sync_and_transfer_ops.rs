@@ -32,8 +32,7 @@ impl CommanderService {
                 "size" => criteria.size = true,
                 "checksum" => criteria.checksum = true,
                 "either" | "both" => { criteria.time = true; criteria.size = true; }
-                // 'none' means "copy whatever differs", which the planner
-                // expresses by comparing nothing but existence.
+                // 'none' compares existence only, not file contents.
                 "none" => {}
                 other => return Err(format!("Unknown synchronization criteria '{other}'.")),
             }

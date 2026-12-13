@@ -198,8 +198,12 @@ fn run_saf_transfer_task(cdp: &mut CdpSession, path: &str, body: Value) -> Resul
     let req_body = merge_json_objects(body, json!({ "accept_saf_publication_risk": true }));
     let reply = invoke_ok(cdp, "POST", path, req_body)?;
     if reply.get("success").and_then(Value::as_bool) != Some(true) {
-        return Err("SAF transfer was not queued".to_string());
+        return Err(format!("SAF transfer was not queued ({path}): {reply}"));
     }
+    if reply.get("pending_conflict_operation").is_some() {
+        return Err(format!("SAF transfer requires an unexpected conflict decision ({path}): {reply}"));
+    }
+    let mut last_tasks = Value::Null;
     for _ in 0..240 {
         let listed = invoke_ok(cdp, "GET", "/api/transfers", json!({}))?;
         if let Some(task) = listed
@@ -221,9 +225,10 @@ fn run_saf_transfer_task(cdp: &mut CdpSession, path: &str, body: Value) -> Resul
                 _ => {}
             }
         }
+        last_tasks = listed;
         thread::sleep(Duration::from_millis(250));
     }
-    Err("SAF transfer timed out".to_string())
+    Err(format!("SAF transfer timed out ({path}); reply: {reply}; last queue: {last_tasks}"))
 }
 
 pub fn tamper_last_ciphertext_byte(data_base64: &str) -> Result<(Vec<u8>, String), String> {

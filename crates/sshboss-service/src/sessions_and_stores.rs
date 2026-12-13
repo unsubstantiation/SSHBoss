@@ -372,9 +372,17 @@ impl CommanderService {
             }
             renamed_count = 1;
         }
-        if let Err(error) = store.save_to_dir(&cfg, self.secret_vault.as_ref()) {
-            return api_error(500, error);
-        }
+        // Read dependent stores before publishing the rename, including virtual
+        // container-backed workspaces that have no sidecar file.
+        let mut intentions = match auto_reconnect::load(&cfg, self.secret_vault.as_ref()) {
+            Ok(value) => value,
+            Err(error) => return api_error(500, format!("Cannot read reconnect state before rename: {error}")),
+        };
+        let ws_path = cfg.join("workspaces.json");
+        let mut ws_data = match self.read_workspace_store(&ws_path) {
+            Ok(value) => value,
+            Err(error) => return api_error(500, format!("Cannot read workspaces before rename: {error}")),
+        };
         let map_site_name = |site: &str| -> Option<String> {
             if folder {
                 let old_prefix = format!("{old_name}/");
@@ -386,46 +394,47 @@ impl CommanderService {
                 None
             }
         };
-        if let Ok(mut intentions) = auto_reconnect::load(&cfg, self.secret_vault.as_ref()) {
-            let mut updated_intentions = BTreeMap::new();
-            let mut changed = false;
-            for (site, identity) in std::mem::take(&mut intentions) {
-                if let Some(mapped) = map_site_name(&site) {
-                    updated_intentions.insert(mapped, identity);
-                    changed = true;
-                } else {
-                    updated_intentions.insert(site, identity);
-                }
-            }
-            if changed {
-                let _ = auto_reconnect::save(&cfg, self.secret_vault.as_ref(), &updated_intentions);
+        let mut updated_intentions = BTreeMap::new();
+        let mut intentions_changed = false;
+        for (site, identity) in std::mem::take(&mut intentions) {
+            if let Some(mapped) = map_site_name(&site) {
+                updated_intentions.insert(mapped, identity);
+                intentions_changed = true;
+            } else {
+                updated_intentions.insert(site, identity);
             }
         }
-        let ws_path = cfg.join("workspaces.json");
-        if ws_path.exists() {
-            if let Ok(mut ws_data) = self.read_workspace_store(&ws_path) {
-                let mut ws_changed = false;
-                if let Some(workspaces) = ws_data.get_mut("workspaces").and_then(Value::as_object_mut) {
-                    for entry in workspaces.values_mut() {
-                        if let Some(tabs) = entry.get_mut("tabs").and_then(Value::as_array_mut) {
-                            for tab in tabs {
-                                let old_site = tab.get("site").and_then(Value::as_str).map(str::to_string);
-                                if let Some(ref s) = old_site {
-                                    if let Some(mapped) = map_site_name(s) {
-                                        if tab.get("name").and_then(Value::as_str) == Some(s.as_str()) {
-                                            tab["name"] = json!(mapped);
-                                        }
-                                        tab["site"] = json!(mapped);
-                                        ws_changed = true;
-                                    }
+        let mut ws_changed = false;
+        if let Some(workspaces) = ws_data.get_mut("workspaces").and_then(Value::as_object_mut) {
+            for entry in workspaces.values_mut() {
+                if let Some(tabs) = entry.get_mut("tabs").and_then(Value::as_array_mut) {
+                    for tab in tabs {
+                        let old_site = tab.get("site").and_then(Value::as_str).map(str::to_string);
+                        if let Some(ref site) = old_site {
+                            if let Some(mapped) = map_site_name(site) {
+                                if tab.get("name").and_then(Value::as_str) == Some(site.as_str()) {
+                                    tab["name"] = json!(mapped);
                                 }
+                                tab["site"] = json!(mapped);
+                                ws_changed = true;
                             }
                         }
                     }
                 }
-                if ws_changed {
-                    let _ = self.write_workspace_store(&ws_path, &ws_data);
-                }
+            }
+        }
+        if let Err(error) = store.save_to_dir(&cfg, self.secret_vault.as_ref()) {
+            return api_error(500, error);
+        }
+        let mut rename_warnings = Vec::new();
+        if intentions_changed {
+            if let Err(error) = auto_reconnect::save(&cfg, self.secret_vault.as_ref(), &updated_intentions) {
+                rename_warnings.push(format!("reconnect state: {error}"));
+            }
+        }
+        if ws_changed {
+            if let Err(error) = self.write_workspace_store(&ws_path, &ws_data) {
+                rename_warnings.push(format!("workspaces: {error}"));
             }
         }
         {
@@ -455,6 +464,12 @@ impl CommanderService {
                     *site = mapped;
                 }
             }
+        }
+        if !rename_warnings.is_empty() {
+            return ApiReply { status: 500, payload: json!({
+                "success": false, "renamed": renamed_count, "name": new_name,
+                "error": format!("The session was renamed, but some references could not be updated: {}. Inspect workspaces and reconnect settings before retrying.", rename_warnings.join("; ")),
+            }) };
         }
         ApiReply {
             status: 200,

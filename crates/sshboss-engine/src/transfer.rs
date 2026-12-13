@@ -346,6 +346,24 @@ async fn verify_partial_prefix(
         })
 }
 
+// These checks narrow, but cannot eliminate, the pathname race before deletion.
+async fn remove_download_source_if_unchanged(session: &dyn RemoteSession, path: &str, before: &FileEntry) -> Result<(), String> {
+    let after = session.stat(path).await.map_err(|e| format!("Copy completed; cannot verify source before deletion: {e}"))?
+        .ok_or_else(|| "Copy completed; source disappeared before deletion.".to_string())?;
+    if after.is_symlink || after.is_dir || after.size != before.size || (before.mtime > 0 && after.mtime != before.mtime) {
+        return Err("Copy completed; remote source changed and was not deleted. Inspect both copies.".to_string());
+    }
+    session.remove_file(path).await.map_err(|e| format!("Copy completed; remote source deletion failed or is uncertain: {e}"))
+}
+
+fn remove_upload_source_if_unchanged(path: &Path, before: &std::fs::Metadata) -> Result<(), String> {
+    let after = std::fs::symlink_metadata(path).map_err(|e| format!("Copy completed; cannot verify source before deletion: {e}"))?;
+    if !sshboss_platform::gui_os::same_file_snapshot(before, &after).map_err(|e| e.to_string())? {
+        return Err("Copy completed; local source changed and was not deleted. Inspect both copies.".to_string());
+    }
+    std::fs::remove_file(path).map_err(|e| format!("Copy completed; local source could not be deleted: {e}"))
+}
+
 /// Resume a supported conditional download only after comparing every existing partial byte
 /// against the same ETag-pinned remote representation. The existing partial is
 /// read-only and is never deleted or modified by this routine.
@@ -613,7 +631,7 @@ async fn download_ordinary_resume(
     if flags.delete_source {
         if let Some(token) = resume_identity.as_deref().filter(|_| is_webdav_scheme(session.scheme()) || session.scheme() == ProtocolScheme::S3) {
             session.remove_if_match(remote_path, token).await.map_err(|e| e.to_string())?;
-        } else { session.remove_file(remote_path).await.map_err(|e| e.to_string())?; }
+        } else { remove_download_source_if_unchanged(session, remote_path, info).await?; }
     }
     Ok(true)
 }
@@ -727,10 +745,7 @@ pub async fn download_single_file(
             .map_err(|e| format!("Writing downloaded stream to stdout failed: {e}"))?;
         logger.record_transfer(false, remote_path, "-", Some(out_bytes.len() as u64), Ok(()));
         if flags.delete_source {
-            session
-                .remove_file(remote_path)
-                .await
-                .map_err(|e| e.to_string())?;
+            remove_download_source_if_unchanged(session, remote_path, info).await?;
         }
         return Ok(true);
     }
@@ -803,10 +818,7 @@ pub async fn download_single_file(
             Ok(()),
         );
         if flags.delete_source {
-            session
-                .remove_file(remote_path)
-                .await
-                .map_err(|e| e.to_string())?;
+            remove_download_source_if_unchanged(session, remote_path, info).await?;
         }
         return Ok(true);
     }
@@ -927,7 +939,7 @@ pub async fn download_single_file(
     apply_downloaded_attrs(local_dest, info, flags);
     logger.record_transfer(false, remote_path, &dest_label, Some(bytes), Ok(()));
     if flags.delete_source {
-        session.remove_file(remote_path).await.map_err(|e| e.to_string())?;
+        remove_download_source_if_unchanged(session, remote_path, info).await?;
     }
     Ok(true)
 }
@@ -1047,6 +1059,11 @@ pub async fn upload_single_file(
     }
 
     let local_info = stat_local_path(local_src);
+    let delete_source_snapshot = if flags.delete_source {
+        let meta = std::fs::symlink_metadata(local_src).map_err(|e| format!("Cannot inspect upload source: {e}"))?;
+        if !meta.file_type().is_file() { return Err("Source deletion requires a regular file, not a link or directory.".into()); }
+        Some(meta)
+    } else { None };
     let src_label = local_src.display().to_string();
     if !local_info.exists || local_info.is_dir {
         let msg = format!("Local file '{src_label}' does not exist.");
@@ -1153,8 +1170,7 @@ pub async fn upload_single_file(
             logger.record_touch(remote_dest, mt, Ok(()));
         }
         if flags.delete_source {
-            std::fs::remove_file(local_src)
-                .map_err(|e| format!("Cannot remove source '{src_label}': {e}"))?;
+            remove_upload_source_if_unchanged(local_src, delete_source_snapshot.as_ref().expect("delete snapshot"))?;
         }
         return Ok(true);
     }
@@ -1278,11 +1294,9 @@ pub async fn upload_single_file(
             speed_kbytes_per_sec: speed_u32(flags.speed_kbytes_per_sec),
             version_id: None,
         };
-        // The stage is ours: a fresh one by exclusive creation, which proves
-        // we created it, and a resumed one by the prefix comparison, which
-        // proves it holds our file's first bytes. Either way it is ours to
-        // rename onto the destination. The destination itself is never
-        // unlinked; the server replaces it atomically on publish.
+        // Exclusive creation or a prefix comparison does not prevent another
+        // client from replacing the stage before publish. This acknowledged
+        // mode also cannot bind the destination check to the subsequent rename.
         let expected = upload_size - resume_offset;
         let bytes = if resume_offset > 0 {
             session.upload(&stage, req, &mut reader, Some(expected), progress).await
@@ -1343,7 +1357,7 @@ pub async fn upload_single_file(
         }
         logger.record_transfer(true, &src_label, remote_dest, Some(bytes), Ok(()));
         if flags.delete_source {
-            std::fs::remove_file(local_src).map_err(|e| format!("Cannot remove source '{src_label}': {e}"))?;
+            remove_upload_source_if_unchanged(local_src, delete_source_snapshot.as_ref().expect("delete snapshot"))?;
         }
         return Ok(true);
     }
@@ -1434,8 +1448,7 @@ pub async fn upload_single_file(
         logger.record_touch(remote_dest, mt, Ok(()));
     }
     if flags.delete_source {
-        std::fs::remove_file(local_src)
-            .map_err(|e| format!("Cannot remove source '{src_label}': {e}"))?;
+        remove_upload_source_if_unchanged(local_src, delete_source_snapshot.as_ref().expect("delete snapshot"))?;
     }
     Ok(true)
 }
@@ -1960,7 +1973,21 @@ pub fn staged_publish_for(scheme: ProtocolScheme) -> Option<StagedPublish> {
 
 #[cfg(test)]
 mod owned_stage_cleanup_tests {
-    use super::publish_download_stage;
+    use super::{publish_download_stage, remove_upload_source_if_unchanged};
+
+    #[test]
+    fn upload_source_change_is_not_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source");
+        std::fs::write(&path, b"before").unwrap();
+        let original = std::fs::symlink_metadata(&path).unwrap();
+        std::fs::write(&path, b"different content").unwrap();
+        assert!(remove_upload_source_if_unchanged(&path, &original).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"different content");
+        let current = std::fs::symlink_metadata(&path).unwrap();
+        remove_upload_source_if_unchanged(&path, &current).unwrap();
+        assert!(!path.exists());
+    }
 
     #[test]
     fn publication_does_not_unlink_a_later_stage_replacement() {

@@ -3599,3 +3599,39 @@ fn desktop_vault_stage_recovery_requires_confirmation_and_rechecks_the_stage() {
     assert_eq!(service.dispatch(req("/api/vault/lock", json!({}))).status, 200);
     assert_ne!(service.dispatch(req("/api/vault/stages/inspect", json!({}))).status, 200);
 }
+
+#[test]
+fn renaming_site_updates_container_workspace_without_a_sidecar() {
+    let app = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let service = CommanderService::desktop_application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()));
+    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
+    assert_eq!(service.dispatch(request("/api/vault/unlock", json!({"password":"local password"}))).status, 200);
+    let mut store = SessionStore::new();
+    store.upsert(StoredSite::new("old", sshboss_types::ProtocolScheme::Sftp, "example.test"));
+    store.save_to_dir(config.path(), service.secret_vault.as_ref()).unwrap();
+    let path = config.path().join("workspaces.json");
+    service.write_workspace_store(&path, &json!({"workspaces":{"one":{"tabs":[{"name":"old","site":"old"}]}}})).unwrap();
+    assert!(!path.exists());
+    let result = service.dispatch(request("/api/sessions/rename", json!({"old_name":"old","new_name":"new"})));
+    assert_eq!(result.status, 200, "{}", result.payload);
+    let workspaces = service.read_workspace_store(&path).unwrap();
+    assert_eq!(workspaces["workspaces"]["one"]["tabs"][0]["site"], "new");
+}
+
+#[test]
+fn session_rename_preserves_names_when_workspaces_are_corrupt() {
+    let config = tempfile::tempdir().unwrap();
+    let service = CommanderService::new(config.path().into(), Arc::new(NativeLocalFs::new()));
+    unlock_for_test(&service);
+    let mut store = SessionStore::new();
+    store.upsert(StoredSite::new("old", sshboss_types::ProtocolScheme::Sftp, "example.test"));
+    store.save_to_dir(config.path(), service.secret_vault.as_ref()).unwrap();
+    std::fs::write(config.path().join("workspaces.json"), b"{broken").unwrap();
+    let result = service.dispatch(ApiEnvelope { method: "POST".into(), path: "/api/sessions/rename".into(), body: json!({"old_name":"old","new_name":"new"}) });
+    assert_eq!(result.status, 500, "{}", result.payload);
+    let after = SessionStore::load_from_dir(config.path(), service.secret_vault.as_ref()).unwrap();
+    assert!(after.find("old").is_some());
+    assert!(after.find("new").is_none());
+    assert_eq!(std::fs::read(config.path().join("workspaces.json")).unwrap(), b"{broken");
+}

@@ -668,21 +668,19 @@ pub struct LocalMetadataInfo {
 /// Queries local filesystem metadata (following symlinks like `stat()`, while
 /// recording `is_symlink` from `symlink_metadata()`).
 pub fn stat_local_path(path: &Path) -> LocalMetadataInfo {
+    try_stat_local_path(path).unwrap_or_default()
+}
+
+/// Like `stat_local_path`, but preserves metadata errors rather than treating them as absence.
+pub fn try_stat_local_path(path: &Path) -> std::io::Result<LocalMetadataInfo> {
     #[cfg(target_os = "windows")]
     let target = crate::windows::to_extended_length_path(path);
     #[cfg(not(target_os = "windows"))]
     let target = path.to_path_buf();
 
-    let sym_meta = std::fs::symlink_metadata(&target).ok();
-    let is_symlink = sym_meta
-        .as_ref()
-        .map(|m| m.file_type().is_symlink())
-        .unwrap_or(false);
-
-    let meta = match std::fs::metadata(&target).ok().or(sym_meta) {
-        Some(m) => m,
-        None => return LocalMetadataInfo::default(),
-    };
+    let sym_meta = std::fs::symlink_metadata(&target)?;
+    let is_symlink = sym_meta.file_type().is_symlink();
+    let meta = if is_symlink { std::fs::metadata(&target).unwrap_or(sym_meta) } else { sym_meta };
 
     let is_dir = meta.is_dir();
     let is_regular = meta.is_file();
@@ -718,7 +716,7 @@ pub fn stat_local_path(path: &Path) -> LocalMetadataInfo {
         0o644
     };
 
-    LocalMetadataInfo {
+    Ok(LocalMetadataInfo {
         exists: true,
         is_dir,
         is_regular,
@@ -727,7 +725,7 @@ pub fn stat_local_path(path: &Path) -> LocalMetadataInfo {
         mtime,
         atime,
         mode,
-    }
+    })
 }
 
 pub(crate) fn system_time_from_unix_secs(secs: i64) -> SystemTime {

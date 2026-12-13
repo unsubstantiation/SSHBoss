@@ -999,7 +999,7 @@ impl QueueManager {
         };
         self.broadcast_snapshot();
         self.ensure_worker_running();
-        self.notify.notify_waiters();
+        self.notify.notify_one();
         id
     }
 
@@ -1016,7 +1016,7 @@ impl QueueManager {
         }
         self.broadcast_snapshot();
         self.ensure_worker_running();
-        self.notify.notify_waiters();
+        self.notify.notify_one();
     }
 
     pub fn cancel(&self, id: u64) -> bool {
@@ -1037,7 +1037,7 @@ impl QueueManager {
                 }
             }
         }
-        if changed { self.broadcast_snapshot(); self.notify.notify_waiters(); }
+        if changed { self.broadcast_snapshot(); self.notify.notify_one(); }
         changed
     }
 
@@ -1056,7 +1056,7 @@ impl QueueManager {
             }
         }
         self.broadcast_snapshot();
-        self.notify.notify_waiters();
+        self.notify.notify_one();
     }
 
     pub fn retry(&self, id: u64) -> bool {
@@ -1080,7 +1080,7 @@ impl QueueManager {
         if ok {
             self.broadcast_snapshot();
             self.ensure_worker_running();
-            self.notify.notify_waiters();
+            self.notify.notify_one();
         }
         ok
     }
@@ -1154,7 +1154,7 @@ impl QueueManager {
         if count > 0 {
             self.broadcast_snapshot();
             self.ensure_worker_running();
-            self.notify.notify_waiters();
+            self.notify.notify_one();
         }
         count
     }
@@ -1252,6 +1252,9 @@ impl QueueManager {
         }
     }
 
+    // Exactly one worker consumes the queue. notify_one retains a permit when
+    // enqueue or resume races the worker between inspecting the queue and
+    // registering its wait; notify_waiters would lose that wakeup.
     async fn worker_loop(&self) {
         loop {
             let next_task = {

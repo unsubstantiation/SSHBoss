@@ -558,7 +558,8 @@ fn collect_local_tree(
             continue;
         }
         let full = de.path();
-        let st = stat_local_path(&full);
+        let st = sshboss_platform::terminal::try_stat_local_path(&full)
+            .map_err(|e| format!("Cannot inspect local synchronization entry '{}': {e}", full.display()))?;
         if st.is_symlink || (!st.is_dir && !st.is_regular) {
             mark_ancestor_retained(retained_dirs, rel_prefix);
             continue;
@@ -1356,20 +1357,35 @@ pub async fn apply_sync_plan(
                 }
                 if let Some(fs) = saf_fs {
                     let uri = join_saf_rel(&local_root_str, &item.rel_path);
-                    if item.is_directory {
-                        if fs.list_dir(&uri).map(|v| v.is_empty()).unwrap_or(false) {
-                            let _ = fs.remove_dir_all(&uri);
-                        }
-                    } else if fs.stat(&uri).is_ok() {
-                        fs.remove_file(&uri).map_err(|e| e.to_string())?;
+                    let current = fs.stat(&uri).map_err(|e| format!("Cannot inspect synchronization deletion '{uri}': {e}"))?;
+                    if current.is_symlink || current.is_dir != item.is_directory || (!item.is_directory &&
+                        (current.size != item.local_size || (item.local_mtime > 0 && current.mtime != item.local_mtime))) {
+                        return Err(format!("Local synchronization target '{uri}' changed since planning; it was not deleted."));
                     }
-                } else if item.is_directory {
-                    // Remove only empty directories so excluded files or skipped symlinks survive!
-                    let _ = std::fs::remove_dir(&local_path);
-                } else if local_path.exists() {
-                    std::fs::remove_file(&local_path).map_err(|e| {
-                        format!("Cannot remove local file '{}': {e}", local_path.display())
-                    })?;
+                    if item.is_directory {
+                        if !fs.list_dir(&uri).map_err(|e| format!("Cannot list synchronization directory '{uri}': {e}"))?.is_empty() {
+                            continue;
+                        }
+                        fs.remove_dir_all(&uri).map_err(|e| format!("Cannot remove synchronization directory '{uri}': {e}"))?;
+                    } else {
+                        fs.remove_file(&uri).map_err(|e| format!("Cannot remove synchronization file '{uri}': {e}"))?;
+                    }
+                } else {
+                    let current = sshboss_platform::terminal::try_stat_local_path(&local_path)
+                        .map_err(|e| format!("Cannot inspect synchronization deletion '{}': {e}", local_path.display()))?;
+                    if current.is_symlink || current.is_dir != item.is_directory || (!item.is_directory &&
+                        (!current.is_regular || current.size != item.local_size || (item.local_mtime > 0 && current.mtime != item.local_mtime))) {
+                        return Err(format!("Local synchronization target '{}' changed since planning; it was not deleted.", local_path.display()));
+                    }
+                    if item.is_directory {
+                        match std::fs::remove_dir(&local_path) {
+                            Ok(()) => {},
+                            Err(error) if error.kind() == std::io::ErrorKind::DirectoryNotEmpty => continue,
+                            Err(error) => return Err(format!("Cannot remove local directory '{}': {error}", local_path.display())),
+                        }
+                    } else {
+                        std::fs::remove_file(&local_path).map_err(|e| format!("Cannot remove local file '{}': {e}", local_path.display()))?;
+                    }
                 }
                 state.remove(&item.rel_path);
                 applied += 1;
@@ -1377,6 +1393,12 @@ pub async fn apply_sync_plan(
             SyncAction::DeleteRemote => {
                 if conflicts > 0 {
                     continue;
+                }
+                let current = session.stat(&remote_path).await.map_err(|e| format!("Cannot inspect synchronization deletion '{remote_path}': {e}"))?
+                    .ok_or_else(|| format!("Remote synchronization target '{remote_path}' disappeared since planning."))?;
+                if current.is_symlink || current.is_dir != item.is_directory || (!item.is_directory &&
+                    (current.size != item.remote_size || (item.remote_mtime > 0 && current.mtime != item.remote_mtime))) {
+                    return Err(format!("Remote synchronization target '{remote_path}' changed since planning; it was not deleted."));
                 }
                 if item.is_directory {
                     if let Err(e) = session.remove_dir(&remote_path).await {
@@ -1811,6 +1833,18 @@ impl RemoteSession for LocalSyncSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_metadata_errors_are_not_mistaken_for_absence() {
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("missing");
+        assert!(sshboss_platform::terminal::try_stat_local_path(&missing).is_err());
+        let file = root.path().join("present");
+        std::fs::write(&file, b"content").unwrap();
+        let info = sshboss_platform::terminal::try_stat_local_path(&file).unwrap();
+        assert!(info.is_regular);
+        assert_eq!(info.size, 7);
+    }
 
     #[test]
     fn unsafe_sync_entry_names_are_refused() {

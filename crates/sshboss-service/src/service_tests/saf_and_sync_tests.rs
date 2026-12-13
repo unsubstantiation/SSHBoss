@@ -1014,7 +1014,14 @@ async fn monitor_routes_validate_selection_and_never_expose_site_secrets() {
     let saved = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/monitor/settings".into(), body: doc.clone() }).await;
     assert_eq!(saved.status, 200, "{}", saved.payload);
     let reread = svc.dispatch_async(ApiEnvelope { method: "GET".into(), path: "/api/monitor/settings".into(), body: json!({}) }).await;
-    assert_eq!(reread.payload["document"], doc);
+    // Old documents omit resource_alerts; the service fills in the defaults.
+    let mut expected = doc.clone();
+    expected["hosts"]["site:worker"]["resource_alerts"] = json!({
+        "cpu_percent": null, "memory_percent": null, "disk_percent": null,
+        "gpu_temperature_c": null, "sustained_seconds": 30, "cooldown_seconds": 300
+    });
+    assert_eq!(saved.payload["document"], expected);
+    assert_eq!(reread.payload["document"], expected);
     let offline = svc.dispatch_async(sample(json!({"tabs": [998]}))).await;
     assert_eq!(offline.payload["samples"][0]["outage_started"], true);
     assert!(svc.dispatch(ApiEnvelope { method: "GET".into(), path: "/api/logs".into(), body: json!({}) }).payload.to_string().contains("is offline"));
@@ -1024,3 +1031,40 @@ async fn monitor_routes_validate_selection_and_never_expose_site_secrets() {
     let _ = std::fs::remove_dir_all(tmp);
 }
 
+
+#[tokio::test]
+async fn sync_does_not_delete_targets_changed_since_planning() {
+    use sshboss_engine::sync_planner::{apply_sync_plan, SyncAction, SyncItem, SyncOptions, SyncState};
+    let temp = tempfile::tempdir().unwrap();
+    let session = MockSession::new();
+    session.add_file("/remote.txt", b"changed remote bytes");
+    let local = temp.path().join("local.txt");
+    std::fs::write(&local, b"changed local bytes").unwrap();
+    let make = |action, path: &str| SyncItem {
+        action, rel_path: path.into(), is_directory: false, local_size: 2, remote_size: 2,
+        local_mtime: 0, remote_mtime: 0, local_mode: 0, remote_mode: 0, reason: "test".into(),
+    };
+    let mut logger = sshboss_engine::xml_log::SessionLogger::open(None, 0, false, None, None, false, "test").unwrap();
+    let opts = SyncOptions { preview_only: false, ..Default::default() };
+    for item in [make(SyncAction::DeleteLocal, "local.txt"), make(SyncAction::DeleteRemote, "remote.txt")] {
+        let mut state = SyncState::default();
+        let error = apply_sync_plan(&session, temp.path(), "/", &[item], &opts, &mut state, &mut logger, None).await.unwrap_err();
+        assert!(error.contains("changed since planning"), "{error}");
+    }
+    assert_eq!(std::fs::read(&local).unwrap(), b"changed local bytes");
+    assert_eq!(session.bytes_of("/remote.txt").as_deref(), Some(b"changed remote bytes".as_slice()));
+}
+
+#[tokio::test]
+async fn corrupt_legacy_monitor_settings_cannot_be_silently_replaced() {
+    let config = tempfile::tempdir().unwrap();
+    let svc = CommanderService::new(config.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    unlock_for_test(&svc);
+    let path = config.path().join("monitor.json");
+    std::fs::write(&path, b"{broken").unwrap();
+    let get = svc.dispatch_async(ApiEnvelope { method: "GET".into(), path: "/api/monitor/settings".into(), body: json!({}) }).await;
+    assert_eq!(get.status, 500);
+    let post = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/monitor/settings".into(), body: serde_json::to_value(sshboss_types::MonitorSettingsDocument::default()).unwrap() }).await;
+    assert_eq!(post.status, 500);
+    assert_eq!(std::fs::read(path).unwrap(), b"{broken");
+}
