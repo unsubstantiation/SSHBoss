@@ -29,10 +29,10 @@ License: PolyForm-Noncommercial-1.0.0
  see the LICENSE file.
 
 Files: logo/* debian/sshboss.png debian/sshboss.svg ui/web/favicon.png
- ui/web/icon.svg
+ ui/web/icon.svg crates/sshboss-tauri/icons/*
 Copyright: 2026 unsubstantiation (https://fairuniversal.com)
 License: LicenseRef-SSHBoss-Logo
- This original artwork is not licensed under the PolyForm Noncommercial
+ This artwork is not licensed under the PolyForm Noncommercial
  License and may not be redistributed with another program. Its inclusion in
  the SSHBoss source tree does not grant permission to use the artwork
  independently.

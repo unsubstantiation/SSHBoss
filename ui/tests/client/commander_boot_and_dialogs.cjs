@@ -268,7 +268,7 @@ module.exports = async function runSuite(ctx) {
 
   check('Commander opens with the dark theme',
     doc.documentElement.dataset.theme === 'dark' && themeCss.includes('--bg: #0e131a'));
-  check('app icon uses a dark badge', iconSvg.includes('fill="#101821"'));
+  check('app icon contains embedded artwork', iconSvg.includes('data:image/png;base64,'));
   check('Commander menu matches the Local / Mark / Files layout',
     ['Local', 'Mark', 'Files', 'Commands', 'Tabs', 'Options', 'Remote', 'Help']
       .every(label => Array.from(doc.querySelectorAll('.menu-item')).some(item => item.textContent.trim() === label)));

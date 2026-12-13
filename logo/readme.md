@@ -1,24 +1,16 @@
 # SSHBoss logo
 
-The mark is a fairy penguin — *Eudyptula minor*, the smallest penguin — with a
-blue arrow arriving from the left (downloads) and a green arrow leaving to the
-right (uploads).
+The current app icon is the close-cropped terminal and tunnel artwork selected
+for SSHBoss. `sshboss-mark.png` is the 1024-square production source used by
+Tauri and the README. The web and Debian icons, Windows ICO and Android launcher
+resources are derived from this artwork. Android resources were generated with
+Tauri CLI 2.13.0 and are copied into the generated project after Android init.
 
-## Files
-
-| File | Pixels | What it is |
-| --- | --- | --- |
-| `sshboss-mark-source.png` | 1600² | Master artwork on flat white; pristine source, unreferenced. |
-| `sshboss-mark.png` | 1024² | The mark, background removed; the only referenced file (`../readme.md`, Tauri bundle icons). |
-| `sshboss-mark-compact.png` | 1024² | Simplified solid arrows, for 32–64 px; unreferenced. |
-| `sshboss-mark-symbol.png` | 1024² | Penguin only, for 16–24 px; unreferenced. |
-| `sshboss-badge.png`, `sshboss-symbol.png` | 256² | Rounded tiles: penguin with both arrows / penguin only; unreferenced. |
-| `sshboss-logo.png` | 1064×320 | Badge plus wordmark reading *SSHBoss*; unreferenced. |
+The other files in this directory contain earlier, unreferenced penguin artwork.
 
 ## Licence
 
-Original to this project and **not** covered by the code's PolyForm
+Artwork created for this project is **not** covered by the code's PolyForm
 Noncommercial License; per [`../NOTICE`](../NOTICE) it may not be redistributed
-with another program. Byte-identical renditions ship as `../debian/sshboss.png`
-= `../source/gui/web/favicon.png` (64 px) and `../debian/sshboss.svg` =
-`../source/gui/web/icon.svg`, same terms.
+with another program. Renditions ship in `../debian/`, `../ui/web/` and
+`../crates/sshboss-tauri/icons/`, under the same terms.

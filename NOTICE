@@ -59,7 +59,8 @@ the renderer, the key encoding and the window are this project's own work.
 Artwork
 
 The logo, the icons and the screenshots in logo/, debian/ and
-source/gui/web/ are original work created for this project. They are not
+ui/web/ and crates/sshboss-tauri/icons/ include artwork created for this project,
+including AI-generated artwork. They are not
 licensed under the PolyForm Noncommercial License and may not be redistributed
 with another program.
 
