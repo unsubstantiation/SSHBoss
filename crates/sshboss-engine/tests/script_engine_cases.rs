@@ -3,11 +3,8 @@
 //! engine-level cases the retired `unit` and `live-*` suites were the only
 //! evidence for.
 //!
-//! The retired Python suite (`source/linux/tests/ScriptTest.py`) drove a
-//! `sshboss` binary this repository does not build, so nothing it asserted
-//! was reproducible. These cases drive the same behaviour through the
-//! engine's own APIs and its script interpreter, so every claim they make
-//! is checked by code this repository ships.
+//! These cases exercise behavior through the engine's APIs and script
+//! interpreter, using code this repository ships.
 //!
 //! Each case carries the upstream case name of the same name; the tests
 //! carrying that name are what the ledger cites as evidence.
@@ -2326,7 +2323,7 @@ async fn test_option_resume_modes_decide_staging_through_the_interpreter() {
 /// loopback WebDAV server, per-item automatic mask matching that keeps binary
 /// siblings untouched, a preset stored with a site loading when `sessions`
 /// opens that site, and failing closed when a site's stored preset has been
-/// removed - replacing the retired `live-dav` CLI case in a runnable suite.
+/// removed.
 #[tokio::test]
 async fn test_transfer_preset_drives_ascii_and_loads_with_the_site_over_webdav() {
     use sshboss_test_support::{DavServerConfig, DavTestServer};

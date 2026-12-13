@@ -53,15 +53,13 @@ unsafe extern "system" fn windows_ctrl_handler(ctrl_type: u32) -> i32 {
 /// No shipped entry point calls this, and that is a decision rather than an
 /// oversight. The distribution is `sshboss-gui`: a window plus the one-shot actions
 /// a file manager or desktop definition runs (see `crates/sshboss-tauri/src/main.rs`),
-/// and none of those runs ordinary commands and transfers in a terminal - the
-/// console client that would is out of scope, as `automation.command-interpreter`
-/// records. Wiring it into the window would also be the wrong call on its own
+/// and none of those runs ordinary commands and transfers in a terminal.
+/// Wiring it into the window would also be the wrong call on its own
 /// terms: `SIG_DFL` for `SIGTERM` means dying at once when the session logs out,
 /// which beats ignoring the signal but loses state, and saving state first belongs
 /// to the window's own lifecycle, not to a platform helper. So it stays, with the
-/// case in `tests/signal_handling.rs` that pins it, as the behaviour a console
-/// entry point needs if one ever ships - and as the answer for any supervisor that
-/// spawns this process with `SIG_IGN`.
+/// case in `tests/signal_handling.rs` that pins the helper's behavior for a
+/// process spawned by a supervisor with `SIG_IGN`.
 pub fn ensure_default_sigint() -> Vec<String> {
     INTERRUPTED.store(false, Ordering::SeqCst);
     // Windows inherits no ignored disposition to reset, so this stays empty there.

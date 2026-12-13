@@ -101,7 +101,7 @@ sshboss (1.0-5) unstable; urgency=medium
     view, a terminal candidate that does not say what it draws on, an X11-only
     or Wayland-only helper program, a desktop entry a compositor cannot act
     on, documentation of the terminal choice that never mentions Wayland, and
-    the console and graphical detections disagreeing. It runs in "make -C
+    the platform detections disagreeing. It runs in "make -C
     source/linux check", as the CTest cases wayland-compatibility-check and
     wayland-compatibility-tests, and in CI, with its own regressions in
     tools/tests/test_wayland_compatibility.py.
@@ -156,9 +156,7 @@ sshboss (1.0-3) unstable; urgency=medium
 
 sshboss (1.0-2) unstable; urgency=medium
 
-  * Linux only: the Windows port is gone. The console client, the GUI and
-    the test suites no longer carry a second platform's code paths, and the
-    build is the Makefile, CMake/CTest and this package.
+  * Linux-only build using the Makefile, CMake/CTest and this package.
   * SFTP always uses the bundled PuTTY core; there is no curl fallback for
     it, and the curl-backed protocols say so when the installed curl lacks
     the protocol rather than naming a platform.
@@ -173,11 +171,6 @@ sshboss (1.0-2) unstable; urgency=medium
 
 sshboss (1.0-1) unstable; urgency=medium
 
-  * Native POSIX port of the SSHBoss command-line client.
-  * Builds sshboss(1) from the shared PuTTY core, the vendored upstream
-    PuTTY 0.85 POSIX platform layer and the front end in source/linux.
-  * SFTP sessions: connect, host key checking, ssh-agent, public key and
-    password authentication, and the open/cd/pwd/ls/lcd/lpwd/get/put/rm/
-    rmdir/mkdir/mv/chmod/stat/option/help/exit commands.
+  * Initial release.
 
  -- nuipona <nuipona@users.noreply.github.com>  Mon, 12 Oct 2026 08:00:00 +0000

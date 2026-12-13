@@ -155,8 +155,8 @@ pub fn verify_deb_contents_listing(dpkg_contents: &str) -> Result<(), String> {
             return Err(msg);
         }
     }
-    if paths.contains("usr/bin/sshboss") {
-        let msg = "The retired console executable must not be packaged".to_string();
+    if paths.iter().any(|path| path.starts_with("usr/bin/") && !path.ends_with('/') && path != "usr/bin/sshboss-gui") {
+        let msg = "The package must contain only the native application in usr/bin".to_string();
         eprintln!("::error::{msg}");
         return Err(msg);
     }

@@ -1172,8 +1172,8 @@ fn sync_plan_json(items: &[sshboss_engine::sync_planner::SyncItem]) -> Value {
 }
 
 /// The plan's reason as the page expects it: a sentence the GUI catalogs carry
-/// a translation for. The planner's own wording is the console client's and
-/// stays there; a phrase the catalogs do not know is passed through unchanged,
+/// a translation for. The planner's own wording stays unchanged; a phrase
+/// the catalogs do not know is passed through unchanged,
 /// so a new reason shows up untranslated rather than missing.
 fn sync_reason_for_page(reason: &str) -> String {
     let key = match reason {

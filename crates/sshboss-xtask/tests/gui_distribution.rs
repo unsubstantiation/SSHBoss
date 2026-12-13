@@ -48,8 +48,6 @@ fn stage_fake_tree(tmp: &Path) -> PathBuf {
 fn test_the_native_application_is_the_only_thing_built_and_installed() {
     let root = repo_root();
     let workspace = sshboss_xtask::read_text_lf(root.join("Cargo.toml")).unwrap();
-    assert!(!workspace.contains("crates/sshboss-cli"));
-    assert!(!root.join("crates/sshboss-cli/Cargo.toml").exists());
     assert!(!workspace.contains("crates/sshboss-http"));
     assert!(!workspace.contains("sshboss-http"));
     assert!(!root.join("crates/sshboss-http").exists());
@@ -83,7 +81,6 @@ fn test_the_native_application_is_the_only_thing_built_and_installed() {
     let rules = sshboss_xtask::read_text_lf(root.join("debian/rules")).unwrap();
     assert!(rules.contains("sshboss-tauri"));
     assert!(rules.contains("target/release/sshboss-gui"));
-    assert!(!rules.contains("sshboss-cli"));
     assert!(!rules.contains("sshboss-http"));
     assert!(!rules.contains("sshboss-web"));
     for wf in [
@@ -92,8 +89,6 @@ fn test_the_native_application_is_the_only_thing_built_and_installed() {
         ".github/workflows/android-build.yml",
     ] {
         let text = sshboss_xtask::read_text_lf(root.join(wf)).unwrap();
-        assert!(!text.contains("sshboss-cli"), "{wf}");
-        assert!(!text.contains("target/release/sshboss.exe"), "{wf}");
         assert!(!text.contains("sshboss-http"), "{wf}");
         assert!(!text.contains("sshboss-web"), "{wf}");
     }

@@ -578,7 +578,7 @@ impl CommanderService {
 
     /// `chmod` on the active tab. A local tab is the other pane of a local
     /// pair, so it keeps using the local filesystem; a remote tab asks the
-    /// server, exactly as the console client's `chmod` does.
+    /// server, as the built-in console's `chmod` does.
     pub(crate) async fn chmod_remote_async(&self, body: Value) -> ApiReply {
         const MAX_CHMOD_DEPTH: usize = 64;
         const MAX_CHMOD_ITEMS: usize = 10_000;

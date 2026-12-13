@@ -53,9 +53,7 @@ together with the relay lifetime and revocation rules.
 Linux and Windows Rust tests cover mock SSH jump routing, host-key checks,
 authenticated SOCKS relay and proxy failure behavior. The Linux KDC fixture is
 run by `cargo xtask live-kerberos-ci` in an isolated CI environment with its
-required MIT Kerberos, OpenSSH and sudo dependencies. The older
-`source/linux/tests/LiveTunnelTest.py` targets the retired `sshboss` executable
-and is not evidence for the current GUI. See
+required MIT Kerberos, OpenSSH and sudo dependencies. See
 [capabilities and verification](capabilities.md) for current verification scope.
 
 ### OpenSSH import boundary
