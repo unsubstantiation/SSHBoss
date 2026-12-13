@@ -37,6 +37,15 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@1.100.1
 
+      # Temporary development step to capture the proposed dependency lockfile.
+      - name: Resolve proposed RDP dependencies
+        run: |
+          if ! cargo metadata --format-version 1 > /dev/null 2> /tmp/rdp-resolve.log; then
+            tail -n 20 /tmp/rdp-resolve.log | while IFS= read -r line; do echo "::error::$line"; done
+            exit 1
+          fi
+          python3 -c 'import base64,gzip; data=base64.b64encode(gzip.compress(open("Cargo.lock","rb").read())).decode(); [print("::notice::RDPLOCK%03d:%s" % (i, data[i*16000:(i+1)*16000])) for i in range((len(data)+15999)//16000)]'
+
       - uses: Swatinem/rust-cache@v2
         with:
           key: pr-workspace
