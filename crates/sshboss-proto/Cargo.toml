@@ -17,6 +17,9 @@ bytes.workspace = true
 flate2.workspace = true
 futures-core.workspace = true
 http.workspace = true
+ironrdp-connector = "=0.10.0"
+ironrdp-tokio = "=0.10.0"
+ironrdp-session = "=0.11.0"
 sshboss-crypto.workspace = true
 sshboss-platform.workspace = true
 sshboss-types.workspace = true
