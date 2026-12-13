@@ -4,11 +4,24 @@ use super::*;
 
 impl CommanderService {
     pub(crate) fn handle_get_preferences(&self) -> ApiReply {
+        let _guard = self.session_key_lock.lock().expect("session key lock");
+        let cfg = self.config_root();
+        if let Err(error) = PreferencesStore::load_with_vault(&cfg, self.secret_vault.as_ref()) {
+            return api_error(500, format!("Cannot read saved preferences: {error}"));
+        }
         let g = self.state.lock().expect("m");
         ApiReply{ status: 200, payload: json!({"success": true, "preferences": g.preferences, "defaults": UserPreferences::default(), "file": g.config_root.join("preferences.json").to_string_lossy()})}
     }
     pub(crate) fn handle_save_preferences(&self, body: Value) -> ApiReply {
-        let parsed = if body.get("action").and_then(Value::as_str) == Some("reset") {
+        let _guard = self.session_key_lock.lock().expect("session key lock");
+        let reset = body.get("action").and_then(Value::as_str) == Some("reset");
+        let cfg = self.config_root();
+        if !reset {
+            if let Err(error) = PreferencesStore::load_with_vault(&cfg, self.secret_vault.as_ref()) {
+                return api_error(500, format!("Cannot read saved preferences; they were not replaced: {error}"));
+            }
+        }
+        let parsed = if reset {
             UserPreferences::default()
         } else {
             let prefs_val = body.get("preferences").cloned().unwrap_or(body.clone());

@@ -9,6 +9,10 @@
 :root {
   color-scheme: dark;
   --bg: #0e131a;
+  --dialog-viewport-left: 0px;
+  --dialog-viewport-top: 0px;
+  --dialog-viewport-width: 100vw;
+  --dialog-viewport-height: 100vh;
 
   /* ==================================================================
      Design tokens
@@ -1100,6 +1104,8 @@ table.file-table tr.selected td { color: var(--selection-text); }
   display: flex;
   flex-direction: column;
   width: min(560px, 96vw);
+  max-width: 100%;
+  min-width: 0;
   max-height: min(90vh, 900px);
   overflow: hidden;
   border: 1px solid var(--border-strong);
@@ -1469,11 +1475,30 @@ body.pane-drag-active * {
   .lower-panel { flex: none; height: 170px; }
   .lower-panel.collapsed { height: auto; }
   .function-keys { position: sticky; bottom: 0; z-index: 4; overflow-x: auto; grid-template-columns: repeat(10, minmax(60px, 1fr)); }
-  .modal-box { max-height: 94vh; }
   .modal-body[style*="flex-direction:row"] { flex-direction: column !important; }
   .site-list { width: 100%; min-height: 150px; max-height: 220px; }
   .form-grid-2, .form-grid-host, .form-grid-search, .dialog-grid-2, .quick-connect-grid, .quick-sites-grid, .checkbox-grid { grid-template-columns: minmax(0, 1fr); }
   .pane-footer { flex-wrap: wrap; justify-content: flex-start; }
+}
+@media (max-width: 720px), (max-height: 500px) {
+  /* The keyboard can shrink the visual viewport without changing 100vh. */
+  .modal-overlay:not(#terminalModal), body #vaultGate {
+    inset: auto;
+    left: var(--dialog-viewport-left, 0px);
+    top: var(--dialog-viewport-top, 0px);
+    width: var(--dialog-viewport-width, 100vw);
+    height: var(--dialog-viewport-height, 100vh);
+    box-sizing: border-box;
+    padding: max(8px, env(safe-area-inset-top, 0px)) max(8px, env(safe-area-inset-right, 0px))
+      max(8px, env(safe-area-inset-bottom, 0px)) max(8px, env(safe-area-inset-left, 0px));
+  }
+  .modal-overlay:not(#terminalModal) > .modal-box {
+    max-width: 100% !important;
+    max-height: 100%;
+    min-height: 0;
+  }
+  .modal-footer { flex-wrap: wrap; max-height: 40%; overflow: auto; }
+  #vaultGate .vault-card { max-height: 100%; overflow: auto; box-sizing: border-box; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }

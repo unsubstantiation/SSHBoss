@@ -528,11 +528,11 @@ const dom = new JSDOM(html, {
     window.fetch = () => {
       throw new Error('the page must not use fetch(): there is no HTTP host');
     };
-    /* The build stamps the Alaska Standard Time version (VYYYY-MM-DD-HH-MM)
+    /* The build stamps the Alaska Standard Time version (YY-MM-DD-HH)
      * into the page; a page built by `cargo xtask ui-build` overrides this
      * seed with the real stamp. Seeding it keeps this suite runnable against
      * the bare source page as well. */
-    window.SSHBossBuildVersion = 'V2000-01-02-03-04';
+    window.SSHBossBuildVersion = '00-01-02-03';
 
       // CodeMirror measures text with Range rects and schedules with rAF;
       // jsdom has neither (pretendToBeVisual below only adds rAF). Zero

@@ -453,6 +453,8 @@ mod transfer_safety_tests {
             action,
             rel_path: rel.to_string(),
             is_directory: is_dir,
+            local_present: true,
+            remote_present: true,
             local_size: 10,
             remote_size: 10,
             local_mtime: 100,
@@ -1009,4 +1011,55 @@ async fn enqueue_and_resume_retain_wakeups_before_worker_waits() {
     queue.resume();
     tokio::time::timeout(Duration::from_millis(100), queue.notify.notified())
         .await.expect("resume must retain a wakeup for the worker");
+}
+
+#[cfg(unix)]
+#[test]
+fn local_link_copy_preserves_source_target_and_non_unicode_link_text() {
+    use super::*;
+    use std::os::unix::ffi::OsStringExt;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let root = tempfile::tempdir().unwrap();
+    let destination_of_link = root.path().join(std::ffi::OsString::from_vec(vec![b't', 0x80]));
+    std::fs::write(&destination_of_link, b"outside").unwrap();
+    std::fs::set_permissions(&destination_of_link, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let source = root.path().join("source-link");
+    symlink(&destination_of_link, &source).unwrap();
+    let progress = |_: u64, _: u64| {};
+    let cancel = AtomicBool::new(false);
+    assert!(execute_local_item(&source, &source, false, ConflictPolicy::Overwrite, &cancel, &progress).is_err());
+    assert_eq!(std::fs::read_link(&source).unwrap(), destination_of_link);
+    let target = root.path().join("target");
+    std::fs::write(&target, b"previous").unwrap();
+    let mut flags = TransferFlags::default();
+    flags.permissions = PresetPermissions::Mode(0o600);
+    flags.preserve_time = false;
+    execute_local_item_with_flags(&source, &target, false, ConflictPolicy::Overwrite, &flags, &cancel, &progress).unwrap();
+    assert_eq!(std::fs::read_link(&target).unwrap(), destination_of_link);
+    assert_eq!(std::fs::metadata(&destination_of_link).unwrap().permissions().mode() & 0o777, 0o644);
+    assert_eq!(std::fs::read(destination_of_link).unwrap(), b"outside");
+}
+
+#[cfg(unix)]
+#[test]
+fn local_copy_attributes_follow_the_copied_name_and_not_skipped_files() {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    let target = root.path().join("target");
+    std::fs::write(&source, b"new").unwrap();
+    std::fs::write(&target, b"old").unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let flags = TransferFlags { permissions: PresetPermissions::Mode(0o600), ..Default::default() };
+    let progress = |_: u64, _: u64| {};
+    let cancel = AtomicBool::new(false);
+    let mut copied = 0;
+    local_copy_recursive_with_flags(&source, &target, ConflictPolicy::Skip, &flags, &cancel, &mut copied, 3, &progress).unwrap();
+    assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o644);
+    local_copy_recursive_with_flags(&source, &target, ConflictPolicy::Rename, &flags, &cancel, &mut copied, 3, &progress).unwrap();
+    assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o644);
+    let renamed = root.path().join("target (1)");
+    assert_eq!(std::fs::read(&renamed).unwrap(), b"new");
+    assert_eq!(std::fs::metadata(renamed).unwrap().permissions().mode() & 0o777, 0o600);
 }

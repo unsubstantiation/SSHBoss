@@ -32,6 +32,21 @@ pub fn same_file_snapshot(before: &std::fs::Metadata, after: &std::fs::Metadata)
     Ok(same)
 }
 
+/// Best-effort directory identity check; not an atomic deletion guard.
+pub fn same_directory_snapshot(before: &std::fs::Metadata, after: &std::fs::Metadata) -> std::io::Result<bool> {
+    let mut same = before.is_dir() && after.is_dir() && before.modified()? == after.modified()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        same &= before.dev() == after.dev() && before.ino() == after.ino()
+            && before.ctime() == after.ctime() && before.ctime_nsec() == after.ctime_nsec();
+    }
+    #[cfg(windows)]
+    { same &= before.created()? == after.created()?; }
+    Ok(same)
+}
+
+
 /// Rich local metadata snapshot used by the Commander GUI properties dialog
 /// and atomic local text editor (`mtime_ns` conflict guard).
 #[derive(Debug, Clone)]
@@ -157,6 +172,11 @@ pub fn stat_extended(path: &Path) -> Result<ExtendedLocalStat, PlatformError> {
 /// sentence to the user, and Windows' own wording names neither the privilege
 /// that is missing nor a way to obtain it.
 pub fn create_local_symlink(target: &str, link_path: &Path) -> Result<(), PlatformError> {
+    create_local_symlink_path(Path::new(target), link_path)
+}
+
+/// Creates a link without converting its target through a lossy string.
+pub fn create_local_symlink_path(target: &Path, link_path: &Path) -> Result<(), PlatformError> {
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(target, link_path)?;
@@ -164,7 +184,7 @@ pub fn create_local_symlink(target: &str, link_path: &Path) -> Result<(), Platfo
     }
     #[cfg(windows)]
     {
-        let target_path = Path::new(target);
+        let target_path = target;
         let target_is_dir = if target_path.is_absolute() {
             target_path.is_dir()
         } else {
@@ -189,6 +209,23 @@ pub fn create_local_symlink(target: &str, link_path: &Path) -> Result<(), Platfo
             "Symbolic links are not supported on this platform.".to_string(),
         ))
     }
+}
+
+/// Removes a symbolic link itself without following its target.
+pub fn remove_local_symlink(path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+                    std::fs::remove_dir(path)
+                } else { Err(error) }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    { std::fs::remove_file(path) }
 }
 
 /// Windows' `ERROR_PRIVILEGE_NOT_HELD`: symbolic links need

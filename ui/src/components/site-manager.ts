@@ -1115,18 +1115,18 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
     }
     if (result.success && result.tab) {
       addClientLog(local ? t('Local session opened.') : t('Connection established.'), 'success');
-      if (result.warning) toast(result.warning, true);
       state.activeTab = result.tab.id;
       await refreshStatus();
       await loadLocal(state.local.path);
       const openedProto = (result.tab.session?.protocol || result.tab.protocol || '').toLowerCase();
       if (['rdp', 'vnc', 'spice', 'x2go', 'x11'].includes(openedProto)) openRemoteDesktop(result.tab.id);
       else await loadRemote(state.remote.path);
-      toast(local ? t('Opened the local panes.') :
-        t('Connected to {host}.', { host: result.tab.session?.host || (useAlt ? session.alt_hostname : session.host) }));
+      toast(result.warning || (local ? t('Opened the local panes.') :
+        t('Connected to {host}.', { host: result.tab.session?.host || (useAlt ? session.alt_hostname : session.host) })), !!result.warning);
       return;
     }
     if (result.challenge) {
+      if (result.warning) toast(result.warning, true);
       addClientLog(t('Host-key verification is required before connecting.'), 'info');
       result.challenge.name = name;
       showHostKeyChallenge(result.challenge);

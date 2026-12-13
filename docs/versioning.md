@@ -6,14 +6,15 @@ frontend) and `1.0-7` (Debian package) numbers are gone.
 ## What a user sees
 
 The version shown in the app - the line in the Help dialog - is
-`VYYYY-MM-DD-HH-MM`, for example `V2026-11-16-11-38`: the build's Alaska
-Standard Time (UTC-9, fixed; AKST does not observe daylight saving), minutes
-precision, the minute the build ran. It is stamped into the frontend by
+`YY-MM-DD-HH`, for example `26-11-16-11`: the build's Alaska
+Standard Time (UTC-9, fixed; AKST does not observe daylight saving), at hour
+precision. It is stamped into the frontend by
 `cargo xtask ui-build` (`window.SSHBossBuildVersion`), which is bundled into
 every host of the page: the desktop window and the Android app.
 
 `SOURCE_DATE_EPOCH`, when set, pins the instant for reproducible builds;
-otherwise the clock at build time is used.
+otherwise the clock at build time is used. CI sets it to the commit timestamp,
+so CI stamps represent that instant rather than the actual build time.
 
 ## What a package carries
 
@@ -23,7 +24,7 @@ per carrier - all derived from one scheme, checked by
 
 | Carrier | Form | Example |
 | --- | --- | --- |
-| App (Help dialog) | `VYYYY-MM-DD-HH-MM` (AKST) | `V2026-11-16-11-38` |
+| App (Help dialog) | `YY-MM-DD-HH` (AKST) | `26-11-16-11` |
 | Cargo workspace / Tauri bundle / frontend | date-based semver `YYYY.M.D` | `2026.11.15` |
 | Debian package | the same date plus `HHMM`, dots only, no hyphens (Debian's single hyphen is unused) | `2026.11.15.1950` |
 
@@ -33,8 +34,10 @@ migration's date; builds made from that source share it. The *displayed*
 build stamp is per build, not per commit.
 
 Semver forbids leading zeros, which is why the crate/frontend/bundle
-versions are date-only; minute precision survives in the Help dialog stamp
-and in the Debian package version.
+versions are date-only; the Debian package version retains its separate minute
+precision. These are package metadata rather than the displayed build stamp;
+changing them to a hyphenated timestamp would break their version grammars or
+package ordering.
 
 ## Bumping for a release
 
@@ -43,11 +46,13 @@ Regenerate the committed carriers on the day of the release:
     date -u -d '-9 hours' '+%Y.%-m.%-d'   # semver date, AKST
 
 and prepend a `debian/changelog` entry with the same date plus `HHMM`, dots
-only. `python3 tools/tests/test_build_version.py` fails if the carriers
-drift apart.
+only. `cargo xtask check-build-version` checks that the carriers agree.
 
 Public CI downloads use the same commit-derived build stamp as the application,
-without the leading `V`: `sshboss-android-YYYY-MM-DD-HH-MM.apk`,
-`sshboss-windows-YYYY-MM-DD-HH-MM.zip`, and
-`sshboss-debian-YYYY-MM-DD-HH-MM.zip`. Both desktop ZIPs contain the
-application under `sshboss/sshboss/`.
+using `sshboss-android-YY-MM-DD-HH.apk`,
+`sshboss-windows-YY-MM-DD-HH.zip`, and
+`sshboss-debian-YY-MM-DD-HH.zip`. Both desktop ZIPs contain the
+application under `sshboss/`.
+
+Builds stamped within the same AKST hour have the same displayed version and
+artifact names; the stamp does not uniquely identify a commit or build.

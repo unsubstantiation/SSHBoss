@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 
 use rand::Rng;
 use sshboss_engine::transfer::{download_directory_recursive, upload_directory_recursive};
-use sshboss_platform::gui_os::create_local_symlink;
+use sshboss_platform::gui_os::create_local_symlink_path;
 use sshboss_platform::{saf_document_too_large, MAX_SAF_DOCUMENT_BYTES};
 
 use super::*;
@@ -177,7 +177,9 @@ pub fn remove_path_any(path: &Path) -> Result<(), String> {
         },
         Err(e) => return Err(e.to_string()),
     };
-    if meta.file_type().is_symlink() || !meta.is_dir() {
+    if meta.file_type().is_symlink() {
+        sshboss_platform::gui_os::remove_local_symlink(path).map_err(|e| e.to_string())
+    } else if !meta.is_dir() {
         std::fs::remove_file(path).map_err(|e| e.to_string())
     } else {
         std::fs::remove_dir_all(path).map_err(|e| e.to_string())
@@ -218,11 +220,7 @@ pub(super) fn execute_local_item_with_flags(
                 ConflictPolicy::Rename => {
                     effective_target = unique_local_target(&effective_target);
                 }
-                ConflictPolicy::Overwrite => {
-                    if src_meta.file_type().is_symlink() {
-                        remove_path_any(&effective_target)?;
-                    }
-                }
+                ConflictPolicy::Overwrite => {}
                 ConflictPolicy::Ask => {
                     if !(src_meta.is_dir()
                         && !src_meta.file_type().is_symlink()
@@ -395,14 +393,18 @@ pub(super) fn local_copy_recursive_with_flags(
         }
     }
     let bytes_before = *copied;
-    local_copy_leaf(source, target, policy, cancel, copied, total, progress)?;
-    if let PresetPermissions::Mode(mode) = flags.permissions {
-        apply_local_permissions(target, mode);
-    }
-    if !flags.preserve_time {
-        if let Ok(now_secs) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
-            let now = now_secs.as_secs() as i64;
-            apply_local_file_times(target, now, now);
+    let Some(copied_target) = local_copy_leaf(source, target, policy, cancel, copied, total, progress)? else {
+        return Ok(());
+    };
+    if !ft.is_symlink() {
+        if let PresetPermissions::Mode(mode) = flags.permissions {
+            apply_local_permissions(&copied_target, mode);
+        }
+        if !flags.preserve_time {
+            if let Ok(now_secs) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+                let now = now_secs.as_secs() as i64;
+                apply_local_file_times(&copied_target, now, now);
+            }
         }
     }
     if let Some(kb) = flags.speed_kbytes_per_sec.filter(|&s| s > 0) {
@@ -442,7 +444,7 @@ fn local_copy_leaf(
     copied: &mut u64,
     total: u64,
     progress: &ProgressCallback,
-) -> Result<(), String> {
+) -> Result<Option<PathBuf>, String> {
     if cancel.load(Ordering::SeqCst) {
         return Err("Cancelled by user.".to_string());
     }
@@ -450,37 +452,53 @@ fn local_copy_leaf(
     let ft = meta.file_type();
 
     if ft.is_symlink() {
-        match local_destination_state(target) {
-            LocalDestinationState::Present(_) => {
-                match policy {
-                    ConflictPolicy::Skip => return Ok(()),
-                    ConflictPolicy::Overwrite => remove_path_any(target)?,
-                    ConflictPolicy::Rename => {
-                        let alt = unique_local_target(target);
-                        return local_copy_leaf(source, &alt, policy, cancel, copied, total, progress);
-                    }
-                    ConflictPolicy::Ask => {
-                        return Err(format!("Destination '{}' already exists.", target.display()));
-                    }
-                }
-            }
-            LocalDestinationState::Missing => {}
-            // Without this check the symlink is created at a destination nobody
-            // could read, which is how a link ends up pointing where the user
-            // did not choose.
-            LocalDestinationState::Unknown(reason) => {
-                return Err(unchecked_destination(target.display(), &reason));
-            }
-        }
         let link_dest = std::fs::read_link(source).map_err(|e| e.to_string())?;
-        create_local_symlink(&link_dest.to_string_lossy(), target).map_err(|e| e.to_string())?;
-        return Ok(());
+        match local_destination_state(target) {
+            LocalDestinationState::Present(_) => match policy {
+                ConflictPolicy::Skip => return Ok(None),
+                ConflictPolicy::Overwrite => {
+                    // Create the replacement first, in the same directory so
+                    // relative link targets retain their intended spelling.
+                    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+                    for _ in 0..8 {
+                        let mut random = [0u8; 16];
+                        rand::rng().fill_bytes(&mut random);
+                        let stage = parent.join(format!(".sshboss-link-{}", sshboss_crypto::digests::hex_encode(&random)));
+                        match create_local_symlink_path(&link_dest, &stage) {
+                            Ok(()) => {
+                                if cancel.load(Ordering::SeqCst) {
+                                    let _ = sshboss_platform::gui_os::remove_local_symlink(&stage);
+                                    return Err("Cancelled by user.".to_string());
+                                }
+                                let result = crate::CommanderService::rename_local_path(&stage, target, true);
+                                if result.is_err() && std::fs::read_link(&stage).is_ok_and(|value| value == link_dest) {
+                                    let _ = sshboss_platform::gui_os::remove_local_symlink(&stage);
+                                }
+                                return result.map(|()| Some(target.to_path_buf()));
+                            }
+                            Err(sshboss_platform::PlatformError::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                            Err(error) => return Err(error.to_string()),
+                        }
+                    }
+                    return Err("Cannot allocate a temporary name for the copied link.".to_string());
+                }
+                ConflictPolicy::Rename => {
+                    let alt = unique_local_target(target);
+                    return local_copy_leaf(source, &alt, policy, cancel, copied, total, progress);
+                }
+                ConflictPolicy::Ask => return Err(format!("Destination '{}' already exists.", target.display())),
+            },
+            LocalDestinationState::Missing => {},
+            LocalDestinationState::Unknown(reason) => return Err(unchecked_destination(target.display(), &reason)),
+        }
+        create_local_symlink_path(&link_dest, target).map_err(|e| e.to_string())?;
+        return Ok(Some(target.to_path_buf()));
     }
 
     match local_destination_state(target) {
         LocalDestinationState::Present(existing) => {
             match policy {
-                ConflictPolicy::Skip => return Ok(()),
+                ConflictPolicy::Skip => return Ok(None),
                 ConflictPolicy::Overwrite if existing.is_file() && !existing.file_type().is_symlink() => {},
                 ConflictPolicy::Overwrite => return Err(crate::SYMLINK_OR_NON_FILE_OVERWRITE_REFUSED.to_string()),
                 ConflictPolicy::Rename => {
@@ -551,7 +569,7 @@ fn local_copy_leaf(
     if copy_res.is_err() && created_tmp {
         let _ = std::fs::remove_file(&tmp_path);
     }
-    copy_res
+    copy_res.map(|()| Some(target.to_path_buf()))
 }
 
 /// Splits a granted document URI into its parent URI and leaf name. Only

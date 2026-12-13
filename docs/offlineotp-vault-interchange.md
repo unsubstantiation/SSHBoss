@@ -194,3 +194,9 @@ The inner entry encoding follows OfflineOTP's `VaultJson`, `EntryJson`,
 format is SSHBoss-specific and requires an OfflineOTP-side Argon2id reader
 before these files can be exchanged. OfflineOTP also needs its SSHBoss-specific
 import-and-session reconstruction UI and end-to-end tests.
+
+A saved remote session may include a local folder from the exporting device.
+If that native folder is missing on this device, a manual connection uses the
+local default and reports the substitution; the saved path remains unchanged.
+Explicitly edited paths and automatic reconnection are not substituted. Android
+granted-folder URIs still require a valid grant on the receiving device.

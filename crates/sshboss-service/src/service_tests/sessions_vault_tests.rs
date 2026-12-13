@@ -1683,6 +1683,8 @@ fn full_backup_api_requires_unlocked_vault_and_explicit_restore_confirmation() {
     let prefs_to_save = UserPreferences {
         filemask: "*.tar.gz".into(),
         confirm_overwrite: false,
+        xml_log_enabled: true,
+        xml_log_path: "restored-actions.xml".into(),
         ..UserPreferences::default()
     };
     assert_eq!(src.dispatch(ApiEnvelope {
@@ -1715,6 +1717,8 @@ fn full_backup_api_requires_unlocked_vault_and_explicit_restore_confirmation() {
     assert_eq!(cli_actions::shell_upload(destination.path(), &[staged_file]).exit_code, 0);
 
     assert_eq!(dst.dispatch(restore(password, true)).status, 200);
+    dst.queue.note_xml_log_failure("test restored queue logging");
+    assert_eq!(dst.queue.take_xml_log_failure().unwrap().0, destination.path().join("restored-actions.xml"));
     assert_eq!(std::fs::read(destination.path().join("sessions.key")).unwrap(), before);
     assert!(!sshboss_engine::backup::restore_recovery_required(destination.path()).unwrap());
     let sessions = dst.dispatch(ApiEnvelope { method: "GET".into(), path: "/api/sessions".into(), body: json!({}) });
@@ -1961,18 +1965,22 @@ async fn live_sftp_restored_interchange_authenticates_across_backends() {
         }
         let key = source.dispatch(request("POST", "/api/vault/keys/import", json!({"name":"test", "private_key":private})));
         assert_eq!(key.status, 200, "{}", key.payload);
-        let saved = source.dispatch(request("POST", "/api/sessions/save", json!({"name":"portable", "session":{"protocol":"sftp", "host":"127.0.0.1", "port":port, "username":"testuser", "keyfile":key.payload["reference"]}})));
+        let former_folder = source_cfg.path().join("former-local-folder");
+        std::fs::create_dir(&former_folder).unwrap();
+        let saved = source.dispatch(request("POST", "/api/sessions/save", json!({"name":"portable", "session":{"protocol":"sftp", "host":"127.0.0.1", "port":port, "username":"testuser", "keyfile":key.payload["reference"], "local_dir":former_folder}})));
         assert_eq!(saved.status, 200, "{}", saved.payload);
         let backup = source.dispatch(request("POST", "/api/vault/export", json!({"password":"backup password"})));
         assert_eq!(backup.status, 200, "{}", backup.payload);
         let imported = target.dispatch(request("POST", "/api/vault/import", json!({"password":"backup password", "data_base64":backup.payload["data_base64"]})));
         assert_eq!(imported.status, 200, "{}", imported.payload);
+        std::fs::remove_dir(&former_folder).unwrap();
         drop(target);
         let target = make(target_cfg.path(), target_app.path(), !desktop_source);
         let unlock = target.dispatch(request("POST", "/api/vault/unlock", json!({"password":"local vault password"})));
         assert_eq!(unlock.status, 200, "{}", unlock.payload);
         let opened = target.dispatch_async(request("POST", "/api/tabs/open", json!({"site_name":"portable"}))).await;
         assert_eq!(opened.status, 409, "{}", opened.payload);
+        assert!(opened.payload["warning"].as_str().unwrap_or("").contains("saved folder was not changed"));
         let challenge = &opened.payload["challenge"];
         let connected = target.dispatch_async(request("POST", "/api/tabs/verify", json!({"tab":challenge["tab"], "role":"destination", "fingerprint":challenge["fingerprint"], "remember":false}))).await;
         assert_eq!(connected.status, 200, "{}", connected.payload);
@@ -3634,4 +3642,66 @@ fn session_rename_preserves_names_when_workspaces_are_corrupt() {
     assert!(after.find("old").is_some());
     assert!(after.find("new").is_none());
     assert_eq!(std::fs::read(config.path().join("workspaces.json")).unwrap(), b"{broken");
+}
+
+#[test]
+fn backup_scan_reports_unreadable_existing_sessions_instead_of_hiding_collisions() {
+    let source = tempfile::tempdir().unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    let src = CommanderService::new(source.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let dst = CommanderService::new(dest.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    unlock_for_test(&src);
+    unlock_for_test(&dst);
+    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
+    let key = src.dispatch(request("/api/vault/keys/import", json!({"name":"test", "private_key":"test fixture"})));
+    assert_eq!(key.status, 200, "{}", key.payload);
+    let backup = src.dispatch(request("/api/vault/export", json!({"password":"backup password", "sessions":[], "include_vault_keys":true})));
+    assert_eq!(backup.status, 200, "{}", backup.payload);
+    let path = dest.path().join("sessions.ini");
+    if path.is_file() { std::fs::remove_file(&path).unwrap(); }
+    std::fs::create_dir(&path).unwrap();
+    let scanned = dst.dispatch(request("/api/vault/scan", json!({"password":"backup password", "data_base64":backup.payload["data_base64"]})));
+    assert_eq!(scanned.status, 500, "{}", scanned.payload);
+    assert!(scanned.payload["error"].as_str().unwrap_or("").contains("Cannot inspect existing sessions"));
+    assert!(path.is_dir());
+}
+
+#[test]
+fn unreadable_preferences_are_not_silently_replaced_on_save() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("preferences.json");
+    std::fs::write(&path, b"{broken preferences").unwrap();
+    let svc = CommanderService::new(root.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let get = svc.dispatch(ApiEnvelope { method: "GET".into(), path: "/api/preferences".into(), body: json!({}) });
+    assert_eq!(get.status, 500, "{}", get.payload);
+    let save = svc.dispatch(ApiEnvelope { method: "POST".into(), path: "/api/preferences".into(), body: json!({"preferences":UserPreferences::default()}) });
+    assert_eq!(save.status, 500, "{}", save.payload);
+    let script = svc.mutate_custom_install_script("mosh", &json!({"script":"echo test"}));
+    assert!(script.is_err());
+    assert_eq!(std::fs::read(path).unwrap(), b"{broken preferences");
+}
+
+#[tokio::test]
+async fn saved_remote_session_with_missing_local_folder_uses_default_without_changing_store() {
+    let root = tempfile::tempdir().unwrap();
+    let local = root.path().join("old-device-folder");
+    std::fs::create_dir(&local).unwrap();
+    let svc = CommanderService::new(root.path().join("config"), Arc::new(NativeLocalFs::new()));
+    unlock_for_test(&svc);
+    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
+    let saved = svc.dispatch(request("/api/sessions/save", json!({"name":"portable path", "session":{
+        "protocol":"ftp", "host":"127.0.0.1", "port":1, "username":"test", "local_dir":local
+    }})));
+    assert_eq!(saved.status, 200, "{}", saved.payload);
+    std::fs::remove_dir(&local).unwrap();
+    let local_path = local.to_string_lossy().into_owned();
+    let opened = svc.dispatch_async(request("/api/tabs/open", json!({"site_name":"portable path", "session":{"local_dir":local_path}, "connect_timeout":1}))).await;
+    assert!(opened.payload["warning"].as_str().unwrap_or("").contains("saved folder was not changed"), "{}", opened.payload);
+    assert!(!opened.payload["error"].as_str().unwrap_or("").contains("local_dir does not exist"), "{}", opened.payload);
+    let store = SessionStore::load_from_dir(&svc.config_root(), svc.secret_vault.as_ref()).unwrap();
+    assert_eq!(store.find("portable path").unwrap().local_directory, local_path);
+    let other = root.path().join("explicit-missing");
+    let refused = svc.dispatch_async(request("/api/tabs/open", json!({"site_name":"portable path", "session":{"local_dir":other}}))).await;
+    assert_eq!(refused.status, 400);
+    assert!(refused.payload["error"].as_str().unwrap_or("").contains("local_dir"));
 }

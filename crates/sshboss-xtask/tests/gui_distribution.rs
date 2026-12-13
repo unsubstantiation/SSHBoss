@@ -118,7 +118,7 @@ fn test_the_native_application_is_the_only_thing_built_and_installed() {
     let package = windows.split("      - name: Package the portable application").nth(1).unwrap()
         .split("\n      - name:").next().unwrap();
     assert!(package.contains("name=\"sshboss-windows-$version.zip\""));
-    assert_eq!(package.matches("cp target/release/sshboss-gui.exe target/windows-portable/sshboss/sshboss/").count(), 1);
+    assert_eq!(package.matches("cp target/release/sshboss-gui.exe target/windows-portable/sshboss/").count(), 1);
     assert!(package.contains("7z a -tzip \"../release/$name\" sshboss"));
     assert!(package.contains("path=target/release/$name"));
     let upload = windows.split("      - name: Upload the portable application").nth(1).unwrap()

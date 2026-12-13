@@ -152,12 +152,29 @@ impl ScriptInterpreter {
                 .as_ref()
                 .is_some_and(|p| p != Path::new("-") && p.is_dir());
 
+        if target_must_be_dir || explicit_local_target.is_none() {
+            let mut names = std::collections::BTreeMap::new();
+            for (path, entry) in &matched_items {
+                if !flags.file_mask.accepts(&entry.name, entry.is_dir, entry.size, entry.mtime.max(0) as u64, &entry.name) {
+                    continue;
+                }
+                if !sshboss_platform::is_sync_filename_supported(&entry.name) {
+                    return Err(format!("The remote name '{}' cannot be represented safely on this filesystem.", entry.name));
+                }
+                let key = if sshboss_platform::sync_paths_case_insensitive() { entry.name.to_lowercase() } else { entry.name.clone() };
+                if let Some((previous_path, previous_name)) = names.insert(key, (path, &entry.name)) {
+                    if previous_path != path || previous_name != &entry.name {
+                        return Err(format!("Remote sources '{previous_path}' and '{path}' map to the same local destination."));
+                    }
+                }
+            }
+        }
         let show_tty_progress = !self.cfg.server_mode
             && self.cfg.batch_mode == BatchMode::Off
             && std::io::stdout().is_terminal();
 
         for (rpath, rentry) in matched_items {
-            let (item_flags, _) =
+            let (mut item_flags, _) =
                 self.parse_transfer_command_args_for_item("get", args, false, Some(&rentry.name))?;
             if !item_flags.file_mask.accepts(
                 &rentry.name,
@@ -190,6 +207,15 @@ impl ScriptInterpreter {
                 Some(p) => p.clone(),
                 None => self.local_cwd.join(&rentry.name),
             };
+            if name_decides_destination {
+                let parent = local_dest.parent().unwrap_or(Path::new("."));
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| self.transfer_failed(&rpath, &format!("Cannot create download directory '{}': {e}", parent.display())))?;
+                let root = std::fs::canonicalize(parent)
+                    .map_err(|e| self.transfer_failed(&rpath, &format!("Cannot inspect download directory '{}': {e}", parent.display())))?;
+                crate::transfer::check_download_tree_path(&root, &local_dest)
+                    .map_err(|e| self.transfer_failed(&rpath, &e))?;
+            }
             if rentry.is_dir {
                 download_directory_recursive(
                     self.slots[self.active_slot].session.as_ref(),
@@ -203,6 +229,11 @@ impl ScriptInterpreter {
                 .await
                 .map_err(|e| self.transfer_failed(&rpath, &e))?;
             } else {
+                let is_link = std::fs::symlink_metadata(&local_dest)
+                    .is_ok_and(|metadata| metadata.file_type().is_symlink());
+                if name_decides_destination && !is_link && !item_flags.append && !item_flags.resume {
+                    item_flags.cleanup_download_stage = true;
+                }
                 let is_synthetic_missing = rentry.permissions.is_empty() && rentry.date.is_empty();
                 let entry_ref = if is_synthetic_missing {
                     None

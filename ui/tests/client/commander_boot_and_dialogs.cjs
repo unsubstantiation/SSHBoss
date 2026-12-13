@@ -864,7 +864,7 @@ module.exports = async function runSuite(ctx) {
   doc.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'F1', bubbles: true }));
   check('F1 opens Help', doc.getElementById('helpModal').className.indexOf('open') >= 0);
   check('Help shows the build stamp as the version',
-    /^SSHBoss V\d{4}-\d{2}-\d{2}-\d{2}-\d{2}$/.test(doc.getElementById('buildVersion').textContent));
+    /^SSHBoss \d{2}-\d{2}-\d{2}-\d{2}$/.test(doc.getElementById('buildVersion').textContent));
   doc.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   check('Escape closes the modal', doc.getElementById('helpModal').className.indexOf('open') < 0);
 

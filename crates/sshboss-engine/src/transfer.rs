@@ -356,6 +356,20 @@ async fn remove_download_source_if_unchanged(session: &dyn RemoteSession, path: 
     session.remove_file(path).await.map_err(|e| format!("Copy completed; remote source deletion failed or is uncertain: {e}"))
 }
 
+
+fn remove_copied_source_link(path: &Path, before: &std::fs::Metadata, link_target: &Path) -> Result<(), String> {
+    let after = std::fs::symlink_metadata(path).map_err(|e| format!("Copy completed; cannot inspect source link: {e}"))?;
+    let current_target = std::fs::read_link(path).map_err(|e| format!("Copy completed; cannot inspect source link: {e}"))?;
+    if !after.file_type().is_symlink() || before.len() != after.len()
+        || before.modified().ok() != after.modified().ok() || before.created().ok() != after.created().ok()
+        || current_target != link_target {
+        return Err("Copy completed; source link changed and was not removed. Inspect both copies.".to_string());
+    }
+    // Keep the original OS path; Windows directory links need OS-specific removal.
+    sshboss_platform::gui_os::remove_local_symlink(path)
+        .map_err(|e| format!("Copy completed; source link could not be removed: {e}"))
+}
+
 fn remove_upload_source_if_unchanged(path: &Path, before: &std::fs::Metadata) -> Result<(), String> {
     let after = std::fs::symlink_metadata(path).map_err(|e| format!("Copy completed; cannot verify source before deletion: {e}"))?;
     if !sshboss_platform::gui_os::same_file_snapshot(before, &after).map_err(|e| e.to_string())? {
@@ -699,6 +713,11 @@ pub async fn download_single_file(
         }
     };
 
+    // A reported link is copied, but unlinking it cannot be made conditional
+    // across all supported protocols. Preserve the link and its target.
+    let mut effective_flags = flags.clone();
+    if info.is_symlink { effective_flags.delete_source = false; }
+    let flags = &effective_flags;
     let src_leaf = remote_path.rsplit('/').next().unwrap_or(remote_path);
     if !flags.file_mask.is_empty()
         && !flags.file_mask.accepts(
@@ -731,6 +750,9 @@ pub async fn download_single_file(
             let msg = e.to_string();
             logger.record_transfer(false, remote_path, "-", None, Err(&msg));
             return Err(msg);
+        }
+        if flags.delete_source && mem.len() as u64 != info.size {
+            return Err(format!("Download received {} of {} expected bytes; the remote source was retained.", mem.len(), info.size));
         }
         let leaf = remote_path.rsplit('/').next().unwrap_or(remote_path);
         let out_bytes = if wants_ascii_conversion(flags.transfer_mode, leaf) {
@@ -795,6 +817,9 @@ pub async fn download_single_file(
             logger.record_transfer(false, remote_path, &dest_label, None, Err(&msg));
             return Err(msg);
         }
+        if flags.delete_source && raw_bytes.len() as u64 != info.size {
+            return Err(format!("Download received {} of {} expected bytes; the remote source was retained.", raw_bytes.len(), info.size));
+        }
         let target_eol = flags.eol_override.unwrap_or_else(EolStyle::local_native);
         let converted = convert_eol_bytes(&raw_bytes, target_eol);
         if flags.append {
@@ -805,6 +830,16 @@ pub async fn download_single_file(
                 .map_err(|e| format!("Cannot open '{dest_label}': {e}"))?;
             f.write_all(&converted)
                 .map_err(|e| format!("Cannot write '{dest_label}': {e}"))?;
+        } else if flags.cleanup_download_stage {
+            let parent = local_dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            let mut temp = tempfile::Builder::new().prefix(".sshboss-download-").rand_bytes(16)
+                .tempfile_in(parent).map_err(|e| format!("Cannot create temporary download in '{}': {e}", parent.display()))?;
+            temp.write_all(&converted).map_err(|e| format!("Cannot write temporary download: {e}"))?;
+            temp.flush().map_err(|e| format!("Cannot flush temporary download: {e}"))?;
+            if flags.cancel_flag.as_ref().is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+                return Err("Transfer cancelled before publication.".to_string());
+            }
+            temp.persist(local_dest).map_err(|e| format!("Cannot publish downloaded file '{dest_label}': {}", e.error))?;
         } else {
             std::fs::write(local_dest, &converted)
                 .map_err(|e| format!("Cannot write '{dest_label}': {e}"))?;
@@ -915,8 +950,8 @@ pub async fn download_single_file(
         logger.record_transfer(false, remote_path, &dest_label, None, Err(&msg));
         return Err(msg);
     }
-    if flags.source_etag.is_some() && bytes != info.size {
-        return Err("Conditional download length does not match the source metadata; the source was not deleted.".to_string());
+    if (flags.source_etag.is_some() || flags.delete_source) && bytes != info.size {
+        return Err(format!("Download received {bytes} of {} expected bytes; the remote source was retained.", info.size));
     }
     if flags.cancel_flag.as_ref().is_some_and(|flag| flag.load(Ordering::SeqCst)) {
         return Err("Transfer cancelled before publication.".to_string());
@@ -1058,6 +1093,24 @@ pub async fn upload_single_file(
         return Ok(true);
     }
 
+    if flags.delete_source {
+        let link = std::fs::symlink_metadata(local_src).map_err(|e| format!("Cannot inspect upload source: {e}"))?;
+        if link.file_type().is_symlink() {
+            let link_target = std::fs::read_link(local_src).map_err(|e| format!("Cannot inspect upload source link: {e}"))?;
+            let target_before = std::fs::metadata(local_src).map_err(|e| format!("Cannot inspect upload source target: {e}"))?;
+            let mut copy_flags = flags.clone();
+            copy_flags.delete_source = false;
+            let copied = Box::pin(upload_single_file(session, local_src, remote_dest, &copy_flags, logger, progress)).await?;
+            if copied {
+                let target_after = std::fs::metadata(local_src).map_err(|e| format!("Copy completed; cannot inspect source target: {e}"))?;
+                if !sshboss_platform::gui_os::same_file_snapshot(&target_before, &target_after).map_err(|e| e.to_string())? {
+                    return Err("Copy completed; the source link's target changed and the link was not removed.".to_string());
+                }
+                remove_copied_source_link(local_src, &link, &link_target)?;
+            }
+            return Ok(copied);
+        }
+    }
     let local_info = stat_local_path(local_src);
     let delete_source_snapshot = if flags.delete_source {
         let meta = std::fs::symlink_metadata(local_src).map_err(|e| format!("Cannot inspect upload source: {e}"))?;
@@ -1407,12 +1460,17 @@ pub async fn upload_single_file(
         version_id: None,
     };
 
-    if let Err(err) = session
-        .upload(&upload_path, req, &mut reader, Some(remaining), progress)
-        .await
-    {
-        let msg = err.to_string();
-        logger.record_transfer(true, &src_label, remote_dest, None, Err(&msg));
+    let uploaded = match session.upload(&upload_path, req, &mut reader, Some(remaining), progress).await {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            let msg = err.to_string();
+            logger.record_transfer(true, &src_label, remote_dest, None, Err(&msg));
+            return Err(msg);
+        }
+    };
+    if uploaded != remaining {
+        let msg = format!("Upload transferred {uploaded} of {remaining} expected bytes; the source was retained and remote data may be incomplete.");
+        logger.record_transfer(true, &src_label, remote_dest, Some(uploaded), Err(&msg));
         return Err(msg);
     }
 
@@ -1453,6 +1511,29 @@ pub async fn upload_single_file(
     Ok(true)
 }
 
+// Keep existing links usable when they resolve inside the selected destination.
+// Path checks are best-effort: a concurrent rename can race the subsequent I/O.
+pub(crate) fn check_download_tree_path(root: &Path, path: &Path) -> Result<(), String> {
+    let parent = path.parent().ok_or_else(|| format!("Cannot inspect download destination '{}'.", path.display()))?;
+    let resolved_parent = std::fs::canonicalize(parent)
+        .map_err(|e| format!("Cannot inspect download directory '{}': {e}", parent.display()))?;
+    if !resolved_parent.starts_with(root) {
+        return Err(format!("Download destination '{}' resolves outside the selected directory; existing data was retained.", path.display()));
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => {
+            let resolved = std::fs::canonicalize(path)
+                .map_err(|e| format!("Cannot resolve download destination '{}': {e}", path.display()))?;
+            if !resolved.starts_with(root) {
+                return Err(format!("Download destination '{}' resolves outside the selected directory; existing data was retained.", path.display()));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+        Err(e) => return Err(format!("Cannot inspect download destination '{}': {e}", path.display())),
+    }
+    Ok(())
+}
+
 /// Recursively downloads a remote directory into `local_dir`.
 pub async fn download_directory_recursive(
     session: &dyn RemoteSession,
@@ -1465,11 +1546,58 @@ pub async fn download_directory_recursive(
 ) -> Result<u64, String> {
     std::fs::create_dir_all(local_dir)
         .map_err(|e| format!("Cannot create local directory '{}': {e}", local_dir.display()))?;
+    let root = std::fs::canonicalize(local_dir)
+        .map_err(|e| format!("Cannot resolve download directory '{}': {e}", local_dir.display()))?;
+    let mut root_flags = flags.clone();
+    if flags.delete_source {
+        let source = session.stat(remote_dir).await.map_err(|e| format!("Cannot inspect remote source directory '{remote_dir}': {e}"))?
+            .ok_or_else(|| format!("Remote source directory '{remote_dir}' no longer exists."))?;
+        if source.is_symlink { root_flags.delete_source = false; }
+    }
+    download_directory_recursive_inner(session, remote_dir, local_dir, rel_prefix, &root_flags, logger, progress, &root, 0).await
+}
+
+async fn download_directory_recursive_inner(
+    session: &dyn RemoteSession,
+    remote_dir: &str,
+    local_dir: &Path,
+    rel_prefix: &str,
+    flags: &TransferFlags,
+    logger: &mut SessionLogger,
+    progress: Option<&ProgressCallback>,
+    root: &Path,
+    depth: usize,
+) -> Result<u64, String> {
+    if depth > 256 {
+        return Err(format!("Remote directory nesting exceeds 256 levels at '{remote_dir}'; a link cycle may exist."));
+    }
+    let resolved = std::fs::canonicalize(local_dir)
+        .map_err(|e| format!("Cannot resolve download directory '{}': {e}", local_dir.display()))?;
+    if !resolved.starts_with(root) {
+        return Err(format!("Download directory '{}' resolves outside the selected directory.", local_dir.display()));
+    }
     let mut entries = session
         .list_dir(remote_dir)
         .await
         .map_err(|e| e.to_string())?;
     entries.sort_by(|a, b| a.name.cmp(&b.name));
+    if sshboss_platform::sync_paths_case_insensitive() {
+        let mut names = std::collections::BTreeMap::new();
+        for entry in &entries {
+            if entry.name == "." || entry.name == ".." { continue; }
+            let rel = if rel_prefix.is_empty() { entry.name.clone() } else { format!("{rel_prefix}/{}", entry.name) };
+            if !flags.file_mask.accepts(&entry.name, entry.is_dir, entry.size, entry.mtime.max(0) as u64, &rel) { continue; }
+            if !sshboss_platform::is_sync_filename_supported(&entry.name) {
+                return Err(format!("The remote name '{}' cannot be represented safely on this filesystem.", entry.name));
+            }
+            let folded = entry.name.to_lowercase();
+            if let Some(previous) = names.insert(folded, &entry.name) {
+                if previous != &entry.name {
+                    return Err(format!("Remote names '{previous}' and '{}' differ only by case and may address the same local file.", entry.name));
+                }
+            }
+        }
+    }
 
     let mut count = 0u64;
     for entry in &entries {
@@ -1502,43 +1630,62 @@ pub async fn download_directory_recursive(
         }
         let child_remote = join_remote_path(remote_dir, &entry.name);
         let child_local = local_dir.join(&entry.name);
+        check_download_tree_path(root, &child_local)?;
+        let mut child_flags = flags.clone();
+        if entry.is_symlink { child_flags.delete_source = false; }
         if entry.is_dir {
-            count += Box::pin(download_directory_recursive(
+            std::fs::create_dir_all(&child_local)
+                .map_err(|e| format!("Cannot create local directory '{}': {e}", child_local.display()))?;
+            count += Box::pin(download_directory_recursive_inner(
                 session,
                 &child_remote,
                 &child_local,
                 &rel,
-                flags,
+                &child_flags,
                 logger,
                 progress,
+                root,
+                depth + 1,
             ))
             .await?;
             if flags.preserve_time && flags.preserve_time_dirs && entry.mtime > 0 {
+                check_download_tree_path(root, &child_local)?;
                 apply_local_file_times(&child_local, entry.mtime, entry.mtime);
             }
-        } else if download_single_file(
-            session,
-            &child_remote,
-            Some(entry),
-            &child_local,
-            flags,
-            logger,
-            progress,
-        )
-        .await?
-        {
-            count += 1;
+        } else {
+            let is_link = std::fs::symlink_metadata(&child_local)
+                .is_ok_and(|metadata| metadata.file_type().is_symlink());
+            if !is_link && !flags.append && !flags.resume {
+                // Replacing a regular destination by rename avoids writing
+                // through another name for the same hard-linked inode.
+                child_flags.cleanup_download_stage = true;
+            }
+            if download_single_file(session, &child_remote, Some(entry), &child_local, &child_flags, logger, progress).await? {
+                count += 1;
+            }
         }
     }
     if rel_prefix.is_empty() && flags.preserve_time && flags.preserve_time_dirs {
         if let Ok(Some(st)) = session.stat(remote_dir).await {
             if st.mtime > 0 {
+                let resolved = std::fs::canonicalize(local_dir)
+                    .map_err(|e| format!("Cannot inspect download directory '{}': {e}", local_dir.display()))?;
+                if !resolved.starts_with(root) {
+                    return Err(format!("Download directory '{}' changed outside the selected directory.", local_dir.display()));
+                }
                 apply_local_file_times(local_dir, st.mtime, st.mtime);
             }
         }
     }
     if flags.delete_source {
-        let _ = session.remove_dir(remote_dir).await;
+        // WebDAV DELETE on a collection also deletes its descendants. A mask
+        // can leave files behind, and another writer can add them mid-copy.
+        let children = session.list_dir(remote_dir).await
+            .map_err(|e| format!("Copy completed; cannot inspect remote source directory '{remote_dir}': {e}"))?;
+        if !children.iter().any(|entry| entry.name != "." && entry.name != "..") {
+            session.remove_dir(remote_dir).await
+                .map_err(|e| format!("Copy completed; cannot remove remote source directory '{remote_dir}': {e}"))?;
+        }
     }
     Ok(count)
 }
@@ -1553,6 +1700,38 @@ pub async fn upload_directory_recursive(
     logger: &mut SessionLogger,
     progress: Option<&ProgressCallback>,
 ) -> Result<u64, String> {
+    upload_directory_recursive_inner(session, local_dir, remote_dir, rel_prefix, flags, logger, progress, Vec::new(), false).await.map(|(count, _)| count)
+}
+
+async fn upload_directory_recursive_inner(
+    session: &dyn RemoteSession,
+    local_dir: &Path,
+    remote_dir: &str,
+    rel_prefix: &str,
+    flags: &TransferFlags,
+    logger: &mut SessionLogger,
+    progress: Option<&ProgressCallback>,
+    mut ancestors: Vec<PathBuf>,
+    verify_copied_sources: bool,
+) -> Result<(u64, bool), String> {
+    let link_metadata = std::fs::symlink_metadata(local_dir)
+        .map_err(|e| format!("Cannot inspect local directory '{}': {e}", local_dir.display()))?;
+    let link_target = if link_metadata.file_type().is_symlink() {
+        Some(std::fs::read_link(local_dir).map_err(|e| format!("Cannot inspect source link '{}': {e}", local_dir.display()))?)
+    } else { None };
+    let canonical = std::fs::canonicalize(local_dir)
+        .map_err(|e| format!("Cannot resolve local directory '{}': {e}", local_dir.display()))?;
+    if ancestors.contains(&canonical) {
+        return Err(format!("Cannot upload directory '{}': it forms a symbolic-link cycle.", local_dir.display()));
+    }
+    ancestors.push(canonical);
+    let verify_copied_sources = verify_copied_sources || (flags.delete_source && link_target.is_some());
+    let directory_snapshot = if verify_copied_sources {
+        Some(std::fs::metadata(local_dir).map_err(|e| format!("Cannot inspect source directory target '{}': {e}", local_dir.display()))?)
+    } else { None };
+    let mut copied_link_flags = flags.clone();
+    if link_target.is_some() { copied_link_flags.delete_source = false; }
+    let child_flags = &copied_link_flags;
     if session.stat(remote_dir).await.map_err(|e| e.to_string())?.is_none() {
         session
             .mkdir(remote_dir)
@@ -1566,7 +1745,9 @@ pub async fn upload_directory_recursive(
     let mut children: Vec<(String, PathBuf)> = Vec::new();
     for item in rd {
         let de = item.map_err(|e| format!("Directory iteration failed: {e}"))?;
-        let name = de.file_name().to_string_lossy().into_owned();
+        let name = de.file_name().into_string().map_err(|_| {
+            format!("Cannot upload an entry in '{}': its name is not valid Unicode and cannot be represented without changing it.", local_dir.display())
+        })?;
         if name == "." || name == ".." {
             continue;
         }
@@ -1575,8 +1756,10 @@ pub async fn upload_directory_recursive(
     children.sort_by(|a, b| a.0.cmp(&b.0));
 
     let mut count = 0u64;
+    let mut complete = true;
     for (name, path) in children {
-        let info = stat_local_path(&path);
+        let info = sshboss_platform::terminal::try_stat_local_path(&path)
+            .map_err(|e| format!("Cannot inspect upload source '{}': {e}", path.display()))?;
         let rel = if rel_prefix.is_empty() {
             name.clone()
         } else {
@@ -1589,26 +1772,42 @@ pub async fn upload_directory_recursive(
             info.mtime.max(0) as u64,
             &rel,
         ) {
+            complete = false;
             continue;
         }
         let child_remote = join_remote_path(remote_dir, &name);
         if info.is_dir {
-            count += Box::pin(upload_directory_recursive(
+            let (copied, child_complete) = Box::pin(upload_directory_recursive_inner(
                 session,
                 &path,
                 &child_remote,
                 &rel,
-                flags,
+                child_flags,
                 logger,
                 progress,
-            ))
-            .await?;
+                ancestors.clone(),
+                verify_copied_sources,
+            )).await?;
+            count += copied;
+            complete &= child_complete;
             if flags.preserve_time && flags.preserve_time_dirs && info.mtime > 0 {
                 let _ = session.set_mtime(&child_remote, info.mtime).await;
             }
-        } else if upload_single_file(session, &path, &child_remote, flags, logger, progress).await?
-        {
-            count += 1;
+        } else {
+            let snapshot = if verify_copied_sources {
+                Some(std::fs::metadata(&path).map_err(|e| format!("Cannot inspect source target '{}': {e}", path.display()))?)
+            } else { None };
+            if upload_single_file(session, &path, &child_remote, child_flags, logger, progress).await? {
+                if let Some(before) = snapshot {
+                    let after = std::fs::metadata(&path).map_err(|e| format!("Copy completed; cannot inspect source target '{}': {e}", path.display()))?;
+                    if !sshboss_platform::gui_os::same_file_snapshot(&before, &after).map_err(|e| e.to_string())? {
+                        return Err(format!("Copy completed; source target '{}' changed and its containing link was retained.", path.display()));
+                    }
+                }
+                count += 1;
+            } else {
+                complete = false;
+            }
         }
     }
     if rel_prefix.is_empty() && flags.preserve_time && flags.preserve_time_dirs {
@@ -1617,10 +1816,22 @@ pub async fn upload_directory_recursive(
             let _ = session.set_mtime(remote_dir, info.mtime).await;
         }
     }
-    if flags.delete_source {
-        let _ = std::fs::remove_dir(local_dir);
+    if let Some(before) = directory_snapshot {
+        let after = std::fs::metadata(local_dir).map_err(|e| format!("Copy completed; cannot inspect source directory '{}': {e}", local_dir.display()))?;
+        if !sshboss_platform::gui_os::same_directory_snapshot(&before, &after).map_err(|e| e.to_string())? {
+            return Err(format!("Copy completed; source directory '{}' changed and its containing link was retained.", local_dir.display()));
+        }
     }
-    Ok(count)
+    if flags.delete_source {
+        if let Some(target) = link_target.as_deref() {
+            if complete {
+                remove_copied_source_link(local_dir, &link_metadata, target)?;
+            }
+        } else if complete {
+            std::fs::remove_dir(local_dir).map_err(|e| format!("Copy completed; source directory '{}' could not be removed: {e}", local_dir.display()))?;
+        }
+    }
+    Ok((count, complete))
 }
 
 // Granted-folder (`content://`) transfers stage through private temporary

@@ -7,6 +7,12 @@ are not atomic: same-metadata changes or replacement after the check can still
 be deleted. Avoid concurrent writers and review both sides before running. The
 new Rust changes require CI verification.
 
+Before removing directories, synchronization checks for retained children,
+including transfer-stage files. WebDAV collection deletion and Android provider
+deletion can remove descendants recursively, however: a child created after the
+empty check can still be deleted. Native local directory deletion is nonrecursive.
+Avoid concurrent writers on either side during deletion-enabled synchronization.
+
 Synchronization rejects unsafe names returned by remote listings and granted-folder providers before building paths, as well as non-UTF-8 local names. On Windows it also rejects reserved device names, several aliasing or invalid characters, and case-colliding paths; colon-bearing names are refused on all platforms. The case check is conservative and is not a complete model of all Windows filesystem aliases. The keep-up-to-date watcher retains events received while its initial synchronization is running, instead of discarding them before the next wait. A deterministic host test injects a change during that first pass and requires another pass before the long polling interval.
 
 Remote editor, external-editor staging and content search downloads enforce their download limits while streaming, even if server metadata understates a file's size. Edited external staging files are also read with a 16 MiB limit. Search rejects unsafe remote and granted-provider listing names. Local searches read from files with a per-file bound; failed and oversized reads are charged to the search budget. Granted-folder searches still read entire documents through the provider bridge, which has a separate, larger document limit. The browser can retry an undecodable file using an explicitly selected encoding without replacing the currently open editor; backend encoding names are matched case-insensitively. Invalid sequences and unrepresentable output remain errors, and binary detection is heuristic.
@@ -64,4 +70,15 @@ what has to be enabled to see it, and with no previous synchronization to
 attribute a difference to either side the pair is reported as the conflict it is
 rather than resolved by an unknown.
 
+Watcher uploads, manual sync and asynchronous close for one external-edit
+session are serialized. Synchronous close checks the same lock without waiting;
+routed cleanup excludes uploads through the configuration-activity permit.
+
 Before closing a remote external-editor session, SSHBoss rechecks staged content after synchronization and keeps the session open if it changed. This narrows, but cannot eliminate, races with an editor writing or replacing the staged file during a read or after the final check. Wait for saves to finish before closing; force close can discard unsynchronized changes.
+
+Before a planned upload or download, synchronization rechecks whether each
+side still exists and compares its kind, size and available modification time.
+Native paths are also checked for newly introduced links; native downloads use
+a private stage. These checks preserve common changed-destination cases but are
+not atomic and cannot detect every same-metadata change. The current follow-up
+regressions have not yet run in CI.

@@ -2,6 +2,12 @@
 
 use super::*;
 
+fn external_edit_id() -> String {
+    let mut bytes = [0u8; 16];
+    rand::Rng::fill_bytes(&mut rand::rng(), &mut bytes);
+    format!("ext-{}", bytes.iter().map(|b| format!("{b:02x}")).collect::<String>())
+}
+
 fn read_external_stage(path: &Path) -> Result<Vec<u8>, String> {
     let info = gui_os::stat_extended(path).map_err(|e| format!("Staged file missing: {e}"))?;
     if info.is_symlink || info.is_dir {
@@ -100,28 +106,8 @@ impl CommanderService {
         let overwrite = req.overwrite;
         let src = match resolve_contained(&base, &old) { Ok(p)=>p, Err(e)=> return ApiReply{ status:400, payload: json!({"success": false, "error": e})},};
         let dst = match resolve_contained(&base, &new) { Ok(p)=>p, Err(e)=> return ApiReply{ status:400, payload: json!({"success": false, "error": e})},};
-        // A rename is not an overwrite: replacing the destination would destroy
-        // the entry the user asked to keep. A granted SAF document has no
-        // pathname to move, so its rename stays the bridge's own operation.
         if src.starts_with("content://") || dst.starts_with("content://") {
-            if src != dst && self.local_fs.stat(&dst).is_ok() {
-                if !overwrite {
-                    return ApiReply{ status: 400, payload: json!({
-                        "success": false,
-                        "conflict": true,
-                        "error": format!("An item already exists at {dst}."),
-                    })};
-                }
-                let is_dir = self.local_fs.stat(&dst).map(|e| e.is_dir).unwrap_or(false);
-                let del = if is_dir { self.local_fs.remove_dir_all(&dst) } else { self.local_fs.remove_file(&dst) };
-                if let Err(e) = del {
-                    return ApiReply{ status: 400, payload: json!({"success": false, "error": e.to_string()})};
-                }
-            }
-            return match self.local_fs.rename(&src, &new) {
-                Ok(_) => ApiReply{ status: 200, payload: json!({"success": true})},
-                Err(e) => ApiReply{ status: 400, payload: json!({"success": false, "error": e.to_string()})},
-            };
+            return self.rename_granted_document(&base, &old, &new, &src, &dst, overwrite);
         }
         match Self::rename_local_path(Path::new(&src), Path::new(&dst), overwrite) {
             Ok(()) => ApiReply{ status: 200, payload: json!({"success": true})},
@@ -133,6 +119,78 @@ impl CommanderService {
                 "error": Self::rename_error_message(&e),
             })},
         }
+    }
+
+    // Providers do not offer an atomic replace/rollback. Keep the old entry
+    // under a fresh name until the source rename succeeds, and report any
+    // uncertain outcome with the recovery name rather than deleting it first.
+    fn rename_granted_document(&self, base: &str, old: &str, new: &str, src: &str, dst: &str, overwrite: bool) -> ApiReply {
+        if src == dst { return ApiReply { status: 200, payload: json!({"success": true}) }; }
+        let entries = match self.local_fs.list_dir(base) {
+            Ok(entries) => entries,
+            Err(error) => return api_error(400, format!("Cannot inspect the granted folder: {error}")),
+        };
+        let sources: Vec<_> = entries.iter().filter(|entry| entry.name == old).collect();
+        let destinations: Vec<_> = entries.iter().filter(|entry| entry.name == new).collect();
+        if sources.len() != 1 || destinations.len() > 1 {
+            return api_error(400, "The source or destination name is missing or ambiguous in the granted folder.");
+        }
+        if destinations.is_empty() {
+            return match self.local_fs.rename(src, new) {
+                Ok(()) => ApiReply { status: 200, payload: json!({"success": true}) },
+                Err(error) => api_error(400, format!("Rename could not be confirmed; inspect the granted folder: {error}")),
+            };
+        }
+        if !overwrite {
+            return ApiReply { status: 400, payload: json!({"success": false, "conflict": true, "error": format!("An item already exists at {dst}.")}) };
+        }
+        let original = destinations[0];
+        let mut random = [0u8; 16];
+        rand::Rng::fill_bytes(&mut rand::rng(), &mut random);
+        let parked_name = format!(".sshboss-replace-{}", sshboss_crypto::digests::hex_encode(&random));
+        if entries.iter().any(|entry| entry.name == parked_name) {
+            return api_error(400, "Cannot reserve a temporary name in the granted folder; try again.");
+        }
+        let parked_uri = match resolve_contained(base, &parked_name) {
+            Ok(uri) => uri,
+            Err(error) => return api_error(400, error),
+        };
+        if let Err(error) = self.local_fs.rename(dst, &parked_name) {
+            return api_error(400, format!("Could not park the existing entry; inspect the granted folder for '{parked_name}': {error}"));
+        }
+        let parked_matches = |entries: &[sshboss_types::FileEntry]| {
+            let matches: Vec<_> = entries.iter().filter(|entry| entry.name == parked_name).collect();
+            matches.len() == 1 && matches[0].is_dir == original.is_dir && matches[0].size == original.size
+                && (original.mtime <= 0 || matches[0].mtime == original.mtime)
+        };
+        let current = match self.local_fs.list_dir(base) {
+            Ok(entries) => entries,
+            Err(error) => return api_error(400, format!("The previous entry may be at '{parked_name}'; cannot inspect the folder: {error}")),
+        };
+        if !parked_matches(&current) || current.iter().any(|entry| entry.name == new) {
+            return api_error(400, format!("The granted folder changed while parking the previous entry; inspect '{parked_name}'."));
+        }
+        if let Err(error) = self.local_fs.rename(src, new) {
+            let restored = self.local_fs.list_dir(base).ok().is_some_and(|entries| {
+                !entries.iter().any(|entry| entry.name == new) && parked_matches(&entries)
+                    && self.local_fs.rename(&parked_uri, new).is_ok()
+            });
+            let detail = if restored { "The previous entry was restored.".to_string() }
+                else { format!("The previous entry may be at '{parked_name}'; inspect the folder.") };
+            return api_error(400, format!("Rename could not be confirmed: {error}. {detail}"));
+        }
+        let current = match self.local_fs.list_dir(base) {
+            Ok(entries) => entries,
+            Err(error) => return api_error(400, format!("Rename completed, but the previous entry may remain at '{parked_name}': {error}")),
+        };
+        if !parked_matches(&current) || current.iter().filter(|entry| entry.name == new).count() != 1 {
+            return api_error(400, format!("Rename could not be verified; the previous entry may be at '{parked_name}'."));
+        }
+        let removed = if original.is_dir { self.local_fs.remove_dir_all(&parked_uri) } else { self.local_fs.remove_file(&parked_uri) };
+        if let Err(error) = removed {
+            return api_error(400, format!("Rename completed, but the previous entry remains at '{parked_name}': {error}"));
+        }
+        ApiReply { status: 200, payload: json!({"success": true}) }
     }
 
     /// The message for a refused rename, with the conflict marker removed.
@@ -186,11 +244,20 @@ impl CommanderService {
             return Err(format!("Cannot rename '{}': it does not exist.", from.display()));
         }
         if overwrite && std::fs::symlink_metadata(to).is_ok() {
-            let parked_path = Self::parked_replacement_path(to)
-                .ok_or_else(|| format!("Cannot replace '{}': no free name beside it.", to.display()))?;
-            std::fs::rename(to, &parked_path)
-                .map_err(|error| format!("Cannot replace '{}': {error}", to.display()))?;
-            parked = Some(parked_path);
+            // A random name is not a reservation: never overwrite an entry
+            // created between choosing the name and parking the replacement.
+            for _ in 0..8 {
+                let parked_path = Self::parked_replacement_path(to)
+                    .ok_or_else(|| format!("Cannot replace '{}': no free name beside it.", to.display()))?;
+                match sshboss_platform::gui_os::rename_no_replace(to, &parked_path) {
+                    Ok(()) => { parked = Some(parked_path); break; }
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => return Err(format!("Cannot replace '{}': {error}", to.display())),
+                }
+            }
+            if parked.is_none() {
+                return Err(format!("Cannot replace '{}': no free name beside it.", to.display()));
+            }
         }
         let moved = sshboss_platform::gui_os::rename_no_replace(from, to).map_err(|error| {
             if error.kind() == std::io::ErrorKind::AlreadyExists {
@@ -213,18 +280,19 @@ impl CommanderService {
             return Err(error);
         }
         if let Some(parked_path) = parked {
-            let is_dir = std::fs::symlink_metadata(&parked_path)
-                .map(|meta| meta.is_dir())
-                .unwrap_or(false);
-            let removed = if is_dir {
+            let metadata = std::fs::symlink_metadata(&parked_path)
+                .map_err(|error| format!("Renamed to '{}', but cannot inspect the replaced entry at '{}': {error}", to.display(), parked_path.display()))?;
+            let removed = if metadata.file_type().is_symlink() {
+                gui_os::remove_local_symlink(&parked_path)
+            } else if metadata.is_dir() {
                 std::fs::remove_dir_all(&parked_path)
             } else {
                 std::fs::remove_file(&parked_path)
             };
             if let Err(error) = removed {
                 return Err(format!(
-                    "Renamed to '{}', but the entry the rename replaced could not be removed: {error}",
-                    to.display()
+                    "Renamed to '{}', but the replaced entry remains at '{}': {error}",
+                    to.display(), parked_path.display()
                 ));
             }
         }
@@ -1365,13 +1433,7 @@ impl CommanderService {
                 Ok(lbl) => lbl,
                 Err(e) => return api_error(400, e),
             };
-            let edit_id = format!(
-                "ext-{}",
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis())
-                    .unwrap_or(0)
-            );
+            let edit_id = external_edit_id();
             self.state.lock().expect("m").external_edits.insert(
                 edit_id.clone(),
                 ExternalEditSession {
@@ -1388,6 +1450,7 @@ impl CommanderService {
                     upload_count: 0,
                     last_error: None,
                     closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    operation_lock: Arc::new(tokio::sync::Mutex::new(())),
                 },
             );
             return ApiReply {
@@ -1432,13 +1495,7 @@ impl CommanderService {
         let cfg = self.config_root();
         let stage_base = cfg.join("external-edit");
         let _ = sshboss_platform::create_private_dir(&stage_base);
-        let mut rnd = [0u8; 8];
-        use rand::Rng;
-        rand::rng().fill_bytes(&mut rnd);
-        let edit_id = format!(
-            "ext-{}",
-            rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()
-        );
+        let edit_id = external_edit_id();
         let stage_dir = stage_base.join(&edit_id);
         if let Err(e) = sshboss_platform::create_private_dir(&stage_dir) {
             return api_error(500, format!("Cannot create external editor staging directory: {e}"));
@@ -1484,6 +1541,7 @@ impl CommanderService {
                 upload_count: 0,
                 last_error: None,
                 closed: Arc::clone(&closed_flag),
+                operation_lock: Arc::new(tokio::sync::Mutex::new(())),
             },
         );
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -1521,6 +1579,15 @@ impl CommanderService {
     }
 
     pub(crate) async fn sync_external_editor_by_id(&self, edit_id: &str, force: bool) -> Result<bool, String> {
+        let lock = self.state.lock().expect("m").external_edits.get(edit_id)
+            .map(|edit| Arc::clone(&edit.operation_lock))
+            .ok_or_else(|| "External editor session is no longer active.".to_string())?;
+        let _guard = lock.lock().await;
+        self.sync_external_editor_locked(edit_id, force).await
+    }
+
+    // Caller holds the session's operation lock; re-read state after acquiring it.
+    async fn sync_external_editor_locked(&self, edit_id: &str, force: bool) -> Result<bool, String> {
         let entry_opt = self.state.lock().expect("m").external_edits.get(edit_id).cloned();
         let Some(edit) = entry_opt else {
             return Err("External editor session is no longer active.".to_string());
@@ -1682,16 +1749,14 @@ impl CommanderService {
     pub(crate) async fn close_external_editor_async(&self, body: Value) -> ApiReply {
         let edit_id = body.get("id").and_then(Value::as_str).unwrap_or("");
         let force = body.get("force").and_then(Value::as_bool).unwrap_or(false);
-        let is_remote = self
-            .state
-            .lock()
-            .expect("m")
-            .external_edits
-            .get(edit_id)
-            .map(|e| e.is_remote)
-            .unwrap_or(false);
-        if is_remote && !force {
-            if let Err(err) = self.sync_external_editor_by_id(edit_id, false).await {
+        let entry = self.state.lock().expect("m").external_edits.get(edit_id).cloned();
+        let Some(entry) = entry else {
+            return self.handle_external_editor_close(body);
+        };
+        // Closing, including force-close, must wait for any active upload.
+        let _guard = entry.operation_lock.lock().await;
+        if entry.is_remote && !force {
+            if let Err(err) = self.sync_external_editor_locked(edit_id, false).await {
                 return api_error(400, err);
             }
             let current = self.state.lock().expect("m").external_edits.get(edit_id).cloned();
@@ -1705,10 +1770,23 @@ impl CommanderService {
                 }
             }
         }
-        self.handle_external_editor_close(body)
+        self.remove_external_editor(body)
     }
 
     pub(crate) fn handle_external_editor_close(&self, body: Value) -> ApiReply {
+        let edit_id = body.get("id").and_then(Value::as_str).unwrap_or("");
+        let entry = self.state.lock().expect("m").external_edits.get(edit_id).cloned();
+        if let Some(entry) = entry {
+            let Ok(_guard) = entry.operation_lock.try_lock() else {
+                return api_error(409, "External editor synchronization is in progress; close it again when the upload finishes.");
+            };
+            return self.remove_external_editor(body);
+        }
+        self.remove_external_editor(body)
+    }
+
+    // Caller has serialized against any upload for this session.
+    fn remove_external_editor(&self, body: Value) -> ApiReply {
         let edit_id = body.get("id").and_then(Value::as_str).unwrap_or("");
         let removed = self.state.lock().expect("m").external_edits.remove(edit_id);
         if let Some(entry) = removed {
@@ -2122,31 +2200,32 @@ impl CommanderService {
             }
             match Self::dropped_path_kind(path) {
                 Ok(DroppedKind::Directory) => {
-                    if exists {
-                        // A replacement was approved for this name, so the old
-                        // tree goes first; the copy itself still refuses to
-                        // replace anything inside the new one.
-                        let removed = if std::fs::symlink_metadata(&target)
-                            .is_ok_and(|meta| meta.is_dir())
-                        {
-                            std::fs::remove_dir_all(&target)
-                        } else {
-                            std::fs::remove_file(&target)
-                        };
-                        if let Err(error) = removed {
-                            refused.push(format!("Cannot replace '{leaf}': {error}"));
-                            continue;
-                        }
+                    // Copy beside the destination before replacing it. A read
+                    // failure must not destroy the previously approved tree.
+                    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+                    let source_dir = match std::fs::canonicalize(path) {
+                        Ok(value) => value,
+                        Err(error) => { refused.push(format!("Cannot inspect dropped folder '{leaf}': {error}")); continue; }
+                    };
+                    let destination_parent = match std::fs::canonicalize(parent) {
+                        Ok(value) => value,
+                        Err(error) => { refused.push(format!("Cannot inspect drop destination for '{leaf}': {error}")); continue; }
+                    };
+                    if destination_parent.starts_with(&source_dir) {
+                        refused.push(format!("Cannot copy dropped folder '{leaf}' into itself."));
+                        continue;
                     }
-                    match Self::copy_dropped_tree(path, &target) {
-                        Ok(_) => saved.push(leaf),
-                        Err(error) => {
-                            // A half-copied tree is not left behind: the page
-                            // reports the refusal, and nothing the drop wrote
-                            // stays where the next attempt would find it.
-                            let _ = std::fs::remove_dir_all(&target);
-                            refused.push(error);
-                        }
+                    let stage = match tempfile::Builder::new().prefix(".sshboss-drop-").rand_bytes(16).tempdir_in(parent) {
+                        Ok(stage) => stage,
+                        Err(error) => { refused.push(format!("Cannot stage '{leaf}': {error}")); continue; }
+                    };
+                    let staged_tree = stage.path().join("tree");
+                    match Self::copy_dropped_tree(path, &staged_tree) {
+                        Ok(_) => match Self::rename_local_path(&staged_tree, &target, overwrite) {
+                            Ok(()) => saved.push(leaf),
+                            Err(error) => refused.push(format!("Cannot publish '{leaf}': {error}")),
+                        },
+                        Err(error) => refused.push(error),
                     }
                 }
                 Ok(DroppedKind::SafUri) | Ok(DroppedKind::File) => {
@@ -2938,24 +3017,7 @@ impl CommanderService {
             let dst = match resolve_contained(&tab.other_local_dir, &new) { Ok(p)=>p, Err(e)=> return ApiReply{ status:400, payload: json!({"success": false, "error": e})},};
             let overwrite = body.get("overwrite").and_then(Value::as_bool).unwrap_or(false);
             if src.starts_with("content://") || dst.starts_with("content://") {
-                if src != dst && self.local_fs.stat(&dst).is_ok() {
-                    if !overwrite {
-                        return ApiReply{ status: 400, payload: json!({
-                            "success": false,
-                            "conflict": true,
-                            "error": format!("An item already exists at {dst}."),
-                        })};
-                    }
-                    let is_dir = self.local_fs.stat(&dst).map(|e| e.is_dir).unwrap_or(false);
-                    let del = if is_dir { self.local_fs.remove_dir_all(&dst) } else { self.local_fs.remove_file(&dst) };
-                    if let Err(e) = del {
-                        return ApiReply{ status: 400, payload: json!({"success": false, "error": e.to_string()})};
-                    }
-                }
-                return match self.local_fs.rename(&src, &new) {
-                    Ok(_) => ApiReply{ status: 200, payload: json!({"success": true})},
-                    Err(e) => ApiReply{ status: 400, payload: json!({"success": false, "error": e.to_string()})},
-                };
+                return self.rename_granted_document(&tab.other_local_dir, &old, &new, &src, &dst, overwrite);
             }
             // The other local pane renames through the same move, so neither
             // pane can overwrite an entry without the confirmation the other one
