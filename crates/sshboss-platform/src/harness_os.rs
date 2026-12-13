@@ -1507,18 +1507,22 @@ mod win_imp {
     }
 
     fn find_open_dialog_hwnd(main_hwnd: isize) -> Result<isize, String> {
-        let mut search = WindowSearch {
-            pid: None,
-            prefix: "Open".to_string(),
-            exact: true,
-            found: 0,
-        };
-        // SAFETY: Searches visible top-level windows for an exact `"Open"` dialog.
-        unsafe {
-            let _ = EnumWindows(enum_windows_cb, &mut search as *mut WindowSearch as isize);
-        }
-        if search.found != 0 {
-            return Ok(search.found);
+        // WebView2/Windows versions can use either standard picker title.
+        const PICKER_TITLES: &[&str] = &["Open", "Choose File to Upload"];
+        for title in PICKER_TITLES {
+            let mut search = WindowSearch {
+                pid: None,
+                prefix: (*title).to_string(),
+                exact: true,
+                found: 0,
+            };
+            // SAFETY: The callback only reads this live stack search record.
+            unsafe {
+                let _ = EnumWindows(enum_windows_cb, &mut search as *mut WindowSearch as isize);
+            }
+            if search.found != 0 {
+                return Ok(search.found);
+            }
         }
 
         let session = UiaSession::new()?;
@@ -1526,7 +1530,7 @@ mod win_imp {
             if let Ok(items) = session.find_all(&main_root, TREE_SCOPE_DESCENDANTS) {
                 for item in items {
                     if elem_control_type(&item) == Ok("Window")
-                        && elem_name(&item).as_deref() == Ok("Open")
+                        && elem_name(&item).is_ok_and(|name| PICKER_TITLES.contains(&name.as_str()))
                     {
                         let dlg = elem_native_hwnd(&item);
                         if dlg != 0 {
@@ -1540,7 +1544,7 @@ mod win_imp {
             if let Ok(items) = session.find_all(&desktop_root, TREE_SCOPE_CHILDREN) {
                 for item in items {
                     if elem_control_type(&item) == Ok("Window")
-                        && elem_name(&item).as_deref() == Ok("Open")
+                        && elem_name(&item).is_ok_and(|name| PICKER_TITLES.contains(&name.as_str()))
                     {
                         let dlg = elem_native_hwnd(&item);
                         if dlg != 0 {
@@ -1550,14 +1554,23 @@ mod win_imp {
                 }
             }
         }
-        Err("Native Open dialog was not found".to_string())
+        Err("Native file picker was not found (expected Open or Choose File to Upload)".to_string())
     }
 
     pub(super) fn windows_uia_select_open_dialog_file(
         main_hwnd: isize,
         file_path: &str,
     ) -> Result<(), String> {
-        let dialog_hwnd = find_open_dialog_hwnd(main_hwnd)?;
+        // Opening the WebView2 file picker is asynchronous; on busy CI hosts
+        // a fixed delay before searching can expire before the dialog exists.
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let dialog_hwnd = loop {
+            match find_open_dialog_hwnd(main_hwnd) {
+                Ok(hwnd) => break hwnd,
+                Err(error) if std::time::Instant::now() >= deadline => return Err(error),
+                Err(_) => thread::sleep(Duration::from_millis(300)),
+            }
+        };
         windows_activate_window(dialog_hwnd);
         thread::sleep(Duration::from_millis(200));
         send_chord(VK_MENU, u16::from(b'N'))?;

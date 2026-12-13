@@ -1428,7 +1428,8 @@ async fn a_refused_close_leaves_the_dial_running() {
             target_path: "/srv/notes.txt".to_string(),
             staged_path: staged.join("notes.txt"),
             staged_dir: Some(staged.clone()),
-            last_mtime_ns: 0,
+
+            last_content_hash: None,
             base_remote_mtime: None,
             base_remote_etag: None,
             editor_label: "test editor".to_string(),

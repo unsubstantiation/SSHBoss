@@ -990,3 +990,23 @@ mod transfer_safety_tests {
         assert_eq!(queue.rebind_jobs(3, Arc::clone(&live_a)), 0, "a tab with no jobs re-binds nothing");
     }
 }
+
+#[tokio::test]
+async fn enqueue_and_resume_retain_wakeups_before_worker_waits() {
+    use super::*;
+    let queue = QueueManager::new(
+        tokio::sync::broadcast::channel(4).0,
+        Arc::new(sshboss_platform::NativeLocalFs::new()),
+    );
+    // Model the worker just after inspecting an empty queue, but before it
+    // creates its wait future. Prevent this test from spawning another worker.
+    queue.inner.lock().unwrap().worker_started = true;
+    queue.enqueue(None, "cleanup", "test".into(), String::new(), String::new(), 0, false,
+        QueueJob::CleanupOnly { path: PathBuf::from("unused") });
+    tokio::time::timeout(Duration::from_millis(100), queue.notify.notified())
+        .await.expect("enqueue must retain a wakeup for the worker");
+    queue.pause();
+    queue.resume();
+    tokio::time::timeout(Duration::from_millis(100), queue.notify.notified())
+        .await.expect("resume must retain a wakeup for the worker");
+}

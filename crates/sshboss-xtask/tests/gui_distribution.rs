@@ -115,10 +115,17 @@ fn test_the_native_application_is_the_only_thing_built_and_installed() {
 
     let windows =
         sshboss_xtask::read_text_lf(root.join(".github/workflows/windows-build.yml")).unwrap();
-    assert!(windows.contains("target/release/sshboss-gui.exe"));
-    let upload = &windows[windows.find("Upload the portable application").unwrap()..];
-    assert_eq!(upload.matches(".exe").count(), 1);
+    let package = windows.split("      - name: Package the portable application").nth(1).unwrap()
+        .split("\n      - name:").next().unwrap();
+    assert!(package.contains("name=\"sshboss-windows-$version.zip\""));
+    assert_eq!(package.matches("cp target/release/sshboss-gui.exe target/windows-portable/sshboss/sshboss/").count(), 1);
+    assert!(package.contains("7z a -tzip \"../release/$name\" sshboss"));
+    assert!(package.contains("path=target/release/$name"));
+    let upload = windows.split("      - name: Upload the portable application").nth(1).unwrap()
+        .split("\n      - name:").next().unwrap();
+    assert!(upload.contains("path: ${{ steps.package.outputs.path }}"));
     assert!(upload.contains("archive: false"));
+    assert!(!upload.contains(".exe"));
 
     // Also guard against duplicate top-level JS function declarations in index.html.
     let page = sshboss_xtask::read_text_lf(root.join("ui/web/index.html")).unwrap();

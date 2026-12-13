@@ -103,6 +103,13 @@ provider-specific safety contract.
 
 ## Uploads and overwrite
 
+**Console warning:** Do not use `get -delete` or `put -delete`. These commands
+use the script engine rather than the transfer queue. Source metadata is now
+checked before deletion, but this is not an atomic identity-bound delete:
+changes with identical metadata or a replacement after the check can still be
+deleted. Copy, verify, then delete manually when these risks are unacceptable.
+The new Rust changes require CI verification.
+
 A local-to-remote file move uploads first, then checks the local source's
 metadata before deleting it. A detected change or replacement leaves the source
 in place and reports an incomplete move. This is best effort, not atomic:
@@ -153,9 +160,10 @@ until it was moved onto the retained-decision contract.
   where no-clobber guarantees are required.
 - FTP/SFTP cannot safely identify an interrupted upload for deletion by
   pathname, so SSHBoss leaves it for inspection rather than deleting a file a
-  different client may have replaced. The internal script engine has a
-  separately acknowledged, racy SFTP staged-overwrite mode; the GUI queue does
-  not offer it. No standalone CLI is shipped.
+  different client may have replaced. The script engine also has an explicitly
+  enabled, racy SFTP staged-overwrite mode. The GUI queue uses staged SFTP
+  publication for approved overwrites, and synchronization asks separately for
+  staged-publish risk acceptance. No standalone CLI is shipped.
 - On WebDAV servers supporting conditional lock-null resources, new uploads can
   stage under a random locked name and attempt lock-conditional cleanup. Failed
   cleanup is retried in memory, not durably; locks can expire. Servers without

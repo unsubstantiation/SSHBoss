@@ -2,6 +2,21 @@
 
 use super::*;
 
+fn read_external_stage(path: &Path) -> Result<Vec<u8>, String> {
+    let info = gui_os::stat_extended(path).map_err(|e| format!("Staged file missing: {e}"))?;
+    if info.is_symlink || info.is_dir {
+        return Err("Staged external edit file is no longer a regular file.".to_string());
+    }
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::Read::take(file, 16 * 1024 * 1024 + 1), &mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > 16 * 1024 * 1024 {
+        return Err("Edited file exceeds the 16 MiB external editor staging limit.".to_string());
+    }
+    Ok(bytes)
+}
+
 impl CommanderService {
     pub(crate) fn handle_local_mkdir(&self, body: Value) -> ApiReply {
         let req = parse_api_request::<LocalMkdirRequest>(body);
@@ -1341,11 +1356,11 @@ impl CommanderService {
             if is_saf_path(&resolved) {
                 return api_error(400, "External desktop editors cannot open Android SAF URIs directly.");
             }
-            let info = match gui_os::stat_extended(Path::new(&resolved)) {
-                Ok(i) if !i.is_dir && !i.is_symlink => i,
+            match gui_os::stat_extended(Path::new(&resolved)) {
+                Ok(i) if !i.is_dir && !i.is_symlink => {},
                 Ok(_) => return api_error(400, "Only regular files can be opened in an external editor."),
                 Err(e) => return api_error(400, e.to_string()),
-            };
+            }
             let editor_label = match Self::spawn_safe_gui_external_editor(Path::new(&resolved)) {
                 Ok(lbl) => lbl,
                 Err(e) => return api_error(400, e),
@@ -1366,7 +1381,7 @@ impl CommanderService {
                     target_path: resolved.clone(),
                     staged_path: PathBuf::from(&resolved),
                     staged_dir: None,
-                    last_mtime_ns: info.mtime_ns,
+                    last_content_hash: None,
                     base_remote_mtime: None,
                     base_remote_etag: None,
                     editor_label: editor_label.clone(),
@@ -1445,9 +1460,6 @@ impl CommanderService {
             let _ = std::fs::remove_dir_all(&stage_dir);
             return api_error(500, format!("Cannot write staged file: {e}"));
         }
-        let initial_mtime_ns = gui_os::stat_extended(&staged_path)
-            .map(|i| i.mtime_ns)
-            .unwrap_or(0);
         let editor_label = match Self::spawn_safe_gui_external_editor(&staged_path) {
             Ok(lbl) => lbl,
             Err(e) => {
@@ -1465,7 +1477,7 @@ impl CommanderService {
                 target_path: remote_path.clone(),
                 staged_path: staged_path.clone(),
                 staged_dir: Some(stage_dir),
-                last_mtime_ns: initial_mtime_ns,
+                last_content_hash: Some(sshboss_crypto::digests::sha256_hex(&bytes)),
                 base_remote_mtime: Some(entry.mtime),
                 base_remote_etag: Some(remote_etag),
                 editor_label: editor_label.clone(),
@@ -1478,7 +1490,7 @@ impl CommanderService {
             let svc = self.clone();
             let eid = edit_id.clone();
             handle.spawn(async move {
-                for _ in 0..3600 {
+                loop {
                     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                     if closed_flag.load(std::sync::atomic::Ordering::Acquire) {
                         break;
@@ -1516,12 +1528,9 @@ impl CommanderService {
         if !edit.is_remote {
             return Ok(false);
         }
-        let info = gui_os::stat_extended(&edit.staged_path)
-            .map_err(|e| format!("Staged file missing: {e}"))?;
-        if info.is_symlink || info.is_dir {
-            return Err("Staged external edit file is no longer a regular file.".to_string());
-        }
-        if !force && info.mtime_ns == edit.last_mtime_ns {
+        let bytes = read_external_stage(&edit.staged_path)?;
+        let content_hash = sshboss_crypto::digests::sha256_hex(&bytes);
+        if !force && edit.last_content_hash.as_deref() == Some(content_hash.as_str()) {
             return Ok(false);
         }
         let Some(tid) = edit.tab_id else {
@@ -1564,10 +1573,6 @@ impl CommanderService {
                     return Err(msg);
                 }
             }
-        }
-        let bytes = std::fs::read(&edit.staged_path).map_err(|e| e.to_string())?;
-        if bytes.len() > 16 * 1024 * 1024 {
-            return Err("Edited file exceeds the 16 MiB external editor staging limit.".to_string());
         }
         let preserved_mode = existing_remote
             .as_ref()
@@ -1615,7 +1620,7 @@ impl CommanderService {
         });
         if let Ok(mut st) = self.state.lock() {
             if let Some(cur) = st.external_edits.get_mut(edit_id) {
-                cur.last_mtime_ns = info.mtime_ns;
+                cur.last_content_hash = Some(content_hash);
                 cur.base_remote_mtime = new_remote_mtime;
                 cur.base_remote_etag = Some(new_etag);
                 cur.upload_count += 1;
@@ -1688,6 +1693,16 @@ impl CommanderService {
         if is_remote && !force {
             if let Err(err) = self.sync_external_editor_by_id(edit_id, false).await {
                 return api_error(400, err);
+            }
+            let current = self.state.lock().expect("m").external_edits.get(edit_id).cloned();
+            if let Some(edit) = current {
+                let bytes = match read_external_stage(&edit.staged_path) {
+                    Ok(bytes) => bytes,
+                    Err(error) => return api_error(400, format!("Cannot verify staged edits before closing: {error}")),
+                };
+                if edit.last_content_hash.as_deref() != Some(sshboss_crypto::digests::sha256_hex(&bytes).as_str()) {
+                    return api_error(409, "The staged file changed during synchronization; it was kept. Sync again before closing.");
+                }
             }
         }
         self.handle_external_editor_close(body)

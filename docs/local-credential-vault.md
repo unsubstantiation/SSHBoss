@@ -1,15 +1,16 @@
 # Local credential vault
 
-SSHBoss's Commander UI now requires a separate local-vault password at each
-launch. The password is not saved. A random 256-bit data-encryption key remains
-in process memory only after setup/unlock; `sessions.key` stores that key
-wrapped with AES-256-GCM. The wrapping key is derived from the password with
-Argon2id (64 MiB, three iterations, one lane) and a random salt. Existing
-legacy `sessions.key` files are upgraded in place on first setup without
-changing the key used to decrypt existing saved-session passwords.
+SSHBoss's Commander UI requires a local-vault password at each launch; the
+password is not saved. Desktop uses an encrypted application container
+(`sshboss.dat`); Android and legacy file storage use `sessions.key` and
+`sessions.ini`. See [backup portability](backup-portability.md) for backend and
+restore differences. For legacy file storage, a random 256-bit data key is
+held in memory only after unlock and wrapped in `sessions.key` with AES-256-GCM.
+The password-derived wrapping key uses Argon2id (64 MiB, three iterations, one
+lane) and a random salt. Older legacy keys are upgraded without changing the
+data key.
 
-Saved session passwords continue to use SSHBoss's encrypted `sessions.ini`
-format with the random data key. The Site Manager has two separate entries,
+Saved session passwords are encrypted by the active vault. The Site Manager has two separate entries,
 both stored encrypted under that key when the "store the passwords" option is
 ticked: `User Password`, the login password for the server (terminal and
 permissions access), and `Key Password`, the passphrase that decrypts an

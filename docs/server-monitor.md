@@ -36,8 +36,8 @@ hosts call the same Rust service routes:
    timeout** (1–60 seconds, default 10, applied when the monitor opens a saved
    site), **Outage threshold** (1–100 consecutive failed polls, default 3),
    outage/recovery notices, and an optional outage beep with a 0–600 second
-   cooldown. Settings are validated by the service and saved in `monitor.json`
-   on the device running the backend.
+   cooldown. Settings are validated by the service and saved on the device
+   running the backend, in the credential container or legacy `monitor.json`.
 4. Use **Pause** to stop all polling without disconnecting SSH. Each card also
    has **Pause/Resume**, **Configure** and **Remove**. Configure toggles
    built-in metrics and edits up to eight custom metrics for that server. It

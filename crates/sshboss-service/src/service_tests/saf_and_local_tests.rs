@@ -1346,9 +1346,8 @@ async fn drop_batch_isolation_saf_source_uri_and_external_editor_close_and_teard
     std::fs::create_dir_all(&ext1_dir).unwrap();
     let ext1_file = ext1_dir.join("run.sh");
     std::fs::write(&ext1_file, b"#!/bin/sh\necho old\n").unwrap();
-    let initial_ns = gui_os::stat_extended(&ext1_file).unwrap().mtime_ns;
     std::fs::write(&ext1_file, b"#!/bin/sh\necho final-edit\n").unwrap();
-    // Ensure mtime_ns differs even on coarse filesystems.
+    // Even an unchanged timestamp must not hide changed staged contents.
     svc.state.lock().unwrap().external_edits.insert(
         "edit-1".to_string(),
         ExternalEditSession {
@@ -1358,7 +1357,8 @@ async fn drop_batch_isolation_saf_source_uri_and_external_editor_close_and_teard
             target_path: "/run.sh".to_string(),
             staged_path: ext1_file.clone(),
             staged_dir: Some(ext1_dir.clone()),
-            last_mtime_ns: initial_ns.saturating_sub(1_000_000_000),
+
+            last_content_hash: Some(sshboss_crypto::digests::sha256_hex(b"#!/bin/sh\necho old\n")),
             base_remote_mtime: Some(0),
             base_remote_etag: Some(MockSession::ETAG.into()),
             editor_label: "nvim".to_string(),
@@ -1392,7 +1392,8 @@ async fn drop_batch_isolation_saf_source_uri_and_external_editor_close_and_teard
             target_path: "/run.sh".to_string(),
             staged_path: ext2_file.clone(),
             staged_dir: Some(ext2_dir.clone()),
-            last_mtime_ns: 1,
+
+            last_content_hash: None,
             base_remote_mtime: Some(100),
             base_remote_etag: None,
             editor_label: "nvim".to_string(),
@@ -1438,7 +1439,8 @@ async fn drop_batch_isolation_saf_source_uri_and_external_editor_close_and_teard
                 target_path: "/secret.txt".to_string(),
                 staged_path: ext3_dir.join("secret.txt"),
                 staged_dir: Some(ext3_dir.clone()),
-                last_mtime_ns: 1,
+
+                last_content_hash: None,
                 base_remote_mtime: Some(0),
                 base_remote_etag: None,
                 editor_label: "nvim".to_string(),
@@ -1456,7 +1458,8 @@ async fn drop_batch_isolation_saf_source_uri_and_external_editor_close_and_teard
                 target_path: local_dir.join("dup.txt").to_string_lossy().into_owned(),
                 staged_path: ext4_dir.join("vault.txt"),
                 staged_dir: Some(ext4_dir.clone()),
-                last_mtime_ns: 1,
+
+                last_content_hash: None,
                 base_remote_mtime: None,
                 base_remote_etag: None,
                 editor_label: "nvim".to_string(),

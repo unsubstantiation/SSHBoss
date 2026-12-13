@@ -35,6 +35,35 @@ pub(super) fn run_fixture_backup_setup(cdp: &mut CdpSession, ctx: &PhaseContext<
     Ok(json!({ "root": root, "backupFixture": true }))
 }
 
+// Keep fixture staging bounded per DevTools evaluation. On slow emulators a
+// single promise containing hundreds of encrypted container writes can hold a
+// CDP request open for minutes. Every import still completes and is checked.
+fn stage_interruption_keys(cdp: &mut CdpSession, full: bool, count: usize) -> Result<(), String> {
+    let (name_prefix, key_prefix) = if full {
+        ("full-interrupt-fixture-", "test-only-full-")
+    } else {
+        ("interrupt-fixture-", "test-only-")
+    };
+    for start in (0..count).step_by(10) {
+        let end = (start + 10).min(count);
+        let expression = format!(r#"(async () => {{
+            for (let i = {start}; i < {end}; i++) {{
+                const staged = await window.SSHBossTransport.request('POST', '/api/vault/keys/import', {{
+                    name: '{name_prefix}' + i,
+                    private_key: '{key_prefix}' + i + {padding},
+                }});
+                if (!staged.success || !staged.reference?.startsWith('vaultkey://')) {{
+                    throw new Error('Cannot stage interruption key ' + i);
+                }}
+            }}
+            return true;
+        }})()"#, padding = if full { "''" } else { "'-' + 'x'.repeat(4096)" });
+        cdp.evaluate(&expression)
+            .map_err(|error| format!("Staging {name_prefix} keys {start}..{end}: {error}"))?;
+    }
+    Ok(())
+}
+
 pub(super) fn run_fixture_interruption_export(cdp: &mut CdpSession) -> Result<Value, String> {
     invoke_ok(
         cdp,
@@ -42,19 +71,7 @@ pub(super) fn run_fixture_interruption_export(cdp: &mut CdpSession) -> Result<Va
         "/api/vault/unlock",
         json!({ "password": "different destination vault password" }),
     )?;
-    // Batch the 100 + 500 synthetic key imports inside WebView IPC so fixture
-    // staging completes in two CDP evaluations rather than 600 round trips.
-    cdp.evaluate(
-        "(async () => {\n\
-           for (let i = 0; i < 100; i++) {\n\
-             await window.SSHBossTransport.request('POST', '/api/vault/keys/import', {\n\
-               name: 'interrupt-fixture-' + i,\n\
-               private_key: 'test-only-' + i + '-' + 'x'.repeat(4096),\n\
-             });\n\
-           }\n\
-           return true;\n\
-         })()",
-    )?;
+    stage_interruption_keys(cdp, false, 100)?;
     invoke_ok(
         cdp,
         "POST",
@@ -87,20 +104,7 @@ pub(super) fn run_fixture_interruption_export(cdp: &mut CdpSession) -> Result<Va
         return Err("Cannot export interruption fixture".to_string());
     };
 
-    cdp.evaluate(
-        "(async () => {\n\
-           for (let i = 0; i < 500; i++) {\n\
-             const staged = await window.SSHBossTransport.request('POST', '/api/vault/keys/import', {\n\
-               name: 'full-interrupt-fixture-' + i,\n\
-               private_key: 'test-only-full-' + i,\n\
-             });\n\
-             if (!staged.success || !staged.reference?.startsWith('vaultkey://')) {\n\
-               throw new Error('Cannot stage full interruption key ' + i);\n\
-             }\n\
-           }\n\
-           return true;\n\
-         })()",
-    )?;
+    stage_interruption_keys(cdp, true, 500)?;
 
     let full = invoke_ok(
         cdp,

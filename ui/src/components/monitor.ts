@@ -84,6 +84,7 @@ export class ServerMonitor {
   private generation = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private document: MonitorSettingsDocument = defaultDocument();
+  private settingsLoaded = false;
   private settingsOpen = false;
   private backendError = '';
   private search = '';
@@ -367,12 +368,14 @@ export class ServerMonitor {
   }
 
   private async loadSettings(): Promise<void> {
+    this.settingsLoaded = false;
     try {
       const reply = await this.options.transport.get<MonitorSettingsResponse>('/api/monitor/settings');
-      if (!reply?.success || !reply.document) return;
+      if (!reply?.success || !reply.document) throw new Error(this.t('The monitoring request failed.'));
       this.document = { ...defaultDocument(), ...reply.document,
         settings: { ...defaultDocument().settings, ...reply.document.settings },
         hosts: reply.document.hosts ?? {} };
+      this.settingsLoaded = true;
       this.interval = this.document.settings.interval_secs;
       this.timeout = this.document.settings.poll_timeout_secs;
       this.connectTimeout = this.document.settings.connect_timeout_secs;
@@ -386,6 +389,7 @@ export class ServerMonitor {
 
   private async saveDocument(next: MonitorSettingsDocument): Promise<boolean> {
     try {
+      if (!this.settingsLoaded) throw new Error(this.t('The monitoring request failed.'));
       const reply = await this.options.transport.post<MonitorSettingsResponse>('/api/monitor/settings', next);
       if (!reply?.success || !reply.document) throw new Error(this.t('The monitoring request failed.'));
       this.document = reply.document;
