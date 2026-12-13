@@ -362,7 +362,7 @@ fn run(args: &[String]) -> i32 {
             }
             match std::env::var("SOURCE_DATE_EPOCH") {
                 Ok(epoch) => match ui_build::resolve_build_stamp(Some(&epoch)) {
-                    Ok(stamp) => { println!("{}", &stamp[1..]); 0 }
+                    Ok(stamp) => { println!("{stamp}"); 0 }
                     Err(error) => { eprintln!("{error}"); 1 }
                 },
                 Err(_) => { eprintln!("SOURCE_DATE_EPOCH must be set"); 1 }

@@ -298,11 +298,14 @@ fn test_build_artifacts_are_uploaded_as_single_files() {
         assert!(workflow.contains("cargo xtask artifact-version"));
     }
     let script = sshboss_xtask::read_text_lf(root.join(".github/scripts/debian-portable-build.sh")).unwrap();
-    assert!(script.contains("target/portable-linux/sshboss/sshboss"));
+    assert!(script.contains("bundle=\"target/portable-linux/sshboss\""));
     assert!(script.contains("unzip -q"));
-    assert!(script.contains("$dir/sshboss/sshboss/sshboss-gui"));
+    assert!(script.contains("$dir/sshboss/sshboss-gui\" --in-place"));
+    assert!(script.contains("test ! -e \"$dir/sshboss/sshboss\""));
     let windows = sshboss_xtask::read_text_lf(root.join(".github/workflows/windows-build.yml")).unwrap();
-    assert!(windows.contains("target/windows-portable/sshboss/sshboss"));
+    assert!(windows.contains("cp target/release/sshboss-gui.exe target/windows-portable/sshboss/"));
+    assert!(windows.contains("test -f target/windows-portable-check/sshboss/sshboss-gui.exe"));
+    assert!(windows.contains("test ! -e target/windows-portable-check/sshboss/sshboss"));
     let debian =
         sshboss_xtask::read_text_lf(root.join(".github/workflows/debian-build.yml")).unwrap();
     assert!(debian.contains("cargo xtask check-deb-contents"));
@@ -1263,4 +1266,15 @@ fn kdrive_workflows_use_the_same_fixture_scripts() {
             assert!(text.contains(&format!("run: bash {path}")), "{workflow} must use {path}");
         }
     }
+}
+
+#[test]
+fn artifact_version_matches_the_frontend_stamp() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_sshboss-xtask"))
+        .arg("artifact-version")
+        .env("SOURCE_DATE_EPOCH", "1794768300")
+        .output().expect("run artifact-version");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), "26-11-15-09");
+    assert_eq!(sshboss_xtask::ui_build::resolve_build_stamp(Some("1794768300")).unwrap(), "26-11-15-09");
 }

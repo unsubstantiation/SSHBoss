@@ -35,7 +35,7 @@ const FORBIDDEN_FALLBACK_FONTS: &[&str] = &[
 const PAGE_SCRIPT_ANCHOR: &str = "  <script>\n  // Catalog data is generated";
 
 /// Format a positive Unix epoch timestamp as the in-app Alaska Standard Time
-/// (`UTC-9`, fixed year-round) stamp `VYYYY-MM-DD-HH-MM`.
+/// (`UTC-9`, fixed year-round) stamp `YY-MM-DD-HH`.
 pub fn build_stamp_from_epoch(seconds: i64) -> Result<String, String> {
     if seconds <= 0 {
         return Err(format!(
@@ -46,7 +46,6 @@ pub fn build_stamp_from_epoch(seconds: i64) -> Result<String, String> {
     let days = akst_secs.div_euclid(86_400);
     let sec_of_day = akst_secs.rem_euclid(86_400);
     let hour = sec_of_day / 3600;
-    let minute = (sec_of_day % 3600) / 60;
 
     // Civil date from days since 1970-01-01 (Howard Hinnant's proleptic Gregorian algorithm).
     let z = days + 719_468;
@@ -60,7 +59,7 @@ pub fn build_stamp_from_epoch(seconds: i64) -> Result<String, String> {
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = if month <= 2 { y + 1 } else { y };
 
-    Ok(format!("V{year:04}-{month:02}-{day:02}-{hour:02}-{minute:02}"))
+    Ok(format!("{:02}-{month:02}-{day:02}-{hour:02}", year.rem_euclid(100)))
 }
 
 pub fn resolve_build_stamp(configured: Option<&str>) -> Result<String, String> {
@@ -528,19 +527,19 @@ mod tests {
         // 1970-01-01T09:00:00Z == 1970-01-01T00:00 AKST
         assert_eq!(
             resolve_build_stamp(Some("32400")).unwrap(),
-            "V1970-01-01-00-00"
+            "70-01-01-00"
         );
         // 1970-01-01T00:00:01Z == 1969-12-31T15:00 AKST
-        assert_eq!(resolve_build_stamp(Some("1")).unwrap(), "V1969-12-31-15-00");
+        assert_eq!(resolve_build_stamp(Some("1")).unwrap(), "69-12-31-15");
         // Leap day: 2024-03-01T05:30:00Z (1709271000) == 2024-02-29T20:30 AKST
         assert_eq!(
             resolve_build_stamp(Some("1709271000")).unwrap(),
-            "V2024-02-29-20-30"
+            "24-02-29-20"
         );
         // 2026-11-15T18:45:00Z (1794768300) == 2026-11-15T09:45 AKST
         assert_eq!(
             resolve_build_stamp(Some("1794768300")).unwrap(),
-            "V2026-11-15-09-45"
+            "26-11-15-09"
         );
         for bad in ["", "0", "-5", "17.5", "17x", "+100"] {
             assert!(
@@ -548,7 +547,9 @@ mod tests {
                 "expected {bad:?} to be rejected"
             );
         }
-        assert!(resolve_build_stamp(None).unwrap().starts_with("V20"));
+        assert_eq!(resolve_build_stamp(Some("1794765600")).unwrap(), resolve_build_stamp(Some("1794769199")).unwrap());
+        assert_ne!(resolve_build_stamp(Some("1794769199")).unwrap(), resolve_build_stamp(Some("1794769200")).unwrap());
+        assert_eq!(resolve_build_stamp(None).unwrap().len(), 11);
     }
 
     #[test]
@@ -583,20 +584,20 @@ mod tests {
         let localized_html = crate::translations::gui_page(&gui_catalogs, &raw_html).unwrap();
         let assembled = assemble_dist_html(
             &localized_html,
-            "V2026-12-06-00-00",
+            "26-12-06-00",
             "window.SSHBossCore = {};",
             "window.SSHBossEditor = {};",
         )
         .expect("real source page must assemble");
 
-        assert!(assembled.contains("window.SSHBossBuildVersion = \"V2026-12-06-00-00\";"));
+        assert!(assembled.contains("window.SSHBossBuildVersion = \"26-12-06-00\";"));
         assert!(assembled.contains("window.SSHBossCore = {};"));
         assert!(assembled.contains("window.SSHBossEditor = {};"));
         assert!(assembled.contains("\"Site Manager\""));
 
         assert!(assemble_dist_html(
             &raw_html,
-            "V2026-12-06-00-00",
+            "26-12-06-00",
             "const bad = '</ScRiPt>';",
             "",
         )

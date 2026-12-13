@@ -20,7 +20,7 @@ fi
 
 # Both the archive and the app use the same commit-derived AKST build stamp.
 version=$(cargo xtask artifact-version)
-bundle="target/portable-linux/sshboss/sshboss"
+bundle="target/portable-linux/sshboss"
 rm -rf target/portable-linux
 mkdir -p "$bundle"
 install -m 0755 packaging/linux/sshboss-gui "$bundle/sshboss-gui"
@@ -36,5 +36,9 @@ runuser -u nobody -- env HOME=/tmp TMPDIR=/tmp RUNNER_TEMP=/tmp WEBKIT_DISABLE_S
     dir=$(mktemp -d /tmp/sshboss-bundle-smoke.XXXXXXXX)
     trap "rm -rf \"\$dir\"" EXIT
     unzip -q "$1" -d "$dir"
-    "$2" desktop-container-gui-smoke "$dir/sshboss/sshboss/sshboss-gui" --in-place
+    test -f "$dir/sshboss/sshboss-gui"
+    test -f "$dir/sshboss/sshboss-gui.bin"
+    test "$(find "$dir" -type f | wc -l)" -eq 2
+    test ! -e "$dir/sshboss/sshboss"
+    "$2" desktop-container-gui-smoke "$dir/sshboss/sshboss-gui" --in-place
   ' sh "$archive" "$(pwd)/target/debug/sshboss-xtask"

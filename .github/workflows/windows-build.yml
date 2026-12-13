@@ -183,10 +183,17 @@ jobs:
           }
           version=$(cargo xtask artifact-version)
           name="sshboss-windows-$version.zip"
-          mkdir -p target/windows-portable/sshboss/sshboss
-          cp target/release/sshboss-gui.exe target/windows-portable/sshboss/sshboss/
+          rm -rf target/windows-portable
+          mkdir -p target/windows-portable/sshboss
+          cp target/release/sshboss-gui.exe target/windows-portable/sshboss/
           rm -f "target/release/$name"
           (cd target/windows-portable && 7z a -tzip "../release/$name" sshboss)
+          rm -rf target/windows-portable-check
+          7z x -y "target/release/$name" -otarget/windows-portable-check >/dev/null
+          test -f target/windows-portable-check/sshboss/sshboss-gui.exe
+          test "$(find target/windows-portable-check -type f | wc -l)" -eq 1
+          test ! -e target/windows-portable-check/sshboss/sshboss
+          rm -rf target/windows-portable-check
           echo "path=target/release/$name" >> "$GITHUB_OUTPUT"
 
       - name: Upload the portable application

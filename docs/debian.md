@@ -3,8 +3,8 @@
 **The native application is experimental and not ready for production transfers.**
 See [transfer safety](transfer-safety.md).
 
-The portable Linux download is `sshboss-debian-YYYY-MM-DD-HH-MM.zip`. Extract it to a
-writable, trusted folder and start **`sshboss/sshboss/sshboss-gui`**; keep `sshboss-gui.bin`
+The portable Linux download is `sshboss-debian-YY-MM-DD-HH.zip`. Extract it to a
+writable, trusted folder and start **`sshboss/sshboss-gui`**; keep `sshboss-gui.bin`
 beside it. The launcher checks the native executable's shared libraries and,
 when a desktop dialog tool is available, explains missing dependencies before
 starting. If no supported dialog or notification tool is installed, errors go

@@ -6720,9 +6720,31 @@
    * Modal and keyboard plumbing                                        *
    * ------------------------------------------------------------------ */
 
+  // Android WebView can leave the layout viewport unchanged behind the IME.
+  // Follow the visible area so ordinary dialogs remain reachable above it.
+  function updateDialogViewport() {
+    const viewport = window.visualViewport;
+    if (!viewport || viewport.width <= 0 || viewport.height <= 0) return;
+    const style = document.documentElement.style;
+    style.setProperty('--dialog-viewport-left', viewport.offsetLeft + 'px');
+    style.setProperty('--dialog-viewport-top', viewport.offsetTop + 'px');
+    style.setProperty('--dialog-viewport-width', viewport.width + 'px');
+    style.setProperty('--dialog-viewport-height', viewport.height + 'px');
+  }
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', updateDialogViewport);
+    window.visualViewport.addEventListener('scroll', updateDialogViewport);
+    updateDialogViewport();
+  }
+
   function openModal(id) {
     const el = $(id);
     if (!el) return;
+    // A child dialog may occur earlier in the document than its parent.
+    // Stack by opening order, not DOM order or fixed per-dialog priorities.
+    const others = Array.from(document.querySelectorAll('.modal-overlay.open')).filter(node => node !== el);
+    const top = others.reduce((n, node) => Math.max(n, Number(node.style.zIndex) || 1000), 999);
+    el.style.zIndex = String(top + 1);
     el.classList.add('open');
     if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex', '-1');
     if (!el.contains(document.activeElement) && typeof el.focus === 'function') {
@@ -6737,7 +6759,7 @@
     window.SSHBossCore.createActionCenter({ doc: document, t, openModal, closeModal, closeMenus }));
 
   function showHelp() {
-    // The build stamps its Alaska Standard Time version (VYYYY-MM-DD-HH-MM)
+    // The build stamps its Alaska Standard Time version (YY-MM-DD-HH)
     // into the page; a page served without that stamp shows no version line
     // rather than inventing one.
     const stampLine = $('buildVersion');

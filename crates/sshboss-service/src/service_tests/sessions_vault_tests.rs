@@ -1965,18 +1965,22 @@ async fn live_sftp_restored_interchange_authenticates_across_backends() {
         }
         let key = source.dispatch(request("POST", "/api/vault/keys/import", json!({"name":"test", "private_key":private})));
         assert_eq!(key.status, 200, "{}", key.payload);
-        let saved = source.dispatch(request("POST", "/api/sessions/save", json!({"name":"portable", "session":{"protocol":"sftp", "host":"127.0.0.1", "port":port, "username":"testuser", "keyfile":key.payload["reference"]}})));
+        let former_folder = source_cfg.path().join("former-local-folder");
+        std::fs::create_dir(&former_folder).unwrap();
+        let saved = source.dispatch(request("POST", "/api/sessions/save", json!({"name":"portable", "session":{"protocol":"sftp", "host":"127.0.0.1", "port":port, "username":"testuser", "keyfile":key.payload["reference"], "local_dir":former_folder}})));
         assert_eq!(saved.status, 200, "{}", saved.payload);
         let backup = source.dispatch(request("POST", "/api/vault/export", json!({"password":"backup password"})));
         assert_eq!(backup.status, 200, "{}", backup.payload);
         let imported = target.dispatch(request("POST", "/api/vault/import", json!({"password":"backup password", "data_base64":backup.payload["data_base64"]})));
         assert_eq!(imported.status, 200, "{}", imported.payload);
+        std::fs::remove_dir(&former_folder).unwrap();
         drop(target);
         let target = make(target_cfg.path(), target_app.path(), !desktop_source);
         let unlock = target.dispatch(request("POST", "/api/vault/unlock", json!({"password":"local vault password"})));
         assert_eq!(unlock.status, 200, "{}", unlock.payload);
         let opened = target.dispatch_async(request("POST", "/api/tabs/open", json!({"site_name":"portable"}))).await;
         assert_eq!(opened.status, 409, "{}", opened.payload);
+        assert!(opened.payload["warning"].as_str().unwrap_or("").contains("saved folder was not changed"));
         let challenge = &opened.payload["challenge"];
         let connected = target.dispatch_async(request("POST", "/api/tabs/verify", json!({"tab":challenge["tab"], "role":"destination", "fingerprint":challenge["fingerprint"], "remember":false}))).await;
         assert_eq!(connected.status, 200, "{}", connected.payload);
@@ -3675,4 +3679,29 @@ fn unreadable_preferences_are_not_silently_replaced_on_save() {
     let script = svc.mutate_custom_install_script("mosh", &json!({"script":"echo test"}));
     assert!(script.is_err());
     assert_eq!(std::fs::read(path).unwrap(), b"{broken preferences");
+}
+
+#[tokio::test]
+async fn saved_remote_session_with_missing_local_folder_uses_default_without_changing_store() {
+    let root = tempfile::tempdir().unwrap();
+    let local = root.path().join("old-device-folder");
+    std::fs::create_dir(&local).unwrap();
+    let svc = CommanderService::new(root.path().join("config"), Arc::new(NativeLocalFs::new()));
+    unlock_for_test(&svc);
+    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
+    let saved = svc.dispatch(request("/api/sessions/save", json!({"name":"portable path", "session":{
+        "protocol":"ftp", "host":"127.0.0.1", "port":1, "username":"test", "local_dir":local
+    }})));
+    assert_eq!(saved.status, 200, "{}", saved.payload);
+    std::fs::remove_dir(&local).unwrap();
+    let local_path = local.to_string_lossy().into_owned();
+    let opened = svc.dispatch_async(request("/api/tabs/open", json!({"site_name":"portable path", "session":{"local_dir":local_path}, "connect_timeout":1}))).await;
+    assert!(opened.payload["warning"].as_str().unwrap_or("").contains("saved folder was not changed"), "{}", opened.payload);
+    assert!(!opened.payload["error"].as_str().unwrap_or("").contains("local_dir does not exist"), "{}", opened.payload);
+    let store = SessionStore::load_from_dir(&svc.config_root(), svc.secret_vault.as_ref()).unwrap();
+    assert_eq!(store.find("portable path").unwrap().local_directory, local_path);
+    let other = root.path().join("explicit-missing");
+    let refused = svc.dispatch_async(request("/api/tabs/open", json!({"site_name":"portable path", "session":{"local_dir":other}}))).await;
+    assert_eq!(refused.status, 400);
+    assert!(refused.payload["error"].as_str().unwrap_or("").contains("local_dir"));
 }

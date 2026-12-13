@@ -2417,7 +2417,7 @@ async fn force_close_waits_for_an_active_external_editor_operation() {
         target_path: "/file".into(), staged_path: path.clone(), staged_dir: Some(stage.clone()),
         last_content_hash: None, base_remote_mtime: None, base_remote_etag: None,
         editor_label: "test".into(), upload_count: 0, last_error: None,
-        closed: Arc::new(AtomicBool::new(false)), operation_lock: Arc::clone(&lock),
+        closed: Arc::new(std::sync::atomic::AtomicBool::new(false)), operation_lock: Arc::clone(&lock),
     });
     let held = lock.lock().await;
     let sync_close = svc.handle_external_editor_close(json!({"id": "active", "force": true}));

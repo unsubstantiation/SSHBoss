@@ -82,9 +82,9 @@ files; keep the vault with the executable, and back it up separately. The
 application never changes that directory's permissions: do not use one writable
 by untrusted users or run as administrator to bypass a permissions error. Other
 integration and temporary files use the normal user configuration directory.
-Windows CI provides `sshboss-windows-YYYY-MM-DD-HH-MM.zip`; Linux CI provides
-`sshboss-debian-YYYY-MM-DD-HH-MM.zip`. Extract either to a trusted writable
-folder. The application is inside `sshboss/sshboss/`; on Linux start
+Windows CI provides `sshboss-windows-YY-MM-DD-HH.zip`; Linux CI provides
+`sshboss-debian-YY-MM-DD-HH.zip`. Extract either to a trusted writable
+folder. The application is inside `sshboss/`; on Linux start
 `sshboss-gui`, keeping `sshboss-gui.bin` beside it. The launcher reports
 missing shared libraries through a desktop dialog when available, or stderr
 otherwise. Older published single-file releases do not include the launcher.
@@ -116,7 +116,7 @@ trusted because it is the executable's application directory. Explicit `--prefix
 and `--destdir` flags still stage; system-owned locations such as `/usr/bin` are not
 supported for normal vault use — use the portable executable in a writable
 folder ([Debian notes](docs/debian.md)). The app's version is a build stamp,
-`VYYYY-MM-DD-HH-MM` in AKST, not a release counter
+`YY-MM-DD-HH` in AKST, not a release counter
 ([docs/versioning.md](docs/versioning.md)).
 
 ## Android
