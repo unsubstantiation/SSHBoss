@@ -20,11 +20,8 @@ pub const MAX_CUSTOM_INSTALL_SCRIPT_BYTES: usize = 64 * 1024;
 pub const INSTALL_SCRIPT_TARGETS: &[&str] = &[
     "mosh",
     "rdp",
-    "vnc",
-    "spice",
     "x2go",
     "x2go_xfce",
-    "x11",
 ];
 
 /// Maps a target or protocol alias to its canonical installer script key.
@@ -32,11 +29,8 @@ pub fn canonical_install_script_target(raw: &str) -> Option<&'static str> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "mosh" => Some("mosh"),
         "rdp" | "xrdp" => Some("rdp"),
-        "vnc" | "tigervnc" => Some("vnc"),
-        "spice" => Some("spice"),
         "x2go" => Some("x2go"),
         "x2go_xfce" | "x2go-xfce" | "xfce" => Some("x2go_xfce"),
-        "x11" | "x11-forwarding" | "ssh-x11" => Some("x11"),
         _ => None,
     }
 }
@@ -46,11 +40,8 @@ pub fn default_install_script_for_target(target: &str) -> Option<String> {
     match canonical_install_script_target(target)? {
         "mosh" => Some(sshboss_proto::mosh::mosh_install_script()),
         "rdp" => Some(install_script_for_kind(RemoteDesktopKind::Rdp)),
-        "vnc" => Some(install_script_for_kind(RemoteDesktopKind::Vnc)),
-        "spice" => Some(install_script_for_kind(RemoteDesktopKind::Spice)),
         "x2go" => Some(install_script_for_kind(RemoteDesktopKind::X2Go)),
         "x2go_xfce" => Some(x2go_xfce_install_script().to_string()),
-        "x11" => Some(install_script_for_kind(RemoteDesktopKind::X11)),
         _ => None,
     }
 }

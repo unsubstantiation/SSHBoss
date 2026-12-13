@@ -816,8 +816,8 @@ impl ScriptInterpreter {
         }
 
         // Remote desktop schemes do not open a file tree — they produce a viewer
-        // ticket (xfreerdp / vncviewer / remote-viewer / waypipe)
-        // or a .rdp/.vv file when no viewer is installed / in headless mode.
+        // ticket (xfreerdp)
+        // or a .rdp file when no viewer is installed / in headless mode.
         if is_desktop_scheme(spec.session.protocol) {
             return self.open_desktop_slot_from_spec(spec).await;
         }
@@ -1160,14 +1160,12 @@ impl ScriptInterpreter {
             }
         } else {
             // No SSH session to probe — fall back to lightweight TCP probe when direct
-            // (non-tunneled) RDP/VNC/SPICE. If the port is not listening we treat it as
+            // (non-tunneled) RDP. If the port is not listening we treat it as
             // "not available" and surface the installer script for manual use.
             if !tunneled
                 && matches!(
                     kind,
                     sshboss_proto::remote_desktop::RemoteDesktopKind::Rdp
-                        | sshboss_proto::remote_desktop::RemoteDesktopKind::Vnc
-                        | sshboss_proto::remote_desktop::RemoteDesktopKind::Spice
                 )
             {
                 let tcp_available = sshboss_proto::remote_desktop::check_tcp_availability(&spec.session.host, port).await;
@@ -1224,7 +1222,7 @@ impl ScriptInterpreter {
             }
         }
 
-        let proto_ticket = ticket_from_config(&cfg, kind, &target, tunneled, None, None);
+        let proto_ticket = ticket_from_config(&cfg, kind, &target, tunneled, None);
 
         let ticket = DesktopTicket {
             kind: proto_ticket.kind.clone(),
@@ -1235,9 +1233,6 @@ impl ScriptInterpreter {
             file_extension: proto_ticket.file_extension.clone(),
             tunneled: proto_ticket.tunneled,
             local_endpoint: proto_ticket.local_endpoint.clone(),
-            // The script engine opens no tunnel relay, so it never has a
-            // second forwarded port to name.
-            local_tls_endpoint: proto_ticket.local_tls_endpoint.clone(),
         };
 
         // A server-mode run has no client to show a viewer, so it asks for a file

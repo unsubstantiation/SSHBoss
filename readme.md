@@ -9,7 +9,7 @@ service. The **native GUI is not ready for production transfers**.
 The Commander provides local and remote panes, saved sites, a transfer queue,
 synchronization, editing and an SSH terminal. A multi-server monitor provides
 Linux telemetry over SSH ([monitor limitations](docs/server-monitor.md)).
-External RDP/VNC/SPICE launch and the built-in X2Go viewer are experimental;
+External RDP launch and the built-in X2Go viewer are experimental;
 real-server interoperability remains unverified.
 
 Use **Actions** in the top bar (or Ctrl+Shift+P outside input fields and the

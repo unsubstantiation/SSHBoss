@@ -441,15 +441,12 @@ test('all native targets expose the shared feature contract and report only inst
   assert.equal(hostCapabilities({ host: fakeDesktop }).foregroundTransfers, false);
 });
 
-test('Android desktop viewer URIs allow direct RDP/VNC/SPICE targets and reject unsupported or unsafe targets', () => {
+test('Android desktop viewer URIs allow direct RDP targets and reject unsupported or unsafe targets', () => {
   assert.equal(androidDesktopViewerUri('rdp', 'desktop.example:3389'), 'rdp://desktop.example:3389');
-  assert.equal(androidDesktopViewerUri('vnc', 'desktop.example:5900'), 'vnc://desktop.example:5900');
-  assert.equal(androidDesktopViewerUri('spice', 'desktop.example:5900'), 'spice://desktop.example:5900');
   assert.equal(androidDesktopViewerUri('x2go', 'desktop.example:22'), null);
   assert.equal(androidDesktopViewerUri('toString', 'desktop.example:3389'), null);
   assert.equal(androidDesktopViewerUri('rdp', 'desktop.example:3389', true), null);
   assert.equal(androidDesktopViewerUri('rdp', '127.0.0.1:41234', true), 'rdp://127.0.0.1:41234');
-  assert.equal(androidDesktopViewerUri('vnc', '127.0.0.1:45900', true), 'vnc://127.0.0.1:45900');
   assert.equal(androidDesktopViewerUri('rdp', '127.0.0.1', true), null);
   assert.equal(androidDesktopViewerUri('rdp', 'user:secret@desktop.example:3389'), null);
   assert.equal(androidDesktopViewerUri('rdp', 'desktop.example/path'), null);
@@ -465,14 +462,10 @@ test('Android external URI dispatch allows supported viewers and rejects unsafe 
     },
   };
   assert.equal(await openExternalUri('rdp://server.example:3389', { invoker }), true);
-  assert.equal(await openExternalUri('vnc://server.example:5900', { invoker }), true);
-  assert.equal(await openExternalUri('spice://server.example:5900', { invoker }), true);
   assert.equal(await openExternalUri('https://example.com/help?topic=rdp#details', { invoker }), true);
-  assert.deepEqual(calls.map((call) => call.command), Array(4).fill('sshboss_open_external_uri'));
+  assert.deepEqual(calls.map((call) => call.command), Array(2).fill('sshboss_open_external_uri'));
   assert.deepEqual(calls.map((call) => call.payload.uri), [
     'rdp://server.example:3389',
-    'vnc://server.example:5900',
-    'spice://server.example:5900',
     'https://example.com/help?topic=rdp#details',
   ]);
 
@@ -480,13 +473,13 @@ test('Android external URI dispatch allows supported viewers and rejects unsafe 
   assert.equal(await openExternalUri('rdp://user:password@server.example:3389', { invoker }), false);
   assert.equal(await openExternalUri('rdp:///missing-host', { invoker }), false);
   for (const unsafe of [
-    'rdp://server.example/path', 'vnc://server.example/?password=secret',
-    'spice://server.example/#fragment', 'rdp://server.example/?',
-    'vnc://server.example/%2F', 'rdp://server.example/with space',
+    'rdp://server.example/path', 'rdp://server.example/?password=secret',
+    'rdp://server.example/#fragment', 'rdp://server.example/?',
+    'rdp://server.example/%2F', 'rdp://server.example/with space',
     'https://example.com/with\\backslash',
   ]) assert.equal(await openExternalUri(unsafe, { invoker }), false, unsafe);
   assert.equal(await openExternalUri('rdp://server.example:3389', { invoker: null }), false);
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 2);
 });
 
 test('the SAF picker degrades to null where no shell can open one', async () => {

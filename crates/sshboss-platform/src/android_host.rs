@@ -78,9 +78,9 @@ fn replace_private_file(temp_path: &Path, target_path: &Path) -> Result<(), Plat
 // ---------------------------------------------------------------------------
 
 /// Validates an external URI before passing it to Android's `ACTION_VIEW`
-/// resolver. Allows only `http`, `https`, `rdp`, `vnc`, and `spice` without
+/// resolver. Allows only `http`, `https`, and `rdp` without
 /// embedded credentials, whitespace, control characters, or backslashes;
-/// remote-desktop viewer schemes (`rdp`, `vnc`, `spice`) are restricted to
+/// the remote-desktop viewer scheme (`rdp`) is restricted to
 /// authority-only targets so no path, query, or fragment can inject viewer
 /// options or credentials.
 pub fn validate_external_uri(raw: &str) -> Result<(), PlatformError> {
@@ -100,7 +100,7 @@ pub fn validate_external_uri(raw: &str) -> Result<(), PlatformError> {
         return Err(invalid());
     };
     let scheme = scheme_raw.to_ascii_lowercase();
-    let is_viewer = matches!(scheme.as_str(), "rdp" | "vnc" | "spice");
+    let is_viewer = matches!(scheme.as_str(), "rdp");
     let is_web = matches!(scheme.as_str(), "http" | "https");
     if !is_viewer && !is_web {
         return Err(invalid());
@@ -1439,8 +1439,6 @@ mod tests {
             "http://example.com:8080/",
             "rdp://desktop.example.com:3389",
             "rdp://desktop.example.com/",
-            "vnc://[::1]:5900",
-            "spice://10.0.0.5:5901",
         ] {
             assert!(
                 validate_external_uri(allowed).is_ok(),
@@ -1453,8 +1451,6 @@ mod tests {
             "file:///etc/passwd",
             "sftp://example.com/",
             "rdp://example.com/path",
-            "vnc://example.com/?password=secret",
-            "spice://example.com/#fragment",
             "rdp://user:secret@example.com/",
             "https://user:secret@example.com/",
             "rdp://example.com/with space",

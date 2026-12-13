@@ -261,7 +261,7 @@ pub(super) fn build_proxy_config(spec: &ParsedSiteSpec) -> Result<Option<ProxyCo
 pub(super) fn build_tls_settings(spec: &ParsedSiteSpec) -> Result<TlsSettings, String> {
     let mut tls = TlsSettings::default();
     if is_ssh_scheme(spec.session.protocol)
-        || matches!(spec.session.protocol, ProtocolScheme::X2Go | ProtocolScheme::X11) {
+        || matches!(spec.session.protocol, ProtocolScheme::X2Go) {
         return Ok(tls);
     }
     let hk = spec.session.hostkey.trim();
@@ -387,7 +387,7 @@ pub fn validate_ssh_gssapi_policy(spec: &ParsedSiteSpec) -> Result<(), String> {
         return Err("Jump-host GSSAPI needs a Linux Kerberos runtime or Windows SSPI.".to_string());
     }
     if !is_ssh_scheme(spec.session.protocol)
-        && !matches!(spec.session.protocol, ProtocolScheme::X2Go | ProtocolScheme::X11) {
+        && !matches!(spec.session.protocol, ProtocolScheme::X2Go) {
         return Ok(());
     }
     let auth_kex = spec
@@ -906,12 +906,9 @@ async fn connect_site_spec_inner(
             Box::new(s3)
         }
         ProtocolScheme::Rdp
-        | ProtocolScheme::Vnc
-        | ProtocolScheme::Spice
-        | ProtocolScheme::X2Go
-        | ProtocolScheme::X11 => {
+        | ProtocolScheme::X2Go => {
             let kind = RemoteDesktopKind::from_scheme(spec.session.protocol)
-                .unwrap_or(RemoteDesktopKind::Rdp);
+                .ok_or_else(|| "Unsupported remote desktop protocol.".to_string())?;
             let desktop_opts = DesktopOptions::from_raw_fields(&spec.raw_fields);
             let rd_cfg = RemoteDesktopConnectConfig {
                 scheme: spec.session.protocol,
@@ -1174,7 +1171,7 @@ pub async fn connect_gui_site_spec(
 }
 
 /// Connects to the configured SSH jump host (`spec.session.tunnel`) for a
-/// remote desktop session (RDP/VNC/SPICE) so a loopback `direct-tcpip` relay
+/// remote desktop session (RDP) so a loopback `direct-tcpip` relay
 /// (`127.0.0.1:<port>`) can forward desktop viewer traffic over the bastion.
 #[allow(clippy::result_large_err)]
 pub async fn connect_desktop_jump_tunnel(

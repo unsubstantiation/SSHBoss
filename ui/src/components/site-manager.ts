@@ -122,13 +122,8 @@ export interface SiteRecord {
   rdp_fullscreen?: unknown;
   rdp_drive_redirection?: unknown;
   rdp_compression?: unknown;
-  vnc_view_only?: unknown;
-  vnc_quality?: string | number;
-  spice_tls_port?: string | number;
   x2go_session_type?: string;
   x2go_command?: string;
-  x11_display?: string;
-  waypipe?: unknown;
   preset?: string;
   last_used?: number;
   [key: string]: unknown;
@@ -185,10 +180,7 @@ const DEFAULT_PORTS: Record<string, number> = {
   webdav: 443,
   s3: 443,
   rdp: 3389,
-  vnc: 5900,
-  spice: 5900,
   x2go: 22,
-  x11: 22,
 };
 
 const INSTALL_VAULT_KEY_TARGET = 'installVaultKeyOnServer';
@@ -608,7 +600,7 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
       switchSiteFormTab('general');
     }
     if ($('siteTabProtocolBtn')) {
-      const hasSpecialProto = ['s3', 'ftp', 'ftpes', 'ftps', 'rdp', 'vnc', 'spice', 'x2go', 'x11'].includes(protocol);
+      const hasSpecialProto = ['s3', 'ftp', 'ftpes', 'ftps', 'rdp', 'x2go'].includes(protocol);
       $('siteTabProtocolBtn')!.classList.toggle('has-proto-opts', hasSpecialProto);
     }
     const targetDefaultPort = (protocol === 's3' && $('siteS3Protocol') && $('siteS3Protocol')!.value === '0')
@@ -634,10 +626,10 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
       if (protocol === 's3') $('siteS3Settings')!.open = true;
     }
     if ($('siteDesktopSettings')) {
-      const isDesktopProto = ['rdp', 'vnc', 'spice', 'x2go', 'x11'].includes(protocol);
+      const isDesktopProto = ['rdp', 'x2go'].includes(protocol);
       $('siteDesktopSettings')!.style.display = isDesktopProto ? '' : 'none';
       if (isDesktopProto) $('siteDesktopSettings')!.open = true;
-      ['rdp', 'vnc', 'spice', 'x2go', 'x11'].forEach(kind => {
+      ['rdp', 'x2go'].forEach(kind => {
         d.querySelectorAll<HTMLElement>('#siteDesktopSettings .desktop-opt-' + kind).forEach(row => {
           row.style.display = protocol === kind ? '' : 'none';
         });
@@ -791,13 +783,8 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
     if ($('siteRdpFullscreen')) $('siteRdpFullscreen')!.checked = tri(site.rdp_fullscreen) === true;
     if ($('siteRdpDrives')) $('siteRdpDrives')!.checked = tri(site.rdp_drive_redirection) === true;
     if ($('siteRdpCompression')) $('siteRdpCompression')!.checked = tri(site.rdp_compression) === true;
-    if ($('siteVncViewOnly')) $('siteVncViewOnly')!.checked = tri(site.vnc_view_only) === true;
-    if ($('siteVncQuality')) $('siteVncQuality')!.value = String(site.vnc_quality ?? '');
-    if ($('siteSpiceTlsPort')) $('siteSpiceTlsPort')!.value = String(site.spice_tls_port || '');
     if ($('siteX2goSessionType')) $('siteX2goSessionType')!.value = site.x2go_session_type || '';
     if ($('siteX2goCommand')) $('siteX2goCommand')!.value = site.x2go_command || '';
-    if ($('siteX11Display')) $('siteX11Display')!.value = site.x11_display || '';
-    if ($('siteWaypipe')) $('siteWaypipe')!.checked = tri(site.waypipe) === true;
     if ($('sitePreset')) $('sitePreset')!.value = site.preset || '';
     if (site.proxy_method && $('siteProxySettings')) $('siteProxySettings')!.open = true;
     if ((site.ftps || site.min_tls_version || site.tls_certificate_file || site.tls_certificate_key_file || site.ca_certificate_dir || site.ftp_account) && $('siteAdvancedSettings')) {
@@ -943,13 +930,8 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
       rdp_fullscreen: checkedOf('siteRdpFullscreen'),
       rdp_drive_redirection: checkedOf('siteRdpDrives'),
       rdp_compression: checkedOf('siteRdpCompression'),
-      vnc_view_only: checkedOf('siteVncViewOnly'),
-      vnc_quality: valOf('siteVncQuality').trim(),
-      spice_tls_port: valOf('siteSpiceTlsPort').trim(),
       x2go_session_type: valOf('siteX2goSessionType'),
       x2go_command: valOf('siteX2goCommand').trim(),
-      x11_display: valOf('siteX11Display').trim(),
-      waypipe: checkedOf('siteWaypipe'),
       preset: valOf('sitePreset').trim(),
       ...(sessionToken ? { s3_session_token: sessionToken } : {}),
       tunnel_error: siteTunnelError,
@@ -1142,7 +1124,7 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
       await refreshStatus();
       await loadLocal(state.local.path);
       const openedProto = (result.tab.session?.protocol || result.tab.protocol || '').toLowerCase();
-      if (['rdp', 'vnc', 'spice', 'x2go', 'x11'].includes(openedProto)) openRemoteDesktop(result.tab.id);
+      if (['rdp', 'x2go'].includes(openedProto)) openRemoteDesktop(result.tab.id);
       else await loadRemote(state.remote.path);
       toast(result.warning || (local ? t('Opened the local panes.') :
         t('Connected to {host}.', { host: result.tab.session?.host || (useAlt ? session.alt_hostname : session.host) })), !!result.warning);

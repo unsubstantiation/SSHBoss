@@ -112,12 +112,7 @@ struct ExternalEditSession {
     operation_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
-/// The relays one desktop tunnel owns and the tab that owns them. A SPICE
-/// session with a separate TLS port owns two - one per forwarded port - and
-/// they are opened, listed, closed and cleaned up together: a tunnel that
-/// forwards the main port but not the TLS port would send the viewer around
-/// the tunnel for its TLS bytes, and one left behind after close would keep an
-/// unauthenticated loopback path to the desktop open.
+/// Local forwards owned by a desktop tunnel and its associated tab.
 struct DesktopTunnelState {
     owner: Option<u64>,
     relays: Vec<sshboss_proto::tunnel::LocalForwardRelay>,

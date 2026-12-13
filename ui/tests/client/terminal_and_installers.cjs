@@ -415,6 +415,78 @@ module.exports = async function runSuite(ctx) {
       JSON.parse(calls.filter(call => call.path === '/api/x2go/close').pop().options.body).generation === '2' &&
       !doc.getElementById('x2goViewerModal').classList.contains('open'));
     window.SSHBossTransport.request = realX2GoRequest;
+    const savedCoreForX2GoAndroid = window.SSHBossCore;
+    window.SSHBossCore = new Proxy(savedCoreForX2GoAndroid, {
+      get(target, key) {
+        if (key === 'hostCapabilities') return () => ({ ...target.hostCapabilities({ host: window }), platform: 'android', desktopLaunchers: true });
+        return Reflect.get(target, key);
+      }
+    });
+    const opensBeforeAndroid = calls.filter(call => call.path === '/api/x2go/open').length;
+    const externalLaunchesBeforeAndroid = calls.filter(call => call.path === '/api/desktop/launch').length;
+    window.openRemoteDesktop();
+    doc.getElementById('remoteDesktopKind').value = 'x2go';
+    window.remoteDesktopKindChanged();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    await window.launchRemoteDesktop();
+    check('Android X2Go launch uses the built-in viewer, not an external desktop launcher',
+      calls.filter(call => call.path === '/api/x2go/open').length === opensBeforeAndroid + 1 &&
+      calls.filter(call => call.path === '/api/desktop/launch').length === externalLaunchesBeforeAndroid &&
+      doc.getElementById('x2goViewerModal').classList.contains('open'),
+      JSON.stringify({ opensBeforeAndroid, opens: calls.filter(call => call.path === '/api/x2go/open').length, toast: text('toast') }));
+    window.closeX2GoViewer();
+
+    // Regression: Android X2Go never sends a stale port or host when active_tab is local/RDP
+    // or when switching between SSH sessions on different ports.
+    const savedStatusForAndroidPortCheck = responses['/api/status'];
+    responses['/api/status'] = {
+      ...savedStatusForAndroidPortCheck,
+      tabs: [
+        { id: 10, name: 'Local', connected: true, session: { protocol: 'local' }, local_dir: '/tmp/slowlocal', remote_dir: '/tmp/slowlocal' },
+        { id: 11, name: 'RDP box', connected: true, session: { protocol: 'rdp', host: '10.0.0.8', port: 3389, username: 'user' }, local_dir: '/tmp/slowlocal', remote_dir: '/' },
+        { id: 12, name: 'SSH 8022', connected: true, session: { protocol: 'sftp', host: '10.0.0.8', port: 8022, username: 'user' }, local_dir: '/tmp/slowlocal', remote_dir: '/' },
+        { id: 13, name: 'SSH 2222', connected: true, session: { protocol: 'sftp', host: '10.0.0.9', port: 2222, username: 'user' }, local_dir: '/tmp/slowlocal', remote_dir: '/' },
+      ],
+      active_tab: 10,
+    };
+    await window.refreshStatus();
+    doc.getElementById('remoteDesktopKind').value = 'rdp';
+    window.openRemoteDesktop();
+    await new Promise(resolve => setTimeout(resolve, 40));
+    doc.getElementById('remoteDesktopPort').value = '50';
+    window.remoteDesktopSelectionChanged();
+    doc.getElementById('remoteDesktopKind').value = 'x2go';
+    window.remoteDesktopKindChanged();
+    await new Promise(resolve => setTimeout(resolve, 40));
+    const check8022 = calls.filter(call => call.path === '/api/desktop/check').pop();
+    const check8022Body = check8022 && JSON.parse(check8022.options.body);
+    check('Android X2Go falls back from non-SSH active tab and syncs non-22 SSH port',
+      check8022Body && check8022Body.tab === 12 && check8022Body.kind === 'x2go' &&
+      check8022Body.host === '' && check8022Body.port === 8022 &&
+      doc.getElementById('remoteDesktopPort').disabled);
+    doc.getElementById('remoteDesktopTab').value = '13';
+    window.remoteDesktopSelectionChanged();
+    await new Promise(resolve => setTimeout(resolve, 40));
+    const check2222 = calls.filter(call => call.path === '/api/desktop/check').pop();
+    const check2222Body = check2222 && JSON.parse(check2222.options.body);
+    check('Switching SSH session in Remote Desktop updates X2Go port to match selected session',
+      check2222Body && check2222Body.tab === 13 && check2222Body.kind === 'x2go' &&
+      check2222Body.host === '' && check2222Body.port === 2222);
+    window.openRemoteDesktop(11);
+    await new Promise(resolve => setTimeout(resolve, 40));
+    doc.getElementById('remoteDesktopKind').value = 'x2go';
+    window.remoteDesktopKindChanged();
+    await new Promise(resolve => setTimeout(resolve, 40));
+    const checkFromRdp = calls.filter(call => call.path === '/api/desktop/check').pop();
+    const checkFromRdpBody = checkFromRdp && JSON.parse(checkFromRdp.options.body);
+    check('Switching from RDP tab to X2Go on Android selects SSH carrier and clears RDP host/port',
+      checkFromRdpBody && checkFromRdpBody.tab === 12 && checkFromRdpBody.kind === 'x2go' &&
+      checkFromRdpBody.host === '' && checkFromRdpBody.port === 8022);
+    window.closeModal('remoteDesktopModal');
+    responses['/api/status'] = savedStatusForAndroidPortCheck;
+    await window.refreshStatus();
+
+    window.SSHBossCore = savedCoreForX2GoAndroid;
     window.HTMLCanvasElement.prototype.getContext = savedContext;
     window.createImageBitmap = savedBitmap;
     delete responses['/api/x2go/open']; delete responses['/api/x2go/input'];
@@ -1066,6 +1138,9 @@ module.exports = async function runSuite(ctx) {
     };
     responses['/api/desktop/tunnel-close'] = { success: true, closed: true };
     window.openRemoteDesktop();
+    const androidX2Go = doc.querySelector('#remoteDesktopKind option[value="x2go"]');
+    check('Android offers the built-in X2Go viewer alongside RDP',
+      !!androidX2Go && !androidX2Go.disabled && !androidX2Go.hidden);
     doc.getElementById('remoteDesktopKind').value = 'rdp';
     window.remoteDesktopKindChanged();
     doc.getElementById('remoteDesktopTunnel').checked = true;

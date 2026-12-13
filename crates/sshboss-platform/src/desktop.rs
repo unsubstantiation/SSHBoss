@@ -1,5 +1,5 @@
-//! Remote-desktop viewer launcher — RDP, VNC, SPICE and X11/Waypipe.
-//! X2Go is reserved for the future built-in KDrive viewer.
+//! Remote-desktop viewer launcher — RDP.
+//! X2Go uses the experimental built-in KDrive viewer instead.
 //!
 //! The proto layer (`sshboss-proto::remote_desktop`) builds a `DesktopLaunchTicket`
 //! with `viewer + argv + file_content`. This module turns that ticket into an
@@ -9,9 +9,9 @@
 //!   On Linux that follows `linux::detect_desktop_session`; Windows and macOS can
 //!   always start one even though neither defines `DISPLAY`; Android never can.
 //! * Viewer binary resolution via `$PATH` (`xfreerdp`, `xfreerdp3`, `wlfreerdp`,
-//!   `vncviewer`/`tigervnc`, `remote-viewer`/`spicy`, `waypipe`, `ssh`)
+//!   `mstsc`)
 //! * `mstsc.exe` on Windows (`SystemRoot\System32\mstsc.exe`)
-//! * Ticket-file fallback for a host that cannot show a viewer: write `.rdp`/`.vv`
+//! * Ticket-file fallback for a host that cannot show a viewer: write `.rdp`
 //!   next to `config_dir` and return it so the caller can download or print it.
 //!
 //! # Who decides between "spawn a viewer" and "write a ticket file"
@@ -36,29 +36,20 @@ use std::process::Command;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DesktopViewerKind {
     Rdp,
-    Vnc,
-    Spice,
     X2Go,
-    X11,
 }
 
 impl DesktopViewerKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Rdp => "rdp",
-            Self::Vnc => "vnc",
-            Self::Spice => "spice",
             Self::X2Go => "x2go",
-            Self::X11 => "x11",
         }
     }
     pub fn from_str(s: &str) -> Option<Self> {
         match s.to_ascii_lowercase().as_str() {
             "rdp" | "rdps" | "msrdp" | "ms-rdp" => Some(Self::Rdp),
-            "vnc" | "rfb" => Some(Self::Vnc),
-            "spice" => Some(Self::Spice),
             "x2go" => Some(Self::X2Go),
-            "x11" | "x" | "waypipe" => Some(Self::X11),
             _ => None,
         }
     }
@@ -76,9 +67,6 @@ pub struct DesktopTicket {
     pub file_extension: Option<String>,
     pub tunneled: bool,
     pub local_endpoint: String,
-    /// A second loopback forward, when the session has one (a SPICE separate
-    /// TLS port through the tunnel). Forwarded, never terminated here.
-    pub local_tls_endpoint: Option<String>,
 }
 
 impl DesktopTicket {
@@ -140,10 +128,7 @@ pub fn host_can_spawn_gui_viewer() -> bool {
 /// Resolves the viewer binary for `ticket.viewer`, trying ordered fallbacks per OS:
 ///
 /// * RDP on Linux: `xfreerdp3`, `xfreerdp`, `wlfreerdp`, `sdl-freerdp`; Windows: `mstsc` (`System32\\mstsc.exe`); macOS: `open`
-/// * VNC: `vncviewer` or its TigerVNC executable names
-/// * SPICE: `remote-viewer`
 /// * X2Go: no external viewer; the built-in KDrive viewer is not yet available
-/// * X11: `waypipe` (Wayland) or `ssh -X` fallback
 pub fn resolve_viewer_binary(ticket: &DesktopTicket) -> Option<PathBuf> {
     let kind = ticket.viewer_kind()?;
     match kind {
@@ -184,40 +169,7 @@ pub fn resolve_viewer_binary(ticket: &DesktopTicket) -> Option<PathBuf> {
                 find_executable_on_path(&ticket.viewer)
             }
         }
-        DesktopViewerKind::Vnc => {
-            for cand in [
-                &ticket.viewer,
-                "vncviewer",
-                "tigervnc-viewer",
-                "xtigervncviewer",
-            ] {
-                if let Some(p) = find_executable_on_path(cand) {
-                    return Some(p);
-                }
-            }
-            None
-        }
-        DesktopViewerKind::Spice => {
-            for cand in [
-                &ticket.viewer,
-                "remote-viewer",
-            ] {
-                if let Some(p) = find_executable_on_path(cand) {
-                    return Some(p);
-                }
-            }
-            None
-        }
         DesktopViewerKind::X2Go => None,
-        DesktopViewerKind::X11 => {
-            // The arguments differ between `ssh -X` and `waypipe ssh`.
-            // Never substitute one binary while retaining the other's argv.
-            match ticket.argv.first().map(String::as_str) {
-                Some("ssh") => find_executable_on_path("ssh"),
-                Some("waypipe") => find_executable_on_path("waypipe"),
-                _ => None,
-            }
-        }
     }
 }
 
@@ -255,7 +207,7 @@ pub enum DesktopLaunchResult {
 pub enum LaunchPlan {
     /// Start the resolved viewer binary.
     Spawn,
-    /// Write `.rdp`/`.vv` content under the config directory.
+    /// Write `.rdp` content under the config directory.
     WriteFile,
     /// Hand the client a hint (HTML5 gateway / copyable command line).
     Gateway,
@@ -279,12 +231,12 @@ pub fn plan_launch(ticket: &DesktopTicket, spawn_allowed: bool, viewer_resolved:
 }
 
 /// Launches `ticket`'s viewer in the current desktop session, or in headless/HTTP mode
-/// writes a `.rdp`/`.vv` ticket file under `config_dir` and returns `FileTicket` so the
+/// writes a `.rdp` ticket file under `config_dir` and returns `FileTicket` so the
 /// caller can emit a download or a WebSocket gateway URL.
 ///
 /// When `force_file_ticket` is `true` — the caller cannot show a window (the browser
 /// server, a server-mode script run) — we never spawn a local viewer even if this host
-/// has one in `$PATH`; the caller gets the `.rdp`/`.vv` body or a gateway hint.
+/// has one in `$PATH`; the caller gets the `.rdp` body or a gateway hint.
 ///
 /// Whether *this host* can show a window is decided here by
 /// `host_can_spawn_gui_viewer`, not by the caller: a caller that guesses from
@@ -299,8 +251,11 @@ pub fn launch_remote_desktop(
     if matches!(ticket.kind.trim().to_ascii_lowercase().as_str(), "x2go" | "nx" | "nx3") {
         return Err("X2Go is not supported by the ticket launcher; use the experimental built-in KDrive viewer. NX is not supported.".to_string());
     }
+    if ticket.viewer_kind().is_none() {
+        return Err("Unsupported desktop viewer kind.".to_string());
+    }
     if ticket.tunneled {
-        if matches!(ticket.viewer_kind(), Some(DesktopViewerKind::Rdp | DesktopViewerKind::Vnc | DesktopViewerKind::Spice)) {
+        if matches!(ticket.viewer_kind(), Some(DesktopViewerKind::Rdp)) {
             let loopback_forward = ticket.local_endpoint.parse::<std::net::SocketAddr>()
                 .ok().is_some_and(|addr| addr.ip().is_loopback() && addr.port() != 0);
             if !loopback_forward || ticket.local_endpoint == ticket.target {
@@ -319,10 +274,7 @@ pub fn launch_remote_desktop(
             .file_content
             .as_deref()
             .ok_or_else(|| format!("No file content for a {} ticket", ticket.kind))?;
-        let ext = match ticket.file_extension.as_deref() {
-            Some(".vv") => ".vv",
-            _ => ".rdp",
-        };
+        let ext = ".rdp";
         let mut safe_target: String = ticket
             .target
             .chars()
@@ -437,11 +389,8 @@ pub fn launch_remote_desktop(
 pub fn desktop_recommendations() -> &'static str {
     "Remote desktop (native viewer when available; otherwise a ticket file or guidance to use an external viewer):\n\
      \x20 RDP  — Linux: xfreerdp3 / xfreerdp / wlfreerdp (FreeRDP 3.x, recommended), sdl-freerdp (Wayland). Windows: mstsc.exe (built-in). macOS: open rdp:// / Microsoft Remote Desktop. Android: aFreeRDP / aRDP (intent rdp://). No embedded RDP viewer is provided.\n\
-     \x20 VNC  — Linux: tigervnc-viewer / remmina / gvncviewer (TigerVNC, recommended for 5900-5999). Windows: TightVNC / RealVNC viewer. Android: androidVNC / VNC Viewer (443).\n\
-     \x20 SPICE — Linux/Windows: remote-viewer / virt-viewer (virt-viewer, recommended for QEMU/KVM). Fallback: spicy (spice-gtk). Uses spice://host:port?tls-port=... and .vv virt-viewer files.\n\
      \x20 X2Go KDrive — experimental built-in viewer; a KDrive server is required. NX is not supported.\n\
-     \x20 X11 forwarding — Linux: waypipe ssh (Wayland, recommended) or ssh -X / ssh -Y (X11). Detects WAYLAND_DISPLAY / XDG_SESSION_TYPE / DISPLAY.\n\
-     \x20 XDMCP — Not recommended; plain UDP port 177 with no encryption. Use X2Go or waypipe-over-SSH instead.\n"
+     \x20 XDMCP — Not recommended; plain UDP port 177 with no encryption. Use X2Go instead.\n"
 }
 
 #[cfg(test)]
@@ -450,13 +399,20 @@ mod tests {
     #[test]
     fn viewer_kind_roundtrip() {
         assert_eq!(DesktopViewerKind::from_str("rdp"), Some(DesktopViewerKind::Rdp));
-        assert_eq!(DesktopViewerKind::from_str("vnc"), Some(DesktopViewerKind::Vnc));
-        assert_eq!(DesktopViewerKind::from_str("spice"), Some(DesktopViewerKind::Spice));
         assert_eq!(DesktopViewerKind::from_str("x2go"), Some(DesktopViewerKind::X2Go));
         assert_eq!(DesktopViewerKind::from_str("nx"), None);
         assert_eq!(DesktopViewerKind::from_str("nx3"), None);
-        assert_eq!(DesktopViewerKind::from_str("x11"), Some(DesktopViewerKind::X11));
         assert_eq!(DesktopViewerKind::Rdp.as_str(), "rdp");
+    }
+
+    #[test]
+    fn unknown_viewer_tickets_are_refused() {
+        for kind in ["unsupported", "unknown", "x11", "waypipe"] {
+            let mut ticket = rdp_ticket(Some("must not be written"));
+            ticket.kind = kind.to_string();
+            assert!(resolve_viewer_binary(&ticket).is_none());
+            assert!(launch_remote_desktop(&ticket, Path::new("."), true).is_err());
+        }
     }
 
     #[test]
@@ -482,23 +438,10 @@ mod tests {
         let mut ticket = rdp_ticket(Some("full address:s:host\r\n"));
         ticket.viewer = String::new();
         ticket.argv = Vec::new();
-        ticket.local_endpoint = "-listen:5900".to_string();
+        ticket.local_endpoint = "-listen:3389".to_string();
         let error = spawn_command_for(&ticket, Path::new("/usr/bin/xfreerdp")).unwrap_err();
         assert!(error.contains("carries no viewer command"), "{error}");
-        assert!(error.contains("-listen:5900"), "{error}");
-
-        let spice = DesktopTicket {
-            kind: "spice".to_string(),
-            target: "host name:5900".to_string(),
-            viewer: String::new(),
-            argv: Vec::new(),
-            file_content: Some("[virt-viewer]\ntype=spice\n".to_string()),
-            file_extension: Some(".vv".to_string()),
-            tunneled: false,
-            local_endpoint: "host name:5900".to_string(),
-            local_tls_endpoint: None,
-        };
-        assert!(spawn_command_for(&spice, Path::new("/usr/bin/remote-viewer")).is_err());
+        assert!(error.contains("-listen:3389"), "{error}");
 
         // An ordinary ticket keeps its arguments and only swaps in the resolved path.
         let benign = rdp_ticket(None);
@@ -517,7 +460,6 @@ mod tests {
             file_extension: Some(".rdp".to_string()),
             tunneled: false,
             local_endpoint: "win.example.com:3389".to_string(),
-            local_tls_endpoint: None,
         }
     }
 
@@ -584,25 +526,12 @@ mod tests {
         assert!(launch_remote_desktop(&ticket, &dir, true).is_err());
         ticket.local_endpoint = "127.0.0.1:3333".into();
         assert!(launch_remote_desktop(&ticket, &dir, true).is_ok());
-        ticket.kind = "x11".into();
-        assert!(launch_remote_desktop(&ticket, &dir, true).is_err());
-    }
-
-    #[test]
-    fn x11_viewer_resolution_uses_the_program_the_arguments_belong_to() {
-        let mut ticket = rdp_ticket(None);
-        ticket.kind = "x11".into();
-        ticket.viewer = "waypipe".into();
-        ticket.argv = vec!["not-a-valid-viewer".into(), "-X".into()];
-        assert!(resolve_viewer_binary(&ticket).is_none());
-        ticket.argv = vec!["ssh".into(), "-X".into()];
-        assert_eq!(resolve_viewer_binary(&ticket), find_executable_on_path("ssh"));
     }
 
     #[test]
     fn recommendations_mention_all_protocols() {
         let rec = desktop_recommendations();
-        for proto in ["RDP", "VNC", "SPICE", "X2Go", "X11", "XDMCP"] {
+        for proto in ["RDP", "X2Go", "XDMCP"] {
             assert!(rec.contains(proto), "missing {proto}");
         }
         assert!(rec.contains("No embedded RDP viewer is provided"));

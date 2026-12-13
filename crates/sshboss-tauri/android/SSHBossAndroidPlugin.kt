@@ -526,7 +526,7 @@ class SSHBossAndroidPlugin(private val activity: Activity) : Plugin(activity) {
     val raw = invoke.parseArgs(SingleUriArgs::class.java).uri
     val uri = Uri.parse(raw)
     val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: ""
-    if (scheme !in setOf("http", "https", "rdp", "vnc", "spice") || uri.host.isNullOrBlank()) {
+    if (scheme !in setOf("http", "https", "rdp") || uri.host.isNullOrBlank()) {
       invoke.reject("External URI is invalid or uses an unsupported scheme")
       return
     }

@@ -6,7 +6,8 @@ Provide an in-app RDP viewer on Linux, Windows and Android instead of handing
 RDP sessions to external applications. A separately selected experimental
 in-app path now exists, while the existing external launcher remains the default.
 Keep that launcher working until the integrated path has been implemented and
-verified. VNC, SPICE and X2Go are separate features and remain unchanged.
+verified. X2Go remains a separate feature; the base branch has removed the
+previous unsupported VNC, SPICE and X11 entry points.
 
 The following progress notes describe the prototype as it evolved; earlier
 statements about components not yet being connected are historical. The

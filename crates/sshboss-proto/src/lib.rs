@@ -151,11 +151,7 @@ pub const fn capabilities_for(scheme: ProtocolScheme) -> ProtocolCapabilities {
             object_versioning: false,
             remote_desktop: false,
         },
-        ProtocolScheme::Rdp
-        | ProtocolScheme::Vnc
-        | ProtocolScheme::Spice
-        | ProtocolScheme::X2Go
-        | ProtocolScheme::X11 => ProtocolCapabilities {
+        ProtocolScheme::Rdp | ProtocolScheme::X2Go => ProtocolCapabilities {
             pty_shell: false,
             remote_exec: false,
             symlinks: false,
@@ -828,12 +824,9 @@ pub async fn connect_session(
             ProtocolScheme::Local,
         )),
         ProtocolScheme::Rdp
-        | ProtocolScheme::Vnc
-        | ProtocolScheme::Spice
-        | ProtocolScheme::X2Go
-        | ProtocolScheme::X11 => {
+        | ProtocolScheme::X2Go => {
             let kind = remote_desktop::RemoteDesktopKind::from_scheme(session.protocol)
-                .unwrap_or(remote_desktop::RemoteDesktopKind::Rdp);
+                .ok_or(ProtoError::UnsupportedCapability("remote_desktop", session.protocol))?;
             let cfg = remote_desktop::RemoteDesktopConnectConfig {
                 scheme: session.protocol,
                 kind,

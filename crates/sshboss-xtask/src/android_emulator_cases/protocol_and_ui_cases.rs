@@ -108,8 +108,6 @@ pub fn verifyAndroidViewerUriRefusals(cdp: &mut CdpSession) -> Result<(), String
     for uri in [
         "javascript:alert(1)",
         "rdp://example.com/path",
-        "vnc://example.com/?password=secret",
-        "spice://example.com/#fragment",
         "rdp://user:secret@example.com/",
         "rdp://example.com/with space",
     ] {
