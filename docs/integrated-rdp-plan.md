@@ -111,3 +111,8 @@ RGBA frames and typed fast-path input. It has no application bridge yet;
 slow-path input, reactivation, resize, browser input translation and real-server
 verification remain unimplemented. Its caller must provide bounded queues and
 lifecycle handling before it can be exposed.
+
+A per-viewer input translator now maps physical browser keys, mouse buttons
+and wheel events to bounded RDP fast-path input, and can release held input on
+focus loss. This remains disconnected from the application and has not been
+verified against a real server or mobile keyboard.

@@ -28,6 +28,7 @@ pub mod listing;
 pub mod mosh;
 pub mod proxy;
 pub mod rdp_connector;
+pub mod rdp_input;
 pub mod rdp_session;
 pub mod rdp_tls;
 pub mod rdp_transport;

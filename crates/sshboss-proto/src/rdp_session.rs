@@ -98,6 +98,32 @@ impl RdpSession {
         self.handle_outputs(outputs).await
     }
 
+    /// Translate and send one browser event. The caller owns the translator
+    /// per viewer and must not use it after a failed or cancelled write.
+    pub async fn send_desktop_input(
+        &mut self,
+        translator: &mut crate::rdp_input::RdpInputTranslator,
+        value: &serde_json::Value,
+    ) -> Result<RdpUpdate, ProtoError> {
+        self.ensure_healthy()?;
+        if !self.fastpath_input { return Err(error("Server does not support fast-path RDP input.")); }
+        let events = translator.translate_json(value, self.image.width(), self.image.height())?;
+        self.send_input(&events).await
+    }
+
+    /// Release held input on focus loss. Large sets are written in bounded
+    /// batches; the owner must drop the session if any batch is interrupted.
+    pub async fn release_desktop_input(
+        &mut self,
+        translator: &mut crate::rdp_input::RdpInputTranslator,
+    ) -> Result<(), ProtoError> {
+        self.ensure_healthy()?;
+        if !self.fastpath_input { return Err(error("Server does not support fast-path RDP input.")); }
+        let events = translator.release_all();
+        for batch in events.chunks(MAX_INPUT_BATCH) { self.send_input(batch).await?; }
+        Ok(())
+    }
+
     fn ensure_healthy(&self) -> Result<(), ProtoError> {
         if self.healthy { Ok(()) } else { Err(error("RDP session is closed or interrupted.")) }
     }
