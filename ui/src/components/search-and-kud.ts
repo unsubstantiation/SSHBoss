@@ -6,6 +6,10 @@
  * TypeScript bundle (`SSHBossCore`).
  */
 
+import { escapeHtml } from '../platform/html.js';
+
+import { isSafPath, localParentPath, parentPath } from '../platform/paths.js';
+
 export interface SearchMatchEntry {
   name: string;
   path: string;
@@ -47,10 +51,6 @@ export interface SearchAndKudDeps {
   populateEncodingSelects(): void;
   selectEncoding(id: string, desired: string): void;
   formatBytes(bytes?: number): string;
-  escapeHtml(text: unknown): string;
-  localParentPath(path: string): string;
-  parentPath(path: string): string;
-  isSafPath(path: string): boolean;
   loadLocal(path: string): Promise<unknown>;
   loadRemote(path: string): Promise<unknown>;
   renderPane(side: 'local' | 'remote'): void;
@@ -106,10 +106,6 @@ export function createSearchAndKudController(deps: SearchAndKudDeps) {
     populateEncodingSelects,
     selectEncoding,
     formatBytes,
-    escapeHtml,
-    localParentPath,
-    parentPath,
-    isSafPath,
     loadLocal,
     loadRemote,
     renderPane,

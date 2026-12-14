@@ -8,6 +8,7 @@
  */
 
 import { nativeInvoker } from '../transport/index.js';
+import { escapeHtml } from '../platform/html.js';
 
 export interface PropertiesDomElement {
   value: string;
@@ -71,7 +72,6 @@ export interface PropertiesAndRemoteOpsDeps {
   isBrokenEntry(entry: PaneListingEntry): boolean;
   formatBytes(bytes: number): string;
   formatEntryDate(entry: PaneListingEntry): string;
-  escapeHtml(text: string): string;
   openModal(id: string): void;
   closeModal(id: string): void;
   toast(message: string, isError?: boolean): void;
@@ -90,7 +90,7 @@ export function createPropertiesAndRemoteOpsController(deps: PropertiesAndRemote
   const {
     $, t, tn, getLanguageTag, sideLabel, state, tabId, activeTab,
     selectedNames, hostCaps, safGap, isSymlinkEntry, isBrokenEntry,
-    formatBytes, formatEntryDate, escapeHtml, openModal, closeModal,
+    formatBytes, formatEntryDate, openModal, closeModal,
     toast, errorMessage, addClientLog, switchTab, refreshQueue,
     refreshPanes, apiGet, apiPost,
   } = deps;

@@ -5,6 +5,8 @@
  * TypeScript bundle (`SSHBossCore`).
  */
 
+import { escapeHtml } from '../platform/html.js';
+
 export interface SyncOptionElementLike {
   value: string;
   disabled: boolean;
@@ -47,7 +49,6 @@ export interface SynchronizationDeps {
   $(id: string): SyncElementLike | null;
   t(key: string, params?: Record<string, unknown>): string;
   translateReason(reason: unknown): string;
-  escapeHtml(text: string): string;
   state: SyncStateLike;
   tabId(): number;
   openModal(id: string): void;
@@ -76,7 +77,7 @@ interface SyncRunResponse {
 
 export function createSynchronizationController(deps: SynchronizationDeps) {
   const {
-    $, t, translateReason, escapeHtml, state, tabId,
+    $, t, translateReason, state, tabId,
     openModal, closeModal, switchTab, refreshQueue,
     toast, errorMessage, apiPost,
   } = deps;
