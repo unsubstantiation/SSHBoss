@@ -128,6 +128,13 @@ pub fn windows_uia_click_control(hwnd: isize, name: &str, kind: &str) -> Result<
     win_imp::windows_uia_click_control(hwnd, name, kind)
 }
 
+/// Selects the fourth option in each backup category action combo box. This
+/// traverses off-screen controls too; focusing each one scrolls it into view.
+/// The caller must first wait for a successfully authenticated backup review.
+pub fn windows_uia_replace_backup_categories(hwnd: isize) -> Result<usize, String> {
+    win_imp::windows_uia_replace_backup_categories(hwnd)
+}
+
 /// Reads `ValuePattern.CurrentValue` of the visible `Edit` control named
 /// `name` under `hwnd`, returning `Ok(None)` when the control does not expose
 /// `ValuePattern`.
@@ -1461,6 +1468,38 @@ mod win_imp {
         Ok(())
     }
 
+    pub(super) fn windows_uia_replace_backup_categories(hwnd: isize) -> Result<usize, String> {
+        let session = UiaSession::new()?;
+        let root = session.element_from_handle(hwnd)?;
+        let elements = session.find_all(&root, TREE_SCOPE_DESCENDANTS)?;
+        let mut names = Vec::new();
+        windows_activate_window(hwnd);
+        for item in elements {
+            if elem_control_type(&item).ok().as_deref() != Some("ComboBox") { continue; }
+            let name = elem_name(&item).unwrap_or_default();
+            if !name.starts_with("Category action: ") { continue; }
+            // IUIAutomationElement::SetFocus is the first method after IUnknown.
+            let hr = unsafe {
+                let f: unsafe extern "system" fn(*mut c_void) -> i32 =
+                    std::mem::transmute(item.method_ptr(3));
+                f(item.as_ptr())
+            };
+            if hr < 0 { return Err(format!("Cannot focus {name}: 0x{:08x}", hr as u32)); }
+            thread::sleep(Duration::from_millis(100));
+            // HTML select options are Choose, Skip, Merge, Replace (then an
+            // optional order choice). Home makes the operation deterministic.
+            for key in [0x24, 0x28, 0x28, 0x28] {
+                send_inputs(&vk_down_up(key))?;
+                thread::sleep(Duration::from_millis(40));
+            }
+            names.push(name);
+        }
+        if !names.iter().any(|name| name == "Category action: sessions") {
+            return Err(format!("Backup review has no sessions category: {names:?}"));
+        }
+        Ok(names.len())
+    }
+
     pub(super) fn windows_uia_read_edit_value(
         hwnd: isize,
         name: &str,
@@ -1881,6 +1920,10 @@ mod win_imp {
         _name: &str,
         _kind: &str,
     ) -> Result<(), String> {
+        Err(unsupported())
+    }
+
+    pub(super) fn windows_uia_replace_backup_categories(_hwnd: isize) -> Result<usize, String> {
         Err(unsupported())
     }
 
