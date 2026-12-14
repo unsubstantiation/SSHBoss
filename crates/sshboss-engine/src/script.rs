@@ -10,7 +10,7 @@ use sshboss_i18n::{CatalogDomain, translate, translate_with};
 use sshboss_platform::SecretVault;
 use sshboss_platform::terminal::{expand_tilde, stdin_is_terminal};
 use sshboss_proto::RemoteSession;
-use sshboss_types::{ProtocolScheme, TransferMode};
+use sshboss_types::TransferMode;
 use crate::filemask::{FileMask, resolve_remote_path};
 use crate::presets::{ResumeSupportMode, TransferPresetStore};
 use crate::script_params::{PrefixMatch, expand_script_parameters, resolve_prefixed_name, tokenize_script_line};

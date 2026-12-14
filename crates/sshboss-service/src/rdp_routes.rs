@@ -1,7 +1,5 @@
-//! Experimental RDP viewer routes. They are not yet exposed in the GUI.
-//!
-//! Each bridge is bound to an existing tab and a generation. Opening never
-//! provides the in-app viewer path.
+//! In-app RDP viewer routes, with each bridge bound to a tab and generation.
+//! A requested SSH route must never fall back to a direct connection.
 use super::*;
 use std::time::Duration;
 use sshboss_proto::rdp_connector::{desktop_config, negotiate};

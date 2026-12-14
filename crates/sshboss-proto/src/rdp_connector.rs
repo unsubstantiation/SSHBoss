@@ -1,6 +1,6 @@
 //! RDP connection negotiation over a destination-bound, verified transport.
 //!
-//! This is not yet wired to the application or to an interactive viewer.
+//! Used by the in-app viewer through the service bridge.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
