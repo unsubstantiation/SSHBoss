@@ -30,3 +30,10 @@ sudo chown rdptest:rdptest /home/rdptest/.xsession
 sudo chmod 700 /home/rdptest/.xsession
 sudo systemctl restart xrdp-sesman xrdp
 sudo systemctl --no-pager --full status xrdp-sesman xrdp
+# A separate loopback SSH daemon is the jump carrier for the same RDP server.
+# The test pins this disposable daemon's actual host key before forwarding.
+sudo mkdir -p /run/sshd
+sudo ssh-keygen -A
+sudo /usr/sbin/sshd -p 22223 -h /etc/ssh/ssh_host_ed25519_key -o ListenAddress=127.0.0.1 -o PasswordAuthentication=yes \
+  -o KbdInteractiveAuthentication=no -o UsePAM=yes -o AllowTcpForwarding=yes
+ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256 | awk '{print $2}' > "$fixture/ssh-fingerprint"
