@@ -4105,6 +4105,16 @@ fn portable_exports_from_both_backends_share_one_document_format() {
         assert!(export.payload["filename"].as_str().unwrap().starts_with("keys-"));
         let bytes = BASE64_STD.decode(export.payload["data_base64"].as_str().unwrap()).unwrap();
         decoded.push(sshboss_engine::portable_backup_document::open(&bytes, "backup password").unwrap());
+        // Selecting every category and saved session must produce the same
+        // contents as the existing all-content export, on both vault backends.
+        let all = source.dispatch(request("/api/backup/portable-export", json!({
+            "password":"backup password", "sessions":["saved"], "ssh_keys":[],
+            "categories":["sessions", "ssh_keys", "public_keys", "tls_material", "ssh_host_keys", "transfer_presets", "preferences", "workspaces", "bookmarks", "custom_commands", "monitor", "accounts", "explorer_commands"]
+        })));
+        assert_eq!(all.status, 200, "{}", all.payload);
+        let all_bytes = BASE64_STD.decode(all.payload["data_base64"].as_str().unwrap()).unwrap();
+        let all_doc = sshboss_engine::portable_backup_document::open(&all_bytes, "backup password").unwrap();
+        assert_eq!(all_doc.categories(), decoded.last().unwrap().categories());
         let configured = source.dispatch(request("/api/backup/portable-export", json!({"password":"backup password", "categories":["sessions", "preferences"], "sessions":["saved"], "ssh_keys":[]})));
         assert_eq!(configured.status, 200, "{}", configured.payload);
         let bytes = BASE64_STD.decode(configured.payload["data_base64"].as_str().unwrap()).unwrap();

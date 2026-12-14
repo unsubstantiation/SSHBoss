@@ -149,7 +149,7 @@ impl SmokeSession {
         if gui.hwnd == 0 {
             return "no main window".to_string();
         }
-        match windows_uia_visible_controls(gui.hwnd, 30) {
+        match windows_uia_visible_controls(gui.hwnd, 600) {
             Ok(list) if !list.is_empty() => list.join("; "),
             Ok(_) => "no visible controls".to_string(),
             Err(_) => String::new(),
