@@ -2765,50 +2765,19 @@
   }
 
   function formatBytes(bytes) {
-    if (bytes === null || bytes === undefined) return '';
-    bytes = Number(bytes);
-    if (!Number.isFinite(bytes) || bytes < 0) return '';
-    if (bytes < 1024) return bytes + ' B';
-    if (bytes < 1024 * 1024) return (bytes / 1024).toLocaleString(languageTag, {minimumFractionDigits: 1, maximumFractionDigits: 1, useGrouping: false}) + ' KB';
-    if (bytes < 1024 * 1024 * 1024) return (bytes / 1048576).toLocaleString(languageTag, {minimumFractionDigits: 1, maximumFractionDigits: 1, useGrouping: false}) + ' MB';
-    return (bytes / 1073741824).toLocaleString(languageTag, {minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: false}) + ' GB';
+    return SSHBossCore.formatByteCount(bytes, { locale: languageTag });
   }
 
   function escapeHtml(text) {
-    return String(text === null || text === undefined ? '' : text)
-      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    return SSHBossCore.escapeHtml(text);
   }
 
   function encodePath(value) {
-    /* encodeURIComponent throws a URIError on a lone surrogate, which is what
-       a file name the file system holds in bytes that are not UTF-8 looks
-       like after JSON.parse. One such name threw out of the click handler and
-       left the whole page unusable; the server decodes these escapes with
-       'surrogateescape' and gets the same name back. */
-    const text = String(value === null || value === undefined ? '' : value);
-    try {
-      return encodeURIComponent(text);
-    } catch (err) {
-      let out = '';
-      for (const ch of text) {
-        const code = ch.codePointAt(0);
-        if (code >= 0xDC80 && code <= 0xDCFF) {
-          out += '%' + (code - 0xDC00).toString(16).toUpperCase().padStart(2, '0');
-        } else {
-          out += encodeURIComponent(ch);
-        }
-      }
-      return out;
-    }
+    return SSHBossCore.encodePath(value);
   }
 
   function encodeSafSegment(name) {
-    return String(name === null || name === undefined ? '' : name)
-      .replace(/%/g, '%25')
-      .replace(/\?/g, '%3F')
-      .replace(/#/g, '%23')
-      .replace(/\//g, '%2F');
+    return SSHBossCore.encodeSafSegment(name);
   }
 
   function isSymlinkEntry(entry) {
@@ -2829,32 +2798,11 @@
   }
 
   function joinPath(base, name) {
-    const rawBase = String(base || '');
-    // Stripping the trailing slashes first and then adding one back is what
-    // keeps the root from producing '//name': at '/', the stripped base is
-    // empty and only the separator is added.
-    const trimmed = rawBase.replace(/\/+$/, '');
-    // Android documents are addressed as .../document/<id>. Joining them with
-    // a plain '/' produced a URI the shell cannot open, which looked like a
-    // broken folder deep inside a granted tree.
-    if (isSafPath(trimmed)) {
-      return trimmed + '/document/' + encodeSafSegment(name);
-    }
-    // Windows drive paths ('C:\', 'C:\Users') use their own separator without
-    // leaving 'C:\/Users' at the drive root.
-    if (/^[A-Za-z]:[\\/]/.test(rawBase)) {
-      const winTrimmed = rawBase.replace(/[\\/]+$/, '');
-      const sep = rawBase.indexOf('\\') >= 0 ? '\\' : '/';
-      return winTrimmed + sep + name;
-    }
-    return trimmed + '/' + name;
+    return SSHBossCore.joinPath(base, name);
   }
 
   function parentPath(path) {
-    const trimmed = path.replace(/\/+$/, '');
-    const index = trimmed.lastIndexOf('/');
-    if (index <= 0) return '/';
-    return trimmed.substring(0, index) || '/';
+    return SSHBossCore.parentPath(path);
   }
 
   /* A granted Android folder is a content:// tree URI rather than a pathname.
@@ -2862,41 +2810,21 @@
    * splitting on the last '/' and re-joining would corrupt an encoded
    * document id such as primary%3ADownload%2Fphotos. */
   function safParentPath(uri) {
-    const treeIndex = uri.indexOf('/tree/');
-    if (treeIndex < 0) return uri;
-    const authority = uri.substring(0, treeIndex);
-    const afterTree = uri.substring(treeIndex + '/tree/'.length);
-    const documentIndex = afterTree.indexOf('/document/');
-    if (documentIndex < 0) return authority + '/tree/' + afterTree;
-    const tree = afterTree.substring(0, documentIndex);
-    const documents = afterTree.substring(documentIndex + '/document/'.length).split('/document/');
-    documents.pop();
-    return documents.length === 0
-      ? authority + '/tree/' + tree
-      : authority + '/tree/' + tree + '/document/' + documents.join('/document/');
+    return SSHBossCore.safParentPath(uri);
   }
 
   /* A tree URI with no document below it is the granted folder itself, so it
    * has no parent to go up to. */
   function safAtTreeRoot(uri) {
-    return safParentPath(uri) === uri.replace(/\/+$/, '');
+    return SSHBossCore.safAtTreeRoot(uri);
   }
 
   function isSafPath(path) {
-    return typeof path === 'string' && path.startsWith('content://');
+    return SSHBossCore.isSafPath(path);
   }
 
   function localParentPath(path) {
-    if (isSafPath(path)) return safParentPath(path);
-    if (typeof path === 'string' && /^[A-Za-z]:[\\/]/.test(path)) {
-      const drive = path.substring(0, 2);
-      const trimmed = path.replace(/[\\/]+$/, '');
-      if (trimmed.length <= 2) return drive + '\\';
-      const sep = Math.max(trimmed.lastIndexOf('\\'), trimmed.lastIndexOf('/'));
-      if (sep <= 2) return drive + '\\';
-      return trimmed.substring(0, sep);
-    }
-    return parentPath(path);
+    return SSHBossCore.localParentPath(path);
   }
 
   function activeTab() {
@@ -4758,7 +4686,7 @@
 
   async function shareSelectedFiles() {
     const caps = hostCaps();
-    if (!caps || caps.platform !== 'android' || !caps.nativeIpc || !window.SSHBossCore?.shareFiles || !window.SSHBossCore.nativeInvoker(window)) return;
+    if (!window.SSHBossCore?.isAndroidHost(caps) || !caps.nativeIpc || !window.SSHBossCore?.shareFiles || !window.SSHBossCore.nativeInvoker(window)) return;
     if (sharingFiles) return;
     const pane = state.focusPane;
     const names = selectedNames(pane);
@@ -5053,7 +4981,7 @@
     siteProtocolChanged, connectFromSiteManager, refreshSshKeyVaultPicker,
     refreshImportedSite, renderSites,
   } = Object.assign(window, window.SSHBossCore.createSiteManagerController({
-    $, t, state, activeTab, canInstallVaultKey, escapeHtml, openModal,
+    $, t, state, activeTab, canInstallVaultKey, openModal,
     closeModal, toast, errorMessage, addClientLog, switchTab,
     renderRemoteEmptyHub, refreshStatus, refreshLogs, loadLocal,
     loadRemote,
@@ -5088,7 +5016,7 @@
    * ------------------------------------------------------------------ */
 
   Object.assign(window, window.SSHBossCore.createSynchronizationController({
-    $, t, translateReason, escapeHtml, state, tabId,
+    $, t, translateReason, state, tabId,
     openModal, closeModal, switchTab, refreshQueue,
     toast, errorMessage, apiPost,
   }));
@@ -5106,7 +5034,7 @@
 
   Object.assign(window, window.SSHBossCore.createSearchAndKudController({
     $, t, tn, state, activeTab, tabId, populateEncodingSelects, selectEncoding,
-    formatBytes, escapeHtml, localParentPath, parentPath, isSafPath,
+    formatBytes, localParentPath, parentPath, isSafPath,
     loadLocal, loadRemote, renderPane, openEditor,
     transferOptions: (overridePreset) => window.transferOptions(overridePreset),
     queueWithOverwriteDecision, refreshQueue, switchTab,
@@ -6363,7 +6291,7 @@
    * desktop terminals always use an independent native window instead. */
   function terminalTouchExtras() {
     const caps = hostCaps();
-    return !!caps && caps.platform === 'android';
+    return SSHBossCore.isAndroidHost(caps);
   }
 
   let rememberedTerminalFontSize = null;
@@ -7130,7 +7058,7 @@
   } = Object.assign(window, window.SSHBossCore.createPropertiesAndRemoteOpsController({
     $, t, tn, getLanguageTag: () => languageTag, sideLabel, state, tabId, activeTab,
     selectedNames, hostCaps, safGap, isSymlinkEntry, isBrokenEntry,
-    formatBytes, formatEntryDate, escapeHtml, openModal, closeModal,
+    formatBytes, formatEntryDate, openModal, closeModal,
     toast, errorMessage, addClientLog, switchTab, refreshQueue,
     refreshPanes, apiGet, apiPost,
   }));
@@ -7220,7 +7148,7 @@
     const caps = hostCaps();
     const native = window.__TAURI_INTERNALS__;
     let biometric = null;
-    if (caps && caps.platform === 'android' && native && typeof native.invoke === 'function') {
+    if (SSHBossCore.isAndroidHost(caps) && native && typeof native.invoke === 'function') {
       try { biometric = await native.invoke('sshboss_biometric_status'); } catch (_) { /* Password remains available. */ }
     }
     $('vaultBiometricEnrollLabel').textContent = t('Enable biometric unlock on this device');
@@ -7521,9 +7449,9 @@
     populateMobileFileActions();
     mountShell();
     const caps = hostCaps();
-    if ($('androidShareMenuItem')) $('androidShareMenuItem').hidden = !(caps && caps.platform === 'android' && caps.nativeIpc && window.SSHBossCore?.nativeInvoker(window));
+    if ($('androidShareMenuItem')) $('androidShareMenuItem').hidden = !(SSHBossCore.isAndroidHost(caps) && caps.nativeIpc && window.SSHBossCore?.nativeInvoker(window));
     for (const id of ['vaultChangeButton', 'vaultChangeMenuItem']) {
-      if ($(id)) $(id).hidden = !!(caps && caps.platform === 'android');
+      if ($(id)) $(id).hidden = SSHBossCore.isAndroidHost(caps);
     }
     mountServerMonitor();
     /* The agent hint is static per host: say once why agent login is not
