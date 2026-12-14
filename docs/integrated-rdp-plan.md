@@ -160,8 +160,10 @@ the service's external launch and download-ticket endpoints have been removed,
 along with obsolete GUI recommendations and Android RDP viewer intents. The
 legacy command-line launcher and ticket generation have also been removed;
 CLI desktop URLs report that the graphical viewer is required. X2Go remains
-available in the graphical viewer. Saved RDP options are not yet applied; the
-UI says so explicitly.
+available in the graphical viewer. The RDP login form uses a saved domain and
+initial size for the matching target; other saved RDP options are not yet
+applied. Initial dimensions default to 1024×768 and are limited to 2,097,152
+pixels. Changing the window size does not resize an existing session.
 
 Android can now request an on-screen keyboard after the first frame when the
 server advertises Unicode input. Committed IME text is sent as bounded Unicode

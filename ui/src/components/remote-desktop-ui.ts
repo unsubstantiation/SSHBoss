@@ -1,6 +1,6 @@
 /**
  * Remote desktop (RDP/X2Go) probe, custom installer scripts,
- * SSH desktop tunnels, connection tickets, and KDrive/X2Go viewer controller.
+ * SSH desktop tunnels and the RDP and KDrive/X2Go viewer controllers.
  *
  * Extracted from inline `<script>` in `ui/web/index.html` into the typed
  * TypeScript bundle (`SSHBossCore`).
@@ -36,6 +36,10 @@ export interface RemoteDesktopTabLike {
     protocol?: string;
     host?: string;
     port?: number | string;
+    username?: string;
+    rdp_domain?: string;
+    rdp_width?: number | string;
+    rdp_height?: number | string;
   };
 }
 
@@ -842,6 +846,22 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     for (const id of ['rdpUsername', 'rdpPassword', 'rdpDomain', 'rdpCaPem']) { const field = $(id); if (field) field.value = ''; }
     const width = $('rdpWidth'); if (width) width.value = '1024';
     const height = $('rdpHeight'); if (height) height.value = '768';
+    // Saved identity and display settings belong only to the exact RDP target,
+    // not an SSH tab or a host/port the user has overridden.
+    const saved = selected.session;
+    const savedPort = Number(saved?.port || 3389);
+    if (saved?.protocol?.toLowerCase() === 'rdp' && saved.host?.trim().toLowerCase() === host.toLowerCase() && savedPort === port) {
+      const username = $('rdpUsername'); if (username && typeof saved.username === 'string') username.value = saved.username;
+      const domain = $('rdpDomain'); if (domain && typeof saved.rdp_domain === 'string') domain.value = saved.rdp_domain;
+      const savedWidth = String(saved.rdp_width || '1024');
+      const savedHeight = String(saved.rdp_height || '768');
+      const w = Number(savedWidth), h = Number(savedHeight);
+      if (/^[0-9]+$/.test(savedWidth) && /^[0-9]+$/.test(savedHeight) &&
+          Number.isSafeInteger(w) && Number.isSafeInteger(h) && w >= 1 && h >= 1 && w <= 8192 && h <= 8192 && w * h <= 2_097_152) {
+        if (width) width.value = savedWidth;
+        if (height) height.value = savedHeight;
+      }
+    }
     const target = $('rdpViewerTarget');
     if (target) target.textContent = `${host}:${port}` + (rdpViewerRun.viaSsh ? ' · SSH' : ' · Direct');
     const form = $('rdpLoginFields'); if (form) form.hidden = false;

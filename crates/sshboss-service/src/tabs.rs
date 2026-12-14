@@ -1141,6 +1141,17 @@ pub fn parse_gui_session_spec(
         obj.insert("alt_port".into(), json!(alt_port));
         obj.insert("username".into(), json!(spec.session.username));
         obj.insert("user".into(), json!(spec.session.username));
+        if protocol == ProtocolScheme::Rdp {
+            // The GUI may open a stored site with an otherwise empty session
+            // object. Surface only the non-secret RDP defaults it can apply.
+            for key in ["rdp_domain", "rdp_width", "rdp_height"] {
+                if let Some(value) = spec.raw_fields.get(key) {
+                    obj.insert(key.to_string(), json!(value));
+                } else {
+                    obj.remove(key);
+                }
+            }
+        }
         obj.insert(
             "has_password".into(),
             json!(spec.session.password.as_ref().is_some_and(|p| !p.is_empty())),
@@ -1832,7 +1843,11 @@ mod tests {
             "rdp_compression": true,
             "x2go_session_type": "XFCE",
         });
-        let (spec, _) = parse_gui_session_spec(&session, None, &dir, &vault).unwrap();
+        let (spec, clean) = parse_gui_session_spec(&session, None, &dir, &vault).unwrap();
+        assert_eq!(clean["rdp_domain"], "CORP");
+        assert_eq!(clean["rdp_width"], "1920");
+        assert_eq!(clean["rdp_height"], "1080");
+        assert!(clean.get("password").is_none());
         let opts = sshboss_proto::remote_desktop::DesktopOptions::from_raw_fields(&spec.raw_fields);
         assert_eq!(opts.domain.as_deref(), Some("CORP"));
         assert_eq!(opts.security.as_deref(), Some("nla"));
@@ -1852,6 +1867,16 @@ mod tests {
         assert_eq!(gui_json["rdp_width"], "1920");
         assert_eq!(gui_json["has_unreadable_credential"], false);
         assert!(!gui_json.to_string().contains("secret"));
+        // A saved-site open normally supplies only the site name, not the
+        // settings object, so the redacted tab must still carry these defaults.
+        let mut store = SessionStore::new();
+        store.upsert(site);
+        std::fs::write(dir.join("sessions.ini"), store.serialize_ini(None).unwrap()).unwrap();
+        let (_, saved_view) = parse_gui_session_spec(&json!({}), Some("corp-rdp"), &dir, &vault).unwrap();
+        assert_eq!(saved_view["rdp_domain"], "CORP");
+        assert_eq!(saved_view["rdp_width"], "1920");
+        assert_eq!(saved_view["rdp_height"], "1080");
+        assert!(saved_view.get("password").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

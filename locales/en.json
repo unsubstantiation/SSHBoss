@@ -2022,6 +2022,7 @@
     "That item is no longer listed.": "That item is no longer listed.",
     "The Android chooser is open. The app you pick reads the copies it was granted, and may keep them.": "The Android chooser is open. The app you pick reads the copies it was granted, and may keep them.",
     "The RDP viewer session ended.": "The RDP viewer session ended.",
+    "The RDP viewer uses the saved domain and initial desktop size. Other saved RDP options are not yet applied.": "The RDP viewer uses the saved domain and initial desktop size. Other saved RDP options are not yet applied.",
     "The SSHBoss command console runs commands in the live session of the current tab.": "The SSHBoss command console runs commands in the live session of the current tab.",
     "The URL opens this site in this client. A URL with a password is a secret, never written to the logs.": "The URL opens this site in this client. A URL with a password is a secret, never written to the logs.",
     "The URL opens this site in this client. The password is left out unless you ask for it.": "The URL opens this site in this client. The password is left out unless you ask for it.",

@@ -5,7 +5,7 @@ import { JSDOM } from 'jsdom';
 import { createRemoteDesktopController, RdpServiceViewer } from '../dist/sshboss-core.mjs';
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 15));
-function setup(api) {
+function setup(api, session = {protocol: 'ssh', host: 'desktop.example'}) {
   const dom = new JSDOM(readFileSync(new URL('../web/index.html', import.meta.url), 'utf8'));
   const doc = dom.window.document;
   const $ = id => doc.getElementById(id);
@@ -16,7 +16,7 @@ function setup(api) {
   });
   dom.window.SSHBossCore = {RdpServiceViewer};
   const controller = createRemoteDesktopController({
-    $, t: key => key, state: {tabs: [{id: 7, name: 'test', session: {protocol: 'ssh', host: 'desktop.example'}}]},
+    $, t: key => key, state: {tabs: [{id: 7, name: 'test', session}]},
     hostCaps: () => ({platform: 'android'}), setScriptEditorValue() {}, getScriptEditorValue: () => '',
     normalizeScriptText: text => text, utf8ToBase64: text => text, openTerminal: async () => true,
     openModal: id => $(id).classList.add('open'), closeModal: id => $(id).classList.remove('open'),
@@ -82,6 +82,26 @@ test('RDP rejects invalid and excessive initial dimensions without consuming cre
     assert.equal(s.$('rdpPassword').value, 'private');
   }
   s.controller.closeBuiltinRdp(); s.dom.window.close();
+});
+
+test('saved RDP identity and bounded dimensions are used only for their own target', () => {
+  const api = {async post() { throw new Error('unexpected'); }, async get() { throw new Error('unexpected'); }};
+  const saved = {protocol: 'rdp', host: 'desktop.example', port: 3389, username: 'alice', rdp_domain: 'CORP', rdp_width: '1920', rdp_height: '1080'};
+  const s = setup(api, saved); s.controller.openBuiltinRdp();
+  assert.equal(s.$('rdpUsername').value, 'alice'); assert.equal(s.$('rdpDomain').value, 'CORP');
+  assert.equal(s.$('rdpWidth').value, '1920'); assert.equal(s.$('rdpHeight').value, '1080');
+  assert.equal(s.$('rdpPassword').value, ''); s.controller.closeBuiltinRdp();
+  s.$('remoteDesktopHost').value = 'other.example'; s.controller.openBuiltinRdp();
+  assert.equal(s.$('rdpUsername').value, ''); assert.equal(s.$('rdpDomain').value, '');
+  assert.equal(s.$('rdpWidth').value, '1024'); assert.equal(s.$('rdpHeight').value, '768');
+  s.controller.closeBuiltinRdp();
+  s.$('remoteDesktopHost').value = ''; s.$('remoteDesktopPort').value = '3390'; s.controller.openBuiltinRdp();
+  assert.equal(s.$('rdpUsername').value, ''); assert.equal(s.$('rdpDomain').value, '');
+  s.controller.closeBuiltinRdp(); s.dom.window.close();
+  const invalid = setup(api, {...saved, rdp_width: '8192', rdp_height: '8192'});
+  invalid.controller.openBuiltinRdp();
+  assert.equal(invalid.$('rdpWidth').value, '1024'); assert.equal(invalid.$('rdpHeight').value, '768');
+  invalid.controller.closeBuiltinRdp(); invalid.dom.window.close();
 });
 
 test('the Android keyboard is not offered when the server lacks Unicode input', async () => {
