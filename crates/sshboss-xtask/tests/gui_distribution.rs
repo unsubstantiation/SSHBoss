@@ -134,7 +134,7 @@ fn test_the_native_application_is_the_only_thing_built_and_installed() {
     assert!(package.contains("path=target/release/$name"));
     let upload = windows.split("      - name: Upload the portable application").nth(1).unwrap()
         .split("\n      - name:").next().unwrap();
-    assert!(upload.contains("path: ${{ steps.package.outputs.path }}"));
+    assert!(upload.contains("path: target/release/${{ needs.build.outputs.archive-name }}"));
     assert!(upload.contains("archive: false"));
     assert!(!upload.contains(".exe"));
 

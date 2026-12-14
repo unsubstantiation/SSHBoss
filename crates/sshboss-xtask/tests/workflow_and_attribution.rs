@@ -233,10 +233,31 @@ fn test_each_workflow_has_a_job_that_runs_on_master_commits() {
 }
 
 #[test]
+fn windows_packaging_and_test_jobs_run_in_parallel_but_publication_requires_both() {
+    let text = sshboss_xtask::read_text_lf(repo_root().join(".github/workflows/windows-build.yml")).unwrap();
+    let jobs = job_blocks(&text);
+    let build = &jobs["build"];
+    let tests = &jobs["tests"];
+    let publish = &jobs["publish-portable"];
+    assert!(!build.lines().any(|line| line.starts_with("    needs:")));
+    assert!(!tests.lines().any(|line| line.starts_with("    needs:")));
+    assert!(build.contains("cargo build --release -p sshboss-tauri --features native-shell"));
+    assert!(build.contains("windows-container-gui-smoke"));
+    assert!(build.contains("name: windows-portable-staging"));
+    assert!(tests.contains("cargo test --workspace"));
+    assert!(tests.contains("selective_material_process_death_after_partial_write_recovers_on_reopen"));
+    assert!(tests.contains("captured_upload_queue_reports_publication_and_refuses_unknown_retry"));
+    assert!(publish.contains("needs: [build, tests]"));
+    assert!(publish.contains("name: windows-portable-staging"));
+    assert!(publish.contains("path: target/release/${{ needs.build.outputs.archive-name }}"));
+    assert!(publish.contains("archive: false"));
+}
+
+#[test]
 fn test_build_artifacts_are_uploaded_as_single_files() {
     let root = repo_root();
     let expected = [
-        ("windows-build.yml", "${{ steps.package.outputs.path }}"),
+        ("windows-build.yml", "target/release/${{ needs.build.outputs.archive-name }}"),
         ("debian-build.yml", "target/release/${{ needs.debian-portable.outputs.archive-name }}"),
         ("android-build.yml", "${{ steps.package.outputs.path }}"),
     ];
@@ -262,7 +283,7 @@ fn test_build_artifacts_are_uploaded_as_single_files() {
         let mut uploads = vec![all_uploads[0]];
         for part in &all_uploads[1..] {
             let head = part.split("\n      - ").next().unwrap();
-            if !head.contains("name: cargo-resolution-") && !head.contains("name: debian-portable-staging") && !head.contains("name: android-debug-emulator") {
+            if !head.contains("name: cargo-resolution-") && !head.contains("name: debian-portable-staging") && !head.contains("name: windows-portable-staging") && !head.contains("name: android-debug-emulator") {
                 uploads.push(part);
             }
         }

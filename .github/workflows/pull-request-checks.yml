@@ -144,8 +144,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         id: rust_cache
         with:
-          key: pr-windows-smoke
-          cache-on-failure: true
+          # Keep incomplete failed builds from replacing a useful release cache.
+          key: pr-windows-smoke-v2
       - name: Report Rust cache result
         shell: bash
         run: |
