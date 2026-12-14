@@ -268,6 +268,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn open_bounds_initial_desktop_dimensions_before_connecting() {
+        let temp = tempfile::tempdir().unwrap();
+        let service = CommanderService::new(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
+        for (width, height) in [(0, 768), (8193, 1), (1920, 1200)] {
+            let reply = service.dispatch_async(req("POST", "/api/rdp/open", json!({
+                "tab":7, "host":"example.invalid", "username":"u", "password":"secret", "width":width, "height":height
+            }))).await;
+            assert_eq!(reply.status, 400);
+            assert_eq!(reply.payload["error"], "Invalid or excessive RDP desktop dimensions.");
+            assert!(!reply.payload.to_string().contains("secret"));
+        }
+        // Full HD is under the bound; it reaches tab validation rather than dialing.
+        let reply = service.dispatch_async(req("POST", "/api/rdp/open", json!({
+            "tab":7, "host":"example.invalid", "username":"u", "password":"secret", "width":1920, "height":1080
+        }))).await;
+        assert_eq!(reply.status, 400);
+        assert_eq!(reply.payload["error"], "No such tab.");
+        assert!(service.state.lock().unwrap().rdp_pending.is_empty());
+    }
+
+    #[tokio::test]
     async fn closing_tab_cancels_a_pending_handshake() {
         let temp = tempfile::tempdir().unwrap();
         let service = CommanderService::new(temp.path().join("config"), Arc::new(NativeLocalFs::new()));

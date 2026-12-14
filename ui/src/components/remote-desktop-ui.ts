@@ -840,6 +840,8 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     }
     rdpViewerRun = { tab, host, port, viaSsh: !!$('remoteDesktopTunnel')?.checked, viewer: null };
     for (const id of ['rdpUsername', 'rdpPassword', 'rdpDomain', 'rdpCaPem']) { const field = $(id); if (field) field.value = ''; }
+    const width = $('rdpWidth'); if (width) width.value = '1024';
+    const height = $('rdpHeight'); if (height) height.value = '768';
     const target = $('rdpViewerTarget');
     if (target) target.textContent = `${host}:${port}` + (rdpViewerRun.viaSsh ? ' · SSH' : ' · Direct');
     const form = $('rdpLoginFields'); if (form) form.hidden = false;
@@ -873,6 +875,14 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     const domain = ($('rdpDomain')?.value || '').trim();
     const caPem = ($('rdpCaPem')?.value || '').trim();
     if (!username || !password) { toast(t('Enter an RDP username and password.'), true); return; }
+    const rawWidth = $('rdpWidth')?.value || '';
+    const rawHeight = $('rdpHeight')?.value || '';
+    const width = Number(rawWidth), height = Number(rawHeight);
+    if (!/^[0-9]+$/.test(rawWidth) || !/^[0-9]+$/.test(rawHeight) ||
+        !Number.isSafeInteger(width) || !Number.isSafeInteger(height) ||
+        width < 1 || height < 1 || width > 8192 || height > 8192 || width * height > 2_097_152) {
+      toast(t('Invalid or excessive RDP desktop dimensions.'), true); return;
+    }
     const surface = getDoc().getElementById('rdpSurface');
     const Viewer = getWin().SSHBossCore?.RdpServiceViewer;
     if (!surface || !Viewer) { closeBuiltinRdp(); toast(t('The built-in RDP viewer is unavailable.'), true); return; }
@@ -893,7 +903,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
       const connect = $('rdpConnectBtn'); if (connect) connect.hidden = true;
       const status = $('rdpViewerStatus'); if (status) status.textContent = t('Connecting to RDP…');
       await viewer.open({ tab: run.tab, host: run.host, port: run.port, username, password, domain: domain || undefined,
-        width: 1024, height: 768, via_ssh: run.viaSsh, ca_pem: caPem || undefined });
+        width, height, via_ssh: run.viaSsh, ca_pem: caPem || undefined });
       if (rdpViewerRun === run && status && status.textContent === t('Connecting to RDP…')) status.textContent = t('Connected. Waiting for the remote desktop…');
     } catch (error) {
       if (rdpViewerRun !== run) return;

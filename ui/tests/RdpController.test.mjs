@@ -43,6 +43,7 @@ test('RDP opens from the primary desktop action, renders a frame and closes its 
   assert.equal(s.$('rdpViewerTarget').textContent, 'desktop.example:3389 · SSH');
   s.$('rdpUsername').value = 'alice'; s.$('rdpPassword').value = 'private';
   s.$('rdpDomain').value = 'CORP'; s.$('rdpCaPem').value = 'trusted CA';
+  s.$('rdpWidth').value = '1920'; s.$('rdpHeight').value = '1080';
   const opening = s.controller.connectBuiltinRdp();
   assert.equal(s.$('rdpPassword').value, '');
   await opening; await tick();
@@ -59,12 +60,28 @@ test('RDP opens from the primary desktop action, renders a frame and closes its 
   assert.equal(body.host, 'desktop.example'); assert.equal(body.via_ssh, true);
   assert.equal(body.username, 'alice'); assert.equal(body.password, 'private');
   assert.equal(body.domain, 'CORP'); assert.equal(body.ca_pem, 'trusted CA');
+  assert.equal(body.width, 1920); assert.equal(body.height, 1080);
   assert.equal(calls.some(([path]) => path === '/api/desktop/launch'), false);
   s.controller.closeBuiltinRdp(); await tick();
   assert.equal(s.$('rdpViewerModal').classList.contains('open'), false);
   assert.equal(s.$('rdpCaPem').value, '');
   assert.equal(calls.filter(([path]) => path === '/api/rdp/close').length, 1);
   assert.deepEqual(s.errors, []); s.dom.window.close();
+});
+
+test('RDP rejects invalid and excessive initial dimensions without consuming credentials', async () => {
+  const calls = [];
+  const s = setup({async post(path) { calls.push(path); }, async get() { throw new Error('unexpected'); }});
+  s.controller.openBuiltinRdp();
+  assert.equal(s.$('rdpWidth').value, '1024'); assert.equal(s.$('rdpHeight').value, '768');
+  s.$('rdpUsername').value = 'alice'; s.$('rdpPassword').value = 'private';
+  for (const [width, height] of [['0', '768'], ['8193', '1'], ['1920', '1200'], ['', '768'], ['1.5', '768']]) {
+    s.$('rdpWidth').value = width; s.$('rdpHeight').value = height;
+    await s.controller.connectBuiltinRdp();
+    assert.match(s.errors.at(-1), /dimensions/); assert.deepEqual(calls, []);
+    assert.equal(s.$('rdpPassword').value, 'private');
+  }
+  s.controller.closeBuiltinRdp(); s.dom.window.close();
 });
 
 test('the Android keyboard is not offered when the server lacks Unicode input', async () => {

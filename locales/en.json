@@ -1249,6 +1249,7 @@
     "International AltGr third-level symbols, dead keys, and multi-key IME compositions are passed directly as UTF-8 text without triggering control chords.": "International AltGr third-level symbols, dead keys, and multi-key IME compositions are passed directly as UTF-8 text without triggering control chords.",
     "Invalid backup file encoding.": "Invalid backup file encoding.",
     "Invalid modification timestamp.": "Invalid modification timestamp.",
+    "Invalid or excessive RDP desktop dimensions.": "Invalid or excessive RDP desktop dimensions.",
     "Invalid session URL.": "Invalid session URL.",
     "Invalid username or password.": "Invalid username or password.",
     "Invert selection": "Invert selection",
