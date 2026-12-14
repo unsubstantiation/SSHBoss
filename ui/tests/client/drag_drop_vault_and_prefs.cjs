@@ -936,6 +936,7 @@ module.exports = async function runSuite(ctx) {
   delete responses['/api/vault/change-password'];
 
   window.openFullBackup();
+  await window.loadBackupSelection();
   check('full backup dialog opens', doc.getElementById('fullBackupModal').classList.contains('open'));
   doc.getElementById('fullBackupPassword').value = 'long-backup-password';
   doc.getElementById('fullBackupConfirm').value = 'mismatch';
@@ -966,6 +967,7 @@ module.exports = async function runSuite(ctx) {
 
   /* New backup passwords use the same eight-character floor as the vault. */
   window.openFullBackup();
+  await window.loadBackupSelection();
   const exportsBeforeFloor = calls.filter(call => call.path === '/api/backup/portable-export').length;
   doc.getElementById('fullBackupPassword').value = 'abc1234';
   doc.getElementById('fullBackupConfirm').value = 'abc1234';
@@ -988,144 +990,76 @@ module.exports = async function runSuite(ctx) {
       text('fullBackupStatus').includes('Encrypted backup download started.'));
   window.closeFullBackup();
 
-  /* Key/Session Export: the list comes from saved sessions (reloaded on open),
-   * the password must match, tunnel-only keys show the SSH key badge, and
-   * only the ticked sessions are sent. */
-  const origSessionsList = responses['/api/sessions'].sessions;
-  responses['/api/sessions'].sessions = [
-    Object.assign({}, origSessionsList[0], {
-      has_password: false,
-      has_proxy_password: true,
-      has_key_passphrase: false,
-      has_tunnel_passphrase: true,
-      sshboss_public_key_file: 'vaultpub://0123456789abcdef0123456789abcdef',
-    }),
-    {
-      name: 'Workspaces/DualLocal',
-      protocol: 'local',
-      host: '',
-      port: 0,
-      username: '',
-      local_dir: '/srv/left',
-      other_local_dir: '/srv/right',
-    },
-  ];
-  await window.openKeySessionExport();
-  check('the export dialog flags proxy/tunnel secrets, public SSH keys, and dual-local directories',
-    text('keyExportList').includes('Password') &&
-      text('keyExportList').includes('Key password') &&
-      text('keyExportList').includes('SSH key') &&
-      text('keyExportList').includes('/srv/left ↔ /srv/right'),
-    text('keyExportList'));
-  responses['/api/sessions'].sessions = [
-    Object.assign({}, origSessionsList[0], { tunnel_private_key: 'vaultkey://fedcba9876543210fedcba9876543210' })
-  ];
-  await window.openKeySessionExport();
-  check('the export dialog reloads saved sessions and flags tunnel SSH keys',
-    doc.getElementById('keySessionExportModal').classList.contains('open') &&
-      doc.getElementById('keyExportList').children.length === 1 &&
-      text('keyExportList').includes('GUI/test') &&
-      text('keyExportList').includes('SSH key'),
-    text('keyExportList'));
-  responses['/api/sessions'].sessions = origSessionsList;
-  check('the export dialog does not offer plaintext backups',
-    !doc.getElementById('keyExportPlainText') && !doc.getElementById('keyExportPassword').disabled);
-  doc.getElementById('keyExportPassword').value = 'backup-password';
-  doc.getElementById('keyExportPasswordConfirm').value = 'backup-password';
+  /* The single backup dialog selects individual sessions and keys alongside
+   * independent categories, and restores through the same reviewed flow. */
+  window.openFullBackup();
+  await window.loadBackupSelection();
+  check('backup dialog lists saved sessions and keys',
+    text('backupSessionList').includes('GUI/test') && doc.querySelectorAll('#backupKeyList input').length > 0);
+  check('backup dialog does not offer plaintext', !doc.getElementById('keyExportPlainText'));
   const exportCalls = () => calls.filter(call => call.path === '/api/backup/portable-export');
   const exportBaseline = exportCalls().length;
-  doc.getElementById('keyExportPassword').value = '😀😀😀😀';
-  doc.getElementById('keyExportPasswordConfirm').value = '😀😀😀😀';
-  await window.exportKeySession();
-  check('key/session export counts Unicode characters, not UTF-16 units',
-    exportCalls().length === exportBaseline && text('keyExportStatus').includes('Password must be at least 8 characters'));
-  doc.getElementById('keyExportPassword').value = 'backup-password';
-  doc.getElementById('keyExportPasswordConfirm').value = 'backup-password';
-  doc.querySelector('#keyExportList input[type="checkbox"]').checked = false;
-  doc.getElementById('keyExportIncludeVaultKeys').checked = false;
-  await window.exportKeySession();
-  check('an empty selection exports nothing',
-    exportCalls().length === exportBaseline &&
-      text('keyExportStatus').includes('Select at least one session to export.'),
-    text('keyExportStatus'));
-  doc.querySelector('#keyExportList input[type="checkbox"]').checked = true;
-  doc.getElementById('keyExportIncludeVaultKeys').checked = true;
-  doc.getElementById('keyExportPassword').value = 'backup-password';
-  doc.getElementById('keyExportPasswordConfirm').value = 'different-password';
-  const mismatchBaseline = exportCalls().length;
-  await window.exportKeySession();
-  check('mismatched passwords refuse to export',
-    exportCalls().length === mismatchBaseline &&
-      text('keyExportStatus').includes('The backup passwords do not match.'),
-    text('keyExportStatus'));
-  doc.getElementById('keyExportPasswordConfirm').value = 'backup-password';
-  await window.exportKeySession();
-  const exportCall = exportCalls().pop();
-  const exportPayload = exportCall ? JSON.parse(exportCall.options.body) : {};
-  check('a matching export posts the ticked sessions',
-    exportPayload.include_vault_keys === true &&
-      exportPayload.password === 'backup-password' &&
-      JSON.stringify(exportPayload.sessions) === JSON.stringify(['GUI/test']),
-    JSON.stringify(exportPayload));
-  check('a finished export names the file and clears the password fields',
-    text('keyExportStatus').includes('keys-26-11-15-00.sshboss') &&
-      value('keyExportPassword') === '' && value('keyExportPasswordConfirm') === '',
-    text('keyExportStatus'));
-  window.closeModal('keySessionExportModal');
+  doc.getElementById('fullBackupPassword').value = 'backup-password';
+  doc.getElementById('fullBackupConfirm').value = 'different-password';
+  await window.exportFullBackup();
+  check('mismatched passwords refuse to export', exportCalls().length === exportBaseline && text('fullBackupStatus').includes('passwords do not match'));
+  doc.getElementById('fullBackupConfirm').value = 'backup-password';
+  await window.exportFullBackup();
+  const exportPayload = JSON.parse(exportCalls().at(-1).options.body);
+  check('backup exports selected sessions and individual key IDs with categories',
+    exportPayload.sessions.includes('GUI/test') && exportPayload.categories.includes('preferences') && Array.isArray(exportPayload.ssh_keys));
+  check('export clears passwords', value('fullBackupPassword') === '' && value('fullBackupConfirm') === '');
+  window.closeFullBackup();
 
-  /* Both import dialogs review the common document and commit explicit decisions. */
-  await window.openKeySessionImport();
-  check('the import dialog opens with everything reset',
-    doc.getElementById('keySessionImportModal').classList.contains('open') &&
-      value('keyImportPassword') === '' && doc.getElementById('keyImportList').children.length === 0);
   const scanCalls = () => calls.filter(call => call.path === '/api/backup/review');
   const importCalls = () => calls.filter(call => call.path === '/api/backup/commit');
   const sealedFile = new window.File([new TextEncoder().encode('encrypted document')], 'keys.sshboss');
-  Object.defineProperty(doc.getElementById('keyImportFile'), 'files', { value: [sealedFile], configurable: true });
+  window.openFullBackup(); await window.loadBackupSelection();
+  Object.defineProperty(doc.getElementById('fullBackupFile'), 'files', { value: [sealedFile], configurable: true });
   const scanBaseline = scanCalls().length;
-  await window.scanKeySessionBackup();
-  check('backup review requires a valid password', scanCalls().length === scanBaseline && text('keyImportStatus').includes('at least 8 characters'));
-  doc.getElementById('keyImportPassword').value = 'backup-password';
-  await window.scanKeySessionBackup();
-  check('review lists category differences', text('keyImportList').includes('gui/test') && text('keyImportList').includes('backup/restored'));
-  const action = doc.querySelector('#keyImportList select[aria-label="Category action: sessions"]');
-  const conflict = doc.querySelector('#keyImportList select[aria-label="Conflict choice: gui/test"]');
+  await window.reviewFullBackup();
+  check('backup review requires a valid password', scanCalls().length === scanBaseline && text('fullBackupStatus').includes('at least 8 characters'));
+  doc.getElementById('fullBackupPassword').value = 'backup-password';
+  await window.reviewFullBackup();
+  check('review lists category differences', text('fullBackupReview').includes('gui/test') && text('fullBackupReview').includes('backup/restored'));
+  const action = doc.querySelector('#fullBackupReview select[aria-label="Category action: sessions"]');
+  const conflict = doc.querySelector('#fullBackupReview select[aria-label="Conflict choice: gui/test"]');
   const before = importCalls().length;
-  await window.importKeySession();
-  check('review requires a category action', importCalls().length === before && text('keyImportStatus').includes('Choose an action'));
+  await window.importFullBackup();
+  check('review requires a category action', importCalls().length === before && text('fullBackupStatus').includes('Choose an action'));
   action.value = 'merge';
-  await window.importKeySession();
-  check('merge requires each conflict decision', importCalls().length === before && text('keyImportStatus').includes('every conflict'));
+  await window.importFullBackup();
+  check('merge requires each conflict decision', importCalls().length === before && text('fullBackupStatus').includes('every conflict'));
   conflict.value = 'use_imported';
-  await window.importKeySession();
+  await window.importFullBackup();
   const payload = JSON.parse(importCalls().at(-1).options.body);
   check('commit includes reviewed revision and individual choice', importCalls().length === before + 1 && payload.revision === 'c'.repeat(64) && payload.choices.sessions.conflicts['gui/test'] === 'use_imported');
-  check('successful restore clears password', value('keyImportPassword') === '' && text('keyImportStatus').includes('Backup restored'));
-  window.closeModal('keySessionImportModal');
+  check('successful restore clears password', value('fullBackupPassword') === '' && text('fullBackupStatus').includes('Backup restored'));
+  window.closeFullBackup();
 
-  await window.openKeySessionImport();
-  Object.defineProperty(doc.getElementById('keyImportFile'), 'files', { value: [sealedFile], configurable: true });
-  doc.getElementById('keyImportPassword').value = 'backup-password';
-  await window.scanKeySessionBackup();
+  window.openFullBackup(); await window.loadBackupSelection();
+  Object.defineProperty(doc.getElementById('fullBackupFile'), 'files', { value: [sealedFile], configurable: true });
+  doc.getElementById('fullBackupPassword').value = 'backup-password';
+  await window.reviewFullBackup();
   const mutated = new window.File(['changed'], 'other.sshboss');
-  Object.defineProperty(doc.getElementById('keyImportFile'), 'files', { value: [mutated], configurable: true });
+  Object.defineProperty(doc.getElementById('fullBackupFile'), 'files', { value: [mutated], configurable: true });
   const beforeChanged = importCalls().length;
-  await window.importKeySession();
-  check('changed file cannot commit a previous review', importCalls().length === beforeChanged && text('keyImportStatus').includes('Read the backup again'));
-  window.closeModal('keySessionImportModal');
+  await window.importFullBackup();
+  check('changed file cannot commit a previous review', importCalls().length === beforeChanged && text('fullBackupStatus').includes('Read the backup again'));
+  window.closeFullBackup();
 
   mockState.keyOnlyScan = true;
-  await window.openKeySessionImport();
-  Object.defineProperty(doc.getElementById('keyImportFile'), 'files', { value: [sealedFile], configurable: true });
-  doc.getElementById('keyImportPassword').value = 'backup-password';
-  await window.scanKeySessionBackup();
-  doc.querySelector('#keyImportList select[aria-label="Category action: ssh_keys"]').value = 'merge';
+  window.openFullBackup(); await window.loadBackupSelection();
+  Object.defineProperty(doc.getElementById('fullBackupFile'), 'files', { value: [sealedFile], configurable: true });
+  doc.getElementById('fullBackupPassword').value = 'backup-password';
+  await window.reviewFullBackup();
+  doc.querySelector('#fullBackupReview select[aria-label="Category action: ssh_keys"]').value = 'merge';
   doc.getElementById('sshKeyVaultModal').classList.add('open');
   const pickerBefore = calls.filter(call => call.path === '/api/vault/keys').length;
-  await window.importKeySession();
+  await window.importFullBackup();
   check('key-only backup restores and refreshes the key picker', calls.filter(call => call.path === '/api/vault/keys').length > pickerBefore);
   doc.getElementById('sshKeyVaultModal').classList.remove('open');
-  window.closeModal('keySessionImportModal');
+  window.closeFullBackup();
   mockState.keyOnlyScan = false;
 
   /* Preferences: the defaults come from the backend, a save posts the whole

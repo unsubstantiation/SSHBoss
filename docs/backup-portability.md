@@ -39,16 +39,15 @@ destination invalidates the revision; review again. Replace removes
 items present only in the destination category. An absent category is left
 alone. Close connections and finish background work before importing.
 
-The **Backup and restore** screen offers a full application export or an
-export of selected sessions and keys. Referenced credentials, matching host
-keys and transfer presets accompany selected sessions; the optional key
-checkbox also includes vault SSH keys not used by those sessions. The same
-screen reviews and restores either kind of backup. Selective export does not
-include unrelated application settings.
+The **Backup and restore** screen creates one kind of backup. Choose individual
+saved sessions and SSH keys and independently select the other categories to
+include. Selected sessions automatically bring the referenced keys, TLS
+material, matching host keys and transfer presets they need. An included empty
+category is distinct from an omitted category: replacing it on restore can
+remove destination-only entries. Review the category choices before restoring.
 
 Keep backup passwords separately and test a restore before relying on a backup.
-Full and selected key/session exports use the same encrypted category document;
-they differ in which categories and items are included. The authenticated
+All selections use the same encrypted category document. The authenticated
 header includes the exporting build name, a random salt and nonce. Import does
 not require the same build name. Plaintext and old backup formats are not
 supported by this path.

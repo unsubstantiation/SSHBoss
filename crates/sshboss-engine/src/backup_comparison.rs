@@ -60,6 +60,22 @@ impl SecretSnapshot {
     /// The borrowed values are private and must not be exposed to the client.
     pub fn categories(&self) -> &Snapshot { &self.categories }
 
+    /// Keep exactly the selected sessions, rejecting stale or ambiguous names.
+    pub(crate) fn retain_backup_sessions(&mut self, names: &[String]) -> Result<(), String> {
+        let sessions = self.categories.get_mut("sessions").ok_or("Sessions are unavailable")?;
+        let mut wanted = BTreeSet::new();
+        for name in names {
+            let id = name.to_ascii_lowercase();
+            if !wanted.insert(id.clone()) { return Err("A session was selected more than once.".into()); }
+            if !sessions.contains_key(&id) { return Err("A selected session no longer exists.".into()); }
+        }
+        let removed: Vec<_> = sessions.keys().filter(|id| !wanted.contains(*id)).cloned().collect();
+        for id in removed {
+            if let Some(mut value) = sessions.remove(&id) { scrub_json(&mut value); }
+        }
+        Ok(())
+    }
+
     /// Remove device-local pane paths from remote sessions. Older portable
     /// documents may contain them; local-to-local sessions retain both paths.
     /// Malformed fields are left intact for the domain validator to reject.
@@ -988,6 +1004,62 @@ pub fn select_sessions_for_backup(
         result.insert_item("transfer_preset_order", "order", Value::Array(selected_order))?;
     }
     if result.categories().values().all(|items| items.is_empty()) { return Err("There are no selected sessions or keys to export.".into()); }
+    validate_resolved_preset_order(result.categories())?;
+    validate_resolved_material_references(result.categories())?;
+    Ok(result)
+}
+
+/// Select export categories and individual saved keys from a normalized,
+/// already staged snapshot. Session dependencies are always carried along.
+pub fn select_backup_contents(
+    full: &SecretSnapshot,
+    categories: &BTreeSet<String>,
+    sessions: &[String],
+    ssh_keys: &[String],
+) -> Result<SecretSnapshot, String> {
+    const GROUPS: &[(&str, &[&str])] = &[
+        ("preferences", &["preferences"]), ("ssh_host_keys", &["ssh_host_keys"]),
+        ("transfer_presets", &["transfer_presets", "transfer_preset_order"]),
+        ("workspaces", &["workspaces"]), ("bookmarks", &["bookmarks", "bookmark_order"]),
+        ("custom_commands", &["custom_commands", "custom_command_order"]),
+        ("monitor", &["monitor"]), ("accounts", &["accounts"]),
+        ("explorer_commands", &["explorer_commands", "explorer_command_order"]),
+        ("public_keys", &["public_keys"]), ("tls_material", &["tls_material"]),
+    ];
+    if categories.is_empty() { return Err("Select something to include in the backup.".into()); }
+    for name in categories {
+        if name != "sessions" && name != "ssh_keys" && !GROUPS.iter().any(|(group, _)| *group == name.as_str()) {
+            return Err(format!("Unknown backup category: {name}"));
+        }
+    }
+    if !categories.contains("sessions") && !sessions.is_empty() { return Err("Sessions were not selected.".into()); }
+    if !categories.contains("ssh_keys") && !ssh_keys.is_empty() { return Err("SSH keys were not selected.".into()); }
+    let mut result = if sessions.is_empty() {
+        SecretSnapshot::from_categories(BTreeMap::new())
+    } else {
+        select_sessions_for_backup(full, Some(sessions), false)?
+    };
+    if categories.contains("sessions") { result.include_category("sessions"); }
+    if categories.contains("ssh_keys") {
+        result.include_category("ssh_keys");
+        let source = full.categories.get("ssh_keys").ok_or("SSH keys are unavailable")?;
+        let mut seen = BTreeSet::new();
+        for id in ssh_keys {
+            if !crate::vault_keys::valid_id(id) || id != &id.to_ascii_lowercase() || !seen.insert(id) {
+                return Err("Invalid or duplicate selected SSH key.".into());
+            }
+            let value = source.get(id).ok_or("A selected SSH key no longer exists.")?;
+            let target = result.categories.get_mut("ssh_keys").expect("included");
+            if !target.contains_key(id) { target.insert(id.clone(), value.clone()); }
+        }
+    }
+    for (group, members) in GROUPS {
+        if !categories.contains(*group) { continue; }
+        for member in *members {
+            let value = full.categories.get(*member).ok_or_else(|| format!("Backup category {member} is unavailable."))?;
+            if let Some(old) = result.categories.insert((*member).into(), value.clone()) { scrub_category(old); }
+        }
+    }
     validate_resolved_preset_order(result.categories())?;
     validate_resolved_material_references(result.categories())?;
     Ok(result)
