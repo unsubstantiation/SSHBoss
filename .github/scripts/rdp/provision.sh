@@ -30,4 +30,3 @@ sudo chown rdptest:rdptest /home/rdptest/.xsession
 sudo chmod 700 /home/rdptest/.xsession
 sudo systemctl restart xrdp-sesman xrdp
 sudo systemctl --no-pager --full status xrdp-sesman xrdp
-printf 'SSHBOSS_LIVE_RDP_CA=%s\n' "$fixture/ca.pem" >> "$GITHUB_ENV"

@@ -378,6 +378,8 @@ jobs:
         run: bash .github/scripts/rdp/provision.sh
       - name: Verify TLS, desktop frames and keyboard input against xrdp
         timeout-minutes: 10
+        env:
+          SSHBOSS_LIVE_RDP_CA: ${{ runner.temp }}/sshboss-rdp-fixture/ca.pem
         run: |
           cargo build -q --locked -p sshboss-xtask
           ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked -p sshboss-proto --test live_rdp -- --nocapture
