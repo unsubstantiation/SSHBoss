@@ -175,7 +175,10 @@ per-connection TLS-only mode is available for servers such as ordinary xrdp
 that do not support NLA. It verifies the server certificate and hostname before
 sending credentials, but authenticates after session setup begins and therefore
 does not provide NLA's pre-session authentication. It is never an automatic
-fallback. Neither mode has yet been verified against a real RDP server.
+fallback. A PR CI job provisions a disposable xrdp server with a dedicated CA
+and checks certificate and hostname rejection, no NLA downgrade, desktop frames,
+and keyboard input in TLS-only mode. Its first result is pending; Windows RDP,
+SSH-routed real-server sessions and physical Android still need verification.
 
 Android can now request an on-screen keyboard after the first frame when the
 server advertises Unicode input. Committed IME text is sent as bounded Unicode

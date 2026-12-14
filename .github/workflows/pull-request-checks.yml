@@ -352,6 +352,41 @@ jobs:
           cargo build -q --locked -p sshboss-xtask
           ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked -p sshboss-proto --test live_x2go -- --nocapture
 
+  rdp-smoke:
+    name: Ubuntu xrdp verified TLS interoperability
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: pr-xrdp-interop
+          cache-on-failure: true
+      - name: Update the apt index
+        timeout-minutes: 4
+        run: bash .github/scripts/kdrive/update-apt.sh
+      - name: Install xrdp and a minimal desktop
+        timeout-minutes: 8
+        run: |
+          sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a timeout -k 10 360 apt-get install -y -q --no-install-recommends \
+            -o Dpkg::Use-Pty=0 -o Acquire::ForceIPv4=true -o DPkg::Lock::Timeout=60 \
+            -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 \
+            xrdp xorgxrdp xserver-xorg-core openbox xterm xdotool openssl
+      - name: Provision disposable local xrdp
+        timeout-minutes: 3
+        run: bash .github/scripts/rdp/provision.sh
+      - name: Verify TLS, desktop frames and keyboard input against xrdp
+        timeout-minutes: 10
+        run: |
+          cargo build -q --locked -p sshboss-xtask
+          ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked -p sshboss-proto --test live_rdp -- --nocapture
+      - name: Report fixture logs on failure
+        if: failure()
+        run: |
+          sudo tail -n 100 /var/log/xrdp.log /var/log/xrdp-sesman.log || true
+          cat /tmp/sshboss-live-rdp/window-manager.log /tmp/sshboss-live-rdp/xterm.log || true
+
   # The Android job compiles the Android target only on master, and nothing
   # from PR #206 had reached a compiler when that merged (audit 80f5367, F2).
   # A `cargo check` of the GUI crate for the Android target compiles every
