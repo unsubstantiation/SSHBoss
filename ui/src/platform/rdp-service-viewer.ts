@@ -1,5 +1,6 @@
 import { RdpViewerSession, type RdpDesktopFrame, type RdpViewerTransport } from './rdp-viewer-session.js';
 import type { DesktopInputEvent } from './desktop-input.js';
+import { DESKTOP_MAX_DIMENSION } from './frame-limits.js';
 
 /** IPC calls must reject on transport errors; service errors are checked here. */
 export interface RdpServiceApi {
@@ -19,7 +20,8 @@ export interface RdpOpenOptions {
   tls_only?: boolean;
   ca_pem?: string;
 }
-const MAX_PIXELS = 2_097_152;
+// The RDP service path caps frames at 2 MP, below the desktop limit in frame-limits.ts.
+const RDP_SERVICE_MAX_PIXELS = 2_097_152;
 const CHUNK_BYTES = 512 * 1024;
 
 function record(value: unknown): Record<string, unknown> {
@@ -164,9 +166,9 @@ export class RdpServiceViewer implements RdpViewerTransport {
   private acceptChunk(value: unknown): void {
     const chunk = record(value);
     const sequence = integer(chunk.sequence, 0, Number.MAX_SAFE_INTEGER);
-    const width = integer(chunk.width, 1, 8192), height = integer(chunk.height, 1, 8192);
-    if (width * height > MAX_PIXELS) throw new Error('RDP frame is too large.');
-    const total = integer(chunk.total, 4, MAX_PIXELS * 4);
+    const width = integer(chunk.width, 1, DESKTOP_MAX_DIMENSION), height = integer(chunk.height, 1, DESKTOP_MAX_DIMENSION);
+    if (width * height > RDP_SERVICE_MAX_PIXELS) throw new Error('RDP frame is too large.');
+    const total = integer(chunk.total, 4, RDP_SERVICE_MAX_PIXELS * 4);
     const offset = integer(chunk.offset, 0, total - 1);
     if (total !== width * height * 4 || typeof chunk.complete !== 'boolean') throw new Error('Invalid RDP frame size.');
     if (!this.pending) {
