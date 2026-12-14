@@ -158,9 +158,10 @@ It must not replace the external viewer until the verification above is done.
 The Remote Desktop action now opens RDP directly on all supported platforms;
 the service's external launch and download-ticket endpoints have been removed,
 along with obsolete GUI recommendations and Android RDP viewer intents. The
-command-line script engine still actively uses the legacy external launcher and
-ticket utilities; replacing that separate path remains work. Saved RDP options
-are not yet applied; the UI says so explicitly.
+legacy command-line launcher and ticket generation have also been removed;
+CLI desktop URLs report that the graphical viewer is required. X2Go remains
+available in the graphical viewer. Saved RDP options are not yet applied; the
+UI says so explicitly.
 
 Android can now request an on-screen keyboard after the first frame when the
 server advertises Unicode input. Committed IME text is sent as bounded Unicode

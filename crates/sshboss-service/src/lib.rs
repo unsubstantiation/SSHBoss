@@ -336,14 +336,8 @@ pub struct CommanderService {
     xml_log_failure_reported: Arc<Mutex<Option<PathBuf>>>,
     share_export_status: Arc<Mutex<share_export::ShareExportStatus>>,
     share_export_cancel: Arc<std::sync::atomic::AtomicBool>,
-    /// Whether the caller that built this service can show a *server-side* window.
-    ///
-    /// A launch is only allowed to start a viewer when the transport that asked for
-    /// it can also display it: the native window can, the HTTP host cannot (its
-    /// browser is on some other machine), and Android always answers through a
-    /// `hostCapabilities` intent. Default is `false` for exactly that reason — a
-    /// service built by code that never said where it runs must not spawn viewers
-    /// on the user's behalf.
+    /// External editors are allowed only on hosts that can display their windows.
+    /// Headless and Android hosts keep this disabled.
     desktop_spawn_allowed: bool,
     drop_staging_max_files: usize,
     drop_staging_max_bytes: u64,

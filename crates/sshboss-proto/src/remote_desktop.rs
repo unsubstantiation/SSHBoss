@@ -1,16 +1,6 @@
-//! Remote desktop engines — RDP and X2Go.
-//!
-//! All engines reuse the same jump-host (`direct-tcpip` via `SshJumpTunnel`) and
-//! SOCKS5h proxy dialer as the file-transfer protocols, and the same fail-closed
-//! host-key / TLS / SPKI verifier from `tls`. On desktop the engines launch the
-//! platform's native viewer; in headless HTTP mode they emit a `.rdp` file or a
-//! WebSocket ticket the browser can open with an HTML5 gateway.
-//!
-//! * **RDP** – Microsoft Remote Desktop Protocol. Linux: `xfreerdp`/ `xfreerdp3` / `sdl-freerdp`,
-//!   Windows: `mstsc.exe`, macOS: `open rdp://`, Android: `aFreeRDP`/`aRDP` via intent.
-//!   Options: `/d:DOMAIN /u:USER /v:HOST:PORT /w:WxH /bpp:DEPTH /sec:tls|nla|rdp`. Passwords are entered in the viewer, not placed in argv.
-//! * **X2Go / KDrive** – experimental built-in viewer in the service; live-server
-//!   compatibility and lifecycle need validation. There is no external NX fallback.
+//! Remote desktop session metadata and server setup for RDP and X2Go.
+//! The graphical RDP and X2Go viewers use their respective service bridges;
+//! these shared helpers do not launch external viewer processes.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -23,36 +13,6 @@ use crate::ssh::{SshConnectConfig, SshConnection};
 use crate::tls::TlsSettings;
 use crate::tunnel::SshJumpTunnel;
 use crate::{ProtoError, RemoteSession, TransferRequest};
-
-/// Viewer invocation produced by a desktop engine — written to stdout / handed to Tauri.
-#[derive(Debug, Clone)]
-pub struct DesktopLaunchTicket {
-    /// Short kind string for logging (`rdp`, `x2go`).
-    pub kind: String,
-    /// Human-readable target (`host:port`).
-    pub target: String,
-    /// Suggested external binary for supported external-viewer protocols.
-    pub viewer: String,
-    /// Full argv including viewer as `argv[0]`.
-    pub argv: Vec<String>,
-    /// Optional file content to write (`*.rdp`) when viewer expects a file instead of args.
-    pub file_content: Option<String>,
-    /// Optional file extension (`.rdp`).
-    pub file_extension: Option<String>,
-    /// Whether the desktop is reached through an SSH jump tunnel (`RDP over SSH`).
-    pub tunneled: bool,
-    /// Local address of the forwarded port when tunneled (`127.0.0.1:xxxxx`) or `host:port` when direct.
-    pub local_endpoint: String,
-}
-
-impl DesktopLaunchTicket {
-    pub fn display(&self) -> String {
-        format!(
-            "{} {} via {} (tunneled={}) -> {}",
-            self.kind, self.target, self.viewer, self.tunneled, self.local_endpoint
-        )
-    }
-}
 
 /// Extra per-session desktop options parsed from `-rawsettings RdpDomain=…` etc.
 #[derive(Debug, Clone, Default)]
@@ -152,12 +112,6 @@ impl RemoteDesktopKind {
             Self::X2Go => "x2go",
         }
     }
-    pub fn default_viewer(self, _tunnel_over_ssh: bool) -> &'static str {
-        match self {
-            Self::Rdp => "xfreerdp",
-            Self::X2Go => "",
-        }
-    }
 }
 
 /// Connection config — same shape as `Sftp`/`WebDav` but for desktops (reuses `Proxy` + `SshJumpTunnel`).
@@ -182,28 +136,6 @@ fn format_host_port(host: &str, port: u16) -> String {
     } else {
         format!("{host}:{port}")
     }
-}
-
-fn sanitize_rdp_field(val: &str) -> String {
-    val.chars().filter(|&c| !c.is_control()).collect()
-}
-
-/// Whether an endpoint may be placed in an external viewer's argument vector.
-///
-/// Session data reaches a launch ticket from an imported configuration, a
-/// restored backup or a `sshboss://` URL, so the endpoint is untrusted. A leading
-/// dash would be read as a viewer flag, and whitespace,
-/// shell, control or URI characters would let the value escape the single
-/// argument it is meant to occupy. Tickets for such endpoints carry neither a
-/// viewer nor an argv: the sanitized document is still offered, but nothing is
-/// spawned with a command line this build did not construct.
-pub fn safe_launch_endpoint(endpoint: &str) -> bool {
-    !endpoint.is_empty()
-        && endpoint.len() <= 261
-        && !endpoint.starts_with('-')
-        && endpoint.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b':' | b'[' | b']')
-        })
 }
 
 impl RemoteDesktopConnectConfig {
@@ -293,13 +225,8 @@ impl RemoteDesktopSession {
         }
 
         // Direct-TCP desktops (RDP): optionally tunnel via SSH jump.
-        // For direct modes we reuse the same jump machinery that file protocols use,
-        // but without opening a separate SOCKS listener — the viewer's local forward
-        // can be created on demand by the platform launcher via
-        // `open_destination_stream(..., TunnelLocalPortNumber)`. Here we just record
-        // that the session is tunneled for callers that inspect the connection.
-        // Full SOCKS5h multiplexing (as in WebDAV/S3) is available via
-        // `SshJumpTunnel::start_socks5_relay` if callers need a loopback proxy URL.
+        // Preserve the existing session metadata and optional jump connection.
+        // The in-app RDP viewer uses its own destination-bound transport.
         let mut jump: Option<SshJumpTunnel> = None;
         let socks_addr: Option<std::net::SocketAddr> = None;
         if let Some(tun_cfg) = tunnel_ssh_cfg {
@@ -339,207 +266,6 @@ impl RemoteDesktopSession {
             observed_host_key: None,
             ssh_for_x2go: None,
         })
-    }
-
-}
-
-/// The viewer binary and argument vector a ticket carries, per platform.
-///
-/// RDP is the one protocol whose client is not the same program on Windows and on
-/// Linux: `mstsc.exe` takes an `.rdp` **file**, while FreeRDP takes flags. This enum
-/// keeps that decision where the ticket is built, so a launcher that resolved
-/// `mstsc.exe` is never handed an `xfreerdp` command line (which used to happen on
-/// Windows: the ticket said `mstsc`, the arguments said `xfreerdp`, and a "headless"
-/// branch wrote the file instead of starting anything).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DesktopViewerPlan {
-    /// `mstsc.exe /v:host:port`, or `<rdp file>` when the file has been written.
-    WindowsMstsc,
-    /// macOS `open` with a URL or a document.
-    MacOpen,
-    /// FreeRDP on Linux. Android does not start a viewer at all: the page turns the
-    /// ticket's `local_endpoint` into an `rdp://`-style intent, so FreeRDP argv is
-    /// unused there and `file_content` is what the page reads.
-    FreeRdp,
-}
-
-/// Which viewer plan this build of SSHBoss uses. Compile-time, because the choice is
-/// the operating system's, not a runtime preference.
-pub const fn desktop_viewer_plan() -> DesktopViewerPlan {
-    if cfg!(target_os = "windows") {
-        DesktopViewerPlan::WindowsMstsc
-    } else if cfg!(target_os = "macos") {
-        DesktopViewerPlan::MacOpen
-    } else {
-        DesktopViewerPlan::FreeRdp
-    }
-}
-
-/// Builds a ticket from a `RemoteDesktopConnectConfig` without a live `RemoteDesktopSession` —
-/// used by `sshboss-engine` script layer (`open rdp://…`) where the generic `RemoteSession`
-/// erases the concrete type. `tunneled` should reflect `spec.session.tunnel.enabled`.
-pub fn ticket_from_config(
-    cfg: &RemoteDesktopConnectConfig,
-    kind: RemoteDesktopKind,
-    target: &str,
-    tunneled: bool,
-    socks_endpoint: Option<String>,
-) -> DesktopLaunchTicket {
-    let local_endpoint = if let Some(addr) = socks_endpoint {
-        addr
-    } else if tunneled && matches!(kind, RemoteDesktopKind::X2Go) {
-        format!("ssh:{target}")
-    } else {
-        target.to_string()
-    };
-    // RDP embeds the endpoint in argv or in a viewer URI.
-    let endpoint_is_launchable = safe_launch_endpoint(&local_endpoint)
-        && safe_launch_endpoint(cfg.host.trim());
-    let viewer = match kind {
-        RemoteDesktopKind::Rdp => match desktop_viewer_plan() {
-            DesktopViewerPlan::WindowsMstsc => "mstsc",
-            // `open` is not an RDP client; it dispatches the URL to the viewer the
-            // user installed, which is how macOS RDP works.
-            DesktopViewerPlan::MacOpen => "open",
-            DesktopViewerPlan::FreeRdp => "xfreerdp",
-        },
-        RemoteDesktopKind::X2Go => "",
-    }
-    .to_string();
-    // X2Go offers no external viewer; validate the RDP endpoint.
-    let viewer = if endpoint_is_launchable
-        || matches!(kind, RemoteDesktopKind::X2Go)
-    {
-        viewer
-    } else {
-        String::new()
-    };
-
-    // Temporary session view for argv builders that expect `&RemoteDesktopSession`
-    let tmp = RemoteDesktopSession {
-        scheme: cfg.scheme,
-        kind,
-        target: target.to_string(),
-        config: cfg.clone(),
-        jump: None,
-        socks_addr: None,
-        observed_host_key: None,
-        ssh_for_x2go: None,
-    };
-    let (argv, file_content, file_extension) = match kind {
-        RemoteDesktopKind::Rdp => {
-            // The `.rdp` body is built for every plan: `mstsc.exe` opens it, and a
-            // host that cannot show a viewer (the browser transport) offers it as a
-            // download. Only the argv differs by plan.
-            let (argv, content) = build_rdp_argv(&viewer, &tmp, tunneled, &local_endpoint);
-            (
-                endpoint_is_launchable.then_some(argv).unwrap_or_default(),
-                content,
-                Some(".rdp".to_string()),
-            )
-        }
-        // No external viewer or command is offered for X2Go. The built-in
-        // KDrive implementation is not yet connected to this ticket API.
-        RemoteDesktopKind::X2Go => (Vec::new(), None, None),
-    };
-
-    DesktopLaunchTicket {
-        kind: kind.as_str().to_string(),
-        target: target.to_string(),
-        viewer,
-        argv,
-        file_content,
-        file_extension,
-        tunneled,
-        local_endpoint,
-    }
-}
-
-/// The `.rdp` document for a target: address, user, domain, security level, depth
-/// and geometry. It deliberately carries **no password** — a ticket file lands in a
-/// directory the user may share or sync, and the credentials live in the vault.
-fn rdp_file_body(sess: &RemoteDesktopSession, endpoint: &str) -> String {
-    let opts = &sess.config.desktop_opts;
-    let safe_endpoint = sanitize_rdp_field(endpoint);
-    let safe_user = sanitize_rdp_field(sess.config.username.as_deref().unwrap_or(""));
-    let safe_domain = opts
-        .domain
-        .as_deref()
-        .map(sanitize_rdp_field)
-        .filter(|d| !d.is_empty());
-    format!(
-        "full address:s:{}\r\nusername:s:{}\r\n{domain}{sec}{bpp}{screen}\r\n",
-        safe_endpoint,
-        safe_user,
-        domain = safe_domain.map(|d| format!("domain:s:{d}\r\n")).unwrap_or_default(),
-        sec = opts.security.as_deref().map(|s| format!("authentication level:i:{}\r\n", if s=="nla"{2} else {1})).unwrap_or_default(),
-        bpp = opts.color_depth.map(|d| format!("session bpp:i:{d}\r\n")).unwrap_or_default(),
-        screen = if opts.fullscreen { "screen mode id:i:2\r\n".to_string() } else { format!("desktopwidth:i:{}\r\ndesktopheight:i:{}\r\n", opts.width.unwrap_or(1024), opts.height.unwrap_or(768)) },
-    )
-}
-
-fn build_rdp_argv(viewer: &str, sess: &RemoteDesktopSession, tunneled: bool, endpoint: &str) -> (Vec<String>, Option<String>) {
-    let opts = &sess.config.desktop_opts;
-    if desktop_viewer_plan() == DesktopViewerPlan::MacOpen {
-        // `open rdp://host:port` dispatches to whichever RDP client the user has.
-        // The body is still built so the browser transport can offer the download.
-        let body = rdp_file_body(sess, endpoint);
-        return (vec![viewer.to_string(), format!("rdp://{endpoint}")], Some(body));
-    }
-    if viewer == "mstsc" {
-        // Windows mstsc.exe expects an .rdp file. Generate minimal file content and argv = [mstsc, /v:host:port]
-        let rdp_content = rdp_file_body(sess, endpoint);
-        let argv = vec![viewer.to_string(), format!("/v:{endpoint}")];
-        let _ = tunneled;
-        (argv, Some(rdp_content))
-    } else {
-        // xfreerdp / wlfreerdp / sdl-freerdp
-        let mut argv = vec![viewer.to_string()];
-        argv.push(format!("/v:{endpoint}"));
-        if let Some(ref u) = sess.config.username {
-            if !u.is_empty() {
-                argv.push(format!("/u:{u}"));
-            }
-        }
-        // Command-line arguments are visible to other local processes and
-        // are also returned to the frontend. Let the viewer prompt instead.
-        if let Some(ref d) = opts.domain {
-            argv.push(format!("/d:{d}"));
-        }
-        if let Some(depth) = opts.color_depth {
-            argv.push(format!("/bpp:{depth}"));
-        }
-        if opts.fullscreen {
-            argv.push("/f".to_string());
-        } else if let (Some(w), Some(h)) = (opts.width, opts.height) {
-            argv.push(format!("/w:{w}"));
-            argv.push(format!("/h:{h}"));
-        }
-        if let Some(ref sec) = opts.security {
-            argv.push(format!("/sec:{sec}"));
-            if sec == "nla" {
-                argv.push("/sec-nla".to_string());
-            }
-        }
-        if opts.compression {
-            argv.push("/compression".to_string());
-        }
-        if opts.drive_redirection {
-            argv.push("/drive:media,/tmp".to_string());
-        }
-        if let Some(mode) = opts.audio_mode {
-            argv.push(format!("/audio-mode:{mode}"));
-        }
-        // Ask compatible RDP servers to follow the FreeRDP window size.
-        argv.push("/dynamic-resolution".to_string());
-        // Clipboard + home dir redirection by default like upstream defaults
-        argv.push("/clipboard".to_string());
-        if tunneled {
-            argv.push("/network:auto".to_string());
-        }
-        // The body is built for every plan: a host that cannot show a viewer
-        // (the browser transport, the Android page) offers it as a download.
-        (argv, Some(rdp_file_body(sess, endpoint)))
     }
 }
 
@@ -751,15 +477,13 @@ impl RemoteSession for RemoteDesktopSession {
 mod tests {
     use super::*;
     #[test]
-    fn desktop_options_parse_and_viewer() {
+    fn desktop_options_parse() {
         let mut raw = BTreeMap::new();
         raw.insert("rdp_domain".to_string(), "CORP".to_string());
         raw.insert("rdp_color_depth".to_string(), "24".to_string());
         let opts = DesktopOptions::from_raw_fields(&raw);
         assert_eq!(opts.domain.as_deref(), Some("CORP"));
         assert_eq!(opts.color_depth, Some(24));
-        assert_eq!(RemoteDesktopKind::Rdp.default_viewer(false), "xfreerdp");
-        assert_eq!(RemoteDesktopKind::X2Go.default_viewer(true), "");
     }
     #[tokio::test]
     async fn non_desktop_protocols_cannot_connect_or_advertise_desktop_capability() {
@@ -781,47 +505,6 @@ mod tests {
             };
             assert!(RemoteDesktopSession::connect(cfg, None, 0).await.is_err());
         }
-    }
-
-    #[test]
-    fn rdp_argv() {
-        let cfg = RemoteDesktopConnectConfig {
-            scheme: ProtocolScheme::Rdp,
-            kind: RemoteDesktopKind::Rdp,
-            host: "win.example.com".to_string(),
-            port: 3389,
-            username: Some("alice".to_string()),
-            password: None,
-            domain: None,
-            desktop_opts: DesktopOptions::default(),
-            tls: crate::tls::TlsSettings::default(),
-            proxy: None,
-            timeout: std::time::Duration::from_secs(15),
-        };
-        let ticket = ticket_from_config(&cfg, RemoteDesktopKind::Rdp, &cfg.target(), false, None);
-        assert!(ticket.argv.iter().any(|a| a.contains("3389")));
-        assert_eq!(ticket.kind, "rdp");
-    }
-
-    #[test]
-    fn x2go_ticket_never_offers_an_external_nx_command() {
-        let cfg = RemoteDesktopConnectConfig {
-            scheme: ProtocolScheme::X2Go,
-            kind: RemoteDesktopKind::X2Go,
-            host: "example.test".to_string(),
-            port: 22,
-            username: Some("alice".to_string()),
-            password: None,
-            domain: None,
-            desktop_opts: DesktopOptions::default(),
-            tls: crate::tls::TlsSettings::default(),
-            proxy: None,
-            timeout: std::time::Duration::from_secs(15),
-        };
-        let ticket = ticket_from_config(&cfg, RemoteDesktopKind::X2Go, "example.test:22", false, None);
-        assert!(ticket.viewer.is_empty());
-        assert!(ticket.argv.is_empty());
-        assert!(ticket.file_content.is_none());
     }
 
     #[test]
@@ -859,128 +542,9 @@ mod tests {
         assert!(script.contains("sudo"));
     }
 
-    /// A1's neighbour: the viewer named in the ticket and the argument vector built
-    /// for it must belong to the same program. On Windows the ticket names `mstsc`
-    /// and must not carry FreeRDP-only switches (`/u:`, `/bpp:`, `/clipboard`); on
-    /// Linux it must not claim `mstsc` and hand over a command line it cannot use.
     #[test]
-    fn the_viewer_name_and_its_arguments_agree() {
-        let cfg = RemoteDesktopConnectConfig {
-            scheme: ProtocolScheme::Rdp,
-            kind: RemoteDesktopKind::Rdp,
-            host: "win.example.com".to_string(),
-            port: 3389,
-            username: Some("alice".to_string()),
-            password: Some(zeroize::Zeroizing::new("not-in-the-ticket".to_string())),
-            domain: None,
-            desktop_opts: DesktopOptions::default(),
-            tls: crate::tls::TlsSettings::default(),
-            proxy: None,
-            timeout: std::time::Duration::from_secs(15),
-        };
-        let ticket = ticket_from_config(&cfg, RemoteDesktopKind::Rdp, "win.example.com:3389", false, None);
-        let freerdp_only = ["/u:alice", "/clipboard", "/bpp:", "/sec:", "/drive:", "/audio-mode:"];
-        let carries_freerdp = |argv: &[String]| {
-            argv.iter().any(|arg| freerdp_only.iter().any(|flag| arg.starts_with(flag)))
-        };
-        match desktop_viewer_plan() {
-            DesktopViewerPlan::WindowsMstsc => {
-                assert_eq!(ticket.viewer, "mstsc");
-                assert!(ticket.argv[0].ends_with("mstsc"), "{:?}", ticket.argv);
-                assert!(!carries_freerdp(&ticket.argv), "mstsc cannot read FreeRDP flags: {:?}", ticket.argv);
-            }
-            DesktopViewerPlan::MacOpen => {
-                assert_eq!(ticket.viewer, "open");
-                assert_eq!(ticket.argv, vec!["open".to_string(), "rdp://win.example.com:3389".to_string()]);
-            }
-            DesktopViewerPlan::FreeRdp => {
-                assert_eq!(ticket.viewer, "xfreerdp");
-                assert!(!ticket.argv[0].ends_with("mstsc"), "{:?}", ticket.argv);
-                assert!(ticket.argv.iter().any(|arg| arg == "/dynamic-resolution"));
-                assert!(carries_freerdp(&ticket.argv), "FreeRDP argv: {:?}", ticket.argv);
-            }
-        }
-        // Every plan offers the `.rdp` document: it is what `mstsc.exe` opens and what
-        // the CLI can write; the password must never be included.
-        assert_eq!(ticket.file_extension.as_deref(), Some(".rdp"));
-        let content = ticket.file_content.as_deref().expect("ticket document");
-        assert!(!content.contains("not-in-the-ticket"));
-        assert!(content.contains("win.example.com:3389"));
-        assert!(content.contains("username:s:alice"));
-    }
-
-    /// Untrusted session data (an imported configuration, a restored backup, a
-    /// `sshboss://` URL) must not become a viewer flag or escape its argument.
-    #[test]
-    fn hostile_desktop_endpoints_never_become_viewer_arguments() {
-        assert!(safe_launch_endpoint("win.example.com:3389"));
-        assert!(safe_launch_endpoint("[2001:db8::10]:3389"));
-        assert!(safe_launch_endpoint("127.0.0.1:43123"));
-        let overlong = format!("{}:1", "a".repeat(300));
-        for endpoint in [
-            "", "-listen", "-v:evil", "host name:3389", "host$(id):3389", "host;rm -rf /",
-            "host:3389?tls-port=1", "host:3389#frag", "host\n/v:evil", "host:3389 extra",
-            overlong.as_str(),
-        ] {
-            assert!(!safe_launch_endpoint(endpoint), "{endpoint}");
-        }
-
-        let cfg = RemoteDesktopConnectConfig {
-            scheme: ProtocolScheme::Rdp, kind: RemoteDesktopKind::Rdp,
-            host: "-listen".into(), port: 3389, username: None, password: None,
-            domain: None, desktop_opts: DesktopOptions::default(),
-            tls: crate::tls::TlsSettings::default(), proxy: None,
-            timeout: std::time::Duration::from_secs(5),
-        };
-        for (kind, target, tunneled, socks) in [
-            (RemoteDesktopKind::Rdp, "-listen:3389", false, None),
-            (RemoteDesktopKind::Rdp, "private.example:3389", true, Some("-listen:1".to_string())),
-        ] {
-            let mut hostile = cfg.clone();
-            hostile.kind = kind;
-            if !tunneled {
-                hostile.host = target.rsplit_once(':').map(|(h, _)| h.to_string()).unwrap_or_else(|| target.to_string());
-            } else {
-                hostile.host = "private.example".into();
-            }
-            let ticket = ticket_from_config(&hostile, kind, target, tunneled, socks.clone());
-            assert!(ticket.argv.is_empty(), "{kind:?} {target} {socks:?}: {:?}", ticket.argv);
-            assert!(ticket.viewer.is_empty(), "{kind:?} still names a viewer for {target}");
-        }
-
-        let mut benign = cfg.clone();
-        benign.host = "desktop.example.test".into();
-        let ticket = ticket_from_config(&benign, RemoteDesktopKind::Rdp, "desktop.example.test:3389", false, None);
-        assert!(!ticket.viewer.is_empty());
-        assert!(!ticket.argv.is_empty());
-    }
-
-    #[test]
-    fn desktop_tickets_handle_ipv6_sanitization() {
-        let mut opts = DesktopOptions::default();
-        opts.domain = Some("CORP\r\nalternate shell:s:cmd.exe".to_string());
-
-        let rdp_cfg = RemoteDesktopConnectConfig {
-            scheme: ProtocolScheme::Rdp,
-            kind: RemoteDesktopKind::Rdp,
-            host: "2001:db8::10".to_string(),
-            port: 3389,
-            username: Some("alice\r\ninjected:i:1".to_string()),
-            password: Some(zeroize::Zeroizing::new("secret".to_string())),
-            domain: None,
-            desktop_opts: opts.clone(),
-            tls: crate::tls::TlsSettings::default(),
-            proxy: None,
-            timeout: std::time::Duration::from_secs(15),
-        };
-        assert_eq!(rdp_cfg.target(), "[2001:db8::10]:3389");
-        let rdp_ticket = ticket_from_config(&rdp_cfg, RemoteDesktopKind::Rdp, &rdp_cfg.target(), false, None);
-        assert!(!rdp_ticket.argv.iter().any(|arg| arg.contains("secret") || arg.starts_with("/p:")), "password leaked in argv: {:?}", rdp_ticket.argv);
-        let body = rdp_ticket.file_content.expect(".rdp content");
-        assert!(body.contains("full address:s:[2001:db8::10]:3389\r\n"), "{body}");
-        assert!(!body.contains("\r\nalternate shell:"), "CRLF injection must be stripped: {body}");
-        assert!(!body.contains("\r\ninjected:"), "CRLF injection must be stripped: {body}");
-
+    fn desktop_target_formats_ipv6() {
+        assert_eq!(format_host_port("2001:db8::10", 3389), "[2001:db8::10]:3389");
     }
 
     fn write_fake_posix_cmd(dir: &std::path::Path, name: &str, body: &str) {

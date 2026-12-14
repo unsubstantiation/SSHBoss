@@ -662,15 +662,13 @@ fn unsupported_operations_never_report_success_or_write_files() {
     }
 }
 
-/// A1: whether a launch may start a viewer is a property of the host, and it
-/// has to be off unless the host said otherwise — a service built by code that
-/// does not know where it runs must write a ticket, not open a window.
+/// External editors cannot be spawned until the host explicitly allows them.
 #[test]
 fn desktop_spawn_permission_is_off_until_the_host_grants_it() {
     let root = std::env::temp_dir().join(format!("sshboss-desktop-spawn-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let svc = CommanderService::new(root.clone(), Arc::new(NativeLocalFs::new()));
-    assert!(!svc.desktop_spawn_allowed(), "default has to be file-ticket");
+    assert!(!svc.desktop_spawn_allowed(), "default must not spawn editors");
     let svc = svc.with_desktop_spawn(true);
     assert!(svc.desktop_spawn_allowed());
     let _ = std::fs::remove_dir_all(root);

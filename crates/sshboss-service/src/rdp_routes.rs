@@ -1,7 +1,7 @@
 //! Experimental RDP viewer routes. They are not yet exposed in the GUI.
 //!
 //! Each bridge is bound to an existing tab and a generation. Opening never
-//! replaces the existing external viewer path.
+//! provides the in-app viewer path.
 use super::*;
 use std::time::Duration;
 use sshboss_proto::rdp_connector::{desktop_config, negotiate};

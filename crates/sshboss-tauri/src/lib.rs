@@ -27,11 +27,7 @@ pub struct TauriBridge {
 }
 
 impl Default for TauriBridge {
-    /// The bridge always belongs to one of the two apps this crate builds: the
-    /// desktop window, which can show a viewer it starts, or the Android app, which
-    /// cannot. There is no third, unknown host at runtime — a bare
-    /// `CommanderService::default()` keeps viewer spawning off, and only the two
-    /// constructors below decide to turn it on.
+    /// Only the desktop window permits external editor processes.
     fn default() -> Self {
         #[cfg(not(target_os = "android"))]
         {
@@ -1087,24 +1083,22 @@ mod tests {
         assert_eq!(listing.payload["path"], json!(tree));
     }
 
-    /// A1 regression: the desktop window's bridge must be built with viewer spawning
-    /// allowed, otherwise every remote-desktop launch writes a ticket file instead of
-    /// starting `mstsc.exe`. The default has to agree with the app that ships.
+    /// The desktop window can open external editors; a headless service cannot.
     #[cfg(not(target_os = "android"))]
     #[test]
-    fn desktop_window_bridge_may_spawn_a_viewer() {
+    fn desktop_window_bridge_may_spawn_an_editor() {
         for bridge in [
             TauriBridge::for_desktop_window(CommanderService::default()),
             TauriBridge::default(),
         ] {
             assert!(
                 bridge.service.desktop_spawn_allowed(),
-                "the desktop window has to be allowed to start a viewer it can show"
+                "the desktop window must be allowed to start an editor"
             );
         }
         assert!(
             !CommanderService::default().desktop_spawn_allowed(),
-            "a service that was never told where it runs must not spawn viewers"
+            "a service that was never told where it runs must not spawn editors"
         );
     }
 
