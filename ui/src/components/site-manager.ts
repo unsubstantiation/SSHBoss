@@ -6,6 +6,8 @@
  * TypeScript bundle (`SSHBossCore`).
  */
 
+import { escapeHtml } from '../platform/html.js';
+
 export interface SiteManagerElementLike {
   value: string;
   checked: boolean;
@@ -149,7 +151,6 @@ export interface SiteManagerDeps {
   };
   activeTab(): SiteManagerTabInfo | null | undefined;
   canInstallVaultKey(tab: SiteManagerTabInfo | null | undefined): boolean;
-  escapeHtml(text: string): string;
   openModal(id: string): void;
   closeModal(id: string): void;
   toast(message: string, isError?: boolean): void;
@@ -187,7 +188,7 @@ const INSTALL_VAULT_KEY_TARGET = 'installVaultKeyOnServer';
 
 export function createSiteManagerController(deps: SiteManagerDeps) {
   const {
-    $, t, state, activeTab, canInstallVaultKey, escapeHtml, openModal,
+    $, t, state, activeTab, canInstallVaultKey, openModal,
     closeModal, toast, errorMessage, addClientLog, switchTab,
     renderRemoteEmptyHub, refreshStatus, refreshLogs, loadLocal,
     loadRemote, loadTransferPresets, openRemoteDesktop,

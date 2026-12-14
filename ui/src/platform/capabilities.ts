@@ -199,12 +199,17 @@ export function sharedFeatureSet(): SharedFeature[] {
  * True when a host difference is expected rather than a parity gap. Callers use
  * it to explain - never to hide - a disabled control.
  */
+/** True when the host is the Android app. The one place UI code asks this question. */
+export function isAndroidHost(caps: { platform?: string } | null | undefined): boolean {
+  return !!caps && caps.platform === 'android';
+}
+
 export function hostDifferenceReason(
   capability: keyof HostCapabilities,
   caps: HostCapabilities,
 ): string | null {
   if (capability === 'safTrees' && !caps.safTrees) {
-    return caps.platform === 'android'
+    return isAndroidHost(caps)
       ? 'Android folder grants are not available in this build.'
       : 'Folder grants require the Android Storage Access Framework.';
   }

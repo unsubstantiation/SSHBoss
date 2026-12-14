@@ -1,5 +1,6 @@
 import { DesktopFrameRenderer } from './desktop-frame-renderer.js';
 import { DesktopInput, type DesktopInputEvent } from './desktop-input.js';
+import { KDRIVE_MAX_FRAME_BYTES } from './frame-limits.js';
 import { KDriveFramePipeline, type KDriveDecodedImage, type KDriveFrame, type KDriveRegion } from './kdrive-frame-pipeline.js';
 
 export interface KDriveCursorPayload {
@@ -56,7 +57,6 @@ export interface KDriveViewerOptions {
 const MAX_PENDING_MESSAGES = 64;
 const MAX_PENDING_INPUTS = 1024;
 const MAX_PENDING_BYTES = 32 * 1024 * 1024;
-const MAX_FRAME_BYTES = 16 * 1024 * 1024;
 const MAX_CACHED_CURSORS = 256;
 const MAX_SELECTION_ACCUM = 2 * 1024 * 1024;
 
@@ -108,7 +108,7 @@ function unmarshalIpcMessage(input: unknown): KDriveViewerMessage {
       selection: {
         selection: Number(s.selection), format: Number(s.format), chunkSize: Number(s.chunkSize),
         first: s.first, last: s.last, compressedSize: Number(s.compressedSize), total: Number(s.total),
-        data: decodeBase64Bytes(s.data, MAX_FRAME_BYTES),
+        data: decodeBase64Bytes(s.data, KDRIVE_MAX_FRAME_BYTES),
         text: typeof s.text === 'string' ? s.text : undefined,
       }
     };
@@ -122,7 +122,7 @@ function unmarshalIpcMessage(input: unknown): KDriveViewerMessage {
       return {
         sourceId: Number(r.sourceId), sourceX: Number(r.sourceX), sourceY: Number(r.sourceY),
         x: Number(r.x), y: Number(r.y), width: Number(r.width), height: Number(r.height),
-        data: decodeBase64Bytes(r.data, MAX_FRAME_BYTES),
+        data: decodeBase64Bytes(r.data, KDRIVE_MAX_FRAME_BYTES),
       };
     });
     return {
@@ -241,7 +241,7 @@ export class KDriveViewerSession {
         for (const region of frame.regions) {
           if (!region || !(region.data instanceof Uint8Array)) throw new Error('Invalid region.');
           bytes += region.data.byteLength;
-          if (bytes > MAX_FRAME_BYTES) throw new Error('Frame exceeds limit.');
+          if (bytes > KDRIVE_MAX_FRAME_BYTES) throw new Error('Frame exceeds limit.');
         }
         if (this.pendingBytes + bytes > MAX_PENDING_BYTES) throw new Error('Input exceeds limit.');
         copy = { type: 'frame', frame: { ...frame, regions: frame.regions.map(region => ({ ...region, data: region.data.slice() })) } };

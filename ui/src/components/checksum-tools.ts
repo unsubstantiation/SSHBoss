@@ -6,6 +6,8 @@
  * typed TypeScript bundle (`SSHBossCore`).
  */
 
+import { joinPath } from '../platform/paths.js';
+
 export type ChecksumPaneSide = 'local' | 'remote';
 
 export interface ChecksumElementLike {
@@ -53,7 +55,6 @@ export interface ChecksumToolsDeps {
   openModal(id: string): void;
   toast(message: string, isError?: boolean): void;
   errorMessage(raw: unknown, fallback: string): string;
-  joinPath(base: string, leaf: string, isRemote?: boolean): string;
   propertyTable(rows: Array<[string, Node | string]>): Node;
   refreshPanes(side?: ChecksumPaneSide): Promise<unknown>;
   apiPost<T = Record<string, unknown>>(
@@ -128,7 +129,6 @@ export function createChecksumToolsController(deps: ChecksumToolsDeps): Checksum
     openModal,
     toast,
     errorMessage,
-    joinPath,
     propertyTable,
     refreshPanes,
     apiPost,
@@ -426,7 +426,6 @@ export function createChecksumToolsController(deps: ChecksumToolsDeps): Checksum
     const targetPath = joinPath(
       checksumModalState.dirPath,
       leaf,
-      checksumModalState.side === 'remote',
     );
     const endpoint =
       checksumModalState.side === 'local' ? '/api/local/save' : '/api/remote/save';

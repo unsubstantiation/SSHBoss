@@ -1,4 +1,5 @@
 import type { DesktopPixelFrame, DesktopFrameResult } from './desktop-frame-renderer.js';
+import { isDesktopFrameSize } from './frame-limits.js';
 
 export interface KDriveDecodedImage {
   width: number;
@@ -18,14 +19,10 @@ export interface KDriveFrame {
 interface Image { width: number; height: number; pixels: Uint8ClampedArray }
 interface ImageDecoder { decode(data: Uint8Array, width: number, height: number): Promise<KDriveDecodedImage> }
 interface FrameSurface { render(frame: DesktopPixelFrame): DesktopFrameResult; reset(): void }
-const MAX_DIMENSION = 8192, MAX_PIXELS = 16_777_216, MAX_REGIONS = 64;
+const MAX_REGIONS = 64;
 const MAX_CACHE_BYTES = 128 * 1024 * 1024, MAX_CACHE_ENTRIES = 1024;
 const MAX_ENCODED_BYTES = 16 * 1024 * 1024, MAX_WORK_BYTES = 128 * 1024 * 1024;
 
-function validSize(w: number, h: number): boolean {
-  return Number.isInteger(w) && Number.isInteger(h) && w > 0 && h > 0 &&
-    w <= MAX_DIMENSION && h <= MAX_DIMENSION && w * h <= MAX_PIXELS;
-}
 function uint32(n: number): boolean { return Number.isInteger(n) && n >= 0 && n <= 0xffffffff; }
 function int32(n: number): boolean { return Number.isInteger(n) && n >= -0x80000000 && n <= 0x7fffffff; }
 function fits(x: number, y: number, w: number, h: number, image: {width: number; height: number}): boolean {
@@ -69,7 +66,7 @@ export class KDriveFramePipeline {
     try {
       // Freeze metadata before any asynchronous image decode.
       if (frame) frame = { ...frame };
-      if (!frame || !validSize(frame.width, frame.height) || !int32(frame.x) || !int32(frame.y) ||
+      if (!frame || !isDesktopFrameSize(frame.width, frame.height) || !int32(frame.x) || !int32(frame.y) ||
           !uint32(frame.cacheId) || !uint32(frame.windowId) || frame.windowId !== 0 ||
           !Array.isArray(frame.regions) || frame.regions.length > MAX_REGIONS) throw new Error('Invalid or unsupported KDrive frame.');
       const main = frame.cacheId === 0 && frame.x === -1 && frame.y === -1;
@@ -77,7 +74,7 @@ export class KDriveFramePipeline {
       let encodedBytes = 0;
       const regions = frame.regions.map(r => {
         if (!r || !uint32(r.sourceId) || !int32(r.sourceX) || !int32(r.sourceY) || !int32(r.x) || !int32(r.y) ||
-            !validSize(r.width, r.height) || !(r.data instanceof Uint8Array)) throw new Error('Invalid KDrive region.');
+            !isDesktopFrameSize(r.width, r.height) || !(r.data instanceof Uint8Array)) throw new Error('Invalid KDrive region.');
         if ((r.sourceId === 0 && !r.data.length) || (r.sourceId !== 0 && r.data.length)) throw new Error('Invalid KDrive region data.');
         encodedBytes += r.data.length;
         if (encodedBytes > MAX_ENCODED_BYTES) throw new Error('KDrive frame data is too large.');

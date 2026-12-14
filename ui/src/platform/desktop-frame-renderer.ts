@@ -29,16 +29,11 @@ export interface DesktopPixelFrame {
 
 export type DesktopFrameResult = 'painted' | 'stale' | 'needs-keyframe';
 
+import { DESKTOP_MAX_FRAME_BYTES, isDesktopFrameSize, isPositiveInteger } from './frame-limits.js';
+
 // Avoid trusting a remote server to allocate an unbounded canvas or rectangle
 // list in the UI process. The decoder/transport must enforce limits too.
-const MAX_DIMENSION = 8192;
-const MAX_PIXELS = 16_777_216;
 const MAX_RECTANGLES = 256;
-const MAX_FRAME_BYTES = MAX_PIXELS * 4;
-
-function positiveInteger(value: number): boolean {
-  return Number.isSafeInteger(value) && value > 0;
-}
 
 function validPixelBytes(value: unknown): value is Uint8Array | Uint8ClampedArray {
   const kind = Object.prototype.toString.call(value);
@@ -155,8 +150,7 @@ export class DesktopFrameRenderer {
   }
 
   private validateFrame(frame: DesktopPixelFrame): void {
-    if (!positiveInteger(frame.width) || !positiveInteger(frame.height) ||
-        frame.width > MAX_DIMENSION || frame.height > MAX_DIMENSION || frame.width * frame.height > MAX_PIXELS) {
+    if (!isDesktopFrameSize(frame.width, frame.height)) {
       throw new Error('Invalid remote desktop dimensions.');
     }
     if (typeof frame.keyframe !== 'boolean' || !Array.isArray(frame.rectangles) || frame.rectangles.length > MAX_RECTANGLES) {
@@ -169,13 +163,13 @@ export class DesktopFrameRenderer {
     let totalBytes = 0;
     for (const rect of frame.rectangles) {
       if (!rect || !Number.isSafeInteger(rect.x) || !Number.isSafeInteger(rect.y) || rect.x < 0 || rect.y < 0 ||
-          !positiveInteger(rect.width) || !positiveInteger(rect.height) ||
+          !isPositiveInteger(rect.width) || !isPositiveInteger(rect.height) ||
           rect.width > frame.width - rect.x || rect.height > frame.height - rect.y ||
           !validPixelBytes(rect.pixels) || rect.pixels.byteLength !== rect.width * rect.height * 4) {
         throw new Error('Invalid desktop pixel rectangle.');
       }
       totalBytes += rect.pixels.byteLength;
-      if (totalBytes > MAX_FRAME_BYTES) throw new Error('Desktop frame is too large.');
+      if (totalBytes > DESKTOP_MAX_FRAME_BYTES) throw new Error('Desktop frame is too large.');
     }
   }
 }

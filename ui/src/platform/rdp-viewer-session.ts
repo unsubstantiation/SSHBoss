@@ -1,5 +1,6 @@
 import { DesktopFrameRenderer } from './desktop-frame-renderer.js';
 import { DesktopInput, type DesktopInputEvent } from './desktop-input.js';
+import { isDesktopFrameSize } from './frame-limits.js';
 import { RdpTouchInput } from './rdp-touch-input.js';
 import { RdpSoftKeyboard } from './rdp-soft-keyboard.js';
 
@@ -19,8 +20,6 @@ export interface RdpViewerTransport {
 }
 
 const MAX_PENDING_INPUT = 256;
-const MAX_DIMENSION = 8192;
-const MAX_PIXELS = 16_777_216;
 
 /**
  * The WebView surface for a single decoded RDP session. It does not implement
@@ -54,9 +53,7 @@ export class RdpViewerSession {
   public receiveFrame(frame: RdpDesktopFrame): void {
     if (this.closed) throw new Error('The RDP viewer is closed.');
     try {
-      if (!frame || !Number.isSafeInteger(frame.width) || !Number.isSafeInteger(frame.height) ||
-          frame.width < 1 || frame.height < 1 || frame.width > MAX_DIMENSION || frame.height > MAX_DIMENSION ||
-          frame.width * frame.height > MAX_PIXELS) throw new Error('Invalid RDP desktop dimensions.');
+      if (!frame || !isDesktopFrameSize(frame.width, frame.height)) throw new Error('Invalid RDP desktop dimensions.');
       const result = this.renderer.render({
         sequence: frame.sequence, width: frame.width, height: frame.height, keyframe: true,
         rectangles: [{ x: 0, y: 0, width: frame.width, height: frame.height, pixels: frame.pixels }],
@@ -89,8 +86,7 @@ export class RdpViewerSession {
   /** Serialize resizing with input so it cannot overtake already queued events. */
   public resize(width: number, height: number): Promise<void> {
     if (this.closed) return Promise.reject(new Error('The RDP viewer is closed.'));
-    if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1 ||
-        width > MAX_DIMENSION || height > MAX_DIMENSION || width * height > MAX_PIXELS) {
+    if (!isDesktopFrameSize(width, height)) {
       return Promise.reject(new Error('Invalid RDP desktop dimensions.'));
     }
     return this.enqueue(() => this.transport.resize(width, height));
