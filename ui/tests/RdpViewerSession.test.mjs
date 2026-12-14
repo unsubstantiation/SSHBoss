@@ -197,3 +197,20 @@ test('touch scroll mode sends wheel motion without clicking and releases a drag 
   await tick(); assert.deepEqual(s.events.slice(-2).map(event => event.down), [true, false]);
   s.viewer.close(); s.dom.window.close();
 });
+
+test('right-click touch mode releases the original button when switching back', async () => {
+  const s = setup();
+  s.viewer.element.getBoundingClientRect = () => ({left: 0, top: 0, right: 10, bottom: 10, width: 10, height: 10});
+  s.viewer.receiveFrame({sequence: 1, width: 10, height: 10, pixels: new Uint8Array(400)});
+  const touch = (type, id) => {
+    const event = new s.dom.window.Event(type, {bubbles: true, cancelable: true});
+    Object.defineProperty(event, 'changedTouches', {value: [{identifier: id, clientX: 5, clientY: 5}]});
+    s.viewer.element.dispatchEvent(event);
+  };
+  s.viewer.setTouchRightClickMode(true); touch('touchstart', 1);
+  s.viewer.setTouchRightClickMode(false);
+  touch('touchstart', 2); touch('touchend', 2);
+  await tick();
+  assert.deepEqual(s.events.map(event => [event.button, event.down]), [[2, true], [2, false], [0, true], [0, false]]);
+  s.viewer.close(); s.dom.window.close();
+});

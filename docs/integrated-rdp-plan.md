@@ -192,5 +192,6 @@ still require verification on physical Android devices and real RDP servers;
 unsupported servers do not expose the keyboard button. Touching the remote
 surface preserves keyboard focus so users can select a field before typing;
 the keyboard can be dismissed using Android's system controls. An explicit
-touch-scroll mode sends wheel input without clicking or dragging. Touch scrolling
-and keyboard behavior still require verification on a physical Android device.
+touch-scroll mode sends wheel input without clicking or dragging, and a separate
+right-click mode supports context menus. These modes and keyboard behavior still
+require verification on a physical Android device.

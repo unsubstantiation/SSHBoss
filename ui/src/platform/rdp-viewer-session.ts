@@ -82,6 +82,9 @@ export class RdpViewerSession {
   public setTouchScrollMode(enabled: boolean): void {
     if (!this.closed) this.touchInput.setScrollMode(enabled);
   }
+  public setTouchRightClickMode(enabled: boolean): void {
+    if (!this.closed) this.touchInput.setRightClickMode(enabled);
+  }
 
   /** Serialize resizing with input so it cannot overtake already queued events. */
   public resize(width: number, height: number): Promise<void> {

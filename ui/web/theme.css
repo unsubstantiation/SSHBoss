@@ -2606,5 +2606,5 @@ body.terminal-transfer-visible .terminal-window-screen { inset: 0 0 66px; }
   .mobile-file-actions .action-label { display: block; }
 }
 
-/* Explicit touch scrolling is active only while this toggle is pressed. */
-#rdpScrollBtn[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+/* Touch modes are active only while their toggles are pressed. */
+#rdpScrollBtn[aria-pressed="true"], #rdpRightClickBtn[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }

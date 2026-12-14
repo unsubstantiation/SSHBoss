@@ -53,8 +53,12 @@ test('RDP opens from the primary desktop action, renders a frame and closes its 
   assert.equal(s.$('rdpScrollBtn').hidden, false);
   s.controller.toggleRdpScrollMode();
   assert.equal(s.$('rdpScrollBtn').getAttribute('aria-pressed'), 'true');
-  s.controller.toggleRdpScrollMode();
+  s.controller.toggleRdpRightClickMode();
   assert.equal(s.$('rdpScrollBtn').getAttribute('aria-pressed'), 'false');
+  assert.equal(s.$('rdpRightClickBtn').hidden, false);
+  assert.equal(s.$('rdpRightClickBtn').getAttribute('aria-pressed'), 'true');
+  s.controller.toggleRdpRightClickMode();
+  assert.equal(s.$('rdpRightClickBtn').getAttribute('aria-pressed'), 'false');
   s.controller.showRdpKeyboard();
   const field = s.$('rdpSurface').querySelector('textarea');
   assert.equal(s.dom.window.document.activeElement, field);

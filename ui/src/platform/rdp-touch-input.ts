@@ -11,6 +11,7 @@ export class RdpTouchInput {
   private lastPoint: Point | null = null;
   private lastClient: Point | null = null;
   private scrollMode = false;
+  private rightClickMode = false;
   private enabled = false;
   private destroyed = false;
   private readonly oldTouchAction: string;
@@ -40,6 +41,12 @@ export class RdpTouchInput {
     if (this.destroyed || this.scrollMode === enabled) return;
     this.release();
     this.scrollMode = enabled;
+  }
+
+  public setRightClickMode(enabled: boolean): void {
+    if (this.destroyed || this.rightClickMode === enabled) return;
+    this.release();
+    this.rightClickMode = enabled;
   }
 
   public destroy(): void {
@@ -81,7 +88,7 @@ export class RdpTouchInput {
     this.activeId = touch.identifier;
     this.lastPoint = point;
     this.lastClient = { x: touch.clientX, y: touch.clientY };
-    if (!this.scrollMode) this.send({ type: 'button', down: true, button: 0, ...point });
+    if (!this.scrollMode) this.send({ type: 'button', down: true, button: this.rightClickMode ? 2 : 0, ...point });
     event.preventDefault();
   };
 
@@ -122,6 +129,6 @@ export class RdpTouchInput {
     this.activeId = null;
     this.lastPoint = null;
     this.lastClient = null;
-    if (point && !this.scrollMode) this.send({ type: 'button', down: false, button: 0, ...point });
+    if (point && !this.scrollMode) this.send({ type: 'button', down: false, button: this.rightClickMode ? 2 : 0, ...point });
   };
 }

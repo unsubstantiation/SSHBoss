@@ -57,6 +57,7 @@ export interface RemoteDesktopCoreGlobals {
     readonly supportsKeyboard: boolean;
     showKeyboard(): void;
     setTouchScrollMode(enabled: boolean): void;
+    setTouchRightClickMode(enabled: boolean): void;
   };
   writeNativeClipboardText?(text: string, win?: Window): Promise<boolean>;
   readNativeClipboardText?(win?: Window): Promise<string | null>;
@@ -221,7 +222,8 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
   } | null = null;
   let x2goViewerRun: X2GoViewerRun | null = null;
   let rdpTouchScrollMode = false;
-  let rdpViewerRun: { tab: number; host: string; port: number; viaSsh: boolean; viewer: { close(): void; readonly supportsKeyboard: boolean; showKeyboard(): void; setTouchScrollMode(enabled: boolean): void } | null } | null = null;
+  let rdpTouchRightClickMode = false;
+  let rdpViewerRun: { tab: number; host: string; port: number; viaSsh: boolean; viewer: { close(): void; readonly supportsKeyboard: boolean; showKeyboard(): void; setTouchScrollMode(enabled: boolean): void; setTouchRightClickMode(enabled: boolean): void } | null } | null = null;
 
   function isAndroidDesktopTunnelKeepaliveRunning(): boolean {
     return !!(androidDesktopTunnelKeepalive && androidDesktopTunnelKeepalive.isRunning);
@@ -886,6 +888,9 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     const connect = $('rdpConnectBtn'); if (connect) connect.hidden = false;
     const keyboard = $('rdpKeyboardBtn'); if (keyboard) keyboard.hidden = true;
     rdpTouchScrollMode = false;
+    rdpTouchRightClickMode = false;
+    const rightClick = getDoc().getElementById('rdpRightClickBtn');
+    if (rightClick) { rightClick.hidden = true; rightClick.setAttribute('aria-pressed', 'false'); }
     const scroll = getDoc().getElementById('rdpScrollBtn');
     if (scroll) { scroll.hidden = true; scroll.setAttribute('aria-pressed', 'false'); }
     closeModal('remoteDesktopModal');
@@ -908,8 +913,25 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
   function toggleRdpScrollMode(): void {
     if (!rdpViewerRun?.viewer) return;
     rdpTouchScrollMode = !rdpTouchScrollMode;
+    if (rdpTouchScrollMode && rdpTouchRightClickMode) {
+      rdpTouchRightClickMode = false;
+      rdpViewerRun.viewer.setTouchRightClickMode(false);
+      getDoc().getElementById('rdpRightClickBtn')?.setAttribute('aria-pressed', 'false');
+    }
     rdpViewerRun.viewer.setTouchScrollMode(rdpTouchScrollMode);
     getDoc().getElementById('rdpScrollBtn')?.setAttribute('aria-pressed', String(rdpTouchScrollMode));
+  }
+
+  function toggleRdpRightClickMode(): void {
+    if (!rdpViewerRun?.viewer) return;
+    rdpTouchRightClickMode = !rdpTouchRightClickMode;
+    if (rdpTouchRightClickMode && rdpTouchScrollMode) {
+      rdpTouchScrollMode = false;
+      rdpViewerRun.viewer.setTouchScrollMode(false);
+      getDoc().getElementById('rdpScrollBtn')?.setAttribute('aria-pressed', 'false');
+    }
+    rdpViewerRun.viewer.setTouchRightClickMode(rdpTouchRightClickMode);
+    getDoc().getElementById('rdpRightClickBtn')?.setAttribute('aria-pressed', String(rdpTouchRightClickMode));
   }
 
   async function connectBuiltinRdp(): Promise<void> {
@@ -944,6 +966,8 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
         if (keyboard) keyboard.hidden = hostCaps()?.platform !== 'android' || !run.viewer?.supportsKeyboard;
         const scroll = getDoc().getElementById('rdpScrollBtn');
         if (scroll) scroll.hidden = hostCaps()?.platform !== 'android';
+        const rightClick = getDoc().getElementById('rdpRightClickBtn');
+        if (rightClick) rightClick.hidden = hostCaps()?.platform !== 'android';
       });
       run.viewer = viewer;
       if (passwordField) passwordField.value = '';
@@ -1368,6 +1392,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     closeBuiltinRdp,
     showRdpKeyboard,
     toggleRdpScrollMode,
+    toggleRdpRightClickMode,
     closeX2GoViewer,
     suspendX2GoViewer,
     fitX2GoViewer,
