@@ -241,8 +241,8 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
         add(list, site.name, site.name);
       }
       for (const key of response.keys) {
-        if (typeof key.reference !== 'string' || !/^vaultkey:\/\/[0-9a-f]{32}$/.test(key.reference)) throw new Error(t('Could not load SSH keys from the vault.'));
-        add(keyList, key.label || key.reference, key.reference.slice('vaultkey://'.length));
+        if (typeof key.reference !== 'string' || !/^vaultkey:\/\/[0-9a-f]{32}$/i.test(key.reference)) throw new Error(t('Could not load SSH keys from the vault.'));
+        add(keyList, key.label || key.reference, key.reference.slice('vaultkey://'.length).toLowerCase());
       }
       if (list && !list.childElementCount) list.textContent = t('There are no saved sessions to export.');
       if (keyList && !keyList.childElementCount) keyList.textContent = t('No SSH keys are stored in the vault.');
