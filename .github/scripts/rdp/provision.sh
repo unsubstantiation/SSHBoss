@@ -22,7 +22,7 @@ sudo install -d -m 1777 /tmp/sshboss-live-rdp
 sudo tee /home/rdptest/.xsession >/dev/null <<'SESSION'
 #!/bin/sh
 openbox >/tmp/sshboss-live-rdp/window-manager.log 2>&1 &
-xterm -title SSHBossRdpInput -e sh -c 'IFS= read -r line; printf %s "$line" > /tmp/sshboss-live-rdp/result; sleep 120' >/tmp/sshboss-live-rdp/xterm.log 2>&1 &
+xterm -title SSHBossRdpInput -e sh -c 'while IFS= read -r line; do printf %s "$line" >> /tmp/sshboss-live-rdp/result; done' >/tmp/sshboss-live-rdp/xterm.log 2>&1 &
 timeout 20s xdotool search --sync --onlyvisible --name '^SSHBossRdpInput$' windowfocus --sync && touch /tmp/sshboss-live-rdp/ready
 wait
 SESSION

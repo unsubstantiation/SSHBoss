@@ -384,6 +384,7 @@ jobs:
         run: |
           cargo build -q --locked -p sshboss-xtask
           ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked -p sshboss-proto --test live_rdp -- --nocapture
+          ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked -p sshboss-service live_xrdp_service_viewer -- --nocapture
       - name: Report fixture logs on failure
         if: failure()
         run: |

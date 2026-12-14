@@ -178,9 +178,10 @@ does not provide NLA's pre-session authentication. It is never an automatic
 fallback. A PR CI job provisions a disposable xrdp server with a dedicated CA
 and checks certificate and hostname rejection, no NLA downgrade, desktop frames,
 and keyboard input in TLS-only mode. The direct-server check passed (PR CI run
-49202640921). The same fixture now also checks verified TLS and frames through a
-host-key-pinned OpenSSH jump; its first result is pending. Windows RDP and
-physical Android still need verification.
+49202640921). The same fixture also passed verified TLS and frames through a
+host-key-pinned OpenSSH jump (PR CI run 49205292336). A service-level check of
+frame chunks and keyboard input is now included; its first result is pending.
+Windows RDP and physical Android still need verification.
 
 Android can now request an on-screen keyboard after the first frame when the
 server advertises Unicode input. Committed IME text is sent as bounded Unicode
