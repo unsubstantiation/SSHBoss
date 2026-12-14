@@ -6,6 +6,8 @@
  * TypeScript bundle (`SSHBossCore`).
  */
 
+import { isAndroidHost } from '../platform/capabilities.js';
+
 export interface RemoteDesktopOptionLike {
   value: string;
   hidden: boolean;
@@ -237,7 +239,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     const kindSelect = $('remoteDesktopKind');
     if (kindSelect) {
       for (const option of Array.from(kindSelect.options)) {
-        const unavailable = caps && caps.platform === 'android' && !androidDesktopOptions.includes(option.value);
+        const unavailable = isAndroidHost(caps) && !androidDesktopOptions.includes(option.value);
         option.hidden = !!unavailable;
         option.disabled = !!unavailable;
       }
