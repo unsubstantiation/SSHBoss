@@ -164,6 +164,7 @@
           <button id="hiddenFilesMenuItem" role="menuitem" onclick="menuAction(toggleHiddenFiles)"><span id="hiddenFilesMenuLabel">Hide hidden files</span> <span class="shortcut">Ctrl+H</span></button>
           <button role="menuitem" onclick="menuAction(toggleLowerPanel)">Toggle bottom panel</button>
           <button id="themeToggleMenuItem" role="menuitem" onclick="menuAction(toggleTheme)">Switch to light theme</button>
+          <button id="uiScaleMenuItem" role="menuitem" onclick="menuAction(cycleUiScale)"></button>
           <div class="menu-separator"></div>
           <div class="menu-section-title">Panels &amp; Settings</div>
           <button role="menuitem" onclick="menuAction(() => switchTab('queue'))">Transfer queue</button>
@@ -2652,6 +2653,29 @@
     applyTheme('dark');
   }
   updateHiddenFilesMenuLabel();
+
+  // Interface scale: one multiplier for the type, spacing and control tokens in theme.css.
+  const UI_SCALE_STEPS = [0.9, 1, 1.15, 1.3, 1.5];
+  function readUiScale() {
+    try {
+      const raw = parseFloat(localStorage.getItem('sshboss-ui-scale'));
+      return UI_SCALE_STEPS.includes(raw) ? raw : 1;
+    } catch (error) { return 1; }
+  }
+  function applyUiScale(scale) {
+    document.documentElement.style.setProperty('--ui-scale', String(scale));
+    const item = $('uiScaleMenuItem');
+    if (item) item.textContent = t('Interface scale') + ': ' + Math.round(scale * 100) + '%';
+  }
+  function cycleUiScale() {
+    const current = readUiScale();
+    const next = UI_SCALE_STEPS[(UI_SCALE_STEPS.indexOf(current) + 1) % UI_SCALE_STEPS.length];
+    applyUiScale(next);
+    try { localStorage.setItem('sshboss-ui-scale', String(next)); }
+    catch (error) { /* keep the scale for this run */ }
+    toast(t('Interface scale') + ': ' + Math.round(next * 100) + '%');
+  }
+  applyUiScale(readUiScale());
 
   function closeMenus() {
     document.querySelectorAll('.menu-group.open').forEach(group => {

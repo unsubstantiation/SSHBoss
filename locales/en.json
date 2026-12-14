@@ -1274,6 +1274,7 @@
     "Installer target:": "Installer target:",
     "Installing a key needs an SSH, SFTP or SCP session.": "Installing a key needs an SSH, SFTP or SCP session.",
     "Installing…": "Installing…",
+    "Interface scale": "Interface scale",
     "International AltGr third-level symbols, dead keys, and multi-key IME compositions are passed directly as UTF-8 text without triggering control chords.": "International AltGr third-level symbols, dead keys, and multi-key IME compositions are passed directly as UTF-8 text without triggering control chords.",
     "Invalid backup file encoding.": "Invalid backup file encoding.",
     "Invalid modification timestamp.": "Invalid modification timestamp.",
