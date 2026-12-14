@@ -145,8 +145,8 @@ impl RemoteDesktopConnectConfig {
 }
 
 /// Connected desktop session — holds the optional jump tunnel and SOCKS5 multiplexer the same way
-/// `Sftp`/`S3`/`WebDAV` do when tunneled. `probe_endpoint` does a TCP `connect_timeout` check rather
-/// than a directory listing.
+/// `Sftp`/`S3`/`WebDAV` do when tunneled. The in-app viewer establishes
+/// and verifies the actual RDP connection separately.
 pub struct RemoteDesktopSession {
     pub scheme: ProtocolScheme,
     pub kind: RemoteDesktopKind,
@@ -240,20 +240,6 @@ impl RemoteDesktopSession {
                 if let Ok(l) = probe { drop(l); }
             }
             jump = Some(j);
-        } else {
-            // Best-effort TCP probe with short timeout — do not fail the session on timeout,
-            // just on immediate "connection refused / no route" which indicates a hard misconfiguration.
-            let dial_target = format_host_port(&cfg.host, cfg.port);
-            let probe = tokio::time::timeout(
-                std::time::Duration::from_millis(800),
-                tokio::net::TcpStream::connect(&dial_target),
-            )
-            .await;
-            if let Ok(Err(e)) = probe {
-                if e.kind() == std::io::ErrorKind::ConnectionRefused {
-                    let _ = e;
-                }
-            }
         }
 
         Ok(Self {
@@ -445,7 +431,7 @@ impl RemoteSession for RemoteDesktopSession {
     async fn download(&self, _remote_path: &str, _opts: TransferRequest, _sink: &mut (dyn AsyncWrite + Unpin + Send), _progress: Option<&crate::ProgressCallback>) -> Result<u64, ProtoError> { Err(ProtoError::UnsupportedCapability("download", self.scheme)) }
     async fn upload(&self, _remote_path: &str, _opts: TransferRequest, _source: &mut (dyn AsyncRead + Unpin + Send), _total_size: Option<u64>, _progress: Option<&crate::ProgressCallback>) -> Result<u64, ProtoError> { Err(ProtoError::UnsupportedCapability("upload", self.scheme)) }
     async fn probe_endpoint(&self, _initial_dir: &str) -> Result<(), ProtoError> {
-        // Already probed in `connect`; keep idempotent.
+        // RDP is authenticated by the viewer; X2Go already connected over SSH.
         Ok(())
     }
     async fn close(&self) -> Result<(), ProtoError> {
@@ -512,6 +498,21 @@ mod tests {
             };
             assert!(RemoteDesktopSession::connect(cfg, None, 0).await.is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn rdp_tab_creation_does_not_probe_the_destination() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let config = RemoteDesktopConnectConfig {
+            scheme: ProtocolScheme::Rdp, kind: RemoteDesktopKind::Rdp,
+            host: "127.0.0.1".into(), port, username: None, password: None,
+            domain: None, desktop_opts: DesktopOptions::default(), tls: Default::default(),
+            proxy: None, timeout: std::time::Duration::from_secs(1),
+        };
+        let session = RemoteDesktopSession::connect(config, None, 0).await.unwrap();
+        session.probe_endpoint("").await.unwrap();
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(100), listener.accept()).await.is_err());
     }
 
     #[test]

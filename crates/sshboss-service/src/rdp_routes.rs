@@ -95,6 +95,11 @@ impl CommanderService {
             let configured_jump = tab.spec.as_ref().and_then(|spec| spec.session.tunnel.as_ref())
                 .is_some_and(|tunnel| tunnel.enabled && !tunnel.host.trim().is_empty());
             if configured_jump && !via_ssh { return api_error(400, "The configured SSH tunnel must not be bypassed."); }
+            let configured_proxy = tab.spec.as_ref().and_then(|spec| spec.raw_fields.get("proxy_method"))
+                .is_some_and(|method| !matches!(method.trim().to_ascii_lowercase().as_str(), "" | "none" | "0"));
+            if configured_proxy && !via_ssh {
+                return api_error(400, "Direct RDP cannot use the configured proxy. Use an SSH-routed connection instead.");
+            }
             let ssh = if via_ssh {
                 let Some(ssh) = tab.remote.as_ref().filter(|_| tab.connected)
                     .and_then(|remote| remote.rdp_ssh_connection()) else {
@@ -397,6 +402,33 @@ mod tests {
         assert!(!reply.payload.to_string().contains("secret"));
         let closed = service.dispatch_async(req("POST", "/api/tabs/close", json!({"tab":7}))).await;
         assert_eq!(closed.status, 200);
+    }
+
+    #[tokio::test]
+    async fn direct_rdp_refuses_to_bypass_the_tab_proxy() {
+        let temp = tempfile::tempdir().unwrap();
+        let service = CommanderService::new(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (spec, _) = tabs::parse_gui_session_spec(&json!({
+            "protocol":"rdp", "host":"127.0.0.1", "port":port,
+            "proxy_method":"socks5", "proxy_host":"proxy.example", "proxy_port":1080
+        }), None, temp.path(), service.secret_vault.as_ref()).unwrap();
+        let mut tab = test_tab(7);
+        tab.spec = Some(spec);
+        service.state.lock().unwrap().tabs.insert(7, tab);
+        let reply = service.dispatch_async(req("POST", "/api/rdp/open", json!({
+            "tab":7, "host":"127.0.0.1", "port":port, "username":"u", "password":"secret", "width":800, "height":600
+        }))).await;
+        assert_eq!(reply.status, 400);
+        assert_eq!(reply.payload["error"], "Direct RDP cannot use the configured proxy. Use an SSH-routed connection instead.");
+        let check = service.dispatch_async(req("POST", "/api/desktop/check", json!({
+            "tab":7, "kind":"rdp", "host":"127.0.0.1", "port":port
+        }))).await;
+        assert_eq!(check.status, 400);
+        assert_eq!(check.payload["error"], "Cannot probe the desktop directly when a proxy is configured. Connect an SSH session first.");
+        assert!(service.state.lock().unwrap().rdp_pending.is_empty());
+        assert!(tokio::time::timeout(Duration::from_millis(100), listener.accept()).await.is_err());
     }
 
     #[tokio::test]

@@ -167,7 +167,10 @@ pixels. Changing the window size does not resize an existing session. Saved RDP
 sites with an SSH jump now use that authenticated jump as the viewer's
 in-memory carrier; the service rejects attempts to bypass it. The server name
 remains the original RDP destination for TLS verification. End-to-end testing
-against a real RDP server over SSH is still required.
+against a real RDP server over SSH is still required. Direct RDP over a
+configured proxy is not implemented: the viewer and desktop availability check
+refuse a direct connection rather than bypass the proxy. Creating an RDP tab
+does not make a separate direct network probe.
 
 Android can now request an on-screen keyboard after the first frame when the
 server advertises Unicode input. Committed IME text is sent as bounded Unicode

@@ -1904,10 +1904,13 @@ impl CommanderService {
         let mut via_session: Option<std::sync::Arc<dyn sshboss_proto::RemoteSession>> = None;
         let mut via_tab_id: Option<u64> = None;
         let mut configured_jump = false;
+        let mut configured_proxy = false;
         if let Some(tid) = tab_id {
             let state = self.state.lock().expect("state mutex");
             if let Some(tab) = state.tabs.get(&tid) {
                 if let Some(spec) = tab.spec.as_ref() {
+                    configured_proxy = spec.raw_fields.get("proxy_method").is_some_and(|method|
+                        !matches!(method.trim().to_ascii_lowercase().as_str(), "" | "none" | "0"));
                     if spec.session.protocol.is_remote_desktop() {
                         if !kind_explicit {
                             kind = RemoteDesktopKind::from_scheme(spec.session.protocol).unwrap_or(kind);
@@ -2074,6 +2077,9 @@ impl CommanderService {
         // A direct probe would leak the target when an SSH route was requested.
         if configured_jump || body.get("tunnel_via_ssh").and_then(Value::as_bool).unwrap_or(false) {
             return api_error(400, "Cannot probe the desktop directly when an SSH tunnel is requested. Connect an SSH session first.");
+        }
+        if configured_proxy {
+            return api_error(400, "Cannot probe the desktop directly when a proxy is configured. Connect an SSH session first.");
         }
         // No SSH session: try TCP probe if direct desktop port
         let tcp_ok = sshboss_proto::remote_desktop::check_tcp_availability(&target_host, target_port).await;
