@@ -297,7 +297,7 @@ impl RemoteDesktopSession {
         // but without opening a separate SOCKS listener — the viewer's local forward
         // can be created on demand by the platform launcher via
         // `open_destination_stream(..., TunnelLocalPortNumber)`. Here we just record
-        // that the session is tunneled so `launch_ticket` can annotate `tunneled=true`.
+        // that the session is tunneled for callers that inspect the connection.
         // Full SOCKS5h multiplexing (as in WebDAV/S3) is available via
         // `SshJumpTunnel::start_socks5_relay` if callers need a loopback proxy URL.
         let mut jump: Option<SshJumpTunnel> = None;
@@ -341,10 +341,6 @@ impl RemoteDesktopSession {
         })
     }
 
-    /// Builds a `DesktopLaunchTicket` the platform layer can turn into a `Command` or a file.
-    pub fn launch_ticket(&self) -> DesktopLaunchTicket {
-        ticket_from_config(&self.config, self.kind, &self.target, self.jump.is_some(), self.socks_addr.map(|a| a.to_string()))
-    }
 }
 
 /// The viewer binary and argument vector a ticket carries, per platform.
@@ -802,18 +798,7 @@ mod tests {
             proxy: None,
             timeout: std::time::Duration::from_secs(15),
         };
-        // Build a minimal session to test ticket generation
-        let sess = RemoteDesktopSession {
-            scheme: ProtocolScheme::Rdp,
-            kind: RemoteDesktopKind::Rdp,
-            target: "win.example.com:3389".to_string(),
-            config: cfg,
-            jump: None,
-            socks_addr: None,
-            observed_host_key: None,
-            ssh_for_x2go: None,
-        };
-        let ticket = sess.launch_ticket();
+        let ticket = ticket_from_config(&cfg, RemoteDesktopKind::Rdp, &cfg.target(), false, None);
         assert!(ticket.argv.iter().any(|a| a.contains("3389")));
         assert_eq!(ticket.kind, "rdp");
     }
@@ -886,7 +871,7 @@ mod tests {
             host: "win.example.com".to_string(),
             port: 3389,
             username: Some("alice".to_string()),
-            password: None,
+            password: Some(zeroize::Zeroizing::new("not-in-the-ticket".to_string())),
             domain: None,
             desktop_opts: DesktopOptions::default(),
             tls: crate::tls::TlsSettings::default(),
@@ -916,9 +901,12 @@ mod tests {
             }
         }
         // Every plan offers the `.rdp` document: it is what `mstsc.exe` opens and what
-        // the browser transport downloads, and it never contains the password.
+        // the CLI can write; the password must never be included.
         assert_eq!(ticket.file_extension.as_deref(), Some(".rdp"));
-        assert!(ticket.file_content.is_some());
+        let content = ticket.file_content.as_deref().expect("ticket document");
+        assert!(!content.contains("not-in-the-ticket"));
+        assert!(content.contains("win.example.com:3389"));
+        assert!(content.contains("username:s:alice"));
     }
 
     /// Untrusted session data (an imported configuration, a restored backup, a

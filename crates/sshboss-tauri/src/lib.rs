@@ -62,9 +62,7 @@ impl TauriBridge {
         Self { service, android, launch_urls: Default::default(), share_handoff: Default::default() }
     }
 
-    /// Bridge for a *windowed* host: the desktop app. A remote-desktop viewer
-    /// started here appears on the machine the user is looking at, which is what
-    /// the HTTP host cannot promise and what the old code never allowed (A1).
+    /// Bridge for a windowed desktop host; local external editors are permitted.
     #[cfg(not(target_os = "android"))]
     pub fn for_desktop_window(service: CommanderService) -> Self {
         Self {
@@ -75,14 +73,12 @@ impl TauriBridge {
         }
     }
 
-    /// Bridge for the Android app: no viewer binary exists, so the page answers
-    /// with an intent and the service must never try to spawn one.
+    /// Bridge for Android, where desktop external editors cannot be spawned.
     pub fn for_android_app(service: CommanderService, android: std::sync::Arc<android::AndroidState>) -> Self {
         Self::with_android_state(service, android).for_no_viewer()
     }
 
-    /// Marks this bridge as not being able to show a viewer it starts. Used for the
-    /// Android app, whose answers all come from the page's `rdp://` intent branch.
+    /// Disable desktop process spawning for hosts that cannot show such windows.
     pub fn for_no_viewer(self) -> Self {
         Self {
             service: self.service.with_desktop_spawn(false),
@@ -548,7 +544,7 @@ pub mod commands {
         Ok(json!({ "success": true }))
     }
 
-    /// Opens Android viewer/browser intents, or the project's fixed website on
+    /// Opens Android browser intents, or the project's fixed website on
     /// desktop. Desktop must not expose a general-purpose URI launcher to IPC.
     #[tauri::command]
     pub async fn sshboss_open_external_uri(

@@ -299,10 +299,8 @@ impl CommanderService {
             // which is async, so it is answered by the asynchronous entry point.
             ("POST", "/api/custom-commands") => self.handle_custom_commands(req.body),
             ("POST", "/api/command/exec") => self.handle_command_exec(req.body),
-            ("GET", "/api/desktop/recommendations") => self.handle_desktop_recommendations(),
             ("GET", "/api/desktop/install-script") => self.handle_desktop_install_script("GET", &query, req.body),
             ("POST", "/api/desktop/install-script") => self.handle_desktop_install_script("POST", &query, req.body),
-            ("POST", "/api/desktop/ticket") => self.handle_desktop_ticket(req.body),
             ("POST", "/api/desktop/check") => self.handle_desktop_check(req.body),
             ("POST", "/api/desktop/install") => self.handle_desktop_install_sync(req.body),
             ("GET", "/api/mosh/install-script") => self.handle_mosh_install_script("GET", Value::Null),
@@ -444,7 +442,6 @@ impl CommanderService {
             ("POST", "/api/desktop/install") => self.handle_desktop_install_async(req.body).await,
             ("POST", "/api/desktop/tunnel-close") => self.handle_desktop_tunnel_close_async(req.body).await,
             ("GET", "/api/desktop/tunnels") => self.handle_desktop_tunnels_list(),
-            ("POST", "/api/desktop/ticket") => self.handle_desktop_ticket(req.body),
             ("POST", "/api/mosh/check") => self.handle_mosh_check_async(req.body).await,
             ("POST", "/api/s3/versions") => self.s3_list_versions_async(req.body).await,
             ("POST", "/api/s3/version-download") => self.s3_version_download_async(req.body).await,

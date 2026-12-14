@@ -52,13 +52,6 @@ export interface RemoteDesktopCoreGlobals {
     readonly supportsKeyboard: boolean;
     showKeyboard(): void;
   };
-  androidDesktopViewerUri?(kind: string, endpoint: string, tunneled: boolean): string | null;
-  ForegroundTransferBridge?: new () => {
-    isRunning?: boolean;
-    start?(label: string, count: number): Promise<unknown>;
-    stop?(): Promise<unknown>;
-  };
-  openExternalUri?(uri: string): Promise<boolean>;
   writeNativeClipboardText?(text: string, win?: Window): Promise<boolean>;
   readNativeClipboardText?(win?: Window): Promise<string | null>;
   KDriveViewerSession?: new (
@@ -210,7 +203,6 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     sel.appendChild(freshOpt);
   }
 
-  let cachedDesktopRecommendations: string | null = null;
   let androidDesktopTunnelKeepalive: {
     isRunning?: boolean;
     start?(label: string, count: number): Promise<unknown>;
@@ -308,36 +300,6 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     remoteDesktopKindChanged();
   }
 
-  async function loadDesktopRecommendations(): Promise<void> {
-    if (!cachedDesktopRecommendations) {
-      try {
-        const res = await apiGet<{ success?: boolean; recommendations?: string }>('/api/desktop/recommendations');
-        if (res && res.success && typeof res.recommendations === 'string') {
-          cachedDesktopRecommendations = res.recommendations;
-        }
-      } catch (_) { /* ignore */ }
-    }
-    updateDesktopRecommendationHint();
-  }
-
-  function updateDesktopRecommendationHint(): void {
-    const el = $('remoteDesktopViewerHint');
-    if (!el) return;
-    const kind = $('remoteDesktopKind')?.value || 'rdp';
-    const ticketBtn = $('remoteDesktopTicketBtn');
-    if (ticketBtn) {
-      ticketBtn.style.display = ['rdp'].includes(kind) ? 'inline-block' : 'none';
-    }
-    if (!cachedDesktopRecommendations) { el.textContent = ''; return; }
-    const prefixMap: Record<string, string> = { rdp: 'RDP', x2go: 'X2Go' };
-    const needle = prefixMap[kind] || kind.toUpperCase();
-    const line = cachedDesktopRecommendations
-      .split(/\r?\n/)
-      .map(s => s.trim())
-      .find(s => s.startsWith(needle + ':') || s.startsWith(needle + ' ') || s.includes(needle + ':'));
-    el.textContent = line || '';
-  }
-
   async function refreshActiveDesktopTunnels(): Promise<void> {
     try {
       const res = await apiGet<{
@@ -359,62 +321,6 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
         closeBtn.style.display = 'none';
       }
     } catch (_) { /* ignore */ }
-  }
-
-  function triggerDesktopTicketDownload(content: string, _ext?: string, targetLabel?: string): boolean {
-    if (!content || typeof Blob === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
-      return false;
-    }
-    const safeBase = String(targetLabel || 'desktop').replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^_+|_+$/g, '') || 'desktop';
-    const safeExt = '.rdp';
-    const mime = 'application/x-rdp';
-    const blob = new Blob([content], { type: mime });
-    const url = URL.createObjectURL(blob);
-    const d = getDoc();
-    const link = d.createElement('a');
-    link.href = url;
-    link.download = 'sshboss-' + safeBase + safeExt;
-    d.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) { /* ignore */ } }, 1000);
-    return true;
-  }
-
-  async function downloadRemoteDesktopTicket(): Promise<void> {
-    const selectedTab = parseInt($('remoteDesktopTab')?.value || '', 10);
-    const kind = $('remoteDesktopKind')?.value || 'rdp';
-    if (!selectedTab) { toast(t('No SSH session selected.'), true); return; }
-    if (!['rdp'].includes(kind)) {
-      toast(t('Connection tickets are available for RDP.'), true);
-      return;
-    }
-    const host = $('remoteDesktopHost')?.value || '';
-    const port = parseInt($('remoteDesktopPort')?.value || '', 10) || 0;
-    const tunnelViaSsh = !!$('remoteDesktopTunnel')?.checked;
-    const res = await apiPost<{
-      success?: boolean;
-      error?: unknown;
-      ticket?: { file_content?: string; file_extension?: string; target?: string };
-    }>('/api/desktop/ticket', {
-      tab: selectedTab,
-      kind,
-      host,
-      port,
-      tunnel_via_ssh: tunnelViaSsh,
-    });
-    if (!res || !res.success || !res.ticket || !res.ticket.file_content) {
-      toast(errorMessage(res && res.error, t('Cannot build desktop connection ticket.')), true);
-      return;
-    }
-    const downloaded = triggerDesktopTicketDownload(
-      res.ticket.file_content,
-      res.ticket.file_extension,
-      res.ticket.target || host || kind,
-    );
-    if (downloaded) {
-      toast(t('Downloaded {kind} connection ticket.', { kind: kind.toUpperCase() }));
-    }
   }
 
   function activeRemoteDesktopScriptInfo(): {
@@ -686,7 +592,6 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     const tunnelRow = $('remoteDesktopTunnelRow');
     if (x2goRow) x2goRow.style.display = kind === 'x2go' ? 'block' : 'none';
     if (tunnelRow) tunnelRow.style.display = ['rdp'].includes(kind) ? 'flex' : 'none';
-    updateDesktopRecommendationHint();
   }
 
   function remoteDesktopSelectionChanged(): void {
@@ -1385,11 +1290,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
   return {
     isAndroidDesktopTunnelKeepaliveRunning,
     openRemoteDesktop,
-    loadDesktopRecommendations,
-    updateDesktopRecommendationHint,
     refreshActiveDesktopTunnels,
-    triggerDesktopTicketDownload,
-    downloadRemoteDesktopTicket,
     activeRemoteDesktopScriptInfo,
     updateRemoteDesktopScriptToolbarState,
     onRemoteDesktopScriptInput,

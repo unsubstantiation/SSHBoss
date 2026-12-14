@@ -263,23 +263,17 @@ async fn desktop_requested_tunnels_do_not_fall_back_to_direct_connections() {
             assert_eq!(reply.status, 400, "{}", reply.payload);
         }
     }
-    let session = Arc::new(MockSession::new());
-    let id = insert_remote_tab(&svc, session, &tmp.path().to_string_lossy());
-    let (spec, _) = tabs::parse_gui_session_spec(&json!({"protocol":"sftp", "host":"example.test"}), None, tmp.path(), svc.secret_vault.as_ref()).unwrap();
-    svc.state.lock().unwrap().tabs.get_mut(&id).unwrap().spec = Some(spec);
-    for path in ["/api/desktop/ticket"] {
-        let reply = svc.dispatch(request(path, json!({"tab":id, "kind":"rdp", "tunnel_via_ssh":true})));
-        assert_eq!(reply.status, 400, "{}", reply.payload);
-    }
 }
 
 #[tokio::test]
 async fn legacy_external_rdp_launcher_is_not_an_api_route() {
     let tmp = tempfile::tempdir().unwrap();
     let svc = CommanderService::new(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
-    let request = || ApiEnvelope { method: "POST".into(), path: "/api/desktop/launch".into(), body: json!({"kind":"rdp", "host":"example.test"}) };
-    assert_eq!(svc.dispatch(request()).status, 404);
-    assert_eq!(svc.dispatch_async(request()).await.status, 404);
+    for path in ["/api/desktop/launch", "/api/desktop/ticket"] {
+        let request = || ApiEnvelope { method: "POST".into(), path: path.into(), body: json!({"kind":"rdp", "host":"example.test"}) };
+        assert_eq!(svc.dispatch(request()).status, 404);
+        assert_eq!(svc.dispatch_async(request()).await.status, 404);
+    }
 }
 
 #[tokio::test]
@@ -680,46 +674,6 @@ fn desktop_spawn_permission_is_off_until_the_host_grants_it() {
     let svc = svc.with_desktop_spawn(true);
     assert!(svc.desktop_spawn_allowed());
     let _ = std::fs::remove_dir_all(root);
-}
-
-/// A1, from the service's side of the contract: when the service says "I cannot
-/// show a viewer", the `.rdp` body handed to the client must be writeable — and
-/// must not contain the login it describes. That is the answer a host that
-/// cannot show a viewer depends on, and it is the branch Windows used to take
-/// *by accident*.
-#[test]
-fn a_host_that_cannot_show_a_viewer_gets_a_safe_ticket_body() {
-    use sshboss_proto::remote_desktop::{
-        ticket_from_config, DesktopOptions, RemoteDesktopConnectConfig, RemoteDesktopKind,
-    };
-    // A written ticket exists only where the platform has a document to write.
-    if sshboss_proto::remote_desktop::desktop_viewer_plan()
-        != sshboss_proto::remote_desktop::DesktopViewerPlan::WindowsMstsc
-    {
-        return;
-    }
-    let secret = "not-in-the-ticket";
-    let cfg = RemoteDesktopConnectConfig {
-        scheme: sshboss_types::ProtocolScheme::Rdp,
-        kind: RemoteDesktopKind::Rdp,
-        host: "example.test".to_string(),
-        port: 3389,
-        username: Some("deploy".to_string()),
-        password: Some(zeroize::Zeroizing::new(secret.to_string())),
-        domain: None,
-        desktop_opts: DesktopOptions::default(),
-        tls: sshboss_proto::tls::TlsSettings::default(),
-        proxy: None,
-        timeout: std::time::Duration::from_secs(15),
-    };
-    let ticket = ticket_from_config(&cfg, RemoteDesktopKind::Rdp, "example.test:3389", false, None);
-    let content = ticket.file_content.as_deref().expect("mstsc is given a .rdp document");
-    assert!(
-        !content.contains(secret),
-        "the .rdp body must not embed the password: {content}"
-    );
-    assert!(content.contains("example.test:3389"), "ticket content: {content}");
-    assert!(content.contains("username:s:deploy"), "ticket content: {content}");
 }
 
 #[tokio::test]

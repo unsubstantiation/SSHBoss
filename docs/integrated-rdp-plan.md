@@ -156,9 +156,11 @@ audio, drive redirection and Android software keyboard input are not supported.
 It must not replace the external viewer until the verification above is done.
 
 The Remote Desktop action now opens RDP directly on all supported platforms;
-there is no external RDP launch endpoint. The existing launcher implementation
-and ticket utilities in lower-level crates remain cleanup work and are not used
-by the UI. Saved RDP options are not yet applied; the UI says so explicitly.
+the service's external launch and download-ticket endpoints have been removed,
+along with obsolete GUI recommendations and Android RDP viewer intents. The
+command-line script engine still actively uses the legacy external launcher and
+ticket utilities; replacing that separate path remains work. Saved RDP options
+are not yet applied; the UI says so explicitly.
 
 Android can now request an on-screen keyboard after the first frame when the
 server advertises Unicode input. Committed IME text is sent as bounded Unicode

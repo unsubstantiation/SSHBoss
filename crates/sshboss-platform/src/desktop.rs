@@ -383,16 +383,6 @@ pub fn launch_remote_desktop(
     })
 }
 
-/// Human-readable recommendation string for the README / `--help`.
-///
-/// Callers (CLI `--help`, Tauri updater) can surface this verbatim.
-pub fn desktop_recommendations() -> &'static str {
-    "Remote desktop (native viewer when available; otherwise a ticket file or guidance to use an external viewer):\n\
-     \x20 RDP  — Linux: xfreerdp3 / xfreerdp / wlfreerdp (FreeRDP 3.x, recommended), sdl-freerdp (Wayland). Windows: mstsc.exe (built-in). macOS: open rdp:// / Microsoft Remote Desktop. Android: aFreeRDP / aRDP (intent rdp://). No embedded RDP viewer is provided.\n\
-     \x20 X2Go KDrive — experimental built-in viewer; a KDrive server is required. NX is not supported.\n\
-     \x20 XDMCP — Not recommended; plain UDP port 177 with no encryption. Use X2Go instead.\n"
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -526,16 +516,6 @@ mod tests {
         assert!(launch_remote_desktop(&ticket, &dir, true).is_err());
         ticket.local_endpoint = "127.0.0.1:3333".into();
         assert!(launch_remote_desktop(&ticket, &dir, true).is_ok());
-    }
-
-    #[test]
-    fn recommendations_mention_all_protocols() {
-        let rec = desktop_recommendations();
-        for proto in ["RDP", "X2Go", "XDMCP"] {
-            assert!(rec.contains(proto), "missing {proto}");
-        }
-        assert!(rec.contains("No embedded RDP viewer is provided"));
-        assert!(!rec.contains("ironrdp"));
     }
 
     #[test]
