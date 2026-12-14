@@ -11,6 +11,10 @@ starting. If no supported dialog or notification tool is installed, errors go
 to the terminal instead. File-manager behavior for executable scripts varies;
 if double-click opens the script as text, run `./sshboss-gui` in a terminal.
 
+On each start the launcher adds or refreshes a per-user menu entry
+(`~/.local/share/applications/sshboss.desktop`) that points at this folder, so
+SSHBoss can be pinned. It does not add one when a system-installed entry exists.
+
 The vault `sshboss.dat` is created beside the executable on setup. Keep it
 with both application files when moving the folder and make a separate backup;
 the folder must not be writable by untrusted users. No root privileges are

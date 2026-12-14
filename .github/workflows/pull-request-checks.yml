@@ -129,6 +129,7 @@ jobs:
           ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-repo-hygiene
           ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-wayland-compatibility
           ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-shared-frontend
+          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask update-translations --check
           ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-xml-schema --require-xmllint
 
   windows-smoke:

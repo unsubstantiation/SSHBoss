@@ -25,6 +25,8 @@ rm -rf target/portable-linux
 mkdir -p "$bundle"
 install -m 0755 packaging/linux/sshboss-gui "$bundle/sshboss-gui"
 install -m 0755 target/release/sshboss-gui "$bundle/sshboss-gui.bin"
+install -m 0644 debian/sshboss.desktop "$bundle/sshboss.desktop"
+install -m 0644 crates/sshboss-tauri/icons/icon.png "$bundle/sshboss.png"
 archive="$(pwd)/target/release/sshboss-debian-$version.zip"
 rm -f "$archive"
 (cd target/portable-linux && zip -X -q -r "$archive" sshboss)
@@ -38,7 +40,9 @@ runuser -u nobody -- env HOME=/tmp TMPDIR=/tmp RUNNER_TEMP=/tmp WEBKIT_DISABLE_S
     unzip -q "$1" -d "$dir"
     test -f "$dir/sshboss/sshboss-gui"
     test -f "$dir/sshboss/sshboss-gui.bin"
-    test "$(find "$dir" -type f | wc -l)" -eq 2
+    test -f "$dir/sshboss/sshboss.desktop"
+    test -f "$dir/sshboss/sshboss.png"
+    test "$(find "$dir" -type f | wc -l)" -eq 4
     test ! -e "$dir/sshboss/sshboss"
     "$2" desktop-container-gui-smoke "$dir/sshboss/sshboss-gui" --in-place
   ' sh "$archive" "$(pwd)/target/debug/sshboss-xtask"
