@@ -271,6 +271,9 @@ button:disabled { opacity: .48; cursor: not-allowed; }
 .menu-brand img { width: 16px; height: 16px; border-radius: 50%; }
 .menu-bar-right {
   display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
+  min-width: 0;
   align-items: center;
   gap: var(--space-2);
   margin-left: auto;
@@ -360,7 +363,9 @@ button:disabled { opacity: .48; cursor: not-allowed; }
   border-bottom: 1px solid var(--border);
 }
 .app-toolbar {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
   margin-left: auto;
   display: flex;
   flex-wrap: wrap;
@@ -952,6 +957,8 @@ table.file-table tr.selected td { color: var(--selection-text); }
 /* Bottom file operation queue, logs and command console dock. */
 .lower-panel {
   flex: 0 0 clamp(70px, 11vh, 102px);
+  min-width: 0;
+  max-width: 100%;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -973,6 +980,7 @@ table.file-table tr.selected td { color: var(--selection-text); }
 .tabs {
   flex: none;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1);
   min-height: var(--control-sm);
@@ -995,7 +1003,7 @@ table.file-table tr.selected td { color: var(--selection-text); }
 .tab:hover { color: var(--text); background: var(--surface-hover); }
 .tab.active { color: var(--text); background: var(--surface); border-color: var(--border); font-weight: var(--fw-semibold); }
 .dock-spacer { flex: 1; }
-.queue-controls { display: flex; align-items: center; gap: var(--space-1); padding: 0 0 2px var(--space-2); }
+.queue-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); padding: 0 0 2px var(--space-2); }
 .queue-controls[hidden] { display: none; }
 .dock-size-controls {
   display: inline-flex;
@@ -1538,7 +1546,7 @@ body.pane-drag-active * {
 /* Language names remain readable at longer translated label lengths. */
 .language-control { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--muted); font-size: var(--fs-xs); }
 .language-control select {
-  max-width: 128px;
+  max-width: calc(128px * var(--ui-scale));
   min-height: var(--control-xs);
   padding: 0 var(--space-2);
   border: 1px solid var(--border);
