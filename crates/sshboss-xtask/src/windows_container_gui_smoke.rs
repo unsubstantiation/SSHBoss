@@ -13,7 +13,7 @@ use sshboss_platform::harness_os::{
     windows_activate_window, windows_file_dacl_report, windows_find_main_window,
     windows_send_escape, windows_terminate_process_tree, windows_uia_click_control,
     windows_uia_click_edit_and_type, windows_uia_has_control, windows_uia_has_name_containing,
-    windows_uia_read_edit_value, windows_uia_select_open_dialog_file,
+    windows_uia_read_edit_value, windows_uia_replace_backup_categories, windows_uia_select_open_dialog_file,
     windows_uia_visible_controls, windows_verify_app_icon,
 };
 
@@ -268,8 +268,8 @@ impl SmokeSession {
     // potentially scrollable dropdown on smaller Windows CI desktops.
     fn open_full_backup(&mut self) -> Result<(), String> {
         self.click_control("Browse all actions", "Button")?;
-        self.set_control_text("Search actions", "Full application backup")?;
-        self.click_control("Full application backup\u{2026}", "Button")
+        self.set_control_text("Search actions", "Backup and restore")?;
+        self.click_control("Backup and restore\u{2026}", "Button")
     }
 
     fn set_control_text(&mut self, name: &str, value: &str) -> Result<(), String> {
@@ -558,7 +558,7 @@ fn run_smoke_inner(binary: &Path) -> Result<(), String> {
     thread::sleep(Duration::from_secs(1));
 
     session.open_full_backup()?;
-    session.set_control_text("Backup password:", "backupPassword123")?;
+    session.set_control_text("Backup password (export or restore):", "backupPassword123")?;
     session.set_control_text("Confirm password (export):", "backupPassword123")?;
     session.click_control("Export encrypted backup", "Button")?;
 
@@ -615,25 +615,25 @@ fn run_smoke_inner(binary: &Path) -> Result<(), String> {
             && !windows_uia_has_name_containing(h, "No file chosen").unwrap_or(true)
     })?;
 
-    session.click_control(
-        "Replace saved sessions, vault SSH keys and settings on this device",
-        "",
-    )?;
-    session.set_control_text("Backup password:", "incorrectPassword123")?;
-    session.click_control("Restore backup", "Button")?;
+    session.set_control_text("Backup password (export or restore):", "incorrectPassword123")?;
+    session.click_control("Read and review backup", "Button")?;
     thread::sleep(Duration::from_secs(6));
     if sha256_upper_hex(&vault)? != after_backup_hash {
         return Err("Wrong backup password changed vault".to_string());
     }
     session.wait_control("Wrong backup password or corrupted backup", "")?;
 
-    session.set_control_text("Backup password:", "backupPassword123")?;
+    session.set_control_text("Backup password (export or restore):", "backupPassword123")?;
+    session.click_control("Read and review backup", "Button")?;
+    session.wait_control("Choose an action for each included category and resolve each conflict.", "")?;
+    let selected = windows_uia_replace_backup_categories(session.current_hwnd()?)?;
+    println!("Selected replacement for {selected} backup categories");
     session.click_control("Restore backup", "Button")?;
     let v_rest = vault.clone();
     session.wait_condition("restored backup", 90, |_| {
         sha256_upper_hex(&v_rest).ok().as_deref() != Some(after_backup_hash.as_str())
     })?;
-    session.wait_control("Full backup restored.", "")?;
+    session.wait_control("Backup restored.", "")?;
 
     windows_send_escape()?;
     thread::sleep(Duration::from_secs(2));

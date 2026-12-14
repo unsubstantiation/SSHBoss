@@ -350,6 +350,39 @@ mod smoke_impl {
         Ok(())
     }
 
+    // Find review controls even when they are below the scrollable viewport.
+    // Focusing an AT-SPI combo scrolls it into view before keyboard selection.
+    fn backup_category_controls(client: &mut AtspiClient, root: &AtspiRef) -> Vec<(String, AtspiRef)> {
+        fn visit(client: &mut AtspiClient, node: &AtspiRef, depth: usize, out: &mut Vec<(String, AtspiRef)>) {
+            if depth > 24 { return; }
+            if client.role_name(node).ok().as_deref() == Some("combo box") {
+                if let Ok(name) = client.name(node) {
+                    if name.starts_with("Category action: ") { out.push((name, node.clone())); }
+                }
+            }
+            if let Ok(children) = client.children(node) {
+                for child in children { visit(client, &child, depth + 1, out); }
+            }
+        }
+        let mut result = Vec::new();
+        visit(client, root, 0, &mut result);
+        result
+    }
+
+    fn replace_backup_categories(client: &mut AtspiClient, desktop: &AtspiRef) -> Result<(), String> {
+        let controls = wait_for(client, desktop, "backup category review", 90, |c| {
+            let items = backup_category_controls(c, desktop);
+            items.iter().any(|(name, _)| name == "Category action: sessions").then_some(items)
+        })?;
+        for (name, obj) in &controls {
+            if client.grab_focus(obj) != Ok(true) { return Err(format!("cannot focus {name}")); }
+            // Choose, Skip, Merge, Replace; optional order follows Replace.
+            run_checked("xdotool", &["key", "--clearmodifiers", "Home", "Down", "Down", "Down"])?;
+        }
+        println!("Selected replacement for {} backup categories", controls.len());
+        Ok(())
+    }
+
     fn first_backup_in(dir: &Path) -> Option<PathBuf> {
         let entries = fs::read_dir(dir).ok()?;
         for entry in entries.flatten() {
@@ -535,12 +568,12 @@ mod smoke_impl {
         thread::sleep(Duration::from_secs(1));
 
         click(&mut client, &desktop, "Options", None)?;
-        click(&mut client, &desktop, "Full application backup…", None)?;
+        click(&mut client, &desktop, "Backup and restore…", None)?;
         thread::sleep(Duration::from_secs(1));
         settext(
             &mut client,
             &desktop,
-            "Backup password:",
+            "Backup password (export or restore):",
             "independent backup password",
         )?;
         settext(
@@ -579,7 +612,7 @@ mod smoke_impl {
         run_checked("xdotool", &["key", "Escape"])?;
         thread::sleep(Duration::from_secs(1));
         click(&mut client, &desktop, "Options", None)?;
-        click(&mut client, &desktop, "Full application backup…", None)?;
+        click(&mut client, &desktop, "Backup and restore…", None)?;
         thread::sleep(Duration::from_secs(1));
 
         let client_cell = RefCell::new(client);
@@ -705,19 +738,13 @@ mod smoke_impl {
         .map_err(|e| e.to_string())?;
         let mut client = client_cell.into_inner();
 
-        click(
-            &mut client,
-            &desktop,
-            "Replace saved sessions, vault SSH keys and settings on this device",
-            None,
-        )?;
         settext(
             &mut client,
             &desktop,
-            "Backup password:",
+            "Backup password (export or restore):",
             "incorrect backup password",
         )?;
-        click(&mut client, &desktop, "Restore backup", None)?;
+        click(&mut client, &desktop, "Read and review backup", None)?;
         thread::sleep(Duration::from_secs(8));
 
         let mut texts = Vec::new();
@@ -756,9 +783,11 @@ mod smoke_impl {
         settext(
             &mut client,
             &desktop,
-            "Backup password:",
+            "Backup password (export or restore):",
             "independent backup password",
         )?;
+        click(&mut client, &desktop, "Read and review backup", None)?;
+        replace_backup_categories(&mut client, &desktop)?;
         click(&mut client, &desktop, "Restore backup", None)?;
         wait_for(&mut client, &desktop, "successful restore", 90, |_| {
             fs::read(&vault_path).ok().filter(|b| b != &after).map(|_| ())
