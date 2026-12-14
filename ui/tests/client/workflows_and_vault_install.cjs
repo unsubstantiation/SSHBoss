@@ -1703,6 +1703,12 @@ module.exports = async function runSuite(ctx) {
     const savedTabs = state.tabs, savedActive = state.activeTab;
     const savedQueue = responses['/api/transfers'];
     const savedLocal = responses['/api/local/list'], savedRemote = responses['/api/remote/list'];
+    const savedStatus = responses['/api/status'];
+    // Status polling continues during this integration test. Keep the mocked
+    // backend consistent with the simulated active tab and directories, so a
+    // 15-second poll cannot replace them with an unrelated earlier fixture.
+    responses['/api/status'] = { tabs: [{ id: 41, name: 'test', connected: true, is_local: false,
+      local_dir: '/test/local', remote_dir: '/test/remote' }], active_tab: 41 };
     state.tabs = [{ id: 41, connected: true, is_local: false }];
     state.activeTab = 41;
     state.local.path = '/test/local';
@@ -1759,11 +1765,13 @@ module.exports = async function runSuite(ctx) {
     responses['/api/transfers'].transfers.push({ id: 8104, tab_id: 41, direction: 'upload', status: 'Completed', destination: '/elsewhere/new' });
     await window.refreshQueue();
     await wait(30);
-    check('completed transfer does not navigate to a different destination', remoteCalls() === remoteCount && state.remote.path === '/test/remote');
+    check('completed transfer does not navigate to a different destination', remoteCalls() === remoteCount && state.remote.path === '/test/remote',
+      `remote calls ${remoteCalls()} (expected ${remoteCount}), path ${state.remote.path}`);
     delete LOCAL_DIRS['/test/local']; delete REMOTE_DIRS['/test/remote'];
     responses['/api/transfers'] = savedQueue;
     responses['/api/local/list'] = savedLocal;
     responses['/api/remote/list'] = savedRemote;
+    responses['/api/status'] = savedStatus;
     state.tabs = savedTabs; state.activeTab = savedActive;
   }
 };
