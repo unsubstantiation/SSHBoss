@@ -345,8 +345,14 @@ pub(crate) fn add_workspaces(snapshot: &mut SecretSnapshot, value: &Value) -> Re
         if root.len() != 1 { return Err("Unsupported workspace metadata".into()); }
         let items = root.get("workspaces").and_then(Value::as_object).ok_or("Invalid backup workspaces")?;
         for (name, entry) in items {
-            validate_workspace(name, entry)?;
-            snapshot.insert_item("workspaces", name, entry.clone())?;
+            let mut entry = entry.clone();
+            let fields = entry.as_object_mut().ok_or("Invalid workspace")?;
+            // The workspace service accepts older records without these fields
+            // and presents both as zero. Preserve that compatibility in backups.
+            fields.entry("active").or_insert(Value::from(0));
+            fields.entry("updated").or_insert(Value::from(0));
+            validate_workspace(name, &entry)?;
+            snapshot.insert_item("workspaces", name, entry)?;
         }
     }
     Ok(())
@@ -1906,6 +1912,10 @@ mod tests {
         assert_eq!(left.categories(), right.categories());
         let encoded = encode_resolved_workspaces(&left).unwrap().unwrap();
         assert_eq!(serde_json::from_slice::<Value>(&encoded).unwrap(), modern);
+        let mut missing_metadata = SecretSnapshot::from_categories(BTreeMap::new());
+        add_workspaces(&mut missing_metadata, &json!({"workspaces":{"Old":{"tabs":[]}}})).unwrap();
+        assert_eq!(missing_metadata.categories()["workspaces"]["Old"]["active"], 0);
+        assert_eq!(missing_metadata.categories()["workspaces"]["Old"]["updated"], 0);
         assert!(add_workspaces(&mut SecretSnapshot::from_categories(BTreeMap::new()), &json!({"workspaces":{"Bad": {"tabs":"wrong","active":0,"updated":0}}})).is_err());
     }
 
