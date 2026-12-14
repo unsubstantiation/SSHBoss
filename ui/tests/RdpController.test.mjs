@@ -33,7 +33,7 @@ function setup(api) {
 test('RDP opens from the primary desktop action, renders a frame and closes its own session', async () => {
   const calls = []; let frame = true;
   const api = {
-    async post(path, body) { calls.push([path, body]); return path === '/api/rdp/open' ? {success: true, generation: '3'} : {success: true}; },
+    async post(path, body) { calls.push([path, body]); return path === '/api/rdp/open' ? {success: true, generation: '3', unicode_input: true} : {success: true}; },
     async get() { if (!frame) return {success: true, frame: null}; frame = false; return {success: true, frame: {sequence: 1, width: 1, height: 1, offset: 0, total: 4, data: 'AQID/w==', complete: true}}; },
   };
   const s = setup(api);
@@ -48,6 +48,13 @@ test('RDP opens from the primary desktop action, renders a frame and closes its 
   await opening; await tick();
   assert.deepEqual(s.painted, [[1, 2, 3, 255]]);
   assert.equal(s.$('rdpViewerStatus').textContent, 'RDP desktop');
+  assert.equal(s.$('rdpKeyboardBtn').hidden, false);
+  s.controller.toggleRdpKeyboard();
+  const field = s.$('rdpSurface').querySelector('textarea');
+  assert.equal(s.dom.window.document.activeElement, field);
+  field.value = 'Hello'; field.dispatchEvent(new s.dom.window.InputEvent('input', {bubbles: true}));
+  await tick();
+  assert.deepEqual(calls.find(([path, payload]) => path === '/api/rdp/input' && payload.event?.type === 'text')[1].event, {type: 'text', text: 'Hello'});
   const body = calls.find(([path]) => path === '/api/rdp/open')[1];
   assert.equal(body.host, 'desktop.example'); assert.equal(body.via_ssh, true);
   assert.equal(body.username, 'alice'); assert.equal(body.password, 'private');
@@ -58,6 +65,20 @@ test('RDP opens from the primary desktop action, renders a frame and closes its 
   assert.equal(s.$('rdpCaPem').value, '');
   assert.equal(calls.filter(([path]) => path === '/api/rdp/close').length, 1);
   assert.deepEqual(s.errors, []); s.dom.window.close();
+});
+
+test('the Android keyboard is not offered when the server lacks Unicode input', async () => {
+  let frame = true;
+  const api = {
+    async post(path) { return path === '/api/rdp/open' ? {success: true, generation: '4', unicode_input: false} : {success: true}; },
+    async get() { if (!frame) return {success: true, frame: null}; frame = false; return {success: true, frame: {sequence: 1, width: 1, height: 1, offset: 0, total: 4, data: 'AQID/w==', complete: true}}; },
+  };
+  const s = setup(api); await s.controller.launchRemoteDesktop();
+  s.$('rdpUsername').value = 'alice'; s.$('rdpPassword').value = 'private';
+  await s.controller.connectBuiltinRdp(); await tick();
+  assert.equal(s.$('rdpKeyboardBtn').hidden, true);
+  s.controller.toggleRdpKeyboard(); assert.equal(s.$('rdpSurface').querySelector('textarea'), null);
+  s.controller.closeBuiltinRdp(); s.dom.window.close();
 });
 
 test('cancelling login clears the password and does not open a connection', () => {

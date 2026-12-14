@@ -110,3 +110,39 @@ test('losing focus releases an active touch exactly once', async () => {
   assert.deepEqual(s.events.map(event => event.down), [true, false]);
   s.viewer.close(); s.dom.window.close();
 });
+
+
+test('software keyboard sends committed Unicode text and editing keys in order', async () => {
+  const s = setup();
+  s.viewer.toggleKeyboard();
+  assert.equal(s.dom.window.document.querySelector('textarea'), null);
+  s.viewer.receiveFrame({sequence: 1, width: 1, height: 1, pixels: Uint8Array.of(0, 0, 0, 255)});
+  s.viewer.toggleKeyboard();
+  const field = s.dom.window.document.querySelector('textarea');
+  assert.equal(s.dom.window.document.activeElement, field);
+  field.dispatchEvent(new s.dom.window.CompositionEvent('compositionstart'));
+  field.value = '中'; field.dispatchEvent(new s.dom.window.InputEvent('input', {isComposing: true}));
+  await tick(); assert.deepEqual(s.events, []);
+  field.value = '中文😀'; field.dispatchEvent(new s.dom.window.CompositionEvent('compositionend'));
+  field.dispatchEvent(new s.dom.window.InputEvent('input'));
+  field.dispatchEvent(new s.dom.window.InputEvent('beforeinput', {inputType: 'deleteContentBackward', cancelable: true}));
+  field.dispatchEvent(new s.dom.window.KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', cancelable: true}));
+  await tick();
+  assert.deepEqual(s.events.map(event => [event.type, event.text || event.code, event.down]), [
+    ['text', '中文😀', undefined], ['key', 'Backspace', true], ['key', 'Backspace', false],
+    ['key', 'Enter', true], ['key', 'Enter', false],
+  ]);
+  assert.equal(field.value, ''); s.viewer.close();
+  assert.equal(s.dom.window.document.querySelector('textarea'), null); s.dom.window.close();
+});
+
+test('software keyboard bounds input without splitting Unicode pairs or partially sending controls', async () => {
+  const s = setup();
+  s.viewer.receiveFrame({sequence: 1, width: 1, height: 1, pixels: Uint8Array.of(0, 0, 0, 255)});
+  s.viewer.toggleKeyboard(); const field = s.dom.window.document.querySelector('textarea');
+  field.value = 'a'.repeat(31) + '😀b'; field.dispatchEvent(new s.dom.window.InputEvent('input'));
+  await tick(); assert.deepEqual(s.events.map(event => event.text), ['a'.repeat(31), '😀b']);
+  field.value = 'safe\x01unsafe'; field.dispatchEvent(new s.dom.window.InputEvent('input'));
+  await tick(); assert.equal(s.events.length, 2); assert.equal(s.closes, 1); assert.equal(s.errors.length, 1);
+  s.dom.window.close();
+});

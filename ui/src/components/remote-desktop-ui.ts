@@ -49,6 +49,8 @@ export interface RemoteDesktopCoreGlobals {
   ) => {
     open(options: { tab: number; host: string; port: number; username: string; password: string; domain?: string; width: number; height: number; via_ssh: boolean; ca_pem?: string }): Promise<void>;
     close(): void;
+    readonly supportsKeyboard: boolean;
+    toggleKeyboard(): void;
   };
   androidDesktopViewerUri?(kind: string, endpoint: string, tunneled: boolean): string | null;
   ForegroundTransferBridge?: new () => {
@@ -220,7 +222,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     kind: string;
   } | null = null;
   let x2goViewerRun: X2GoViewerRun | null = null;
-  let rdpViewerRun: { tab: number; host: string; port: number; viaSsh: boolean; viewer: { close(): void } | null } | null = null;
+  let rdpViewerRun: { tab: number; host: string; port: number; viaSsh: boolean; viewer: { close(): void; readonly supportsKeyboard: boolean; toggleKeyboard(): void } | null } | null = null;
 
   function isAndroidDesktopTunnelKeepaliveRunning(): boolean {
     return !!(androidDesktopTunnelKeepalive && androidDesktopTunnelKeepalive.isRunning);
@@ -939,6 +941,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     const surface = $('rdpSurface'); if (surface) surface.innerHTML = '';
     const status = $('rdpViewerStatus'); if (status) status.textContent = t('Enter RDP credentials.');
     const connect = $('rdpConnectBtn'); if (connect) connect.hidden = false;
+    const keyboard = $('rdpKeyboardBtn'); if (keyboard) keyboard.hidden = true;
     closeModal('remoteDesktopModal');
     openModal('rdpViewerModal');
   }
@@ -950,6 +953,10 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     const ca = $('rdpCaPem'); if (ca) ca.value = '';
     run?.viewer?.close();
     closeModal('rdpViewerModal');
+  }
+
+  function toggleRdpKeyboard(): void {
+    rdpViewerRun?.viewer?.toggleKeyboard();
   }
 
   async function connectBuiltinRdp(): Promise<void> {
@@ -972,6 +979,8 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
       }, () => {
         if (rdpViewerRun !== run) return;
         const status = $('rdpViewerStatus'); if (status) status.textContent = t('RDP desktop');
+        const keyboard = $('rdpKeyboardBtn');
+        if (keyboard) keyboard.hidden = hostCaps()?.platform !== 'android' || !run.viewer?.supportsKeyboard;
       });
       run.viewer = viewer;
       if (passwordField) passwordField.value = '';
@@ -1398,6 +1407,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     openBuiltinRdp,
     connectBuiltinRdp,
     closeBuiltinRdp,
+    toggleRdpKeyboard,
     closeX2GoViewer,
     suspendX2GoViewer,
     fitX2GoViewer,

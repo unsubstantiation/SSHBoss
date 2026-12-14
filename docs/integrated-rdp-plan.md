@@ -157,3 +157,9 @@ The Remote Desktop action now opens RDP directly on all supported platforms;
 there is no external RDP launch endpoint. The existing launcher implementation
 and ticket utilities in lower-level crates remain cleanup work and are not used
 by the UI. Saved RDP options are not yet applied; the UI says so explicitly.
+
+Android can now request an on-screen keyboard after the first frame when the
+server advertises Unicode input. Committed IME text is sent as bounded Unicode
+key events, while editing keys use scancodes. Composition and keyboard behavior
+still require verification on physical Android devices and real RDP servers;
+unsupported servers do not expose the keyboard button.

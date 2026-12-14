@@ -119,6 +119,7 @@ impl CommanderService {
             _ = cancelled.changed() => return api_error(409, "The RDP connection was cancelled."),
             result = connect => match result { Ok(value) => value, Err(error) => return api_error(400, error.to_string()) },
         };
+        let unicode_input = connection.supports_unicode_input();
         let actual = connection.result.desktop_size;
         if u32::from(actual.width) * u32::from(actual.height) > MAX_RDP_PIXELS {
             return api_error(400, "The server selected an excessive RDP desktop size.");
@@ -146,7 +147,7 @@ impl CommanderService {
             }
         };
         ApiReply { status: 200, payload: json!({ "success": true, "tab": tab_id, "generation": generation,
-            "width": actual.width, "height": actual.height, "chunk_bytes": FRAME_CHUNK_BYTES }) }
+            "width": actual.width, "height": actual.height, "unicode_input": unicode_input, "chunk_bytes": FRAME_CHUNK_BYTES }) }
     }
 
     /// Retrieve an ordered slice of one complete framebuffer. Each call is

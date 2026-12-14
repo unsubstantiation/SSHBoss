@@ -2585,7 +2585,8 @@ body.terminal-transfer-visible .terminal-window-screen { inset: 0 0 66px; }
 }
 .x2go-viewer-body { overflow: hidden; }
 #rdpLoginFields { flex: 0 1 auto; min-height: 0; overflow: auto; }
-#rdpLoginFields[hidden] { display: none; }
+#rdpLoginFields[hidden], #rdpConnectBtn[hidden], #rdpKeyboardBtn[hidden] { display: none; }
+#rdpSurface { position: relative; }
 #rdpSurface, #x2goSurface { flex: 1 1 auto; min-width: 0; min-height: 0; overflow: auto; background: var(--terminal-bg); }
 
 /* Narrow screens show the same actions in flow, outside the file panes. */

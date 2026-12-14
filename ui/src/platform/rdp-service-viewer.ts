@@ -53,6 +53,7 @@ export class RdpServiceViewer implements RdpViewerTransport {
   private readonly viewer: RdpViewerSession;
   private generation: string | null = null;
   private closed = false;
+  private unicodeInput = false;
   private requestId: string | null = null;
   private cancelTimer: ReturnType<typeof setTimeout> | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -79,6 +80,7 @@ export class RdpServiceViewer implements RdpViewerTransport {
       const opened = reply(await this.api.post('/api/rdp/open', { ...options, request_id: requestId }));
       if (typeof opened.generation !== 'string' || !/^[1-9][0-9]*$/.test(opened.generation)) throw new Error('Invalid RDP generation.');
       this.generation = opened.generation;
+      this.unicodeInput = opened.unicode_input === true;
       if (this.closed) { this.closeRemote(); return; }
       void this.poll();
     } catch (error) {
@@ -93,6 +95,9 @@ export class RdpServiceViewer implements RdpViewerTransport {
     }
   }
   private opening = false;
+
+  public get supportsKeyboard(): boolean { return !this.closed && this.unicodeInput; }
+  public toggleKeyboard(): void { if (this.supportsKeyboard) this.viewer.toggleKeyboard(); }
 
   public async sendInput(event: DesktopInputEvent): Promise<void> {
     if (this.closed || !this.generation) throw new Error('The RDP viewer is closed.');

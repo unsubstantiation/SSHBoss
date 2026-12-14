@@ -221,6 +221,13 @@ impl RdpInputTranslator {
         }
         let mut result = Vec::new();
         match input {
+            DesktopInputEvent::Text { text } => {
+                if text.is_empty() || text.len() > 128 || text.encode_utf16().count() > 32 || text.chars().any(char::is_control) { return Err(invalid()); }
+                for unit in text.encode_utf16() {
+                    result.push(FastPathInputEvent::UnicodeKeyboardEvent(KeyboardFlags::empty(), unit));
+                    result.push(FastPathInputEvent::UnicodeKeyboardEvent(KeyboardFlags::RELEASE, unit));
+                }
+            }
             DesktopInputEvent::Key { code, down, .. } => {
                 // Unknown platform-specific keys must not become an unrelated
                 // key. Ignore both their press and release.
@@ -297,6 +304,21 @@ fn invalid() -> ProtoError { ProtoError::Transport("Invalid RDP input event.".to
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn committed_text_uses_bounded_unicode_press_release_events() {
+        let mut input = RdpInputTranslator::default();
+        let output = input.translate_json(&json!({"type":"text", "text":"A😀"}), 800, 600).unwrap();
+        let mut expected = Vec::new();
+        for unit in "A😀".encode_utf16() {
+            expected.push(FastPathInputEvent::UnicodeKeyboardEvent(KeyboardFlags::empty(), unit));
+            expected.push(FastPathInputEvent::UnicodeKeyboardEvent(KeyboardFlags::RELEASE, unit));
+        }
+        assert_eq!(output, expected);
+        assert!(input.translate_json(&json!({"type":"text", "text":"line\n"}), 800, 600).is_err());
+        assert!(input.translate_json(&json!({"type":"text", "text":"x".repeat(33)}), 800, 600).is_err());
+        assert!(input.release_all().is_empty());
+    }
 
     #[test]
     fn physical_keys_repeat_and_release_in_reverse_order() {

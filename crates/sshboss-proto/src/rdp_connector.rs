@@ -76,6 +76,12 @@ pub struct RdpConnection {
     pub framed: MovableTokioFramed<TlsStream<RdpStream>>,
 }
 
+impl RdpConnection {
+    pub fn supports_unicode_input(&self) -> bool {
+        self.result.input_flags.contains(ironrdp_pdu::rdp::capability_sets::InputFlags::UNICODE)
+    }
+}
+
 // Kerberos and KDC proxy requests must not silently bypass a configured SSH
 // route. NTLM-based CredSSP does not need an auxiliary network client. A future
 // KDC implementation needs explicit routing, timeouts and response limits.

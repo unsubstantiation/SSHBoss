@@ -1,6 +1,7 @@
 import { DesktopFrameRenderer } from './desktop-frame-renderer.js';
 import { DesktopInput, type DesktopInputEvent } from './desktop-input.js';
 import { RdpTouchInput } from './rdp-touch-input.js';
+import { RdpSoftKeyboard } from './rdp-soft-keyboard.js';
 
 /** A complete, decoded RGBA desktop image, produced by the RDP backend. */
 export interface RdpDesktopFrame {
@@ -32,16 +33,19 @@ export class RdpViewerSession {
   private readonly touchInput: RdpTouchInput;
   private inputChain: Promise<void> = Promise.resolve();
   private pendingInput = 0;
+  private softKeyboard: RdpSoftKeyboard | null = null;
+  private ready = false;
+  private readonly send: (event: DesktopInputEvent) => void;
   private closed = false;
 
-  constructor(container: HTMLElement, private readonly transport: RdpViewerTransport,
+  constructor(private readonly container: HTMLElement, private readonly transport: RdpViewerTransport,
               private readonly onError?: (error: Error) => void) {
     this.renderer = new DesktopFrameRenderer(container);
-    const send = (event: DesktopInputEvent) => {
+    this.send = (event: DesktopInputEvent) => {
       if (!this.closed) void this.enqueue(() => this.transport.sendInput(event)).catch(() => {});
     };
-    this.input = new DesktopInput(this.renderer, send);
-    this.touchInput = new RdpTouchInput(this.renderer, send);
+    this.input = new DesktopInput(this.renderer, this.send);
+    this.touchInput = new RdpTouchInput(this.renderer, this.send);
   }
 
   public get element(): HTMLCanvasElement { return this.renderer.element; }
@@ -58,6 +62,7 @@ export class RdpViewerSession {
         rectangles: [{ x: 0, y: 0, width: frame.width, height: frame.height, pixels: frame.pixels }],
       });
       if (result === 'painted') {
+        this.ready = true;
         this.input.setEnabled(true);
         this.touchInput.setEnabled(true);
       }
@@ -65,6 +70,13 @@ export class RdpViewerSession {
       this.fail(error);
       throw error;
     }
+  }
+
+  /** Call from a user gesture after the server has accepted Unicode input. */
+  public toggleKeyboard(): void {
+    if (this.closed || !this.ready) return;
+    if (!this.softKeyboard) this.softKeyboard = new RdpSoftKeyboard(this.container, this.send, error => this.fail(error));
+    this.softKeyboard.toggle();
   }
 
   /** Serialize resizing with input so it cannot overtake already queued events. */
@@ -82,6 +94,8 @@ export class RdpViewerSession {
     this.closed = true;
     // The transport must release remote input when it closes; queued input is
     // not sent after shutdown and must not keep the session alive.
+    this.softKeyboard?.destroy();
+    this.softKeyboard = null;
     this.touchInput.destroy();
     this.input.destroy();
     this.renderer.destroy();

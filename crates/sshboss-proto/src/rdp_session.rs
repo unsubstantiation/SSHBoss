@@ -52,6 +52,7 @@ pub struct RdpSession {
     stage: ActiveStage,
     image: DecodedImage,
     fastpath_input: bool,
+    unicode_input: bool,
     user_channel_id: u16,
     io_channel_id: u16,
     share_id: u32,
@@ -67,6 +68,7 @@ impl RdpSession {
     pub fn new(connection: RdpConnection) -> Self {
         let RdpConnection { result, framed } = connection;
         let fastpath_input = result.input_flags.intersects(InputFlags::FASTPATH_INPUT | InputFlags::FASTPATH_INPUT_2);
+        let unicode_input = result.input_flags.contains(InputFlags::UNICODE);
         let size = result.desktop_size;
         let user_channel_id = result.user_channel_id;
         let io_channel_id = result.io_channel_id;
@@ -82,7 +84,7 @@ impl RdpSession {
             enable_server_pointer: result.enable_server_pointer,
             pointer_software_rendering: result.pointer_software_rendering,
         }.build();
-        Self { framed, stage, image, fastpath_input, user_channel_id, io_channel_id, share_id, sequence: 0, healthy: true, packet_pending: false,
+        Self { framed, stage, image, fastpath_input, unicode_input, user_channel_id, io_channel_id, share_id, sequence: 0, healthy: true, packet_pending: false,
                id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed) }
     }
 
@@ -133,6 +135,9 @@ impl RdpSession {
         self.ensure_healthy()?;
         if self.packet_pending { return Err(error("A previous RDP packet has not been processed.")); }
         if events.len() > MAX_INPUT_BATCH { return Err(error("RDP input batch is too large.")); }
+        if !self.unicode_input && events.iter().any(|event| matches!(event, FastPathInputEvent::UnicodeKeyboardEvent(..))) {
+            return Err(error("The RDP server does not support Unicode keyboard input."));
+        }
         self.healthy = false;
         let outputs = if self.fastpath_input {
             self.stage.process_fastpath_input(&mut self.image, events)
@@ -159,8 +164,8 @@ impl RdpSession {
     ) -> Result<RdpUpdate, ProtoError> {
         self.ensure_healthy()?;
         if self.packet_pending { return Err(error("A previous RDP packet has not been processed.")); }
-        let events = translator.translate_json(value, self.image.width(), self.image.height())?;
-        self.send_input(&events).await
+        let event = crate::kdrive_input::DesktopInputEvent::from_json(value).map_err(|_| error("Invalid RDP input event."))?;
+        self.send_desktop_event(translator, &event).await
     }
 
     /// Translate a previously parsed event, without retaining arbitrary JSON.
@@ -171,6 +176,9 @@ impl RdpSession {
     ) -> Result<RdpUpdate, ProtoError> {
         self.ensure_healthy()?;
         if self.packet_pending { return Err(error("A previous RDP packet has not been processed.")); }
+        if matches!(value, crate::kdrive_input::DesktopInputEvent::Text { .. }) && !self.unicode_input {
+            return Err(error("The RDP server does not support Unicode keyboard input."));
+        }
         let events = translator.translate(value, self.image.width(), self.image.height())?;
         self.send_input(&events).await
     }

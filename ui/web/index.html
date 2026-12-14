@@ -986,7 +986,7 @@
         <div class="hint" id="rdpViewerTarget"></div>
         <div class="hint" id="rdpViewerStatus" role="status"></div>
         <div id="rdpLoginFields">
-          <p class="hint">NLA and a verified server certificate are required. Passwords are used only for this connection and are not saved. Resize, clipboard, audio and drive sharing are not supported. Android software keyboard input is not yet supported.</p>
+          <p class="hint">NLA and a verified server certificate are required. Passwords are used only for this connection and are not saved. Resize, clipboard, audio and drive sharing are not supported. The Android keyboard requires server support for Unicode input.</p>
           <div class="form-grid-2">
             <div class="field-stack"><label for="rdpUsername">Username:</label><input id="rdpUsername" class="input-field" type="text" autocomplete="off"></div>
             <div class="field-stack"><label for="rdpDomain">Domain (optional):</label><input id="rdpDomain" class="input-field" type="text" autocomplete="off"></div>
@@ -1001,6 +1001,7 @@
       </div>
       <div class="modal-footer">
         <button class="btn btn-primary" id="rdpConnectBtn" onclick="connectBuiltinRdp()">Connect</button>
+        <button class="btn" id="rdpKeyboardBtn" hidden onclick="toggleRdpKeyboard()">Keyboard</button>
         <button class="btn" onclick="closeBuiltinRdp()">Close</button>
       </div>
     </div>
