@@ -258,51 +258,87 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let service = CommanderService::new(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
         service.state.lock().unwrap().tabs.insert(7, test_tab(7));
-        let opened = service.dispatch_async(req("POST", "/api/rdp/open", json!({
-            "tab":7, "host":"127.0.0.1", "port":3389, "username":"rdptest", "password":"fixture-password",
-            "width":800, "height":600, "tls_only":true, "ca_pem":ca
-        }))).await;
-        assert_eq!(opened.status, 200, "{}", opened.payload);
-        assert!(!opened.payload.to_string().contains("fixture-password"));
-        let generation = opened.payload["generation"].as_str().unwrap().to_owned();
-        let mut offset = 0usize;
-        let mut sequence = 0u64;
-        let mut pixels = Vec::new();
-        tokio::time::timeout(Duration::from_secs(90), async {
-            loop {
-                let path = if offset == 0 { format!("/api/rdp/poll?tab=7&generation={generation}") }
-                    else { format!("/api/rdp/poll?tab=7&generation={generation}&sequence={sequence}&offset={offset}") };
-                let reply = service.dispatch(req("GET", &path, json!({})));
-                assert_eq!(reply.status, 200, "{}", reply.payload);
-                let frame = &reply.payload["frame"];
-                if frame.is_null() { tokio::time::sleep(Duration::from_millis(30)).await; continue; }
-                assert_eq!(frame["width"], 800);
-                assert_eq!(frame["height"], 600);
-                assert_eq!(frame["offset"].as_u64().unwrap() as usize, offset);
-                sequence = frame["sequence"].as_u64().unwrap();
-                let bytes = BASE64_STD.decode(frame["data"].as_str().unwrap()).unwrap();
-                offset += bytes.len();
-                pixels.extend(bytes);
-                if frame["complete"] == true { break; }
+        for via_ssh in [false, true] {
+            if via_ssh {
+                use sshboss_proto::remote_desktop::{DesktopOptions, RemoteDesktopConnectConfig, RemoteDesktopKind, RemoteDesktopSession};
+                use sshboss_proto::ssh::SshConnectConfig;
+                use sshboss_types::ProtocolScheme;
+                let ca_path = std::path::PathBuf::from(std::env::var_os("SSHBOSS_RDP_CA").unwrap());
+                let fingerprint = std::fs::read_to_string(ca_path.with_file_name("ssh-fingerprint")).expect("read SSH host key fingerprint");
+                let jump = SshConnectConfig {
+                    host: "127.0.0.1".into(), port: 22223, username: "rdptest".into(),
+                    password: Some(zeroize::Zeroizing::new("fixture-password".into())),
+                    pinned_host_key: Some(fingerprint.trim().to_string()), ..Default::default()
+                };
+                let config = RemoteDesktopConnectConfig {
+                    scheme: ProtocolScheme::Rdp, kind: RemoteDesktopKind::Rdp,
+                    host: "127.0.0.1".into(), port: 3389, username: None, password: None,
+                    domain: None, desktop_opts: DesktopOptions::default(), tls: Default::default(),
+                    proxy: None, timeout: Duration::from_secs(10),
+                };
+                let session = RemoteDesktopSession::connect(config, Some(&jump), 0).await.expect("open saved SSH jump");
+                let (spec, _) = tabs::parse_gui_session_spec(&json!({
+                    "protocol":"rdp", "host":"127.0.0.1", "port":3389,
+                    "tunnel_enabled":true, "tunnel_host":"127.0.0.1", "tunnel_port":22223
+                }), None, temp.path(), service.secret_vault.as_ref()).unwrap();
+                let mut tab = test_tab(7);
+                tab.spec = Some(spec);
+                tab.remote = Some(Arc::new(session));
+                service.state.lock().unwrap().tabs.insert(7, tab);
+                let bypass = service.dispatch_async(req("POST", "/api/rdp/open", json!({
+                    "tab":7, "host":"127.0.0.1", "port":3389, "username":"rdptest", "password":"fixture-password",
+                    "width":800, "height":600, "tls_only":true, "ca_pem":ca, "via_ssh":false
+                }))).await;
+                assert_eq!(bypass.status, 400);
+                assert_eq!(bypass.payload["error"], "The configured SSH tunnel must not be bypassed.");
             }
-        }).await.expect("timed out receiving xrdp frame through service");
-        assert_eq!(pixels.len(), 800 * 600 * 4);
-        for (code, key, down) in [("KeyB", "b", true), ("KeyB", "b", false), ("Enter", "Enter", true), ("Enter", "Enter", false)] {
-            let input = service.dispatch_async(req("POST", "/api/rdp/input", json!({
-                "tab":7, "generation":generation,
-                "event":{"type":"key", "code":code, "key":key, "down":down, "location":0, "repeat":false}
+            let opened = service.dispatch_async(req("POST", "/api/rdp/open", json!({
+                "tab":7, "host":"127.0.0.1", "port":3389, "username":"rdptest", "password":"fixture-password",
+                "width":800, "height":600, "tls_only":true, "ca_pem":ca, "via_ssh":via_ssh
             }))).await;
-            assert_eq!(input.status, 200, "{}", input.payload);
-        }
-        tokio::time::timeout(Duration::from_secs(20), async {
-            loop {
-                if std::fs::read("/tmp/sshboss-live-rdp/result").is_ok_and(|bytes| bytes == b"ab") { break; }
-                tokio::time::sleep(Duration::from_millis(100)).await;
+            assert_eq!(opened.status, 200, "{}", opened.payload);
+            assert!(!opened.payload.to_string().contains("fixture-password"));
+            let generation = opened.payload["generation"].as_str().unwrap().to_owned();
+            let mut offset = 0usize;
+            let mut sequence = 0u64;
+            let mut pixels = Vec::new();
+            tokio::time::timeout(Duration::from_secs(90), async {
+                loop {
+                    let path = if offset == 0 { format!("/api/rdp/poll?tab=7&generation={generation}") }
+                        else { format!("/api/rdp/poll?tab=7&generation={generation}&sequence={sequence}&offset={offset}") };
+                    let reply = service.dispatch(req("GET", &path, json!({})));
+                    assert_eq!(reply.status, 200, "{}", reply.payload);
+                    let frame = &reply.payload["frame"];
+                    if frame.is_null() { tokio::time::sleep(Duration::from_millis(30)).await; continue; }
+                    assert_eq!(frame["width"], 800);
+                    assert_eq!(frame["height"], 600);
+                    assert_eq!(frame["offset"].as_u64().unwrap() as usize, offset);
+                    sequence = frame["sequence"].as_u64().unwrap();
+                    let bytes = BASE64_STD.decode(frame["data"].as_str().unwrap()).unwrap();
+                    offset += bytes.len();
+                    pixels.extend(bytes);
+                    if frame["complete"] == true { break; }
+                }
+            }).await.expect("timed out receiving xrdp frame through service");
+            assert_eq!(pixels.len(), 800 * 600 * 4);
+            let (code, key) = if via_ssh { ("KeyC", "c") } else { ("KeyB", "b") };
+            for (code, key, down) in [(code, key, true), (code, key, false), ("Enter", "Enter", true), ("Enter", "Enter", false)] {
+                let input = service.dispatch_async(req("POST", "/api/rdp/input", json!({
+                    "tab":7, "generation":generation,
+                    "event":{"type":"key", "code":code, "key":key, "down":down, "location":0, "repeat":false}
+                }))).await;
+                assert_eq!(input.status, 200, "{}", input.payload);
             }
-        }).await.expect("service keyboard input did not reach the xrdp desktop");
-        let closed = service.dispatch_async(req("POST", "/api/rdp/close", json!({"tab":7, "generation":generation}))).await;
-        assert_eq!(closed.status, 200);
-        assert!(service.state.lock().unwrap().rdp.is_empty());
+            tokio::time::timeout(Duration::from_secs(20), async {
+                loop {
+                    if std::fs::read("/tmp/sshboss-live-rdp/result").is_ok_and(|bytes| bytes == if via_ssh { b"abc".as_slice() } else { b"ab".as_slice() }) { break; }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }).await.expect("service keyboard input did not reach the xrdp desktop");
+            let closed = service.dispatch_async(req("POST", "/api/rdp/close", json!({"tab":7, "generation":generation}))).await;
+            assert_eq!(closed.status, 200);
+            assert!(service.state.lock().unwrap().rdp.is_empty());
+        }
     }
 
     #[tokio::test]

@@ -180,7 +180,8 @@ and checks certificate and hostname rejection, no NLA downgrade, desktop frames,
 and keyboard input in TLS-only mode. The direct-server check passed (PR CI run
 49202640921). The same fixture also passed verified TLS and frames through a
 host-key-pinned OpenSSH jump (PR CI run 49205292336). A service-level check of
-frame chunks and keyboard input is now included; its first result is pending.
+frame chunks and keyboard input also passed directly against xrdp (PR CI run
+49207225450); the same service check through a saved SSH jump is pending.
 Windows RDP and physical Android still need verification.
 
 Android can now request an on-screen keyboard after the first frame when the
