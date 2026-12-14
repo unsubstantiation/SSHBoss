@@ -46,8 +46,12 @@ pub mod tabs;
 pub mod terminal_bridge;
 pub mod x2go_bridge;
 mod vault;
+// Legacy codec helpers are retained for migration tests while live endpoints
+// use the shared portable handlers.
+#[allow(dead_code)]
 mod backup;
 mod desktop_and_terminal;
+#[allow(dead_code)]
 mod interchange;
 mod local_and_drop_ops;
 mod remote_ops;
@@ -477,45 +481,8 @@ impl CommanderService {
         self
     }
 
-    pub(crate) fn resolve_xml_log_path(
-        config_root: &Path,
-        prefs: &UserPreferences,
-    ) -> Result<Option<PathBuf>, String> {
-        if !prefs.xml_log_enabled {
-            return Ok(None);
-        }
-        let raw = prefs.xml_log_path.trim();
-        if raw.is_empty() {
-            return Ok(Some(config_root.join("session-actions.xml")));
-        }
-        if raw.chars().any(char::is_control) {
-            return Err("XML log path must not contain control characters.".to_string());
-        }
-        let candidate = Path::new(raw);
-        if candidate
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
-        {
-            return Err("XML log path must not contain '..' parent traversal.".to_string());
-        }
-        let resolved = if candidate.is_absolute() {
-            candidate.to_path_buf()
-        } else {
-            config_root.join(candidate)
-        };
-        let ext_ok = resolved
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("xml"));
-        if !ext_ok {
-            return Err("XML log file path must end with '.xml'.".to_string());
-        }
-        if let Ok(meta) = std::fs::symlink_metadata(&resolved) {
-            if meta.file_type().is_symlink() || meta.is_dir() {
-                return Err("XML log path must be a regular file, not a directory or symlink.".to_string());
-            }
-        }
-        Ok(Some(resolved))
+    pub(crate) fn resolve_xml_log_path(config_root: &Path, prefs: &UserPreferences) -> Result<Option<PathBuf>, String> {
+        sshboss_engine::config_stores::resolve_xml_log_path(config_root, prefs)
     }
 
     pub(crate) fn record_gui_xml_action(
@@ -856,17 +823,27 @@ impl CommanderService {
             && tokens[1].eq_ignore_ascii_case("import")
     }
 
+    pub(crate) fn is_cli_backup_export_command(line: &str) -> bool {
+        let Ok(tokens) = sshboss_engine::script_params::tokenize_script_line(line.trim()) else { return false; };
+        tokens.len() >= 2 && tokens[0].eq_ignore_ascii_case("backup") && tokens[1].eq_ignore_ascii_case("export")
+    }
+
+    pub(crate) fn is_cli_backup_review_command(line: &str) -> bool {
+        let Ok(tokens) = sshboss_engine::script_params::tokenize_script_line(line.trim()) else { return false; };
+        tokens.len() >= 2 && tokens[0].eq_ignore_ascii_case("backup") && tokens[1].eq_ignore_ascii_case("review")
+    }
+
     pub(crate) fn needs_exclusive_config_activity(req: &ApiEnvelope) -> bool {
         if !req.method.eq_ignore_ascii_case("POST") {
             return false;
         }
         match req.path.split('?').next() {
-            Some("/api/backup/import" | "/api/vault/import" | "/api/vault/unlock" | "/api/vault/lock" | "/api/vault/change-password" | "/api/vault/stages/inspect" | "/api/vault/stages/remove" | "/api/vault/retry-lock" | "/api/tabs/close" | "/api/editor/external/close" | "/api/cleanup") => true,
+            Some("/api/backup/import" | "/api/backup/export" | "/api/backup/portable-export" | "/api/backup/review" | "/api/backup/commit" | "/api/vault/export" | "/api/vault/scan" | "/api/vault/import" | "/api/vault/unlock" | "/api/vault/lock" | "/api/vault/change-password" | "/api/vault/stages/inspect" | "/api/vault/stages/remove" | "/api/vault/retry-lock" | "/api/tabs/close" | "/api/editor/external/close" | "/api/cleanup") => true,
             Some("/api/command/exec") => req
                 .body
                 .get("command")
                 .and_then(Value::as_str)
-                .is_some_and(Self::is_cli_backup_import_command),
+                .is_some_and(|line| Self::is_cli_backup_import_command(line) || Self::is_cli_backup_review_command(line) || Self::is_cli_backup_export_command(line)),
             _ => false,
         }
     }

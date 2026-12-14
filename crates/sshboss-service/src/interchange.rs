@@ -277,16 +277,8 @@ pub(crate) fn backfill_vault_key_metadata(
 /// Opens an encrypted or plain-text key/session backup. Callers detect the
 /// format by `offlineotp_vault::is_encrypted_backup` (the magic marker),
 /// never by the file extension.
-pub(crate) fn open_key_session_backup(
-    bytes: &[u8],
-    password: &str,
-    encrypted: bool,
-) -> Result<offlineotp_vault::ImportedCredentialVault, String> {
-    if encrypted {
-        offlineotp_vault::open(bytes, password)
-    } else {
-        offlineotp_vault::open_plain(bytes)
-    }
+pub(crate) fn open_key_session_backup(bytes: &[u8], password: &str) -> Result<offlineotp_vault::ImportedCredentialVault, String> {
+    offlineotp_vault::open(bytes, password)
 }
 
 // Reserved label prefix for standalone private keys; the source ID makes
@@ -301,7 +293,7 @@ pub(crate) fn open_key_session_backup(
 // sentence shared by the remote endpoint and the queue, because both refuse a mask
 // on a move and the queue's moves are not only remote ones.
 pub(crate) const WILDCARD_SSH_HOST_KEYS_UNSUPPORTED: &str =
-    "Wildcard SSH host keys are not supported.";
+    sshboss_engine::portable_session_validation::WILDCARD_SSH_HOST_KEYS_UNSUPPORTED;
 pub(crate) const FILE_MASKS_UNSUPPORTED_FOR_MOVES: &str =
     "File masks are not supported for moves.";
 pub(crate) const GUI_UPLOAD_RESUME_UNSUPPORTED: &str =
@@ -421,28 +413,7 @@ pub(crate) fn allowed_session_hostkey_endpoints(site: &StoredSite) -> std::colle
 }
 
 pub(crate) fn is_inline_pinned_public_key_token(raw_item: &str) -> bool {
-    let item = raw_item.trim();
-    if item.is_empty() {
-        return true;
-    }
-    if item.starts_with("sha256//")
-        || item.starts_with("SHA256//")
-        || item.starts_with("sha256:")
-        || item.starts_with("SHA256:")
-    {
-        return true;
-    }
-    if item.len() == 64 && item.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return true;
-    }
-    let expanded = sshboss_platform::terminal::expand_tilde(item);
-    if Path::new(&expanded).is_file() {
-        return false;
-    }
-    BASE64_STD.decode(item.as_bytes()).is_ok_and(|b| b.len() == 32)
-        || base64::engine::general_purpose::STANDARD_NO_PAD
-            .decode(item.as_bytes())
-            .is_ok_and(|b| b.len() == 32)
+    sshboss_engine::portable_session_validation::is_inline_pinned_public_key_token(raw_item)
 }
 
 pub(crate) fn normalize_exported_pinned_public_key(pin: &str) -> Result<String, String> {
@@ -701,6 +672,9 @@ pub(crate) fn offlineotp_entries_from_sessions(
         // SSH keys travel in sibling SSH_KEY entries and TLS certificates/keys travel in
         // encrypted metadata blobs staged into private vault files on import.
         let mut portable_site = site.clone();
+        if portable_site.protocol != sshboss_types::ProtocolScheme::Local {
+            portable_site.local_directory.clear();
+        }
         portable_site.private_key = None;
         portable_site.tunnel.keyfile = None;
         portable_site.password = exported_password.clone();
@@ -1155,6 +1129,9 @@ pub(crate) fn plan_offlineotp_import(
                     }
                 };
                 site.name = login.label.clone();
+                if site.protocol != sshboss_types::ProtocolScheme::Local {
+                    site.local_directory.clear();
+                }
                 if !login.username.is_empty() {
                     site.username = login.username.clone();
                 }
@@ -1736,91 +1713,11 @@ pub(crate) fn clear_imported_key_paths(site: &mut StoredSite) {
 }
 
 pub(crate) fn validate_imported_site(site: &StoredSite) -> Result<(), String> {
-    validate_imported_site_with_jump_keys(site, false)
+    sshboss_engine::portable_session_validation::validate_imported_site(site)
 }
 
-/// Only a local OpenSSH file import may supply paths to be staged locally.
 pub(crate) fn validate_imported_site_with_jump_keys(site: &StoredSite, allow_jump_keys: bool) -> Result<(), String> {
-    if site.name.trim().is_empty() || site.name.len() > 1024
-        || site.name.contains(']') || site.name.chars().any(char::is_control)
-    {
-        return Err("The imported session name is invalid.".to_string());
-    }
-    let text_values = [
-        ("host", site.host.as_str()),
-        ("username", site.username.as_str()),
-        ("password", site.password.as_deref().unwrap_or("")),
-        ("key password", site.key_passphrase.as_deref().unwrap_or("")),
-        ("host key", site.hostkey.as_deref().unwrap_or("")),
-        ("remote directory", site.remote_directory.as_str()),
-        ("local directory", site.local_directory.as_str()),
-        ("preset", site.preset.as_str()),
-        ("proxy method", site.proxy_method.as_str()),
-        ("proxy host", site.proxy_host.as_str()),
-        ("proxy username", site.proxy_username.as_str()),
-        ("proxy password", site.proxy_password.as_deref().unwrap_or("")),
-        ("proxy command", site.proxy_command.as_str()),
-        ("proxy exclusions", site.proxy_exclude.as_str()),
-        ("proxy DNS mode", site.proxy_dns.as_str()),
-        ("tunnel host", site.tunnel.host.as_str()),
-        ("tunnel username", site.tunnel.username.as_str()),
-        ("tunnel password", site.tunnel.password.as_deref().unwrap_or("")),
-        ("tunnel host key", site.tunnel.hostkey.as_str()),
-        ("tunnel passphrase", site.tunnel_passphrase.as_deref().unwrap_or("")),
-    ];
-    for (label, value) in text_values {
-        validate_imported_ini_text(value, label)?;
-    }
-    if let Some(raw) = site.extra_fields.get("tunnel_prior_hops") {
-        // Even when allowed, parse the list before any key file is opened.
-        let keys = sshboss_engine::jump_keys::jump_keyfiles(raw)?;
-        if !allow_jump_keys && !keys.is_empty() {
-            return Err("Imported interchange sessions cannot carry preceding-jump key paths; configure them locally after import.".to_string());
-        }
-    }
-    if site.hostkey.as_deref().is_some_and(|hk| hk.trim() == "*")
-        || site.tunnel.hostkey.trim() == "*"
-    {
-        return Err(WILDCARD_SSH_HOST_KEYS_UNSUPPORTED.to_string());
-    }
-    for (key, value) in &site.extra_fields {
-        if key.is_empty() || key.len() > 128
-            || !key.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-        {
-            return Err("An imported session contains an invalid setting name.".to_string());
-        }
-        validate_imported_ini_text(value, key)?;
-    }
-    if let Some(sudo_auto) = site.extra_fields.get("sudo_password_auto") {
-        if !matches!(sudo_auto.as_str(), "0" | "1" | "") {
-            return Err("Imported sudo_password_auto must be '0' or '1'.".to_string());
-        }
-    }
-    if let Some(alt_fb) = site.extra_fields.get("alt_fallback") {
-        if !matches!(alt_fb.as_str(), "0" | "1" | "") {
-            return Err("Imported alt_fallback must be '0' or '1'.".to_string());
-        }
-    }
-    if let Some(alt_port) = site.extra_fields.get("alt_port").filter(|v| !v.is_empty()) {
-        if alt_port.parse::<u16>().ok().is_none_or(|port| port == 0) {
-            return Err("Imported alt_port must be an integer from 1 to 65535.".to_string());
-        }
-    }
-    if let Some(pin) = site.extra_fields.get("pinned_public_key").filter(|v| !v.trim().is_empty()) {
-        for raw_item in pin.split(';').map(str::trim).filter(|s| !s.is_empty()) {
-            if !is_inline_pinned_public_key_token(raw_item) {
-                return Err("Imported pinned_public_key must use inline SHA-256 SPKI hashes, not local file paths.".to_string());
-            }
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn validate_imported_ini_text(value: &str, label: &str) -> Result<(), String> {
-    if value.chars().any(char::is_control) {
-        return Err(format!("Imported {label} contains unsupported control characters."));
-    }
-    Ok(())
+    sshboss_engine::portable_session_validation::validate_imported_site_with_jump_keys(site, allow_jump_keys)
 }
 
 pub(crate) fn cleanup_stale_temporary_keys(config_root: &Path) {

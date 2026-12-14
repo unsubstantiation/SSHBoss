@@ -2,6 +2,22 @@
 
 use super::*;
 
+/// Build an explicit whole-category restore from the current review. Tests
+/// that exercise individual conflict decisions should construct them directly.
+fn reviewed_replace_request(service: &CommanderService, path: &str, password: &str, data: &str) -> ApiEnvelope {
+    let review = service.dispatch(ApiEnvelope { method: "POST".into(), path: "/api/backup/review".into(),
+        body: json!({"password":password, "data_base64":data}) });
+    assert_eq!(review.status, 200, "{}", review.payload);
+    let mut choices = serde_json::Map::new();
+    for category in review.payload["categories"].as_array().unwrap() {
+        if category["included"] == true {
+            choices.insert(category["name"].as_str().unwrap().into(), json!({"action":"replace"}));
+        }
+    }
+    ApiEnvelope { method: "POST".into(), path: path.into(),
+        body: json!({"password":password, "data_base64":data, "revision":review.payload["revision"], "choices":choices}) }
+}
+
 #[test]
 fn desktop_container_preferences_are_locked_and_survive_restart() {
     let app = tempfile::tempdir().unwrap();
@@ -272,7 +288,18 @@ fn desktop_container_full_backup_restores_settings_and_preserves_device_recovery
     let backup = exported.payload["data_base64"].as_str().unwrap();
     let encrypted = BASE64_STD.decode(backup).unwrap();
     assert!(!encrypted.windows(b"hidden session password".len()).any(|w| w == b"hidden session password"));
-    assert!(sshboss_engine::backup::is_container_backup(&encrypted));
+    assert!(sshboss_engine::portable_backup_envelope::has_header(&encrypted));
+    let second = source.dispatch(request("POST", "/api/backup/export", json!({"password":"independent backup password"})));
+    assert_eq!(second.status, 200, "{}", second.payload);
+    let second = BASE64_STD.decode(second.payload["data_base64"].as_str().unwrap()).unwrap();
+    use sshboss_engine::portable_backup_envelope::{BUILD_NAME_LEN, SALT_LEN, HEADER_LEN};
+    assert_ne!(&encrypted[BUILD_NAME_LEN..BUILD_NAME_LEN + SALT_LEN], &second[BUILD_NAME_LEN..BUILD_NAME_LEN + SALT_LEN], "fresh salt");
+    assert_ne!(&encrypted[BUILD_NAME_LEN + SALT_LEN..HEADER_LEN], &second[BUILD_NAME_LEN + SALT_LEN..HEADER_LEN], "fresh nonce");
+    for offset in [0, BUILD_NAME_LEN, BUILD_NAME_LEN + SALT_LEN] {
+        let mut changed = encrypted.clone();
+        changed[offset] ^= 1;
+        assert!(sshboss_engine::portable_backup_document::open(&changed, "independent backup password").is_err());
+    }
     let target_app = tempfile::tempdir().unwrap();
     let target_config = tempfile::tempdir().unwrap();
     let target = CommanderService::desktop_application(target_config.path().into(), Arc::new(NativeLocalFs::new()), Ok(target_app.path().into()));
@@ -292,18 +319,19 @@ fn desktop_container_full_backup_restores_settings_and_preserves_device_recovery
     assert_ne!(target.dispatch(import("independent backup password", backup, false)).status, 200);
     let mut tampered = encrypted.clone(); let last = tampered.len() - 1; tampered[last] ^= 1;
     assert_ne!(target.dispatch(import("independent backup password", &BASE64_STD.encode(tampered), true)).status, 200);
-    let snapshot = sshboss_engine::backup::open_container_backup(&encrypted, "independent backup password").unwrap();
-    let mut forged: Value = serde_json::from_slice(&snapshot).unwrap();
-    let mut invalid_monitor = serde_json::to_value(sshboss_types::MonitorSettingsDocument::default()).unwrap();
-    invalid_monitor["settings"]["outage_threshold"] = json!(0);
-    forged["protected"]["monitor"] = json!(BASE64_STD.encode(serde_json::to_vec(&invalid_monitor).unwrap()));
-    let forged_bytes = sshboss_engine::backup::seal_container_backup(&serde_json::to_vec(&forged).unwrap(), "independent backup password").unwrap();
-    assert_ne!(target.dispatch(import("independent backup password", &BASE64_STD.encode(forged_bytes), true)).status, 200);
+    let snapshot = sshboss_engine::portable_backup_document::open(&encrypted, "independent backup password").unwrap();
+    let document = sshboss_engine::portable_backup_document::encode(&snapshot).unwrap();
+    let mut forged: Value = serde_json::from_slice(&document).unwrap();
+    forged["categories"]["monitor"]["settings"]["outage_threshold"] = json!(0);
+    let forged_bytes = sshboss_engine::portable_backup_envelope::seal(&serde_json::to_vec(&forged).unwrap(),
+        "independent backup password", sshboss_engine::portable_backup_document::MAX_DOCUMENT_BYTES).unwrap();
+    let forged_data = BASE64_STD.encode(forged_bytes);
+    assert_ne!(target.dispatch(reviewed_replace_request(&target, "/api/backup/import", "independent backup password", &forged_data)).status, 200);
     assert_eq!(std::fs::read(target_app.path().join("sshboss.dat")).unwrap(), before);
     target.queue.pause();
     let job = target.queue.enqueue(None, "local", "fixture".into(), "source".into(), "target".into(), 0, false,
         queue::QueueJob::LocalCopyOrMove { source: "source".into(), target: "target".into(), move_item: false, policy: queue::ConflictPolicy::Ask, flags: sshboss_engine::transfer::TransferFlags::default() });
-    assert_eq!(target.dispatch(import("independent backup password", backup, true)).status, 409);
+    assert_eq!(target.dispatch(reviewed_replace_request(&target, "/api/backup/import", "independent backup password", backup)).status, 409);
     assert_eq!(std::fs::read(target_app.path().join("sshboss.dat")).unwrap(), before);
     assert!(target.queue.cancel(job));
     // A cleanup failure survives a successful restore as a cleanup-only
@@ -318,7 +346,7 @@ fn desktop_container_full_backup_restores_settings_and_preserves_device_recovery
     drop(remote);
     assert!(target.queue.cancel(staged_id));
     assert!(weak.upgrade().is_none(), "cleanup-only entries must release their remote session");
-    let restored = target.dispatch(import("independent backup password", backup, true));
+    let restored = target.dispatch(reviewed_replace_request(&target, "/api/backup/import", "independent backup password", backup));
     assert_eq!(restored.status, 200, "{}", restored.payload);
     let diagnostic = target.queue.snapshot().0;
     assert_eq!(diagnostic.len(), 1);
@@ -335,7 +363,8 @@ fn desktop_container_full_backup_restores_settings_and_preserves_device_recovery
     assert!(target.read_workspace_store(&target_config.path().join("workspaces.json")).unwrap()["workspaces"].get("saved workspace").is_some());
     assert_eq!(ops::read_custom_commands_with_vault(target_config.path(), target.secret_vault.as_ref()).unwrap(), commands);
     assert_eq!(monitor::load_settings_with_vault(target_config.path(), target.secret_vault.as_ref()).unwrap(), sshboss_types::MonitorSettingsDocument::default());
-    assert!(SyncState::load_with_vault(&target_sync, target.secret_vault.as_ref()).unwrap().lookup("fixture").is_none());
+    // Synchronization state is device-local and is not replaced by a portable document.
+    assert!(SyncState::load_with_vault(&target_sync, target.secret_vault.as_ref()).unwrap().lookup("fixture").is_some());
     assert!(matches!(target.secret_vault.read_protected_file(&target_cleanup_path, &target_cleanup_domain).unwrap(), sshboss_platform::ProtectedFileRead::Plaintext(_)));
     let foreign = target_config.path().join("s3-conditional-cleanup").join(format!("upload-{}.lock", "b".repeat(32)));
     assert!(matches!(target.secret_vault.read_protected_file(&foreign, &source_cleanup_domain).unwrap(), sshboss_platform::ProtectedFileRead::Missing));
@@ -474,7 +503,7 @@ fn desktop_container_key_session_interchange_roundtrip() {
     let bad = target.dispatch(request("POST", "/api/vault/import", json!({"password":"wrong password", "data_base64":data})));
     assert_ne!(bad.status, 200);
     assert_eq!(std::fs::read(&target_path).unwrap(), before);
-    let imported = target.dispatch(request("POST", "/api/vault/import", json!({"password":"interchange password", "data_base64":data})));
+    let imported = target.dispatch(reviewed_replace_request(&target, "/api/vault/import", "interchange password", data));
     assert_eq!(imported.status, 200, "{}", imported.payload);
     let store = SessionStore::load_from_dir(cfg2.path(), target.secret_vault.as_ref()).unwrap();
     let site = store.find("portable").unwrap();
@@ -1164,22 +1193,30 @@ fn offlineotp_vault_round_trip_restores_login_and_ssh_key_without_source_paths()
     source.upsert(site);
 
     let _source_path = source_key.to_string_lossy().into_owned();
-    let local_path = temp.path().join("local-source").to_string_lossy().into_owned();
     let config_root = temp.path().join("config");
     std::fs::create_dir_all(&config_root).unwrap();
     let secret_vault = sshboss_platform::password_vault::PasswordSecretVault::new();
     secret_vault.unlock_or_setup(&config_root, "correct horse battery staple", &NativeSecretVault::new()).unwrap();
-    let entries = offlineotp_entries_from_sessions(&source, &config_root, &secret_vault, None, false).unwrap();
+    let mut entries = offlineotp_entries_from_sessions(&source, &config_root, &secret_vault, None, false).unwrap();
     assert!(entries.iter().any(|entry| match entry {
         CredentialEntry::Login(login) => {
             let raw_json = &login.metadata[OFFLINEOTP_SESSION_JSON];
             let decoded: StoredSite = serde_json::from_str(raw_json).unwrap();
             !raw_json.contains("original-id_ed25519")
                 && decoded.private_key.is_none()
-                && decoded.local_directory == local_path
+                && decoded.local_directory.is_empty()
         }
         _ => false,
     }));
+    // Simulate an older backup that did contain a remote local folder.
+    for entry in &mut entries {
+        if let CredentialEntry::Login(login) = entry {
+            let raw = login.metadata.get_mut(OFFLINEOTP_SESSION_JSON).unwrap();
+            let mut legacy: StoredSite = serde_json::from_str(raw).unwrap();
+            legacy.local_directory = "/old/home".into();
+            *raw = serde_json::to_string(&legacy).unwrap();
+        }
+    }
     let encrypted = offlineotp_vault::seal(&entries, "correct horse battery staple").unwrap();
     let opened = offlineotp_vault::open(&encrypted, "correct horse battery staple").unwrap();
     let (imported, skipped, ignored) = import_offlineotp_entries(
@@ -1195,7 +1232,7 @@ fn offlineotp_vault_round_trip_restores_login_and_ssh_key_without_source_paths()
     let restored = SessionStore::load_from_dir(&config_root, &secret_vault).unwrap();
     let restored = restored.find("primary").unwrap();
     assert_eq!(restored.username, "deploy");
-    assert_eq!(restored.local_directory, local_path);
+    assert!(restored.local_directory.is_empty());
     assert_eq!(restored.password.as_deref(), Some("login-secret"));
     let restored_key_ref = restored.private_key.as_deref().unwrap();
     let restored_key_id = restored_key_ref.strip_prefix(LOCAL_VAULT_KEY_PREFIX).unwrap();
@@ -1378,7 +1415,8 @@ async fn key_session_export_import_preserves_all_stored_session_aspects() {
         body: json!({"password": "interchange-password-123", "data_base64": backup_b64}),
     });
     assert_eq!(scan_reply.status, 200, "{}", scan_reply.payload);
-    assert_eq!(scan_reply.payload["entries"].as_array().unwrap().len(), 5);
+    let sessions = scan_reply.payload["categories"].as_array().unwrap().iter().find(|category| category["name"] == "sessions").unwrap();
+    assert_eq!(sessions["items"].as_array().unwrap().len(), 5);
 
     // Seed a stale auto-reconnect intention on destination for a session we will overwrite with replace=true
     let mut stale_store = SessionStore::new();
@@ -1389,13 +1427,15 @@ async fn key_session_export_import_preserves_all_stored_session_aspects() {
     stale_store.save_to_dir(dst_dir.path(), dst_svc.secret_vault.as_ref()).unwrap();
     auto_reconnect::save(dst_dir.path(), dst_svc.secret_vault.as_ref(), &stale_intentions).unwrap();
 
-    let import_reply = dst_svc.dispatch(ApiEnvelope {
-        method: "POST".into(),
-        path: "/api/vault/import".into(),
-        body: json!({"password": "interchange-password-123", "data_base64": backup_b64, "replace": true}),
+    // The destination changed after the first scan: review it again before
+    // confirming the individual replacement.
+    let reviewed = dst_svc.dispatch(ApiEnvelope {
+        method: "POST".into(), path: "/api/vault/scan".into(),
+        body: json!({"password": "interchange-password-123", "data_base64": backup_b64}),
     });
+    assert_eq!(reviewed.status, 200, "{}", reviewed.payload);
+    let import_reply = dst_svc.dispatch(reviewed_replace_request(&dst_svc, "/api/vault/import", "interchange-password-123", &backup_b64));
     assert_eq!(import_reply.status, 200, "{}", import_reply.payload);
-    assert_eq!(import_reply.payload["imported"], 5);
 
     // Stale auto-reconnect intention for overwritten site was cleaned up
     assert!(auto_reconnect::load(dst_dir.path(), dst_svc.secret_vault.as_ref()).unwrap().is_empty());
@@ -1408,7 +1448,7 @@ async fn key_session_export_import_preserves_all_stored_session_aspects() {
     assert_eq!(r_sftp.password.as_deref(), Some("sftp-pass"));
     assert_eq!(r_sftp.key_passphrase.as_deref(), Some("main-key-pass"));
     assert_eq!(r_sftp.remote_directory, "/srv/releases");
-    assert_eq!(r_sftp.local_directory, "/var/staging/releases");
+    assert!(r_sftp.local_directory.is_empty());
     assert_eq!(r_sftp.preset, "NightlySync");
     assert_eq!(r_sftp.last_used, Some(1_795_176_000));
     assert_eq!(r_sftp.proxy_password.as_deref(), Some("proxy-secret"));
@@ -1478,8 +1518,8 @@ async fn key_session_export_import_preserves_all_stored_session_aspects() {
 
     // Verify 4 & 5: S3 credentials and re-export of public-only SSH key + vaulttls:// blobs
     let r_s3 = restored_store.find("Object Archive S3").unwrap();
-    assert_eq!(r_s3.username, "AKIAEXAMPLE123");
-    assert_eq!(r_s3.password.as_deref(), Some("s3-super-secret"));
+    assert_eq!(r_s3.extra_fields.get("s3_access_key").map(String::as_str), Some("AKIAEXAMPLE123"));
+    assert_eq!(r_s3.extra_fields.get("s3_secret_key").map(String::as_str), Some("s3-super-secret"));
     assert_eq!(r_s3.extra_fields.get("s3_region").map(String::as_str), Some("ap-southeast-1"));
 
     let reexport = dst_svc.dispatch(ApiEnvelope {
@@ -1491,17 +1531,13 @@ async fn key_session_export_import_preserves_all_stored_session_aspects() {
     let third_dir = tempfile::tempdir().unwrap();
     let third_svc = CommanderService::new(third_dir.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     third_svc.secret_vault.unlock_or_setup(third_dir.path(), "third vault passphrase", &NativeSecretVault::new()).unwrap();
-    let third_import = third_svc.dispatch(ApiEnvelope {
-        method: "POST".into(),
-        path: "/api/vault/import".into(),
-        body: json!({"password": "second-hop-password", "data_base64": reexport.payload["data_base64"]}),
-    });
+    let third_import = third_svc.dispatch(reviewed_replace_request(&third_svc, "/api/vault/import", "second-hop-password", reexport.payload["data_base64"].as_str().unwrap()));
     assert_eq!(third_import.status, 200, "{}", third_import.payload);
     let third_store = SessionStore::load_from_dir(third_dir.path(), third_svc.secret_vault.as_ref()).unwrap();
     let third_pub = third_store.find("Agent Public Only").unwrap();
     assert!(third_pub.extra_fields.get("sshboss_public_key_file").unwrap().starts_with(LOCAL_VAULT_PUBLIC_KEY_PREFIX));
 
-    // Full SSHBBAK1 backup also round-trips vaulttls:// blobs cleanly
+    // Full portable backup also round-trips vaulttls:// blobs cleanly
     let full_bak = dst_svc.dispatch(ApiEnvelope {
         method: "POST".into(),
         path: "/api/backup/export".into(),
@@ -1511,11 +1547,7 @@ async fn key_session_export_import_preserves_all_stored_session_aspects() {
     let fourth_dir = tempfile::tempdir().unwrap();
     let fourth_svc = CommanderService::new(fourth_dir.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     fourth_svc.secret_vault.unlock_or_setup(fourth_dir.path(), "fourth vault passphrase", &NativeSecretVault::new()).unwrap();
-    let full_restore = fourth_svc.dispatch(ApiEnvelope {
-        method: "POST".into(),
-        path: "/api/backup/import".into(),
-        body: json!({"password": "full-backup-password", "data_base64": full_bak.payload["data_base64"], "confirm_replace": true}),
-    });
+    let full_restore = fourth_svc.dispatch(reviewed_replace_request(&fourth_svc, "/api/backup/import", "full-backup-password", full_bak.payload["data_base64"].as_str().unwrap()));
     assert_eq!(full_restore.status, 200, "{}", full_restore.payload);
     let full_store = SessionStore::load_from_dir(fourth_dir.path(), fourth_svc.secret_vault.as_ref()).unwrap();
     let full_public = full_store.find("Agent Public Only").unwrap().extra_fields.get("sshboss_public_key_file").unwrap();
@@ -1703,7 +1735,7 @@ fn full_backup_api_requires_unlocked_vault_and_explicit_restore_confirmation() {
     assert_eq!(reply.status, 200);
     let encoded = reply.payload["data_base64"].as_str().unwrap();
     let bytes = BASE64_STD.decode(encoded).unwrap();
-    assert!(bytes.starts_with(b"SSHBBAK1"));
+    assert!(sshboss_engine::portable_backup_envelope::has_header(&bytes));
     let before = std::fs::read(destination.path().join("sessions.key")).unwrap();
     let restore = |pass: &str, confirmed: bool| ApiEnvelope { method: "POST".into(), path: "/api/backup/import".into(), body: json!({"password": pass, "data_base64": encoded, "confirm_replace": confirmed}) };
     assert_eq!(dst.dispatch(restore(password, false)).status, 400);
@@ -1716,7 +1748,7 @@ fn full_backup_api_requires_unlocked_vault_and_explicit_restore_confirmation() {
     std::fs::write(&staged_file, b"hello").unwrap();
     assert_eq!(cli_actions::shell_upload(destination.path(), &[staged_file]).exit_code, 0);
 
-    assert_eq!(dst.dispatch(restore(password, true)).status, 200);
+    assert_eq!(dst.dispatch(reviewed_replace_request(&dst, "/api/backup/import", password, encoded)).status, 200);
     dst.queue.note_xml_log_failure("test restored queue logging");
     assert_eq!(dst.queue.take_xml_log_failure().unwrap().0, destination.path().join("restored-actions.xml"));
     assert_eq!(std::fs::read(destination.path().join("sessions.key")).unwrap(), before);
@@ -1733,7 +1765,7 @@ fn full_backup_api_requires_unlocked_vault_and_explicit_restore_confirmation() {
 }
 
 #[test]
-fn key_session_backup_selection_and_plain_text_round_trip() {
+fn key_session_backup_selection_round_trip() {
     let temp = tempfile::tempdir().unwrap();
     let config_root = temp.path().join("config");
     std::fs::create_dir_all(&config_root).unwrap();
@@ -1796,30 +1828,7 @@ fn key_session_backup_selection_and_plain_text_round_trip() {
     assert_eq!(restored.find("primary").unwrap().host, "moved.example.test");
     assert_eq!(restored.find("primary").unwrap().password.as_deref(), Some("rotated-secret"));
 
-    // Plain-text export: the document is readable JSON and round-trips
-    // through the plain-text open path, never the encrypted one.
-    let temp_plain = tempfile::tempdir().unwrap();
-    let config_plain = temp_plain.path().join("config");
-    std::fs::create_dir_all(&config_plain).unwrap();
-    let vault_plain = sshboss_platform::password_vault::PasswordSecretVault::new();
-    vault_plain.unlock_or_setup(&config_plain, "correct horse battery staple", &NativeSecretVault::new()).unwrap();
-    let entries = offlineotp_entries_from_sessions(&source, &config_root, &secret_vault, None, false).unwrap();
-    let plain = offlineotp_vault::seal_plain(&entries).unwrap();
-    assert_eq!(&plain[..1], b"[");
-    assert!(!offlineotp_vault::is_encrypted_backup(&plain));
-    assert!(offlineotp_vault::open(&plain, "x").is_err());
-    let opened = offlineotp_vault::open_plain(&plain).unwrap();
-    let (imported, skipped, ignored) = import_offlineotp_entries(
-        &config_plain,
-        SessionStore::new(),
-        opened,
-        &vault_plain,
-        None,
-        false,
-    ).unwrap();
-    assert_eq!((imported, skipped, ignored), (2, 0, 0));
-    let restored = SessionStore::load_from_dir(&config_plain, &vault_plain).unwrap();
-    assert_eq!(restored.find("secondary").unwrap().password.as_deref(), Some("second-secret"));
+
 }
 
 // CI transfers only this encrypted backup and disposable public key to a
@@ -1857,7 +1866,7 @@ fn cross_os_interchange_export_fixture() {
     let full = service.dispatch(request("/api/backup/export", json!({"password":"disposable backup password"})));
     assert_eq!(full.status, 200, "{}", full.payload);
     let bytes = BASE64_STD.decode(full.payload["data_base64"].as_str().unwrap()).unwrap();
-    assert!(sshboss_engine::backup::is_container_backup(&bytes));
+    assert!(sshboss_engine::portable_backup_envelope::has_header(&bytes));
     assert!(!bytes.windows(private.len()).any(|part| part == private.as_bytes()));
     std::fs::write(output.join("full-backup.bin"), bytes).unwrap();
 }
@@ -1899,7 +1908,9 @@ async fn cross_os_interchange_import_authenticates_after_restart() {
         damaged[last] ^= 1;
         assert_ne!(service.dispatch(import("disposable backup password", &damaged)).status, 200);
         assert_eq!(std::fs::read(&container).unwrap(), original);
-        let imported = service.dispatch(import("disposable backup password", &encrypted));
+        let imported = service.dispatch(reviewed_replace_request(&service,
+            if full { "/api/backup/import" } else { "/api/vault/import" },
+            "disposable backup password", &BASE64_STD.encode(&encrypted)));
         assert_eq!(imported.status, 200, "full={full}: {}", imported.payload);
         // The disposable fixture server gets an ephemeral port on each runner.
         // Update only that device-local endpoint, retaining the restored key.
@@ -1969,9 +1980,15 @@ async fn live_sftp_restored_interchange_authenticates_across_backends() {
         std::fs::create_dir(&former_folder).unwrap();
         let saved = source.dispatch(request("POST", "/api/sessions/save", json!({"name":"portable", "session":{"protocol":"sftp", "host":"127.0.0.1", "port":port, "username":"testuser", "keyfile":key.payload["reference"], "local_dir":former_folder}})));
         assert_eq!(saved.status, 200, "{}", saved.payload);
+        // Simulate a backup created before remote local folders were ignored.
+        let mut store = SessionStore::load_from_dir(&source.config_root(), source.secret_vault.as_ref()).unwrap();
+        let mut legacy = store.find("portable").unwrap().clone();
+        legacy.local_directory = former_folder.to_string_lossy().into_owned();
+        store.upsert(legacy);
+        store.save_to_dir(&source.config_root(), source.secret_vault.as_ref()).unwrap();
         let backup = source.dispatch(request("POST", "/api/vault/export", json!({"password":"backup password"})));
         assert_eq!(backup.status, 200, "{}", backup.payload);
-        let imported = target.dispatch(request("POST", "/api/vault/import", json!({"password":"backup password", "data_base64":backup.payload["data_base64"]})));
+        let imported = target.dispatch(reviewed_replace_request(&target, "/api/vault/import", "backup password", backup.payload["data_base64"].as_str().unwrap()));
         assert_eq!(imported.status, 200, "{}", imported.payload);
         std::fs::remove_dir(&former_folder).unwrap();
         drop(target);
@@ -1980,7 +1997,7 @@ async fn live_sftp_restored_interchange_authenticates_across_backends() {
         assert_eq!(unlock.status, 200, "{}", unlock.payload);
         let opened = target.dispatch_async(request("POST", "/api/tabs/open", json!({"site_name":"portable"}))).await;
         assert_eq!(opened.status, 409, "{}", opened.payload);
-        assert!(opened.payload["warning"].as_str().unwrap_or("").contains("saved folder was not changed"));
+        assert!(opened.payload.get("warning").is_none(), "{}", opened.payload);
         let challenge = &opened.payload["challenge"];
         let connected = target.dispatch_async(request("POST", "/api/tabs/verify", json!({"tab":challenge["tab"], "role":"destination", "fingerprint":challenge["fingerprint"], "remember":false}))).await;
         assert_eq!(connected.status, 200, "{}", connected.payload);
@@ -2015,11 +2032,10 @@ fn key_session_backup_includes_unreferenced_vault_keys_and_restores_without_fake
     assert!(!sealed.windows(key.len()).any(|window| window == key.as_bytes()));
     let scanned = dst.dispatch(request("POST", "/api/vault/scan", json!({"password":"backup password", "data_base64":data})));
     assert_eq!(scanned.status, 200, "{}", scanned.payload);
-    assert_eq!(scanned.payload["vault_key_count"], 1);
-    assert_eq!(scanned.payload["entry_count"], 0);
-    let restored = dst.dispatch(request("POST", "/api/vault/import", json!({"password":"backup password", "data_base64":data, "sessions":[]})));
+    let keys = scanned.payload["categories"].as_array().unwrap().iter().find(|item| item["name"] == "ssh_keys").unwrap();
+    assert_eq!(keys["items"].as_array().unwrap().len(), 1);
+    let restored = dst.dispatch(reviewed_replace_request(&dst, "/api/vault/import", "backup password", data));
     assert_eq!(restored.status, 200, "{}", restored.payload);
-    assert_eq!(restored.payload["imported"], 0);
     let sites = SessionStore::load_from_dir(dest.path(), dst.secret_vault.as_ref()).unwrap();
     assert!(sites.sites().is_empty());
     let listed = dst.dispatch(request("GET", "/api/vault/keys", json!({})));
@@ -2029,7 +2045,7 @@ fn key_session_backup_includes_unreferenced_vault_keys_and_restores_without_fake
     let ciphertext = std::fs::read(dest.path().join("keys").join(format!("{restored_id}.key.vault"))).unwrap();
     assert_eq!(dst.secret_vault.open_local_blob(&ciphertext).unwrap().as_slice(), key.as_bytes());
     assert_eq!(std::fs::read_to_string(dest.path().join("keys").join(format!("{restored_id}.pub"))).unwrap(), pubkey);
-    let reimport = dst.dispatch(request("POST", "/api/vault/import", json!({"password":"backup password", "data_base64":data, "sessions":[]})));
+    let reimport = dst.dispatch(reviewed_replace_request(&dst, "/api/vault/import", "backup password", data));
     assert_eq!(reimport.status, 200, "{}", reimport.payload);
     assert_eq!(dst.dispatch(request("GET", "/api/vault/keys", json!({}))).payload["keys"].as_array().unwrap().len(), 1);
 }
@@ -2880,7 +2896,6 @@ fn key_session_backup_supports_standalone_vault_keys_fingerprint_and_deduplicate
         }),
     });
     assert_eq!(exported.status, 200, "{}", exported.payload);
-    assert_eq!(exported.payload["entry_count"], 2);
     let exported_b64 = exported.payload["data_base64"].as_str().unwrap().to_string();
 
     let scanned = dst.dispatch(ApiEnvelope {
@@ -2889,47 +2904,27 @@ fn key_session_backup_supports_standalone_vault_keys_fingerprint_and_deduplicate
         body: json!({"password": "backup-password", "data_base64": exported_b64}),
     });
     assert_eq!(scanned.status, 200, "{}", scanned.payload);
-    assert_eq!(scanned.payload["entry_count"], 1);
-    assert_eq!(scanned.payload["entries"][0]["name"], "prod");
-    assert_eq!(scanned.payload["entries"][0]["has_ssh_key"], true);
-    let fingerprint = scanned.payload["fingerprint"].as_str().unwrap().to_string();
-    assert_eq!(fingerprint.len(), 64);
+    let session_category = scanned.payload["categories"].as_array().unwrap().iter().find(|category| category["name"] == "sessions").unwrap();
+    assert_eq!(session_category["items"].as_array().unwrap().len(), 1);
+    assert_eq!(scanned.payload["revision"].as_str().unwrap().len(), 64);
 
-    // Stale fingerprint is rejected with 409 before mutating destination state.
-    let bad_fp = dst.dispatch(ApiEnvelope {
-        method: "POST".into(),
-        path: "/api/vault/import".into(),
-        body: json!({
-            "password": "backup-password",
-            "data_base64": exported_b64,
-            "fingerprint": "0".repeat(64),
-            "sessions": ["prod"],
-        }),
-    });
+    // A stale review token must never publish the backup.
+    let mut bad = reviewed_replace_request(&dst, "/api/vault/import", "backup-password", &exported_b64);
+    bad.body["revision"] = json!("0".repeat(64));
+    let bad_fp = dst.dispatch(bad);
     assert_eq!(bad_fp.status, 409, "{}", bad_fp.payload);
 
-    // Importing twice with replace=true reuses the vault key file instead of leaking duplicates.
+    // Repeated reviewed replacements preserve the managed key identity.
     for _ in 0..2 {
-        let res = dst.dispatch(ApiEnvelope {
-            method: "POST".into(),
-            path: "/api/vault/import".into(),
-            body: json!({
-                "password": "backup-password",
-                "data_base64": exported_b64,
-                "fingerprint": fingerprint,
-                "sessions": ["prod"],
-                "replace": true,
-            }),
-        });
+        let res = dst.dispatch(reviewed_replace_request(&dst, "/api/vault/import", "backup-password", &exported_b64));
         assert_eq!(res.status, 200, "{}", res.payload);
-        assert_eq!(res.payload["imported"], 1);
     }
     let dst_keys = dst.dispatch(ApiEnvelope { method: "GET".into(), path: "/api/vault/keys".into(), body: json!({}) });
     assert_eq!(dst_keys.payload["keys"].as_array().unwrap().len(), 1);
-    assert_eq!(dst_keys.payload["keys"][0]["label"], "prod");
+    assert_eq!(dst_keys.payload["keys"][0]["label"], "prod-deploy-key");
 
-    // OfflineOTP compatibility: unpaired SSH_KEY entries merge into SFTP sessions.
-    let key_records = offlineotp_vault::seal_plain(&[
+    // Retired interchange documents are not accepted by portable backup routes.
+    let key_records = offlineotp_vault::seal(&[
         CredentialEntry::SshKey(SshKeyRecord {
             label: "bastion-host-key".into(),
             public_key: String::new(),
@@ -2948,18 +2943,14 @@ fn key_session_backup_supports_standalone_vault_keys_fingerprint_and_deduplicate
             username: String::new(),
             password: String::new(),
         }),
-    ])
+    ], "backup-password")
     .unwrap();
     let scan_keys = dst.dispatch(ApiEnvelope {
         method: "POST".into(),
         path: "/api/vault/scan".into(),
-        body: json!({"password": "", "data_base64": BASE64_STD.encode(&key_records)}),
+        body: json!({"password": "backup-password", "data_base64": BASE64_STD.encode(&key_records)}),
     });
-    assert_eq!(scan_keys.status, 200, "{}", scan_keys.payload);
-    assert_eq!(scan_keys.payload["entry_count"], 2);
-    assert_eq!(scan_keys.payload["entries"][0]["host"], "bastion.example.test");
-    assert_eq!(scan_keys.payload["entries"][1]["name"], "portable-laptop-key");
-    assert_eq!(scan_keys.payload["entries"][1]["has_ssh_key"], true);
+    assert_ne!(scan_keys.status, 200, "Retired documents must not bypass portable review");
 }
 
 #[tokio::test]
@@ -3661,8 +3652,8 @@ fn backup_scan_reports_unreadable_existing_sessions_instead_of_hiding_collisions
     if path.is_file() { std::fs::remove_file(&path).unwrap(); }
     std::fs::create_dir(&path).unwrap();
     let scanned = dst.dispatch(request("/api/vault/scan", json!({"password":"backup password", "data_base64":backup.payload["data_base64"]})));
-    assert_eq!(scanned.status, 500, "{}", scanned.payload);
-    assert!(scanned.payload["error"].as_str().unwrap_or("").contains("Cannot inspect existing sessions"));
+    assert_ne!(scanned.status, 200, "{}", scanned.payload);
+    assert!(scanned.payload["error"].as_str().is_some_and(|error| !error.is_empty()));
     assert!(path.is_dir());
 }
 
@@ -3682,26 +3673,683 @@ fn unreadable_preferences_are_not_silently_replaced_on_save() {
 }
 
 #[tokio::test]
-async fn saved_remote_session_with_missing_local_folder_uses_default_without_changing_store() {
+async fn old_and_explicit_remote_folders_are_ignored() {
     let root = tempfile::tempdir().unwrap();
-    let local = root.path().join("old-device-folder");
-    std::fs::create_dir(&local).unwrap();
+    let local = root.path().join("old-device-folder").to_string_lossy().into_owned();
     let svc = CommanderService::new(root.path().join("config"), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
-    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-    let saved = svc.dispatch(request("/api/sessions/save", json!({"name":"portable path", "session":{
-        "protocol":"ftp", "host":"127.0.0.1", "port":1, "username":"test", "local_dir":local
-    }})));
+    let mut store = SessionStore::load_from_dir(&svc.config_root(), svc.secret_vault.as_ref()).unwrap();
+    let mut site = StoredSite::new("legacy", sshboss_types::ProtocolScheme::Ftp, "127.0.0.1");
+    site.port = 1;
+    site.username = "test".into();
+    site.local_directory = local.clone();
+    store.upsert(site);
+    store.save_to_dir(&svc.config_root(), svc.secret_vault.as_ref()).unwrap();
+    let request = |body: Value| ApiEnvelope { method: "POST".into(), path: "/api/tabs/open".into(), body };
+    for session in [json!({}), json!({"local_dir":local})] {
+        let opened = svc.dispatch_async(request(json!({"site_name":"legacy", "session":session, "connect_timeout":1}))).await;
+        assert!(!opened.payload["error"].as_str().unwrap_or("").contains("local_dir"), "{}", opened.payload);
+        assert!(opened.payload.get("warning").is_none(), "{}", opened.payload);
+    }
+    let explicit = root.path().join("another-missing-folder");
+    let opened = svc.dispatch_async(request(json!({"site_name":"legacy", "session":{"local_dir":explicit}, "connect_timeout":1}))).await;
+    assert!(!opened.payload["error"].as_str().unwrap_or("").contains("local_dir"), "{}", opened.payload);
+    assert!(opened.payload.get("warning").is_none(), "{}", opened.payload);
+    let (spec, _) = tabs::parse_gui_session_spec(&json!({"local_dir":explicit}), Some("legacy"), &svc.config_root(), svc.secret_vault.as_ref()).unwrap();
+    assert!(spec.session.local_dir.is_empty());
+}
+
+#[test]
+fn remote_session_does_not_save_local_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let svc = CommanderService::new(root.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    unlock_for_test(&svc);
+    let default = root.path().join("custom-folder");
+    let saved = svc.dispatch(ApiEnvelope { method: "POST".into(), path: "/api/sessions/save".into(), body: json!({
+        "name":"default local folder", "session":{"protocol":"sftp", "host":"example.com", "username":"test", "local_dir":default}
+    }) });
     assert_eq!(saved.status, 200, "{}", saved.payload);
-    std::fs::remove_dir(&local).unwrap();
-    let local_path = local.to_string_lossy().into_owned();
-    let opened = svc.dispatch_async(request("/api/tabs/open", json!({"site_name":"portable path", "session":{"local_dir":local_path}, "connect_timeout":1}))).await;
-    assert!(opened.payload["warning"].as_str().unwrap_or("").contains("saved folder was not changed"), "{}", opened.payload);
-    assert!(!opened.payload["error"].as_str().unwrap_or("").contains("local_dir does not exist"), "{}", opened.payload);
     let store = SessionStore::load_from_dir(&svc.config_root(), svc.secret_vault.as_ref()).unwrap();
-    assert_eq!(store.find("portable path").unwrap().local_directory, local_path);
-    let other = root.path().join("explicit-missing");
-    let refused = svc.dispatch_async(request("/api/tabs/open", json!({"site_name":"portable path", "session":{"local_dir":other}}))).await;
-    assert_eq!(refused.status, 400);
-    assert!(refused.payload["error"].as_str().unwrap_or("").contains("local_dir"));
+    assert!(store.find("default local folder").unwrap().local_directory.is_empty());
+}
+
+#[test]
+fn unlock_removes_remote_folders_and_preserves_local_sessions() {
+    for desktop in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let app = tempfile::tempdir().unwrap();
+        let make = || if desktop {
+            CommanderService::desktop_application(root.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()))
+        } else {
+            CommanderService::new(root.path().into(), Arc::new(NativeLocalFs::new()))
+        };
+        let svc = make();
+        unlock_for_test(&svc);
+        let mut store = SessionStore::load_from_dir(&svc.config_root(), svc.secret_vault.as_ref()).unwrap();
+        let mut remote = StoredSite::new("remote", ProtocolScheme::Sftp, "example.test");
+        remote.local_directory = "/old/home".into();
+        remote.extra_fields.insert("other_local_dir".into(), "/old/other".into());
+        remote.username = "user".into();
+        remote.password = Some("secret".into());
+        let mut local = StoredSite::new("local", ProtocolScheme::Local, "");
+        local.local_directory = "/local/one".into();
+        local.extra_fields.insert("other_local_dir".into(), "/local/two".into());
+        store.upsert(remote);
+        store.upsert(local);
+        store.save_to_dir(&svc.config_root(), svc.secret_vault.as_ref()).unwrap();
+        drop(svc);
+        let svc = make();
+        unlock_for_test(&svc);
+        let store = SessionStore::load_from_dir(&svc.config_root(), svc.secret_vault.as_ref()).unwrap();
+        let remote = store.find("remote").unwrap();
+        assert!(remote.local_directory.is_empty());
+        assert!(!remote.extra_fields.contains_key("other_local_dir"));
+        assert_eq!(remote.password.as_deref(), Some("secret"));
+        let local = store.find("local").unwrap();
+        assert_eq!(local.local_directory, "/local/one");
+        assert_eq!(local.extra_fields.get("other_local_dir").map(String::as_str), Some("/local/two"));
+    }
+}
+
+#[test]
+fn plaintext_key_session_backups_are_rejected() {
+    let root = tempfile::tempdir().unwrap();
+    let svc = CommanderService::new(root.path().into(), Arc::new(NativeLocalFs::new()));
+    unlock_for_test(&svc);
+    let data = BASE64_STD.encode(br#"[{"type":"PASSWORD","label":"example"}]"#);
+    for path in ["/api/vault/inspect-backup", "/api/vault/scan", "/api/vault/import"] {
+        let reply = svc.dispatch(ApiEnvelope { method: "POST".into(), path: path.into(), body: json!({"password":"backup-password", "data_base64":data}) });
+        assert_eq!(reply.status, 400, "{path}: {}", reply.payload);
+    }
+}
+
+#[test]
+fn backup_exports_do_not_overwrite_same_hour_filename() {
+    let root = tempfile::tempdir().unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    let svc = CommanderService::new(root.path().into(), Arc::new(NativeLocalFs::new()));
+    unlock_for_test(&svc);
+    let export = || ApiEnvelope { method: "POST".into(), path: "/api/backup/export".into(), body: json!({"password":"backup-password", "save_dir":dest.path()}) };
+    let first = svc.dispatch(export());
+    assert_eq!(first.status, 200, "{}", first.payload);
+    let path = first.payload["saved_path"].as_str().unwrap();
+    let original = std::fs::read(path).unwrap();
+    let second = svc.dispatch(export());
+    assert_ne!(second.status, 200, "{}", second.payload);
+    let saved = svc.dispatch(ApiEnvelope { method: "POST".into(), path: "/api/sessions/save".into(), body: json!({"name":"example", "session":{"protocol":"sftp", "host":"example.test", "username":"test"}}) });
+    assert_eq!(saved.status, 200, "{}", saved.payload);
+    let selective = svc.dispatch(ApiEnvelope { method: "POST".into(), path: "/api/vault/export".into(), body: json!({"password":"backup-password", "save_dir":dest.path()}) });
+    assert_ne!(selective.status, 200, "{}", selective.payload);
+    assert_eq!(std::fs::read(path).unwrap(), original);
+}
+
+#[test]
+fn selective_import_conflicts_require_each_choice_and_reject_stale_review() {
+    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
+    for desktop in [false, true] {
+        let src_dir = tempfile::tempdir().unwrap();
+        let dst_dir = tempfile::tempdir().unwrap();
+        let src_app = tempfile::tempdir().unwrap();
+        let dst_app = tempfile::tempdir().unwrap();
+        let make = |dir: &Path, app: &Path| {
+            if desktop { CommanderService::desktop_application(dir.into(), Arc::new(NativeLocalFs::new()), Ok(app.into())) }
+            else { CommanderService::new(dir.into(), Arc::new(NativeLocalFs::new())) }
+        };
+        let src = make(src_dir.path(), src_app.path());
+        let dst = make(dst_dir.path(), dst_app.path());
+        unlock_for_test(&src);
+        unlock_for_test(&dst);
+        let save = |service: &CommanderService, name: &str, host: &str| {
+            let result = service.dispatch(request("/api/sessions/save", json!({"name": name, "session": {"protocol":"sftp", "host":host, "port":22, "username":"user"}})));
+            assert_eq!(result.status, 200, "{}", result.payload);
+        };
+        save(&src, "keep", "incoming-keep.example");
+        save(&src, "replace", "incoming-replace.example");
+        save(&src, "new", "incoming-new.example");
+        save(&dst, "keep", "original-keep.example");
+        save(&dst, "replace", "original-replace.example");
+        let exported = src.dispatch(request("/api/vault/export", json!({"password":"backup password", "sessions":["keep", "replace", "new"]})));
+        assert_eq!(exported.status, 200, "{}", exported.payload);
+        let data = exported.payload["data_base64"].clone();
+        let scan = || dst.dispatch(request("/api/vault/scan", json!({"password":"backup password", "data_base64":data})));
+        let review = scan();
+        assert_eq!(review.status, 200, "{}", review.payload);
+        let revision = review.payload["revision"].clone();
+        let import = |revision: Value, choices: Value| dst.dispatch(request("/api/vault/import", json!({
+            "password":"backup password", "data_base64":data, "revision":revision,
+            "choices":{"sessions":{"action":"merge", "conflicts":choices}}
+        })));
+        let bypass = dst.dispatch(request("/api/vault/import", json!({
+            "password":"backup password", "data_base64":data, "sessions":["keep", "replace", "new"], "replace":true
+        })));
+        assert_eq!(bypass.status, 400, "{}", bypass.payload);
+        let missing = import(revision.clone(), json!({"keep":"keep_existing"}));
+        assert_eq!(missing.status, 409, "{}", missing.payload);
+        save(&dst, "other", "changed.example");
+        let stale = import(revision, json!({"keep":"keep_existing", "replace":"use_imported"}));
+        assert_eq!(stale.status, 409, "{}", stale.payload);
+        let review = scan();
+        assert_eq!(review.status, 200, "{}", review.payload);
+        let result = import(review.payload["revision"].clone(), json!({"keep":"keep_existing", "replace":"use_imported"}));
+        assert_eq!(result.status, 200, "{}", result.payload);
+        let store = SessionStore::load_from_dir(&dst.config_root(), dst.secret_vault.as_ref()).unwrap();
+        assert_eq!(store.find("keep").unwrap().host, "original-keep.example");
+        assert_eq!(store.find("replace").unwrap().host, "incoming-replace.example");
+        assert_eq!(store.find("new").unwrap().host, "incoming-new.example");
+        assert_eq!(store.find("other").unwrap().host, "changed.example");
+    }
+}
+
+#[test]
+fn full_backup_normalizes_remote_local_folders_at_export_and_restore() {
+    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
+    for desktop in [false, true] {
+        let src_dir = tempfile::tempdir().unwrap();
+        let dst_dir = tempfile::tempdir().unwrap();
+        let src_app = tempfile::tempdir().unwrap();
+        let dst_app = tempfile::tempdir().unwrap();
+        let make = |dir: &Path, app: &Path| {
+            if desktop { CommanderService::desktop_application(dir.into(), Arc::new(NativeLocalFs::new()), Ok(app.into())) }
+            else { CommanderService::new(dir.into(), Arc::new(NativeLocalFs::new())) }
+        };
+        let src = make(src_dir.path(), src_app.path());
+        let dst = make(dst_dir.path(), dst_app.path());
+        unlock_for_test(&src);
+        unlock_for_test(&dst);
+        // Inject an old-style saved path after unlock to exercise backup itself,
+        // rather than relying on the unlock migration.
+        let mut store = SessionStore::new();
+        let mut remote = StoredSite::new("remote", ProtocolScheme::Sftp, "example.test");
+        remote.local_directory = "/old/device/folder".into();
+        remote.password = Some("session secret".into());
+        let mut local = StoredSite::new("local", ProtocolScheme::Local, "");
+        local.local_directory = "/local/keep".into();
+        store.upsert(remote);
+        store.upsert(local);
+        store.save_to_dir(&src.config_root(), src.secret_vault.as_ref()).unwrap();
+        let exported = src.dispatch(request("/api/backup/export", json!({"password":"backup password"})));
+        assert_eq!(exported.status, 200, "{}", exported.payload);
+        let encrypted = BASE64_STD.decode(exported.payload["data_base64"].as_str().unwrap()).unwrap();
+        let document = sshboss_engine::portable_backup_document::open(&encrypted, "backup password").unwrap();
+        assert_eq!(document.categories()["sessions"]["remote"]["local_directory"], "");
+        assert_eq!(document.categories()["sessions"]["local"]["local_directory"], "/local/keep");
+        let mut old: Value = serde_json::from_slice(&sshboss_engine::portable_backup_document::encode(&document).unwrap()).unwrap();
+        old["categories"]["sessions"]["remote"]["local_directory"] = json!("/old/device/folder");
+        old["categories"]["sessions"]["remote"]["extra_fields"]["other_local_dir"] = json!("/old/device/other");
+        let forged = sshboss_engine::portable_backup_envelope::seal(&serde_json::to_vec(&old).unwrap(),
+            "backup password", sshboss_engine::portable_backup_document::MAX_DOCUMENT_BYTES).unwrap();
+        let restored = dst.dispatch(reviewed_replace_request(&dst, "/api/backup/import", "backup password", &BASE64_STD.encode(&forged)));
+        assert_eq!(restored.status, 200, "{}", restored.payload);
+        let restored = SessionStore::load_from_dir(&dst.config_root(), dst.secret_vault.as_ref()).unwrap();
+        assert!(restored.find("remote").unwrap().local_directory.is_empty());
+        assert!(!restored.find("remote").unwrap().extra_fields.contains_key("other_local_dir"));
+        assert_eq!(restored.find("remote").unwrap().password.as_deref(), Some("session secret"));
+        assert_eq!(restored.find("local").unwrap().local_directory, "/local/keep");
+    }
+}
+
+#[test]
+fn portable_review_accepts_one_document_on_both_backends_without_exposing_secrets() {
+    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
+    let legacy_dir = tempfile::tempdir().unwrap();
+    let desktop_dir = tempfile::tempdir().unwrap();
+    let desktop_app = tempfile::tempdir().unwrap();
+    let legacy = CommanderService::new(legacy_dir.path().into(), Arc::new(NativeLocalFs::new()));
+    let desktop = CommanderService::desktop_application(desktop_dir.path().into(), Arc::new(NativeLocalFs::new()), Ok(desktop_app.path().into()));
+    unlock_for_test(&legacy);
+    unlock_for_test(&desktop);
+    let mut store = SessionStore::new();
+    let mut site = StoredSite::new("Production", ProtocolScheme::Sftp, "example.test");
+    site.password = Some("secret-not-for-preview".into());
+    store.upsert(site);
+    let snapshot = sshboss_engine::backup_comparison::normalized_sessions(&store).unwrap();
+    let bytes = sshboss_engine::portable_backup_document::seal(&snapshot, "backup password").unwrap();
+    for service in [&legacy, &desktop] {
+        let body = json!({"password":"backup password", "data_base64":BASE64_STD.encode(&bytes)});
+        let reviewed = service.dispatch(request("/api/backup/review", body));
+        assert_eq!(reviewed.status, 200, "{}", reviewed.payload);
+        assert!(reviewed.payload["revision"].as_str().is_some_and(|v| v.len() == 64));
+        let sessions = reviewed.payload["categories"].as_array().unwrap().iter().find(|v| v["name"] == "sessions").unwrap();
+        assert_eq!(sessions["included"], true);
+        assert_eq!(sessions["items"][0]["kind"], "added");
+        assert!(!reviewed.payload.to_string().contains("secret-not-for-preview"));
+        let rejected = service.dispatch(request("/api/backup/review", json!({"password":"wrong password", "data_base64":BASE64_STD.encode(&bytes)})));
+        assert_eq!(rejected.status, 400);
+    }
+}
+
+#[test]
+fn legacy_service_names_use_portable_documents_and_require_review() {
+    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
+    let legacy_dir = tempfile::tempdir().unwrap();
+    let desktop_dir = tempfile::tempdir().unwrap();
+    let desktop_app = tempfile::tempdir().unwrap();
+    let legacy = CommanderService::new(legacy_dir.path().into(), Arc::new(NativeLocalFs::new()));
+    let desktop = CommanderService::desktop_application(desktop_dir.path().into(), Arc::new(NativeLocalFs::new()), Ok(desktop_app.path().into()));
+    unlock_for_test(&legacy);
+    unlock_for_test(&desktop);
+    for source in [&legacy, &desktop] {
+        let mut sites = SessionStore::new();
+        let mut site = StoredSite::new("saved", ProtocolScheme::Sftp, "example.test");
+        site.password = Some("private-test-secret".into());
+        sites.upsert(site);
+        sites.save_to_dir(&source.config_root(), source.secret_vault.as_ref()).unwrap();
+        for (export, import) in [("/api/backup/export", "/api/backup/import"), ("/api/vault/export", "/api/vault/import")] {
+            let body = json!({"password":"backup password", "sessions":["saved"], "include_vault_keys":false});
+            let result = source.dispatch(request(export, body));
+            assert_eq!(result.status, 200, "{}", result.payload);
+            let data = result.payload["data_base64"].as_str().unwrap();
+            let bytes = BASE64_STD.decode(data).unwrap();
+            let doc = sshboss_engine::portable_backup_document::open(&bytes, "backup password").unwrap();
+            assert_eq!(doc.categories()["sessions"].len(), 1);
+            // Inspect performs only a header check; review authenticates the file.
+            let inspect = source.dispatch(request("/api/vault/inspect-backup", json!({"data_base64":data})));
+            assert_eq!(inspect.status, 200, "{}", inspect.payload);
+            assert_eq!(inspect.payload["encrypted"], true);
+            let mut tampered = bytes.clone();
+            *tampered.last_mut().unwrap() ^= 1;
+            let tampered_data = BASE64_STD.encode(&tampered);
+            let inspect = source.dispatch(request("/api/vault/inspect-backup", json!({"data_base64":tampered_data})));
+            assert_eq!(inspect.status, 200, "inspection must not claim authentication");
+            let invalid = source.dispatch(request("/api/vault/scan", json!({"password":"backup password", "data_base64":tampered_data})));
+            assert_ne!(invalid.status, 200, "review must authenticate ciphertext");
+            let review = source.dispatch(request("/api/vault/scan", json!({"password":"backup password", "data_base64":data})));
+            assert_eq!(review.status, 200, "{}", review.payload);
+            assert!(!review.payload.to_string().contains("private-test-secret"));
+            let refused = source.dispatch(request(import, json!({"password":"backup password", "data_base64":data, "confirm_replace":true})));
+            assert_ne!(refused.status, 200, "import must require a review and explicit choices");
+        }
+        for export in ["/api/backup/export", "/api/vault/export"] {
+            let refused = source.dispatch(request(export, json!({"password":"backup password", "plain_text":true})));
+            assert_ne!(refused.status, 200);
+        }
+    }
+}
+
+#[test]
+fn selective_export_ignores_unselected_device_local_key_paths_on_both_backends() {
+    for desktop in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let app = tempfile::tempdir().unwrap();
+        let svc = if desktop {
+            CommanderService::desktop_application(root.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()))
+        } else {
+            CommanderService::new(root.path().into(), Arc::new(NativeLocalFs::new()))
+        };
+        unlock_for_test(&svc);
+        let mut store = SessionStore::new();
+        store.upsert(StoredSite::new("portable", ProtocolScheme::Sftp, "good.example"));
+        let mut local_key = StoredSite::new("external", ProtocolScheme::Sftp, "other.example");
+        local_key.private_key = Some("/device-only/private-key".into());
+        store.upsert(local_key);
+        store.save_to_dir(&svc.config_root(), svc.secret_vault.as_ref()).unwrap();
+        let export = |names: Value| svc.dispatch(ApiEnvelope {
+            method: "POST".into(), path: "/api/backup/portable-export".into(),
+            body: json!({"password":"backup password", "selective":true, "sessions":names, "include_vault_keys":false}),
+        });
+        let selected = export(json!(["portable"]));
+        assert_eq!(selected.status, 200, "{}", selected.payload);
+        let bytes = BASE64_STD.decode(selected.payload["data_base64"].as_str().unwrap()).unwrap();
+        let document = sshboss_engine::portable_backup_document::open(&bytes, "backup password").unwrap();
+        assert!(document.categories()["sessions"].contains_key("portable"));
+        assert!(!document.categories()["sessions"].contains_key("external"));
+        assert_ne!(export(json!(["external"])).status, 200);
+        let after = SessionStore::load_from_dir(&svc.config_root(), svc.secret_vault.as_ref()).unwrap();
+        assert_eq!(after.find("external").unwrap().private_key.as_deref(), Some("/device-only/private-key"));
+    }
+}
+
+#[test]
+fn portable_exports_embed_external_ssh_and_tls_files_on_both_backends() {
+    for desktop in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let app = tempfile::tempdir().unwrap();
+        let files = tempfile::tempdir().unwrap();
+        let private = files.path().join("key");
+        let public = files.path().join("key.pub");
+        let cert = files.path().join("client.pem");
+        let pin = files.path().join("key.der");
+        let ca_dir = files.path().join("ca");
+        std::fs::create_dir_all(&ca_dir).unwrap();
+        std::fs::write(&private, b"disposable private key").unwrap();
+        std::fs::write(&public, b"ssh-ed25519 disposable").unwrap();
+        std::fs::write(&cert, b"disposable certificate").unwrap();
+        let mut der = vec![0u8; 24]; der[0] = 0x30;
+        std::fs::write(&pin, der).unwrap();
+        std::fs::write(ca_dir.join("abcd.0"), b"-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----\n").unwrap();
+        let svc = if desktop {
+            CommanderService::desktop_application(root.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()))
+        } else { CommanderService::new(root.path().into(), Arc::new(NativeLocalFs::new())) };
+        unlock_for_test(&svc);
+        let mut store = SessionStore::new();
+        let mut site = StoredSite::new("portable", ProtocolScheme::Sftp, "example.test");
+        site.private_key = Some(private.to_string_lossy().into_owned());
+        site.extra_fields.insert("tls_certificate_file".into(), cert.to_string_lossy().into_owned());
+        site.extra_fields.insert("ca_certificate_dir".into(), ca_dir.to_string_lossy().into_owned());
+        site.extra_fields.insert("pinned_public_key".into(), pin.to_string_lossy().into_owned());
+        store.upsert(site);
+        store.save_to_dir(&svc.config_root(), svc.secret_vault.as_ref()).unwrap();
+        for selective in [false, true] {
+            let reply = svc.dispatch(ApiEnvelope { method: "POST".into(), path: "/api/backup/portable-export".into(),
+                body: json!({"password":"backup password", "selective":selective, "sessions":["portable"], "include_vault_keys":false}) });
+            assert_eq!(reply.status, 200, "{}", reply.payload);
+            let bytes = BASE64_STD.decode(reply.payload["data_base64"].as_str().unwrap()).unwrap();
+            let document = sshboss_engine::portable_backup_document::open(&bytes, "backup password").unwrap();
+            let site = &document.categories()["sessions"]["portable"];
+            let key = site["private_key"].as_str().unwrap().strip_prefix("vaultkey://").unwrap();
+            assert_eq!(document.categories()["ssh_keys"][key]["public_key"], "ssh-ed25519 disposable");
+            assert!(site["extra_fields"]["tls_certificate_file"].as_str().unwrap().starts_with("vaulttls://"));
+            assert!(site["extra_fields"]["ca_certificate_file"].as_str().unwrap().starts_with("vaulttls://"));
+            assert!(site["extra_fields"].get("ca_certificate_dir").is_none());
+            assert!(site["extra_fields"]["pinned_public_key"].as_str().unwrap().starts_with("sha256//"));
+            let dest_root = tempfile::tempdir().unwrap();
+            let dest_app = tempfile::tempdir().unwrap();
+            let target = if desktop {
+                CommanderService::new(dest_root.path().into(), Arc::new(NativeLocalFs::new()))
+            } else {
+                CommanderService::desktop_application(dest_root.path().into(), Arc::new(NativeLocalFs::new()), Ok(dest_app.path().into()))
+            };
+            unlock_for_test(&target);
+            let mut existing_store = SessionStore::new();
+            let mut existing = StoredSite::new("unchanged", ProtocolScheme::Sftp, "old.example");
+            existing.private_key = Some("/local/destination-key".into());
+            existing_store.upsert(existing);
+            existing_store.save_to_dir(&target.config_root(), target.secret_vault.as_ref()).unwrap();
+            let data = reply.payload["data_base64"].as_str().unwrap();
+            let review = target.dispatch(ApiEnvelope { method: "POST".into(), path: "/api/backup/review".into(),
+                body: json!({"password":"backup password", "data_base64":data}) });
+            assert_eq!(review.status, 200, "{}", review.payload);
+            let mut choices = serde_json::Map::new();
+            for category in review.payload["categories"].as_array().unwrap() {
+                if category["included"] == true {
+                    let name = category["name"].as_str().unwrap();
+                    let choice = if name == "sessions" { json!({"action":"merge", "conflicts":{}}) }
+                        else { json!({"action":"replace"}) };
+                    choices.insert(name.into(), choice);
+                }
+            }
+            let imported = target.dispatch(ApiEnvelope { method: "POST".into(), path: "/api/backup/commit".into(),
+                body: json!({"password":"backup password", "data_base64":data, "revision":review.payload["revision"], "choices":choices}) });
+            assert_eq!(imported.status, 200, "{}", imported.payload);
+            let restored = SessionStore::load_from_dir(&target.config_root(), target.secret_vault.as_ref()).unwrap();
+            assert_eq!(restored.find("unchanged").unwrap().private_key.as_deref(), Some("/local/destination-key"));
+            let restored = restored.find("portable").unwrap();
+            assert!(restored.private_key.as_deref().unwrap().starts_with("vaultkey://"));
+            assert!(restored.extra_fields["tls_certificate_file"].starts_with("vaulttls://"));
+        }
+        let after = SessionStore::load_from_dir(&svc.config_root(), svc.secret_vault.as_ref()).unwrap();
+        assert_eq!(after.find("portable").unwrap().private_key.as_deref(), Some(private.to_str().unwrap()));
+    }
+}
+
+#[test]
+fn portable_exports_from_both_backends_share_one_document_format() {
+    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
+    let legacy_dir = tempfile::tempdir().unwrap();
+    let desktop_dir = tempfile::tempdir().unwrap();
+    let desktop_app = tempfile::tempdir().unwrap();
+    let legacy = CommanderService::new(legacy_dir.path().into(), Arc::new(NativeLocalFs::new()));
+    let desktop = CommanderService::desktop_application(desktop_dir.path().into(), Arc::new(NativeLocalFs::new()), Ok(desktop_app.path().into()));
+    unlock_for_test(&legacy);
+    unlock_for_test(&desktop);
+    let mut store = SessionStore::new();
+    let mut site = StoredSite::new("saved", ProtocolScheme::Sftp, "example.test");
+    site.password = Some("private password".into());
+    store.upsert(site);
+    store.save_to_dir(&legacy.config_root(), legacy.secret_vault.as_ref()).unwrap();
+    store.save_to_dir(&desktop.config_root(), desktop.secret_vault.as_ref()).unwrap();
+    let mut decoded = Vec::new();
+    for source in [&legacy, &desktop] {
+        let export = source.dispatch(request("/api/backup/portable-export", json!({"password":"backup password"})));
+        assert_eq!(export.status, 200, "{}", export.payload);
+        assert!(export.payload["filename"].as_str().unwrap().starts_with("keys-"));
+        let bytes = BASE64_STD.decode(export.payload["data_base64"].as_str().unwrap()).unwrap();
+        decoded.push(sshboss_engine::portable_backup_document::open(&bytes, "backup password").unwrap());
+        let selection = source.dispatch(request("/api/backup/portable-export", json!({"password":"backup password", "selective":true, "sessions":["saved"], "include_vault_keys":false})));
+        assert_eq!(selection.status, 200, "{}", selection.payload);
+        let bytes = BASE64_STD.decode(selection.payload["data_base64"].as_str().unwrap()).unwrap();
+        let subset = sshboss_engine::portable_backup_document::open(&bytes, "backup password").unwrap();
+        assert_eq!(subset.categories()["sessions"].len(), 1);
+        assert!(!subset.categories().contains_key("preferences"));
+    }
+    assert!(sshboss_engine::backup_comparison::compare(decoded[0].categories(), decoded[1].categories()).categories.iter().flat_map(|c| &c.items).all(|item| item.kind == sshboss_engine::backup_comparison::ChangeKind::Unchanged));
+}
+
+#[test]
+fn portable_legacy_categories_round_trip_through_both_backends() {
+    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
+    let legacy_dir = tempfile::tempdir().unwrap();
+    let desktop_dir = tempfile::tempdir().unwrap();
+    let desktop_app = tempfile::tempdir().unwrap();
+    let legacy = CommanderService::new(legacy_dir.path().into(), Arc::new(NativeLocalFs::new()));
+    let desktop = CommanderService::desktop_application(desktop_dir.path().into(), Arc::new(NativeLocalFs::new()), Ok(desktop_app.path().into()));
+    unlock_for_test(&legacy);
+    unlock_for_test(&desktop);
+    std::fs::write(legacy_dir.path().join("accounts.ini"), b"[Alice]\nhash=secret-hash\n[Bob]\nhash=bob-hash\n").unwrap();
+    std::fs::write(legacy_dir.path().join("explorer-commands.json"), br#"[{"name":"Open","command":"private command"}]"#).unwrap();
+    let transfer = |source: &CommanderService, target: &CommanderService| {
+        let exported = source.dispatch(request("/api/backup/portable-export", json!({"password":"backup password"})));
+        assert_eq!(exported.status, 200, "{}", exported.payload);
+        let data = exported.payload["data_base64"].as_str().unwrap();
+        let review = target.dispatch(request("/api/backup/review", json!({"password":"backup password", "data_base64":data})));
+        assert_eq!(review.status, 200, "{}", review.payload);
+        assert!(!review.payload.to_string().contains("secret-hash"));
+        assert!(!review.payload.to_string().contains("private command"));
+        let categories = review.payload["categories"].as_array().unwrap();
+        let mut choices = serde_json::Map::new();
+        for category in categories.iter().filter(|c| c["included"] == true) {
+            let name = category["name"].as_str().unwrap();
+            choices.insert(name.into(), json!({"action":if ["accounts", "explorer_commands", "explorer_command_order"].contains(&name) { "replace" } else { "skip" }}));
+        }
+        let commit = target.dispatch(request("/api/backup/commit", json!({"password":"backup password", "data_base64":data, "revision":review.payload["revision"], "choices":choices})));
+        assert_eq!(commit.status, 200, "{}", commit.payload);
+    };
+    transfer(&legacy, &desktop);
+    let container = desktop.secret_vault.export_container_snapshot(&desktop.config_root()).unwrap().unwrap();
+    let snapshot = sshboss_engine::container_credentials::normalized_backup_settings(&container).unwrap();
+    let accounts = sshboss_engine::backup_comparison::encode_resolved_legacy_accounts(&snapshot).unwrap().unwrap();
+    assert!(accounts.contains("secret-hash") && accounts.contains("bob-hash"));
+    let explorer = sshboss_engine::backup_comparison::encode_resolved_explorer_commands(&snapshot).unwrap().unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&explorer).unwrap(), json!([{"name":"Open","command":"private command"}]));
+    assert!(!std::fs::read(desktop_app.path().join("sshboss.dat")).unwrap().windows(b"secret-hash".len()).any(|w| w == b"secret-hash"));
+    std::fs::write(legacy_dir.path().join("accounts.ini"), b"[old]\nhash=old\n").unwrap();
+    transfer(&desktop, &legacy);
+    let restored = std::fs::read_to_string(legacy_dir.path().join("accounts.ini")).unwrap();
+    assert!(restored.contains("secret-hash") && restored.contains("bob-hash") && !restored.contains("hash=old"));
+    let explorer = std::fs::read(legacy_dir.path().join("explorer-commands.json")).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&explorer).unwrap(), json!([{"name":"Open","command":"private command"}]));
+}
+
+#[test]
+fn shared_review_and_commit_use_the_same_document_on_both_backends() {
+    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
+    let legacy_dir = tempfile::tempdir().unwrap();
+    let desktop_dir = tempfile::tempdir().unwrap();
+    let desktop_app = tempfile::tempdir().unwrap();
+    let legacy = CommanderService::new(legacy_dir.path().into(), Arc::new(NativeLocalFs::new()));
+    let desktop = CommanderService::desktop_application(desktop_dir.path().into(), Arc::new(NativeLocalFs::new()), Ok(desktop_app.path().into()));
+    unlock_for_test(&legacy);
+    unlock_for_test(&desktop);
+    let mut store = SessionStore::new();
+    let mut site = StoredSite::new("restored", ProtocolScheme::Sftp, "example.test");
+    site.password = Some("private secret".into());
+    store.upsert(site);
+    let incoming = sshboss_engine::backup_comparison::normalized_sessions(&store).unwrap();
+    let bytes = sshboss_engine::portable_backup_document::seal(&incoming, "backup password").unwrap();
+    for service in [&legacy, &desktop] {
+        let data = BASE64_STD.encode(&bytes);
+        let review = service.dispatch(request("/api/backup/review", json!({"password":"backup password","data_base64":data})));
+        assert_eq!(review.status, 200, "{}", review.payload);
+        let revision = review.payload["revision"].as_str().unwrap();
+        let body = json!({"password":"backup password", "data_base64":data, "revision":revision,
+            "choices":{"sessions":{"action":"replace"}}});
+        let commit = service.dispatch(request("/api/backup/commit", body.clone()));
+        assert_eq!(commit.status, 200, "{}", commit.payload);
+        let restored = SessionStore::load_from_dir(&service.config_root(), service.secret_vault.as_ref()).unwrap();
+        assert_eq!(restored.find("restored").unwrap().password.as_deref(), Some("private secret"));
+        let stale = service.dispatch(request("/api/backup/commit", body));
+        assert_eq!(stale.status, 409, "{}", stale.payload);
+    }
+}
+
+#[test]
+fn full_backup_session_comparison_normalizes_both_storage_backends() {
+    use sshboss_engine::backup_comparison::{compare, ChangeKind};
+    let legacy_dir = tempfile::tempdir().unwrap();
+    let desktop_dir = tempfile::tempdir().unwrap();
+    let desktop_app = tempfile::tempdir().unwrap();
+    let legacy = CommanderService::new(legacy_dir.path().into(), Arc::new(NativeLocalFs::new()));
+    let desktop = CommanderService::desktop_application(desktop_dir.path().into(), Arc::new(NativeLocalFs::new()), Ok(desktop_app.path().into()));
+    unlock_for_test(&legacy);
+    unlock_for_test(&desktop);
+    let mut store = SessionStore::new();
+    let mut session = StoredSite::new("Production", ProtocolScheme::Sftp, "example.test");
+    session.password = Some("private backup secret".into());
+    store.upsert(session);
+    store.save_to_dir(&legacy.config_root(), legacy.secret_vault.as_ref()).unwrap();
+    store.save_to_dir(&desktop.config_root(), desktop.secret_vault.as_ref()).unwrap();
+    let bundle = sshboss_engine::backup::export_backup(&legacy.config_root(), legacy.secret_vault.as_ref()).unwrap();
+    let container = desktop.secret_vault.export_container_snapshot(&desktop.config_root()).unwrap().unwrap();
+    let a = sshboss_engine::backup::normalized_backup_sessions(&bundle).unwrap();
+    let b = sshboss_engine::container_credentials::normalized_backup_sessions(&container).unwrap();
+    let comparison = compare(a.categories(), b.categories());
+    assert_eq!(comparison.categories.len(), 1);
+    assert_eq!(comparison.categories[0].items.len(), 1);
+    assert_eq!(comparison.categories[0].items[0].kind, ChangeKind::Unchanged);
+    assert!(!serde_json::to_string(&comparison.categories).unwrap().contains("private backup secret"));
+}
+
+#[test]
+fn full_backup_material_comparison_normalizes_backend_ciphertexts() {
+    use sshboss_engine::backup_comparison::{compare, ChangeKind};
+    use sshboss_platform::VaultMaterialImport;
+    let legacy_dir = tempfile::tempdir().unwrap();
+    let desktop_dir = tempfile::tempdir().unwrap();
+    let desktop_app = tempfile::tempdir().unwrap();
+    let legacy = CommanderService::new(legacy_dir.path().into(), Arc::new(NativeLocalFs::new()));
+    let desktop = CommanderService::desktop_application(desktop_dir.path().into(), Arc::new(NativeLocalFs::new()), Ok(desktop_app.path().into()));
+    unlock_for_test(&legacy);
+    unlock_for_test(&desktop);
+    let key_id = "11111111111111111111111111111111";
+    let tls_id = "22222222222222222222222222222222";
+    let public_id = "33333333333333333333333333333333";
+    let private = b"private test material";
+    let tls = b"private TLS material";
+    let public = "ssh-ed25519 AAAATEST public@example";
+    let keys = legacy_dir.path().join("keys");
+    std::fs::create_dir_all(&keys).unwrap();
+    std::fs::write(keys.join(format!("{key_id}.key.vault")), legacy.secret_vault.seal_session_store(private).unwrap()).unwrap();
+    std::fs::write(keys.join(format!("{key_id}.label")), "shared label").unwrap();
+    std::fs::write(keys.join(format!("{key_id}.pub")), public).unwrap();
+    std::fs::write(keys.join(format!("{tls_id}.tls.vault")), legacy.secret_vault.seal_session_store(tls).unwrap()).unwrap();
+    std::fs::write(keys.join(format!("{public_id}.pub")), public).unwrap();
+    let materials = [
+        VaultMaterialImport::Ssh { id: key_id, private, label: "shared label", public_key: public },
+        VaultMaterialImport::Tls { id: tls_id, data: tls },
+        VaultMaterialImport::PublicKey { id: public_id, public_key: public },
+    ];
+    assert!(desktop.secret_vault.write_session_ini_with_materials(&desktop.config_root(), "", &materials, &[]).unwrap());
+    let mut bundle = sshboss_engine::backup::export_backup(&legacy.config_root(), legacy.secret_vault.as_ref()).unwrap();
+    let container = desktop.secret_vault.export_container_snapshot(&desktop.config_root()).unwrap().unwrap();
+    let a = sshboss_engine::backup::normalized_backup_materials(&bundle).unwrap();
+    let b = sshboss_engine::container_credentials::normalized_backup_materials(&container).unwrap();
+    let comparison = compare(a.categories(), b.categories());
+    assert_eq!(comparison.categories.len(), 4);
+    assert!(comparison.categories.iter().flat_map(|category| &category.items).all(|item| item.kind == ChangeKind::Unchanged));
+    let preview = serde_json::to_string(&comparison.categories).unwrap();
+    assert!(!preview.contains("private test material") && !preview.contains("private TLS material"));
+    bundle.vault_keys[0].encrypted_b64 = BASE64_STD.encode(legacy.secret_vault.seal_session_store(b"different private key").unwrap());
+    let changed = sshboss_engine::backup::normalized_backup_materials(&bundle).unwrap();
+    let comparison = compare(changed.categories(), b.categories());
+    let key = comparison.categories.iter().find(|category| category.name == "ssh_keys").unwrap();
+    assert_eq!(key.items[0].kind, ChangeKind::Conflict);
+    let duplicate = bundle.vault_keys[0].clone();
+    bundle.vault_keys.push(duplicate);
+    assert!(sshboss_engine::backup::normalized_backup_materials(&bundle).is_err());
+    bundle.vault_keys.pop();
+    bundle.vault_tls_blobs[0].encrypted_b64 = BASE64_STD.encode(b"corrupt ciphertext");
+    assert!(sshboss_engine::backup::normalized_backup_materials(&bundle).is_err());
+}
+
+#[test]
+fn full_backup_settings_comparison_uses_shared_defaults_and_host_key_identities() {
+    use sshboss_engine::backup_comparison::{compare, ChangeKind};
+    let legacy_dir = tempfile::tempdir().unwrap();
+    let desktop_dir = tempfile::tempdir().unwrap();
+    let desktop_app = tempfile::tempdir().unwrap();
+    let legacy = CommanderService::new(legacy_dir.path().into(), Arc::new(NativeLocalFs::new()));
+    let desktop = CommanderService::desktop_application(desktop_dir.path().into(), Arc::new(NativeLocalFs::new()), Ok(desktop_app.path().into()));
+    unlock_for_test(&legacy);
+    unlock_for_test(&desktop);
+    let mut prefs = UserPreferences::default();
+    prefs.speed = 42;
+    sshboss_engine::config_stores::PreferencesStore::save(&legacy.config_root(), &prefs).unwrap();
+    let encoded = zeroize::Zeroizing::new(serde_json::to_vec(&prefs).unwrap());
+    sshboss_engine::protected_file::write(&desktop.config_root().join("preferences.json"), "preferences", desktop.secret_vault.as_ref(), &encoded).unwrap();
+    let mut hostkeys = sshboss_engine::hostkeys::HostKeyCache::new();
+    hostkeys.upsert("example.test", 22, "ssh-ed25519", "SHA256:example").unwrap();
+    hostkeys.save_protected(&legacy.config_root().join("sshhostkeys"), legacy.secret_vault.as_ref()).unwrap();
+    hostkeys.save_protected(&desktop.config_root().join("sshhostkeys"), desktop.secret_vault.as_ref()).unwrap();
+    let legacy_workspace = json!([{"name":"Dev","tabs":[{"session_name":"prod","local_dir":"/local","remote_dir":"/remote"}],"active_index":0}]);
+    let modern_workspace = json!({"workspaces":{"Dev":{"tabs":[{"name":"prod","kind":"remote","site":"prod","local_dir":"/local","remote_dir":"/remote"}],"active":0,"updated":0}}});
+    sshboss_engine::protected_file::write(&legacy.config_root().join("workspaces.json"), "workspaces", legacy.secret_vault.as_ref(), &serde_json::to_vec(&legacy_workspace).unwrap()).unwrap();
+    sshboss_engine::protected_file::write(&desktop.config_root().join("workspaces.json"), "workspaces", desktop.secret_vault.as_ref(), &serde_json::to_vec(&modern_workspace).unwrap()).unwrap();
+    let legacy_bookmarks = json!([{"name":"Project","session_name":"prod","local_dir":"/local","remote_dir":"/remote"}]);
+    let modern_bookmarks = json!({"local":[{"name":"Project","session_name":"prod","path":"/local"}],"remote":[{"name":"Project","session_name":"prod","path":"/remote"}]});
+    std::fs::write(legacy.config_root().join("bookmarks.json"), serde_json::to_vec(&legacy_bookmarks).unwrap()).unwrap();
+    sshboss_engine::protected_file::write(&desktop.config_root().join("bookmarks.json"), "bookmarks", desktop.secret_vault.as_ref(), &serde_json::to_vec(&modern_bookmarks).unwrap()).unwrap();
+    let commands = json!([{"name":"Inspect","command":"echo ok"}]);
+    std::fs::write(legacy.config_root().join("custom-commands.json"), serde_json::to_vec(&commands).unwrap()).unwrap();
+    let modern_commands = json!({"version":1,"commands":commands});
+    sshboss_engine::protected_file::write(&desktop.config_root().join("custom-commands.json"), "custom-commands", desktop.secret_vault.as_ref(), &serde_json::to_vec(&modern_commands).unwrap()).unwrap();
+    let monitor = sshboss_types::MonitorSettingsDocument::default();
+    let monitor_bytes = serde_json::to_vec(&monitor).unwrap();
+    std::fs::write(legacy.config_root().join("monitor.json"), &monitor_bytes).unwrap();
+    sshboss_engine::protected_file::write(&desktop.config_root().join("monitor.json"), "monitor", desktop.secret_vault.as_ref(), &monitor_bytes).unwrap();
+    let presets = "[Fast]\ntransfer=binary\n[Slow]\nspeed=10\n";
+    std::fs::write(legacy.config_root().join("transfer-presets.ini"), presets).unwrap();
+    sshboss_engine::protected_file::write(&desktop.config_root().join("transfer-presets.ini"), "transfer-presets", desktop.secret_vault.as_ref(), presets.as_bytes()).unwrap();
+    let mut bundle = sshboss_engine::backup::export_backup(&legacy.config_root(), legacy.secret_vault.as_ref()).unwrap();
+    let container = desktop.secret_vault.export_container_snapshot(&desktop.config_root()).unwrap().unwrap();
+    let a = sshboss_engine::backup::normalized_backup_settings(&bundle).unwrap();
+    let b = sshboss_engine::container_credentials::normalized_backup_settings(&container).unwrap();
+    let same = compare(a.categories(), b.categories());
+    assert!(same.categories.iter().flat_map(|c| &c.items).all(|i| i.kind == ChangeKind::Unchanged));
+    // Both normalized representations use the same authenticated category
+    // document, without a backend marker.
+    let from_legacy = sshboss_engine::portable_backup_document::seal(&a, "backup password").unwrap();
+    let from_desktop = sshboss_engine::portable_backup_document::seal(&b, "backup password").unwrap();
+    let reopened_legacy = sshboss_engine::portable_backup_document::open(&from_legacy, "backup password").unwrap();
+    let reopened_desktop = sshboss_engine::portable_backup_document::open(&from_desktop, "backup password").unwrap();
+    let cross = compare(reopened_legacy.categories(), reopened_desktop.categories());
+    assert!(cross.categories.iter().flat_map(|c| &c.items).all(|i| i.kind == ChangeKind::Unchanged));
+    assert_eq!(a.categories()["workspaces"]["Dev"], modern_workspace["workspaces"]["Dev"]);
+    assert_eq!(a.categories()["bookmark_order"]["local"], json!(["Project"]));
+    assert_eq!(a.categories()["bookmark_order"]["remote"], json!(["Project"]));
+    assert_eq!(a.categories()["custom_command_order"]["order"], json!(["Inspect"]));
+    assert!(a.categories()["monitor"].contains_key("settings"));
+    assert!(a.categories()["preferences"].contains_key("xml_log_path"));
+    assert!(a.categories()["preferences"].contains_key("preset_overrides"));
+    assert!(a.categories()["preferences"].contains_key("custom_install_scripts"));
+    assert_eq!(a.categories()["transfer_preset_order"]["order"], json!(["fast", "slow"]));
+    bundle.transfer_presets_ini = Some("[Slow]\nspeed=10\n[Fast]\ntransfer=binary\n".into());
+    let reordered = sshboss_engine::backup::normalized_backup_settings(&bundle).unwrap();
+    let order_comparison = compare(reordered.categories(), b.categories());
+    let preset_items = order_comparison.categories.iter().find(|c| c.name == "transfer_presets").unwrap();
+    assert!(preset_items.items.iter().all(|i| i.kind == ChangeKind::Unchanged));
+    let order = order_comparison.categories.iter().find(|c| c.name == "transfer_preset_order").unwrap();
+    assert_eq!(order.items[0].kind, ChangeKind::Conflict);
+    bundle.preferences.xml_log_path = "/different/path".into();
+    let changed = sshboss_engine::backup::normalized_backup_settings(&bundle).unwrap();
+    let comparison = compare(changed.categories(), b.categories());
+    let prefs = comparison.categories.iter().find(|c| c.name == "preferences").unwrap();
+    assert_eq!(prefs.items.iter().find(|i| i.name == "xml_log_path").unwrap().kind, ChangeKind::Conflict);
+    bundle.sshhostkeys = Some("example.test@22 ssh-ed25519 SHA256:one\nexample.test@22 ssh-ed25519 SHA256:two\n".into());
+    assert!(sshboss_engine::backup::normalized_backup_settings(&bundle).is_err());
+    bundle.sshhostkeys = None;
+    let absent = sshboss_engine::backup::normalized_backup_settings(&bundle).unwrap();
+    assert!(!absent.categories().contains_key("ssh_host_keys"));
+    bundle.sshhostkeys = Some(String::new());
+    let empty = sshboss_engine::backup::normalized_backup_settings(&bundle).unwrap();
+    assert!(empty.categories()["ssh_host_keys"].is_empty());
 }

@@ -354,7 +354,7 @@ mod smoke_impl {
         let entries = fs::read_dir(dir).ok()?;
         for entry in entries.flatten() {
             let p = entry.path();
-            if p.extension().and_then(|s| s.to_str()) == Some("sshbossbak") && p.is_file() {
+            if p.extension().and_then(|s| s.to_str()) == Some("sshboss") && p.is_file() {
                 return Some(p);
             }
         }
@@ -555,7 +555,7 @@ mod smoke_impl {
         })?;
         *observed_backup = Some(backup.clone());
         let data = fs::read(&backup).map_err(|e| format!("read backup {}: {e}", backup.display()))?;
-        if !data.starts_with(b"SSHBBKC1")
+        if !data.starts_with(b"sshboss-")
             || data
                 .windows(b"site-secret-smoke".len())
                 .any(|w| w == b"site-secret-smoke")

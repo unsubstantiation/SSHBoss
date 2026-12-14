@@ -2,7 +2,7 @@
 //! and `workspaces.json`) shared by HTTP and Tauri hosts.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use sshboss_platform::write_private_file_atomic;
 use sshboss_proto::remote_desktop::{
@@ -11,6 +11,45 @@ use sshboss_proto::remote_desktop::{
 use sshboss_types::{BookmarkEntry, UserPreferences, WorkspaceSnapshot};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
+
+/// Validate and resolve the XML action-log destination before publishing preferences.
+pub fn resolve_xml_log_path(config_root: &Path, prefs: &UserPreferences) -> Result<Option<PathBuf>, String> {
+        if !prefs.xml_log_enabled {
+            return Ok(None);
+        }
+        let raw = prefs.xml_log_path.trim();
+        if raw.is_empty() {
+            return Ok(Some(config_root.join("session-actions.xml")));
+        }
+        if raw.chars().any(char::is_control) {
+            return Err("XML log path must not contain control characters.".to_string());
+        }
+        let candidate = Path::new(raw);
+        if candidate
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err("XML log path must not contain '..' parent traversal.".to_string());
+        }
+        let resolved = if candidate.is_absolute() {
+            candidate.to_path_buf()
+        } else {
+            config_root.join(candidate)
+        };
+        let ext_ok = resolved
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("xml"));
+        if !ext_ok {
+            return Err("XML log file path must end with '.xml'.".to_string());
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(&resolved) {
+            if meta.file_type().is_symlink() || meta.is_dir() {
+                return Err("XML log path must be a regular file, not a directory or symlink.".to_string());
+            }
+        }
+        Ok(Some(resolved))
+     }
 
 /// Upper bound on a customized remote installer script stored in preferences or
 /// submitted for execution.

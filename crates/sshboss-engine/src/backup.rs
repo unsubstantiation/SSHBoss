@@ -81,7 +81,7 @@ fn validate_portable_session_material(ini: &str) -> Result<(), String> {
         if let Some(raw) = site.extra_fields.get("tunnel_prior_hops") {
             for path in crate::jump_keys::jump_keyfiles(raw)? {
                 if !path.starts_with("vaultkey://") {
-                    return Err(format!("Cannot export full backup: session '{}' has an external preceding-jump key. Move the key into the vault first.", site.name));
+                    return Err(format!("Cannot export portable backup: session '{}' has an external preceding-jump key. Move the key into the vault first.", site.name));
                 }
             }
         }
@@ -96,26 +96,18 @@ fn validate_portable_session_material(ini: &str) -> Result<(), String> {
             ("client key", site.extra_fields.get("tls_certificate_key_file").map(String::as_str), "vaulttls://"),
         ] {
             if value.is_some_and(|v| !v.trim().is_empty() && !v.starts_with(prefix)) {
-                return Err(format!("Cannot export full backup: session '{}' has an external {field}. Use key/session export or move the material into the vault first.", site.name));
+                return Err(format!("Cannot export portable backup: session '{}' has an external {field}. Move the material into the vault first.", site.name));
             }
         }
         if let Some(pins) = site.extra_fields.get("pinned_public_key") {
             for pin in pins.split(';').map(str::trim).filter(|s| !s.is_empty()) {
-                let body = pin.strip_prefix("sha256//").or_else(|| pin.strip_prefix("SHA256//"))
-                    .or_else(|| pin.strip_prefix("sha256:")).or_else(|| pin.strip_prefix("SHA256:"));
-                let is_hex = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
-                let is_base64 = |s: &str| BASE64.decode(s).or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(s)).is_ok_and(|b| b.len() == 32);
-                let inline = match body {
-                    Some(body) => is_hex(body) || is_base64(body),
-                    None => !Path::new(&sshboss_platform::terminal::expand_tilde(pin)).is_file() && (is_hex(pin) || is_base64(pin)),
-                };
-                if !inline {
-                    return Err(format!("Cannot export full backup: session '{}' has a file-based or invalid public-key pin. Use key/session export first.", site.name));
+                if !crate::portable_session_validation::is_inline_pinned_public_key_token(pin) {
+                    return Err(format!("Cannot export portable backup: session '{}' has a file-based or invalid public-key pin. Configure an inline pin or managed material first.", site.name));
                 }
             }
         }
         if site.extra_fields.get("ca_certificate_dir").is_some_and(|v| !v.trim().is_empty()) {
-            return Err(format!("Cannot export full backup: session '{}' has an external CA certificate directory. Use key/session export first.", site.name));
+            return Err(format!("Cannot export portable backup: session '{}' has an external CA certificate directory. Move the certificates into managed material first.", site.name));
         }
     }
     Ok(())
@@ -427,6 +419,18 @@ pub fn export_backup(
     config_dir: &Path,
     vault: &dyn SecretVault,
 ) -> Result<BackupBundle, String> {
+    capture_legacy_backup(config_dir, vault, None, false)
+}
+
+// Capture a private legacy baseline. When session names are supplied, filter
+// before portable-path validation: an unselected session must not prevent an
+// otherwise valid selective export. This never writes the source store.
+fn capture_legacy_backup(
+    config_dir: &Path,
+    vault: &dyn SecretVault,
+    selected_names: Option<&[String]>,
+    allow_external_material: bool,
+) -> Result<BackupBundle, String> {
     if !vault.supports_legacy_full_backup() {
         return Err("Full backup is not yet supported by this vault; use key/session export instead.".into());
     }
@@ -439,10 +443,37 @@ pub fn export_backup(
     let vault_keys = collect_vault_keys(config_dir, vault)?;
     let vault_public_keys = collect_public_only_keys(config_dir, &vault_keys)?;
     let vault_tls_blobs = collect_vault_tls_blobs(config_dir, vault)?;
-    let sessions_ini = SessionStore::read_ini_text(config_dir, vault)?
+    let mut sessions_ini = SessionStore::read_ini_text(config_dir, vault)?
         .map(|s| normalize_to_lf(&s))
         .unwrap_or_default();
-    validate_portable_session_material(&sessions_ini)?;
+    // Apply the same portable session normalization even if an older store
+    // was introduced after unlock. Re-encode with the source key so secrets
+    // stay readable and preserve the original INI if nothing changed.
+    let master = vault.load_master_key(config_dir).map_err(|e| e.to_string())?
+        .map(|raw| sshboss_crypto::SessionMasterKey::from_array(*raw));
+    let mut store = SessionStore::parse_ini(&sessions_ini, master.as_ref())?;
+    let mut modified = store.strip_remote_local_folders();
+    if let Some(names) = selected_names {
+        let mut selected = BTreeSet::new();
+        for name in names {
+            let identity = name.to_ascii_lowercase();
+            if !selected.insert(identity.clone()) { return Err("A session was selected more than once.".into()); }
+            if !store.sites().iter().any(|site| site.name.eq_ignore_ascii_case(name)) {
+                return Err("A selected session no longer exists.".into());
+            }
+        }
+        let remove: Vec<String> = store.sites().iter()
+            .filter(|site| !selected.contains(&site.name.to_ascii_lowercase()))
+            .map(|site| site.name.clone()).collect();
+        for name in remove { modified |= store.remove(&name); }
+    }
+    if modified {
+        if store.sites().iter().any(|site| site.setting_error.is_some()) {
+            return Err("Cannot normalize saved sessions while a session has invalid settings.".into());
+        }
+        sessions_ini = normalize_to_lf(&store.serialize_ini(master.as_ref())?);
+    }
+    if !allow_external_material { validate_portable_session_material(&sessions_ini)?; }
     validate_key_references(&sessions_ini, &vault_keys)?;
     validate_public_key_references(&sessions_ini, &vault_keys, &vault_public_keys)?;
     validate_tls_references(&sessions_ini, &vault_tls_blobs)?;
@@ -514,6 +545,524 @@ pub fn export_backup(
     };
     validate_additional_settings(&bundle)?;
     Ok(bundle)
+}
+
+/// Convert legacy full-backup sessions to the same logical comparison
+/// category used for container snapshots. No backup key or encrypted fields
+/// are exposed in the preview. Material and settings categories still need
+/// their own normalization and dependency validation before this is used for
+/// a restore.
+pub fn normalized_backup_sessions(bundle: &BackupBundle) -> Result<crate::backup_comparison::SecretSnapshot, String> {
+    if bundle.version != 1 { return Err("Unsupported backup version".into()); }
+    let raw = bundle.sessions_key_b64.as_ref().map(|value| {
+        BASE64.decode(value).map(zeroize::Zeroizing::new).map_err(|_| "Invalid backup session key".to_string())
+    }).transpose()?;
+    let key = raw.as_ref().map(|bytes| {
+        let array: [u8; 32] = bytes.as_slice().try_into().map_err(|_| "Invalid backup session key length".to_string())?;
+        Ok::<_, String>(sshboss_crypto::SessionMasterKey::from_array(array))
+    }).transpose()?;
+    crate::backup_comparison::normalized_session_ini(&bundle.sessions_ini, key.as_ref())
+}
+
+/// Normalize legacy sessions and managed key material to the same comparison
+/// categories as a container snapshot. Ciphertext is opened with the backup's
+/// source key only in zeroizing buffers; the resulting snapshot scrubs itself.
+/// This does not yet normalize settings or authorize a restore.
+pub fn normalized_backup_materials(bundle: &BackupBundle) -> Result<crate::backup_comparison::SecretSnapshot, String> {
+    let mut snapshot = normalized_backup_sessions(bundle)?;
+    validate_key_references(&bundle.sessions_ini, &bundle.vault_keys)?;
+    validate_public_key_references(&bundle.sessions_ini, &bundle.vault_keys, &bundle.vault_public_keys)?;
+    validate_tls_references(&bundle.sessions_ini, &bundle.vault_tls_blobs)?;
+    if bundle.vault_keys.len() > KEY_COUNT_LIMIT || bundle.vault_public_keys.len() > KEY_COUNT_LIMIT || bundle.vault_tls_blobs.len() > KEY_COUNT_LIMIT {
+        return Err("Too many vault materials in backup.".into());
+    }
+    for category in ["ssh_keys", "public_keys", "tls_material"] { snapshot.include_category(category); }
+    let source = bundle.sessions_key_b64.as_ref().map(|encoded| {
+        BASE64.decode(encoded).map(zeroize::Zeroizing::new).map_err(|_| "Invalid source master key".to_string())
+    }).transpose()?;
+    let key = source.as_ref().map(|bytes| <&[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| "Invalid source master key length".to_string())).transpose()?;
+    let mut private_ids = BTreeSet::new();
+    for item in &bundle.vault_keys {
+        if !valid_key_id(&item.id) || !private_ids.insert(item.id.to_ascii_lowercase()) {
+            return Err("Invalid or duplicate vault SSH key identifier in backup.".into());
+        }
+        if item.encrypted_b64.len() > (KEY_BLOB_LIMIT + 2) / 3 * 4 { return Err("Backup SSH key is too large.".into()); }
+        let ciphertext = BASE64.decode(&item.encrypted_b64).map_err(|_| "Invalid backup SSH key encoding")?;
+        let master = key.ok_or("Backup has SSH keys but no source master key")?;
+        let plaintext = sshboss_platform::password_vault::open_blob_with_master_key(&ciphertext, master).map_err(|e| format!("Cannot decrypt backup SSH key: {e}"))?;
+        if plaintext.is_empty() || plaintext.len() > KEY_LIMIT { return Err("Invalid backup SSH key size.".into()); }
+        let decode_text = |encoded: &Option<String>, limit: usize| -> Result<String, String> {
+            let Some(encoded) = encoded else { return Ok(String::new()) };
+            if encoded.len() > (limit + 2) / 3 * 4 { return Err("Backup key metadata is too large.".into()); }
+            let bytes = zeroize::Zeroizing::new(BASE64.decode(encoded).map_err(|_| "Invalid backup key metadata")?);
+            if bytes.len() > limit { return Err("Backup key metadata is too large.".into()); }
+            std::str::from_utf8(&bytes).map(str::to_owned).map_err(|_| "Backup key metadata is not UTF-8".into())
+        };
+        let label = decode_text(&item.label_b64, LABEL_LIMIT)?;
+        let public = decode_text(&item.public_b64, PUBLIC_LIMIT)?;
+        let mut value = serde_json::Map::new();
+        value.insert("private_b64".into(), serde_json::Value::String(BASE64.encode(&*plaintext)));
+        value.insert("label".into(), serde_json::Value::String(label));
+        value.insert("public_key".into(), serde_json::Value::String(public));
+        snapshot.insert_material("ssh_keys", &item.id, serde_json::Value::Object(value))?;
+    }
+    for item in &bundle.vault_public_keys {
+        if !valid_key_id(&item.id) || private_ids.contains(&item.id.to_ascii_lowercase()) {
+            return Err("Invalid or conflicting backup public key identifier.".into());
+        }
+        if item.public_b64.len() > (PUBLIC_LIMIT + 2) / 3 * 4 { return Err("Backup public key is too large.".into()); }
+        let bytes = zeroize::Zeroizing::new(BASE64.decode(&item.public_b64).map_err(|_| "Invalid backup public key encoding")?);
+        if bytes.is_empty() || bytes.len() > PUBLIC_LIMIT { return Err("Invalid backup public key size.".into()); }
+        let text = std::str::from_utf8(&bytes).map_err(|_| "Backup public key is not UTF-8")?.to_owned();
+        snapshot.insert_material("public_keys", &item.id, serde_json::Value::String(text))?;
+    }
+    for item in &bundle.vault_tls_blobs {
+        if !valid_key_id(&item.id) { return Err("Invalid backup TLS identifier.".into()); }
+        if item.encrypted_b64.len() > (TLS_BLOB_LIMIT + 2) / 3 * 4 { return Err("Backup TLS material is too large.".into()); }
+        let ciphertext = BASE64.decode(&item.encrypted_b64).map_err(|_| "Invalid backup TLS encoding")?;
+        let master = key.ok_or("Backup has TLS material but no source master key")?;
+        let plaintext = sshboss_platform::password_vault::open_blob_with_master_key(&ciphertext, master).map_err(|e| format!("Cannot decrypt backup TLS material: {e}"))?;
+        if plaintext.is_empty() || plaintext.len() > TLS_LIMIT { return Err("Invalid backup TLS material size.".into()); }
+        snapshot.insert_material("tls_material", &item.id, serde_json::Value::String(BASE64.encode(&*plaintext)))?;
+    }
+    Ok(snapshot)
+}
+
+/// Normalize legacy sessions, managed materials, settings and historical
+/// account/explorer data into the shared category representation.
+pub fn normalized_backup_settings(bundle: &BackupBundle) -> Result<crate::backup_comparison::SecretSnapshot, String> {
+    let mut snapshot = normalized_backup_materials(bundle)?;
+    if let Some(text) = &bundle.accounts_ini { crate::backup_comparison::add_legacy_accounts(&mut snapshot, text)?; }
+    if let Some(text) = &bundle.explorer_commands_json {
+        let mut value = serde_json::from_str(text).map_err(|_| "Invalid backup explorer commands")?;
+        let result = crate::backup_comparison::add_explorer_commands(&mut snapshot, &value);
+        crate::backup_comparison::scrub_json(&mut value);
+        result?;
+    }
+    crate::config_stores::sanitize_custom_install_scripts_map(&bundle.preferences.custom_install_scripts)?;
+    crate::backup_comparison::add_preferences(&mut snapshot, &bundle.preferences)?;
+    let workspace_value = match &bundle.commander_workspaces {
+        Some(value) => value.clone(),
+        None => serde_json::to_value(&bundle.workspaces).map_err(|_| "Invalid backup workspaces")?,
+    };
+    crate::backup_comparison::add_workspaces(&mut snapshot, &workspace_value)?;
+    let bookmark_value = match &bundle.commander_bookmarks {
+        Some(value) => value.clone(),
+        None => serde_json::to_value(&bundle.bookmarks).map_err(|_| "Invalid backup bookmarks")?,
+    };
+    crate::backup_comparison::add_bookmarks(&mut snapshot, &bookmark_value)?;
+    if let Some(text) = &bundle.custom_commands_json {
+        let value = serde_json::from_str(text).map_err(|_| "Invalid backup custom commands")?;
+        crate::backup_comparison::add_custom_commands(&mut snapshot, &value)?;
+    }
+    if let Some(text) = &bundle.monitor_json {
+        let document = serde_json::from_str(text).map_err(|_| "Invalid backup monitor settings")?;
+        crate::backup_comparison::add_monitor(&mut snapshot, document)?;
+    }
+    if let Some(host_keys) = &bundle.sshhostkeys {
+        crate::backup_comparison::add_host_keys(&mut snapshot, host_keys)?;
+    }
+    if let Some(presets) = &bundle.transfer_presets_ini {
+        crate::backup_comparison::add_transfer_presets(&mut snapshot, presets)?;
+    }
+    Ok(snapshot)
+}
+
+/// A desired set of legacy material files. Contents are encrypted key/TLS
+/// blobs or public metadata; ownership is zeroized on drop. This is only a
+/// preparation primitive: the caller must enumerate destination-only files,
+/// journal every create/update/delete, and publish all categories atomically.
+pub struct PreparedLegacyMaterials {
+    pub files: std::collections::BTreeMap<String, zeroize::Zeroizing<Vec<u8>>>,
+}
+
+/// Convert complete resolved material categories into destination-vault blobs.
+/// No filesystem changes occur. Never use this without writer exclusion and
+/// journal-backed publication of every affected path.
+pub fn prepare_resolved_legacy_materials(
+    resolved: &crate::backup_comparison::SecretSnapshot,
+    vault: &dyn SecretVault,
+) -> Result<PreparedLegacyMaterials, String> {
+    prepare_resolved_legacy_materials_inner(resolved, None, vault)
+}
+
+fn prepare_resolved_legacy_materials_inner(
+    resolved: &crate::backup_comparison::SecretSnapshot,
+    current: Option<&crate::backup_comparison::SecretSnapshot>,
+    vault: &dyn SecretVault,
+) -> Result<PreparedLegacyMaterials, String> {
+    let categories = resolved.categories();
+    for category in ["sessions", "ssh_keys", "public_keys", "tls_material"] {
+        if !categories.contains_key(category) { return Err("Complete resolved sessions and material categories are required.".into()); }
+    }
+    if !vault.protects_session_store() { return Err("An unlocked password vault is required.".into()); }
+    if let Some(current) = current {
+        crate::backup_comparison::validate_resolved_with_current(resolved, current)?;
+    } else {
+        crate::backup_comparison::validate_resolved_material_references(categories)?;
+    }
+    let mut files = std::collections::BTreeMap::new();
+    for (id, value) in &categories["ssh_keys"] {
+        let field = |name: &str| value.get(name).and_then(serde_json::Value::as_str).ok_or("Invalid resolved SSH key");
+        let private = zeroize::Zeroizing::new(BASE64.decode(field("private_b64")?).map_err(|_| "Invalid resolved SSH key encoding")?);
+        let encrypted = vault.seal_session_store(&private).map_err(|e| e.to_string())?;
+        files.insert(format!("keys/{id}.key.vault"), zeroize::Zeroizing::new(encrypted));
+        for (suffix, value) in [("label", field("label")?), ("pub", field("public_key")?)] {
+            if !value.is_empty() { files.insert(format!("keys/{id}.{suffix}"), zeroize::Zeroizing::new(value.as_bytes().to_vec())); }
+        }
+    }
+    for (id, value) in &categories["public_keys"] {
+        let text = value.as_str().ok_or("Invalid resolved public key")?;
+        files.insert(format!("keys/{id}.pub"), zeroize::Zeroizing::new(text.as_bytes().to_vec()));
+    }
+    for (id, value) in &categories["tls_material"] {
+        let text = value.as_str().ok_or("Invalid resolved TLS material")?;
+        let plaintext = zeroize::Zeroizing::new(BASE64.decode(text).map_err(|_| "Invalid resolved TLS encoding")?);
+        let encrypted = vault.seal_session_store(&plaintext).map_err(|e| e.to_string())?;
+        files.insert(format!("keys/{id}.tls.vault"), zeroize::Zeroizing::new(encrypted));
+    }
+    Ok(PreparedLegacyMaterials { files })
+}
+
+struct CurrentBackup(BackupBundle);
+impl Drop for CurrentBackup {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.0.sessions_ini.zeroize();
+        self.0.sessions_key_b64.zeroize();
+        self.0.accounts_ini.zeroize();
+        self.0.sshhostkeys.zeroize();
+        self.0.explorer_commands_json.zeroize();
+        self.0.custom_commands_json.zeroize();
+        self.0.monitor_json.zeroize();
+        self.0.transfer_presets_ini.zeroize();
+        for key in &mut self.0.vault_keys {
+            key.encrypted_b64.zeroize(); key.label_b64.zeroize(); key.public_b64.zeroize();
+        }
+        for key in &mut self.0.vault_public_keys { key.public_b64.zeroize(); }
+        for key in &mut self.0.vault_tls_blobs { key.encrypted_b64.zeroize(); }
+        for (_, mut script) in std::mem::take(&mut self.0.preferences.custom_install_scripts) { script.zeroize(); }
+        if let Some(value) = &mut self.0.commander_workspaces { crate::backup_comparison::scrub_json(value); }
+        if let Some(value) = &mut self.0.commander_bookmarks { crate::backup_comparison::scrub_json(value); }
+    }
+}
+
+/// Capture the legacy review state through the same normalization as export.
+pub fn normalized_live_backup(config_dir: &Path, vault: &dyn SecretVault) -> Result<crate::backup_comparison::SecretSnapshot, String> {
+    let current = CurrentBackup(capture_legacy_backup(config_dir, vault, None, true)?);
+    normalized_backup_settings(&current.0)
+}
+
+/// Capture the same secret-bearing comparison baseline for every vault backend.
+/// Callers must exclude configuration writers for the entire capture. The
+/// desktop adapter strips device-local operational state before normalization;
+/// legacy normalization reads the equivalent persistent stores.
+pub fn portable_review_baseline(config_dir: &Path, vault: &dyn SecretVault) -> Result<crate::backup_comparison::SecretSnapshot, String> {
+    if vault.load_master_key(config_dir).map_err(|e| e.to_string())?.is_none() {
+        return Err("Unlock the local vault to use backups.".into());
+    }
+    if vault.supports_session_material_transactions() {
+        let bytes = vault.export_container_snapshot(config_dir).map_err(|e| e.to_string())?
+            .ok_or("Container backup is unavailable")?;
+        crate::container_credentials::normalized_backup_settings(&bytes)
+    } else {
+        normalized_live_backup(config_dir, vault)
+    }
+}
+
+/// Build either full or session-filtered encrypted backups with a common
+/// document and envelope. `None` selects a complete backup; `Some` supplies
+/// selected session names and whether to include all vault SSH keys.
+/// The caller must hold writer exclusion while this reads configuration.
+pub fn export_portable_document(
+    config_dir: &Path,
+    vault: &dyn SecretVault,
+    password: &str,
+    selection: Option<(Option<&[String]>, bool)>,
+) -> Result<Vec<u8>, String> {
+    sshboss_platform::password_policy::validate_new_password(password).map_err(str::to_string)?;
+    let master = vault.load_master_key(config_dir).map_err(|e| e.to_string())?
+        .ok_or("Unlock the local vault before exporting a backup.")?;
+    let names = selection.and_then(|(names, _)| names);
+    let baseline = if vault.supports_session_material_transactions() {
+        portable_review_baseline(config_dir, vault)?
+    } else {
+        let current = CurrentBackup(capture_legacy_backup(config_dir, vault, names, true)?);
+        normalized_backup_settings(&current.0)?
+    };
+    let key = sshboss_crypto::SessionMasterKey::from_array(*master);
+    let baseline = crate::backup_comparison::stage_external_session_files(&baseline, names, &key)?;
+    let snapshot = match selection {
+        None => crate::backup_comparison::complete_supported_full_backup(baseline)?,
+        Some((names, include_vault_keys)) => crate::backup_comparison::select_sessions_for_backup(&baseline, names, include_vault_keys)?,
+    };
+    crate::portable_backup_document::seal(&snapshot, password)
+}
+
+/// Secret-free review result; the revision authenticates the exact incoming
+/// document and complete destination baseline with the local vault key.
+#[derive(Serialize)]
+pub struct PortableBackupReview {
+    pub revision: String,
+    pub categories: Vec<crate::backup_comparison::CategoryPreview>,
+}
+
+/// Authenticate a portable document and compare it with the current backend.
+/// Caller excludes all configuration writers while the baseline is captured.
+pub fn review_portable_document(config_dir: &Path, vault: &dyn SecretVault, bytes: &[u8], password: &str) -> Result<PortableBackupReview, String> {
+    let master = vault.load_master_key(config_dir).map_err(|e| e.to_string())?
+        .ok_or("Unlock the local vault to review backups.")?;
+    let incoming = crate::portable_backup_document::open(bytes, password)?;
+    let current = portable_review_baseline(config_dir, vault)?;
+    let key = sshboss_crypto::SessionMasterKey::from_array(*master);
+    let revision = crate::backup_comparison::review_revision(&current, &incoming, &key)?;
+    let categories = crate::backup_comparison::compare(current.categories(), incoming.categories()).categories;
+    Ok(PortableBackupReview { revision, categories })
+}
+
+/// An explicit, secret-free decision file based on a previously shown review.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortableBackupDecisions {
+    pub revision: String,
+    pub choices: std::collections::BTreeMap<String, crate::backup_comparison::CategoryChoice>,
+}
+
+/// Restore a reviewed document for standalone callers that hold the matching
+/// configuration lock and have stopped local activity. Container publication
+/// rechecks the revision under its own mutex; legacy publication uses its undo
+/// journal and rechecks the captured baseline while the lock is held.
+pub fn publish_reviewed_portable_document(
+    config_dir: &Path,
+    vault: &dyn SecretVault,
+    bytes: &[u8],
+    password: &str,
+    decisions: &PortableBackupDecisions,
+    lock: &sshboss_platform::ConfigDirectoryLock,
+) -> Result<(), String> {
+    if !lock.covers_directory(config_dir) { return Err("The matching configuration lock is required.".into()); }
+    let master = vault.load_master_key(config_dir).map_err(|e| e.to_string())?
+        .ok_or("Unlock the local vault before restoring a backup.")?;
+    let incoming = crate::portable_backup_document::open(bytes, password)?;
+    let current = portable_review_baseline(config_dir, vault)?;
+    let key = sshboss_crypto::SessionMasterKey::from_array(*master);
+    let resolved = crate::backup_comparison::resolve_reviewed(&current, &incoming, &key, &decisions.revision, &decisions.choices)?;
+    let preferences = crate::backup_comparison::encode_resolved_preferences(&resolved)?.ok_or("Resolved preferences are missing.")?;
+    let mut preferences: sshboss_types::UserPreferences = serde_json::from_slice(&preferences).map_err(|_| "Invalid resolved preferences")?;
+    let path_result = crate::config_stores::resolve_xml_log_path(config_dir, &preferences);
+    use zeroize::Zeroize;
+    for script in preferences.custom_install_scripts.values_mut() { script.zeroize(); }
+    path_result?;
+    if vault.supports_session_material_transactions() {
+        let incoming = crate::portable_backup_document::encode(&incoming)?;
+        let choices = zeroize::Zeroizing::new(serde_json::to_vec(&decisions.choices).map_err(|_| "Invalid backup choices")?);
+        match vault.publish_portable_restore(config_dir, &incoming, &decisions.revision, &choices) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err("Portable restore is unavailable.".into()),
+            Err(error) => {
+                let _ = vault.lock();
+                Err(format!("Restore could not be confirmed: {error}. The vault was locked; unlock and inspect it before retrying."))
+            }
+        }
+    } else {
+        publish_resolved_core_legacy(config_dir, &current, &resolved, vault, lock)
+    }
+}
+
+const RECONNECT_HEADER: &[u8] = b"SSHBOSS-RECONNECT-VAULT-1\n";
+const RECONNECT_CONTEXT: &[u8] = b"SSHBoss reconnect state v1\n";
+
+/// Prepare a filtered local reconnect record without publishing it. Only
+/// intentions belonging to changed/removed sessions are removed.
+fn prepare_reconnect_update(
+    root: &Path,
+    vault: &dyn SecretVault,
+    current: &crate::backup_comparison::SecretSnapshot,
+    resolved: &crate::backup_comparison::SecretSnapshot,
+) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, String> {
+    let old = current.categories().get("sessions").ok_or("Missing current sessions")?;
+    let new = resolved.categories().get("sessions").ok_or("Missing resolved sessions")?;
+    let changed: BTreeSet<String> = old.iter().filter_map(|(id, value)| (new.get(id) != Some(value)).then_some(id.clone())).collect();
+    if changed.is_empty() { return Ok(None); }
+    let path = root.join("auto-reconnect.json");
+    let bytes = match vault.read_protected_file(&path, "auto-reconnect").map_err(|e| e.to_string())? {
+        sshboss_platform::ProtectedFileRead::Missing => return Ok(None),
+        sshboss_platform::ProtectedFileRead::Plaintext(bytes) => bytes,
+        sshboss_platform::ProtectedFileRead::Unhandled => {
+            use std::io::Read;
+            let metadata = match std::fs::symlink_metadata(&path) {
+                Ok(meta) if meta.file_type().is_file() && meta.len() <= 1024 * 1024 => meta,
+                Ok(_) => return Err("Invalid reconnect state file.".into()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(e.to_string()),
+            };
+            let _ = metadata;
+            let file = sshboss_platform::open_private_file_no_follow(&path).map_err(|e| e.to_string())?;
+            let mut data = zeroize::Zeroizing::new(Vec::new());
+            file.take(1024 * 1024 + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
+            if data.len() > 1024 * 1024 { return Err("Reconnect state is too large.".into()); }
+            if let Some(encrypted) = data.strip_prefix(RECONNECT_HEADER) {
+                let opened = vault.open_session_store(encrypted).map_err(|e| e.to_string())?;
+                let json = opened.strip_prefix(RECONNECT_CONTEXT).ok_or("Invalid reconnect state context")?;
+                zeroize::Zeroizing::new(json.to_vec())
+            } else { data }
+        }
+    };
+    let mut intentions: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| "Invalid reconnect state")?;
+    let Some(map) = intentions.as_object_mut() else { crate::backup_comparison::scrub_json(&mut intentions); return Err("Invalid reconnect state.".into()); };
+    let removed: Vec<String> = map.keys().filter(|name| changed.contains(&name.to_ascii_lowercase())).cloned().collect();
+    if removed.is_empty() { crate::backup_comparison::scrub_json(&mut intentions); return Ok(None); }
+    for name in removed { if let Some(mut value) = map.remove(&name) { crate::backup_comparison::scrub_json(&mut value); } }
+    let rendered = serde_json::to_vec(&intentions).map(zeroize::Zeroizing::new).map_err(|_| "Cannot encode reconnect state".to_string());
+    crate::backup_comparison::scrub_json(&mut intentions);
+    rendered.map(Some)
+}
+
+fn publish_reconnect_update(root: &Path, vault: &dyn SecretVault, bytes: &[u8]) -> Result<(), String> {
+    let path = root.join("auto-reconnect.json");
+    if vault.write_protected_file(&path, "auto-reconnect", bytes).map_err(|e| e.to_string())? { return Ok(()); }
+    let mut plaintext = zeroize::Zeroizing::new(RECONNECT_CONTEXT.to_vec());
+    plaintext.extend_from_slice(bytes);
+    let encrypted = vault.seal_session_store(&plaintext).map_err(|e| e.to_string())?;
+    let mut output = RECONNECT_HEADER.to_vec();
+    output.extend_from_slice(&encrypted);
+    sshboss_platform::write_private_file_atomic(&path, &output).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static FAIL_RESOLVED_AFTER_MATERIAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FAIL_RESOLVED_AFTER_ACCOUNTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Publish the supported resolved categories under the legacy undo journal.
+/// The caller must hold the configuration activity exclusion throughout a
+/// fresh, complete review-revision check and this entire operation. This is not
+/// a live import route: categories not yet supported here fail closed.
+pub fn publish_resolved_core_legacy(
+    config_dir: &Path,
+    expected_current: &crate::backup_comparison::SecretSnapshot,
+    resolved: &crate::backup_comparison::SecretSnapshot,
+    vault: &dyn SecretVault,
+    lock: &sshboss_platform::ConfigDirectoryLock,
+) -> Result<(), String> {
+    use crate::backup_comparison::{encode_resolved_bookmarks, encode_resolved_custom_commands, encode_resolved_host_keys, encode_resolved_monitor, encode_resolved_preferences, encode_resolved_transfer_presets, encode_resolved_workspaces};
+    const SUPPORTED: &[&str] = &["sessions", "ssh_keys", "public_keys", "tls_material", "preferences", "ssh_host_keys", "transfer_presets", "transfer_preset_order", "workspaces", "bookmarks", "bookmark_order", "custom_commands", "custom_command_order", "monitor", "accounts", "explorer_commands", "explorer_command_order"];
+    if !vault.supports_legacy_full_backup() || !lock.covers_directory(config_dir) {
+        return Err("The matching legacy vault and configuration lock are required.".into());
+    }
+    if resolved.categories().keys().any(|key| !SUPPORTED.contains(&key.as_str())) {
+        return Err("A resolved backup category is not supported by legacy publication yet.".into());
+    }
+    if crate::restore_journal::pending(config_dir)? { return Err("A previous restore requires recovery first.".into()); }
+    // Re-read under the caller's exclusive activity permit before preparing or
+    // changing any target. Categories not yet normalized cannot be restored.
+    let fresh = normalized_live_backup(config_dir, vault)?;
+    if fresh.categories() != expected_current.categories() {
+        return Err("The destination changed; review the differences again.".into());
+    }
+    let reconnect = prepare_reconnect_update(config_dir, vault, &fresh, resolved)?;
+    let master = vault.load_master_key(config_dir).map_err(|e| e.to_string())?.ok_or("Unlock the local vault before restoring.")?;
+    let session_key = sshboss_crypto::SessionMasterKey::from_array(*master);
+    let sessions = crate::portable_session_validation::encode_resolved_sessions_with_current(resolved, &fresh, &session_key)?;
+    let materials = prepare_resolved_legacy_materials_inner(resolved, Some(&fresh), vault)?;
+    let keys_changed = ["ssh_keys", "public_keys"].iter().any(|name| fresh.categories().get(*name) != resolved.categories().get(*name));
+    let tls_changed = fresh.categories().get("tls_material") != resolved.categories().get("tls_material");
+    let managed_for_change = |name: &str| {
+        if name.ends_with(".tls.vault") { tls_changed }
+        else { keys_changed }
+    };
+    let hostkeys = encode_resolved_host_keys(resolved)?;
+    let presets = encode_resolved_transfer_presets(resolved)?;
+    let preferences = encode_resolved_preferences(resolved)?;
+    let workspaces = encode_resolved_workspaces(resolved)?;
+    let bookmarks = encode_resolved_bookmarks(resolved)?;
+    let commands = encode_resolved_custom_commands(resolved)?;
+    let monitor = encode_resolved_monitor(resolved)?;
+    let accounts = crate::backup_comparison::encode_resolved_legacy_accounts(resolved)?;
+    let accounts_changed = fresh.categories().get("accounts") != resolved.categories().get("accounts");
+    let explorer = crate::backup_comparison::encode_resolved_explorer_commands(resolved)?;
+    let explorer_changed = ["explorer_commands", "explorer_command_order"].iter().any(|name| fresh.categories().get(*name) != resolved.categories().get(*name));
+    let key_dir = config_dir.join("keys");
+    let mut names = BTreeSet::new();
+    match std::fs::symlink_metadata(&key_dir) {
+        Ok(meta) if meta.file_type().is_dir() => {
+            for entry in std::fs::read_dir(&key_dir).map_err(|e| e.to_string())? {
+                let entry = entry.map_err(|e| e.to_string())?;
+                let name = entry.file_name().into_string().map_err(|_| "Invalid vault key filename")?;
+                let path = format!("keys/{name}");
+                if !crate::restore_journal::valid_key_name(&path) || !managed_for_change(&path) { continue; }
+                if path != path.to_ascii_lowercase() { return Err("A vault key filename is not canonical; resolve it before restore.".into()); }
+                if !entry.file_type().map_err(|e| e.to_string())?.is_file() { return Err("A vault material target is not a regular file.".into()); }
+                names.insert(path);
+            }
+        }
+        Ok(_) => return Err("Vault key path is not a directory.".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+        Err(error) => return Err(error.to_string()),
+    }
+    names.extend(materials.files.keys().filter(|name| managed_for_change(name)).cloned());
+    let names: Vec<String> = names.into_iter().collect();
+    crate::restore_journal::prepare(config_dir, vault, &names)?;
+    let result = (|| -> Result<(), String> {
+        if !names.is_empty() { sshboss_platform::create_private_dir(&key_dir).map_err(|e| e.to_string())?; }
+        for name in &names {
+            let path = config_dir.join(name);
+            if let Some(bytes) = materials.files.get(name) {
+                sshboss_platform::write_private_file_atomic(&path, bytes).map_err(|e| e.to_string())?;
+            } else {
+                match std::fs::remove_file(&path) {
+                    Ok(()) => {},
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+                    Err(error) => return Err(format!("Cannot remove obsolete material: {error}")),
+                }
+            }
+        }
+        if key_dir.exists() { sshboss_platform::sync_directory(&key_dir).map_err(|e| e.to_string())?; }
+        #[cfg(test)]
+        if FAIL_RESOLVED_AFTER_MATERIAL.with(|flag| flag.replace(false)) {
+            return Err("Injected failure after material publication".into());
+        }
+        if fresh.categories().get("sessions") != resolved.categories().get("sessions") {
+            SessionStore::write_ini_text(config_dir, vault, &sessions)?;
+        }
+        if let Some(value) = reconnect.as_ref() { publish_reconnect_update(config_dir, vault, value)?; }
+        if accounts_changed {
+            if let Some(value) = accounts.as_ref() {
+                sshboss_platform::write_private_file_atomic(&config_dir.join("accounts.ini"), value.as_bytes()).map_err(|e| e.to_string())?;
+            } else { remove_optional_restore_file(config_dir, "accounts.ini")?; }
+        }
+        if explorer_changed {
+            if let Some(value) = explorer.as_ref() {
+                sshboss_platform::write_private_file_atomic(&config_dir.join("explorer-commands.json"), value).map_err(|e| e.to_string())?;
+            } else { remove_optional_restore_file(config_dir, "explorer-commands.json")?; }
+        }
+        #[cfg(test)]
+        if FAIL_RESOLVED_AFTER_ACCOUNTS.with(|flag| flag.replace(false)) {
+            return Err("Injected failure after account publication".into());
+        }
+        if let Some(value) = hostkeys.as_ref() { crate::protected_file::write(&config_dir.join("sshhostkeys"), "ssh-host-keys", vault, value.as_bytes())?; }
+        if let Some(value) = workspaces.as_ref() { crate::protected_file::write(&config_dir.join("workspaces.json"), "workspaces", vault, value)?; }
+        for (name, value) in [("transfer-presets.ini", presets.as_ref().map(|v| v.as_bytes())), ("preferences.json", preferences.as_ref().map(|v| v.as_slice())), ("bookmarks.json", bookmarks.as_ref().map(|v| v.as_slice())), ("custom-commands.json", commands.as_ref().map(|v| v.as_slice())), ("monitor.json", monitor.as_ref().map(|v| v.as_slice()))] {
+            if let Some(value) = value { sshboss_platform::write_private_file_atomic(&config_dir.join(name), value).map_err(|e| e.to_string())?; }
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        return match crate::restore_journal::recover(config_dir, vault) {
+            Ok(true) => Err(format!("Restore failed and was rolled back: {error}")),
+            Ok(false) => Err(format!("Restore failed; its recovery journal disappeared: {error}")),
+            Err(recovery) => Err(format!("Restore failed: {error}. Recovery is required: {recovery}")),
+        };
+    }
+    if let Err(error) = crate::restore_journal::commit(config_dir, vault) {
+        return match crate::restore_journal::recover(config_dir, vault) {
+            Ok(true) => Err(format!("Restore commit failed and was rolled back: {error}")),
+            Ok(false) => Err(format!("Restore commit outcome is uncertain: {error}")),
+            Err(recovery) => Err(format!("Restore commit failed: {error}. Recovery is required: {recovery}")),
+        };
+    }
+    Ok(())
 }
 
 /// Serializes `bundle` to distribution-compatible pretty JSON with LF.
@@ -823,7 +1372,7 @@ fn prepare_restore_plan(
             return Err("Invalid sessions.key length in backup".to_string());
         }
         let source_key = sshboss_crypto::SessionMasterKey::from_array(raw.as_slice().try_into().unwrap());
-        let store = SessionStore::parse_ini(&bundle.sessions_ini, Some(&source_key))
+        let mut store = SessionStore::parse_ini(&bundle.sessions_ini, Some(&source_key))
             .map_err(|e| format!("Backup sessions.ini invalid with bundled key: {e}"))?;
         if store.sites().iter().any(|site| {
             site.password_error.is_some()
@@ -833,7 +1382,11 @@ fn prepare_restore_plan(
         }) {
             return Err("Backup contains secrets that cannot be decrypted with its key.".into());
         }
-        if &current_master[..] != raw.as_slice() {
+        let folders_changed = store.strip_remote_local_folders();
+        if folders_changed || &current_master[..] != raw.as_slice() {
+            if store.sites().iter().any(|site| site.setting_error.is_some()) {
+                return Err("Cannot normalize backup sessions with invalid settings.".into());
+            }
             let destination = sshboss_crypto::SessionMasterKey::from_array(*current_master);
             *restored_ini = normalize_to_lf(&store.serialize_ini(Some(&destination))?);
         }
@@ -843,8 +1396,15 @@ fn prepare_restore_plan(
                 .to_string(),
         );
     } else {
-        SessionStore::parse_ini(&bundle.sessions_ini, None)
+        let mut store = SessionStore::parse_ini(&bundle.sessions_ini, None)
             .map_err(|e| format!("Backup sessions.ini invalid: {e}"))?;
+        if store.strip_remote_local_folders() {
+            if store.sites().iter().any(|site| site.setting_error.is_some()) {
+                return Err("Cannot normalize backup sessions with invalid settings.".into());
+            }
+            let destination = sshboss_crypto::SessionMasterKey::from_array(*current_master);
+            *restored_ini = normalize_to_lf(&store.serialize_ini(Some(&destination))?);
+        }
     }
 
     let mut restored_keys = prepare_vault_key_restore(config_dir, bundle, vault)?;
@@ -985,100 +1545,29 @@ pub fn import_backup_transactional(
     Ok(())
 }
 
-const BACKUP_MAGIC: &[u8; 8] = b"SSHBBAK1";
 const BACKUP_MAX_BYTES: usize = 64 * 1024 * 1024;
-/// Legacy full backups accepted 6 to 3072 UTF-8 bytes. Keep these bounds
-/// for decryption; new exports additionally enforce the shared password policy.
-const BACKUP_PASSWORD_MIN_BYTES: usize = 6;
-const BACKUP_PASSWORD_MAX_BYTES: usize = 3072;
-
-/// Whether a password of `len` UTF-8 bytes is one the vault could have accepted.
-fn backup_password_bytes_ok(len: usize) -> bool {
-    (BACKUP_PASSWORD_MIN_BYTES..=BACKUP_PASSWORD_MAX_BYTES).contains(&len)
-}
-
-fn backup_key(password: &str, salt: &[u8]) -> Result<zeroize::Zeroizing<[u8; 32]>, String> {
-    if !backup_password_bytes_ok(password.len()) {
-        return Err(format!("Backup password must be {BACKUP_PASSWORD_MIN_BYTES} to {BACKUP_PASSWORD_MAX_BYTES} bytes."));
-    }
-    let params = argon2::Params::new(64 * 1024, 3, 1, Some(32)).map_err(|e| e.to_string())?;
-    let argon = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
-    let mut key = zeroize::Zeroizing::new([0u8; 32]);
-    argon.hash_password_into(password.as_bytes(), salt, &mut *key).map_err(|_| "Cannot derive backup key".to_string())?;
-    Ok(key)
-}
+const CONTAINER_BACKUP_LIMIT: usize = 16 * 1024 * 1024;
 
 /// Seal the complete portable bundle with an independent password.
 pub fn seal_backup(bundle: &BackupBundle, password: &str) -> Result<Vec<u8>, String> {
-    sshboss_platform::password_policy::validate_new_password(password).map_err(str::to_string)?;
-    use aes_gcm::aead::{Aead, KeyInit, Payload};
-    use rand::TryRng;
     let plaintext = zeroize::Zeroizing::new(serialize_backup(bundle)?);
-    if plaintext.len() > BACKUP_MAX_BYTES { return Err("Backup exceeds size limit".into()); }
-    let mut salt = [0u8; 16];
-    let mut nonce = [0u8; 12];
-    rand::rngs::SysRng.try_fill_bytes(&mut salt).map_err(|e| format!("Secure randomness unavailable: {e}"))?;
-    rand::rngs::SysRng.try_fill_bytes(&mut nonce).map_err(|e| format!("Secure randomness unavailable: {e}"))?;
-    let key = backup_key(password, &salt)?;
-    let cipher = aes_gcm::Aes256Gcm::new_from_slice(&*key).map_err(|_| "Invalid backup key")?;
-    let mut header = BACKUP_MAGIC.to_vec();
-    header.extend_from_slice(&salt);
-    header.extend_from_slice(&nonce);
-    let ciphertext = cipher.encrypt(nonce.as_slice().try_into().expect("AES-GCM nonce length"), Payload { msg: &plaintext, aad: &header })
-        .map_err(|_| "Could not encrypt backup".to_string())?;
-    header.extend_from_slice(&ciphertext);
-    Ok(header)
+    crate::portable_backup_envelope::seal(&plaintext, password, BACKUP_MAX_BYTES)
 }
 
 pub fn open_encrypted_backup(bytes: &[u8], password: &str) -> Result<BackupBundle, String> {
-    use aes_gcm::aead::{Aead, KeyInit, Payload};
-    const HEADER_LEN: usize = 8 + 16 + 12;
-    if bytes.len() < HEADER_LEN + 16 || bytes.len() > BACKUP_MAX_BYTES + HEADER_LEN + 16 || !bytes.starts_with(BACKUP_MAGIC) {
-        return Err("Not a valid encrypted SSHBoss backup.".into());
-    }
-    let key = backup_key(password, &bytes[8..24])?;
-    let cipher = aes_gcm::Aes256Gcm::new_from_slice(&*key).map_err(|_| "Invalid backup key")?;
-    let plaintext = zeroize::Zeroizing::new(cipher.decrypt((&bytes[24..36]).try_into().expect("AES-GCM nonce length"),
-        Payload { msg: &bytes[HEADER_LEN..], aad: &bytes[..HEADER_LEN] })
-        .map_err(|_| "Wrong backup password or corrupted backup".to_string())?);
+    let plaintext = crate::portable_backup_envelope::open(bytes, password, BACKUP_MAX_BYTES)?;
     deserialize_backup(&plaintext)
 }
 
-/// Portable desktop container backup. Its separate authenticated magic keeps it
-/// distinct from both the live vault and the legacy multi-file backup format.
-const CONTAINER_BACKUP_MAGIC: &[u8; 8] = b"SSHBBKC1";
-const CONTAINER_BACKUP_LIMIT: usize = 16 * 1024 * 1024;
-pub fn is_container_backup(bytes: &[u8]) -> bool { bytes.starts_with(CONTAINER_BACKUP_MAGIC) }
-
 pub fn seal_container_backup(snapshot: &[u8], password: &str) -> Result<Vec<u8>, String> {
     sshboss_platform::password_policy::validate_new_password(password).map_err(str::to_string)?;
-    use aes_gcm::aead::{Aead, KeyInit, Payload};
-    use rand::TryRng;
     if snapshot.len() > CONTAINER_BACKUP_LIMIT { return Err("Backup exceeds size limit".into()); }
     crate::container_credentials::validate_container_snapshot(snapshot)?;
-    let mut salt = [0u8; 16];
-    let mut nonce = [0u8; 12];
-    rand::rngs::SysRng.try_fill_bytes(&mut salt).map_err(|e| format!("Secure randomness unavailable: {e}"))?;
-    rand::rngs::SysRng.try_fill_bytes(&mut nonce).map_err(|e| format!("Secure randomness unavailable: {e}"))?;
-    let key = backup_key(password, &salt)?;
-    let cipher = aes_gcm::Aes256Gcm::new_from_slice(&*key).map_err(|_| "Invalid backup key")?;
-    let mut header = CONTAINER_BACKUP_MAGIC.to_vec();
-    header.extend_from_slice(&salt);
-    header.extend_from_slice(&nonce);
-    let ciphertext = cipher.encrypt(nonce.as_slice().try_into().expect("AES-GCM nonce length"), Payload { msg: snapshot, aad: &header }).map_err(|_| "Could not encrypt backup")?;
-    header.extend_from_slice(&ciphertext);
-    Ok(header)
+    crate::portable_backup_envelope::seal(snapshot, password, CONTAINER_BACKUP_LIMIT)
 }
 
 pub fn open_container_backup(bytes: &[u8], password: &str) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
-    use aes_gcm::aead::{Aead, KeyInit, Payload};
-    const HEADER: usize = 36;
-    if bytes.len() < HEADER + 16 || bytes.len() > CONTAINER_BACKUP_LIMIT + HEADER + 16 || !is_container_backup(bytes) {
-        return Err("Not a valid encrypted desktop container backup.".into());
-    }
-    let key = backup_key(password, &bytes[8..24])?;
-    let cipher = aes_gcm::Aes256Gcm::new_from_slice(&*key).map_err(|_| "Invalid backup key")?;
-    let plaintext = zeroize::Zeroizing::new(cipher.decrypt((&bytes[24..36]).try_into().expect("AES-GCM nonce length"), Payload { msg: &bytes[HEADER..], aad: &bytes[..HEADER] }).map_err(|_| "Wrong backup password or corrupted backup")?);
+    let plaintext = crate::portable_backup_envelope::open(bytes, password, CONTAINER_BACKUP_LIMIT)?;
     crate::container_credentials::validate_container_snapshot(&plaintext)?;
     Ok(plaintext)
 }
@@ -1189,6 +1678,153 @@ mod tests {
     use sshboss_platform::password_vault::PasswordSecretVault;
     use sshboss_platform::NativeSecretVault;
     use sshboss_types::ProtocolScheme;
+
+    #[test]
+    fn shared_portable_helpers_export_and_review_full_and_selective_documents() {
+        let source = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        let source_vault = PasswordSecretVault::new();
+        let target_vault = PasswordSecretVault::new();
+        source_vault.unlock_or_setup(source.path(), "source vault password", &NativeSecretVault::new()).unwrap();
+        target_vault.unlock_or_setup(target.path(), "target vault password", &NativeSecretVault::new()).unwrap();
+        let mut store = SessionStore::new();
+        let mut site = crate::session_store::StoredSite::new("site", ProtocolScheme::Sftp, "example.test");
+        site.password = Some("not-for-preview".into());
+        store.upsert(site);
+        store.save_to_dir(source.path(), &source_vault).unwrap();
+        let full = export_portable_document(source.path(), &source_vault, "backup password", None).unwrap();
+        let selected = export_portable_document(source.path(), &source_vault, "backup password", Some((Some(&["site".to_string()]), false))).unwrap();
+        let full_doc = crate::portable_backup_document::open(&full, "backup password").unwrap();
+        let selected_doc = crate::portable_backup_document::open(&selected, "backup password").unwrap();
+        assert_eq!(full_doc.categories()["sessions"], selected_doc.categories()["sessions"]);
+        assert!(full_doc.categories().contains_key("preferences"));
+        assert!(!selected_doc.categories().contains_key("preferences"));
+        let first = review_portable_document(target.path(), &target_vault, &selected, "backup password").unwrap();
+        let public = serde_json::to_string(&first).unwrap();
+        assert!(!public.contains("not-for-preview"));
+        assert!(public.contains("site"));
+        assert!(review_portable_document(target.path(), &target_vault, &selected, "wrong password").is_err());
+        let mut changed = SessionStore::new();
+        changed.upsert(crate::session_store::StoredSite::new("other", ProtocolScheme::Sftp, "other.test"));
+        changed.save_to_dir(target.path(), &target_vault).unwrap();
+        let second = review_portable_document(target.path(), &target_vault, &selected, "backup password").unwrap();
+        assert_ne!(first.revision, second.revision);
+        let lock = sshboss_platform::ConfigDirectoryLock::try_acquire(target.path()).unwrap();
+        let choices = second.categories.iter().filter(|c| c.included).map(|c| (c.name.clone(), crate::backup_comparison::CategoryChoice::Replace)).collect();
+        let stale = PortableBackupDecisions { revision: first.revision, choices };
+        assert!(publish_reviewed_portable_document(target.path(), &target_vault, &selected, "backup password", &stale, &lock).is_err());
+        assert!(SessionStore::load_from_dir(target.path(), &target_vault).unwrap().find("other").is_some());
+        let decisions = PortableBackupDecisions { revision: second.revision, choices: stale.choices };
+        publish_reviewed_portable_document(target.path(), &target_vault, &selected, "backup password", &decisions, &lock).unwrap();
+        assert_eq!(SessionStore::load_from_dir(target.path(), &target_vault).unwrap().find("site").unwrap().password.as_deref(), Some("not-for-preview"));
+        assert!(publish_reviewed_portable_document(target.path(), &target_vault, &selected, "backup password", &decisions, &lock).is_err());
+    }
+
+    #[test]
+    fn resolved_accounts_are_rolled_back_when_later_publication_fails() {
+        use crate::backup_comparison::{CategoryChoice, SecretSnapshot};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let vault = PasswordSecretVault::new();
+        vault.unlock_or_setup(root, "destination vault password", &NativeSecretVault::new()).unwrap();
+        let lock = sshboss_platform::ConfigDirectoryLock::try_acquire(root).unwrap();
+        std::fs::write(root.join("accounts.ini"), b"[Alice]\nhash=old\n").unwrap();
+        let current = normalized_live_backup(root, &vault).unwrap();
+        let mut incoming = SecretSnapshot::from_categories(std::collections::BTreeMap::new());
+        crate::backup_comparison::add_legacy_accounts(&mut incoming, "[Alice]\nhash=new\n").unwrap();
+        let preview = crate::backup_comparison::compare(current.categories(), incoming.categories());
+        let choices = std::collections::BTreeMap::from([("accounts".into(), CategoryChoice::Replace)]);
+        let resolved = crate::backup_comparison::resolve_secret(&current, &incoming, &preview, &choices).unwrap();
+        FAIL_RESOLVED_AFTER_ACCOUNTS.with(|flag| flag.set(true));
+        assert!(publish_resolved_core_legacy(root, &current, &resolved, &vault, &lock).is_err());
+        assert_eq!(std::fs::read(root.join("accounts.ini")).unwrap(), b"[Alice]\nhash=old\n");
+        assert!(!restore_recovery_required(root).unwrap());
+    }
+
+    #[test]
+    fn resolved_core_publication_rolls_back_replaced_material_on_failure() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let vault = PasswordSecretVault::new();
+        vault.unlock_or_setup(root, "destination vault password", &NativeSecretVault::new()).unwrap();
+        let lock = sshboss_platform::ConfigDirectoryLock::try_acquire(root).unwrap();
+        let old = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let new = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        std::fs::create_dir_all(root.join("keys")).unwrap();
+        let original = vault.seal_session_store(b"old private").unwrap();
+        let old_path = root.join(format!("keys/{old}.key.vault"));
+        std::fs::write(&old_path, &original).unwrap();
+        let current = normalized_backup_settings(&export_backup(root, &vault).unwrap()).unwrap();
+        let mut snapshot = crate::backup_comparison::normalized_sessions(&SessionStore::new()).unwrap();
+        for category in ["ssh_keys", "public_keys", "tls_material"] { snapshot.include_category(category); }
+        snapshot.insert_material("ssh_keys", new, serde_json::json!({"private_b64":BASE64.encode(b"new private"),"label":"","public_key":""})).unwrap();
+        FAIL_RESOLVED_AFTER_MATERIAL.with(|flag| flag.set(true));
+        assert!(publish_resolved_core_legacy(root, &current, &snapshot, &vault, &lock).is_err());
+        assert_eq!(std::fs::read(&old_path).unwrap(), original);
+        assert!(!root.join(format!("keys/{new}.key.vault")).exists());
+        assert!(!restore_recovery_required(root).unwrap());
+    }
+
+    #[test]
+    fn resolved_core_publication_replaces_material_and_preserves_unmanaged_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let vault = PasswordSecretVault::new();
+        vault.unlock_or_setup(root, "destination vault password", &NativeSecretVault::new()).unwrap();
+        let lock = sshboss_platform::ConfigDirectoryLock::try_acquire(root).unwrap();
+        let before_key = vault.load_master_key(root).unwrap().unwrap();
+        let old = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let new = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        std::fs::create_dir_all(root.join("keys")).unwrap();
+        std::fs::write(root.join(format!("keys/{old}.key.vault")), vault.seal_session_store(b"old private").unwrap()).unwrap();
+        std::fs::write(root.join("keys/unrelated.txt"), b"preserve").unwrap();
+        let mut previous = SessionStore::new();
+        previous.upsert(crate::session_store::StoredSite::new("site", ProtocolScheme::Sftp, "old.test"));
+        previous.save_to_dir(root, &vault).unwrap();
+        publish_reconnect_update(root, &vault, br#"{"site":{},"unrelated":{}}"#).unwrap();
+        let mut site = crate::session_store::StoredSite::new("site", ProtocolScheme::Sftp, "example.test");
+        site.private_key = Some(format!("vaultkey://{new}"));
+        site.password = Some("session password".into());
+        let mut sessions = SessionStore::new();
+        sessions.upsert(site);
+        let mut snapshot = crate::backup_comparison::normalized_sessions(&sessions).unwrap();
+        for category in ["ssh_keys", "public_keys", "tls_material"] { snapshot.include_category(category); }
+        snapshot.insert_material("ssh_keys", new, serde_json::json!({"private_b64":BASE64.encode(b"new private"),"label":"test","public_key":""})).unwrap();
+        let current = normalized_backup_settings(&export_backup(root, &vault).unwrap()).unwrap();
+        publish_resolved_core_legacy(root, &current, &snapshot, &vault, &lock).unwrap();
+        assert!(publish_resolved_core_legacy(root, &current, &snapshot, &vault, &lock).is_err());
+        assert!(!root.join(format!("keys/{old}.key.vault")).exists());
+        let sealed = std::fs::read(root.join(format!("keys/{new}.key.vault"))).unwrap();
+        assert_eq!(vault.open_session_store(&sealed).unwrap().as_slice(), b"new private");
+        assert_eq!(SessionStore::load_from_dir(root, &vault).unwrap().find("site").unwrap().password.as_deref(), Some("session password"));
+        assert_eq!(std::fs::read(root.join("keys/unrelated.txt")).unwrap(), b"preserve");
+        let reconnect = std::fs::read(root.join("auto-reconnect.json")).unwrap();
+        let opened = vault.open_session_store(reconnect.strip_prefix(RECONNECT_HEADER).unwrap()).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(opened.strip_prefix(RECONNECT_CONTEXT).unwrap()).unwrap();
+        assert!(value.get("site").is_none());
+        assert!(value.get("unrelated").is_some());
+        assert_eq!(&*before_key, &*vault.load_master_key(root).unwrap().unwrap());
+        assert!(!restore_recovery_required(root).unwrap());
+    }
+
+    #[test]
+    fn resolved_material_preparation_seals_without_writing_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let vault = PasswordSecretVault::new();
+        vault.unlock_or_setup(temp.path(), "destination vault password", &NativeSecretVault::new()).unwrap();
+        let mut snapshot = crate::backup_comparison::normalized_sessions(&SessionStore::new()).unwrap();
+        for category in ["ssh_keys", "public_keys", "tls_material"] { snapshot.include_category(category); }
+        let id = "11111111111111111111111111111111";
+        let tls = "22222222222222222222222222222222";
+        snapshot.insert_material("ssh_keys", id, serde_json::json!({"private_b64": BASE64.encode(b"private key data"), "label":"label", "public_key":"public"})).unwrap();
+        snapshot.insert_material("tls_material", tls, serde_json::json!(BASE64.encode(b"tls secret"))).unwrap();
+        let prepared = prepare_resolved_legacy_materials(&snapshot, &vault).unwrap();
+        let encrypted = &prepared.files[&format!("keys/{id}.key.vault")];
+        assert_eq!(&*vault.open_session_store(encrypted).unwrap(), b"private key data");
+        let encrypted_tls = &prepared.files[&format!("keys/{tls}.tls.vault")];
+        assert_eq!(&*vault.open_session_store(encrypted_tls).unwrap(), b"tls secret");
+        assert!(!temp.path().join("keys").exists());
+    }
 
     fn sample_bundle_with_secrets(key: &SessionMasterKey) -> BackupBundle {
         let mut store = SessionStore::new();
@@ -1661,21 +2297,6 @@ mod tests {
         let key = SessionMasterKey::from_array([7u8; 32]);
         let bundle = sample_bundle_with_secrets(&key);
         assert!(seal_backup(&bundle, "1234567").is_err());
-        // Frame a backup using the old six-byte policy to verify compatibility.
-        {
-            use aes_gcm::aead::{Aead, KeyInit, Payload};
-            let salt = [7u8; 16];
-            let nonce = [8u8; 12];
-            let key = backup_key("123456", &salt).unwrap();
-            let cipher = aes_gcm::Aes256Gcm::new_from_slice(&*key).unwrap();
-            let mut header = BACKUP_MAGIC.to_vec();
-            header.extend_from_slice(&salt);
-            header.extend_from_slice(&nonce);
-            let plaintext = serialize_backup(&bundle).unwrap();
-            let encrypted = cipher.encrypt(nonce.as_slice().try_into().unwrap(), Payload { msg: &plaintext, aad: &header }).unwrap();
-            header.extend_from_slice(&encrypted);
-            assert_eq!(open_encrypted_backup(&header, "123456").unwrap().sessions_key_b64, bundle.sessions_key_b64);
-        }
         let base = std::env::temp_dir().join(format!(
             "sshboss-backup-test-file-{}-{}",
             std::process::id(),
@@ -1689,6 +2310,15 @@ mod tests {
         let file = base.join("backup.sshboss-backup.json");
         let password = "a strong backup password";
         let bytes = seal_backup(&bundle, password).unwrap();
+        let second = seal_backup(&bundle, password).unwrap();
+        use crate::portable_backup_envelope::{BUILD_NAME_LEN, SALT_LEN, HEADER_LEN};
+        assert_ne!(&bytes[BUILD_NAME_LEN..BUILD_NAME_LEN + SALT_LEN], &second[BUILD_NAME_LEN..BUILD_NAME_LEN + SALT_LEN], "fresh salt");
+        assert_ne!(&bytes[BUILD_NAME_LEN + SALT_LEN..HEADER_LEN], &second[BUILD_NAME_LEN + SALT_LEN..HEADER_LEN], "fresh nonce");
+        for offset in [0, BUILD_NAME_LEN, BUILD_NAME_LEN + SALT_LEN] {
+            let mut changed = bytes.clone();
+            changed[offset] ^= 1;
+            assert!(open_encrypted_backup(&changed, password).is_err(), "header byte {offset}");
+        }
         assert!(!bytes.windows(8).any(|w| w == b"prod/app"));
         assert!(open_encrypted_backup(&bytes, "wrong backup password").is_err());
         let mut tampered = bytes.clone();
@@ -1707,33 +2337,9 @@ mod tests {
     }
 
     #[test]
-    fn legacy_backup_password_bounds_remain_readable() {
-        // Earlier full backups permitted six-byte passwords; preserve decryption.
-        assert!(!backup_password_bytes_ok(5));
-        assert!(backup_password_bytes_ok(6));
-        assert!(backup_password_bytes_ok(3072));
-        assert!(!backup_password_bytes_ok(3073));
-        // 1024 three-byte BMP characters are the widest a 1024-unit password
-        // gets; an astral character spends two units on four bytes, so the same
-        // unit budget is 2048 bytes and stays inside the ceiling.
-        let widest = "\u{20ac}".repeat(1024);
-        assert_eq!(widest.len(), 3072);
-        assert!(backup_password_bytes_ok(widest.len()));
-        let astral = "\u{1f600}".repeat(512);
-        assert_eq!(astral.encode_utf16().count(), 1024);
-        assert_eq!(astral.len(), 2048);
-        assert!(backup_password_bytes_ok(astral.len()));
-
-        // The gate the derivation goes through is this one, not a twin of it:
-        // a refused length fails before Argon2 runs, an accepted one derives.
-        // One derivation is enough here; the ceiling is only a length, and a
-        // second 64 MiB Argon2 pass would prove nothing the predicate has not.
-        let salt = [0u8; 16];
-        let refused = backup_key("abc12", &salt).unwrap_err();
-        assert_eq!(refused, "Backup password must be 6 to 3072 bytes.");
-        assert!(backup_key("abc123", &salt).is_ok());
-        // Export rejects a short new password before inspecting snapshot contents.
+    fn backup_password_policy_is_shared_for_open_and_seal() {
+        assert!(crate::portable_backup_envelope::seal(b"test", "1234567", 1024).is_err());
+        assert!(crate::portable_backup_envelope::seal(b"test", "12345678", 1024).is_ok());
         assert_eq!(seal_container_backup(b"", "1234567").unwrap_err(), sshboss_platform::password_policy::NEW_PASSWORD_ERROR);
-        assert_eq!(seal_container_backup(b"", "😀😀😀😀").unwrap_err(), sshboss_platform::password_policy::NEW_PASSWORD_ERROR);
     }
 }

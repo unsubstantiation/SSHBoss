@@ -127,6 +127,23 @@ impl CommanderService {
             let _ = self.secret_vault.lock();
             return api_error(500, format!("Could not protect existing session data: {error}"));
         }
+        // Drop device-specific folders from remote sessions once the vault is
+        // unlocked, including sessions created by older versions. Preserve
+        // local-only sessions and avoid rewriting an unchanged store.
+        let cleanup = (|| -> Result<(), String> {
+            let mut store = SessionStore::load_from_dir(&config_root, self.secret_vault.as_ref())?;
+            if store.strip_remote_local_folders() {
+                if store.sites().iter().any(|site| site.setting_error.is_some()) {
+                    return Err("Cannot normalize saved folders while a session has invalid settings.".into());
+                }
+                store.save_to_dir(&config_root, self.secret_vault.as_ref())?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = cleanup {
+            let _ = self.secret_vault.lock();
+            return api_error(500, format!("Could not remove saved remote local folders: {error}"));
+        }
         if self.secret_vault.supports_session_material_transactions() || self.recovery_gate.load(std::sync::atomic::Ordering::Acquire) {
             let preferences = match PreferencesStore::load_with_vault(&config_root, self.secret_vault.as_ref()) {
                 Ok(value) => value,

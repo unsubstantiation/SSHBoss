@@ -1147,6 +1147,7 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
     if (!state.selectedSite || !names.some(name => name.toLowerCase() === state.selectedSite!.toLowerCase())) return;
     const selected = state.sessions.find(site => site.name?.toLowerCase() === state.selectedSite!.toLowerCase());
     if (selected) fillSiteForm(selected);
+    else newSite();
   }
 
   function openSiteManager(): void {

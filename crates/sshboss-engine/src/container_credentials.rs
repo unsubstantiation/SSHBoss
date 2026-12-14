@@ -1,5 +1,5 @@
 //! Session records, key material and protected application state inside the
-//! encrypted desktop container. Full backup/restore remains a separate task.
+//! encrypted desktop container and portable backup adaptation.
 use std::collections::{BTreeMap, BTreeSet};
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
@@ -130,6 +130,16 @@ impl Document {
         Ok(entries)
     }
 
+    fn strip_remote_local_folders(&mut self) -> Result<(), String> {
+        let key = self.session_key()?;
+        let mut store = SessionStore::parse_ini(&self.sessions_ini, Some(&key))?;
+        if store.strip_remote_local_folders() {
+            self.sessions_ini.zeroize();
+            self.sessions_ini = store.serialize_ini(Some(&key))?;
+        }
+        Ok(())
+    }
+
     fn strip_device_state(&mut self) {
         let domains: Vec<_> = self.protected.keys().filter(|key| key.as_str() == "auto-reconnect" || valid_sync_domain(key) || valid_s3_resume_domain(key) || valid_s3_cleanup_domain(key)).cloned().collect();
         for domain in domains { if let Some(mut value) = self.protected.remove(&domain) { value.zeroize(); } }
@@ -151,7 +161,7 @@ impl Document {
     fn validate(&self) -> Result<(), String> {
         if self.version != 1 { return Err("Unsupported credential container version".into()); }
         for (domain, encoded) in &self.protected {
-            if !matches!(domain.as_str(), "workspaces" | "ssh-host-keys" | "auto-reconnect" | "preferences" | "bookmarks" | "transfer-presets" | "monitor" | "custom-commands") && !valid_sync_domain(domain) && !valid_s3_resume_domain(domain) && !valid_s3_cleanup_domain(domain) { return Err("Unknown protected container domain".into()); }
+            if !matches!(domain.as_str(), "workspaces" | "ssh-host-keys" | "auto-reconnect" | "preferences" | "bookmarks" | "transfer-presets" | "monitor" | "custom-commands" | "accounts" | "explorer-commands") && !valid_sync_domain(domain) && !valid_s3_resume_domain(domain) && !valid_s3_cleanup_domain(domain) { return Err("Unknown protected container domain".into()); }
             if encoded.len() > (MAX_PROTECTED_BYTES + 2) / 3 * 4 { return Err("Protected container data is too large".into()); }
             let value = Zeroizing::new(BASE64.decode(encoded).map_err(|_| "Invalid protected container data")?);
             if value.len() > MAX_PROTECTED_BYTES { return Err("Protected container data is too large".into()); }
@@ -504,6 +514,76 @@ impl UnlockedCredentialContainer {
     }
 }
 
+/// Prepare a new container document from a fully resolved core snapshot.
+/// This is an internal transaction-preparation step, not an export or a
+/// publication operation. The caller must hold writer exclusion, recheck the
+/// review revision against a fresh complete destination, validate service-level
+/// settings, and atomically publish the returned bytes. Unsupported categories
+/// are rejected rather than silently ignored.
+pub fn prepare_resolved_container_snapshot(
+    current: &[u8],
+    resolved: &crate::backup_comparison::SecretSnapshot,
+) -> Result<Zeroizing<Vec<u8>>, String> {
+    prepare_resolved_container_snapshot_inner(current, resolved, None)
+}
+
+fn prepare_resolved_container_snapshot_inner(
+    current: &[u8],
+    resolved: &crate::backup_comparison::SecretSnapshot,
+    baseline: Option<&crate::backup_comparison::SecretSnapshot>,
+) -> Result<Zeroizing<Vec<u8>>, String> {
+    use crate::backup_comparison::{encode_resolved_bookmarks, encode_resolved_custom_commands, encode_resolved_host_keys, encode_resolved_monitor, encode_resolved_preferences, encode_resolved_transfer_presets, encode_resolved_workspaces, validate_resolved_material_references, validate_resolved_preset_order};
+    const SUPPORTED: &[&str] = &["sessions", "ssh_keys", "public_keys", "tls_material", "preferences", "ssh_host_keys", "transfer_presets", "transfer_preset_order", "workspaces", "bookmarks", "bookmark_order", "custom_commands", "custom_command_order", "monitor", "accounts", "explorer_commands", "explorer_command_order"];
+    let categories = resolved.categories();
+    if categories.keys().any(|name| !SUPPORTED.contains(&name.as_str())) {
+        return Err("A resolved backup category is not supported by container preparation yet.".into());
+    }
+    for name in ["sessions", "ssh_keys", "public_keys", "tls_material"] {
+        if !categories.contains_key(name) { return Err("Complete resolved sessions and material categories are required.".into()); }
+    }
+    validate_resolved_preset_order(categories)?;
+    if let Some(baseline) = baseline {
+        crate::backup_comparison::validate_resolved_with_current(resolved, baseline)?;
+    } else {
+        validate_resolved_material_references(categories)?;
+    }
+    let hostkeys = encode_resolved_host_keys(resolved)?;
+    let presets = encode_resolved_transfer_presets(resolved)?;
+    let preferences = encode_resolved_preferences(resolved)?;
+    let workspaces = encode_resolved_workspaces(resolved)?;
+    let bookmarks = encode_resolved_bookmarks(resolved)?;
+    let commands = encode_resolved_custom_commands(resolved)?;
+    let monitor = encode_resolved_monitor(resolved)?;
+    let accounts = crate::backup_comparison::encode_resolved_legacy_accounts(resolved)?;
+    let explorer = crate::backup_comparison::encode_resolved_explorer_commands(resolved)?;
+    let mut document = Document::decode(current)?;
+    let ini = match baseline {
+        Some(baseline) => crate::portable_session_validation::encode_resolved_sessions_with_current(resolved, baseline, &document.session_key()?)?,
+        None => crate::portable_session_validation::encode_resolved_sessions(resolved, &document.session_key()?)?,
+    };
+    document.sessions_ini.zeroize();
+    document.sessions_ini = ini.to_string();
+    document.keys.clear();
+    for (id, value) in &categories["ssh_keys"] {
+        let field = |name: &str| value.get(name).and_then(serde_json::Value::as_str).ok_or("Invalid resolved SSH key");
+        document.keys.push(KeyRecord { id: id.clone(), private_b64: field("private_b64")?.to_owned(), label: field("label")?.to_owned(), public_key: field("public_key")?.to_owned() });
+    }
+    document.public_keys.clear();
+    for (id, value) in &categories["public_keys"] {
+        document.public_keys.push(PublicKeyRecord { id: id.clone(), public_key: value.as_str().ok_or("Invalid resolved public key")?.to_owned() });
+    }
+    document.tls.clear();
+    for (id, value) in &categories["tls_material"] {
+        document.tls.push(TlsRecord { id: id.clone(), data_b64: value.as_str().ok_or("Invalid resolved TLS material")?.to_owned() });
+    }
+    for (domain, value) in [("ssh-host-keys", hostkeys.as_ref().map(|v| v.as_bytes())), ("transfer-presets", presets.as_ref().map(|v| v.as_bytes())), ("preferences", preferences.as_ref().map(|v| v.as_slice())), ("workspaces", workspaces.as_ref().map(|v| v.as_slice())), ("bookmarks", bookmarks.as_ref().map(|v| v.as_slice())), ("custom-commands", commands.as_ref().map(|v| v.as_slice())), ("monitor", monitor.as_ref().map(|v| v.as_slice())), ("accounts", accounts.as_ref().map(|v| v.as_bytes())), ("explorer-commands", explorer.as_ref().map(|v| v.as_slice()))] {
+        if let Some(value) = value {
+            if let Some(mut old) = document.protected.insert(domain.into(), BASE64.encode(value)) { old.zeroize(); }
+        }
+    }
+    document.encoded()
+}
+
 /// Parsed settings used to validate a portable container backup before publication.
 pub struct ContainerBackupPreview {
     pub preferences: sshboss_types::UserPreferences,
@@ -541,6 +621,18 @@ pub fn validate_container_snapshot(bytes: &[u8]) -> Result<ContainerBackupPrevie
                 let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| format!("Invalid backup bookmarks: {e}"))?;
                 if !["local", "remote"].iter().all(|key| value.get(*key).is_some_and(serde_json::Value::is_array)) || !value.get("both").is_none_or(serde_json::Value::is_array) { return Err("Invalid backup bookmark structure".into()); }
             }
+            "explorer-commands" => {
+                let mut value = serde_json::from_slice(&bytes).map_err(|_| "Invalid backup explorer commands")?;
+                let mut snapshot = crate::backup_comparison::SecretSnapshot::from_categories(BTreeMap::new());
+                let result = crate::backup_comparison::add_explorer_commands(&mut snapshot, &value);
+                crate::backup_comparison::scrub_json(&mut value);
+                result?;
+            }
+            "accounts" => {
+                let text = std::str::from_utf8(&bytes).map_err(|_| "Invalid backup accounts")?;
+                let mut snapshot = crate::backup_comparison::SecretSnapshot::from_categories(BTreeMap::new());
+                crate::backup_comparison::add_legacy_accounts(&mut snapshot, text)?;
+            }
             "custom-commands" => {
                 let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| format!("Invalid backup custom commands: {e}"))?;
                 if !value.is_array() && !value.get("commands").is_some_and(serde_json::Value::is_array) { return Err("Invalid backup custom command structure".into()); }
@@ -551,9 +643,98 @@ pub fn validate_container_snapshot(bytes: &[u8]) -> Result<ContainerBackupPrevie
     Ok(ContainerBackupPreview { preferences, monitor })
 }
 
+/// Convert validated container-backup sessions into the same logical category
+/// as legacy full backups. This is comparison only: referenced material and
+/// all other categories must also be validated before publication.
+pub fn normalized_backup_sessions(bytes: &[u8]) -> Result<crate::backup_comparison::SecretSnapshot, String> {
+    validate_container_snapshot(bytes)?;
+    let document = Document::decode(bytes)?;
+    let key = document.session_key()?;
+    crate::backup_comparison::normalized_session_ini(&document.sessions_ini, Some(&key))
+}
+
+/// Normalize sessions and managed key material from a validated container
+/// snapshot. The returned values are private and must never be exposed in a
+/// preview. Settings and reference-safe publication remain separate work.
+pub fn normalized_backup_materials(bytes: &[u8]) -> Result<crate::backup_comparison::SecretSnapshot, String> {
+    validate_container_snapshot(bytes)?;
+    let document = Document::decode(bytes)?;
+    let key = document.session_key()?;
+    let mut snapshot = crate::backup_comparison::normalized_session_ini(&document.sessions_ini, Some(&key))?;
+    for category in ["ssh_keys", "public_keys", "tls_material"] { snapshot.include_category(category); }
+    for record in &document.keys {
+        let mut value = serde_json::Map::new();
+        value.insert("private_b64".into(), serde_json::Value::String(record.private_b64.clone()));
+        value.insert("label".into(), serde_json::Value::String(record.label.clone()));
+        value.insert("public_key".into(), serde_json::Value::String(record.public_key.clone()));
+        snapshot.insert_material("ssh_keys", &record.id, serde_json::Value::Object(value))?;
+    }
+    for record in &document.public_keys {
+        snapshot.insert_material("public_keys", &record.id, serde_json::Value::String(record.public_key.clone()))?;
+    }
+    for record in &document.tls {
+        snapshot.insert_material("tls_material", &record.id, serde_json::Value::String(record.data_b64.clone()))?;
+    }
+    Ok(snapshot)
+}
+
+/// Normalize sessions, materials, preferences, host keys and presets using the
+/// same category identities as legacy full backups. Other domains are not yet
+/// normalized and this result cannot be used to publish a restore by itself.
+pub fn normalized_backup_settings(bytes: &[u8]) -> Result<crate::backup_comparison::SecretSnapshot, String> {
+    let preview = validate_container_snapshot(bytes)?;
+    let document = Document::decode(bytes)?;
+    let mut snapshot = normalized_backup_materials(bytes)?;
+    crate::backup_comparison::add_preferences(&mut snapshot, &preview.preferences)?;
+    if let Some(encoded) = document.protected.get("explorer-commands") {
+        let bytes = Zeroizing::new(BASE64.decode(encoded).map_err(|_| "Invalid backup explorer command encoding")?);
+        let mut value = serde_json::from_slice(&bytes).map_err(|_| "Invalid backup explorer commands")?;
+        let result = crate::backup_comparison::add_explorer_commands(&mut snapshot, &value);
+        crate::backup_comparison::scrub_json(&mut value);
+        result?;
+    }
+    if let Some(encoded) = document.protected.get("accounts") {
+        let bytes = Zeroizing::new(BASE64.decode(encoded).map_err(|_| "Invalid backup account encoding")?);
+        let text = std::str::from_utf8(&bytes).map_err(|_| "Invalid backup accounts")?;
+        crate::backup_comparison::add_legacy_accounts(&mut snapshot, text)?;
+    }
+    if let Some(monitor) = preview.monitor { crate::backup_comparison::add_monitor(&mut snapshot, monitor)?; }
+    let workspace_value = match document.protected.get("workspaces") {
+        Some(encoded) => {
+            let bytes = Zeroizing::new(BASE64.decode(encoded).map_err(|_| "Invalid backup workspace encoding")?);
+            serde_json::from_slice(&bytes).map_err(|_| "Invalid backup workspaces")?
+        }
+        None => serde_json::json!({"workspaces": {}}),
+    };
+    crate::backup_comparison::add_workspaces(&mut snapshot, &workspace_value)?;
+    let bookmark_value = match document.protected.get("bookmarks") {
+        Some(encoded) => {
+            let bytes = Zeroizing::new(BASE64.decode(encoded).map_err(|_| "Invalid backup bookmark encoding")?);
+            serde_json::from_slice(&bytes).map_err(|_| "Invalid backup bookmarks")?
+        }
+        None => serde_json::json!({"local": [], "remote": []}),
+    };
+    crate::backup_comparison::add_bookmarks(&mut snapshot, &bookmark_value)?;
+    if let Some(encoded) = document.protected.get("custom-commands") {
+        let bytes = Zeroizing::new(BASE64.decode(encoded).map_err(|_| "Invalid backup command encoding")?);
+        let value = serde_json::from_slice(&bytes).map_err(|_| "Invalid backup custom commands")?;
+        crate::backup_comparison::add_custom_commands(&mut snapshot, &value)?;
+    }
+    if let Some(encoded) = document.protected.get("ssh-host-keys") {
+        let bytes = Zeroizing::new(BASE64.decode(encoded).map_err(|_| "Invalid backup host keys")?);
+        let text = std::str::from_utf8(&bytes).map_err(|_| "Invalid backup host key text")?;
+        crate::backup_comparison::add_host_keys(&mut snapshot, text)?;
+    }
+    if let Some(encoded) = document.protected.get("transfer-presets") {
+        let bytes = Zeroizing::new(BASE64.decode(encoded).map_err(|_| "Invalid backup transfer presets")?);
+        let text = std::str::from_utf8(&bytes).map_err(|_| "Invalid backup transfer preset text")?;
+        crate::backup_comparison::add_transfer_presets(&mut snapshot, text)?;
+    }
+    Ok(snapshot)
+}
+
 /// Container-backed session, secret material and protected-domain storage.
-/// Desktop services use this bridge; full backup and other settings remain
-/// separate work and legacy full backup is explicitly disabled.
+/// Desktop services use this bridge for encrypted container-backed storage.
 pub struct ContainerSessionVault {
     root: std::path::PathBuf,
     path: std::path::PathBuf,
@@ -886,6 +1067,7 @@ impl sshboss_platform::SecretVault for ContainerSessionVault {
         let guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
         let mut document = guard.as_ref().ok_or_else(|| Self::error("Vault is locked"))?.read().map_err(Self::error)?;
         document.strip_device_state();
+        document.strip_remote_local_folders().map_err(Self::error)?;
         let bytes = document.encoded().map_err(Self::error)?;
         validate_container_snapshot(&bytes).map_err(Self::error)?;
         Ok(Some(bytes))
@@ -895,6 +1077,7 @@ impl sshboss_platform::SecretVault for ContainerSessionVault {
         self.check_root(root)?;
         validate_container_snapshot(bytes).map_err(Self::error)?;
         let mut incoming = Document::decode(bytes).map_err(Self::error)?;
+        incoming.strip_remote_local_folders().map_err(Self::error)?;
         let mut guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
         let session = guard.as_mut().ok_or_else(|| Self::error("Vault is locked"))?;
         let mut current = session.read().map_err(Self::error)?;
@@ -905,6 +1088,42 @@ impl sshboss_platform::SecretVault for ContainerSessionVault {
             if let Some(value) = current.protected.remove(&domain) { incoming.protected.insert(domain, value); }
         }
         session.write(&incoming).map_err(Self::error)?;
+        Ok(true)
+    }
+
+    fn publish_portable_restore(&self, root: &std::path::Path, incoming: &[u8], revision: &str, choices: &[u8]) -> Result<bool, sshboss_platform::PlatformError> {
+        self.check_root(root)?;
+        if choices.len() > 1024 * 1024 { return Err(Self::error("Backup choices are too large")); }
+        let incoming = crate::portable_backup_document::decode(incoming).map_err(Self::error)?;
+        let choices: BTreeMap<String, crate::backup_comparison::CategoryChoice> = serde_json::from_slice(choices).map_err(|_| Self::error("Invalid backup choices"))?;
+        let mut guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
+        let session = guard.as_mut().ok_or_else(|| Self::error("Vault is locked"))?;
+        let current = session.read().map_err(Self::error)?;
+        let master = current.session_key().map_err(Self::error)?;
+        let raw = current.encoded().map_err(Self::error)?;
+        let mut portable = Document::decode(&raw).map_err(Self::error)?;
+        portable.strip_device_state();
+        portable.strip_remote_local_folders().map_err(Self::error)?;
+        let portable = portable.encoded().map_err(Self::error)?;
+        let baseline = normalized_backup_settings(&portable).map_err(Self::error)?;
+        let resolved = crate::backup_comparison::resolve_reviewed(&baseline, &incoming, &master, revision, &choices).map_err(Self::error)?;
+        let prepared = prepare_resolved_container_snapshot_inner(&raw, &resolved, Some(&baseline)).map_err(Self::error)?;
+        let mut prepared = Document::decode(&prepared).map_err(Self::error)?;
+        // Never allow a previously approved reconnect intention to silently
+        // connect a replaced or deleted session. Keep unrelated intentions.
+        let old = baseline.categories().get("sessions").ok_or_else(|| Self::error("Missing current sessions"))?;
+        let new = resolved.categories().get("sessions").ok_or_else(|| Self::error("Missing resolved sessions"))?;
+        let changed: BTreeSet<String> = old.iter().filter_map(|(id, value)| (new.get(id) != Some(value)).then_some(id.clone())).collect();
+        if !changed.is_empty() {
+            if let Some(encoded) = prepared.protected.get("auto-reconnect") {
+                let bytes = Zeroizing::new(BASE64.decode(encoded).map_err(|_| Self::error("Invalid reconnect state encoding"))?);
+                let mut intentions: BTreeMap<String, serde_json::Value> = serde_json::from_slice(&bytes).map_err(|_| Self::error("Invalid reconnect state"))?;
+                intentions.retain(|name, _| !changed.contains(&name.to_ascii_lowercase()));
+                let updated = Zeroizing::new(serde_json::to_vec(&intentions).map_err(|_| Self::error("Invalid reconnect state"))?);
+                if let Some(mut old) = prepared.protected.insert("auto-reconnect".into(), BASE64.encode(&*updated)) { old.zeroize(); }
+            }
+        }
+        session.write(&prepared).map_err(Self::error)?;
         Ok(true)
     }
 
@@ -1016,6 +1235,68 @@ mod tests {
     use super::*;
     use crate::session_store::StoredSite;
     use sshboss_types::ProtocolScheme;
+
+    #[test]
+    fn portable_publication_rechecks_revision_and_clears_replaced_reconnects() {
+        use sshboss_platform::SecretVault;
+        use crate::backup_comparison::{CategoryChoice, review_revision};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.dat");
+        let file = CredentialContainer::acquire(&path).unwrap();
+        file.create("test password").unwrap();
+        let bridge = ContainerSessionVault::new(dir.path(), file.unlock("test password").ok().unwrap()).unwrap();
+        let mut existing = SessionStore::new();
+        existing.upsert(StoredSite::new("saved", ProtocolScheme::Sftp, "old.test"));
+        existing.save_to_dir(dir.path(), &bridge).unwrap();
+        let reconnect_path = dir.path().join("auto-reconnect.json");
+        bridge.write_protected_file(&reconnect_path, "auto-reconnect", br#"{"saved":{},"unrelated":{}}"#).unwrap();
+        let current = bridge.export_container_snapshot(dir.path()).unwrap().unwrap();
+        let baseline = normalized_backup_settings(&current).unwrap();
+        let mut imported = SessionStore::new();
+        imported.upsert(StoredSite::new("saved", ProtocolScheme::Sftp, "new.test"));
+        let incoming = crate::backup_comparison::normalized_sessions(&imported).unwrap();
+        let key = SessionMasterKey::from_array(*bridge.load_master_key(dir.path()).unwrap().unwrap());
+        let revision = review_revision(&baseline, &incoming, &key).unwrap();
+        let payload = crate::portable_backup_document::encode(&incoming).unwrap();
+        let choices = serde_json::to_vec(&BTreeMap::from([("sessions", CategoryChoice::Replace)])).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(bridge.publish_portable_restore(dir.path(), &payload, "invalid", &choices).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(bridge.publish_portable_restore(dir.path(), &payload, &revision, &choices).unwrap());
+        assert_eq!(SessionStore::load_from_dir(dir.path(), &bridge).unwrap().find("saved").unwrap().host, "new.test");
+        match bridge.read_protected_file(&reconnect_path, "auto-reconnect").unwrap() {
+            sshboss_platform::ProtectedFileRead::Plaintext(bytes) => {
+                let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert!(value.get("saved").is_none());
+                assert!(value.get("unrelated").is_some());
+            }
+            _ => panic!("missing reconnect state"),
+        }
+        assert!(bridge.publish_portable_restore(dir.path(), &payload, &revision, &choices).is_err());
+    }
+
+    #[test]
+    fn resolved_core_container_preparation_preserves_device_state_and_key() {
+        let mut current = Document::fresh();
+        current.protected.insert("auto-reconnect".into(), BASE64.encode(b"{}"));
+        let current_key = current.session_key_b64.clone();
+        let bytes = current.encoded().unwrap();
+        let mut sessions = SessionStore::new();
+        let mut site = StoredSite::new("remote", ProtocolScheme::Sftp, "example.test");
+        site.password = Some("private password".into());
+        sessions.upsert(site);
+        let mut resolved = crate::backup_comparison::normalized_sessions(&sessions).unwrap();
+        for name in ["ssh_keys", "public_keys", "tls_material"] { resolved.include_category(name); }
+        let prepared = prepare_resolved_container_snapshot(&bytes, &resolved).unwrap();
+        assert!(!prepared.windows(b"private password".len()).any(|window| window == b"private password"));
+        let decoded = Document::decode(&prepared).unwrap();
+        assert_eq!(decoded.session_key_b64, current_key);
+        assert!(decoded.protected.contains_key("auto-reconnect"));
+        let restored = SessionStore::parse_ini(&decoded.sessions_ini, Some(&decoded.session_key().unwrap())).unwrap();
+        assert_eq!(restored.find("remote").unwrap().password.as_deref(), Some("private password"));
+        resolved.include_category("unsupported_category");
+        assert!(prepare_resolved_container_snapshot(&bytes, &resolved).is_err());
+    }
 
     #[test]
     fn protected_transaction_checks_snapshot_before_publishing() {

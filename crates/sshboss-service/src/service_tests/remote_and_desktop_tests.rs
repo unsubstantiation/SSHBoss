@@ -587,6 +587,31 @@ async fn full_restore_waits_for_an_inflight_configuration_operation() {
 }
 
 #[test]
+fn cli_backup_review_is_classified_as_exclusive() {
+    let req = ApiEnvelope { method: "POST".into(), path: "/api/command/exec".into(), body: json!({"command":"backup review file.sshboss"}) };
+    assert!(CommanderService::is_cli_backup_review_command("backup review file.sshboss"));
+    assert!(CommanderService::needs_exclusive_config_activity(&req));
+    assert!(!CommanderService::is_cli_backup_review_command("echo backup review file"));
+    for command in ["backup export file.sshboss", "backup import file.sshboss decisions.json"] {
+        let request = ApiEnvelope { method: "POST".into(), path: "/api/command/exec".into(), body: json!({"command":command}) };
+        assert!(CommanderService::needs_exclusive_config_activity(&request), "{command}");
+    }
+}
+
+#[test]
+fn portable_backup_snapshot_operations_exclude_configuration_writers() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = CommanderService::new(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let reader = service.begin_config_activity().unwrap();
+    for path in ["/api/backup/portable-export", "/api/backup/review", "/api/backup/commit"] {
+        let req = ApiEnvelope { method: "POST".into(), path: path.into(), body: json!({}) };
+        assert!(CommanderService::needs_exclusive_config_activity(&req));
+        assert_eq!(service.dispatch(req).status, 503, "{path} must not collect a partial snapshot");
+    }
+    drop(reader);
+}
+
+#[test]
 fn exclusive_configuration_operation_blocks_sync_dispatch_and_host_access() {
     let temp = tempfile::tempdir().unwrap();
     let service = CommanderService::new(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));

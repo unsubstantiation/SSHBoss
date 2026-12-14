@@ -1827,75 +1827,84 @@ async fn test_lock_unlock_property_and_etag_run_against_a_webdav_server() {
     assert!(ok, "exit: {out}");
     drop(server);
 }
-/// `backup export` and `backup import` are the two console commands whose
-/// wiring the additions' entry claimed and no case drove: the syntax refusal,
-/// the independent password the command insists on, the bundle the export
-/// writes, and the restore that brings the stored sites back with their
-/// passwords. The password is passed to the interpreter rather than through
-/// the process environment, which every other test in this binary shares.
-/// A restore with another password is refused, and a wrong subcommand or a
-/// missing argument gets the syntax line.
+/// The console uses the same encrypted document and requires a reviewed
+/// decision for every included category before publication.
 #[tokio::test]
-async fn backup_export_then_import_restores_the_stored_sites_under_the_backup_password() {
+async fn backup_export_then_reviewed_import_restores_the_stored_sites() {
     use zeroize::Zeroizing;
-    let tmp = tempfile::tempdir().expect("temp dir");
+    use sshboss_engine::backup::{PortableBackupDecisions, review_portable_document};
+    use sshboss_engine::backup_comparison::CategoryChoice;
+    let tmp = tempfile::tempdir().unwrap();
     let config_dir = tmp.path().join("config");
     std::fs::create_dir_all(&config_dir).unwrap();
     let bundle = tmp.path().join("bundle.sshboss");
+    let decisions_path = tmp.path().join("decisions.json");
     let bundle_text = bundle.display().to_string().replace('\\', "/");
+    let decisions_text = decisions_path.display().to_string().replace('\\', "/");
     let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
-    // A restore needs an unlocked password vault (the store's protection is
-    // what the restore re-wraps), which is the vault the embedding app
-    // unlocks and hands the interpreter; the standalone default vault is
-    // refused, and the refusal is checked first.
     let (ok, out) = run_line(&mut interp, "backup export").await;
-    assert!(!ok && out.contains("Syntax: backup export <file> | import <file>."), "{out}");
-    let (ok, out) = run_line(&mut interp, "backup copy somewhere").await;
-    assert!(!ok && out.contains("Syntax: backup export <file> | import <file>."), "{out}");
-    let (ok, out) = run_line(&mut interp, &format!("backup export {bundle_text}")).await;
-    assert!(!ok, "without the independent password the export is refused: {out}");
-    assert!(out.contains("Set SSHBOSS_BACKUP_PASSWORD"), "{out}");
+    assert!(!ok && out.contains("Syntax: backup export"), "{out}");
     let vault = std::sync::Arc::new(sshboss_platform::password_vault::PasswordSecretVault::new());
-    vault
-        .unlock_or_setup(&config_dir, "the console vault passphrase", &sshboss_platform::NativeSecretVault::new())
-        .expect("the password vault unlocks in the configuration directory");
+    vault.unlock_or_setup(&config_dir, "the console vault passphrase", &sshboss_platform::NativeSecretVault::new()).unwrap();
     interp.set_secret_vault(vault.clone());
     interp.set_backup_password(Zeroizing::new("independent-backup-passphrase".to_string()));
     let (ok, out) = run_line(&mut interp, "savesession demo -host=demo.example.com -username=alice -password=hush-hush").await;
-    assert!(ok, "the site is stored: {out}");
+    assert!(ok, "{out}");
     let (ok, out) = run_line(&mut interp, &format!("backup export {bundle_text}")).await;
-    assert!(ok, "the export runs: {out}");
-    assert!(out.contains(&format!("Full backup exported to '{bundle_text}'.")), "{out}");
-    let bytes = std::fs::read(&bundle).expect("the bundle is written");
-    assert!(bytes.len() > 64, "the bundle holds more than a header: {} bytes", bytes.len());
-    assert!(!bytes.windows(9).any(|window| window == b"hush-hush"), "the password is not in the bundle in the clear");
+    assert!(ok, "{out}");
+    let bytes = std::fs::read(&bundle).unwrap();
+    assert!(!bytes.windows(9).any(|window| window == b"hush-hush"));
+    assert!(sshboss_engine::portable_backup_document::open(&bytes, "independent-backup-passphrase").is_ok());
     let (ok, out) = run_line(&mut interp, "rmsession demo").await;
-    assert!(ok, "the site is removed: {out}");
-    let store = SessionStore::load_from_dir(&config_dir, vault.as_ref()).expect("the store loads");
-    assert!(store.find("demo").is_none(), "the site is gone before the restore");
-
-    // The standalone interpreter - the default vault, no password vault - is
-    // refused a restore, with the reason.
-    let mut standalone = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
-    standalone.set_backup_password(Zeroizing::new("independent-backup-passphrase".to_string()));
-    let (ok, out) = run_line(&mut standalone, &format!("backup import {bundle_text}")).await;
-    assert!(!ok && out.contains("An unlocked password vault is required to restore a full backup."), "{out}");
-
+    assert!(ok, "{out}");
+    let (ok, out) = run_line(&mut interp, &format!("backup import {bundle_text}")).await;
+    assert!(!ok && out.contains("decisions.json"), "{out}");
+    let (ok, out) = run_line(&mut interp, &format!("backup review {bundle_text}")).await;
+    assert!(ok && out.contains("demo") && !out.contains("hush-hush"), "{out}");
+    let review = review_portable_document(&config_dir, vault.as_ref(), &bytes, "independent-backup-passphrase").unwrap();
+    let choices = review.categories.iter().filter(|category| category.included)
+        .map(|category| (category.name.clone(), CategoryChoice::Replace)).collect();
+    let decisions = PortableBackupDecisions { revision: review.revision, choices };
+    std::fs::write(&decisions_path, serde_json::to_vec(&decisions).unwrap()).unwrap();
     let mut other = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
     other.set_secret_vault(vault.clone());
     other.set_backup_password(Zeroizing::new("a-different-passphrase".to_string()));
-    let (ok, out) = run_line(&mut other, &format!("backup import {bundle_text}")).await;
-    assert!(!ok, "a restore under another password is refused: {out}");
-    assert!(out.contains("Cannot restore backup from"), "{out}");
-
-    let (ok, out) = run_line(&mut interp, &format!("backup import {bundle_text}")).await;
-    assert!(ok, "the restore runs: {out}");
-    assert!(out.contains(&format!("Full backup restored from '{bundle_text}'.")), "{out}");
-    let store = SessionStore::load_from_dir(&config_dir, vault.as_ref()).expect("the store loads");
-    let site = store.find("demo").expect("the restore brought the site back").clone();
-    assert_eq!(site.password.as_deref(), Some("hush-hush"), "with its password");
-    assert!(site.password_error.is_none(), "{:?}", site.password_error);
+    let (ok, _) = run_line(&mut other, &format!("backup import {bundle_text} {decisions_text}")).await;
+    assert!(!ok);
+    let (ok, out) = run_line(&mut interp, &format!("backup import {bundle_text} {decisions_text}")).await;
+    assert!(ok, "{out}");
+    let restored = SessionStore::load_from_dir(&config_dir, vault.as_ref()).unwrap();
+    assert_eq!(restored.find("demo").unwrap().password.as_deref(), Some("hush-hush"));
+    let (ok, _) = run_line(&mut interp, &format!("backup import {bundle_text} {decisions_text}")).await;
+    assert!(!ok, "a stale review must not be reused");
 }
+
+#[tokio::test]
+async fn backup_review_uses_shared_document_and_never_prints_values() {
+    use zeroize::Zeroizing;
+    let temp = tempfile::tempdir().unwrap();
+    let config = temp.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let vault = std::sync::Arc::new(sshboss_platform::password_vault::PasswordSecretVault::new());
+    vault.unlock_or_setup(&config, "local vault password", &sshboss_platform::NativeSecretVault::new()).unwrap();
+    let mut store = SessionStore::new();
+    let mut site = sshboss_engine::session_store::StoredSite::new("review-site", sshboss_types::ProtocolScheme::Sftp, "example.test");
+    site.password = Some("never-show-this-secret".into());
+    store.upsert(site);
+    store.save_to_dir(&config, vault.as_ref()).unwrap();
+    let bytes = sshboss_engine::backup::export_portable_document(&config, vault.as_ref(), "backup password", None).unwrap();
+    let backup = temp.path().join("review.sshboss");
+    std::fs::write(&backup, &bytes).unwrap();
+    let mut interpreter = ScriptInterpreter::new(test_config(&config), in_memory_logger());
+    interpreter.set_secret_vault(vault);
+    interpreter.set_backup_password(Zeroizing::new("backup password".to_string()));
+    let path = backup.display().to_string().replace('\\', "/");
+    let (ok, output) = run_line(&mut interpreter, &format!("backup review {path}")).await;
+    assert!(ok, "{output}");
+    assert!(output.contains("review-site") && output.contains("revision"), "{output}");
+    assert!(!output.contains("never-show-this-secret"));
+}
+
 /// `versions` is the console command the S3 object-versions addition
 /// named without a case: the S3-only refusal on any other session, the
 /// syntax line, the empty answer, and the listing itself - two uploads of

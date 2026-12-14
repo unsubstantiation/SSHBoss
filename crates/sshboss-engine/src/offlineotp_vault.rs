@@ -1,4 +1,4 @@
-//! Password-encrypted credential interchange designed for a future OfflineOTP importer.
+//! Historical password-encrypted credential interchange prototype for a future OfflineOTP importer.
 //!
 //! SSHBoss uses a versioned Argon2id/AES-256-GCM envelope around a compact JSON
 //! array of `SSH_KEY` and `PASSWORD` entries. The entry payloads retain the
@@ -6,17 +6,13 @@
 //! this stronger envelope on its side. SSHBoss-specific fields are ordinary
 //! additional login columns.
 //!
-//! The GUI's "Key/Session Export" requires this encrypted envelope.
-//! "Key/Session Import" can still read legacy plaintext documents.
+//! Current GUI and CLI key/session backups use the shared portable category
+//! document instead; they do not read or write this prototype's entry array.
 
 use std::collections::BTreeMap;
 use std::fmt;
 
-use aes_gcm::aead::{Aead, KeyInit};
-use aes_gcm::Aes256Gcm;
-use argon2::{Algorithm, Argon2, Params, Version};
 use data_encoding::BASE32;
-use rand::Rng;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -26,13 +22,6 @@ const KEY_TEXT_LIMIT: usize = 32 * 1024;
 const PASSWORD_MATERIAL_LIMIT: usize = 4 * 1024 * 1024;
 const PASSWORD_FIELD_LIMIT: usize = 512 * 1024;
 const PASSWORD_COLUMN_LIMIT: usize = 64;
-const FILE_MAGIC: &[u8; 8] = b"SSHBVLT2";
-const ARGON2_MEMORY_KIB: u32 = 64 * 1024;
-const ARGON2_ITERATIONS: u32 = 3;
-const ARGON2_LANES: u32 = 1;
-const SALT_BYTES: usize = 16;
-const NONCE_BYTES: usize = 12;
-const GCM_TAG_BYTES: usize = 16;
 const PWD1_MAGIC: [u8; 4] = *b"PWD1";
 
 /// A credential item represented using the OfflineOTP entry payload conventions.
@@ -126,6 +115,42 @@ struct BackupEntry {
     ssh_password: Option<String>,
 }
 
+impl Drop for BackupEntry {
+    fn drop(&mut self) {
+        // The base32 value contains private keys or encoded passwords.
+        self.secret.zeroize();
+        if let Some(password) = &mut self.ssh_password { password.zeroize(); }
+    }
+}
+
+// serde_json::Value does not implement Zeroize. Keep decrypted JSON behind an
+// RAII guard so success and every error path erase the owned string values.
+struct SecretFields(Vec<(String, String)>);
+
+impl Drop for SecretFields {
+    fn drop(&mut self) {
+        for (name, value) in &mut self.0 {
+            name.zeroize();
+            value.zeroize();
+        }
+    }
+}
+
+struct SecretJson(serde_json::Value);
+
+fn zeroize_json(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(text) => text.zeroize(),
+        serde_json::Value::Array(items) => items.iter_mut().for_each(zeroize_json),
+        serde_json::Value::Object(fields) => fields.values_mut().for_each(zeroize_json),
+        _ => {}
+    }
+}
+
+impl Drop for SecretJson {
+    fn drop(&mut self) { zeroize_json(&mut self.0); }
+}
+
 impl BackupEntry {
     fn new(kind: &str, label: String, secret: &[u8]) -> Self {
         Self {
@@ -178,91 +203,28 @@ pub fn seal(entries: &[CredentialEntry], password: &str) -> Result<Vec<u8>, Stri
         return Err("The credential vault exceeds OfflineOTP's 16 MiB backup limit.".to_string());
     }
 
-    let mut rng = rand::rng();
-    let mut salt = [0u8; SALT_BYTES];
-    let mut nonce = [0u8; NONCE_BYTES];
-    rng.fill_bytes(&mut salt);
-    rng.fill_bytes(&mut nonce);
-    let key = derive_backup_key(password, &salt)?;
-    let cipher = Aes256Gcm::new_from_slice(&*key).map_err(|_| "Cannot initialize AES-GCM.".to_string())?;
-    let ciphertext = cipher
-        .encrypt(
-            nonce.as_slice().try_into().expect("AES-GCM nonce length"),
-            aes_gcm::aead::Payload { msg: plaintext.as_slice(), aad: FILE_MAGIC },
-        )
-        .map_err(|_| "Cannot encrypt the credential vault.".to_string())?;
-
-    let total = FILE_MAGIC.len()
-        .checked_add(SALT_BYTES + NONCE_BYTES)
-        .and_then(|n| n.checked_add(ciphertext.len()))
-        .ok_or_else(|| "Encrypted vault size overflow.".to_string())?;
-    if total > FILE_LIMIT {
-        return Err("The encrypted vault exceeds OfflineOTP's 16 MiB backup limit.".to_string());
-    }
-    let mut out = Vec::with_capacity(total);
-    out.extend_from_slice(FILE_MAGIC);
-    out.extend_from_slice(&salt);
-    out.extend_from_slice(&nonce);
-    out.extend_from_slice(&ciphertext);
-    Ok(out)
+    let max_plaintext = FILE_LIMIT - crate::portable_backup_envelope::HEADER_LEN - crate::portable_backup_envelope::TAG_LEN;
+    crate::portable_backup_envelope::seal(&plaintext, password, max_plaintext)
 }
 
 /// Opens a SSHBoss Argon2id credential vault and extracts credential entries.
 /// Known OTP/note/email entries are ignored; malformed credential entries reject the whole import.
 pub fn open(bytes: &[u8], password: &str) -> Result<ImportedCredentialVault, String> {
-    const HEADER_LEN: usize = FILE_MAGIC.len() + SALT_BYTES + NONCE_BYTES;
-    if bytes.len() < HEADER_LEN + GCM_TAG_BYTES {
-        return Err("The SSHBoss credential vault is truncated.".to_string());
-    }
-    if bytes.len() > FILE_LIMIT {
-        return Err("The SSHBoss credential vault exceeds 16 MiB.".to_string());
-    }
-    if !bytes.starts_with(FILE_MAGIC) {
-        return Err("Unsupported SSHBoss credential-vault format or version.".to_string());
-    }
-    if password.is_empty() || password.encode_utf16().count() > 1_024 {
-        return Err("Backup password must contain 1 to 1024 characters.".to_string());
-    }
-    let salt_start = FILE_MAGIC.len();
-    let nonce_start = salt_start + SALT_BYTES;
-    let ciphertext_start = nonce_start + NONCE_BYTES;
-    let salt = &bytes[salt_start..nonce_start];
-    let nonce = &bytes[nonce_start..ciphertext_start];
-    let key = derive_backup_key(password, salt)?;
-    let cipher = Aes256Gcm::new_from_slice(&*key).map_err(|_| "Cannot initialize AES-GCM.".to_string())?;
-    let mut plaintext = Zeroizing::new(
-        cipher
-            .decrypt(
-                (nonce).try_into().expect("AES-GCM nonce length"),
-                aes_gcm::aead::Payload { msg: &bytes[ciphertext_start..], aad: FILE_MAGIC },
-            )
-            .map_err(|_| "Incorrect backup password or damaged SSHBoss credential vault.".to_string())?,
-    );
-    let parsed = parse_entries_document(&plaintext)?;
-    plaintext.zeroize();
-    Ok(parsed)
+    let max_plaintext = FILE_LIMIT - crate::portable_backup_envelope::HEADER_LEN - crate::portable_backup_envelope::TAG_LEN;
+    let plaintext = crate::portable_backup_envelope::open(bytes, password, max_plaintext)?;
+    parse_entries_document(&plaintext)
 }
 
-/// Whether the backup is an encrypted `SSHBVLT2` envelope. Anything else that
-/// parses as the backup JSON is treated as plain text by the importer.
+/// Check the shared encrypted envelope without reading its contents.
 pub fn is_encrypted_backup(bytes: &[u8]) -> bool {
-    bytes.starts_with(FILE_MAGIC)
-}
-
-/// Opens a plain-text backup (the exact document `seal` would encrypt).
-/// Callers detect the format by the absence of `FILE_MAGIC`.
-pub fn open_plain(bytes: &[u8]) -> Result<ImportedCredentialVault, String> {
-    if bytes.len() > FILE_LIMIT {
-        return Err("The key/session backup exceeds 16 MiB.".to_string());
-    }
-    parse_entries_document(bytes)
+    crate::portable_backup_envelope::has_header(bytes)
 }
 
 fn parse_entries_document(plaintext: &[u8]) -> Result<ImportedCredentialVault, String> {
     validate_json_depth(plaintext)?;
-    let value: serde_json::Value = serde_json::from_slice(plaintext)
-        .map_err(|e| format!("Invalid key/session backup JSON: {e}"))?;
-    let rows = value
+    let value = SecretJson(serde_json::from_slice(plaintext)
+        .map_err(|e| format!("Invalid key/session backup JSON: {e}"))?);
+    let rows = value.0
         .as_array()
         .ok_or_else(|| "The key/session backup must contain a JSON array.".to_string())?;
     if rows.is_empty() || rows.len() > ENTRY_LIMIT {
@@ -293,36 +255,13 @@ fn parse_entries_document(plaintext: &[u8]) -> Result<ImportedCredentialVault, S
     Ok(ImportedCredentialVault { entries, ignored_entries })
 }
 
-/// Encodes credential entries as a plain-text backup (no encryption). The
-/// secrets are readable by anything on the device; the GUI only produces
-/// this when the user explicitly opts in.
-pub fn seal_plain(entries: &[CredentialEntry]) -> Result<Vec<u8>, String> {
-    validate_entries(entries)?;
-    let encoded_entries = encode_all_entries(entries)?;
-    let plaintext = serde_json::to_vec(&encoded_entries)
-        .map_err(|e| format!("Cannot encode the key/session backup: {e}"))?;
-    if plaintext.len() > FILE_LIMIT {
-        return Err("The key/session backup exceeds OfflineOTP's 16 MiB limit.".to_string());
-    }
-    Ok(plaintext)
-}
 
-fn derive_backup_key(password: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>, String> {
-    let params = Params::new(ARGON2_MEMORY_KIB, ARGON2_ITERATIONS, ARGON2_LANES, Some(32))
-        .map_err(|_| "Invalid Argon2id parameters.".to_string())?;
-    let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
-    let mut key = Zeroizing::new([0u8; 32]);
-    argon2
-        .hash_password_into(password.as_bytes(), salt, &mut *key)
-        .map_err(|_| "Cannot derive the credential-vault encryption key.".to_string())?;
-    Ok(key)
-}
 
 fn encode_entry(entry: &CredentialEntry) -> Result<BackupEntry, String> {
     match entry {
         CredentialEntry::SshKey(key) => {
             validate_label(&key.label)?;
-            let secret = encode_ssh_key_material(&key.public_key, &key.private_key)?;
+            let secret = Zeroizing::new(encode_ssh_key_material(&key.public_key, &key.private_key)?);
             let mut row = BackupEntry::new("SSH_KEY", key.label.clone(), &secret);
             if !key.host.is_empty() {
                 validate_ssh_text(&key.host, 255, "SSH host", true)?;
@@ -346,11 +285,11 @@ fn encode_entry(entry: &CredentialEntry) -> Result<BackupEntry, String> {
             validate_password_text(&login.url, "URL")?;
             validate_password_text(&login.username, "Username")?;
             validate_password_text(&login.password, "Password")?;
-            let mut fields = vec![
+            let mut fields = SecretFields(vec![
                 ("url".to_string(), login.url.clone()),
                 ("username".to_string(), login.username.clone()),
                 ("password".to_string(), login.password.clone()),
-            ];
+            ]);
             for (key, value) in &login.metadata {
                 let key = key.trim();
                 if !key.starts_with("sshboss_") {
@@ -358,9 +297,9 @@ fn encode_entry(entry: &CredentialEntry) -> Result<BackupEntry, String> {
                 }
                 validate_password_text(key, "Metadata column")?;
                 validate_password_text(value, "Metadata value")?;
-                fields.push((key.to_string(), value.clone()));
+                fields.0.push((key.to_string(), value.clone()));
             }
-            let material = encode_password_material(&fields)?;
+            let material = Zeroizing::new(encode_password_material(&fields.0)?);
             Ok(BackupEntry::new("PASSWORD", login.label.clone(), &material))
         }
     }
@@ -369,7 +308,7 @@ fn encode_entry(entry: &CredentialEntry) -> Result<BackupEntry, String> {
 fn decode_ssh_entry(row: &serde_json::Value, index: usize) -> Result<CredentialEntry, String> {
     let label = required_text(row, "label", index)?;
     validate_label(&label).map_err(|e| format!("Entry {}: {e}", index + 1))?;
-    let secret = decode_secret(row, index, KEY_TEXT_LIMIT * 2 + 8)?;
+    let secret = Zeroizing::new(decode_secret(row, index, KEY_TEXT_LIMIT * 2 + 8)?);
     let (public_key, private_key) = decode_ssh_key_material(&secret)
         .map_err(|e| format!("Entry {} SSH key material: {e}", index + 1))?;
     let host = optional_text(row, "ssh_host", index)?.unwrap_or_default();
@@ -399,7 +338,7 @@ fn decode_ssh_entry(row: &serde_json::Value, index: usize) -> Result<CredentialE
 fn decode_login_entry(row: &serde_json::Value, index: usize) -> Result<CredentialEntry, String> {
     let label = required_text(row, "label", index)?;
     validate_label(&label).map_err(|e| format!("Entry {}: {e}", index + 1))?;
-    let secret = decode_secret(row, index, PASSWORD_MATERIAL_LIMIT)?;
+    let secret = Zeroizing::new(decode_secret(row, index, PASSWORD_MATERIAL_LIMIT)?);
     let fields = decode_password_material(&secret)
         .map_err(|e| format!("Entry {} login data: {e}", index + 1))?;
     let mut values = BTreeMap::new();
@@ -661,26 +600,12 @@ fn validate_ssh_text(value: &str, max: usize, label: &str, token: bool) -> Resul
     Ok(())
 }
 
-/// Timestamped filename used for a plain-text backup, in UTC and with ASCII digits.
-pub fn timestamped_plain_filename(unix_seconds: u64) -> String {
-    let days = (unix_seconds / 86_400) as i64;
-    let seconds = unix_seconds % 86_400;
-    let (year, month, day) = civil_from_days(days);
-    let hour = seconds / 3_600;
-    let minute = (seconds % 3_600) / 60;
-    let second = seconds % 60;
-    format!("key_session_{year:04}-{month:02}-{day:02}_{hour:02}-{minute:02}-{second:02}.json")
-}
-
-/// Timestamped filename used for an encrypted backup, in UTC and with ASCII digits.
+/// Shared backup filename, in UTC with an hour-resolution timestamp.
 pub fn timestamped_filename(unix_seconds: u64) -> String {
     let days = (unix_seconds / 86_400) as i64;
-    let seconds = unix_seconds % 86_400;
     let (year, month, day) = civil_from_days(days);
-    let hour = seconds / 3_600;
-    let minute = (seconds % 3_600) / 60;
-    let second = seconds % 60;
-    format!("key_session_{year:04}-{month:02}-{day:02}_{hour:02}-{minute:02}-{second:02}.json.aes")
+    let hour = (unix_seconds % 86_400) / 3_600;
+    format!("keys-{:02}-{month:02}-{day:02}-{hour:02}.sshboss", year % 100)
 }
 
 // Gregorian civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
@@ -701,6 +626,15 @@ fn civil_from_days(days_since_epoch: i64) -> (i64, i64, i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secret_json_scrubs_nested_values() {
+        let mut value = serde_json::json!({"secret": "private", "nested": [{"password": "value"}], "count": 1});
+        zeroize_json(&mut value);
+        assert_eq!(value["secret"], "");
+        assert_eq!(value["nested"][0]["password"], "");
+        assert_eq!(value["count"], 1);
+    }
 
     fn fixture() -> Vec<CredentialEntry> {
         vec![
@@ -744,97 +678,44 @@ mod tests {
         let restored = open(&sealed, "12345678").unwrap();
         assert_eq!(restored.entries, entries);
         assert_eq!(restored.ignored_entries, 0);
-        assert_eq!(timestamped_filename(0), "key_session_1970-01-01_00-00-00.json.aes");
-        assert_eq!(timestamped_filename(1_796_150_400), "key_session_2026-12-01_18-40-00.json.aes");
-        assert_eq!(timestamped_plain_filename(0), "key_session_1970-01-01_00-00-00.json");
+        assert_eq!(timestamped_filename(0), "keys-70-01-01-00.sshboss");
+        assert_eq!(timestamped_filename(1_796_150_400), "keys-26-12-01-18.sshboss");
     }
 
     #[test]
-    fn plain_text_backup_round_trips_and_is_not_mistaken_for_the_encrypted_format() {
-        let entries = fixture();
-        let plain = seal_plain(&entries).unwrap();
-        // A plain backup is the JSON document itself - readable, and never
-        // valid in the encrypted envelope.
-        assert!(!plain.starts_with(FILE_MAGIC));
-        assert_eq!(plain[0], b'[');
-        assert!(open(&plain, "secret").is_err());
-        let restored = open_plain(&plain).unwrap();
-        assert_eq!(restored.entries, entries);
-        assert_eq!(restored.ignored_entries, 0);
-        let text = String::from_utf8(plain).unwrap();
-        assert!(text.contains("\"label\":\"WebDAV staging\""));
-        assert!(text.contains("\"type\":\"PASSWORD\""));
-        // The secrets travel as base32 blobs; they are readable by anything
-        // that opens the file, never as a password field in the clear.
-        assert!(open_plain(b"not json").is_err());
-        assert!(open_plain(b"").is_err());
-    }
-
-    #[test]
-    fn rejects_wrong_password_tampering_and_unknown_format_versions() {
+    fn rejects_wrong_password_tampering_and_invalid_headers() {
         let sealed = seal(&fixture(), "secret123").unwrap();
-        assert!(open(&sealed, "wrong").is_err());
+        assert!(open(&sealed, "1234567").is_err());
+        assert!(open(&sealed, "wrong-password").is_err());
         let mut tampered = sealed.clone();
         *tampered.last_mut().unwrap() ^= 1;
         assert!(open(&tampered, "secret123").is_err());
         assert!(open(&sealed[..20], "secret123").is_err());
-        let mut unknown_version = sealed;
-        unknown_version[FILE_MAGIC.len() - 1] ^= 1;
-        assert!(open(&unknown_version, "secret123").unwrap_err().contains("format or version"));
+        let mut invalid_header = sealed;
+        invalid_header[0] ^= 1;
+        assert!(open(&invalid_header, "secret123").is_err());
     }
 
     #[test]
     fn consumes_only_credential_types_and_rejects_malformed_credential_material() {
-        // Build an encrypted mixed document directly; non-credential entries should be ignored.
         let mut entries = fixture();
         entries.push(CredentialEntry::Login(LoginRecord {
-            label: "Other password".into(),
-            url: "https://example.test".into(),
-            username: "u".into(),
-            password: "p".into(),
-            metadata: BTreeMap::new(),
+            label: "Other password".into(), url: "https://example.test".into(),
+            username: "u".into(), password: "p".into(), metadata: BTreeMap::new(),
         }));
         let doc = serde_json::to_vec(&entries.iter().map(encode_entry).collect::<Result<Vec<_>,_>>().unwrap()).unwrap();
-        let opaque = serde_json::json!([{"type":"TOTP"}]);
         let mut parsed: serde_json::Value = serde_json::from_slice(&doc).unwrap();
-        parsed.as_array_mut().unwrap().push(opaque[0].clone());
-        let mut plaintext = serde_json::to_vec(&parsed).unwrap();
-        let mut rng = rand::rng();
-        let mut salt = [0; SALT_BYTES];
-        let mut nonce = [0; NONCE_BYTES];
-        rng.fill_bytes(&mut salt);
-        rng.fill_bytes(&mut nonce);
-        let key = derive_backup_key("secret", &salt).unwrap();
-        let cipher = Aes256Gcm::new_from_slice(&*key).unwrap();
-        let encrypted = cipher.encrypt(
-            nonce.as_slice().try_into().expect("AES-GCM nonce length"),
-            aes_gcm::aead::Payload { msg: plaintext.as_slice(), aad: FILE_MAGIC },
-        ).unwrap();
-        let mut framed = Vec::new();
-        framed.extend_from_slice(FILE_MAGIC);
-        framed.extend_from_slice(&salt);
-        framed.extend_from_slice(&nonce);
-        framed.extend_from_slice(&encrypted);
-        plaintext.zeroize();
-        let result = open(&framed, "secret").unwrap();
+        parsed.as_array_mut().unwrap().push(serde_json::json!({"type":"TOTP"}));
+        let plaintext = Zeroizing::new(serde_json::to_vec(&parsed).unwrap());
+        let framed = crate::portable_backup_envelope::seal(&plaintext, "secret123", FILE_LIMIT).unwrap();
+        let result = open(&framed, "secret123").unwrap();
         assert_eq!(result.entries.len(), 3);
         assert_eq!(result.ignored_entries, 1);
-
         let mut bad_row: serde_json::Value = serde_json::from_slice(&doc).unwrap();
         bad_row[0]["secret"] = serde_json::json!("not base32!");
-        let mut plain = serde_json::to_vec(&bad_row).unwrap();
-        rng.fill_bytes(&mut nonce);
-        let encrypted = cipher.encrypt(
-            nonce.as_slice().try_into().expect("AES-GCM nonce length"),
-            aes_gcm::aead::Payload { msg: plain.as_slice(), aad: FILE_MAGIC },
-        ).unwrap();
-        framed.truncate(0);
-        framed.extend_from_slice(FILE_MAGIC);
-        framed.extend_from_slice(&salt);
-        framed.extend_from_slice(&nonce);
-        framed.extend_from_slice(&encrypted);
-        plain.zeroize();
-        assert!(open(&framed, "secret").unwrap_err().contains("Base32"));
+        let plain = Zeroizing::new(serde_json::to_vec(&bad_row).unwrap());
+        let framed = crate::portable_backup_envelope::seal(&plain, "secret123", FILE_LIMIT).unwrap();
+        assert!(open(&framed, "secret123").unwrap_err().contains("Base32"));
     }
 
     #[test]

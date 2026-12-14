@@ -204,7 +204,7 @@ pub fn stored_site_to_gui_json(site: &StoredSite) -> Value {
     );
     obj.insert("remote_dir".into(), json!(site.remote_directory));
     obj.insert("initial_dir".into(), json!(site.remote_directory));
-    obj.insert("local_dir".into(), json!(site.local_directory));
+    obj.insert("local_dir".into(), json!(if site.protocol == ProtocolScheme::Local { site.local_directory.as_str() } else { "" }));
     obj.insert(
         "other_local_dir".into(),
         json!(site.extra_fields.get("other_local_dir").cloned().unwrap_or_default()),
@@ -466,15 +466,13 @@ pub fn parse_gui_session_spec(
         }
     };
 
-    let local_dir = {
+    let local_dir = if protocol == ProtocolScheme::Local {
         let l = str_field(session, &["local_dir", "local_directory"]);
-        if !l.is_empty() {
-            l
-        } else if let Some(ref b) = stored_base {
-            b.local_directory.clone()
-        } else {
-            String::new()
-        }
+        if !l.is_empty() { l } else { stored_base.as_ref().map(|b| b.local_directory.clone()).unwrap_or_default() }
+    } else {
+        // Remote connections always use the device's local default. Neither
+        // imported settings nor fields sent with the connection select a folder.
+        String::new()
     };
 
     // Tunnel fields (nested `tunnel` object OR flat `tunnel_*` keys)

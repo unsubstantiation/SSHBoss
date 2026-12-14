@@ -2,6 +2,7 @@
 //! host-key cache, and session-importer engine.
 
 pub mod backup;
+pub mod backup_comparison;
 pub mod config_stores;
 pub mod container_credentials;
 pub mod editor;
@@ -10,7 +11,11 @@ pub mod hostkeys;
 pub mod importers;
 pub mod jump_keys;
 pub mod offlineotp_vault;
+pub mod portable_backup_envelope;
+pub mod portable_backup_document;
+pub mod portable_session_validation;
 pub mod keepuptodate;
+pub mod monitor_settings;
 pub mod presets;
 pub mod protected_file;
 pub(crate) mod restore_journal;

@@ -304,6 +304,32 @@ impl SessionStore {
         &self.sites
     }
 
+    /// Scrub temporary session objects used while preparing a backup restore.
+    pub(crate) fn scrub_backup_data(&mut self) {
+        for site in &mut self.sites {
+            crate::portable_session_validation::scrub_stored_site(site);
+        }
+        self.sites.clear();
+    }
+
+    /// Local pane paths are meaningful only for local-to-local sessions.
+    /// Return whether a saved remote session needed normalization.
+    pub fn strip_remote_local_folders(&mut self) -> bool {
+        let mut changed = false;
+        for site in &mut self.sites {
+            if site.protocol != ProtocolScheme::Local {
+                if !site.local_directory.is_empty() {
+                    site.local_directory.clear();
+                    changed = true;
+                }
+                if site.extra_fields.remove("other_local_dir").is_some() {
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
     pub fn parse_ini(
         ini_text: &str,
         master_key: Option<&SessionMasterKey>,
@@ -991,6 +1017,31 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn remote_folder_cleanup_is_idempotent_and_keeps_local_session_panes() {
+        let mut store = SessionStore::new();
+        let mut remote = StoredSite::new("remote", ProtocolScheme::Sftp, "example.test");
+        remote.local_directory = "/previous-device".into();
+        remote.remote_directory = "/server".into();
+        remote.extra_fields.insert("other_local_dir".into(), "/previous-device-other".into());
+        remote.extra_fields.insert("unrelated".into(), "keep".into());
+        let mut local = StoredSite::new("local", ProtocolScheme::Local, "");
+        local.local_directory = "/left".into();
+        local.extra_fields.insert("other_local_dir".into(), "/right".into());
+        store.upsert(remote);
+        store.upsert(local);
+        assert!(store.strip_remote_local_folders());
+        assert!(!store.strip_remote_local_folders());
+        let remote = store.find("remote").unwrap();
+        assert!(remote.local_directory.is_empty());
+        assert!(!remote.extra_fields.contains_key("other_local_dir"));
+        assert_eq!(remote.remote_directory, "/server");
+        assert_eq!(remote.extra_fields["unrelated"], "keep");
+        let local = store.find("local").unwrap();
+        assert_eq!(local.local_directory, "/left");
+        assert_eq!(local.extra_fields["other_local_dir"], "/right");
+    }
 
     #[test]
     fn ini_escaping_and_unreadable_secret_preservation_match_cpp_store() {

@@ -33,3 +33,5 @@ export * from './components/properties-and-remote-ops.js';
 export * from './components/site-manager.js';
 export * from './platform/kdrive-frame-pipeline.js';
 export * from './platform/kdrive-viewer-session.js';
+export * from './components/portable-backup-review.js';
+export * from './components/portable-backup-import.js';

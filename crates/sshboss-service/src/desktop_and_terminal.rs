@@ -1328,8 +1328,14 @@ impl CommanderService {
         if line.contains('\n') || line.contains('\r') {
             return api_error(400, "A command with a newline is never written.");
         }
+        if Self::is_cli_backup_export_command(&line) {
+            return self.exec_cli_backup_export(&line);
+        }
         if Self::is_cli_backup_import_command(&line) {
             return self.exec_cli_backup_import(&line);
+        }
+        if Self::is_cli_backup_review_command(&line) {
+            return self.exec_cli_backup_review(&line);
         }
         let tab = body.get("tab").and_then(|value| tabs::parse_tab_id_value(Some(value)))
             .and_then(|id| self.state.lock().expect("state mutex").tabs.get(&id).cloned());

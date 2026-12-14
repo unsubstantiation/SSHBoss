@@ -4,6 +4,28 @@ use crate::android_cdp::encode_uri_component;
 
 use super::*;
 
+/// Exercise the same revision-bound category decisions as the application UI.
+fn reviewed_restore_body(cdp: &mut CdpSession, password: &str, data: &str, merge_sessions: bool) -> Result<Value, String> {
+    let review = invoke_ok(cdp, "POST", "/api/backup/review", json!({"password":password, "data_base64":data}))?;
+    let mut choices = serde_json::Map::new();
+    for category in review.get("categories").and_then(Value::as_array).ok_or("Backup review has no categories")? {
+        if category.get("included").and_then(Value::as_bool) != Some(true) { continue; }
+        let name = category.get("name").and_then(Value::as_str).ok_or("Invalid backup review category")?;
+        let choice = if merge_sessions && name == "sessions" {
+            let mut conflicts = serde_json::Map::new();
+            for item in category.get("items").and_then(Value::as_array).ok_or("Invalid session review")? {
+                if item.get("kind").and_then(Value::as_str) == Some("conflict") {
+                    conflicts.insert(item.get("name").and_then(Value::as_str).ok_or("Invalid session conflict")?.into(), json!("use_imported"));
+                }
+            }
+            json!({"action":"merge", "conflicts":conflicts})
+        } else { json!({"action":"replace"}) };
+        choices.insert(name.into(), choice);
+    }
+    let revision = review.get("revision").and_then(Value::as_str).ok_or("Backup review has no revision")?;
+    Ok(json!({"password":password, "data_base64":data, "revision":revision, "choices":choices}))
+}
+
 pub(super) fn run_fixture_backup_setup(cdp: &mut CdpSession, ctx: &PhaseContext<'_>) -> Result<Value, String> {
     let root = status_local_dir(cdp)?;
     if vault_state(cdp)? != "setup_required" {
@@ -144,16 +166,8 @@ pub(super) fn run_fixture_interruption_import(
         json!({ "password": "android smoke vault password" }),
     )?;
     // The host watcher force-stops the app after the durable journal appears.
-    invoke_ok(
-        cdp,
-        "POST",
-        "/api/vault/import",
-        json!({
-            "password": "interruption backup password",
-            "data_base64": bundle.backup_base64,
-            "replace": true,
-        }),
-    )?;
+    let reviewed = reviewed_restore_body(cdp, "interruption backup password", &bundle.backup_base64, true)?;
+    invoke_ok(cdp, "POST", "/api/vault/import", reviewed)?;
     Err("Interruption fixture finished before force-stop".to_string())
 }
 
@@ -175,16 +189,8 @@ pub(super) fn run_fixture_full_interruption_import(
         "/api/vault/unlock",
         json!({ "password": "android smoke vault password" }),
     )?;
-    invoke_ok(
-        cdp,
-        "POST",
-        "/api/backup/import",
-        json!({
-            "password": "interruption backup password",
-            "data_base64": full_b64,
-            "confirm_replace": true,
-        }),
-    )?;
+    let reviewed = reviewed_restore_body(cdp, "interruption backup password", full_b64, false)?;
+    invoke_ok(cdp, "POST", "/api/backup/import", reviewed)?;
     Err(
         "The full import committed before the harness paused the app, so no interruption was observed"
             .to_string(),
@@ -579,7 +585,7 @@ pub fn verifyAndroidFullBackupRestore(cdp: &mut CdpSession) -> Result<Value, Str
         return Err("Invalid encrypted backup envelope".to_string());
     };
     let (encrypted_bytes, tampered_b64) = tamper_last_ciphertext_byte(data_b64)?;
-    if !encrypted_bytes.starts_with(b"SSHBBAK1") {
+    if !encrypted_bytes.starts_with(b"sshboss-") {
         return Err("Invalid encrypted backup envelope".to_string());
     }
     for secret in ["android-smoke-vault-site", "testuser", "testpass"] {
@@ -667,11 +673,7 @@ pub fn verifyAndroidFullBackupRestore(cdp: &mut CdpSession) -> Result<Value, Str
     {
         return Err("Cannot connect for active-session restore guard".to_string());
     }
-    let good = json!({
-        "password": backup_password,
-        "data_base64": data_b64,
-        "confirm_replace": true,
-    });
+    let good = reviewed_restore_body(cdp, backup_password, data_b64, false)?;
     let active_err = invoke_err(cdp, "POST", "/api/backup/import", good.clone())?;
     if active_err.status != Some(409) {
         return Err(format!(
@@ -689,6 +691,7 @@ pub fn verifyAndroidFullBackupRestore(cdp: &mut CdpSession) -> Result<Value, Str
         json!({ "tab": connected["tab"]["id"] }),
     )?;
 
+    let good = reviewed_restore_body(cdp, backup_password, data_b64, false)?;
     let restored = invoke_ok(cdp, "POST", "/api/backup/import", good)?;
     if restored.get("success").and_then(Value::as_bool) != Some(true)
         || sorted_session_names(cdp)? != vec!["android-smoke-vault-site".to_string()]
@@ -833,17 +836,8 @@ pub fn verifyAndroidKeySessionRoundTrip(cdp: &mut CdpSession) -> Result<Value, S
     {
         return Err("Cannot connect for the active-session import guard".to_string());
     }
-    let active_refusal = invoke_err(
-        cdp,
-        "POST",
-        "/api/vault/import",
-        json!({
-            "password": "android roundtrip export password",
-            "data_base64": data_b64,
-            "replace": false,
-            "sessions": ["roundtrip-alpha", "roundtrip-beta"],
-        }),
-    )?;
+    let reviewed = reviewed_restore_body(cdp, "android roundtrip export password", data_b64, true)?;
+    let active_refusal = invoke_err(cdp, "POST", "/api/vault/import", reviewed)?;
     if active_refusal.status != Some(409) {
         return Err("Key/session import ran while a remote session was connected".to_string());
     }
@@ -867,22 +861,9 @@ pub fn verifyAndroidKeySessionRoundTrip(cdp: &mut CdpSession) -> Result<Value, S
         return Err("Round trip sites survived their deletion".to_string());
     }
 
-    let restored = invoke_ok(
-        cdp,
-        "POST",
-        "/api/vault/import",
-        json!({
-            "password": "android roundtrip export password",
-            "data_base64": data_b64,
-            "replace": false,
-            "sessions": ["roundtrip-alpha", "roundtrip-beta"],
-        }),
-    )?;
-    if restored.get("success").and_then(Value::as_bool) != Some(true)
-        || restored.get("imported").and_then(Value::as_i64) != Some(2)
-        || restored.get("skipped_existing").and_then(Value::as_i64) != Some(0)
-        || restored.get("ignored_entries").and_then(Value::as_i64) != Some(0)
-    {
+    let reviewed = reviewed_restore_body(cdp, "android roundtrip export password", data_b64, true)?;
+    let restored = invoke_ok(cdp, "POST", "/api/vault/import", reviewed)?;
+    if restored.get("success").and_then(Value::as_bool) != Some(true) {
         return Err(format!(
             "Key/session import did not restore both sites: {restored}"
         ));
@@ -1029,7 +1010,7 @@ pub fn verifyAndroidBackupAcrossVaults(
             .unwrap_or("");
         let exp_bytes = BASE64.decode(exp_b64).unwrap_or_default();
         if exported.get("success").and_then(Value::as_bool) != Some(true)
-            || !exp_bytes.starts_with(b"SSHBBAK1")
+            || !exp_bytes.starts_with(b"sshboss-")
         {
             return Err("Portable backup export failed".to_string());
         }
@@ -1066,16 +1047,8 @@ pub fn verifyAndroidBackupAcrossVaults(
         .ok_or_else(|| "portable bundle missing keyReference".to_string())?;
 
     if phase == "portable-import" {
-        let restored = invoke_ok(
-            cdp,
-            "POST",
-            "/api/backup/import",
-            json!({
-                "password": "portable android backup password",
-                "data_base64": portable.backup_base64,
-                "confirm_replace": true,
-            }),
-        )?;
+        let reviewed = reviewed_restore_body(cdp, "portable android backup password", &portable.backup_base64, false)?;
+        let restored = invoke_ok(cdp, "POST", "/api/backup/import", reviewed)?;
         if restored.get("success").and_then(Value::as_bool) != Some(true) {
             return Err("Portable backup restore failed".to_string());
         }
@@ -1109,20 +1082,9 @@ pub fn verifyAndroidBackupAcrossVaults(
                 return Err("Invalid selective import changed sessions".to_string());
             }
         }
-        let merged = invoke_ok(
-            cdp,
-            "POST",
-            "/api/vault/import",
-            json!({
-                "password": "portable interchange password",
-                "data_base64": sel_b64,
-                "sessions": ["portable-key-site"],
-                "replace": true,
-            }),
-        )?;
-        if merged.get("success").and_then(Value::as_bool) != Some(true)
-            || merged.get("imported").and_then(Value::as_i64) != Some(1)
-        {
+        let reviewed = reviewed_restore_body(cdp, "portable interchange password", sel_b64, true)?;
+        let merged = invoke_ok(cdp, "POST", "/api/vault/import", reviewed)?;
+        if merged.get("success").and_then(Value::as_bool) != Some(true) {
             return Err("Selective import failed".to_string());
         }
     }
