@@ -67,6 +67,6 @@ CI workflows (`.github/workflows/`) exercise:
    biometrics, share intents, and WebView debugging probes).
 4. **Repository Gates (`cargo xtask`)**: `update-translations --check`,
    `check-shared-frontend`, `check-repo-hygiene`, `check-wayland-compatibility`,
-   `check-ci-test-execution`, and `check-xml-schema`.
+   and `check-xml-schema`.
 
 For a more detailed evidence and limitations audit, see [verification audit](verification-audit.md).

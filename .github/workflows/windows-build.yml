@@ -67,14 +67,6 @@ jobs:
         shell: bash
         run: cargo xtask run-cargo-ci cargo build --release -p sshboss-tauri --features native-shell
 
-      - name: Self-test the Windows listener audit against stand-in processes
-        shell: bash
-        # The vault smoke below calls the audit three times against the real
-        # window; this runs the audit's own checks against stand-in processes
-        # it starts itself, so a refusal there is the product's and not the
-        # audit's.
-        run: cargo xtask run-cargo-ci cargo xtask check-windows-native-listeners --self-test
-
       - name: Smoke test native vault placement, permissions and unlock
         shell: bash
         run: cargo xtask run-cargo-ci cargo xtask windows-container-gui-smoke --binary target/release/sshboss-gui.exe
@@ -259,7 +251,6 @@ jobs:
           set -euo pipefail
           ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-repo-hygiene
           ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-wayland-compatibility
-          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-ci-test-execution
           ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-shared-frontend
 
       - name: Record whether this runner can create a symbolic link

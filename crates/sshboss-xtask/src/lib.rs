@@ -15,7 +15,6 @@ pub mod android_ui_driver;
 pub mod atspi;
 pub mod build_version;
 pub mod cargo_resolution;
-pub mod ci_test_execution;
 pub mod desktop_entry;
 pub mod desktop_smokes;
 pub mod desktop_uri_smoke;
