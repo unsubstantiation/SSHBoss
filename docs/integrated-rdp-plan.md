@@ -4,8 +4,9 @@
 
 Provide an in-app RDP viewer on Linux, Windows and Android. RDP now opens the
 in-app viewer directly; the external launcher route has been removed. X2Go is
-a separate feature. The viewer remains incomplete and has not been verified
-against real RDP servers or physical Android devices.
+a separate feature. Direct and SSH-routed xrdp, including service frames and
+keyboard input, have passed CI. Windows RDP, the WebView connected to a real
+server, and physical Android devices remain unverified.
 
 The progress notes below describe the prototype as it evolved; earlier notes
 about the external launcher and components not yet being connected are
@@ -78,7 +79,7 @@ A destination-bound direct or authenticated SSH stream primitive retains the
 original certificate identity, keeps the SSH connection alive and never falls
 back to direct TCP. It still needs to be wired into RDP negotiation.
 
-## Dependency resolution finding
+## Historical dependency resolution finding
 
 The published lower-level IronRDP releases cannot currently be added to this
 workspace unchanged. CI dependency resolution found that connector 0.10.0
@@ -166,8 +167,8 @@ applied. Initial dimensions default to 1024×768 and are limited to 2,097,152
 pixels. Changing the window size does not resize an existing session. Saved RDP
 sites with an SSH jump now use that authenticated jump as the viewer's
 in-memory carrier; the service rejects attempts to bypass it. The server name
-remains the original RDP destination for TLS verification. End-to-end testing
-against a real RDP server over SSH is still required. Direct RDP over a
+remains the original RDP destination for TLS verification. The CI service
+fixture exercises a real xrdp server over SSH. Direct RDP over a
 configured proxy is not implemented: the viewer and desktop availability check
 refuse a direct connection rather than bypass the proxy. Creating an RDP tab
 does not make a separate direct network probe. NLA remains the default. An explicit,
@@ -181,7 +182,7 @@ and keyboard input in TLS-only mode. The direct-server check passed (PR CI run
 49202640921). The same fixture also passed verified TLS and frames through a
 host-key-pinned OpenSSH jump (PR CI run 49205292336). A service-level check of
 frame chunks and keyboard input also passed directly against xrdp (PR CI run
-49207225450); the same service check through a saved SSH jump is pending.
+49207225450) and through a saved SSH jump (PR CI run 49208454498).
 Windows RDP and physical Android still need verification.
 
 Android can now request an on-screen keyboard after the first frame when the
@@ -190,4 +191,6 @@ key events, while editing keys use scancodes. Composition and keyboard behavior
 still require verification on physical Android devices and real RDP servers;
 unsupported servers do not expose the keyboard button. Touching the remote
 surface preserves keyboard focus so users can select a field before typing;
-the keyboard can be dismissed using Android's system controls.
+the keyboard can be dismissed using Android's system controls. An explicit
+touch-scroll mode sends wheel input without clicking or dragging. Touch scrolling
+and keyboard behavior still require verification on a physical Android device.

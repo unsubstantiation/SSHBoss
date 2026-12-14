@@ -99,6 +99,7 @@ export class RdpServiceViewer implements RdpViewerTransport {
 
   public get supportsKeyboard(): boolean { return !this.closed && this.unicodeInput; }
   public showKeyboard(): void { if (this.supportsKeyboard) this.viewer.showKeyboard(); }
+  public setTouchScrollMode(enabled: boolean): void { if (!this.closed) this.viewer.setTouchScrollMode(enabled); }
 
   public async sendInput(event: DesktopInputEvent): Promise<void> {
     if (this.closed || !this.generation) throw new Error('The RDP viewer is closed.');

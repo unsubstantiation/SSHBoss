@@ -79,6 +79,10 @@ export class RdpViewerSession {
     this.softKeyboard.show();
   }
 
+  public setTouchScrollMode(enabled: boolean): void {
+    if (!this.closed) this.touchInput.setScrollMode(enabled);
+  }
+
   /** Serialize resizing with input so it cannot overtake already queued events. */
   public resize(width: number, height: number): Promise<void> {
     if (this.closed) return Promise.reject(new Error('The RDP viewer is closed.'));

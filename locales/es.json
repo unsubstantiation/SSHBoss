@@ -2107,6 +2107,7 @@
     "Top": "Primero",
     "Total received: {bytes}": "Total recibido: {bytes}",
     "Total sent: {bytes}": "Total enviado: {bytes}",
+    "Touch scroll mode": "Modo de desplazamiento táctil",
     "Transfer Presets": "Ajustes predefinidos de transferencia",
     "Transfer Queue (0)": "Cola de transferencias (0)",
     "Transfer Queue ({count} · {pending} to decide)": "Cola de transferencias ({count} · {pending} por decidir)",

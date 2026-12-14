@@ -170,3 +170,30 @@ test('touching the desktop while using the software keyboard preserves focus and
   s.viewer.showKeyboard(); assert.equal(s.dom.window.document.activeElement, field);
   s.viewer.close(); s.dom.window.close();
 });
+
+test('touch scroll mode sends wheel motion without clicking and releases a drag when switched', async () => {
+  const s = setup();
+  s.viewer.element.getBoundingClientRect = () => ({left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100});
+  s.viewer.receiveFrame({sequence: 1, width: 100, height: 100, pixels: new Uint8Array(100 * 100 * 4)});
+  const touch = (type, x, y) => {
+    const event = new s.dom.window.Event(type, {bubbles: true, cancelable: true});
+    Object.defineProperty(event, 'changedTouches', {value: [{identifier: 7, clientX: x, clientY: y}]});
+    s.viewer.element.dispatchEvent(event);
+    assert.equal(event.defaultPrevented, true);
+  };
+  touch('touchstart', 50, 70);
+  s.viewer.setTouchScrollMode(true);
+  touch('touchstart', 50, 70);
+  touch('touchmove', 45, 40);
+  touch('touchend', 45, 40);
+  await tick();
+  assert.deepEqual(s.events, [
+    {type: 'button', down: true, button: 0, x: 50, y: 70},
+    {type: 'button', down: false, button: 0, x: 50, y: 70},
+    {type: 'scroll', x: 45, y: 40, deltaX: 5, deltaY: 30, deltaMode: 0},
+  ]);
+  s.viewer.setTouchScrollMode(false);
+  touch('touchstart', 20, 20); touch('touchend', 20, 20);
+  await tick(); assert.deepEqual(s.events.slice(-2).map(event => event.down), [true, false]);
+  s.viewer.close(); s.dom.window.close();
+});

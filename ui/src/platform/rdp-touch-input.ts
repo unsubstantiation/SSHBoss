@@ -3,12 +3,14 @@ import type { DesktopInputEvent } from './desktop-input.js';
 
 type Point = { x: number; y: number };
 
-/** One-finger touch acts as a left mouse button and supports dragging. */
+/** One-finger touch clicks and drags, or scrolls in the explicit scroll mode. */
 export class RdpTouchInput {
   private readonly canvas: HTMLCanvasElement;
   private readonly view: Window | null;
   private activeId: number | null = null;
   private lastPoint: Point | null = null;
+  private lastClient: Point | null = null;
+  private scrollMode = false;
   private enabled = false;
   private destroyed = false;
   private readonly oldTouchAction: string;
@@ -31,6 +33,13 @@ export class RdpTouchInput {
     if (this.destroyed || this.enabled === enabled) return;
     if (!enabled) this.release();
     this.enabled = enabled;
+  }
+
+  /** Changing modes releases an active drag before accepting a new gesture. */
+  public setScrollMode(enabled: boolean): void {
+    if (this.destroyed || this.scrollMode === enabled) return;
+    this.release();
+    this.scrollMode = enabled;
   }
 
   public destroy(): void {
@@ -71,7 +80,8 @@ export class RdpTouchInput {
     }
     this.activeId = touch.identifier;
     this.lastPoint = point;
-    this.send({ type: 'button', down: true, button: 0, ...point });
+    this.lastClient = { x: touch.clientX, y: touch.clientY };
+    if (!this.scrollMode) this.send({ type: 'button', down: true, button: 0, ...point });
     event.preventDefault();
   };
 
@@ -80,7 +90,15 @@ export class RdpTouchInput {
     const touch = this.touch(event.changedTouches, this.activeId);
     if (touch) {
       const point = this.renderer.remotePoint(touch.clientX, touch.clientY, true);
-      if (point && (!this.lastPoint || point.x !== this.lastPoint.x || point.y !== this.lastPoint.y)) {
+      if (point && this.scrollMode && this.lastClient) {
+        const deltaX = this.lastClient.x - touch.clientX;
+        const deltaY = this.lastClient.y - touch.clientY;
+        this.lastClient = { x: touch.clientX, y: touch.clientY };
+        this.lastPoint = point;
+        if (Number.isFinite(deltaX) && Number.isFinite(deltaY) && (deltaX !== 0 || deltaY !== 0)) {
+          this.send({ type: 'scroll', ...point, deltaX, deltaY, deltaMode: 0 });
+        }
+      } else if (point && (!this.lastPoint || point.x !== this.lastPoint.x || point.y !== this.lastPoint.y)) {
         this.lastPoint = point;
         this.send({ type: 'pointer', ...point });
       }
@@ -103,6 +121,7 @@ export class RdpTouchInput {
     const point = this.lastPoint;
     this.activeId = null;
     this.lastPoint = null;
-    if (point) this.send({ type: 'button', down: false, button: 0, ...point });
+    this.lastClient = null;
+    if (point && !this.scrollMode) this.send({ type: 'button', down: false, button: 0, ...point });
   };
 }
