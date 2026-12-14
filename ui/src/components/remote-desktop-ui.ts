@@ -40,6 +40,7 @@ export interface RemoteDesktopTabLike {
     rdp_domain?: string;
     rdp_width?: number | string;
     rdp_height?: number | string;
+    tunnel_enabled?: boolean;
   };
 }
 
@@ -271,6 +272,12 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     }
     const selected = sel ? tabs.find(tab => String(tab.id) === sel.value) : undefined;
     const selectedProto = tabProtocol(selected);
+    const tunnel = $('remoteDesktopTunnel');
+    if (tunnel) {
+      const required = selectedProto === 'rdp' && selected?.session?.tunnel_enabled === true;
+      tunnel.checked = required;
+      tunnel.disabled = required;
+    }
     if (kindSelect && selectedProto && ['rdp', 'x2go'].includes(selectedProto)) {
       const candidateOption = Array.from(kindSelect.options).find(o => o.value === selectedProto);
       if (candidateOption && !candidateOption.disabled) kindSelect.value = selectedProto;
@@ -605,6 +612,12 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
       remoteDesktopState.selectedTab = nextTabVal;
       const tab = (state.tabs || []).find(item => String(item.id) === nextTabVal);
       const proto = tabProtocol(tab);
+      const tunnel = $('remoteDesktopTunnel');
+      if (tunnel) {
+        const required = proto === 'rdp' && tab?.session?.tunnel_enabled === true;
+        tunnel.checked = required;
+        tunnel.disabled = required;
+      }
       const kindSelect = $('remoteDesktopKind');
       if (kindSelect && (proto === 'rdp' || proto === 'x2go')) {
         const candidateOption = Array.from(kindSelect.options).find(o => o.value === proto);

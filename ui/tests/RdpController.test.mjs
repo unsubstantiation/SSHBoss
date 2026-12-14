@@ -104,6 +104,22 @@ test('saved RDP identity and bounded dimensions are used only for their own targ
   invalid.controller.closeBuiltinRdp(); invalid.dom.window.close();
 });
 
+test('a saved RDP jump is selected and cannot be bypassed in the dialog', async () => {
+  const calls = [];
+  const api = { async post(path, body) { calls.push([path, body]); return {success: true, generation: '3'}; },
+    async get() { return {success: true, frame: null}; } };
+  const s = setup(api, {protocol: 'rdp', host: 'desktop.example', port: 3389, tunnel_enabled: true});
+  s.controller.openRemoteDesktop(7);
+  assert.equal(s.$('remoteDesktopTunnel').checked, true);
+  assert.equal(s.$('remoteDesktopTunnel').disabled, true);
+  await s.controller.launchRemoteDesktop();
+  assert.equal(s.$('rdpViewerTarget').textContent, 'desktop.example:3389 · SSH');
+  s.$('rdpUsername').value = 'alice'; s.$('rdpPassword').value = 'private';
+  await s.controller.connectBuiltinRdp();
+  assert.equal(calls.find(([path]) => path === '/api/rdp/open')[1].via_ssh, true);
+  s.controller.closeBuiltinRdp(); s.dom.window.close();
+});
+
 test('the Android keyboard is not offered when the server lacks Unicode input', async () => {
   let frame = true;
   const api = {

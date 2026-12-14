@@ -163,7 +163,11 @@ CLI desktop URLs report that the graphical viewer is required. X2Go remains
 available in the graphical viewer. The RDP login form uses a saved domain and
 initial size for the matching target; other saved RDP options are not yet
 applied. Initial dimensions default to 1024×768 and are limited to 2,097,152
-pixels. Changing the window size does not resize an existing session.
+pixels. Changing the window size does not resize an existing session. Saved RDP
+sites with an SSH jump now use that authenticated jump as the viewer's
+in-memory carrier; the service rejects attempts to bypass it. The server name
+remains the original RDP destination for TLS verification. End-to-end testing
+against a real RDP server over SSH is still required.
 
 Android can now request an on-screen keyboard after the first frame when the
 server advertises Unicode input. Committed IME text is sent as bounded Unicode

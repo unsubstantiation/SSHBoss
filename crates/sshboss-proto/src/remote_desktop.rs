@@ -459,6 +459,13 @@ impl RemoteSession for RemoteDesktopSession {
     }
     fn observed_host_key(&self) -> Option<&str> { self.observed_host_key.as_deref() }
     fn ssh_connection(&self) -> Option<&Arc<SshConnection>> { self.ssh_for_x2go.as_ref() }
+    fn rdp_ssh_connection(&self) -> Option<Arc<SshConnection>> {
+        if self.kind == RemoteDesktopKind::Rdp {
+            self.jump.as_ref().map(SshJumpTunnel::connection)
+        } else {
+            self.ssh_for_x2go.clone()
+        }
+    }
     // An X2Go desktop runs over this connection for as long as the session is
     // open, so a host that shuts down ends the desktop with it. The other
     // desktop kinds have no connection here and answer the trait's default.

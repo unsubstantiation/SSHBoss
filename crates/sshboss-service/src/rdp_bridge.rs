@@ -1,7 +1,7 @@
 //! Bounded in-process actor for an already authenticated RDP connection.
 //!
-//! Not routed to the WebView yet. A service owner must bind it to an
-//! authenticated tab and a viewer generation, and close it on tab shutdown.
+//! The service binds each actor to a tab and viewer generation, and closes it
+//! on tab shutdown.
 
 use std::future::Future;
 use std::time::Duration;

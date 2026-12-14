@@ -97,7 +97,7 @@ impl CommanderService {
             if configured_jump && !via_ssh { return api_error(400, "The configured SSH tunnel must not be bypassed."); }
             let ssh = if via_ssh {
                 let Some(ssh) = tab.remote.as_ref().filter(|_| tab.connected)
-                    .and_then(|remote| remote.ssh_connection()).cloned() else {
+                    .and_then(|remote| remote.rdp_ssh_connection()) else {
                     return api_error(400, "A connected SSH session is required for RDP tunneling.");
                 };
                 Some(ssh)
@@ -340,6 +340,63 @@ mod tests {
         assert!(state.tabs.contains_key(&7));
         assert!(state.rdp_pending.is_empty());
         assert!(state.rdp.is_empty());
+    }
+
+    #[tokio::test]
+    async fn saved_rdp_jump_is_used_for_the_viewer_without_direct_fallback() {
+        use sshboss_proto::remote_desktop::{DesktopOptions, RemoteDesktopConnectConfig, RemoteDesktopKind, RemoteDesktopSession};
+        use sshboss_proto::ssh::SshConnectConfig;
+        use sshboss_types::ProtocolScheme;
+        use sshboss_test_support::{generate_ed25519_ssh_key, start_mock_ssh_server};
+
+        let temp = tempfile::tempdir().unwrap();
+        let service = CommanderService::new(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
+        let key = generate_ed25519_ssh_key(41, "test");
+        let (jump_port, fingerprint, _, fs) = start_mock_ssh_server(42, key.private_key.public_key().clone(), true).await;
+        fs.lock().await.forward_target_override = Some("127.0.0.1".into());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let jump = SshConnectConfig {
+            host: "127.0.0.1".into(), port: jump_port, username: "tester".into(),
+            password: Some(zeroize::Zeroizing::new("correct-horse-battery".into())),
+            pinned_host_key: Some(fingerprint), ..Default::default()
+        };
+        let config = RemoteDesktopConnectConfig {
+            scheme: ProtocolScheme::Rdp, kind: RemoteDesktopKind::Rdp,
+            host: "rdp.example.invalid".into(), port, username: None, password: None,
+            domain: None, desktop_opts: DesktopOptions::default(), tls: Default::default(),
+            proxy: None, timeout: Duration::from_secs(5),
+        };
+        let session = RemoteDesktopSession::connect(config, Some(&jump), 0).await.unwrap();
+        let (spec, _) = tabs::parse_gui_session_spec(&json!({
+            "protocol":"rdp", "host":"rdp.example.invalid", "port":port,
+            "tunnel_enabled":true, "tunnel_host":"127.0.0.1", "tunnel_port":jump_port
+        }), None, temp.path(), service.secret_vault.as_ref()).unwrap();
+        let mut tab = test_tab(7);
+        tab.spec = Some(spec);
+        tab.remote = Some(Arc::new(session));
+        service.state.lock().unwrap().tabs.insert(7, tab);
+        let request = |via_ssh| json!({"tab":7, "host":"rdp.example.invalid", "port":port,
+            "username":"u", "password":"secret", "width":800, "height":600, "via_ssh":via_ssh,
+            "request_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"});
+        let refusal = service.dispatch_async(req("POST", "/api/rdp/open", request(false))).await;
+        assert_eq!(refusal.status, 400);
+        assert_eq!(refusal.payload["error"], "The configured SSH tunnel must not be bypassed.");
+        let copy = service.clone();
+        let body = request(true);
+        let open = tokio::spawn(async move { copy.dispatch_async(req("POST", "/api/rdp/open", body)).await });
+        let (mut peer, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept()).await.unwrap().unwrap();
+        let mut hello = [0; 512];
+        assert!(tokio::time::timeout(Duration::from_secs(5), peer.read(&mut hello)).await.unwrap().unwrap() > 0);
+        let cancelled = service.dispatch_async(req("POST", "/api/rdp/cancel", json!({
+            "tab":7, "request_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }))).await;
+        assert_eq!(cancelled.payload["cancelled"], true);
+        let reply = tokio::time::timeout(Duration::from_secs(5), open).await.unwrap().unwrap();
+        assert_eq!(reply.status, 409);
+        assert!(!reply.payload.to_string().contains("secret"));
+        let closed = service.dispatch_async(req("POST", "/api/tabs/close", json!({"tab":7}))).await;
+        assert_eq!(closed.status, 200);
     }
 
     #[tokio::test]

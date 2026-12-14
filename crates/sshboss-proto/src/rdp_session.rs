@@ -1,7 +1,6 @@
 //! Active RDP graphics and input processing for an authenticated connection.
 //!
-//! This is an in-process primitive, not a service endpoint or viewer. The
-//! owner must serialize access, bound queues, and close it with the owning tab.
+//! The service actor serializes access, bounds queues and owns its lifetime.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;

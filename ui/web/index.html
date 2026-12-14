@@ -3210,7 +3210,7 @@
       state.activeTab = result.tab.id;
       await refreshStatus();
       await loadLocal(state.local.path);
-      if (result.tab.session?.protocol === 'x2go') openRemoteDesktop(result.tab.id);
+      if (['rdp', 'x2go'].includes((result.tab.session?.protocol || result.tab.protocol || '').toLowerCase())) openRemoteDesktop(result.tab.id);
       else await loadRemote(state.remote.path);
       addClientLog(t('Connection established.'), 'success');
       toast(t("Connected, with that host key pinned."));
@@ -3253,7 +3253,7 @@
     if (result.success) {
       toast(t("Reconnected."));
       await refreshStatus();
-      if (result.tab.session?.protocol === 'x2go') openRemoteDesktop(result.tab.id);
+      if (['rdp', 'x2go'].includes((result.tab.session?.protocol || result.tab.protocol || '').toLowerCase())) openRemoteDesktop(result.tab.id);
       else await loadRemote(state.remote.path);
     } else {
       toast(errorMessage(result.error, t("Cannot reconnect.")), true);

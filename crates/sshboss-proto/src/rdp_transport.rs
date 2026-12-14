@@ -1,4 +1,4 @@
-//! Destination-bound streams for the future integrated RDP connector.
+//! Destination-bound streams for the in-app RDP connector.
 //!
 //! RDP negotiation must run on the returned stream before the TLS upgrade.
 //! This module does not implement the RDP protocol or launch a viewer.

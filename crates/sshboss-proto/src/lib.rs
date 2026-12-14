@@ -603,6 +603,11 @@ pub trait RemoteSession: Send + Sync {
     fn ssh_connection(&self) -> Option<&std::sync::Arc<ssh::SshConnection>> {
         None
     }
+    /// Authenticated carrier for in-app RDP. A desktop session may use its
+    /// configured jump without exposing that jump as its destination SSH shell.
+    fn rdp_ssh_connection(&self) -> Option<std::sync::Arc<ssh::SshConnection>> {
+        self.ssh_connection().cloned()
+    }
     /// Whether the connection this session runs on is gone.
     ///
     /// A session that keeps one connection open answers from that connection's

@@ -1142,6 +1142,7 @@ pub fn parse_gui_session_spec(
         obj.insert("username".into(), json!(spec.session.username));
         obj.insert("user".into(), json!(spec.session.username));
         if protocol == ProtocolScheme::Rdp {
+            obj.insert("tunnel_enabled".into(), json!(spec.session.tunnel.as_ref().is_some_and(|t| t.enabled && !t.host.trim().is_empty())));
             // The GUI may open a stored site with an otherwise empty session
             // object. Surface only the non-secret RDP defaults it can apply.
             for key in ["rdp_domain", "rdp_width", "rdp_height"] {

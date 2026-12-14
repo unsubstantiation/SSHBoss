@@ -361,6 +361,35 @@ module.exports = async function runSuite(ctx) {
   window.closeModal('hostKeyModal');
   responses['/api/tabs/verify'] = savedVerify;
 
+  // A successful jump-host verification or reconnect for an RDP site must
+  // return to the desktop flow, not request a file listing from an RDP tab.
+  const oldStatus = responses['/api/status'];
+  const oldReconnect = responses['/api/tabs/reconnect'];
+  const rdpTab = {id: 77, name: 'RDP test', connected: true,
+    session: {protocol: 'rdp', host: 'desktop.example', port: 3389, tunnel_enabled: true},
+    local_dir: '/tmp/slowlocal', remote_dir: '/'};
+  responses['/api/status'] = {...oldStatus, tabs: [rdpTab], active_tab: 77};
+  responses['/api/tabs/verify'] = {success: true, tab: rdpTab};
+  const beforeVerifyList = calls.filter(call => call.path.startsWith('/api/remote/list')).length;
+  window.showHostKeyChallenge({tab: 77, host: 'jump', port: 22, role: 'tunnel', fingerprint: 'ssh-ed25519 SHA256:jump'});
+  await window.acceptHostKey();
+  check('verifying the RDP jump opens the remote desktop dialog without a file listing',
+    doc.getElementById('remoteDesktopModal').classList.contains('open') &&
+    doc.getElementById('remoteDesktopTunnel').checked && doc.getElementById('remoteDesktopTunnel').disabled &&
+    calls.filter(call => call.path.startsWith('/api/remote/list')).length === beforeVerifyList);
+  window.closeModal('remoteDesktopModal');
+  responses['/api/tabs/reconnect'] = {success: true, tab: rdpTab};
+  const beforeReconnectList = calls.filter(call => call.path.startsWith('/api/remote/list')).length;
+  await window.reconnectTab();
+  check('reconnecting an RDP tab returns to the desktop dialog without a file listing',
+    doc.getElementById('remoteDesktopModal').classList.contains('open') &&
+    calls.filter(call => call.path.startsWith('/api/remote/list')).length === beforeReconnectList);
+  window.closeModal('remoteDesktopModal');
+  responses['/api/status'] = oldStatus;
+  responses['/api/tabs/verify'] = savedVerify;
+  responses['/api/tabs/reconnect'] = oldReconnect;
+  await window.refreshStatus();
+
   window.showHelp();
   check('help opens the shortcut reference',
     doc.getElementById('helpModal').classList.contains('open'));
