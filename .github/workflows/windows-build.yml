@@ -170,7 +170,9 @@ jobs:
         shell: bash
         run: npm ci --no-audit --no-fund
 
-      - name: Build and test the TypeScript UI
+      # Workspace crates need the built frontend; its full test suite runs in
+      # the independent build job, so do not run it a second time here.
+      - name: Build the frontend for workspace tests
         shell: bash
         run: |
           export SOURCE_DATE_EPOCH="$(git show -s --format=%ct)"
@@ -189,7 +191,7 @@ jobs:
             exit 1
           }
           cargo build -q --locked -p sshboss-xtask
-          ./target/debug/sshboss-xtask run-cargo-ci npm --prefix ui test
+          ./target/debug/sshboss-xtask run-cargo-ci npm --prefix ui run build
 
       - name: Exercise selective recovery process-death boundaries
         timeout-minutes: 20

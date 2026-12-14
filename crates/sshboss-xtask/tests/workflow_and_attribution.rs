@@ -244,6 +244,8 @@ fn windows_packaging_and_test_jobs_run_in_parallel_but_publication_requires_both
     assert!(build.contains("cargo build --release -p sshboss-tauri --features native-shell"));
     assert!(build.contains("windows-container-gui-smoke"));
     assert!(build.contains("name: windows-portable-staging"));
+    assert!(build.contains("npm --prefix ui test"));
+    assert!(tests.contains("npm --prefix ui run build"));
     assert!(tests.contains("cargo test --workspace"));
     assert!(tests.contains("selective_material_process_death_after_partial_write_recovers_on_reopen"));
     assert!(tests.contains("captured_upload_queue_reports_publication_and_refuses_unknown_retry"));
