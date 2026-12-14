@@ -385,6 +385,14 @@ module.exports = async function runSuite(ctx) {
     doc.getElementById('remoteDesktopModal').classList.contains('open') &&
     calls.filter(call => call.path.startsWith('/api/remote/list')).length === beforeReconnectList);
   window.closeModal('remoteDesktopModal');
+  responses['/api/auto-reconnect/tick'] = {success: true, attempted: 'RDP test', result: {success: true, tab: rdpTab}};
+  const beforeAutoList = calls.filter(call => call.path.startsWith('/api/remote/list')).length;
+  await window.pollAutoReconnect();
+  check('automatic RDP reconnect returns to the desktop dialog without a file listing',
+    doc.getElementById('remoteDesktopModal').classList.contains('open') &&
+    calls.filter(call => call.path.startsWith('/api/remote/list')).length === beforeAutoList);
+  window.closeModal('remoteDesktopModal');
+  delete responses['/api/auto-reconnect/tick'];
   responses['/api/status'] = oldStatus;
   responses['/api/tabs/verify'] = savedVerify;
   responses['/api/tabs/reconnect'] = oldReconnect;

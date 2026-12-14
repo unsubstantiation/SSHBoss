@@ -15,6 +15,9 @@ use tokio_rustls::client::TlsStream;
 use crate::rdp_transport::RdpStream;
 use crate::{rdp_tls, ProtoError};
 
+/// Bound negotiated framebuffer allocations and service frame transfers.
+pub const MAX_RDP_PIXELS: u32 = 2_097_152;
+
 /// Construct the minimal NLA-only desktop configuration. Clipboard, audio,
 /// drives, RemoteApp and multitransport are not enabled by this connector.
 #[allow(deprecated)]
@@ -115,7 +118,7 @@ pub async fn negotiate(
     if !config.enable_credssp || config.enable_tls || config.enable_standard_rdp_security ||
         !matches!(&config.credentials, Credentials::UsernamePassword { .. }) ||
         size.width == 0 || size.height == 0 || size.width > 8192 || size.height > 8192 ||
-        u32::from(size.width) * u32::from(size.height) > 16_777_216 ||
+        u32::from(size.width) * u32::from(size.height) > MAX_RDP_PIXELS ||
         config.enable_audio_capture || config.audio_playback_mode() != ironrdp_connector::AudioPlaybackMode::Disabled ||
         config.multitransport_flags.is_some() ||
         config.remote_application_mode
@@ -149,7 +152,7 @@ pub async fn negotiate(
         };
         let size = result.desktop_size;
         if size.width == 0 || size.height == 0 || size.width > 8192 || size.height > 8192 ||
-            u32::from(size.width) * u32::from(size.height) > 16_777_216 {
+            u32::from(size.width) * u32::from(size.height) > MAX_RDP_PIXELS {
             return Err(ProtoError::Transport("RDP server returned an invalid desktop size.".into()));
         }
         Ok(RdpConnection { result, framed })
@@ -179,6 +182,18 @@ mod tests {
         let config = desktop_config("user".into(), "password".into(), None, 800, 600);
         assert!(negotiate(stream, config, None, Duration::from_millis(200)).await.is_err());
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn refuses_an_excessive_requested_frame_before_sending_data() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stream = rdp_transport::connect("127.0.0.1", port, RdpRoute::Direct, Duration::from_secs(5)).await.unwrap();
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let config = desktop_config("user".into(), "password".into(), None, 2049, 1024);
+        assert!(negotiate(stream, config, None, Duration::from_secs(1)).await.is_err());
+        let mut data = [0; 1];
+        assert_eq!(socket.read(&mut data).await.unwrap(), 0);
     }
 
     #[tokio::test]

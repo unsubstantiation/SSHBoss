@@ -2,12 +2,11 @@
 //! A requested SSH route must never fall back to a direct connection.
 use super::*;
 use std::time::Duration;
-use sshboss_proto::rdp_connector::{desktop_config, negotiate};
+use sshboss_proto::rdp_connector::{desktop_config, negotiate, MAX_RDP_PIXELS};
 use sshboss_proto::rdp_session::RdpSession;
 use sshboss_proto::rdp_transport::{self, RdpRoute};
 
 const MAX_RDP_VIEWERS: usize = 2;
-const MAX_RDP_PIXELS: u32 = 2_097_152;
 const FRAME_CHUNK_BYTES: usize = 512 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const NEGOTIATE_TIMEOUT: Duration = Duration::from_secs(45);

@@ -7499,7 +7499,10 @@
         showNextAutomaticChallenge();
       } else if (result.success) {
         await refreshStatus();
-        if (result.tab && result.tab.id === state.activeTab) await loadRemote(state.remote.path);
+        if (result.tab && result.tab.id === state.activeTab) {
+          if (['rdp', 'x2go'].includes((result.tab.session?.protocol || result.tab.protocol || '').toLowerCase())) openRemoteDesktop(result.tab.id);
+          else await loadRemote(state.remote.path);
+        }
       } else {
         toast(errorMessage(result.error, t('Automatic reconnection failed for {name}.', {name: response.attempted})), true);
       }
