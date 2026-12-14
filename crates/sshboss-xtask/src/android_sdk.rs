@@ -15,6 +15,14 @@ use crate::android_signing::read_zip_entries;
 const WEBVIEW_DEBUG_CALL: &[u8] = b"setWebContentsDebuggingEnabled";
 
 const GRADLE_MIRROR_SCRIPT: &str = "\
+// The Gradle Plugin Portal redirects many plugin dependencies to Maven Central.
+// Search the same Central mirror first while retaining the project's plugin
+// repositories as fallback for artifacts that are not published to Central.
+beforeSettings { settings ->
+  settings.pluginManagement.repositories {
+    maven { url = uri(\"https://maven-central.storage-download.googleapis.com/maven2/\") }
+  }
+}
 allprojects {
   buildscript {
     repositories {
@@ -465,5 +473,7 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("https://repo.maven.apache.org/maven2"));
         assert!(text.contains("https://maven-central.storage-download.googleapis.com/maven2/"));
+        assert!(text.contains("beforeSettings { settings ->"));
+        assert!(text.contains("settings.pluginManagement.repositories"));
     }
 }
