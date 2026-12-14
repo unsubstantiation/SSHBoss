@@ -16,6 +16,7 @@ export interface RdpOpenOptions {
   width: number;
   height: number;
   via_ssh?: boolean;
+  tls_only?: boolean;
   ca_pem?: string;
 }
 const MAX_PIXELS = 2_097_152;

@@ -170,7 +170,12 @@ remains the original RDP destination for TLS verification. End-to-end testing
 against a real RDP server over SSH is still required. Direct RDP over a
 configured proxy is not implemented: the viewer and desktop availability check
 refuse a direct connection rather than bypass the proxy. Creating an RDP tab
-does not make a separate direct network probe.
+does not make a separate direct network probe. NLA remains the default. An explicit,
+per-connection TLS-only mode is available for servers such as ordinary xrdp
+that do not support NLA. It verifies the server certificate and hostname before
+sending credentials, but authenticates after session setup begins and therefore
+does not provide NLA's pre-session authentication. It is never an automatic
+fallback. Neither mode has yet been verified against a real RDP server.
 
 Android can now request an on-screen keyboard after the first frame when the
 server advertises Unicode input. Committed IME text is sent as bounded Unicode

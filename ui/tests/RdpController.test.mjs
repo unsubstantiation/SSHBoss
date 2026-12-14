@@ -157,3 +157,20 @@ test('closing during connection cancels the matching attempt and ignores late su
   assert.equal(calls[0][1].request_id, calls[1][1].request_id);
   assert.equal(calls[2][1].generation, '8'); assert.deepEqual(s.errors, []); s.dom.window.close();
 });
+
+test('TLS-only RDP is an explicit per-connection choice and resets to NLA', async () => {
+  const calls = [];
+  const api = {async post(path, body) { calls.push([path, body]); return path === '/api/rdp/open' ? {success: true, generation: '5'} : {success: true}; },
+    async get() { return {success: true, frame: null}; }};
+  const s = setup(api);
+  s.controller.openBuiltinRdp();
+  assert.equal(s.$('rdpTlsOnly').checked, false);
+  s.$('rdpTlsOnly').checked = true;
+  s.$('rdpUsername').value = 'alice'; s.$('rdpPassword').value = 'private';
+  await s.controller.connectBuiltinRdp();
+  assert.equal(calls.find(([path]) => path === '/api/rdp/open')[1].tls_only, true);
+  s.controller.closeBuiltinRdp();
+  s.controller.openBuiltinRdp();
+  assert.equal(s.$('rdpTlsOnly').checked, false);
+  s.controller.closeBuiltinRdp(); s.dom.window.close();
+});

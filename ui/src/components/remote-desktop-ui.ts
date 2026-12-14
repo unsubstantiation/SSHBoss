@@ -52,7 +52,7 @@ export interface RemoteDesktopCoreGlobals {
     onError?: (error: Error) => void,
     onFrame?: () => void,
   ) => {
-    open(options: { tab: number; host: string; port: number; username: string; password: string; domain?: string; width: number; height: number; via_ssh: boolean; ca_pem?: string }): Promise<void>;
+    open(options: { tab: number; host: string; port: number; username: string; password: string; domain?: string; width: number; height: number; via_ssh: boolean; tls_only?: boolean; ca_pem?: string }): Promise<void>;
     close(): void;
     readonly supportsKeyboard: boolean;
     showKeyboard(): void;
@@ -857,6 +857,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     }
     rdpViewerRun = { tab, host, port, viaSsh: !!$('remoteDesktopTunnel')?.checked, viewer: null };
     for (const id of ['rdpUsername', 'rdpPassword', 'rdpDomain', 'rdpCaPem']) { const field = $(id); if (field) field.value = ''; }
+    const tlsOnly = $('rdpTlsOnly'); if (tlsOnly) tlsOnly.checked = false;
     const width = $('rdpWidth'); if (width) width.value = '1024';
     const height = $('rdpHeight'); if (height) height.value = '768';
     // Saved identity and display settings belong only to the exact RDP target,
@@ -936,7 +937,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
       const connect = $('rdpConnectBtn'); if (connect) connect.hidden = true;
       const status = $('rdpViewerStatus'); if (status) status.textContent = t('Connecting to RDP…');
       await viewer.open({ tab: run.tab, host: run.host, port: run.port, username, password, domain: domain || undefined,
-        width, height, via_ssh: run.viaSsh, ca_pem: caPem || undefined });
+        width, height, via_ssh: run.viaSsh, tls_only: !!$('rdpTlsOnly')?.checked, ca_pem: caPem || undefined });
       if (rdpViewerRun === run && status && status.textContent === t('Connecting to RDP…')) status.textContent = t('Connected. Waiting for the remote desktop…');
     } catch (error) {
       if (rdpViewerRun !== run) return;

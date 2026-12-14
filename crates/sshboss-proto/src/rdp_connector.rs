@@ -18,7 +18,7 @@ use crate::{rdp_tls, ProtoError};
 /// Bound negotiated framebuffer allocations and service frame transfers.
 pub const MAX_RDP_PIXELS: u32 = 2_097_152;
 
-/// Construct the minimal NLA-only desktop configuration. Clipboard, audio,
+/// Construct the minimal NLA-first desktop configuration. Clipboard, audio,
 /// drives, RemoteApp and multitransport are not enabled by this connector.
 #[allow(deprecated)]
 pub fn desktop_config(username: String, password: String, domain: Option<String>, width: u16, height: u16) -> Config {
@@ -99,10 +99,10 @@ impl NetworkClient for NoAuxiliaryNetwork {
     }
 }
 
-/// Negotiate RDP with NLA and certificate verification, then return the
+/// Negotiate RDP with verified TLS and an explicitly selected security mode, then return the
 /// authenticated stream. The caller must provide an already-connected stream
 /// and keep the associated SSH/tab lifecycle under its control. No redirection,
-/// graphical-login fallback, insecure RDP security or auxiliary KDC network
+/// automatic security downgrade, insecure RDP security or auxiliary KDC network
 /// traffic is allowed. Any failure or cancellation drops the stream.
 ///
 /// The full handshake has one deadline. Credentials are passed to IronRDP;
@@ -115,7 +115,9 @@ pub async fn negotiate(
     timeout: Duration,
 ) -> Result<RdpConnection, ProtoError> {
     let size = config.desktop_size;
-    if !config.enable_credssp || config.enable_tls || config.enable_standard_rdp_security ||
+    // Exactly one enhanced security mode must be selected. TLS-only is an
+    // explicit compatibility choice, never an automatic fallback from NLA.
+    if config.enable_credssp == config.enable_tls || config.enable_standard_rdp_security ||
         !matches!(&config.credentials, Credentials::UsernamePassword { .. }) ||
         size.width == 0 || size.height == 0 || size.width > 8192 || size.height > 8192 ||
         u32::from(size.width) * u32::from(size.height) > MAX_RDP_PIXELS ||
@@ -134,7 +136,7 @@ pub async fn negotiate(
         let mut connector = ClientConnector::new(config, client_addr);
         let mut framed = MovableTokioFramed::new(stream);
         let should_upgrade = ironrdp_tokio::connect_begin(&mut framed, &mut connector).await
-            .map_err(|_| ProtoError::Transport("RDP security negotiation failed or NLA is unsupported.".into()))?;
+            .map_err(|_| ProtoError::Transport("RDP security negotiation failed or the selected security mode is unsupported.".into()))?;
         let (stream, leftover) = framed.into_inner();
         if !leftover.is_empty() {
             return Err(ProtoError::Transport("Unexpected data before RDP TLS handshake.".into()));
@@ -194,6 +196,34 @@ mod tests {
         assert!(negotiate(stream, config, None, Duration::from_secs(1)).await.is_err());
         let mut data = [0; 1];
         assert_eq!(socket.read(&mut data).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn nla_and_tls_only_advertise_separate_security_protocols() {
+        for tls_only in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let stream = rdp_transport::connect("127.0.0.1", port, RdpRoute::Direct, Duration::from_secs(5)).await.unwrap();
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut config = desktop_config("user".into(), "password".into(), None, 800, 600);
+            if tls_only { config.enable_tls = true; config.enable_credssp = false; config.autologon = true; }
+            let negotiation = tokio::spawn(negotiate(stream, config, None, Duration::from_secs(5)));
+            let mut header = [0; 4];
+            socket.read_exact(&mut header).await.unwrap();
+            let length = usize::from(u16::from_be_bytes([header[2], header[3]]));
+            assert!((12..=4096).contains(&length));
+            let mut packet = vec![0; length - 4];
+            socket.read_exact(&mut packet).await.unwrap();
+            let flags = u32::from_le_bytes(packet[packet.len()-4..].try_into().unwrap());
+            if tls_only {
+                assert_eq!(flags & 1, 1, "TLS must be requested");
+                assert_eq!(flags & 10, 0, "NLA must not be requested in TLS-only mode");
+            } else {
+                assert_eq!(flags & 1, 0, "NLA must not advertise TLS-only fallback");
+                assert_ne!(flags & 10, 0, "NLA must be requested");
+            }
+            negotiation.abort();
+        }
     }
 
     #[tokio::test]

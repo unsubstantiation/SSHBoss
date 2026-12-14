@@ -985,7 +985,7 @@
         <div class="hint" id="rdpViewerTarget"></div>
         <div class="hint" id="rdpViewerStatus" role="status"></div>
         <div id="rdpLoginFields">
-          <p class="hint">NLA and a verified server certificate are required. Passwords are used only for this connection and are not saved. Resize, clipboard, audio and drive sharing are not supported. The Android keyboard requires server support for Unicode input.</p>
+          <p class="hint">NLA is the default. A verified server certificate is required. Passwords are used only for this connection and are not saved. Resize, clipboard, audio and drive sharing are not supported. The Android keyboard requires server support for Unicode input.</p>
           <div class="form-grid-2">
             <div class="field-stack"><label for="rdpUsername">Username:</label><input id="rdpUsername" class="input-field" type="text" autocomplete="off"></div>
             <div class="field-stack"><label for="rdpDomain">Domain (optional):</label><input id="rdpDomain" class="input-field" type="text" autocomplete="off"></div>
@@ -993,6 +993,8 @@
             <div class="field-stack"><label for="rdpWidth">Desktop width:</label><input id="rdpWidth" class="input-field" type="number" min="1" max="8192" step="1" value="1024" inputmode="numeric"></div>
             <div class="field-stack"><label for="rdpHeight">Desktop height:</label><input id="rdpHeight" class="input-field" type="number" min="1" max="8192" step="1" value="768" inputmode="numeric"></div>
           </div>
+          <label><input id="rdpTlsOnly" type="checkbox"> Use TLS-only compatibility mode (for xrdp)</label>
+          <p class="hint">TLS-only disables NLA and authenticates after the connection starts. Use it only with a server you trust. Certificate and hostname verification remain required; there is no automatic downgrade.</p>
           <details><summary>Additional CA certificate (optional)</summary>
             <p class="hint">Paste a PEM CA certificate only if you trust it to authenticate this server. Hostname verification still applies.</p>
             <textarea id="rdpCaPem" class="input-field" rows="5" spellcheck="false" autocomplete="off" aria-label="Additional RDP CA certificate"></textarea>

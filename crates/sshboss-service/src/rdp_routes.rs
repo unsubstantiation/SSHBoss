@@ -35,7 +35,7 @@ impl CommanderService {
         ApiReply { status: 200, payload: json!({"success": true, "cancelled": pending.is_some()}) }
     }
 
-    /// Open an explicitly requested NLA session. Credentials are supplied for
+    /// Open an explicitly requested NLA or verified TLS-only session. Credentials are supplied for
     /// this attempt and are never stored or included in responses. SSH routes
     /// use an already authenticated tab; failures do not fall back to direct.
     pub(crate) async fn rdp_open(&self, mut body: Value) -> ApiReply {
@@ -63,6 +63,11 @@ impl CommanderService {
         if width == 0 || height == 0 || width > 8192 || height > 8192 || u32::from(width) * u32::from(height) > MAX_RDP_PIXELS {
             return api_error(400, "Invalid or excessive RDP desktop dimensions.");
         }
+        let tls_only = match body.get("tls_only") {
+            None | Some(Value::Bool(false)) => false,
+            Some(Value::Bool(true)) => true,
+            _ => return api_error(400, "Invalid RDP security mode."),
+        };
         let via_ssh = match body.get("via_ssh") {
             None => false,
             Some(Value::Bool(value)) => *value,
@@ -113,7 +118,12 @@ impl CommanderService {
         let connect = async {
             let route = match ssh { Some(ssh) => RdpRoute::Ssh(ssh), None => RdpRoute::Direct };
             let stream = rdp_transport::connect(&host, port, route, CONNECT_TIMEOUT).await?;
-            let config = desktop_config(username, std::mem::take(&mut *password), domain, width, height);
+            let mut config = desktop_config(username, std::mem::take(&mut *password), domain, width, height);
+            if tls_only {
+                config.enable_tls = true;
+                config.enable_credssp = false;
+                config.autologon = true;
+            }
             negotiate(stream, config, ca.as_deref(), NEGOTIATE_TIMEOUT).await
         };
         let connection = tokio::select! {
