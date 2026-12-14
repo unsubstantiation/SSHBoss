@@ -246,6 +246,9 @@ impl CommanderService {
             if let Err(error) = self.config_lock.lock().expect("config lock mutex").as_ref() { return Err(api_error(503, error)); }
             self.ensure_full_restore_quiescent().map_err(|error| api_error(409, error))?;
             let root = self.config_root();
+            if self.secret_vault.status(&root).map_err(|e| api_error(500, e.to_string()))? != "unlocked" {
+                return Err(api_error(423, "Unlock the local vault before restoring a backup."));
+            }
             let master = self.secret_vault.load_master_key(&root).map_err(|e| api_error(500, e.to_string()))?
                 .ok_or_else(|| api_error(423, "Unlock the local vault before restoring a backup."))?;
             let encoded = body.get("data_base64").and_then(Value::as_str).ok_or_else(|| api_error(400, "Choose an encrypted backup file."))?;
