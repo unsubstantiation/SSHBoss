@@ -1111,68 +1111,27 @@ module.exports = async function runSuite(ctx) {
 
     const savedCoreForAndroid = window.SSHBossCore;
     let openedExternalUri = null;
-    let fgStarted = false;
-    let fgStartArgs = null;
-    let fgStopped = false;
-    let allowOpenExternal = true;
     window.SSHBossCore = Object.assign({}, savedCoreForAndroid, {
       hostCapabilities: () => ({
         platform: 'android', desktopLaunchers: true, saf: true, share: true, separateWindows: false
       }),
-      openExternalUri: async uri => { openedExternalUri = uri; return allowOpenExternal; },
-      ForegroundTransferBridge: function () {
-        this.isRunning = false;
-        this.start = async (title, ongoing) => {
-          fgStarted = true;
-          fgStartArgs = [title, ongoing];
-          this.isRunning = true;
-        };
-        this.stop = async () => {
-          fgStopped = true;
-          this.isRunning = false;
-        };
-      }
+      openExternalUri: async uri => { openedExternalUri = uri; return true; }
     });
-    responses['/api/desktop/launch'] = {
-      success: true, kind: 'rdp', tunneled: true, local_endpoint: '127.0.0.1:43389'
-    };
-    responses['/api/desktop/tunnel-close'] = { success: true, closed: true };
+    const externalLaunchesBeforeRdp = calls.filter(call => call.path === '/api/desktop/launch').length;
     window.openRemoteDesktop();
     const androidX2Go = doc.querySelector('#remoteDesktopKind option[value="x2go"]');
-    check('Android offers the built-in X2Go viewer alongside RDP',
+    check('Android offers the X2Go viewer alongside RDP',
       !!androidX2Go && !androidX2Go.disabled && !androidX2Go.hidden);
     doc.getElementById('remoteDesktopKind').value = 'rdp';
     window.remoteDesktopKindChanged();
     doc.getElementById('remoteDesktopTunnel').checked = true;
     await window.launchRemoteDesktop();
-    const launchTunCall = calls.filter(call => call.path === '/api/desktop/launch').pop();
-    check('Android tunneled desktop launch forwards tunnel_via_ssh, starts keepalive and opens loopback URI',
-      !!launchTunCall &&
-      JSON.parse(launchTunCall.options.body).tunnel_via_ssh === true &&
-      fgStarted === true &&
-      Array.isArray(fgStartArgs) &&
-      typeof fgStartArgs[0] === 'string' && fgStartArgs[0].length > 0 &&
-      fgStartArgs[1] === 1 &&
-      openedExternalUri === 'rdp://127.0.0.1:43389');
-    await window.closeRemoteDesktopTunnel();
-    const closeTunCall = calls.filter(call => call.path === '/api/desktop/tunnel-close').pop();
-    check('Closing the desktop tunnel stops keepalive and posts /api/desktop/tunnel-close',
-      !!closeTunCall && fgStopped === true && JSON.parse(closeTunCall.options.body).kind === 'rdp');
-
-    fgStarted = false;
-    fgStopped = false;
-    allowOpenExternal = false;
-    window.openRemoteDesktop();
-    doc.getElementById('remoteDesktopKind').value = 'rdp';
-    window.remoteDesktopKindChanged();
-    doc.getElementById('remoteDesktopTunnel').checked = true;
-    await window.launchRemoteDesktop();
-    check('Failed Android viewer intent stops tunneled foreground keepalive immediately',
-      fgStarted === true && fgStopped === true);
-    window.closeModal('remoteDesktopModal');
+    check('Android RDP opens its credential dialog without an external viewer',
+      doc.getElementById('rdpViewerModal').classList.contains('open') &&
+      calls.filter(call => call.path === '/api/desktop/launch').length === externalLaunchesBeforeRdp &&
+      openedExternalUri === null);
+    window.closeBuiltinRdp();
     window.SSHBossCore = savedCoreForAndroid;
-    delete responses['/api/desktop/launch'];
-    delete responses['/api/desktop/tunnel-close'];
 
     // Editable & customizable installer scripts (Mosh, Remote Desktop, Preferences).
     const internals = window.__TAURI_INTERNALS__;

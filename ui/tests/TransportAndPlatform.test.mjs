@@ -17,7 +17,6 @@ import {
   TauriTransport,
   TransportError,
   applyCtrlModifier,
-  androidDesktopViewerUri,
   createTransport,
   detectTransportMode,
   dropPaths,
@@ -441,19 +440,7 @@ test('all native targets expose the shared feature contract and report only inst
   assert.equal(hostCapabilities({ host: fakeDesktop }).foregroundTransfers, false);
 });
 
-test('Android desktop viewer URIs allow direct RDP targets and reject unsupported or unsafe targets', () => {
-  assert.equal(androidDesktopViewerUri('rdp', 'desktop.example:3389'), 'rdp://desktop.example:3389');
-  assert.equal(androidDesktopViewerUri('x2go', 'desktop.example:22'), null);
-  assert.equal(androidDesktopViewerUri('toString', 'desktop.example:3389'), null);
-  assert.equal(androidDesktopViewerUri('rdp', 'desktop.example:3389', true), null);
-  assert.equal(androidDesktopViewerUri('rdp', '127.0.0.1:41234', true), 'rdp://127.0.0.1:41234');
-  assert.equal(androidDesktopViewerUri('rdp', '127.0.0.1', true), null);
-  assert.equal(androidDesktopViewerUri('rdp', 'user:secret@desktop.example:3389'), null);
-  assert.equal(androidDesktopViewerUri('rdp', 'desktop.example/path'), null);
-  assert.equal(androidDesktopViewerUri('rdp', 'desktop.example:3389?password=secret'), null);
-});
-
-test('Android external URI dispatch allows supported viewers and rejects unsafe or credential-bearing URIs', async () => {
+test('Android external URI dispatch opens web links and rejects viewer and unsafe URIs', async () => {
   const calls = [];
   const invoker = {
     invoke: async (command, payload) => {
@@ -461,11 +448,10 @@ test('Android external URI dispatch allows supported viewers and rejects unsafe 
       return { opened: true };
     },
   };
-  assert.equal(await openExternalUri('rdp://server.example:3389', { invoker }), true);
+  assert.equal(await openExternalUri('rdp://server.example:3389', { invoker }), false);
   assert.equal(await openExternalUri('https://example.com/help?topic=rdp#details', { invoker }), true);
-  assert.deepEqual(calls.map((call) => call.command), Array(2).fill('sshboss_open_external_uri'));
+  assert.deepEqual(calls.map((call) => call.command), Array(1).fill('sshboss_open_external_uri'));
   assert.deepEqual(calls.map((call) => call.payload.uri), [
-    'rdp://server.example:3389',
     'https://example.com/help?topic=rdp#details',
   ]);
 
@@ -479,7 +465,7 @@ test('Android external URI dispatch allows supported viewers and rejects unsafe 
     'https://example.com/with\\backslash',
   ]) assert.equal(await openExternalUri(unsafe, { invoker }), false, unsafe);
   assert.equal(await openExternalUri('rdp://server.example:3389', { invoker: null }), false);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 1);
 });
 
 test('the SAF picker degrades to null where no shell can open one', async () => {

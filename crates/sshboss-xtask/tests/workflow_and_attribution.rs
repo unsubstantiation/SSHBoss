@@ -1218,7 +1218,7 @@ fn test_no_python_files_or_pyatspi_remain_in_the_repository() {
             "{} must not invoke inline python/python3",
             wf_path.display()
         );
-        // These shared fixture scripts are used by Android, KDrive and Debian lanes;
+        // These shared fixture scripts are used by Android, KDrive, RDP and Debian lanes;
         // other workflow scripts remain forbidden by this guard.
         let mut checked_wf = wf.clone();
         for script in [
@@ -1228,6 +1228,7 @@ fn test_no_python_files_or_pyatspi_remain_in_the_repository() {
             ".github/scripts/kdrive/install-server.sh",
             ".github/scripts/kdrive/install-desktop.sh",
             ".github/scripts/kdrive/provision.sh",
+            ".github/scripts/rdp/provision.sh",
         ] {
             checked_wf = checked_wf.replace(script, "audited-fixture");
         }

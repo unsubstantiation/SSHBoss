@@ -128,6 +128,24 @@ pub fn extract_spki_der(cert_der: &[u8]) -> Result<&[u8], ProtoError> {
     Ok(spki_full)
 }
 
+/// Extract the byte-aligned subject public key from a verified certificate.
+/// CredSSP binds authentication to this BIT STRING, not the full SPKI.
+pub(crate) fn subject_public_key_bytes(cert_der: &[u8]) -> Result<&[u8], ProtoError> {
+    let spki = extract_spki_der(cert_der)?;
+    let (tag, _, contents, rest) = read_der_tlv(spki)?;
+    if tag != 0x30 || !rest.is_empty() {
+        return Err(ProtoError::Transport("Invalid certificate public key.".to_string()));
+    }
+    let (algorithm_tag, _, _, after_algorithm) = read_der_tlv(contents)?;
+    let (key_tag, _, key, trailing) = read_der_tlv(after_algorithm)?;
+    if algorithm_tag != 0x30 || key_tag != 0x03 || !trailing.is_empty()
+        || key.len() < 2 || key[0] != 0
+    {
+        return Err(ProtoError::Transport("Invalid certificate public key.".to_string()));
+    }
+    Ok(&key[1..])
+}
+
 /// Computes the canonical `sha256//<base64>` SPKI pin of a DER-encoded X.509
 /// certificate, matching `curl --pinnedpubkey`.
 pub fn spki_sha256_pin(cert_der: &[u8]) -> Result<String, ProtoError> {

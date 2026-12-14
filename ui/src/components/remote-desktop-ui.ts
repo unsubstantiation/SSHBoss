@@ -1,6 +1,6 @@
 /**
  * Remote desktop (RDP/X2Go) probe, custom installer scripts,
- * SSH desktop tunnels, connection tickets, and KDrive/X2Go viewer controller.
+ * SSH desktop tunnels and the RDP and KDrive/X2Go viewer controllers.
  *
  * Extracted from inline `<script>` in `ui/web/index.html` into the typed
  * TypeScript bundle (`SSHBossCore`).
@@ -36,17 +36,29 @@ export interface RemoteDesktopTabLike {
     protocol?: string;
     host?: string;
     port?: number | string;
+    username?: string;
+    rdp_domain?: string;
+    rdp_width?: number | string;
+    rdp_height?: number | string;
+    tunnel_enabled?: boolean;
   };
 }
 
 export interface RemoteDesktopCoreGlobals {
-  androidDesktopViewerUri?(kind: string, endpoint: string, tunneled: boolean): string | null;
-  ForegroundTransferBridge?: new () => {
-    isRunning?: boolean;
-    start?(label: string, count: number): Promise<unknown>;
-    stop?(): Promise<unknown>;
+  RdpServiceViewer?: new (
+    surface: HTMLElement,
+    api: { get(path: string): Promise<unknown>; post(path: string, body: Record<string, unknown>): Promise<unknown> },
+    tab: number,
+    onError?: (error: Error) => void,
+    onFrame?: () => void,
+  ) => {
+    open(options: { tab: number; host: string; port: number; username: string; password: string; domain?: string; width: number; height: number; via_ssh: boolean; tls_only?: boolean; ca_pem?: string }): Promise<void>;
+    close(): void;
+    readonly supportsKeyboard: boolean;
+    showKeyboard(): void;
+    setTouchScrollMode(enabled: boolean): void;
+    setTouchRightClickMode(enabled: boolean): void;
   };
-  openExternalUri?(uri: string): Promise<boolean>;
   writeNativeClipboardText?(text: string, win?: Window): Promise<boolean>;
   readNativeClipboardText?(win?: Window): Promise<string | null>;
   KDriveViewerSession?: new (
@@ -198,7 +210,6 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     sel.appendChild(freshOpt);
   }
 
-  let cachedDesktopRecommendations: string | null = null;
   let androidDesktopTunnelKeepalive: {
     isRunning?: boolean;
     start?(label: string, count: number): Promise<unknown>;
@@ -210,6 +221,9 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     kind: string;
   } | null = null;
   let x2goViewerRun: X2GoViewerRun | null = null;
+  let rdpTouchScrollMode = false;
+  let rdpTouchRightClickMode = false;
+  let rdpViewerRun: { tab: number; host: string; port: number; viaSsh: boolean; viewer: { close(): void; readonly supportsKeyboard: boolean; showKeyboard(): void; setTouchScrollMode(enabled: boolean): void; setTouchRightClickMode(enabled: boolean): void } | null } | null = null;
 
   function isAndroidDesktopTunnelKeepaliveRunning(): boolean {
     return !!(androidDesktopTunnelKeepalive && androidDesktopTunnelKeepalive.isRunning);
@@ -262,6 +276,12 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     }
     const selected = sel ? tabs.find(tab => String(tab.id) === sel.value) : undefined;
     const selectedProto = tabProtocol(selected);
+    const tunnel = $('remoteDesktopTunnel');
+    if (tunnel) {
+      const required = selectedProto === 'rdp' && selected?.session?.tunnel_enabled === true;
+      tunnel.checked = required;
+      tunnel.disabled = required;
+    }
     if (kindSelect && selectedProto && ['rdp', 'x2go'].includes(selectedProto)) {
       const candidateOption = Array.from(kindSelect.options).find(o => o.value === selectedProto);
       if (candidateOption && !candidateOption.disabled) kindSelect.value = selectedProto;
@@ -293,38 +313,6 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     if (installStatusEl) installStatusEl.textContent = '';
     openModal('remoteDesktopModal');
     remoteDesktopKindChanged();
-    void refreshActiveDesktopTunnels();
-    void loadDesktopRecommendations();
-  }
-
-  async function loadDesktopRecommendations(): Promise<void> {
-    if (!cachedDesktopRecommendations) {
-      try {
-        const res = await apiGet<{ success?: boolean; recommendations?: string }>('/api/desktop/recommendations');
-        if (res && res.success && typeof res.recommendations === 'string') {
-          cachedDesktopRecommendations = res.recommendations;
-        }
-      } catch (_) { /* ignore */ }
-    }
-    updateDesktopRecommendationHint();
-  }
-
-  function updateDesktopRecommendationHint(): void {
-    const el = $('remoteDesktopViewerHint');
-    if (!el) return;
-    const kind = $('remoteDesktopKind')?.value || 'rdp';
-    const ticketBtn = $('remoteDesktopTicketBtn');
-    if (ticketBtn) {
-      ticketBtn.style.display = ['rdp'].includes(kind) ? 'inline-block' : 'none';
-    }
-    if (!cachedDesktopRecommendations) { el.textContent = ''; return; }
-    const prefixMap: Record<string, string> = { rdp: 'RDP', x2go: 'X2Go' };
-    const needle = prefixMap[kind] || kind.toUpperCase();
-    const line = cachedDesktopRecommendations
-      .split(/\r?\n/)
-      .map(s => s.trim())
-      .find(s => s.startsWith(needle + ':') || s.startsWith(needle + ' ') || s.includes(needle + ':'));
-    el.textContent = line || '';
   }
 
   async function refreshActiveDesktopTunnels(): Promise<void> {
@@ -348,62 +336,6 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
         closeBtn.style.display = 'none';
       }
     } catch (_) { /* ignore */ }
-  }
-
-  function triggerDesktopTicketDownload(content: string, _ext?: string, targetLabel?: string): boolean {
-    if (!content || typeof Blob === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
-      return false;
-    }
-    const safeBase = String(targetLabel || 'desktop').replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^_+|_+$/g, '') || 'desktop';
-    const safeExt = '.rdp';
-    const mime = 'application/x-rdp';
-    const blob = new Blob([content], { type: mime });
-    const url = URL.createObjectURL(blob);
-    const d = getDoc();
-    const link = d.createElement('a');
-    link.href = url;
-    link.download = 'sshboss-' + safeBase + safeExt;
-    d.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) { /* ignore */ } }, 1000);
-    return true;
-  }
-
-  async function downloadRemoteDesktopTicket(): Promise<void> {
-    const selectedTab = parseInt($('remoteDesktopTab')?.value || '', 10);
-    const kind = $('remoteDesktopKind')?.value || 'rdp';
-    if (!selectedTab) { toast(t('No SSH session selected.'), true); return; }
-    if (!['rdp'].includes(kind)) {
-      toast(t('Connection tickets are available for RDP.'), true);
-      return;
-    }
-    const host = $('remoteDesktopHost')?.value || '';
-    const port = parseInt($('remoteDesktopPort')?.value || '', 10) || 0;
-    const tunnelViaSsh = !!$('remoteDesktopTunnel')?.checked;
-    const res = await apiPost<{
-      success?: boolean;
-      error?: unknown;
-      ticket?: { file_content?: string; file_extension?: string; target?: string };
-    }>('/api/desktop/ticket', {
-      tab: selectedTab,
-      kind,
-      host,
-      port,
-      tunnel_via_ssh: tunnelViaSsh,
-    });
-    if (!res || !res.success || !res.ticket || !res.ticket.file_content) {
-      toast(errorMessage(res && res.error, t('Cannot build desktop connection ticket.')), true);
-      return;
-    }
-    const downloaded = triggerDesktopTicketDownload(
-      res.ticket.file_content,
-      res.ticket.file_extension,
-      res.ticket.target || host || kind,
-    );
-    if (downloaded) {
-      toast(t('Downloaded {kind} connection ticket.', { kind: kind.toUpperCase() }));
-    }
   }
 
   function activeRemoteDesktopScriptInfo(): {
@@ -675,7 +607,6 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     const tunnelRow = $('remoteDesktopTunnelRow');
     if (x2goRow) x2goRow.style.display = kind === 'x2go' ? 'block' : 'none';
     if (tunnelRow) tunnelRow.style.display = ['rdp'].includes(kind) ? 'flex' : 'none';
-    updateDesktopRecommendationHint();
   }
 
   function remoteDesktopSelectionChanged(): void {
@@ -685,6 +616,12 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
       remoteDesktopState.selectedTab = nextTabVal;
       const tab = (state.tabs || []).find(item => String(item.id) === nextTabVal);
       const proto = tabProtocol(tab);
+      const tunnel = $('remoteDesktopTunnel');
+      if (tunnel) {
+        const required = proto === 'rdp' && tab?.session?.tunnel_enabled === true;
+        tunnel.checked = required;
+        tunnel.disabled = required;
+      }
       const kindSelect = $('remoteDesktopKind');
       if (kindSelect && (proto === 'rdp' || proto === 'x2go')) {
         const candidateOption = Array.from(kindSelect.options).find(o => o.value === proto);
@@ -902,109 +839,148 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     const selectedTab = parseInt($('remoteDesktopTab')?.value || '', 10);
     const kind = $('remoteDesktopKind')?.value || 'rdp';
     if (!selectedTab) { toast(t('No SSH session selected.'), true); return; }
-    const host = $('remoteDesktopHost')?.value || '';
-    const port = parseInt($('remoteDesktopPort')?.value || '', 10) || 0;
-    if (kind === 'x2go') { await openX2GoViewer(selectedTab, host, port); return; }
-    const tunnelViaSsh = !!$('remoteDesktopTunnel')?.checked;
+    if (kind === 'rdp') { openBuiltinRdp(); return; }
+    if (kind === 'x2go') {
+      await openX2GoViewer(selectedTab, $('remoteDesktopHost')?.value || '', parseInt($('remoteDesktopPort')?.value || '', 10) || 0);
+    }
+  }
+
+  function openBuiltinRdp(): void {
+    if (rdpViewerRun) { toast(t('Close the current RDP viewer first.'), true); return; }
+    if (($('remoteDesktopKind')?.value || '') !== 'rdp') return;
+    const tab = Number($('remoteDesktopTab')?.value);
+    const selected = (state.tabs || []).find(item => Number(item.id) === tab);
+    const host = ($('remoteDesktopHost')?.value || selected?.session?.host || '').trim();
+    const rawPort = $('remoteDesktopPort')?.value || '3389';
+    const port = Number(rawPort);
+    if (!Number.isSafeInteger(tab) || tab < 1 || !selected || !host || !/^[0-9]+$/.test(rawPort) || !Number.isInteger(port) || port < 1 || port > 65535) {
+      toast(t('Choose a session and a valid RDP host and port.'), true); return;
+    }
+    if (!getWin().SSHBossCore?.RdpServiceViewer || !getDoc().getElementById('rdpSurface')) {
+      toast(t('The built-in RDP viewer is unavailable.'), true); return;
+    }
+    rdpViewerRun = { tab, host, port, viaSsh: !!$('remoteDesktopTunnel')?.checked, viewer: null };
+    for (const id of ['rdpUsername', 'rdpPassword', 'rdpDomain', 'rdpCaPem']) { const field = $(id); if (field) field.value = ''; }
+    const tlsOnly = $('rdpTlsOnly'); if (tlsOnly) tlsOnly.checked = false;
+    const width = $('rdpWidth'); if (width) width.value = '1024';
+    const height = $('rdpHeight'); if (height) height.value = '768';
+    // Saved identity and display settings belong only to the exact RDP target,
+    // not an SSH tab or a host/port the user has overridden.
+    const saved = selected.session;
+    const savedPort = Number(saved?.port || 3389);
+    if (saved?.protocol?.toLowerCase() === 'rdp' && saved.host?.trim().toLowerCase() === host.toLowerCase() && savedPort === port) {
+      const username = $('rdpUsername'); if (username && typeof saved.username === 'string') username.value = saved.username;
+      const domain = $('rdpDomain'); if (domain && typeof saved.rdp_domain === 'string') domain.value = saved.rdp_domain;
+      const savedWidth = String(saved.rdp_width || '1024');
+      const savedHeight = String(saved.rdp_height || '768');
+      const w = Number(savedWidth), h = Number(savedHeight);
+      if (/^[0-9]+$/.test(savedWidth) && /^[0-9]+$/.test(savedHeight) &&
+          Number.isSafeInteger(w) && Number.isSafeInteger(h) && w >= 1 && h >= 1 && w <= 8192 && h <= 8192 && w * h <= 2_097_152) {
+        if (width) width.value = savedWidth;
+        if (height) height.value = savedHeight;
+      }
+    }
+    const target = $('rdpViewerTarget');
+    if (target) target.textContent = `${host}:${port}` + (rdpViewerRun.viaSsh ? ' · SSH' : ' · Direct');
+    const form = $('rdpLoginFields'); if (form) form.hidden = false;
+    const surface = $('rdpSurface'); if (surface) surface.innerHTML = '';
+    const status = $('rdpViewerStatus'); if (status) status.textContent = t('Enter RDP credentials.');
+    const connect = $('rdpConnectBtn'); if (connect) connect.hidden = false;
+    const keyboard = $('rdpKeyboardBtn'); if (keyboard) keyboard.hidden = true;
+    rdpTouchScrollMode = false;
+    rdpTouchRightClickMode = false;
+    const rightClick = getDoc().getElementById('rdpRightClickBtn');
+    if (rightClick) { rightClick.hidden = true; rightClick.setAttribute('aria-pressed', 'false'); }
+    const scroll = getDoc().getElementById('rdpScrollBtn');
+    if (scroll) { scroll.hidden = true; scroll.setAttribute('aria-pressed', 'false'); }
+    closeModal('remoteDesktopModal');
+    openModal('rdpViewerModal');
+  }
+
+  function closeBuiltinRdp(): void {
+    const run = rdpViewerRun;
+    rdpViewerRun = null;
+    const password = $('rdpPassword'); if (password) password.value = '';
+    const ca = $('rdpCaPem'); if (ca) ca.value = '';
+    run?.viewer?.close();
+    closeModal('rdpViewerModal');
+  }
+
+  function showRdpKeyboard(): void {
+    rdpViewerRun?.viewer?.showKeyboard();
+  }
+
+  function toggleRdpScrollMode(): void {
+    if (!rdpViewerRun?.viewer) return;
+    rdpTouchScrollMode = !rdpTouchScrollMode;
+    if (rdpTouchScrollMode && rdpTouchRightClickMode) {
+      rdpTouchRightClickMode = false;
+      rdpViewerRun.viewer.setTouchRightClickMode(false);
+      getDoc().getElementById('rdpRightClickBtn')?.setAttribute('aria-pressed', 'false');
+    }
+    rdpViewerRun.viewer.setTouchScrollMode(rdpTouchScrollMode);
+    getDoc().getElementById('rdpScrollBtn')?.setAttribute('aria-pressed', String(rdpTouchScrollMode));
+  }
+
+  function toggleRdpRightClickMode(): void {
+    if (!rdpViewerRun?.viewer) return;
+    rdpTouchRightClickMode = !rdpTouchRightClickMode;
+    if (rdpTouchRightClickMode && rdpTouchScrollMode) {
+      rdpTouchScrollMode = false;
+      rdpViewerRun.viewer.setTouchScrollMode(false);
+      getDoc().getElementById('rdpScrollBtn')?.setAttribute('aria-pressed', 'false');
+    }
+    rdpViewerRun.viewer.setTouchRightClickMode(rdpTouchRightClickMode);
+    getDoc().getElementById('rdpRightClickBtn')?.setAttribute('aria-pressed', String(rdpTouchRightClickMode));
+  }
+
+  async function connectBuiltinRdp(): Promise<void> {
+    const run = rdpViewerRun;
+    if (!run || run.viewer) return;
+    const username = ($('rdpUsername')?.value || '').trim();
+    const passwordField = $('rdpPassword');
+    const password = passwordField?.value || '';
+    const domain = ($('rdpDomain')?.value || '').trim();
+    const caPem = ($('rdpCaPem')?.value || '').trim();
+    if (!username || !password) { toast(t('Enter an RDP username and password.'), true); return; }
+    const rawWidth = $('rdpWidth')?.value || '';
+    const rawHeight = $('rdpHeight')?.value || '';
+    const width = Number(rawWidth), height = Number(rawHeight);
+    if (!/^[0-9]+$/.test(rawWidth) || !/^[0-9]+$/.test(rawHeight) ||
+        !Number.isSafeInteger(width) || !Number.isSafeInteger(height) ||
+        width < 1 || height < 1 || width > 8192 || height > 8192 || width * height > 2_097_152) {
+      toast(t('Invalid or excessive RDP desktop dimensions.'), true); return;
+    }
+    const surface = getDoc().getElementById('rdpSurface');
+    const Viewer = getWin().SSHBossCore?.RdpServiceViewer;
+    if (!surface || !Viewer) { closeBuiltinRdp(); toast(t('The built-in RDP viewer is unavailable.'), true); return; }
     try {
-      const data = await apiPost<{
-        success?: boolean;
-        error?: string;
-        install_script?: string;
-        tunneled?: boolean;
-        tunnel_id?: string;
-        local_endpoint?: string;
-        ticket?: string;
-        file?: string;
-        file_content?: string;
-        file_extension?: string;
-        target?: string;
-        url?: string;
-        gateway?: string;
-      }>('/api/desktop/launch', { tab: selectedTab, kind, host, port, tunnel_via_ssh: tunnelViaSsh });
-      if (data && data.success === false && data.install_script) {
-        remoteDesktopState.lastCheck = null;
-        remoteDesktopState.scriptDirty = false;
-        const installBtn = $('remoteDesktopInstallBtn');
-        if (installBtn) installBtn.disabled = true;
-        setScriptEditorValue('remoteDesktopScript', data.install_script);
-        const detailsEl = $('remoteDesktopScriptDetails');
-        if (detailsEl) detailsEl.open = true;
-        updateRemoteDesktopScriptToolbarState();
-        const statusEl = $('remoteDesktopStatus');
-        const bodyEl = $('remoteDesktopPromptBody');
-        const promptEl = $('remoteDesktopPrompt');
-        if (statusEl) statusEl.textContent = data.error || t('Not available');
-        if (bodyEl) bodyEl.textContent = (data.error || '') + "\n\n" + (data.install_script || '');
-        if (promptEl) promptEl.style.display = 'block';
-        return;
-      }
-      if (!data || !data.success) {
-        toast(errorMessage(data && data.error, t('Not available')), true);
-        return;
-      }
-      if (data.tunneled) {
-        activeDesktopTunnel = { tunnel_id: data.tunnel_id || null, tab: selectedTab, kind };
-        const closeBtn = $('remoteDesktopCloseTunnelBtn');
-        if (closeBtn) closeBtn.style.display = 'inline-block';
-      }
-      const caps = hostCaps();
-      const w = getWin();
-      if (caps && caps.platform === 'android' && caps.desktopLaunchers) {
-        const endpoint = String(data.local_endpoint || '').trim();
-        const uri = w.SSHBossCore && typeof w.SSHBossCore.androidDesktopViewerUri === 'function'
-          ? w.SSHBossCore.androidDesktopViewerUri(kind, endpoint, !!data.tunneled)
-          : null;
-        if (!uri) {
-          toast(data.tunneled
-            ? t('Android viewer apps cannot use this SSH jump tunnel. Connect directly to the desktop host.')
-            : t('The remote desktop target cannot be opened by an Android viewer.'), true);
-          return;
-        }
-        if (data.tunneled && w.SSHBossCore && typeof w.SSHBossCore.ForegroundTransferBridge === 'function') {
-          try {
-            if (!androidDesktopTunnelKeepalive) {
-              androidDesktopTunnelKeepalive = new w.SSHBossCore.ForegroundTransferBridge();
-            }
-            if (typeof androidDesktopTunnelKeepalive.start === 'function') {
-              await androidDesktopTunnelKeepalive.start(t('Remote desktop'), 1);
-            }
-          } catch (_) { /* ignore */ }
-        }
-        const opened = w.SSHBossCore && typeof w.SSHBossCore.openExternalUri === 'function'
-          ? await w.SSHBossCore.openExternalUri(uri)
-          : false;
-        if (!opened) {
-          if (androidDesktopTunnelKeepalive && typeof androidDesktopTunnelKeepalive.stop === 'function') {
-            try { await androidDesktopTunnelKeepalive.stop(); } catch (_) { /* ignore */ }
-            androidDesktopTunnelKeepalive = null;
-          }
-          toast(t('No Android viewer app can open this {kind} connection.', { kind: kind.toUpperCase() }), true);
-          return;
-        }
-        closeModal('remoteDesktopModal');
-        return;
-      }
-      // The service reports a written ticket as `file` (with the body alongside
-      // it). Reading only `ticket` — a key no launch answer has ever set — made a
-      // written `.rdp` look like a launched window.
-      if (data.ticket || data.file) {
-        if (data.file_content) {
-          triggerDesktopTicketDownload(data.file_content, data.file_extension, data.target || host || kind);
-        }
-        toast(t('Headless ticket written: {path}', { path: data.ticket || data.file }));
-      } else if (data.url || data.gateway) {
-        // A gateway address is text to read, never a destination to load: the
-        // packaged WebView stays on the application document, and `window.open`
-        // would hand a launch answer (or anything that can shape one) a way to
-        // put remote content in the window that holds the vault and the IPC.
-        toast(t(String(data.gateway || data.url)));
-      } else {
-        toast(t('Desktop launched'));
-      }
-      closeModal('remoteDesktopModal');
-    } catch (e) {
-      toast(t('Cannot launch desktop: {error}', { error: String(e) }), true);
+      const viewer = new Viewer(surface, { get: path => apiGet(path), post: (path, body) => apiPost(path, body) }, run.tab, error => {
+        if (rdpViewerRun !== run) return;
+        closeBuiltinRdp();
+        toast(errorMessage(error.message, t('The RDP viewer session ended.')), true);
+      }, () => {
+        if (rdpViewerRun !== run) return;
+        const status = $('rdpViewerStatus'); if (status) status.textContent = t('RDP desktop');
+        const keyboard = $('rdpKeyboardBtn');
+        if (keyboard) keyboard.hidden = hostCaps()?.platform !== 'android' || !run.viewer?.supportsKeyboard;
+        const scroll = getDoc().getElementById('rdpScrollBtn');
+        if (scroll) scroll.hidden = hostCaps()?.platform !== 'android';
+        const rightClick = getDoc().getElementById('rdpRightClickBtn');
+        if (rightClick) rightClick.hidden = hostCaps()?.platform !== 'android';
+      });
+      run.viewer = viewer;
+      if (passwordField) passwordField.value = '';
+      const form = $('rdpLoginFields'); if (form) form.hidden = true;
+      const connect = $('rdpConnectBtn'); if (connect) connect.hidden = true;
+      const status = $('rdpViewerStatus'); if (status) status.textContent = t('Connecting to RDP…');
+      await viewer.open({ tab: run.tab, host: run.host, port: run.port, username, password, domain: domain || undefined,
+        width, height, via_ssh: run.viaSsh, tls_only: !!$('rdpTlsOnly')?.checked, ca_pem: caPem || undefined });
+      if (rdpViewerRun === run && status && status.textContent === t('Connecting to RDP…')) status.textContent = t('Connected. Waiting for the remote desktop…');
+    } catch (error) {
+      if (rdpViewerRun !== run) return;
+      closeBuiltinRdp();
+      toast(errorMessage(error instanceof Error ? error.message : '', t('Could not open the RDP viewer.')), true);
     }
   }
 
@@ -1396,11 +1372,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
   return {
     isAndroidDesktopTunnelKeepaliveRunning,
     openRemoteDesktop,
-    loadDesktopRecommendations,
-    updateDesktopRecommendationHint,
     refreshActiveDesktopTunnels,
-    triggerDesktopTicketDownload,
-    downloadRemoteDesktopTicket,
     activeRemoteDesktopScriptInfo,
     updateRemoteDesktopScriptToolbarState,
     onRemoteDesktopScriptInput,
@@ -1415,6 +1387,12 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     refreshX2GoSessions,
     terminateSelectedX2GoSession,
     launchRemoteDesktop,
+    openBuiltinRdp,
+    connectBuiltinRdp,
+    closeBuiltinRdp,
+    showRdpKeyboard,
+    toggleRdpScrollMode,
+    toggleRdpRightClickMode,
     closeX2GoViewer,
     suspendX2GoViewer,
     fitX2GoViewer,

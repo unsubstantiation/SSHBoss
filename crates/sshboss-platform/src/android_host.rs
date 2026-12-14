@@ -78,11 +78,8 @@ fn replace_private_file(temp_path: &Path, target_path: &Path) -> Result<(), Plat
 // ---------------------------------------------------------------------------
 
 /// Validates an external URI before passing it to Android's `ACTION_VIEW`
-/// resolver. Allows only `http`, `https`, and `rdp` without
-/// embedded credentials, whitespace, control characters, or backslashes;
-/// the remote-desktop viewer scheme (`rdp`) is restricted to
-/// authority-only targets so no path, query, or fragment can inject viewer
-/// options or credentials.
+/// resolver. Allows only `http` and `https` without embedded credentials,
+/// whitespace, control characters, or backslashes.
 pub fn validate_external_uri(raw: &str) -> Result<(), PlatformError> {
     let invalid = || {
         PlatformError::UnsupportedUri(
@@ -100,16 +97,13 @@ pub fn validate_external_uri(raw: &str) -> Result<(), PlatformError> {
         return Err(invalid());
     };
     let scheme = scheme_raw.to_ascii_lowercase();
-    let is_viewer = matches!(scheme.as_str(), "rdp");
-    let is_web = matches!(scheme.as_str(), "http" | "https");
-    if !is_viewer && !is_web {
+    if !matches!(scheme.as_str(), "http" | "https") {
         return Err(invalid());
     }
     let authority_end = after_scheme
         .find(['/', '?', '#'])
         .unwrap_or(after_scheme.len());
     let authority = &after_scheme[..authority_end];
-    let remainder = &after_scheme[authority_end..];
     if authority.is_empty() || authority.contains('@') {
         return Err(invalid());
     }
@@ -139,9 +133,6 @@ pub fn validate_external_uri(raw: &str) -> Result<(), PlatformError> {
             return Err(invalid());
         }
     } else if !host_port.is_empty() {
-        return Err(invalid());
-    }
-    if is_viewer && !remainder.is_empty() && remainder != "/" {
         return Err(invalid());
     }
     Ok(())
@@ -1433,12 +1424,10 @@ mod tests {
     }
 
     #[test]
-    fn external_uri_validator_enforces_scheme_authority_and_viewer_rules() {
+    fn external_uri_validator_enforces_web_scheme_and_authority() {
         for allowed in [
             "https://example.com/docs/path?a=1#sec",
             "http://example.com:8080/",
-            "rdp://desktop.example.com:3389",
-            "rdp://desktop.example.com/",
         ] {
             assert!(
                 validate_external_uri(allowed).is_ok(),
@@ -1450,6 +1439,7 @@ mod tests {
             "javascript:alert(1)",
             "file:///etc/passwd",
             "sftp://example.com/",
+            "rdp://desktop.example.com:3389",
             "rdp://example.com/path",
             "rdp://user:secret@example.com/",
             "https://user:secret@example.com/",

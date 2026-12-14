@@ -18,7 +18,6 @@ use zeroize::Zeroizing;
 
 pub mod cli_args;
 pub mod url_registration;
-pub mod desktop;
 pub mod password_vault;
 pub mod password_policy;
 pub mod container_cipher;
@@ -29,6 +28,7 @@ pub mod harness_os;
 pub mod terminal;
 pub mod watcher;
 
+#[cfg(any(not(windows), test))]
 fn is_executable_file(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;

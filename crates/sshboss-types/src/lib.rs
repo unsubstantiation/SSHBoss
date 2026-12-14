@@ -25,7 +25,7 @@ pub enum ProtocolScheme {
     Webdavs,
     S3,
     Local,
-    /// Microsoft Remote Desktop Protocol (RDP) — native Windows, xfreerdp/FreeRDP on Linux, aRDP/aFreeRDP on Android.
+    /// Microsoft Remote Desktop Protocol (RDP).
     Rdp,
     /// X2Go over SSH; the built-in KDrive viewer is experimental and requires a KDrive server.
     X2Go,

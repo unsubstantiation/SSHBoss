@@ -91,18 +91,6 @@ export interface TabSummary {
   protocol?: ProtocolScheme;
 }
 
-export interface DesktopTicket {
-  kind: string;
-  target: string;
-  viewer: string;
-  argv: string[];
-  file_extension?: string;
-  file_content?: string;
-  tunneled: boolean;
-  local_endpoint: string;
-  has_file: boolean;
-}
-
 export const DESKTOP_PROTOCOLS: ProtocolScheme[] = ['rdp', 'x2go'];
 export function isDesktopProtocol(p?: ProtocolScheme): boolean {
   return !!p && (DESKTOP_PROTOCOLS as string[]).includes(p);

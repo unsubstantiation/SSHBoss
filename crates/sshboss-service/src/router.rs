@@ -211,6 +211,7 @@ impl CommanderService {
             ("POST", "/api/preferences") => self.handle_save_preferences(req.body),
             ("GET", "/api/sessions") => self.handle_list_sessions(),
             ("GET", "/api/x2go/poll") => self.x2go_poll(&query),
+            ("GET", "/api/rdp/poll") => self.rdp_poll(&query),
             ("GET", "/api/monitor/hosts") => self.monitor_hosts(),
             ("GET", "/api/monitor/settings") => self.monitor_settings_get(),
             ("POST", "/api/monitor/settings") => self.monitor_settings_post(req.body),
@@ -301,11 +302,8 @@ impl CommanderService {
             // which is async, so it is answered by the asynchronous entry point.
             ("POST", "/api/custom-commands") => self.handle_custom_commands(req.body),
             ("POST", "/api/command/exec") => self.handle_command_exec(req.body),
-            ("GET", "/api/desktop/recommendations") => self.handle_desktop_recommendations(),
             ("GET", "/api/desktop/install-script") => self.handle_desktop_install_script("GET", &query, req.body),
             ("POST", "/api/desktop/install-script") => self.handle_desktop_install_script("POST", &query, req.body),
-            ("POST", "/api/desktop/ticket") => self.handle_desktop_ticket(req.body),
-            ("POST", "/api/desktop/launch") => self.handle_desktop_launch(req.body),
             ("POST", "/api/desktop/check") => self.handle_desktop_check(req.body),
             ("POST", "/api/desktop/install") => self.handle_desktop_install_sync(req.body),
             ("GET", "/api/mosh/install-script") => self.handle_mosh_install_script("GET", Value::Null),
@@ -354,7 +352,15 @@ impl CommanderService {
         if method == "POST" && raw_path == "/api/tabs/close" {
             if let Some(tab_id) = tabs::parse_tab_id_value(req.body.get("tab")) {
                 self.cancel_dial(tab_id);
+                let state = self.state.lock().expect("state mutex");
+                if !remote_edit_open_for_tab(&state, tab_id) {
+                    if let Some(pending) = state.rdp_pending.get(&tab_id) { pending.cancel.send_replace(true); }
+                }
             }
+        }
+        if method == "POST" && matches!(raw_path.as_str(), "/api/vault/lock" | "/api/vault/retry-lock") {
+            let state = self.state.lock().expect("state mutex");
+            for pending in state.rdp_pending.values() { pending.cancel.send_replace(true); }
         }
         let _exclusive;
         let _shared;
@@ -398,6 +404,10 @@ impl CommanderService {
             ("POST", "/api/monitor/sample") => self.monitor_sample_async(req.body).await,
             ("POST", "/api/monitor/test-custom") => self.monitor_test_custom_async(req.body).await,
             ("POST", "/api/session/terminal") => self.open_terminal_async(req.body).await,
+            ("POST", "/api/rdp/open") => self.rdp_open(req.body).await,
+            ("POST", "/api/rdp/cancel") => self.rdp_cancel(req.body),
+            ("POST", "/api/rdp/input") => self.rdp_input(req.body).await,
+            ("POST", "/api/rdp/close") => self.rdp_close(req.body).await,
             ("POST", "/api/x2go/open") => self.x2go_open(req.body).await,
             ("POST", "/api/x2go/sessions") => self.x2go_sessions(req.body).await,
             ("POST", "/api/x2go/input") => self.x2go_input(req.body).await,
@@ -433,10 +443,8 @@ impl CommanderService {
             ("POST", "/api/remote/transfer") => self.remote_transfer_async(req.body).await,
             ("POST", "/api/desktop/check") => self.handle_desktop_check_async(req.body).await,
             ("POST", "/api/desktop/install") => self.handle_desktop_install_async(req.body).await,
-            ("POST", "/api/desktop/launch") => self.handle_desktop_launch_async(req.body).await,
             ("POST", "/api/desktop/tunnel-close") => self.handle_desktop_tunnel_close_async(req.body).await,
             ("GET", "/api/desktop/tunnels") => self.handle_desktop_tunnels_list(),
-            ("POST", "/api/desktop/ticket") => self.handle_desktop_ticket(req.body),
             ("POST", "/api/mosh/check") => self.handle_mosh_check_async(req.body).await,
             ("POST", "/api/s3/versions") => self.s3_list_versions_async(req.body).await,
             ("POST", "/api/s3/version-download") => self.s3_version_download_async(req.body).await,

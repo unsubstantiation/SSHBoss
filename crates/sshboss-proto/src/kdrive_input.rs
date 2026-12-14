@@ -141,6 +141,8 @@ pub fn encode_control_event(kind: KDriveControlEvent) -> [u8; CLIENT_EVENT_SIZE]
 /// Structured desktop input event captured from a focused viewer surface.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DesktopInputEvent {
+    /// Committed Unicode text. KDrive does not support this event.
+    Text { text: String },
     Key {
         code: String,
         down: bool,
@@ -199,6 +201,13 @@ impl DesktopInputEvent {
             return Err("Invalid KDrive input event.");
         };
         match kind {
+            "text" => {
+                let Some(text) = obj.get("text").and_then(Value::as_str)
+                    .filter(|text| !text.is_empty() && text.len() <= 128 && text.encode_utf16().count() <= 32 && !text.chars().any(char::is_control)) else {
+                    return Err("Invalid desktop text input.");
+                };
+                Ok(Self::Text { text: text.to_owned() })
+            }
             "key" => {
                 let Some(code) = obj
                     .get("code")
@@ -515,6 +524,7 @@ impl KDriveInputTranslator {
     ) -> Result<Vec<KDriveInputAction>, &'static str> {
         let mut out = Vec::new();
         match input {
+            DesktopInputEvent::Text { .. } => return Err("KDrive text input is not supported."),
             DesktopInputEvent::Key {
                 code,
                 down,
