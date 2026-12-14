@@ -5477,7 +5477,6 @@ dependencies = [
  "aes-gcm",
  "argon2",
  "base64 0.23.1",
- "filetime",
  "libc",
  "notify",
  "rand 0.10.5",
