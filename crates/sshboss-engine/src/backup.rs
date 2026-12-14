@@ -1006,7 +1006,17 @@ pub fn publish_resolved_core_legacy(
         for name in &names {
             let path = config_dir.join(name);
             if let Some(bytes) = materials.files.get(name) {
-                sshboss_platform::write_private_file_atomic(&path, bytes).map_err(|e| e.to_string())?;
+                // The encrypted journal already contains the old contents (or
+                // records an absent target). Readers are excluded until commit
+                // or recovery. Write only the journaled name: an atomic-write
+                // staging file would otherwise survive process death without
+                // being owned by the journal.
+                match std::fs::remove_file(&path) {
+                    Ok(()) => {},
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+                    Err(error) => return Err(format!("Cannot replace vault material: {error}")),
+                }
+                sshboss_platform::write_exclusive_private_file(&path, bytes).map_err(|e| e.to_string())?;
             } else {
                 match std::fs::remove_file(&path) {
                     Ok(()) => {},

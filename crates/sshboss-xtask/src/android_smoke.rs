@@ -1186,7 +1186,7 @@ impl SmokeRunner {
                 "f",
             ]);
             if !files.is_empty() {
-                return Err(format!("Interrupted {phase} left newly created keys"));
+                return Err(format!("Interrupted {phase} left newly created key files: {files}"));
             }
         }
 
