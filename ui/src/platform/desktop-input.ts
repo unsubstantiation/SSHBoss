@@ -2,6 +2,7 @@ import type { DesktopFrameRenderer } from './desktop-frame-renderer.js';
 
 /** Input events for a future decoded-desktop backend, not KDrive wire messages. */
 export type DesktopInputEvent =
+  | { type: 'text'; text: string }
   | { type: 'key'; down: boolean; code: string; key: string; location: number; repeat: boolean }
   | { type: 'pointer'; x: number; y: number }
   | { type: 'button'; down: boolean; button: number; x: number; y: number }

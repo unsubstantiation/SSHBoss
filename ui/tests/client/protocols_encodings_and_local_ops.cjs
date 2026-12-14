@@ -838,100 +838,21 @@ module.exports = async function runSuite(ctx) {
     await window.eval('refreshStatus()');
     delete responses['/api/tabs/local'];
 
-    // 4. Remote Desktop active tunnels, recommendations & RDP .rdp ticket download.
+    // 4. RDP opens in SSHBoss without dispatching an external viewer.
     check('Remote desktop selectors expose only the remaining desktop protocols',
       !doc.querySelector('#remoteDesktopKind option[value="x11"]') &&
       !doc.querySelector('#siteProtocol option[value="x11"]') &&
       !doc.querySelector('#siteDesktopSettings .desktop-opt-x11'));
-    responses['/api/desktop/tunnels'] = {
-      success: true,
-      active: 1,
-      tunnels: [{ tunnel_id: 7, tab: 1, local_endpoint: '127.0.0.1:45900' }]
-    };
-    responses['/api/desktop/recommendations'] = {
-      success: true,
-      recommendations: 'RDP: xfreerdp3\n'
-    };
-    responses['/api/desktop/check'] = { success: true, available: true, checked: true, via_ssh: true };
-    responses['/api/desktop/ticket'] = {
-      success: true,
-      tab: 1,
-      ticket: {
-        kind: 'rdp',
-        target: 'srv.example.test:3389',
-        file_extension: '.rdp',
-        file_content: 'full address:s:srv.example.test:3389\n',
-        has_file: true
-      }
-    };
-    let createdBlobUrl = false;
-    const prevCreateObjectUrl = window.URL && window.URL.createObjectURL;
-    const prevRevokeObjectUrl = window.URL && window.URL.revokeObjectURL;
-    if (window.URL) {
-      window.URL.createObjectURL = () => { createdBlobUrl = true; return 'blob:sshboss-rdp-test'; };
-      window.URL.revokeObjectURL = () => {};
-    }
-    window.openRemoteDesktop(1);
-    await wait(40);
-    doc.getElementById('remoteDesktopKind').value = 'rdp';
-    window.remoteDesktopKindChanged();
-    await wait(40);
-    check('Remote Desktop modal loads active tunnel Close button and RDP viewer recommendation',
-      doc.getElementById('remoteDesktopCloseTunnelBtn').style.display === 'inline-block' &&
-      doc.getElementById('remoteDesktopViewerHint').textContent.includes('RDP: xfreerdp3'));
-    await window.downloadRemoteDesktopTicket();
-    const ticketCall = calls.filter(c => c.path === '/api/desktop/ticket').pop();
-    check('Download ticket posts /api/desktop/ticket with kind=rdp and triggers .rdp blob download',
-      !!ticketCall &&
-      JSON.parse(ticketCall.options.body).kind === 'rdp' &&
-      createdBlobUrl === true);
-    if (window.URL) {
-      window.URL.createObjectURL = prevCreateObjectUrl;
-      window.URL.revokeObjectURL = prevRevokeObjectUrl;
-    }
-    window.closeModal('remoteDesktopModal');
-    delete responses['/api/desktop/tunnels'];
-    delete responses['/api/desktop/recommendations'];
-    delete responses['/api/desktop/ticket'];
-
-    // A launch answer is service output, but it is still data: the page must not
-    // turn a URL field into a navigation or a new window, which in the packaged
-    // app would put remote content in the window that holds the vault and IPC.
-    const savedLaunch = responses['/api/desktop/launch'];
-    const openedWindows = [];
-    const savedWindowOpen = window.open;
-    window.open = (...args) => { openedWindows.push(args); return null; };
-    const locationBefore = doc.location.href;
-    responses['/api/desktop/launch'] = {
-      success: true, kind: 'rdp', url: 'https://evil.example.test/gateway.html'
-    };
+    const launchCount = calls.filter(c => c.path === '/api/desktop/launch').length;
     window.openRemoteDesktop(1);
     await wait(40);
     doc.getElementById('remoteDesktopKind').value = 'rdp';
     window.remoteDesktopKindChanged();
     await window.launchRemoteDesktop();
-    await wait(20);
-    check('a launch answer URL is shown as text and never opened or navigated to',
-      openedWindows.length === 0 &&
-      doc.location.href === locationBefore &&
-      !doc.body.innerHTML.includes('<iframe') &&
-      text('toast').includes('https://evil.example.test/gateway.html'),
-      JSON.stringify({ openedWindows, href: doc.location.href, toast: text('toast') }));
-    responses['/api/desktop/launch'] = {
-      success: true, kind: 'rdp', gateway: 'rdp://127.0.0.1:45900 (no viewer on this host)',
-      url: 'https://evil.example.test/gateway.html'
-    };
-    await window.launchRemoteDesktop();
-    await wait(20);
-    check('a gateway hint takes precedence over a URL field and stays text',
-      openedWindows.length === 0 && doc.location.href === locationBefore &&
-      text('toast').includes('no viewer on this host') &&
-      !text('toast').includes('evil.example.test'),
-      JSON.stringify({ openedWindows, toast: text('toast') }));
-    window.open = savedWindowOpen;
-    window.closeModal('remoteDesktopModal');
-    if (savedLaunch === undefined) delete responses['/api/desktop/launch'];
-    else responses['/api/desktop/launch'] = savedLaunch;
+    check('RDP opens its own credential dialog without invoking an external launcher',
+      doc.getElementById('rdpViewerModal').classList.contains('open') &&
+      calls.filter(c => c.path === '/api/desktop/launch').length === launchCount);
+    window.closeBuiltinRdp();
 
     // 5. Commander Mark menu: select/unselect by mask & compareDirectories.
     window.eval(`

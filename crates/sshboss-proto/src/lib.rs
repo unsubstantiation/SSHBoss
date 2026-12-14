@@ -27,6 +27,11 @@ pub mod kdrive_wire;
 pub mod listing;
 pub mod mosh;
 pub mod proxy;
+pub mod rdp_connector;
+pub mod rdp_input;
+pub mod rdp_session;
+pub mod rdp_tls;
+pub mod rdp_transport;
 pub mod remote_desktop;
 pub mod s3;
 pub mod scp;
@@ -597,6 +602,11 @@ pub trait RemoteSession: Send + Sync {
     }
     fn ssh_connection(&self) -> Option<&std::sync::Arc<ssh::SshConnection>> {
         None
+    }
+    /// Authenticated carrier for in-app RDP. A desktop session may use its
+    /// configured jump without exposing that jump as its destination SSH shell.
+    fn rdp_ssh_connection(&self) -> Option<std::sync::Arc<ssh::SshConnection>> {
+        self.ssh_connection().cloned()
     }
     /// Whether the connection this session runs on is gone.
     ///

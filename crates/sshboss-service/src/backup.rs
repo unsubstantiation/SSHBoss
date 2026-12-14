@@ -23,6 +23,8 @@ impl CommanderService {
             || !state.auto_inflight.is_empty()
             || !state.x2go_pending.is_empty()
             || !state.x2go.is_empty()
+            || !state.rdp_pending.is_empty()
+            || !state.rdp.is_empty()
             || !state.terminals.summaries().is_empty()
         {
             return Err("Disconnect remote sessions, close terminals, and wait for connection attempts to finish before restoring.".into());

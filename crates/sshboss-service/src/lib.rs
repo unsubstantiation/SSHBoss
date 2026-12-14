@@ -41,6 +41,7 @@ pub mod commander_logic;
 pub mod monitor;
 pub mod ops;
 pub mod queue;
+pub mod rdp_bridge;
 pub mod share_export;
 pub mod tabs;
 pub mod terminal_bridge;
@@ -48,6 +49,7 @@ pub mod x2go_bridge;
 mod vault;
 mod backup;
 mod desktop_and_terminal;
+mod rdp_routes;
 mod interchange;
 mod local_and_drop_ops;
 mod remote_ops;
@@ -138,11 +140,13 @@ struct InnerState {
     /// Embedded terminals, one per open terminal window.
     terminals: terminal_bridge::TerminalRegistry,
     x2go: HashMap<u64, X2GoRegistered>,
+    rdp: HashMap<u64, RdpRegistered>,
+    rdp_pending: HashMap<u64, RdpPending>,
+    rdp_next_generation: u64,
     x2go_next_generation: u64,
     x2go_pending: std::collections::HashSet<u64>,
     x2go_stopping: std::collections::HashSet<u64>,
     desktop_tunnels: HashMap<u64, DesktopTunnelState>,
-    next_desktop_tunnel_id: u64,
     monitors: monitor::Monitors,
     external_edits: HashMap<String, ExternalEditSession>,
 }
@@ -187,6 +191,41 @@ impl Drop for InnerState {
 /// refused does not take the tab's connection attempt down with it.
 fn remote_edit_open_for_tab(state: &InnerState, tab_id: u64) -> bool {
     state.external_edits.values().any(|edit| edit.is_remote && edit.tab_id == Some(tab_id))
+}
+
+struct RdpPending {
+    cancel: tokio::sync::watch::Sender<bool>,
+    request_id: Option<String>,
+}
+
+struct RdpRegistered {
+    generation: String,
+    bridge: rdp_bridge::RdpBridge,
+    frame: Option<RdpFrameTransfer>,
+}
+struct RdpFrameTransfer { frame: sshboss_proto::rdp_session::RdpFrame, offset: usize }
+
+impl InnerState {
+    /// Cancel an in-flight dial and drop the active viewer for a changed tab.
+    fn close_rdp_for_tab(&mut self, tab: u64) {
+        if let Some(pending) = self.rdp_pending.remove(&tab) { pending.cancel.send_replace(true); }
+        self.rdp.remove(&tab);
+    }
+}
+
+struct RdpOpenReservation {
+    state: Arc<Mutex<InnerState>>,
+    tab: u64,
+    cancel: tokio::sync::watch::Sender<bool>,
+}
+impl Drop for RdpOpenReservation {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.state.lock() {
+            if state.rdp_pending.get(&self.tab).is_some_and(|current| current.cancel.same_channel(&self.cancel)) {
+                state.rdp_pending.remove(&self.tab);
+            }
+        }
+    }
 }
 
 // A generation correlates delayed browser requests with the bridge that issued
@@ -297,14 +336,8 @@ pub struct CommanderService {
     xml_log_failure_reported: Arc<Mutex<Option<PathBuf>>>,
     share_export_status: Arc<Mutex<share_export::ShareExportStatus>>,
     share_export_cancel: Arc<std::sync::atomic::AtomicBool>,
-    /// Whether the caller that built this service can show a *server-side* window.
-    ///
-    /// A launch is only allowed to start a viewer when the transport that asked for
-    /// it can also display it: the native window can, the HTTP host cannot (its
-    /// browser is on some other machine), and Android always answers through a
-    /// `hostCapabilities` intent. Default is `false` for exactly that reason — a
-    /// service built by code that never said where it runs must not spawn viewers
-    /// on the user's behalf.
+    /// External editors are allowed only on hosts that can display their windows.
+    /// Headless and Android hosts keep this disabled.
     desktop_spawn_allowed: bool,
     drop_staging_max_files: usize,
     drop_staging_max_bytes: u64,
@@ -403,11 +436,13 @@ impl CommanderService {
                 preferences,
                 terminals: terminal_bridge::TerminalRegistry::default(),
                 x2go: HashMap::new(),
+                rdp: HashMap::new(),
+                rdp_pending: HashMap::new(),
+                rdp_next_generation: 0,
                 x2go_pending: std::collections::HashSet::new(),
                 x2go_stopping: std::collections::HashSet::new(),
                 x2go_next_generation: 0,
                 desktop_tunnels: HashMap::new(),
-                next_desktop_tunnel_id: 0,
                 monitors: monitor::Monitors::default(),
                 external_edits: HashMap::new(),
             })),
@@ -750,19 +785,14 @@ impl CommanderService {
         );
     }
 
-    /// Declares that the caller can show a viewer window on this machine, so
-    /// `/api/desktop/launch` may start it instead of writing a ticket file.
-    ///
-    /// Only the native window host may pass `true`. The HTTP host cannot: the
-    /// browser may be on another computer, so a viewer started here would be
-    /// invisible to the person who clicked. Android does not reach this either —
-    /// the page opens a `hostCapabilities` intent before it reads the ticket.
+    /// Allow the native host to launch supported external desktop editors.
+    /// Headless and browser-like hosts must keep this disabled.
     pub fn with_desktop_spawn(mut self, allowed: bool) -> Self {
         self.desktop_spawn_allowed = allowed;
         self
     }
 
-    /// Whether `/api/desktop/launch` may start the resolved viewer on this machine.
+    /// Whether this host permits external desktop editor processes.
     pub fn desktop_spawn_allowed(&self) -> bool {
         self.desktop_spawn_allowed
     }

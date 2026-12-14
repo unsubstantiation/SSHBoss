@@ -39,28 +39,7 @@ interface SafTreeReply {
 
 export { nativeInvoker };
 
-/** Builds a validated Android viewer URI; when `tunneled` is true, only a bound
- * `127.0.0.1:<port>` local SSH forwarder endpoint is accepted. */
-export function androidDesktopViewerUri(
-  kind: string,
-  endpoint: string,
-  tunneled = false,
-): string | null {
-  const normalizedKind = kind.toLowerCase();
-  const scheme = ['rdp'].includes(normalizedKind) ? normalizedKind : null;
-  if (!scheme) return null;
-  try {
-    const target = new URL(`${scheme}://${endpoint}`);
-    if (!target.hostname || target.username || target.password ||
-        (target.pathname !== '' && target.pathname !== '/') || target.search || target.hash) return null;
-    if (tunneled && (target.hostname !== '127.0.0.1' || !target.port)) return null;
-    return `${scheme}://${target.host}`;
-  } catch {
-    return null;
-  }
-}
-
-/** Opens a validated URL in an Android app registered for that scheme. */
+/** Opens a validated web URL in a browser. */
 export async function openExternalUri(
   uri: string,
   options: { invoker?: NativeInvoker | null } = {},
@@ -70,12 +49,8 @@ export async function openExternalUri(
   try {
     if (/[\s\u0000-\u001f\u007f\\]/.test(uri)) return false;
     const parsed = new URL(uri);
-    if (!['http:', 'https:', 'rdp:'].includes(parsed.protocol) ||
+    if (!['http:', 'https:'].includes(parsed.protocol) ||
         !parsed.hostname || parsed.username || parsed.password) return false;
-    // Viewer URIs are only an authority. Never hand a viewer path, query or
-    // fragment that could contain credentials or alter its launch behavior.
-    if (['rdp:'].includes(parsed.protocol) &&
-        ((parsed.pathname !== '' && parsed.pathname !== '/') || uri.includes('?') || uri.includes('#'))) return false;
     const reply = await invoker.invoke<{ opened?: boolean }>('sshboss_open_external_uri', { uri });
     return reply?.opened === true;
   } catch {

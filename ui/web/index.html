@@ -916,7 +916,7 @@
             </div>
             <div class="field-stack"><label for="remoteDesktopKind">Kind:</label>
               <select id="remoteDesktopKind" class="select-field" onchange="remoteDesktopKindChanged()">
-                <option value="rdp">RDP — xrdp :3389 (xfreerdp / mstsc)</option>
+                <option value="rdp">RDP</option>
                 <option value="x2go">X2Go / KDrive — experimental viewer</option>
               </select>
             </div>
@@ -943,7 +943,6 @@
           </div>
         </div>
         <div id="remoteDesktopStatus" class="hint" style="min-height:1.2em;"></div>
-        <div id="remoteDesktopViewerHint" class="hint" style="min-height:1.1em;"></div>
         <details id="remoteDesktopScriptDetails" class="dialog-details"><summary>Installer script — review before installing</summary>
           <textarea id="remoteDesktopScript" class="script-block script-editor" rows="8" spellcheck="false" aria-label="Installer script" oninput="onRemoteDesktopScriptInput()"></textarea>
           <div class="script-toolbar">
@@ -970,10 +969,45 @@
       </div>
       <div class="modal-footer">
         <button class="btn" onclick="checkRemoteDesktop()">Check</button>
-        <button class="btn" id="remoteDesktopTicketBtn" onclick="downloadRemoteDesktopTicket()">Download ticket</button>
-        <button class="btn" id="remoteDesktopCloseTunnelBtn" style="display:none;" onclick="closeRemoteDesktopTunnel()">Close tunnel</button>
         <button class="btn btn-primary" onclick="launchRemoteDesktop()">Open desktop</button>
         <button class="btn" onclick="closeModal('remoteDesktopModal')">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- RDP viewer. -->
+  <div class="modal-overlay" id="rdpViewerModal" role="dialog" aria-modal="true" aria-label="RDP desktop">
+    <div class="modal-box x2go-viewer-box">
+      <div class="modal-header"><span>RDP</span>
+        <button type="button" class="modal-close" onclick="closeBuiltinRdp()" aria-label="Close">&#10005;</button>
+      </div>
+      <div class="modal-body x2go-viewer-body">
+        <div class="hint" id="rdpViewerTarget"></div>
+        <div class="hint" id="rdpViewerStatus" role="status"></div>
+        <div id="rdpLoginFields">
+          <p class="hint">NLA is the default. A verified server certificate is required. Passwords are used only for this connection and are not saved. Resize, clipboard, audio and drive sharing are not supported. The Android keyboard requires server support for Unicode input.</p>
+          <div class="form-grid-2">
+            <div class="field-stack"><label for="rdpUsername">Username:</label><input id="rdpUsername" class="input-field" type="text" autocomplete="off"></div>
+            <div class="field-stack"><label for="rdpDomain">Domain (optional):</label><input id="rdpDomain" class="input-field" type="text" autocomplete="off"></div>
+            <div class="field-stack"><label for="rdpPassword">Password:</label><input id="rdpPassword" class="input-field" type="password" autocomplete="off"></div>
+            <div class="field-stack"><label for="rdpWidth">Desktop width:</label><input id="rdpWidth" class="input-field" type="number" min="1" max="8192" step="1" value="1024" inputmode="numeric"></div>
+            <div class="field-stack"><label for="rdpHeight">Desktop height:</label><input id="rdpHeight" class="input-field" type="number" min="1" max="8192" step="1" value="768" inputmode="numeric"></div>
+          </div>
+          <label><input id="rdpTlsOnly" type="checkbox"> Use TLS-only compatibility mode (for xrdp)</label>
+          <p class="hint">TLS-only disables NLA and authenticates after the connection starts. Use it only with a server you trust. Certificate and hostname verification remain required; there is no automatic downgrade.</p>
+          <details><summary>Additional CA certificate (optional)</summary>
+            <p class="hint">Paste a PEM CA certificate only if you trust it to authenticate this server. Hostname verification still applies.</p>
+            <textarea id="rdpCaPem" class="input-field" rows="5" spellcheck="false" autocomplete="off" aria-label="Additional RDP CA certificate"></textarea>
+          </details>
+        </div>
+        <div id="rdpSurface"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-primary" id="rdpConnectBtn" onclick="connectBuiltinRdp()">Connect</button>
+        <button class="btn" id="rdpKeyboardBtn" hidden onclick="showRdpKeyboard()">Keyboard</button>
+        <button class="btn" id="rdpScrollBtn" hidden aria-pressed="false" onclick="toggleRdpScrollMode()">Touch scroll mode</button>
+        <button class="btn" id="rdpRightClickBtn" hidden aria-pressed="false" onclick="toggleRdpRightClickMode()">Touch right-click mode</button>
+        <button class="btn" onclick="closeBuiltinRdp()">Close</button>
       </div>
     </div>
   </div>
@@ -1316,7 +1350,7 @@
                     <option value="dav">WebDAV</option>
                     <option value="webdav">WebDAV (HTTPS)</option>
                     <option value="s3">Amazon S3</option>
-                    <option value="rdp">RDP — Remote Desktop (xfreerdp/mstsc :3389)</option>
+                    <option value="rdp">RDP — Remote Desktop (:3389)</option>
                     <option value="x2go">X2Go / KDrive (experimental viewer)</option>
                     <option value="local">Local (two local directories)</option>
                   </select>
@@ -1613,7 +1647,7 @@
               </select>
             </div>
             <div class="form-row desktop-opt-x2go"><label for="siteX2goCommand">Custom X2Go command:</label><input type="text" id="siteX2goCommand" class="input-field" placeholder="xfce4-session" autocomplete="off"></div>
-            <div class="hint stack-top">Applied when launching native desktop viewers or generating .rdp connection tickets.</div>
+            <div class="hint stack-top">The RDP viewer uses the saved domain and initial desktop size. Other saved RDP options are not yet applied.</div>
           </details>
           </div>
         </div>
@@ -3180,7 +3214,7 @@
       state.activeTab = result.tab.id;
       await refreshStatus();
       await loadLocal(state.local.path);
-      if (result.tab.session?.protocol === 'x2go') openRemoteDesktop(result.tab.id);
+      if (['rdp', 'x2go'].includes((result.tab.session?.protocol || result.tab.protocol || '').toLowerCase())) openRemoteDesktop(result.tab.id);
       else await loadRemote(state.remote.path);
       addClientLog(t('Connection established.'), 'success');
       toast(t("Connected, with that host key pinned."));
@@ -3223,7 +3257,7 @@
     if (result.success) {
       toast(t("Reconnected."));
       await refreshStatus();
-      if (result.tab.session?.protocol === 'x2go') openRemoteDesktop(result.tab.id);
+      if (['rdp', 'x2go'].includes((result.tab.session?.protocol || result.tab.protocol || '').toLowerCase())) openRemoteDesktop(result.tab.id);
       else await loadRemote(state.remote.path);
     } else {
       toast(errorMessage(result.error, t("Cannot reconnect.")), true);
@@ -6906,7 +6940,7 @@
     // Detached desktop terminal windows share index.html; never fire Commander shortcuts there.
     if ((document.body && document.body.classList.contains('terminal-only')) || terminalWindowId()) return;
     // Focused KDrive canvas owns keyboard shortcuts, including Escape.
-    if (event.target && event.target.closest && event.target.closest('#x2goSurface')) return;
+    if (event.target && event.target.closest && event.target.closest('#x2goSurface, #rdpSurface')) return;
     /* CodeMirror edits in a contenteditable div, not a textarea, so the
      * tag test alone is not enough: focus inside the editor counts as a
      * field too, or the pane shortcuts (Ctrl+A, arrows, Backspace, F2, ...)
@@ -6923,6 +6957,7 @@
       if ($('moshSetupModal') && $('moshSetupModal').classList.contains('open')) { closeModal('moshSetupModal'); return; }
       if ($('serverMonitorModal').classList.contains('open')) { closeServerMonitor(); return; }
       if ($('x2goViewerModal').classList.contains('open')) { closeX2GoViewer(); return; }
+      if ($('rdpViewerModal').classList.contains('open')) { closeBuiltinRdp(); return; }
       if (event.target && event.target.closest && event.target.closest('#terminalModal')) {
         return;
       }
@@ -7468,7 +7503,10 @@
         showNextAutomaticChallenge();
       } else if (result.success) {
         await refreshStatus();
-        if (result.tab && result.tab.id === state.activeTab) await loadRemote(state.remote.path);
+        if (result.tab && result.tab.id === state.activeTab) {
+          if (['rdp', 'x2go'].includes((result.tab.session?.protocol || result.tab.protocol || '').toLowerCase())) openRemoteDesktop(result.tab.id);
+          else await loadRemote(state.remote.path);
+        }
       } else {
         toast(errorMessage(result.error, t('Automatic reconnection failed for {name}.', {name: response.attempted})), true);
       }

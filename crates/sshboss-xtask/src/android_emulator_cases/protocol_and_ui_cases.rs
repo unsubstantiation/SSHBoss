@@ -107,6 +107,7 @@ pub fn verifyAndroidIncomingShareIntent(cdp: &mut CdpSession) -> Result<Value, S
 pub fn verifyAndroidViewerUriRefusals(cdp: &mut CdpSession) -> Result<(), String> {
     for uri in [
         "javascript:alert(1)",
+        "rdp://example.com:3389",
         "rdp://example.com/path",
         "rdp://user:secret@example.com/",
         "rdp://example.com/with space",
