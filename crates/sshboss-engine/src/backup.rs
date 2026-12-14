@@ -799,6 +799,34 @@ pub fn export_portable_document(
     crate::portable_backup_document::seal(&snapshot, password)
 }
 
+/// Export one configurable portable document. Selected sessions carry the
+/// material and transfer presets they reference, regardless of other choices.
+/// Other categories and saved SSH keys are independently selectable.
+pub fn export_configured_portable_document(
+    config_dir: &Path,
+    vault: &dyn SecretVault,
+    password: &str,
+    categories: &BTreeSet<String>,
+    sessions: &[String],
+    ssh_keys: &[String],
+) -> Result<Vec<u8>, String> {
+    sshboss_platform::password_policy::validate_new_password(password).map_err(str::to_string)?;
+    let master = vault.load_master_key(config_dir).map_err(|e| e.to_string())?
+        .ok_or("Unlock the local vault before exporting a backup.")?;
+    let mut baseline = if vault.supports_session_material_transactions() {
+        portable_review_baseline(config_dir, vault)?
+    } else {
+        let current = CurrentBackup(capture_legacy_backup(config_dir, vault, Some(sessions), true)?);
+        normalized_backup_settings(&current.0)?
+    };
+    baseline.retain_backup_sessions(sessions)?;
+    let key = sshboss_crypto::SessionMasterKey::from_array(*master);
+    let staged = crate::backup_comparison::stage_external_session_files(&baseline, None, &key)?;
+    let complete = crate::backup_comparison::complete_supported_full_backup(staged)?;
+    let selected = crate::backup_comparison::select_backup_contents(&complete, categories, sessions, ssh_keys)?;
+    crate::portable_backup_document::seal(&selected, password)
+}
+
 /// Secret-free review result; the revision authenticates the exact incoming
 /// document and complete destination baseline with the local vault key.
 #[derive(Serialize)]
@@ -1685,6 +1713,49 @@ mod tests {
     use sshboss_platform::password_vault::PasswordSecretVault;
     use sshboss_platform::NativeSecretVault;
     use sshboss_types::ProtocolScheme;
+
+    #[test]
+    fn configured_backup_combines_categories_sessions_and_referenced_keys() {
+        let root = tempfile::tempdir().unwrap();
+        let vault = PasswordSecretVault::new();
+        vault.unlock_or_setup(root.path(), "source vault password", &NativeSecretVault::new()).unwrap();
+        let one = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let two = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        std::fs::create_dir_all(root.path().join("keys")).unwrap();
+        for (id, text) in [(one, b"required key".as_slice()), (two, b"chosen key".as_slice())] {
+            std::fs::write(root.path().join(format!("keys/{id}.key.vault")), vault.seal_session_store(text).unwrap()).unwrap();
+        }
+        let mut sessions = SessionStore::new();
+        let mut site = crate::session_store::StoredSite::new("site", ProtocolScheme::Sftp, "example.test");
+        site.private_key = Some(format!("vaultkey://{one}"));
+        site.password = Some("private password".into());
+        sessions.upsert(site);
+        sessions.upsert(crate::session_store::StoredSite::new("other", ProtocolScheme::Sftp, "other.test"));
+        sessions.save_to_dir(root.path(), &vault).unwrap();
+        let categories = BTreeSet::from(["sessions".into(), "ssh_keys".into(), "preferences".into()]);
+        let backup = export_configured_portable_document(root.path(), &vault, "backup password", &categories, &["site".into()], &[two.into()]).unwrap();
+        assert!(!backup.windows(b"private password".len()).any(|window| window == b"private password"));
+        let opened = crate::portable_backup_document::open(&backup, "backup password").unwrap();
+        assert_eq!(opened.categories()["sessions"].len(), 1);
+        assert!(opened.categories()["sessions"].contains_key("site"));
+        assert_eq!(opened.categories()["ssh_keys"].len(), 2);
+        assert!(opened.categories()["ssh_keys"].contains_key(one));
+        assert!(opened.categories()["ssh_keys"].contains_key(two));
+        assert!(opened.categories().contains_key("preferences"));
+        assert!(!opened.categories().contains_key("bookmarks"));
+        assert!(crate::portable_backup_document::open(&backup, "wrong password").is_err());
+        assert!(export_configured_portable_document(root.path(), &vault, "backup password", &categories, &["missing".into()], &[]).is_err());
+        assert!(export_configured_portable_document(root.path(), &vault, "backup password", &categories, &[], &["cccccccccccccccccccccccccccccccc".into()]).is_err());
+        let preferences = BTreeSet::from(["preferences".into()]);
+        let backup = export_configured_portable_document(root.path(), &vault, "backup password", &preferences, &[], &[]).unwrap();
+        let opened = crate::portable_backup_document::open(&backup, "backup password").unwrap();
+        assert_eq!(opened.categories().len(), 1);
+        assert!(opened.categories().contains_key("preferences"));
+        let empty = BTreeSet::from(["sessions".into()]);
+        let backup = export_configured_portable_document(root.path(), &vault, "backup password", &empty, &[], &[]).unwrap();
+        assert!(crate::portable_backup_document::open(&backup, "backup password").unwrap().categories()["sessions"].is_empty());
+        assert!(export_configured_portable_document(root.path(), &vault, "backup password", &BTreeSet::new(), &[], &[]).is_err());
+    }
 
     #[test]
     fn shared_portable_helpers_export_and_review_full_and_selective_documents() {

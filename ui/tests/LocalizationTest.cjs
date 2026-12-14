@@ -66,6 +66,7 @@ async function page({ saved, server, browsers = ['en-US'], blocked = false } = {
         if (url === '/api/transfers') data = {transfers: [{id: 1, type: 'Upload', status: 'Queued',
           source: '/Local/Delete', destination: '/Remote/Delete'}]};
         if (url === '/api/sessions') data = {sessions: []};
+        if (url === '/api/vault/keys') data = {success: true, keys: []};
         if (String(url).startsWith('/api/remote/edit')) data = {success: true, content: 'Delete <script> %n {path}',
           info: {mtime: 42, size: 12}};
         if (url === '/api/remote/save') data = {success: true, info: {mtime: 43}};
@@ -90,9 +91,9 @@ async function run() {
       check('translated title', doc.querySelector('title').textContent.includes('Transferencia segura'));
       check('translated ARIA', doc.querySelector('#localPane').getAttribute('aria-label') === 'Panel local');
       check('translated toolbar', doc.querySelector('[onclick="openSiteManager()"] .tool-label').textContent === 'Nueva sesión');
-      await w.openKeySessionExport();
-      check('extracted key/session dialog is translated', doc.querySelector('#keyExportList').textContent.includes('No hay sesiones guardadas para exportar.'));
-      w.closeModal('keySessionExportModal');
+      w.openFullBackup(); await pause();
+      check('backup session selection is translated', doc.querySelector('#backupSessionList').textContent.includes('No hay sesiones guardadas para exportar.'));
+      w.closeFullBackup();
       check('session names remain literal', doc.querySelector('#statusBadge').textContent === 'Conectado: Delete');
       check('filenames remain literal', doc.querySelector('#localFileList').textContent.includes('Delete'));
       check('filenames not translated', !doc.querySelector('#localFileList').textContent.includes('Eliminar'));

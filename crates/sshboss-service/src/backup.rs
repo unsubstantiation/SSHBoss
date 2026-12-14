@@ -191,6 +191,29 @@ impl CommanderService {
             if self.secret_vault.load_master_key(&root).map_err(|e| e.to_string())?.is_none() { return Err("Unlock the local vault before exporting a backup.".into()); }
             let password = body.get("password").and_then(Value::as_str).unwrap_or("");
             if body.get("plain_text").and_then(Value::as_bool).unwrap_or(false) { return Err("Plain-text backup exports are disabled.".into()); }
+            if let Some(value) = body.get("categories") {
+                let categories: std::collections::BTreeSet<String> = value.as_array().ok_or("Backup categories must be a list.")?.iter()
+                    .map(|value| value.as_str().map(str::to_owned).ok_or("Invalid backup category."))
+                    .collect::<Result<_, _>>()?;
+                let read_list = |field: &str| -> Result<Vec<String>, String> {
+                    body.get(field).and_then(Value::as_array).ok_or_else(|| format!("{field} must be a list."))?.iter()
+                        .map(|v| v.as_str().filter(|s| !s.is_empty() && s.len() <= 1024).map(str::to_owned).ok_or_else(|| format!("Invalid {field} selection.")))
+                        .collect()
+                };
+                let sessions = read_list("sessions")?;
+                let keys = read_list("ssh_keys")?;
+                let bytes = sshboss_engine::backup::export_configured_portable_document(
+                    &root, self.secret_vault.as_ref(), password, &categories, &sessions, &keys,
+                )?;
+                let filename = offlineotp_vault::timestamped_filename(unix_now_seconds());
+                let saved = match body.get("save_dir").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(dir) => Some(self.write_backup_export_to_dir(dir, &filename, &bytes)?),
+                    None => None,
+                };
+                let mut response = json!({"success": true, "filename": filename, "data_base64": BASE64_STD.encode(&bytes)});
+                if let Some(saved) = saved { response["saved_path"] = json!(saved); }
+                return Ok(response);
+            }
             let mut names = if body.get("selective").and_then(Value::as_bool).unwrap_or(false) {
                 parse_name_selection(body.get("sessions"))?.map(|values| values.into_iter().collect::<Vec<_>>())
             } else { None };

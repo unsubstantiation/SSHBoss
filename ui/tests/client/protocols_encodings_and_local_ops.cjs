@@ -267,6 +267,7 @@ module.exports = async function runSuite(ctx) {
     };
     const listsBeforeExport = calls.filter(c => c.path && c.path.startsWith('/api/local/list')).length;
     window.openFullBackup();
+    await window.loadBackupSelection();
     doc.getElementById('fullBackupPassword').value = 'direct-save-password';
     doc.getElementById('fullBackupConfirm').value = 'direct-save-password';
     await window.exportFullBackup();

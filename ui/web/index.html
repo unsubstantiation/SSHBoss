@@ -1131,73 +1131,6 @@
     </div>
   </div>
 
-  <!-- Key/Session Export (upstream's credential export): every selected saved
-       session, its secrets and the SSH keys it references. -->
-  <div class="modal-overlay" id="keySessionExportModal" role="dialog" aria-modal="true" aria-label="Key/Session Export">
-    <div class="modal-box" style="width:620px; max-width:96vw;">
-      <div class="modal-header">
-        <span>Key/Session Export</span>
-        <button type="button" class="modal-close" onclick="closeModal('keySessionExportModal')" aria-label="Close">&#10005;</button>
-      </div>
-      <div class="modal-body">
-        <div class="hint">Choose which saved sessions to export. Passwords, key passwords, jump-host credentials and referenced SSH keys are included, so the sessions can be restored on another device with Key/Session Import.</div>
-        <div class="dialog-section">
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-            <span class="field-group-label">Sessions to export:</span>
-            <div style="display:flex; gap:6px;">
-              <button type="button" class="btn tiny" onclick="setKeyExportSelection(true)">Select all</button>
-              <button type="button" class="btn tiny" onclick="setKeyExportSelection(false)">Select none</button>
-            </div>
-          </div>
-          <div id="keyExportList" class="site-list-items" style="max-height:190px; overflow:auto;"></div>
-          <label class="checkbox-row"><input type="checkbox" id="keyExportIncludeVaultKeys" checked><span>Include all saved vault SSH keys, even if no session uses them</span></label>
-          <div class="form-grid-2">
-            <div class="field-stack"><label for="keyExportPassword">Backup password:</label><input type="password" id="keyExportPassword" class="input-field" autocomplete="new-password"></div>
-            <div class="field-stack"><label for="keyExportPasswordConfirm">Confirm password (export):</label><input type="password" id="keyExportPasswordConfirm" class="input-field" autocomplete="new-password"></div>
-          </div>
-        </div>
-        <div class="hint">The backup password is not saved. The export is a timestamped SSHBoss backup; import it with Key/Session Import. All saved session settings, directories, SSH keys, TLS certificates, remembered host keys and transfer presets are included.</div>
-        <div class="hint" id="keyExportStatus" style="min-height:1.1em;"></div>
-      </div>
-      <div class="modal-footer">
-        <button class="btn btn-primary" onclick="exportKeySession()">Export</button>
-        <button class="btn" onclick="closeModal('keySessionExportModal')">Close</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Key/Session Import: read a backup made by Key/Session Export (or by a
-       future OfflineOTP importer) and choose which sessions to restore. -->
-  <div class="modal-overlay" id="keySessionImportModal" role="dialog" aria-modal="true" aria-label="Key/Session Import">
-    <div class="modal-box" style="width:620px; max-width:96vw;">
-      <div class="modal-header">
-        <span>Key/Session Import</span>
-        <button type="button" class="modal-close" onclick="closeModal('keySessionImportModal')" aria-label="Close">&#10005;</button>
-      </div>
-      <div class="modal-body">
-        <div class="hint">Choose any encrypted SSHBoss backup and review the differences before importing.</div>
-        <div class="dialog-section">
-          <div class="form-grid-2">
-            <div class="field-stack"><label for="keyImportFile">Key/Session backup file:</label><input type="file" id="keyImportFile" class="input-field" accept=".sshboss,application/octet-stream" onchange="keyImportFileChanged()"></div>
-            <div class="field-stack"><label for="keyImportPassword">Backup password:</label>
-              <div class="speed-row">
-                <input type="password" id="keyImportPassword" class="input-field" style="flex:1;" autocomplete="current-password">
-                <button type="button" class="btn tiny" id="keyImportRead" onclick="scanKeySessionBackup()">Read backup</button>
-              </div>
-            </div>
-          </div>
-          <div id="keyImportList" style="max-height:300px; overflow:auto;"></div>
-          <div class="hint" id="keyImportVaultKeys"></div>
-        </div>
-        <div class="hint" id="keyImportStatus" style="min-height:1.1em;"></div>
-      </div>
-      <div class="modal-footer">
-        <button class="btn btn-primary" onclick="importKeySession()">Import reviewed backup</button>
-        <button class="btn" onclick="closeModal('keySessionImportModal')">Close</button>
-      </div>
-    </div>
-  </div>
-
   <div class="modal-overlay" id="vaultPasswordChangeModal" role="dialog" aria-modal="true" aria-label="Change vault password">
     <div class="modal-box" style="width:480px; max-width:96vw;">
       <div class="modal-header"><span>Change vault password</span><button type="button" class="modal-close" onclick="closeVaultPasswordChange()" aria-label="Close">&#10005;</button></div>
@@ -1220,14 +1153,26 @@
           <div class="dialog-section">
             <div class="dialog-section-title">Export Encrypted Backup</div>
             <div class="hint">Unlock the vault first. Use a separate password of at least 8 characters.</div>
-            <div class="field-stack"><label for="backupScope">What to back up:</label><select id="backupScope" class="input-field" onchange="backupScopeChanged()"><option value="full">Full application</option><option value="selected">Selected sessions and keys</option></select></div>
-            <div id="backupSelection" hidden>
-              <div class="hint">Selected sessions include their referenced credentials, SSH keys, TLS material, matching host keys and transfer presets.</div>
+            <div class="hint">Choose what to include. Selected sessions also include the keys, certificates, host keys and transfer presets they need.</div>
+            <div id="backupSelection" style="max-height:260px; overflow:auto;">
+              <label class="checkbox-row"><input type="checkbox" data-backup-category="sessions" checked><span>Sessions</span></label>
               <div><button type="button" class="btn tiny" onclick="setBackupSessionSelection(true)">Select all</button> <button type="button" class="btn tiny" onclick="setBackupSessionSelection(false)">Select none</button></div>
-              <div id="backupSessionList" class="site-list-items" style="max-height:160px; overflow:auto;"></div>
-              <label class="checkbox-row"><input type="checkbox" id="backupIncludeKeys" checked><span>Include all saved vault SSH keys, even if no session uses them</span></label>
+              <div id="backupSessionList" class="site-list-items" style="max-height:110px; overflow:auto;"></div>
+              <label class="checkbox-row"><input type="checkbox" data-backup-category="ssh_keys" checked><span>Saved SSH keys</span></label>
+              <div><button type="button" class="btn tiny" onclick="setBackupKeySelection(true)">Select all</button> <button type="button" class="btn tiny" onclick="setBackupKeySelection(false)">Select none</button></div>
+              <div id="backupKeyList" class="site-list-items" style="max-height:110px; overflow:auto;"></div>
+              <label class="checkbox-row"><input type="checkbox" data-backup-category="public_keys" checked><span>Other public keys</span></label>
+              <label class="checkbox-row"><input type="checkbox" data-backup-category="tls_material" checked><span>TLS certificates and keys</span></label>
+              <label class="checkbox-row"><input type="checkbox" data-backup-category="ssh_host_keys" checked><span>SSH host keys</span></label>
+              <label class="checkbox-row"><input type="checkbox" data-backup-category="transfer_presets" checked><span>Transfer presets</span></label>
+              <label class="checkbox-row"><input type="checkbox" data-backup-category="preferences" checked><span>Preferences</span></label>
+              <label class="checkbox-row"><input type="checkbox" data-backup-category="workspaces" checked><span>Workspaces</span></label>
+              <label class="checkbox-row"><input type="checkbox" data-backup-category="bookmarks" checked><span>Bookmarks</span></label>
+              <label class="checkbox-row"><input type="checkbox" data-backup-category="custom_commands" checked><span>Custom commands</span></label>
+              <label class="checkbox-row"><input type="checkbox" data-backup-category="explorer_commands" checked><span>Explorer commands</span></label>
+              <label class="checkbox-row"><input type="checkbox" data-backup-category="monitor" checked><span>Monitor settings</span></label>
+              <label class="checkbox-row"><input type="checkbox" data-backup-category="accounts" checked><span>Accounts</span></label>
             </div>
-            <div class="hint">A full backup includes sessions, keys and portable application settings.</div>
             <div class="field-stack"><label for="fullBackupPassword">Backup password (export or restore):</label><input type="password" id="fullBackupPassword" class="input-field" autocomplete="new-password"></div>
             <div class="field-stack"><label for="fullBackupConfirm">Confirm password (export):</label><input type="password" id="fullBackupConfirm" class="input-field" autocomplete="new-password"></div>
             <div style="margin-top:auto; padding-top:4px;">
@@ -7126,23 +7071,12 @@
   }));
 
   Object.assign(window, window.SSHBossCore.createVaultAndBackupController({
-    $, t, state, openModal, closeModal, apiPost, requireLocalVaultUnlock,
+    $, t, state, openModal, closeModal, apiGet, apiPost, requireLocalVaultUnlock,
     loadTransferSettings: () => window.loadTransferSettings(), loadSessions,
     loadWorkspaces: () => window.loadWorkspaces(),
     loadCustomCommands: () => window.loadCustomCommands(),
     refreshStatus, loadLocal, loadRemote, refreshQueue,
-    refreshImportedSite,
-  }));
-
-  // Dialog logic is shared by the source page and the inlined desktop/Android build.
-  Object.assign(window, window.SSHBossKeySession.create({
-    $, t, state, openModal, apiPost, loadLocal, loadSessions,
-    refreshImportedSite, refreshSshKeyVaultPicker, readFileAsArrayBuffer, bytesToBase64,
-    refreshPortableRestore: async () => {
-      await window.loadTransferSettings(); await loadSessions(); await window.loadWorkspaces();
-      await window.loadCustomCommands(); await refreshStatus();
-      await loadRemote((state.remote && state.remote.path) || '/'); await refreshQueue();
-    },
+    refreshImportedSite, refreshSshKeyVaultPicker,
   }));
 
   /* ------------------------------------------------------------------ *

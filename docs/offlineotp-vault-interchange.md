@@ -1,12 +1,11 @@
 # Key/session backups and the historical OfflineOTP prototype
 
-The current Key/Session Export and Import dialogs use the same encrypted
-category document and review/commit flow as full backups. They do not produce
-or accept the historical OfflineOTP entry-array format described below.
-Export selects sessions and optional managed keys; import reviews included
-categories with explicit merge, replace or skip choices. See
-[backup portability](backup-portability.md) for the current behavior and its
-validation status. There is currently no claim of OfflineOTP interoperability.
+The **Backup and restore** screen creates a single encrypted category
+document. Users choose sessions, saved SSH keys, and other categories within
+that screen; restore reviews included categories with explicit merge, replace
+or skip choices. See [backup portability](backup-portability.md) for current
+behavior and validation status. There is currently no claim of OfflineOTP
+interoperability.
 
 ## Historical OfflineOTP prototype (not the current backup format)
 

@@ -22,6 +22,7 @@ export interface VaultBackupDeps {
   state: { local?: { path?: string }; remote?: { path?: string }; sessions?: { name: string }[] };
   openModal(id: string): void;
   closeModal(id: string): void;
+  apiGet<T = Record<string, unknown>>(path: string): Promise<T>;
   apiPost<T = Record<string, unknown>>(path: string, body?: Record<string, unknown>): Promise<T>;
   requireLocalVaultUnlock(): Promise<unknown>;
   loadTransferSettings(): Promise<unknown>;
@@ -33,6 +34,7 @@ export interface VaultBackupDeps {
   loadRemote(path: string): Promise<unknown>;
   refreshQueue(): Promise<unknown>;
   refreshImportedSite?(names: string[]): void;
+  refreshSshKeyVaultPicker?(): Promise<unknown>;
   doc?: Document;
   confirmFn?(message: string): boolean;
 }
@@ -209,37 +211,43 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
   let selectionGeneration = 0;
   let selectionReady = false;
 
-  async function backupScopeChanged(): Promise<void> {
+  async function loadBackupSelection(): Promise<void> {
     const d = getDoc();
-    const scope = d.getElementById('backupScope') as HTMLSelectElement | null;
-    const panel = d.getElementById('backupSelection');
     const list = d.getElementById('backupSessionList');
+    const keyList = d.getElementById('backupKeyList');
     const status = $('fullBackupStatus');
     const generation = ++selectionGeneration;
     selectionReady = false;
-    if (panel) panel.hidden = scope?.value !== 'selected';
-    if (list) list.replaceChildren();
-    if (status) status.textContent = '';
-    if (scope?.value !== 'selected' || !list) return;
+    const exportButton = $('fullBackupExport');
+    if (exportButton) exportButton.disabled = true;
+    list?.replaceChildren(); keyList?.replaceChildren();
     if (status) status.textContent = t('Loading sessions…');
     try {
-      await loadSessions();
+      const [sessionResponse, response] = await Promise.all([
+        deps.apiGet<{ sessions?: Array<{ name: string }> }>('/api/sessions'), deps.apiGet<{ success?: boolean; error?: unknown; keys?: Array<{ reference?: string; label?: string }> }>('/api/vault/keys'),
+      ]);
       if (generation !== selectionGeneration) return;
-      for (const site of state.sessions || []) {
-        const label = d.createElement('label');
-        label.className = 'site-item';
-        const box = d.createElement('input');
-        box.type = 'checkbox';
-        box.checked = true;
-        box.dataset.name = site.name;
-        label.appendChild(box);
-        const name = d.createElement('span');
-        name.textContent = site.name;
-        label.appendChild(name);
-        list.appendChild(label);
+      if (!Array.isArray(sessionResponse?.sessions)) throw new Error(t('Could not load sessions.'));
+      if (!response?.success || !Array.isArray(response.keys)) throw new Error(String(response?.error || t('Could not load SSH keys from the vault.')));
+      const add = (parent: HTMLElement | null, name: string, value: string): void => {
+        if (!parent) return;
+        const label = d.createElement('label'); label.className = 'site-item';
+        const box = d.createElement('input'); box.type = 'checkbox'; box.checked = true; box.dataset.name = value;
+        const text = d.createElement('span'); text.textContent = name;
+        label.append(box, text); parent.appendChild(label);
+      };
+      for (const site of sessionResponse.sessions) {
+        if (!site || typeof site.name !== 'string' || !site.name) throw new Error(t('Could not load sessions.'));
+        add(list, site.name, site.name);
       }
-      if (!list.childElementCount) list.textContent = t('There are no saved sessions to export.');
+      for (const key of response.keys) {
+        if (typeof key.reference !== 'string' || !/^vaultkey:\/\/[0-9a-f]{32}$/.test(key.reference)) throw new Error(t('Could not load SSH keys from the vault.'));
+        add(keyList, key.label || key.reference, key.reference.slice('vaultkey://'.length));
+      }
+      if (list && !list.childElementCount) list.textContent = t('There are no saved sessions to export.');
+      if (keyList && !keyList.childElementCount) keyList.textContent = t('No SSH keys are stored in the vault.');
       selectionReady = true;
+      if (exportButton) exportButton.disabled = false;
       if (status) status.textContent = '';
     } catch (error) {
       if (generation === selectionGeneration && status) status.textContent = error instanceof Error ? error.message : String(error);
@@ -248,6 +256,9 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
 
   function setBackupSessionSelection(checked: boolean): void {
     getDoc().querySelectorAll<HTMLInputElement>('#backupSessionList input[type="checkbox"]').forEach(box => { box.checked = checked; });
+  }
+  function setBackupKeySelection(checked: boolean): void {
+    getDoc().querySelectorAll<HTMLInputElement>('#backupKeyList input[type="checkbox"]').forEach(box => { box.checked = checked; });
   }
 
   function closeFullBackup(): void {
@@ -277,11 +288,8 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
     if (fl) fl.value = '';
     if (rp) rp.checked = false;
     if (st) st.textContent = '';
-    const scope = getDoc().getElementById('backupScope') as HTMLSelectElement | null;
-    const keys = getDoc().getElementById('backupIncludeKeys') as HTMLInputElement | null;
-    if (scope) scope.value = 'full';
-    if (keys) keys.checked = true;
-    void backupScopeChanged();
+    getDoc().querySelectorAll<HTMLInputElement>('[data-backup-category]').forEach(box => { box.checked = true; });
+    void loadBackupSelection();
     openModal('fullBackupModal');
   }
 
@@ -331,6 +339,7 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
       await loadTransferSettings();
       await loadSessions();
       deps.refreshImportedSite?.(affectedSessions);
+      if (getDoc().getElementById('sshKeyVaultModal')?.classList.contains('open')) await deps.refreshSshKeyVaultPicker?.();
       await loadWorkspaces();
       await loadCustomCommands();
       await refreshStatus();
@@ -356,16 +365,15 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
       if (status) status.textContent = t('The backup passwords do not match.');
       return;
     }
-    const scope = getDoc().getElementById('backupScope') as HTMLSelectElement | null;
-    const selected = scope?.value === 'selected';
-    const names = Array.from(getDoc().querySelectorAll<HTMLInputElement>('#backupSessionList input[type="checkbox"]:checked')).map(box => box.dataset.name || '');
-    const includeKeys = (getDoc().getElementById('backupIncludeKeys') as HTMLInputElement | null)?.checked ?? false;
-    if (selected && !selectionReady) {
-      if (status) status.textContent = t('Wait for sessions to load before exporting.');
+    const categories = Array.from(getDoc().querySelectorAll<HTMLInputElement>('[data-backup-category]:checked')).map(box => box.dataset.backupCategory || '');
+    const names = categories.includes('sessions') ? Array.from(getDoc().querySelectorAll<HTMLInputElement>('#backupSessionList input:checked')).map(box => box.dataset.name || '') : [];
+    const keys = categories.includes('ssh_keys') ? Array.from(getDoc().querySelectorAll<HTMLInputElement>('#backupKeyList input:checked')).map(box => box.dataset.name || '') : [];
+    if (!selectionReady) {
+      if (status) status.textContent = t('Wait for sessions and keys to load before exporting.');
       return;
     }
-    if (selected && !names.length && !includeKeys) {
-      if (status) status.textContent = t('Select at least one session or include saved vault keys.');
+    if (!categories.length) {
+      if (status) status.textContent = t('Select something to include in the backup.');
       return;
     }
     const exportBtn = $('fullBackupExport');
@@ -375,7 +383,7 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
       const data = await apiPost<BackupApiResponse>('/api/backup/portable-export', {
         password,
         save_dir: (state.local && state.local.path) || '',
-        ...(selected ? { selective: true, sessions: names, include_vault_keys: includeKeys } : {}),
+        categories, sessions: names, ssh_keys: keys,
       });
       if (!data || !data.success) {
         if (status) status.textContent = (data && data.error ? String(data.error) : '') || t('Export failed');
@@ -425,7 +433,8 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
     reviewFullBackup,
     fullBackupFileChanged,
     exportFullBackup,
-    backupScopeChanged,
+    loadBackupSelection,
+    setBackupKeySelection,
     setBackupSessionSelection,
   };
 }

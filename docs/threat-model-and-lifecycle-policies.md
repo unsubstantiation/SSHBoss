@@ -97,7 +97,7 @@ who can impersonate one.
 | T2.5 | Secret written to a log or an XML action log | A1, A6 | Secrets are stripped from session JSON before it reaches the page (`tabs.rs` redaction list); S3 tokens are refused at save/export; the XML action log records operations, not credentials | Log redaction has not been independently reviewed (see the [delegation review brief](gssapi-delegation-review.md)); treat action logs as sensitive. |
 | T2.6 | Password change leaves old ciphertext readable | A6 | `/api/vault/change-password` re-wraps the master key; per-field ciphertext is unchanged and remains protected by the same master key | Anyone who already copied the config directory plus the old password keeps access. Rotation of the *master* key is not offered, so there is no re-encryption sweep. |
 | T2.7 | Locked vault treated as empty | A1 | A locked or corrupt store is never read as an empty store; `/api/vault/retry-lock` exists for a lock that could not complete | Process abort without lock leaves nothing behind, because the key is memory-only. |
-| T2.8 | Unreferenced vault keys leak through a backup or the UI | A6 | Session JSON never carries key material; backups cover vault keys only after the password check; `/api/vault/keys` exposes labels and references only | A user who exports a backup hands over every vault key by design. |
+| T2.8 | Unreferenced vault keys leak through a backup or the UI | A6 | Session JSON never carries key material; backups cover vault keys only after the password check; `/api/vault/keys` exposes labels and references only | A backup contains selected vault keys and keys required by selected sessions; the recipient can access those keys. |
 
 ### Lifecycle policy
 
