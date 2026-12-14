@@ -249,7 +249,7 @@ module.exports = async function runSuite(ctx) {
   check('action center opens from the keyboard and focuses search',
     doc.getElementById('actionCenterModal').classList.contains('open') && doc.activeElement.id === 'actionCenterSearch');
   const actionSearch = doc.getElementById('actionCenterSearch');
-  actionSearch.value = 'full application backup';
+  actionSearch.value = 'backup and restore';
   actionSearch.dispatchEvent(new window.Event('input', { bubbles: true }));
   actionSearch.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
   check('action center opens the real backup dialog through its menu action',

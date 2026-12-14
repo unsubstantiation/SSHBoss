@@ -1123,7 +1123,13 @@ impl sshboss_platform::SecretVault for ContainerSessionVault {
                 if let Some(mut old) = prepared.protected.insert("auto-reconnect".into(), BASE64.encode(&*updated)) { old.zeroize(); }
             }
         }
-        session.write(&prepared).map_err(Self::error)?;
+        if let Err(error) = session.write(&prepared) {
+            // A failed durability barrier can follow publication. Drop the
+            // derived key and force the caller to unlock and inspect the
+            // actual container before attempting any further operations.
+            *guard = None;
+            return Err(Self::error(format!("{error}. The vault was locked; unlock and inspect it before retrying")));
+        }
         Ok(true)
     }
 
