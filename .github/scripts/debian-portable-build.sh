@@ -25,7 +25,6 @@ rm -rf target/portable-linux
 mkdir -p "$bundle"
 install -m 0755 packaging/linux/sshboss-gui "$bundle/sshboss-gui"
 install -m 0755 target/release/sshboss-gui "$bundle/sshboss-gui.bin"
-# The launcher installs the menu entry from these two files on first start.
 install -m 0644 debian/sshboss.desktop "$bundle/sshboss.desktop"
 install -m 0644 crates/sshboss-tauri/icons/icon.png "$bundle/sshboss.png"
 archive="$(pwd)/target/release/sshboss-debian-$version.zip"

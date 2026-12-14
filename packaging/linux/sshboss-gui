@@ -53,14 +53,11 @@ Details:
 $libraries"
     exit 1
 fi
-# Install a per-user menu entry for this extracted copy, so it can be pinned and
-# shown in application menus. The bundle's sshboss.desktop is rewritten to point
-# at this folder's launcher and icon. Failures here never block startup.
+# Writes a per-user menu entry pointing at this folder. Failures never block startup.
 install_desktop_entry() {
     src=$app_dir/sshboss.desktop
     icon=$app_dir/sshboss.png
     [ -f "$src" ] && [ -f "$icon" ] || return 0
-    # Characters that the desktop Exec/Icon grammar cannot express safely.
     case $app_dir in
         *'"'*|*'`'*|*'$'*|*'\'*|*'%'*|*'|'*|*'&'*)
             printf '%s\n' 'SSHBoss: no menu entry was added, because this folder path contains characters the desktop format cannot express.' >&2
@@ -72,14 +69,12 @@ install_desktop_entry() {
     dest_dir=$data_home/applications
     dest=$dest_dir/sshboss.desktop
     marker='# X-SSHBoss-Portable-Launcher=true'
-    # Replace only entries this launcher or the runtime stub wrote; never a
-    # user-managed or package-managed entry.
+    # Only replace entries this launcher or the runtime stub wrote.
     if [ -L "$dest" ]; then return 0; fi
     if [ -e "$dest" ] && ! grep -qxF -e "$marker" -e '# X-SSHBoss-Runtime-Icon=true' "$dest" 2>/dev/null; then
         return 0
     fi
-    # A system-installed entry (for example the .deb) takes precedence. Remove
-    # our own copy so it cannot shadow the system entry.
+    # A system entry (such as the .deb) wins; drop our copy so it cannot shadow it.
     old_ifs=$IFS
     IFS=:
     for dir in ${XDG_DATA_DIRS:-/usr/local/share:/usr/share}; do
@@ -93,7 +88,7 @@ install_desktop_entry() {
     mkdir -p "$dest_dir" 2>/dev/null || return 0
     tmp=$dest_dir/.sshboss.desktop.$$
     exec_path=$app_dir/sshboss-gui
-    # Keep the group header first; the marker and rewritten keys follow it.
+    # The group header must stay first.
     if { sed -n '1p' "$src"
          printf '%s\n' "$marker"
          sed -e '1d' \
