@@ -1,4 +1,5 @@
 import type { TransportClient } from '../transport/client.js';
+import { formatByteCount } from '../platform/format.js';
 import type {
   MonitorBuiltinMetric, MonitorCustomMetric, MonitorCustomReading, MonitorGpu, MonitorHostConfig, MonitorHostsResponse,
   MonitorSample, MonitorSampleResponse, MonitorResourceAlerts, MonitorSettingsDocument, MonitorSettingsResponse,
@@ -1220,8 +1221,5 @@ export class ServerMonitor {
  */
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return 'N/A';
-  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
-  let value = bytes; let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
-  return `${value.toFixed(unit ? 1 : 0)} ${units[unit]}`;
+  return formatByteCount(bytes, { binary: true });
 }
