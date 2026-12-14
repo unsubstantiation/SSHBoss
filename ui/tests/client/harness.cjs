@@ -444,7 +444,7 @@ function vaultBackupBody(path, options) {
   try { request = JSON.parse((options && options.body) || '{}'); } catch (error) {}
   if (path === '/api/vault/inspect-backup') {
     const raw = Buffer.from(String(request.data_base64 || ''), 'base64');
-    const magic = Buffer.from('SSHBVLT2', 'ascii');
+    const magic = Buffer.from('sshboss-', 'ascii');
     const encrypted = raw.length >= magic.length && raw.subarray(0, magic.length).equals(magic);
     return { success: true, encrypted };
   }
@@ -464,27 +464,30 @@ function vaultBackupBody(path, options) {
     }));
     return { success: true, sessions };
   }
-  if (path === '/api/backup/export') {
-    const out = { success: true, filename: 'backup.sshbossbak', data_base64: 'U1NIQkJBSzE=' };
-    if (request.save_dir) out.saved_path = request.save_dir.replace(/\/+$/, '') + '/backup.sshbossbak';
+  if (path === '/api/backup/portable-export') {
+    const out = { success: true, filename: 'keys-26-11-15-00.sshboss', data_base64: 'U1NIQkJBSzE=' };
+    if (request.save_dir) out.saved_path = request.save_dir.replace(/\/+$/, '') + '/keys-26-11-15-00.sshboss';
     return out;
   }
+  if (path === '/api/backup/review') return { success: true, revision: 'c'.repeat(64), categories: mockState.keyOnlyScan
+    ? [{ name: 'ssh_keys', included: true, items: [{ name: 'key1', kind: 'added' }] }]
+    : [{ name: 'sessions', included: true, items: [
+      { name: 'gui/test', kind: 'conflict' }, { name: 'backup/restored', kind: 'added' },
+    ] }] };
+  if (path === '/api/backup/commit') return { success: true };
   if (path === '/api/backup/import') return { success: true };
   if (path === '/api/vault/export') {
-    const filename = request.plain_text
-      ? 'key_session_2026-11-15_00-00-00.json'
-      : 'key_session_2026-11-15_00-00-00.json.aes';
+    const filename = 'keys-26-11-15-00.sshboss';
     const out = { success: true,
       filename: filename,
       data_base64: 'W10=',
-      entry_count: (request.sessions || []).length,
-      plain_text: !!request.plain_text };
+      entry_count: (request.sessions || []).length };
     if (request.save_dir) out.saved_path = request.save_dir.replace(/\/+$/, '') + '/' + filename;
     return out;
   }
   if (path === '/api/vault/scan') {
-    if (mockState.keyOnlyScan) return { success: true, encrypted: false, fingerprint: 'b'.repeat(64), ignored_entries: 0, entry_count: 0, vault_key_count: 1, entries: [] };
-    return { success: true, encrypted: false, fingerprint: 'b'.repeat(64), ignored_entries: 1,
+    if (mockState.keyOnlyScan) return { success: true, encrypted: true, fingerprint: 'b'.repeat(64), destination_revision: 'c'.repeat(64), ignored_entries: 0, entry_count: 0, vault_key_count: 1, entries: [] };
+    return { success: true, encrypted: true, fingerprint: 'b'.repeat(64), destination_revision: 'c'.repeat(64), ignored_entries: 1,
       entry_count: 2,
       entries: [
         { name: 'GUI/test', protocol: 'sftp', host: '127.0.0.1', port: 2222,

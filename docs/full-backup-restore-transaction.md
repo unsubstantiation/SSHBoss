@@ -1,4 +1,10 @@
-# Full application restore: crash-recovery transaction
+# Historical full application restore transaction
+
+> **Historical design:** This document describes the previous full-restore
+> path. Current full and selected backups use the shared revision-bound
+> category review and backend publishers described in
+> [backup portability](backup-portability.md). The old CLI syntax and
+> publication details below are not current acceptance evidence.
 
 Full application restore is enabled in the GUI (`POST /api/backup/import`),
 and the GUI-hosted console (`backup import <file>`). Full restore paths execute the same

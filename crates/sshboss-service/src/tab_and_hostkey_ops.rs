@@ -2,15 +2,6 @@
 
 use super::*;
 
-fn missing_native_directory(raw: &str) -> bool {
-    let path = raw.trim();
-    if path.is_empty() || path.chars().any(char::is_control) || is_saf_path(path) { return false; }
-    match std::fs::metadata(path) {
-        Ok(metadata) => !metadata.is_dir(),
-        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-    }
-}
-
 impl CommanderService {
     pub(crate) async fn open_tab_async(&self, body: Value) -> ApiReply {
         if let Some(value) = body.get("connect_timeout") {
@@ -80,33 +71,12 @@ impl CommanderService {
                 for key in ["password", "passphrase"] { tunnel.remove(key); }
             }
         }
-        let mut local_warning = None;
-        let local = if spec.session.local_dir.is_empty() { self.default_local_dir() } else {
+        let local = if spec.session.local_dir.is_empty() {
+            self.default_local_dir()
+        } else {
             match check_local_pane_directory(&spec.session.local_dir, "local_dir") {
                 Ok(path) => path,
-                Err(error) => {
-                    // A saved location can belong to the machine that exported
-                    // the session. Keep it in the store, but let manual remote
-                    // connections use this machine's default when it is absent.
-                    // Explicit edits, provider errors and automatic reconnects
-                    // retain their existing behavior.
-                    let saved_matches = site_name.is_some_and(|name| {
-                        SessionStore::load_from_dir(&root, self.secret_vault.as_ref()).ok()
-                            .and_then(|store| store.find(name).map(|site| site.local_directory == spec.session.local_dir))
-                            .unwrap_or(false)
-                    });
-                    if !saved_matches || body.get("automatic").and_then(Value::as_bool) == Some(true)
-                        || !missing_native_directory(&spec.session.local_dir) {
-                        return api_error(400, error);
-                    }
-                    let fallback = self.default_local_dir();
-                    let warning = format!("The saved local folder '{}' is unavailable on this device. Using '{}' for this connection; the saved folder was not changed.", spec.session.local_dir, fallback);
-                    self.add_log(&warning, "warning");
-                    spec.session.local_dir = fallback.clone();
-                    if let Some(object) = clean.as_object_mut() { object.insert("local_dir".into(), json!(fallback)); }
-                    local_warning = Some(warning);
-                    fallback
-                }
+                Err(error) => return api_error(400, error),
             }
         };
         let mut tab = {
@@ -147,13 +117,7 @@ impl CommanderService {
                 error: String::new(), spec: Some(spec), session_json: clean, remote: None,
             }
         };
-        let mut reply = self.connect_tab(&mut tab).await;
-        if let Some(warning) = local_warning {
-            if let Some(object) = reply.payload.as_object_mut() {
-                object.insert("warning".into(), json!(warning));
-            }
-        }
-        reply
+        self.connect_tab(&mut tab).await
     }
 
     pub(crate) async fn connect_tab(&self, tab: &mut TabRuntime) -> ApiReply {

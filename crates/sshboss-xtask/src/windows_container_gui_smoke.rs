@@ -302,7 +302,7 @@ fn find_first_backup(dir: &Path) -> Option<PathBuf> {
         if path
             .extension()
             .and_then(|s| s.to_str())
-            .map(|ext| ext.eq_ignore_ascii_case("sshbossbak"))
+            .map(|ext| ext.eq_ignore_ascii_case("sshboss"))
             .unwrap_or(false)
         {
             return Some(path);
@@ -571,7 +571,7 @@ fn run_smoke_inner(binary: &Path) -> Result<(), String> {
     let backup = backup_path.ok_or_else(|| "backup file missing".to_string())?;
     let backup_bytes =
         fs::read(&backup).map_err(|e| format!("read {}: {e}", backup.display()))?;
-    if !backup_bytes.starts_with(b"SSHBBKC1")
+    if !backup_bytes.starts_with(b"sshboss-")
         || String::from_utf8_lossy(&backup_bytes).contains("siteSecretSmoke9")
     {
         return Err("Invalid or plaintext backup".to_string());

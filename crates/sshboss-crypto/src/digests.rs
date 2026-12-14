@@ -3,8 +3,17 @@
 
 use crc32fast::Hasher as Crc32Hasher;
 use md5::{Digest as _, Md5};
+use hmac::{Hmac, KeyInit, Mac};
 use sha1::Sha1;
 use sha2::{Sha256, Sha384, Sha512};
+
+/// HMAC-SHA256 for keyed fingerprints. Callers must use a distinct domain
+/// prefix in `data` when the same key is used for other purposes.
+pub fn hmac_sha256_hex(key: &[u8], data: &[u8]) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts any key length");
+    mac.update(data);
+    hex_encode(&mac.finalize().into_bytes())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DigestAlgorithm {
@@ -212,6 +221,12 @@ pub fn crc32_hex(data: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hmac_sha256_matches_rfc_4231() {
+        assert_eq!(hmac_sha256_hex(&[0x0b; 20], b"Hi There"),
+            "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7");
+    }
 
     #[test]
     fn standard_abc_vectors_match_published_digests() {

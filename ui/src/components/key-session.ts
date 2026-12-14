@@ -1,3 +1,5 @@
+import { createPortableBackupImport } from './portable-backup-import.js';
+
 /**
  * Portable encrypted SSH key & session interchange dialog controller.
  *
@@ -52,6 +54,7 @@ export interface KeySessionDeps {
   loadSessions(): Promise<unknown>;
   refreshImportedSite(names: string[]): void;
   refreshSshKeyVaultPicker(): Promise<unknown>;
+  refreshPortableRestore?(): Promise<unknown>;
   readFileAsArrayBuffer(file: Blob): Promise<ArrayBuffer>;
   bytesToBase64(bytes: Uint8Array): string;
   doc?: Document;
@@ -69,34 +72,6 @@ interface ExportKeySessionResponse {
   data_base64?: string;
   filename?: string;
   entry_count?: number;
-}
-
-interface InspectBackupResponse {
-  encrypted?: boolean;
-}
-
-interface ScanKeySessionResponse {
-  success?: boolean;
-  error?: string;
-  fingerprint?: string;
-  vault_key_count?: number;
-  entry_count?: number;
-  ignored_entries?: number;
-  entries?: KeySessionRowEntry[];
-}
-
-interface ImportKeySessionResponse {
-  success?: boolean;
-  error?: string;
-  imported?: number;
-  skipped_existing?: number;
-  ignored_entries?: number;
-}
-
-interface KeyImportScanState {
-  base64: string;
-  fingerprint: string;
-  vaultKeyCount: number;
 }
 
 export interface KeySessionController {
@@ -135,17 +110,12 @@ export function createKeySessionController(deps: KeySessionDeps): KeySessionCont
     bytesToBase64,
   } = deps;
   const doc = (): Document => deps.doc ?? document;
-  const confirmUser = (message: string): boolean => {
-    if (deps.confirmDialog) {
-      return deps.confirmDialog(message);
-    }
-    return typeof confirm === 'function' ? confirm(message) : false;
-  };
 
   function renderKeySessionRows(
     list: KeySessionElementLike,
     entries: KeySessionRowEntry[],
     emptyText: string,
+    chooseConflicts = false,
   ): void {
     list.innerHTML = '';
     const d = doc();
@@ -186,6 +156,19 @@ export function createKeySessionController(deps: KeySessionDeps): KeySessionCont
       }
       detail.textContent = bits.join(' · ');
       row.appendChild(detail);
+      if (chooseConflicts && entry.exists_in_store) {
+        const choice = d.createElement('select');
+        choice.className = 'input-field';
+        choice.dataset.conflictName = entry.name;
+        choice.setAttribute('aria-label', t('Choose what to do with {name}', { name: entry.name }));
+        for (const [value, text] of [['', t('Choose…')], ['keep', t('Keep existing')], ['import', t('Use imported')]] as [string, string][]) {
+          const option = d.createElement('option');
+          option.value = value;
+          option.textContent = text;
+          choice.appendChild(option);
+        }
+        row.appendChild(choice);
+      }
       list.appendChild(row);
     }
   }
@@ -212,11 +195,15 @@ export function createKeySessionController(deps: KeySessionDeps): KeySessionCont
       });
   }
 
-  let keyImportScanState: KeyImportScanState = {
-    base64: '',
-    fingerprint: '',
-    vaultKeyCount: 0,
-  };
+  let importReview: ReturnType<typeof createPortableBackupImport> | null = null;
+  function reviewController(): ReturnType<typeof createPortableBackupImport> {
+    if (!importReview) {
+      const container = doc().getElementById('keyImportList');
+      if (!container) throw new Error(t('Backup review is unavailable.'));
+      importReview = createPortableBackupImport({ container, t, apiPost });
+    }
+    return importReview;
+  }
 
   async function openKeySessionExport(): Promise<void> {
     $('keyExportStatus').textContent = '';
@@ -261,9 +248,9 @@ export function createKeySessionController(deps: KeySessionDeps): KeySessionCont
     }
     $('keyExportStatus').textContent = t('Exporting…');
     try {
-      const data = await apiPost<ExportKeySessionResponse>('/api/vault/export', {
+      const data = await apiPost<ExportKeySessionResponse>('/api/backup/portable-export', {
+        selective: true,
         password,
-        plain_text: false,
         sessions: names,
         include_vault_keys: includeVaultKeys,
         save_dir: (state.local && state.local.path) || '',
@@ -296,8 +283,8 @@ export function createKeySessionController(deps: KeySessionDeps): KeySessionCont
         setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
       }
       $('keyExportStatus').textContent = t(
-        'Encrypted export written: {filename} ({count} entries).',
-        { filename: data.filename, count: data.entry_count },
+        'Encrypted export written: {filename}.',
+        { filename: data.filename },
       );
       $('keyExportPassword').value = '';
       $('keyExportPasswordConfirm').value = '';
@@ -307,7 +294,7 @@ export function createKeySessionController(deps: KeySessionDeps): KeySessionCont
   }
 
   function keyImportFileChanged(): void {
-    keyImportScanState = { base64: '', fingerprint: '', vaultKeyCount: 0 };
+    importReview?.clear();
     $('keyImportStatus').textContent = '';
     $('keyImportList').innerHTML = '';
     $('keyImportVaultKeys').textContent = '';
@@ -319,145 +306,58 @@ export function createKeySessionController(deps: KeySessionDeps): KeySessionCont
     if (!file) {
       throw new Error(t('Choose a key/session backup file first.'));
     }
-    if (file.size > 16 * 1024 * 1024) {
+    if (file.size > 16 * 1024 * 1024 + 128) {
       throw new Error(t('Key/Session backups are limited to 16 MiB.'));
     }
     const bytes = new Uint8Array(await readFileAsArrayBuffer(file));
+    if ($('keyImportFile').files?.[0] !== file) {
+      bytes.fill(0);
+      throw new Error(t('The selected backup file changed. Read the backup again.'));
+    }
     return { bytes, base64: bytesToBase64(bytes) };
   }
 
   async function scanKeySessionBackup(): Promise<void> {
     const password = $('keyImportPassword').value;
-    keyImportScanState = { base64: '', fingerprint: '', vaultKeyCount: 0 };
+    importReview?.clear();
     $('keyImportStatus').textContent = t('Reading...');
-    $('keyImportList').innerHTML = '';
-    $('keyImportVaultKeys').textContent = '';
     try {
+      if (Array.from(password).length < 8 || password.length > 1024) {
+        throw new Error(t('Password must be at least 8 characters and at most 1024 UTF-16 units.'));
+      }
       const { bytes, base64 } = await readKeyImportBackup();
       bytes.fill(0);
-      if (!password) {
-        const inspected = await apiPost<InspectBackupResponse>('/api/vault/inspect-backup', {
-          data_base64: base64,
-        });
-        if (inspected && inspected.encrypted) {
-          $('keyImportStatus').textContent = t(
-            'This is an encrypted backup. Enter its password, then choose Read backup.',
-          );
-          return;
-        }
-      }
-      const data = await apiPost<ScanKeySessionResponse>('/api/vault/scan', {
-        password,
-        data_base64: base64,
-      });
-      if (!data || !data.success) {
-        $('keyImportStatus').textContent =
-          (data && data.error) || t('The backup could not be read.');
-        return;
-      }
-      keyImportScanState = {
-        base64,
-        fingerprint: data.fingerprint || '',
-        vaultKeyCount: data.vault_key_count || 0,
-      };
-      $('keyImportVaultKeys').textContent = t('Vault SSH keys in backup: {count}', {
-        count: keyImportScanState.vaultKeyCount,
-      });
-      const total = data.entry_count || 0;
-      const ignored = data.ignored_entries || 0;
-      $('keyImportStatus').textContent = ignored
-        ? t(
-            'Found {count} session(s) in the backup; {ignored} unsupported entries were ignored.',
-            { count: total, ignored },
-          )
-        : t('Found {count} session(s) in the backup.', { count: total });
-      renderKeySessionRows(
-        $('keyImportList'),
-        data.entries || [],
-        t('The backup contains no SSHBoss sessions.'),
-      );
+      await reviewController().review(base64, password);
+      $('keyImportStatus').textContent = t('Choose an action for each included category and resolve each conflict.');
     } catch (e) {
       $('keyImportStatus').textContent = formatThrownMessage(e);
     }
   }
 
   async function openKeySessionImport(): Promise<void> {
-    keyImportScanState = { base64: '', fingerprint: '', vaultKeyCount: 0 };
+    importReview?.clear();
     $('keyImportStatus').textContent = '';
     $('keyImportPassword').value = '';
     $('keyImportFile').value = '';
-    $('keyImportReplace').checked = false;
     $('keyImportList').innerHTML = '';
     $('keyImportVaultKeys').textContent = '';
     openModal('keySessionImportModal');
   }
 
   async function importKeySession(): Promise<void> {
-    const files = $('keyImportFile').files;
-    const file = files && files[0];
-    if (!file) {
-      $('keyImportStatus').textContent = t('Choose a key/session backup file first.');
-      return;
-    }
     const password = $('keyImportPassword').value;
-    const names = tickedNames('#keyImportList');
-    if (!names.length && !keyImportScanState.vaultKeyCount) {
-      $('keyImportStatus').textContent = t('Select at least one session to import.');
-      return;
-    }
-    const replace = $('keyImportReplace').checked;
-    if (replace && !confirmUser(t('Sessions whose names match will be overwritten. Continue?'))) {
-      return;
-    }
     $('keyImportStatus').textContent = t('Importing…');
     try {
       const { bytes, base64 } = await readKeyImportBackup();
       bytes.fill(0);
-      if (!keyImportScanState.base64) {
-        $('keyImportStatus').textContent = t('Read the backup before importing.');
-        return;
-      }
-      if (base64 !== keyImportScanState.base64) {
-        $('keyImportStatus').textContent = t(
-          'The selected backup file changed since it was read. Read the backup again before importing.',
-        );
-        return;
-      }
-      const payload: Record<string, unknown> = {
-        password,
-        data_base64: base64,
-        replace,
-        sessions: names,
-      };
-      if (keyImportScanState.fingerprint) {
-        payload.fingerprint = keyImportScanState.fingerprint;
-      }
-      const data = await apiPost<ImportKeySessionResponse>('/api/vault/import', payload);
-      if (!data || !data.success) {
-        $('keyImportStatus').textContent = (data && data.error) || t('Import failed');
-        return;
-      }
-      const restoredVaultKeys = keyImportScanState.vaultKeyCount;
-      keyImportScanState = { base64: '', fingerprint: '', vaultKeyCount: 0 };
-      $('keyImportVaultKeys').textContent = '';
-      $('keyImportStatus').textContent = t(
-        'Imported {count} session(s); skipped {skipped} existing and ignored {ignored} unsupported entries.',
-        {
-          count: data.imported,
-          skipped: data.skipped_existing,
-          ignored: data.ignored_entries,
-        },
-      );
+      const affectedSessions = await reviewController().commit(base64, password);
+      $('keyImportStatus').textContent = t('Backup restored.');
       $('keyImportPassword').value = '';
       $('keyImportFile').value = '';
-      await loadSessions();
-      if (replace && (data.imported || 0) > 0) refreshImportedSite(names);
-      if (
-        ((data.imported || 0) > 0 || restoredVaultKeys > 0) &&
-        $('sshKeyVaultModal').classList.contains('open')
-      ) {
-        await refreshSshKeyVaultPicker();
-      }
+      if (deps.refreshPortableRestore) await deps.refreshPortableRestore();
+      else await loadSessions();
+      refreshImportedSite(affectedSessions);
+      if ($('sshKeyVaultModal').classList.contains('open')) await refreshSshKeyVaultPicker();
     } catch (e) {
       $('keyImportStatus').textContent = formatThrownMessage(e);
     }

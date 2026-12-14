@@ -188,6 +188,11 @@ impl CommanderService {
             }
         }
         let mut stored = tabs::build_stored_site_for_save(&final_name, &spec);
+        // Remote session local folders are device-specific, not session settings.
+        if stored.protocol != sshboss_types::ProtocolScheme::Local {
+            stored.local_directory.clear();
+            stored.extra_fields.remove("other_local_dir");
+        }
         if let Some(old) = store.find(&final_name) {
             if session_val.get("preset").is_none() && stored.preset.is_empty() && !old.preset.is_empty() {
                 stored.preset = old.preset.clone();
@@ -640,7 +645,7 @@ impl CommanderService {
                 site.password = candidate.password;
                 site.private_key = candidate.private_key;
                 site.remote_directory = candidate.remote_directory;
-                site.local_directory = candidate.local_directory;
+                if site.protocol == sshboss_types::ProtocolScheme::Local { site.local_directory = candidate.local_directory; }
                 if let Some(th) = candidate.tunnel_host.filter(|h| !h.trim().is_empty()) {
                     site.tunnel.enabled = true;
                     site.tunnel.host = th;

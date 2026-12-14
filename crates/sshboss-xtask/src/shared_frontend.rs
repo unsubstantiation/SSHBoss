@@ -269,15 +269,18 @@ mod tests {
         let root = repo_root();
         let script =
             crate::read_text_lf(root.join("ui/src/components/key-session.ts")).unwrap();
+        let portable =
+            crate::read_text_lf(root.join("ui/src/components/portable-backup-import.ts")).unwrap();
         let s3_dav =
             crate::read_text_lf(root.join("ui/src/components/s3-dav-tools.ts")).unwrap();
         let checksum =
             crate::read_text_lf(root.join("ui/src/components/checksum-tools.ts")).unwrap();
         let service = collect_service_sources(&root).unwrap();
-        assert!(page_endpoints(&script).iter().any(|s| s == "/api/vault/scan"));
+        assert!(page_endpoints(&script).iter().any(|s| s == "/api/backup/portable-export"));
+        assert!(page_endpoints(&portable).iter().any(|s| s == "/api/backup/review"));
         assert!(page_endpoints(&s3_dav).iter().any(|s| s == "/api/s3/versions"));
         assert!(page_endpoints(&checksum).iter().any(|s| s == "/api/checksum/verify"));
-        for ts_mod in [&script, &s3_dav, &checksum] {
+        for ts_mod in [&script, &portable, &s3_dav, &checksum] {
             assert!(unrouted(ts_mod, &service).is_empty());
             assert!(unrouted_methods(ts_mod, &service).is_empty());
         }

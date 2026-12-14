@@ -1,76 +1,46 @@
-# SSHBoss ↔ OfflineOTP key/session interchange
+# Key/session backups and the historical OfflineOTP prototype
 
-This document specifies SSHBoss's portable key/session backup format for future
-exchange with OfflineOTP. The Rust codec is in
-`crates/sshboss-engine/src/offlineotp_vault.rs`. It uses a SSHBoss-specific,
-versioned Argon2id/AES-GCM envelope; OfflineOTP's current PBKDF2-HMAC-SHA1
-backup reader is not compatible with this envelope. The inner SSH key and login
-payload conventions remain intentionally close to OfflineOTP's models so its
-planned importer can support the new envelope and reconstruct SSHBoss sessions.
+The current Key/Session Export and Import dialogs use the same encrypted
+category document and review/commit flow as full backups. They do not produce
+or accept the historical OfflineOTP entry-array format described below.
+Export selects sessions and optional managed keys; import reviews included
+categories with explicit merge, replace or skip choices. See
+[backup portability](backup-portability.md) for the current behavior and its
+validation status. There is currently no claim of OfflineOTP interoperability.
 
-The UI exposes the exchange as two separate dialogs under the Options menu:
+## Historical OfflineOTP prototype (not the current backup format)
 
-- **Key/Session Export** writes the backup of the saved sessions the user
-  selects. It is backed by `POST /api/vault/export`.
-- **Key/Session Import** reads a backup and restores the sessions the user
-  selects. It is backed by `POST /api/vault/scan` (read-only listing) and
-  `POST /api/vault/import`.
+The following sections describe the earlier experimental codec retained in
+`crates/sshboss-engine/src/offlineotp_vault.rs`. They are design history, not
+instructions for the current UI, service routes, or shared backup document.
 
-Both dialogs show a tick-list of sessions: the export lists the currently
-saved sessions; the import lists the sessions found inside the chosen backup
-file. Sessions the user does not tick are not exported or imported. A backup
-made this way contains everything SSHBoss knows about a session that is useful
-elsewhere: protocol, host, port, username, server password, key password,
-host-key and directory settings, proxy and jump-host configuration and their
-credentials, and the SSH key material the session references.
+## Encrypted file
 
-Imports merge by default and skip already-saved session names. Ticking
-"Replace saved sessions with the same name" overwrites the saved sessions
-whose names appear in the selected import set; sessions that are not selected
-(or not in the backup) are left untouched either way. Key material is written
-to fresh owner-only files beneath SSHBoss's config directory, and a path stored
-in a backup is never trusted. A failure anywhere in the import (including a
-key staged to disk) rolls the whole operation back.
-
-## Encrypted file (default)
-
-The file is named `key_session_YYYY-MM-DD_HH-mm-ss.json.aes` (UTC, ASCII
-numbers). Its bytes are:
+The file is named `keys-YY-MM-DD-HH.sshboss` (UTC, ASCII numbers), the
+same naming convention as a full backup. Its bytes are:
 
 ```
-[8-byte ASCII version marker: "SSHBVLT2"]
+[19-byte ASCII exporting build name: "sshboss-YY-MM-DD-HH"]
 [16-byte random Argon2id salt]
 [12-byte random AES-GCM nonce]
 [ciphertext || 16-byte GCM authentication tag]
 ```
 
 The password derives a 256-bit AES key using Argon2id v=19 with 64 MiB memory,
-three iterations and one lane. These parameters are fixed by the `SSHBVLT2`
-version marker. AES-256-GCM authenticates the version marker as associated
-data. The decrypted document is UTF-8 JSON: a compact array of credential
-entry objects using the `SSH_KEY` and `PASSWORD` payload conventions described
-below. The password is never saved in SSHBoss configuration. The versioned
-header is intentionally distinct from OfflineOTP's current PBKDF2 framing;
-OfflineOTP must add support for this KDF and envelope to import SSHBoss exports.
+three iterations and one lane. AES-256-GCM authenticates the complete header
+(build name, salt and nonce). The importing build does not need to match the
+exporting build. The decrypted document is UTF-8 JSON using the SSH key and
+login entry conventions described below. The password is not saved. The envelope
+is distinct from OfflineOTP's existing backup encryption.
 
-## Plain-text file (opt-in, off by default)
+## Encrypted backups only
 
-Key/Session Export offers a "Export without a password (plain text)" checkbox.
-It is **off by default** and its label carries the warning that the exported
-secrets will be readable by any software on the device. When ticked, the same
-document that would otherwise be encrypted is written as
-`key_session_YYYY-MM-DD_HH-mm-ss.json` (UTC, ASCII numbers) without any
-envelope — UTF-8 JSON, readable by any text editor. The export dialog disables
-the password fields and the export always names the `.json` file so a plain
-backup can never masquerade as an encrypted one.
-
-Key/Session Import detects the two formats by the presence or absence of the
-`SSHBVLT2` magic marker, never by the file extension: encrypted backups require
-the password they were made with; plain-text backups require none. The import
-of a plain-text backup is otherwise identical — the same entry validation,
-selection semantics and rollback apply. There is deliberately no plain-text
-"auto" mode on export: producing a readable copy of the secrets always takes an
-explicit tick.
+Both import and export require an encrypted backup and a password satisfying
+the current password policy. Plain-text backup import and export are not
+supported. Full and key/session backups share a filename convention, but their
+internal formats remain distinct. Direct saves refuse an existing filename;
+rename the existing backup or choose another folder for another export in the
+same hour.
 
 ## Entry mapping
 
@@ -106,8 +76,8 @@ use the `sshboss_` prefix so OfflineOTP's existing password-entry model can
 preserve them as ordinary additional columns:
 
 - `sshboss_session_json` is the complete portable saved-session record (including
-  folder, protocol, remote and local directories, `other_local_dir` for
-  dual-local sessions, proxy/jump-host configuration and credentials, the saved
+  folder, protocol, remote directory, local directories for dual-local
+  sessions, proxy/jump-host configuration and credentials, the saved
   key password, `sudo_password_auto`, alternate host/port/fallback,
   auto-reconnect, S3/FTP/TLS/GSSAPI options, color, note, preset name, and
   `last_used`). Key/certificate file paths and unreadable ciphertext are
@@ -115,7 +85,7 @@ preserve them as ordinary additional columns:
   certificate/key material is carried in Base64 metadata columns below, and any
   file-based `pinned_public_key` is normalized to inline `sha256//<base64>`
   SPKI pins. The sensitive session data is protected by the enclosing encrypted
-  backup (or, for a plain-text backup, nothing — see the previous section).
+  backup.
   Export refuses settings containing credentials SSHBoss cannot safely restore.
 - `sshboss_ssh_key_label` and `sshboss_tunnel_key_label`, when present, identify
   the separate `SSH_KEY` entries carrying the main and jump-host key material
@@ -156,16 +126,12 @@ without a URL import as incomplete SFTP sessions that can be edited in SSHBoss.
 
 ## HTTP endpoints
 
-- `POST /api/vault/export` with `{ "password": string, "plain_text": bool,
-  "sessions": [string] }`. `sessions` is the explicit list of saved-session
-  names to export and is required to be non-empty when present; omitting it
-  exports everything (kept for API compatibility with the previous release).
-  `password` may be empty only when `plain_text` is true. Answers
-  `{ "success": true, "filename", "data_base64", "entry_count", "plain_text" }`
-  with a timestamped `key_session_*.json.aes` (encrypted, default) or
-  `key_session_*.json` (plain text) filename. The export refuses a session
-  whose saved secrets cannot be read safely, names the offending session and
-  exports nothing rather than producing a partial file.
+- `POST /api/vault/export` with `{ "password": string, "sessions": [string] }`.
+  `sessions` selects the saved sessions to export; omitting it exports all.
+  The password must satisfy the current policy. The response includes
+  `filename`, `data_base64`, and `entry_count`. The encrypted file is named
+  `keys-YY-MM-DD-HH.sshboss`. Export rejects unreadable session secrets rather
+  than producing a partial file.
 - `POST /api/vault/scan` with `{ "password": string, "data_base64": string }`
   and answers with the sessions a backup contains, each marked with
   `has_password` / `has_key_passphrase` / `has_ssh_key` / `exists_in_store`.
@@ -174,16 +140,14 @@ without a URL import as incomplete SFTP sessions that can be edited in SSHBoss.
 - `POST /api/vault/import` with `{ "password": string, "data_base64": string,
   "replace": bool, "sessions": [string] }`. `sessions` selects which backup
   sessions are imported (non-empty when present; omitting it restores
-  everything, kept for API compatibility). The format is auto-detected by the
-  `SSHBVLT2` marker: encrypted backups need their password; plain-text
-  backups need none. `replace` overwrites same-named saved sessions but never
+  everything). The common encrypted header includes an informational exporting
+  build name; the backup password is required. `replace` overwrites same-named saved sessions but never
   touches sessions outside the selection.
 
 ## Security and compatibility
 
 This is a portable backup, not a live synchronizing vault. Treat the file as
-sensitive — a plain-text export is readable by any software on the device —,
-transfer it securely, use a unique high-entropy passphrase, and verify a test
+sensitive, transfer it securely, use a unique high-entropy passphrase, and verify a test
 import before deleting the source data. A weak passphrase is vulnerable to
 offline guessing. The passphrase does not protect credentials while SSHBoss or
 OfflineOTP is unlocked. The existing SSHBoss full-configuration backup is a
@@ -195,8 +159,9 @@ format is SSHBoss-specific and requires an OfflineOTP-side Argon2id reader
 before these files can be exchanged. OfflineOTP also needs its SSHBoss-specific
 import-and-session reconstruction UI and end-to-end tests.
 
-A saved remote session may include a local folder from the exporting device.
-If that native folder is missing on this device, a manual connection uses the
-local default and reports the substitution; the saved path remains unchanged.
-Explicitly edited paths and automatic reconnection are not substituted. Android
-granted-folder URIs still require a valid grant on the receiving device.
+Local folders are not saved for remote sessions. Any local folder in an older
+remote-session backup or supplied with a remote connection is ignored; the
+receiving device uses its local default.
+Local-only sessions retain their saved folders. On vault unlock, SSHBoss removes
+old remote local folders from the saved session store; imports and exports strip
+them as well.

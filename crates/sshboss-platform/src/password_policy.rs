@@ -1,5 +1,5 @@
 //! Policy for new application-vault and encrypted-export passwords.
-//! Existing encrypted material is opened using its original compatibility bounds.
+//! Backup creation and import both use these bounds.
 
 pub const NEW_PASSWORD_ERROR: &str = "Password must be at least 8 characters and at most 1024 UTF-16 units.";
 

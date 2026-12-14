@@ -15,8 +15,9 @@ use zeroize::Zeroizing;
 const JOURNAL: &str = ".full-restore-journal";
 const CONTEXT: &[u8] = b"SSHBoss full restore undo journal v1\n";
 const MAX_BYTES: usize = 64 * 1024 * 1024;
-// At most three paths per backed-up key, plus all fixed stores.
-const MAX_RECORDS: usize = 6000 + STORES.len();
+// Up to 2,000 private keys with three files each, 2,000 public-only
+// keys, and 2,000 TLS files, plus the fixed stores.
+const MAX_RECORDS: usize = 10_000 + STORES.len();
 // Do not include sessions.key: recovery must be able to unlock the same vault
 // after a crash. Only the password-vault restore path may use this primitive.
 const STORES: &[&str] = &[
@@ -27,7 +28,7 @@ const STORES: &[&str] = &[
 
 type Record = (String, Option<Zeroizing<Vec<u8>>>);
 
-fn valid_key_name(name: &str) -> bool {
+pub(crate) fn valid_key_name(name: &str) -> bool {
     let Some(leaf) = name.strip_prefix("keys/") else { return false; };
     let id = [".key.vault", ".tls.vault", ".label", ".pub"].iter().find_map(|suffix| leaf.strip_suffix(suffix));
     id.is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))

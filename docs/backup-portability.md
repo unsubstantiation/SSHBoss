@@ -1,76 +1,71 @@
 # Backup portability and recovery boundaries
 
+> **Development status:** The dialogs now use the shared category-document
+> export/review/commit path. That path is not yet validated by a full workspace
+> build or cross-device integration tests. Legacy account and explorer-command
+> conversion, CLI path and service endpoint aliases have not been validated
+> end to end. Some older tests and smoke tools still expect retired payloads
+> and must be migrated before a full test run can pass. Do not rely on the new path for recovery until these gaps are
+> resolved and verified. The format and test
+> descriptions below document the previous implementation and historical CI
+> evidence; they are not evidence for the new shared path.
+>
+> CLI backup export, review and import use the shared format. Import requires
+> an explicit decisions file and the revision printed by `backup review`.
+> This path has not yet passed the full workspace or cross-device tests.
+> The old full and key/session service paths now alias the shared export,
+> review and commit handlers. Import aliases require a reviewed revision and
+> explicit choices; their retired request/response shapes are not supported.
+
+
+## CLI reviewed restore
+
+Set `SSHBOSS_BACKUP_PASSWORD` securely, then use `backup export <file>` or
+`backup review <file>`. Review prints category names, item identities, change
+kinds and a revision, but not credential values. Create a JSON decisions file
+containing that `revision` and a `choices` object. Every included category
+needs an action: `skip`, `replace`, or `merge`. A merge's `conflicts` object
+must specify `keep_existing` or `use_imported` for each conflicting item.
+Ordering categories can use `set_order` with an `items` array, or bookmark
+ordering can use `set_orders` with `local`, `remote` and `both` arrays.
+For example, for a backup containing only sessions:
+
+```json
+{"revision":"revision-from-review","choices":{"sessions":{"action":"merge","conflicts":{"prod":"keep_existing"}}}}
+```
+
+Then run `backup import <file> <decisions.json>`. Any change to the backup or
+destination invalidates the revision; review again. Replace removes
+items present only in the destination category. An absent category is left
+alone. Close connections and finish background work before importing.
+
 Keep backup passwords separately and test a restore before relying on a backup.
-Full backups and encrypted key/session exports are different formats; there is
-no automatic migration between backends.
+Full and selected key/session exports use the same encrypted category document;
+they differ in which categories and items are included. The authenticated
+header includes the exporting build name, a random salt and nonce. Import does
+not require the same build name. Plaintext and old backup formats are not
+supported by this path.
 
-## Full restore
+## Current limitations and publication
 
-* Desktop uses `SSHBBKC1`, a password-authenticated container snapshot. Restore
-  replaces the encrypted application container as one publication. The
-  destination vault password remains in use. A failed durability barrier may
-  leave publication uncertain: unlock and inspect the destination before retrying.
-* Android and legacy file storage use `SSHBBAK1`. Restore rewraps material for
-  the destination vault and prepares an encrypted undo journal before changing
-  files, including each newly created key target. Key files are created
-  exclusively under the recovery gate, avoiding unjournaled staging files; a
-  partial write is removed on recovery. On interruption, startup/unlock recovery
-  must complete before exposing configuration. A damaged journal fails closed; do not delete it to bypass
-  recovery. These full-backup formats are not interchangeable across backends.
+The shared export path stages external SSH keys, TLS files and CA-directory
+certificates in memory and replaces their paths with managed references. It
+converts file-based public-key pins to inline hashes. A selective export can
+exclude an unrelated session with device-local paths. A restore may preserve
+existing device-local references only on unchanged destination sessions;
+imported or changed sessions must use portable references. These new paths have
+not yet passed backend integration or cross-device tests.
 
-Both reject wrong passwords and authenticated-data tampering. A full export
-refuses saved sessions referring to external SSH keys, public keys, certificate
-files or CA directories, or file-based/invalid public-key pins. Old backups
-created before that check may still contain external paths and require repair.
-Local working folders, commands and device-specific settings are not guaranteed
-to exist or behave identically on the destination.
+The container backend publishes resolved state through a single protected
+container update. The legacy backend uses an encrypted undo journal and
+requires recovery after an interrupted restore. The new shared publication
+paths have not yet passed the full integration and interruption test matrix.
+A failed durability barrier can leave publication uncertain; unlock and
+inspect the destination before retrying. Advisory locks do not exclude external
+editors or older binaries that ignore them.
 
-## Selective key/session import
-
-The key/session interchange format is separate from full backup and can carry
-supported external SSH and TLS material, including PEM files with OpenSSL hashed
-CA-directory names, and convert file-based pins to hashes. Unsupported or
-unreadable fields and size-limit violations are refused. Session key paths are
-replaced with destination references; other local paths still need review.
-
-Same-named sessions are skipped unless replacement is requested. Conflicting
-shared transfer presets or SSH host keys are refused even when replacing a
-session: replacement does not authorize changing shared trust or settings.
-Resolve conflicts deliberately before retrying.
-
-Desktop stages sessions, SSH/TLS material, host keys, presets and reconnect
-changes in one authenticated container transaction, including protected-domain
-snapshot checks. A publication error can still be uncertain; reopen and
-inspect rather than assuming success or failure.
-
-Android/legacy selective merge requires inactive transfers and disconnected remote
-sessions. It journals the original configuration stores and reserves every new
-SSH/TLS/public/label path before exclusive creation, including missing metadata
-backfilled for an existing key. Existing material is not overwritten or claimed
-as new. Partial writes stay owned by the journal; files are synced and the key
-and configuration directories are flushed before session publication. Recovery
-restores the original stores before removing reserved new material. Direct
-legacy helper entry points also acquire the configuration lock and use this
-journal; the service retains its exclusive-activity/quiescence gate.
-
-This is an implemented contract. Master CI compiled and ran the journal and
-service suites after the reservation landed;
-any further change to this path remains **uncompiled until it passes a run**. A failure removing or syncing the journal can leave the outcome
-uncertain. Keep the backup and inspect sessions, host keys, presets and keys
-after a failure or restart. This is not a single-file atomic transaction.
-Advisory locking excludes cooperating writers, not external editors or older
-binaries that ignore the lock. Collisions detected before reservation never
-claim existing files; a collision after reservation aborts rather than retrying
-with an unconditional write. Do not run uncoordinated writers during import.
-
-When selective staging fails before any session publication attempt, cleanup
-tries every tracked new material path. Removal failures are reported alongside
-the original import error, with a count and bounded path details; missing paths
-are harmless. A successful import or a publication attempt does not trigger
-this early cleanup, since sessions may already refer to the material. The
-transaction wrapper instead invokes journal recovery after a failed import.
-The complete publication/barrier/process-death matrix remains acceptance work;
-historical results below do not validate this newly integrated reservation path.
+The historical evidence below concerns the previous formats and paths, not the
+new shared implementation.
 
 ## Evidence and limits
 

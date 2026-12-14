@@ -219,6 +219,12 @@ fn parse_pin_file_bytes(raw_item: &str, bytes: &[u8]) -> Result<Vec<[u8; 32]>, P
     )))
 }
 
+/// Parse bounded certificate or public-key bytes into SPKI pins. Callers are
+/// responsible for limiting input before invoking this function.
+pub fn pinned_public_key_bytes(bytes: &[u8]) -> Result<Vec<[u8; 32]>, ProtoError> {
+    parse_pin_file_bytes("selected public key", bytes)
+}
+
 /// Parses one or more `;`-separated SPKI SHA-256 public-key pins
 /// (`sha256//<base64>`, `sha256//<64-hex>`, bare 44-char base64 SHA-256, or
 /// a path to a PEM/DER public-key or certificate file).

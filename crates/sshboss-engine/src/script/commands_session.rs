@@ -5,7 +5,6 @@ use zeroize::Zeroizing;
 use sshboss_platform::SecretVault;
 use sshboss_platform::terminal::{expand_tilde, stat_local_path};
 use sshboss_types::{FileEntry, ProtocolScheme, TransferMode};
-use crate::backup::{export_backup_to_file, import_backup_from_file_transactional};
 use crate::filemask::{FileMask, format_file_clock, format_file_date, has_wildcard, join_remote_path, matches_wildcard, remote_parent_and_name, resolve_remote_path};
 use crate::presets::{ResumeSupportMode, TransferPreset, TransferPresetStore};
 use crate::script_params::{PrefixMatch, resolve_prefixed_name};
@@ -958,46 +957,55 @@ impl ScriptInterpreter {
     }
 
     pub(super) async fn cmd_backup(&mut self, args: &[String]) -> Result<(), String> {
-        if args.len() != 2 {
-            return Err(self.tr("Syntax: backup export <file> | import <file>.").to_string());
-        }
-        let sub = args[0].to_ascii_lowercase();
-        if !matches!(sub.as_str(), "export" | "import") {
-            return Err(self.tr("Syntax: backup export <file> | import <file>.").to_string());
+        use std::io::Read;
+        const SYNTAX: &str = "Syntax: backup export <file> | review <file> | import <file> <decisions.json>.";
+        let sub = args.first().map(|value| value.to_ascii_lowercase()).unwrap_or_default();
+        if !((sub == "export" || sub == "review") && args.len() == 2 || sub == "import" && args.len() == 3) {
+            return Err(SYNTAX.into());
         }
         let path = std::path::PathBuf::from(expand_tilde(&args[1]));
-        // Keep passphrases out of command text, history, and status messages.
         let password = match self.backup_password.clone() {
             Some(password) => password,
             None => match std::env::var("SSHBOSS_BACKUP_PASSWORD") {
                 Ok(value) => Zeroizing::new(value),
-                Err(_) => return Err("Set SSHBOSS_BACKUP_PASSWORD to an independent backup password (at least 8 characters for new exports).".to_string()),
+                Err(_) => return Err("Set SSHBOSS_BACKUP_PASSWORD to the backup password.".into()),
             },
         };
         let vault_override = self.secret_vault.clone();
         let default_vault = sshboss_platform::NativeSecretVault::new();
         let vault: &dyn SecretVault = vault_override.as_deref().unwrap_or(&default_vault);
-        match sub.as_str() {
-            "export" => {
-                export_backup_to_file(&self.cfg.config_dir, &path, vault, &password)
-                    .map_err(|e| self.trp("Cannot export backup to '{file}': {error}", &[("file", &args[1]), ("error", &e)]))?;
-                self.out(&format!("{}", self.trp("Full backup exported to '{file}'.", &[("file", &args[1])])));
-                Ok(())
-            }
-            "import" => {
-                if !self.slots.is_empty() {
-                    return Err("Close open sessions before restoring a full backup.".to_string());
-                }
-                let lock = sshboss_platform::ConfigDirectoryLock::try_acquire(&self.cfg.config_dir)
-                    .map_err(|_| "Close any open SSHBoss window or other configuration process before restoring a full backup.".to_string())?;
-                import_backup_from_file_transactional(&self.cfg.config_dir, &path, vault, &password, &lock)
-                    .map_err(|e| format!("Cannot restore backup from '{}': {e}", args[1]))?;
-                self.active_preset_name = None;
-                self.out(&format!("Full backup restored from '{}'.", args[1]));
-                Ok(())
-            }
-            _ => unreachable!(),
+        if sub == "import" && !self.slots.is_empty() { return Err("Close open sessions before restoring a backup.".into()); }
+        let lock = sshboss_platform::ConfigDirectoryLock::try_acquire(&self.cfg.config_dir)
+            .map_err(|_| "Close any open SSHBoss window or other configuration process before using a backup.".to_string())?;
+        if sub == "export" {
+            vault.validate_container_export_destination(&path).map_err(|e| e.to_string())?;
+            let bytes = crate::backup::export_portable_document(&self.cfg.config_dir, vault, &password, None)?;
+            sshboss_platform::write_exclusive_private_file(&path, &bytes).map_err(|e| format!("Cannot export backup to '{}': {e}", args[1]))?;
+            self.out(&format!("Backup exported to '{}'.", args[1]));
+            return Ok(());
         }
+        let limit = crate::portable_backup_document::MAX_DOCUMENT_BYTES + crate::portable_backup_envelope::HEADER_LEN + crate::portable_backup_envelope::TAG_LEN;
+        let file = std::fs::File::open(&path).map_err(|e| format!("Cannot read backup: {e}"))?;
+        let mut bytes = Zeroizing::new(Vec::new());
+        file.take(limit as u64 + 1).read_to_end(&mut bytes).map_err(|e| format!("Cannot read backup: {e}"))?;
+        if bytes.len() > limit { return Err("Backup exceeds size limit.".into()); }
+        if sub == "review" {
+            let review = crate::backup::review_portable_document(&self.cfg.config_dir, vault, &bytes, &password)?;
+            let rendered = serde_json::to_string_pretty(&review).map_err(|_| "Cannot render backup review")?;
+            self.out(&rendered);
+            return Ok(());
+        }
+        let decisions_path = std::path::PathBuf::from(expand_tilde(&args[2]));
+        let file = std::fs::File::open(decisions_path).map_err(|e| format!("Cannot read backup decisions: {e}"))?;
+        let mut data = Zeroizing::new(Vec::new());
+        file.take(1024 * 1024 + 1).read_to_end(&mut data).map_err(|e| format!("Cannot read backup decisions: {e}"))?;
+        if data.len() > 1024 * 1024 { return Err("Backup decisions exceed size limit.".into()); }
+        let decisions: crate::backup::PortableBackupDecisions = serde_json::from_slice(&data).map_err(|_| "Invalid backup decisions file.")?;
+        crate::backup::publish_reviewed_portable_document(&self.cfg.config_dir, vault, &bytes, &password, &decisions, &lock)
+            .map_err(|e| format!("Cannot restore backup from '{}': {e}", args[1]))?;
+        self.active_preset_name = None;
+        self.out(&format!("Backup restored from '{}'.", args[1]));
+        Ok(())
     }
 
     pub(super) fn cmd_savesession(&mut self, args: &[String]) -> Result<(), String> {

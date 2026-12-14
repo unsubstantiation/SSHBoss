@@ -1,3 +1,5 @@
+import { createPortableBackupImport } from './portable-backup-import.js';
+
 /**
  * Local vault password rotation and encrypted full-configuration backup/restore controller.
  *
@@ -30,6 +32,7 @@ export interface VaultBackupDeps {
   loadLocal(path: string): Promise<unknown>;
   loadRemote(path: string): Promise<unknown>;
   refreshQueue(): Promise<unknown>;
+  refreshImportedSite?(names: string[]): void;
   doc?: Document;
   confirmFn?(message: string): boolean;
 }
@@ -193,7 +196,18 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
     }
   }
 
+  let fullReview: ReturnType<typeof createPortableBackupImport> | null = null;
+  function backupReview(): ReturnType<typeof createPortableBackupImport> {
+    if (!fullReview) {
+      const container = getDoc().getElementById('fullBackupReview');
+      if (!container) throw new Error(t('Backup review is unavailable.'));
+      fullReview = createPortableBackupImport({ container, t, apiPost });
+    }
+    return fullReview;
+  }
+
   function closeFullBackup(): void {
+    fullReview?.clear();
     const pw = $('fullBackupPassword');
     const cf = $('fullBackupConfirm');
     const fl = $('fullBackupFile');
@@ -206,6 +220,7 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
   }
 
   function openFullBackup(): void {
+    fullReview?.clear();
     const pw = $('fullBackupPassword');
     const cf = $('fullBackupConfirm');
     const fl = $('fullBackupFile');
@@ -219,64 +234,61 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
     openModal('fullBackupModal');
   }
 
+  async function backupFile(): Promise<{ file: File; base64: string }> {
+    const file = $('fullBackupFile')?.files?.[0];
+    if (!file) throw new Error(t('Choose a backup file first.'));
+    if (file.size > 16 * 1024 * 1024 + 128) throw new Error(t('Backups are limited to 16 MiB in the GUI.'));
+    const bytes = new Uint8Array(await readFileAsArrayBuffer(file));
+    try { return { file, base64: bytesToBase64(bytes) }; } finally { bytes.fill(0); }
+  }
+
+  function fullBackupFileChanged(): void {
+    fullReview?.clear();
+    const status = $('fullBackupStatus');
+    if (status) status.textContent = '';
+  }
+
+  async function reviewFullBackup(): Promise<void> {
+    const status = $('fullBackupStatus');
+    fullReview?.clear();
+    try {
+      const password = $('fullBackupPassword')?.value ?? '';
+      if (Array.from(password).length < 8 || password.length > 1024) throw new Error(t('Password must be at least 8 characters and at most 1024 UTF-16 units.'));
+      const { file, base64 } = await backupFile();
+      if ($('fullBackupFile')?.files?.[0] !== file) throw new Error(t('The selected backup file changed. Read the backup again.'));
+      await backupReview().review(base64, password);
+      if (status) status.textContent = t('Choose an action for each included category and resolve each conflict.');
+    } catch (error) {
+      if (status) status.textContent = error instanceof Error ? error.message : String(error);
+    }
+  }
+
   async function importFullBackup(): Promise<void> {
     const status = $('fullBackupStatus');
-    const fileEl = $('fullBackupFile');
-    const file = fileEl?.files && fileEl.files[0];
-    if (!file) {
-      if (status) status.textContent = t('Choose a full backup file first.');
-      return;
-    }
-    if (file.size > 16 * 1024 * 1024 + 64) {
-      if (status) status.textContent = t('Full backups are limited to 16 MiB in the GUI.');
-      return;
-    }
-    const password = $('fullBackupPassword')?.value ?? '';
-    const length = new TextEncoder().encode(password).length;
-    if (length < 6 || length > 3072) {
-      if (status) status.textContent = t('Backup password must be 6 to 3072 bytes.');
-      return;
-    }
-    if (!$('fullBackupConfirmReplace')?.checked) {
-      if (status) status.textContent = t('Confirm replacing current configuration before restoring a full backup.');
-      return;
-    }
     const exportBtn = $('fullBackupExport');
     const importBtn = $('fullBackupImport');
     if (exportBtn) exportBtn.disabled = true;
     if (importBtn) importBtn.disabled = true;
-    if (status) status.textContent = t('Restoring…');
     try {
-      const bytes = new Uint8Array(await readFileAsArrayBuffer(file));
-      const data = await apiPost<BackupApiResponse>('/api/backup/import', {
-        password,
-        data_base64: bytesToBase64(bytes),
-        confirm_replace: true,
-      });
-      bytes.fill(0);
-      if (!data || !data.success) {
-        if (status) status.textContent = data && data.error ? t(String(data.error)) : t('Restore failed.');
-        await requireLocalVaultUnlock();
-        return;
-      }
+      const { file, base64 } = await backupFile();
+      if ($('fullBackupFile')?.files?.[0] !== file) throw new Error(t('The selected backup file changed. Read the backup again.'));
+      const affectedSessions = await backupReview().commit(base64, $('fullBackupPassword')?.value ?? '');
+      const fileEl = $('fullBackupFile');
       if (fileEl) fileEl.value = '';
-      const rp = $('fullBackupConfirmReplace');
-      if (rp) rp.checked = false;
+      const pw = $('fullBackupPassword');
+      if (pw) pw.value = '';
       await loadTransferSettings();
       await loadSessions();
+      deps.refreshImportedSite?.(affectedSessions);
       await loadWorkspaces();
       await loadCustomCommands();
       await refreshStatus();
       await loadRemote((state.remote && state.remote.path) || '/');
       await refreshQueue();
-      if (status) status.textContent = t('Full backup restored.');
-    } catch (e) {
-      if (status) status.textContent = e instanceof Error ? e.message : String(e);
+      if (status) status.textContent = t('Backup restored.');
+    } catch (error) {
+      if (status) status.textContent = error instanceof Error ? error.message : String(error);
     } finally {
-      const pw = $('fullBackupPassword');
-      const cf = $('fullBackupConfirm');
-      if (pw) pw.value = '';
-      if (cf) cf.value = '';
       if (exportBtn) exportBtn.disabled = false;
       if (importBtn) importBtn.disabled = false;
     }
@@ -297,7 +309,7 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
     if (exportBtn) exportBtn.disabled = true;
     if (status) status.textContent = t('Exporting…');
     try {
-      const data = await apiPost<BackupApiResponse>('/api/backup/export', {
+      const data = await apiPost<BackupApiResponse>('/api/backup/portable-export', {
         password,
         save_dir: (state.local && state.local.path) || '',
       });
@@ -346,6 +358,8 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
     closeFullBackup,
     openFullBackup,
     importFullBackup,
+    reviewFullBackup,
+    fullBackupFileChanged,
     exportFullBackup,
   };
 }

@@ -263,7 +263,7 @@ const SCRIPT_COMMAND_HELPS: &[(&str, &str)] = &[
     ),
     (
         "backup",
-        "backup export <file> | import <file>\n  Encrypts portable backups with the independent password in\n  SSHBOSS_BACKUP_PASSWORD (at least 8 characters for new exports). Keep it safe.\n  Existing plaintext backup files are not imported by this command.",
+        "backup export <file> | review <file> | import <file> <decisions.json>\n  Review lists category differences and a destination revision. Import requires\n  a JSON decisions file with that revision and explicit category/conflict choices.\n  Set SSHBOSS_BACKUP_PASSWORD to the backup password (at least 8 characters).",
     ),
     (
         "etag",

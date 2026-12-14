@@ -499,6 +499,13 @@ pub trait SecretVault: Send + Sync {
     /// must retain device-local recovery records and publish restore atomically.
     fn export_container_snapshot(&self, _config_dir: &Path) -> Result<Option<Zeroizing<Vec<u8>>>, PlatformError> { Ok(None) }
     fn restore_container_snapshot(&self, _config_dir: &Path, _snapshot: &[u8]) -> Result<bool, PlatformError> { Ok(false) }
+    /// Atomically recheck and publish a reviewed portable-category restore.
+    /// `incoming` is private decrypted document data and must never be sent to
+    /// an untrusted client; `choices` is a JSON category-choice map. A false
+    /// return means unsupported, not permission for an unsafe fallback. The
+    /// caller excludes configuration activity, and must lock/reload the vault
+    /// if publication returns an uncertain error.
+    fn publish_portable_restore(&self, _config_dir: &Path, _incoming: &[u8], _revision: &str, _choices: &[u8]) -> Result<bool, PlatformError> { Ok(false) }
     /// Reject export destinations that would overwrite live container state or its lock.
     fn validate_container_export_destination(&self, _path: &Path) -> Result<(), PlatformError> { Ok(()) }
     /// Optional virtual key-material lookup; handled backends must not fall

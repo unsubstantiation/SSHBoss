@@ -5445,6 +5445,7 @@ dependencies = [
  "filetime",
  "futures-util",
  "rand 0.10.5",
+ "regex",
  "roxmltree",
  "rustls",
  "serde",

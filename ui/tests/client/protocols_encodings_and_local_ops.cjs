@@ -258,8 +258,8 @@ module.exports = async function runSuite(ctx) {
       safJoined === 'content://com.android.externalstorage.documents/tree/primary%3ADownload/document/budget_50%25%231%3F.csv');
 
     // 8. Native backup export with `saved_path` refreshes local pane without blob navigation.
-    const prevBackupExport = responses['/api/backup/export'];
-    responses['/api/backup/export'] = {
+    const prevBackupExport = responses['/api/backup/portable-export'];
+    responses['/api/backup/portable-export'] = {
       success: true,
       filename: 'sshboss-full-backup-direct.sshbossbak',
       saved_path: '/tmp/slowlocal/sshboss-full-backup-direct.sshbossbak',
@@ -270,7 +270,7 @@ module.exports = async function runSuite(ctx) {
     doc.getElementById('fullBackupPassword').value = 'direct-save-password';
     doc.getElementById('fullBackupConfirm').value = 'direct-save-password';
     await window.exportFullBackup();
-    const directExportCall = calls.filter(c => c.path === '/api/backup/export').pop();
+    const directExportCall = calls.filter(c => c.path === '/api/backup/portable-export').pop();
     const listsAfterExport = calls.filter(c => c.path && c.path.startsWith('/api/local/list')).length;
     check('full backup passes save_dir and refreshes local pane when saved_path is returned',
       directExportCall &&
@@ -278,7 +278,7 @@ module.exports = async function runSuite(ctx) {
       listsAfterExport > listsBeforeExport &&
       text('fullBackupStatus').includes('Encrypted backup download started.'));
     window.closeFullBackup();
-    responses['/api/backup/export'] = prevBackupExport;
+    responses['/api/backup/portable-export'] = prevBackupExport;
 
     // 9. Local checksum modal posts /api/local/checksum with local_dir, algorithm, and names.
     const prevPromptForCs = window.prompt;
