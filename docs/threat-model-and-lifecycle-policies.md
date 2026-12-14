@@ -8,7 +8,8 @@ production acceptance record or a capability promotion: no ledger entry moves
 because of it, and every "verified" line below names bounded source, fixture or
 host evidence, never a live deployment.
 
-Reviewed source state: branch `arena/2d5de61e-sshboss` after chunk 6 (`1f0351c`).
+This analysis originated at `1f0351c`; the viewer section below reflects the
+in-app RDP implementation. Other sections retain their original scope.
 Line-level anchors are deliberately avoided; file and function names are used
 because they survive edits.
 
@@ -39,43 +40,38 @@ who can impersonate one.
 | SSH jump (`direct-tcpip`) | `crates/sshboss-proto/src/tunnel.rs` (`SshJumpTunnel`) | The jump resolves and relays the destination; destination credentials are used only on the destination transport. |
 | Loopback SOCKS5h relay for FTP/FTPS/WebDAV/S3 | `SshJumpTunnel::start_socks5_relay`, `handle_socks5_jump_client` | `127.0.0.1` only, one fresh 32-byte random password per relay, at most 128 concurrent client handshakes, every accepted `CONNECT` opens its own `direct-tcpip` channel. |
 | Explicit local listen (`-L`) | `start_local_listen_tunnel` | Binds loopback and accepts only the source endpoint the client reserved for itself. |
-| External remote-desktop viewer forward (RDP) | `start_local_forward_relay` (`LocalForwardRelay`) | Ephemeral `127.0.0.1` port, **no authentication of its own**, idle lease, dials only the configured endpoint, and aborts every relayed stream when the relay closes. |
+| In-app RDP viewer | `rdp_transport.rs`, `rdp_connector.rs`, `rdp_bridge.rs`, `rdp_routes.rs` | Destination-bound direct or SSH stream, verified TLS, bounded frame/input queues and a tab/generation-bound viewer; no external viewer forward or ticket. |
 | Built-in X2Go/KDrive viewer | `crates/sshboss-proto/src/x2go_control.rs`, `kdrive_wire.rs` | In-process protocol handling; wire types redact cookies and channel payloads in `Debug`. |
 
 ### Threats
 
 | # | Threat | Actors | Control in source | Residual risk |
 | --- | --- | --- | --- | --- |
-| T1.1 | A local process connects to the unauthenticated viewer forward and drives the forwarded desktop for the length of the lease | A1, A2 | Lease is bounded, is refreshed by a connection, and only runs while the launch sequence holds it; closing the tab or `/api/desktop/tunnel-close` closes the listener **and aborts the established streams**, so no relayed connection outlives the tab (covered by `local_forward_relay_ends_established_streams_on_shutdown`), and at most 64 streams are relayed at once so one local process cannot exhaust the connection's channels (covered by `local_forward_relay_refuses_streams_beyond_its_client_cap`) | Anyone on the same machine can drive the forwarded desktop while the forward is open and the lease is alive. Documented and accepted: external viewers are for trusted local environments only. |
-| T1.2 | The forward is turned into an open proxy to reach hosts the session never named | A1, A2 | The connector is a fixed closure over one host/port; the relay never parses a destination out of client bytes, so SOCKS/HTTP probes are forwarded verbatim to that endpoint | None for destination selection; the endpoint itself can still be attacked by a local client. Covered by `local_forward_relay_is_not_an_open_proxy`. |
+| T1.1 | A local process drives an RDP viewer through a forwarded port | A1, A2 | The in-app RDP viewer does not create a loopback viewer forward. Its IPC is scoped to the owning tab and viewer generation. | A same-user process able to access the application or its memory can still compromise a session; IPC and memory remain security boundaries. |
+| T1.2 | An RDP route is turned into a general-purpose local proxy | A1, A2 | The viewer opens a destination-bound stream directly or over an SSH `direct-tcpip` channel; it does not expose an RDP forwarding listener. | A compromised application process can make requests with its own privileges. |
 | T1.3 | Relay password guessing against the SOCKS5h relay | A1, A2 | Fixed user name plus a 32-byte `OsRng` password compared in constant time (`subtle::ConstantTimeEq`), a 10-second handshake timeout, a 128-connection cap, and a listener closed on shutdown with active clients aborted | Loopback reachability is the real boundary; the password stops unrelated local tooling, not an actor who can read process memory. |
 | T1.4 | A local process opens its own connection through an explicit `-L` port | A1, A2 | The client reserves its source endpoint; a different peer is refused | A same-user process can bind/imitate the reserved endpoint first; that is a denial of the user's own forward, not a path to another destination. |
-| T1.5 | Forwarding failure silently degrades to a direct connection | A5 | Forward failure is reported and the launch fails; no direct fallback exists for a configured jump | None observed; requires network-level testing to demonstrate for every protocol. |
-| T1.6 | Viewer passwords reach argv or logs | A1, A2, A6 | RDP credentials are typed into the launched viewer, never placed in argv; `.rdp` files carry no password | Viewer applications may log or cache credentials themselves; that is outside SSHBoss's control. |
-| T1.8 | Idle lease outlives the launch | A2 | The accept loop expires the lease when no client is connected; shutdown is signalled by `Drop` and by tab close | A client that stays connected keeps the lease alive by design; closing the tab is the user's revocation control. |
+| T1.5 | Forwarding failure silently degrades to a direct connection | A5 | A configured RDP jump is mandatory; failed SSH forwarding is reported and never retried directly. A configured direct proxy is refused rather than bypassed. | CI covers selected direct and SSH-routed xrdp and mock failure cases, not every network environment. |
+| T1.6 | Viewer passwords reach argv or logs | A1, A2, A6 | The in-app viewer supplies credentials per connection over application IPC, not in launcher arguments or ticket files; responses omit the password. | Secrets can remain in WebView, protocol-library or process memory and have not had independent review. |
+| T1.8 | An abandoned RDP viewer keeps a connection indefinitely | A1, A2 | Viewer actors have a bounded lease; closing the viewer or tab cancels pending work and closes the bridge. | The peer may retain a disconnected desktop session or data already displayed. |
 | T1.9 | Jump host sees destination credentials | A4 | Destination transport authenticates separately; destination GSSAPI settings do not enable GSSAPI or delegation to the jump | The jump sees traffic metadata and, for unencrypted inner protocols behind a broken outer channel, plaintext. Keep end-to-end TLS inside tunnels where the protocol allows it. |
-| T1.10 | Android viewer intents widen exposure | A1 | Android tunnels bind an ephemeral `127.0.0.1` forwarder per launch; X2Go external intents are not offered | Emulator-only evidence; real viewer apps and other providers are unverified. |
+| T1.10 | Android viewer intents widen exposure | A1 | RDP and X2Go use in-app viewers; external RDP intents are not offered. | Physical Android behavior remains unverified. |
 
 ### Lifecycle policy
 
-- **Creation.** A relay exists only for a live tab or a desktop launch. Ports are
-  ephemeral (`:0`) and never persisted, with the single exception of a port the
-  user explicitly asks to reserve for the client's own `-L` connection.
-- **Use.** One relay per purpose: SOCKS5h for file protocols, an
-  unauthenticated forward for external viewers, `direct-tcpip` for the SSH
-  destination transport. Nothing multiplexes purposes.
-- **Expiry.** Viewer forwards expire on idle lease; file relays and jump tunnels
-  live with the tab; every relay is dropped on tab close and on explicit
-  `/api/desktop/tunnel-close`.
-- **Revocation.** Closing the tab or the tunnel is the only revocation; there is
-  no remote revocation channel. Closing the relay now terminates the connections
-  it carries, so the viewer's own session ends with it; SSHBoss still cannot make
-  a viewer application discard what it already rendered or cached.
-- **Persistence.** No tunnel state, relay password or viewer command line is
-  written to configuration. Reconnecting creates new relays and new passwords.
-- **Incident response.** Treat a suspected local compromise as full compromise of
-  any forward that was live at the time; close tabs, then rotate the destination
-  credentials.
+- **Creation and use.** File protocols may use an authenticated loopback SOCKS
+  relay; the RDP viewer instead owns a destination-bound stream and, when
+  configured, an SSH channel. It does not create an external viewer forward.
+- **Expiry and revocation.** Closing the viewer or owning tab cancels RDP
+  setup and stops its actor; an abandoned viewer also expires on its lease.
+  Closing a tab ends its file relay and jump tunnel. The remote server may
+  retain a disconnected desktop session.
+- **Persistence.** Per-viewer RDP credentials are not saved by the viewer, and
+  no external RDP ticket or launcher command is produced. Saved site and jump
+  credentials follow the vault policy below.
+- **Incident response.** Treat process or local-account compromise as possible
+  exposure of active sessions and their credentials; close sessions and rotate
+  affected server credentials.
 
 ## 2. Stored credentials and the vault
 

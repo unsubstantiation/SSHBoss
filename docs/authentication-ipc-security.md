@@ -8,14 +8,10 @@
   a process that can inspect the application's memory; other users may still
   attempt denial of service. An explicitly requested SSH local port accepts only
   the source endpoint reserved by the client, rather than whichever process
-  connects first. External desktop-viewer port forwards are a separate,
-  unauthenticated loopback interface and require a trusted local environment:
-  for the length of the idle lease another local process can connect to the
-  forwarded desktop. What it cannot do is choose a destination - the forward
-  dials only the configured endpoint and never reads a target out of the
-  client's bytes, so a SOCKS or HTTP request sent to it arrives at that endpoint
-  as opaque data instead of turning the authenticated jump host into an open
-  proxy.
+  connects first. The built-in RDP viewer instead uses a destination-bound
+  in-memory SSH channel, without an external viewer or a loopback forward. It
+  validates the original destination's TLS certificate and hostname, and does
+  not fall back to direct TCP when a jump is required.
 - SSH SOCKS5 proxies with a configured username require username/password
   negotiation; a proxy that selects no-auth is refused. No configured proxy is
   silently retried as a direct connection after a failed proxy handshake.
@@ -107,7 +103,7 @@ push, so branch CI proves the debug build's surface and the static tests in
 **Private file permissions.** On Windows every atomically written private file
 now receives its own protected owner-only DACL at creation instead of inheriting
 its parent's, so the activation record (which holds the IPC token), exported keys
-and desktop ticket files do not depend on the directory they land in. Shell
+do not depend on the directory they land in. Shell
 integration writes the same way and no longer rewrites the permissions of
 directories belonging to Explorer, Dolphin, Files or Nemo; the definitions
 themselves stay owner-only.
@@ -116,10 +112,9 @@ themselves stay owner-only.
 downloads and the script engine's `get` refuse any name that is not a single file
 name (`../escape`, an absolute path, an embedded separator, a control character) -
 the rule the GUI transfer queue already enforced - and refuse instead of writing
-outside the chosen directory. RDP launch tickets built from an
-endpoint that is not a plain `host:port` carry no viewer and no argv, and the
-launcher refuses a ticket with no command line rather than starting a viewer with
-arguments this build did not construct. A hostile listing (name, symlink target,
+outside the chosen directory. RDP destinations are validated before dialing,
+and viewer credentials are supplied per connection rather than put in launcher
+arguments or desktop ticket files. A hostile listing (name, symlink target,
 date, permissions) renders as inert text in the built page
 (`source/gui/tests/ClientTest.js`) and in the packaged Android WebView.
 
@@ -128,7 +123,7 @@ the application's own. `crates/sshboss-tauri/src/navigation.rs` decides that fro
 a parsed URL rather than from a prefix - the bundled origin (`tauri://localhost`
 on Linux and macOS, `https://tauri.localhost` on Windows and Android), a `blob:`
 URL whose embedded origin is that same origin, which is how the page hands an
-encrypted backup or a desktop ticket to the download manager, and, in a debug
+encrypted backup to the download manager, and, in a debug
 build only, a loopback development server. Remote origins, same-scheme lookalikes
 (`https://tauri.localhost.evil.example.test`), `javascript:`, `data:`, `file:`
 and a bare `blob:` are refused. The predicate is registered as a plugin and not

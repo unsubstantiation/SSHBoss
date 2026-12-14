@@ -16,10 +16,11 @@ for the client's own connection. These controls do not defend against a
 privileged process or one able to inspect the application's memory; a local
 attacker may still cause denial of service.
 
-External RDP viewers use a separate unauthenticated loopback forward
-and require a trusted local environment. If a requested forward cannot be
-established, the desktop launch fails rather than falling back to direct.
-See [authentication and IPC boundaries](authentication-ipc-security.md).
+The in-app RDP viewer opens a destination-bound SSH channel in memory and does
+not use the unauthenticated loopback viewer forward. A requested jump cannot
+fall back to direct TCP. RDP verifies the destination certificate and hostname
+inside the SSH channel. See [RDP viewer](rdp.md) and
+[authentication and IPC boundaries](authentication-ipc-security.md).
 
 ## Kerberos
 
@@ -96,6 +97,6 @@ per-hop passphrases and password authentication are not supported. The
 configured final tunnel keeps its existing authentication settings and host-key
 dialog.
 Only the first hop uses the selected client proxy. Failed hops never fall back
-to a direct connection. RDP relays and built-in SSH transports
+to a direct connection. The RDP viewer and built-in SSH transports
 retain the chain while in use. Imported explicit chains require verified pins
 before they can be used, as described above.

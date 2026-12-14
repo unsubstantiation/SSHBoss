@@ -9,8 +9,9 @@ service. The **native GUI is not ready for production transfers**.
 The Commander provides local and remote panes, saved sites, a transfer queue,
 synchronization, editing and an SSH terminal. A multi-server monitor provides
 Linux telemetry over SSH ([monitor limitations](docs/server-monitor.md)).
-External RDP launch and the built-in X2Go viewer are experimental;
-real-server interoperability remains unverified.
+The built-in [RDP viewer](docs/rdp.md) and X2Go viewer are experimental.
+CI exercises RDP against xrdp directly and through SSH; Windows RDP and
+physical Android still need verification.
 
 Use **Actions** in the top bar (or Ctrl+Shift+P outside input fields and the
 terminal) to search the application's menus or browse them by category. Actions
