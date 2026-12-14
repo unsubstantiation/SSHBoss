@@ -174,9 +174,7 @@
           <div class="menu-separator"></div>
           <div class="menu-section-title">Security, Vault &amp; Backup</div>
           <button role="menuitem" onclick="menuAction(openHostKeysManager)">SSH host keys…</button>
-          <button role="menuitem" onclick="menuAction(openKeySessionExport)">Key/Session Export…</button>
-          <button role="menuitem" onclick="menuAction(openKeySessionImport)">Key/Session Import…</button>
-          <button role="menuitem" onclick="menuAction(openFullBackup)">Full application backup…</button>
+          <button role="menuitem" onclick="menuAction(openFullBackup)">Backup and restore…</button>
           <button role="menuitem" id="vaultChangeMenuItem" onclick="menuAction(openVaultPasswordChange)">Change vault password…</button>
           <button role="menuitem" onclick="menuAction(openVaultStageRecovery)">Inspect vault recovery stages…</button>
           <button role="menuitem" onclick="menuAction(openCleanup)">Cleanup stored data...</button>
@@ -819,7 +817,7 @@
             <div class="dialog-section-title">Vault &amp; Stored Data</div>
             <div style="display:flex; gap:6px; flex-wrap:wrap;">
               <button type="button" class="btn tiny" onclick="closeModal('preferencesModal'); openHostKeysManager()">SSH host keys…</button>
-              <button type="button" class="btn tiny" onclick="closeModal('preferencesModal'); openFullBackup()">Full application backup…</button>
+              <button type="button" class="btn tiny" onclick="closeModal('preferencesModal'); openFullBackup()">Backup and restore…</button>
               <button type="button" class="btn tiny" onclick="closeModal('preferencesModal'); openCleanup()">Cleanup stored data...</button>
               <button type="button" class="btn tiny" onclick="closeModal('preferencesModal'); openVaultStageRecovery()">Inspect vault recovery stages…</button>
               <button type="button" class="btn tiny" id="vaultChangeButton" onclick="closeModal('preferencesModal'); openVaultPasswordChange()">Change vault password…</button>
@@ -1214,15 +1212,23 @@
     </div>
   </div>
 
-  <div class="modal-overlay" id="fullBackupModal" role="dialog" aria-modal="true" aria-label="Full application backup">
+  <div class="modal-overlay" id="fullBackupModal" role="dialog" aria-modal="true" aria-label="Backup and restore">
     <div class="modal-box" style="width:680px; max-width:96vw;">
-      <div class="modal-header"><span>Full application backup</span><button type="button" class="modal-close" onclick="closeFullBackup()" aria-label="Close">&#10005;</button></div>
+      <div class="modal-header"><span>Backup and restore</span><button type="button" class="modal-close" onclick="closeFullBackup()" aria-label="Close">&#10005;</button></div>
       <div class="modal-body">
         <div class="dialog-grid-2">
           <div class="dialog-section">
             <div class="dialog-section-title">Export Encrypted Backup</div>
-            <div class="hint">Export an encrypted backup of saved sessions, all vault SSH keys, workspaces, host keys, bookmarks and preferences. Unlock the vault first. Use a separate password of at least 8 characters.</div>
-            <div class="field-stack"><label for="fullBackupPassword">Backup password:</label><input type="password" id="fullBackupPassword" class="input-field" autocomplete="new-password"></div>
+            <div class="hint">Unlock the vault first. Use a separate password of at least 8 characters.</div>
+            <div class="field-stack"><label for="backupScope">What to back up:</label><select id="backupScope" class="input-field" onchange="backupScopeChanged()"><option value="full">Full application</option><option value="selected">Selected sessions and keys</option></select></div>
+            <div id="backupSelection" hidden>
+              <div class="hint">Selected sessions include their referenced credentials, SSH keys, TLS material, matching host keys and transfer presets.</div>
+              <div><button type="button" class="btn tiny" onclick="setBackupSessionSelection(true)">Select all</button> <button type="button" class="btn tiny" onclick="setBackupSessionSelection(false)">Select none</button></div>
+              <div id="backupSessionList" class="site-list-items" style="max-height:160px; overflow:auto;"></div>
+              <label class="checkbox-row"><input type="checkbox" id="backupIncludeKeys" checked><span>Include all saved vault SSH keys, even if no session uses them</span></label>
+            </div>
+            <div class="hint">A full backup includes sessions, keys and portable application settings.</div>
+            <div class="field-stack"><label for="fullBackupPassword">Backup password (export or restore):</label><input type="password" id="fullBackupPassword" class="input-field" autocomplete="new-password"></div>
             <div class="field-stack"><label for="fullBackupConfirm">Confirm password (export):</label><input type="password" id="fullBackupConfirm" class="input-field" autocomplete="new-password"></div>
             <div style="margin-top:auto; padding-top:4px;">
               <button class="btn btn-primary" id="fullBackupExport" style="width:100%;" onclick="exportFullBackup()">Export encrypted backup</button>
