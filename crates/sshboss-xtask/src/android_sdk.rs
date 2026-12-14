@@ -21,6 +21,9 @@ const GRADLE_MIRROR_SCRIPT: &str = "\
 beforeSettings { settings ->
   settings.pluginManagement.repositories {
     maven { url = uri(\"https://maven-central.storage-download.googleapis.com/maven2/\") }
+    // Adding a repository disables Gradle's implicit plugin portal, including
+    // in buildSrc. Keep it for plugins not published on Maven Central.
+    gradlePluginPortal()
   }
 }
 allprojects {
@@ -475,5 +478,6 @@ mod tests {
         assert!(text.contains("https://maven-central.storage-download.googleapis.com/maven2/"));
         assert!(text.contains("beforeSettings { settings ->"));
         assert!(text.contains("settings.pluginManagement.repositories"));
+        assert!(text.contains("gradlePluginPortal()"));
     }
 }
