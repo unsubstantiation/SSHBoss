@@ -6,6 +6,8 @@
  * typed TypeScript bundle (`SSHBossCore`).
  */
 
+import { joinPath } from '../platform/paths.js';
+
 export interface S3DavElementLike {
   value: string;
   checked: boolean;
@@ -43,7 +45,6 @@ export interface S3DavToolsDeps {
   toast(message: string, isError?: boolean): void;
   errorMessage(raw: unknown, fallback: string): string;
   formatBytes(bytes: number): string;
-  joinPath(base: string, leaf: string, isRemote?: boolean): string;
   apiPost<T = Record<string, unknown>>(
     path: string,
     body?: Record<string, unknown>,
@@ -134,7 +135,6 @@ export function createS3DavToolsController(deps: S3DavToolsDeps): S3DavToolsCont
     toast,
     errorMessage,
     formatBytes,
-    joinPath,
     apiPost,
     refreshQueue,
     loadRemote,
@@ -394,7 +394,7 @@ export function createS3DavToolsController(deps: S3DavToolsDeps): S3DavToolsCont
     if (!tab || !name) {
       return '';
     }
-    return `${String(tab.id)}:${joinPath(tab.remote_dir || '/', name, true)}`;
+    return `${String(tab.id)}:${joinPath(tab.remote_dir || '/', name)}`;
   }
 
   function openDavTools(): void {

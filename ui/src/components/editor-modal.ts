@@ -6,6 +6,8 @@
  * TypeScript bundle (`SSHBossCore`).
  */
 
+import { encodePath, isSafPath, joinPath, localParentPath, parentPath } from '../platform/paths.js';
+
 export type EditorPaneSide = 'local' | 'remote';
 
 export interface EditorOptionElementLike {
@@ -85,11 +87,6 @@ export interface EditorModalDeps {
   tabId(): number;
   selectedNames(side: EditorPaneSide): string[];
   sideLabel(side: string): string;
-  joinPath(base: string, child: string, forcePosix?: boolean): string;
-  localParentPath(path: string): string;
-  parentPath(path: string): string;
-  isSafPath(path: string): boolean;
-  encodePath(path: string): string;
   loadLocal(path: string): Promise<unknown>;
   loadRemote(path: string): Promise<unknown>;
   refreshPanes(side?: string | null): Promise<unknown>;
@@ -155,7 +152,6 @@ export const DEFAULT_TEXT_ENCODINGS = [
 export function createEditorModalController(deps: EditorModalDeps) {
   const {
     $, t, state, activeTab, tabId, selectedNames, sideLabel,
-    joinPath, localParentPath, parentPath, isSafPath, encodePath,
     loadLocal, loadRemote, refreshPanes, openModal, closeModal,
     toast, errorMessage, apiGet, apiPost,
   } = deps;
@@ -190,7 +186,7 @@ export function createEditorModalController(deps: EditorModalDeps) {
       toast(t("Select a file, not a directory."), true);
       return null;
     }
-    return { side, name: first, path: joinPath(state[side].path, first, side === 'remote') };
+    return { side, name: first, path: joinPath(state[side].path, first) };
   }
 
   async function viewSelected(side?: EditorPaneSide): Promise<void> {
