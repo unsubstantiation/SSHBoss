@@ -25,7 +25,12 @@ rm -rf target/portable-linux
 mkdir -p "$bundle"
 install -m 0755 packaging/linux/sshboss-gui "$bundle/sshboss-gui"
 install -m 0755 target/release/sshboss-gui "$bundle/sshboss-gui.bin"
-install -m 0644 debian/sshboss.desktop "$bundle/sshboss.desktop"
+# Same metadata as the .deb entry, but launchable from the extracted folder: %k is the
+# desktop file path, so the script runs the sshboss-gui beside it.
+{
+  grep -v -e '^Exec=' -e '^TryExec=' debian/sshboss.desktop
+  printf '%s\n' 'Exec=sh -c "d=\\$(dirname \\"\\$1\\"); shift; exec \\"\\$d/sshboss-gui\\" \\"\\$@\\"" sshboss %k %u'
+} > "$bundle/sshboss.desktop"
 install -m 0644 crates/sshboss-tauri/icons/icon.png "$bundle/sshboss.png"
 archive="$(pwd)/target/release/sshboss-debian-$version.zip"
 rm -f "$archive"
