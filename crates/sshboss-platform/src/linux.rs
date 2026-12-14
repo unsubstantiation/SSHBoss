@@ -440,7 +440,6 @@ Name=SSHBoss\n\
 Exec={exec_token}\n\
 Icon={icon_value}\n\
 Terminal=false\n\
-NoDisplay=true\n\
 StartupNotify=false\n\
 StartupWMClass={DESKTOP_APP_ID}\n"
     );
@@ -755,7 +754,7 @@ mod tests {
         );
         assert!(!data_home.join("applications/sshboss.desktop").exists());
 
-        // Portable launch with no installed `.desktop` writes the NoDisplay stub and icons.
+        // Portable launch with no installed `.desktop` writes the visible launcher stub and icons.
         sync_portable_desktop_icon_in(
             &data_home,
             std::slice::from_ref(&sys_share),
@@ -766,7 +765,7 @@ mod tests {
         );
         let stub = std::fs::read_to_string(data_home.join("applications/sshboss.desktop")).unwrap();
         assert!(stub.contains(PORTABLE_DESKTOP_MARKER));
-        assert!(stub.contains("NoDisplay=true\n"));
+        assert!(!stub.contains("NoDisplay"));
         assert!(stub.contains("StartupWMClass=sshboss\n"));
         assert!(stub.contains("Exec=\"/opt/sshboss portable/sshboss-gui\"\n"));
         assert_eq!(
