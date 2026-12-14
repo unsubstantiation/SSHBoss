@@ -49,7 +49,7 @@ test('RDP opens from the primary desktop action, renders a frame and closes its 
   assert.deepEqual(s.painted, [[1, 2, 3, 255]]);
   assert.equal(s.$('rdpViewerStatus').textContent, 'RDP desktop');
   assert.equal(s.$('rdpKeyboardBtn').hidden, false);
-  s.controller.toggleRdpKeyboard();
+  s.controller.showRdpKeyboard();
   const field = s.$('rdpSurface').querySelector('textarea');
   assert.equal(s.dom.window.document.activeElement, field);
   field.value = 'Hello'; field.dispatchEvent(new s.dom.window.InputEvent('input', {bubbles: true}));
@@ -77,7 +77,7 @@ test('the Android keyboard is not offered when the server lacks Unicode input', 
   s.$('rdpUsername').value = 'alice'; s.$('rdpPassword').value = 'private';
   await s.controller.connectBuiltinRdp(); await tick();
   assert.equal(s.$('rdpKeyboardBtn').hidden, true);
-  s.controller.toggleRdpKeyboard(); assert.equal(s.$('rdpSurface').querySelector('textarea'), null);
+  s.controller.showRdpKeyboard(); assert.equal(s.$('rdpSurface').querySelector('textarea'), null);
   s.controller.closeBuiltinRdp(); s.dom.window.close();
 });
 

@@ -50,7 +50,7 @@ export interface RemoteDesktopCoreGlobals {
     open(options: { tab: number; host: string; port: number; username: string; password: string; domain?: string; width: number; height: number; via_ssh: boolean; ca_pem?: string }): Promise<void>;
     close(): void;
     readonly supportsKeyboard: boolean;
-    toggleKeyboard(): void;
+    showKeyboard(): void;
   };
   androidDesktopViewerUri?(kind: string, endpoint: string, tunneled: boolean): string | null;
   ForegroundTransferBridge?: new () => {
@@ -222,7 +222,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     kind: string;
   } | null = null;
   let x2goViewerRun: X2GoViewerRun | null = null;
-  let rdpViewerRun: { tab: number; host: string; port: number; viaSsh: boolean; viewer: { close(): void; readonly supportsKeyboard: boolean; toggleKeyboard(): void } | null } | null = null;
+  let rdpViewerRun: { tab: number; host: string; port: number; viaSsh: boolean; viewer: { close(): void; readonly supportsKeyboard: boolean; showKeyboard(): void } | null } | null = null;
 
   function isAndroidDesktopTunnelKeepaliveRunning(): boolean {
     return !!(androidDesktopTunnelKeepalive && androidDesktopTunnelKeepalive.isRunning);
@@ -955,8 +955,8 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     closeModal('rdpViewerModal');
   }
 
-  function toggleRdpKeyboard(): void {
-    rdpViewerRun?.viewer?.toggleKeyboard();
+  function showRdpKeyboard(): void {
+    rdpViewerRun?.viewer?.showKeyboard();
   }
 
   async function connectBuiltinRdp(): Promise<void> {
@@ -1407,7 +1407,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     openBuiltinRdp,
     connectBuiltinRdp,
     closeBuiltinRdp,
-    toggleRdpKeyboard,
+    showRdpKeyboard,
     closeX2GoViewer,
     suspendX2GoViewer,
     fitX2GoViewer,

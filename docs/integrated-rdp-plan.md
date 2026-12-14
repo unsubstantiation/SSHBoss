@@ -146,6 +146,8 @@ cancellation cannot stop a newer attempt. The client briefly retries a cancel
 that overtakes open; if IPC remains unavailable, the setup deadline and late
 successful-open cleanup remain the fallback. The launcher is still unchanged.
 
+Historical prototype milestone (superseded by the current behavior below):
+
 The remote desktop dialog offers a separate **Try built-in RDP (experimental)**
 action. It prompts for per-connection credentials and an optional trusted CA,
 retains certificate and hostname verification, and leaves the original launch
@@ -162,4 +164,6 @@ Android can now request an on-screen keyboard after the first frame when the
 server advertises Unicode input. Committed IME text is sent as bounded Unicode
 key events, while editing keys use scancodes. Composition and keyboard behavior
 still require verification on physical Android devices and real RDP servers;
-unsupported servers do not expose the keyboard button.
+unsupported servers do not expose the keyboard button. Touching the remote
+surface preserves keyboard focus so users can select a field before typing;
+the keyboard can be dismissed using Android's system controls.

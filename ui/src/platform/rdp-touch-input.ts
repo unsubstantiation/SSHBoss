@@ -13,7 +13,8 @@ export class RdpTouchInput {
   private destroyed = false;
   private readonly oldTouchAction: string;
 
-  constructor(private readonly renderer: DesktopFrameRenderer, private readonly send: (event: DesktopInputEvent) => void) {
+  constructor(private readonly renderer: DesktopFrameRenderer, private readonly send: (event: DesktopInputEvent) => void,
+              private readonly keepKeyboardFocus: () => boolean = () => false) {
     this.canvas = renderer.element;
     this.view = this.canvas.ownerDocument.defaultView;
     this.oldTouchAction = this.canvas.style.touchAction;
@@ -63,8 +64,11 @@ export class RdpTouchInput {
     if (!touch) return;
     const point = this.renderer.remotePoint(touch.clientX, touch.clientY);
     if (!point) return;
-    this.canvas.focus();
-    if (this.canvas.ownerDocument.activeElement !== this.canvas) return;
+    // Keep the Android IME open while choosing a remote field or dragging.
+    if (!this.keepKeyboardFocus()) {
+      this.canvas.focus();
+      if (this.canvas.ownerDocument.activeElement !== this.canvas) return;
+    }
     this.activeId = touch.identifier;
     this.lastPoint = point;
     this.send({ type: 'button', down: true, button: 0, ...point });

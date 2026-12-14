@@ -45,9 +45,9 @@ function decodeChunk(value: unknown): Uint8Array {
 }
 
 /**
- * Experimental, opt-in service adapter. The existing external launcher does
- * not use it yet. One poll is in flight at a time and only complete, validated
- * frames reach the surface. Closing during open still closes a late session.
+ * In-app RDP service adapter. One poll is in flight at a time and only
+ * complete, validated frames reach the surface. Closing during open still
+ * closes a late session.
  */
 export class RdpServiceViewer implements RdpViewerTransport {
   private readonly viewer: RdpViewerSession;
@@ -97,7 +97,7 @@ export class RdpServiceViewer implements RdpViewerTransport {
   private opening = false;
 
   public get supportsKeyboard(): boolean { return !this.closed && this.unicodeInput; }
-  public toggleKeyboard(): void { if (this.supportsKeyboard) this.viewer.toggleKeyboard(); }
+  public showKeyboard(): void { if (this.supportsKeyboard) this.viewer.showKeyboard(); }
 
   public async sendInput(event: DesktopInputEvent): Promise<void> {
     if (this.closed || !this.generation) throw new Error('The RDP viewer is closed.');

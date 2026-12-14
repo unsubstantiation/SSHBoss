@@ -45,7 +45,7 @@ export class RdpViewerSession {
       if (!this.closed) void this.enqueue(() => this.transport.sendInput(event)).catch(() => {});
     };
     this.input = new DesktopInput(this.renderer, this.send);
-    this.touchInput = new RdpTouchInput(this.renderer, this.send);
+    this.touchInput = new RdpTouchInput(this.renderer, this.send, () => this.softKeyboard?.focused === true);
   }
 
   public get element(): HTMLCanvasElement { return this.renderer.element; }
@@ -73,10 +73,10 @@ export class RdpViewerSession {
   }
 
   /** Call from a user gesture after the server has accepted Unicode input. */
-  public toggleKeyboard(): void {
+  public showKeyboard(): void {
     if (this.closed || !this.ready) return;
     if (!this.softKeyboard) this.softKeyboard = new RdpSoftKeyboard(this.container, this.send, error => this.fail(error));
-    this.softKeyboard.toggle();
+    this.softKeyboard.show();
   }
 
   /** Serialize resizing with input so it cannot overtake already queued events. */

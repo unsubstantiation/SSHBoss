@@ -22,10 +22,12 @@ export class RdpSoftKeyboard {
     field.addEventListener('keydown', this.keyDown);
     container.appendChild(field);
   }
-  public toggle(): void {
-    if (this.destroyed) return;
-    if (this.field.ownerDocument.activeElement === this.field) this.field.blur();
-    else this.field.focus();
+  public get focused(): boolean {
+    return !this.destroyed && this.field.ownerDocument.activeElement === this.field;
+  }
+  /** Focus from a user gesture; Android's back button can dismiss the IME. */
+  public show(): void {
+    if (!this.destroyed) this.field.focus();
   }
   public destroy(): void {
     if (this.destroyed) return;

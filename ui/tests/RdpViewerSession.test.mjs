@@ -114,10 +114,10 @@ test('losing focus releases an active touch exactly once', async () => {
 
 test('software keyboard sends committed Unicode text and editing keys in order', async () => {
   const s = setup();
-  s.viewer.toggleKeyboard();
+  s.viewer.showKeyboard();
   assert.equal(s.dom.window.document.querySelector('textarea'), null);
   s.viewer.receiveFrame({sequence: 1, width: 1, height: 1, pixels: Uint8Array.of(0, 0, 0, 255)});
-  s.viewer.toggleKeyboard();
+  s.viewer.showKeyboard();
   const field = s.dom.window.document.querySelector('textarea');
   assert.equal(s.dom.window.document.activeElement, field);
   field.dispatchEvent(new s.dom.window.CompositionEvent('compositionstart'));
@@ -139,10 +139,34 @@ test('software keyboard sends committed Unicode text and editing keys in order',
 test('software keyboard bounds input without splitting Unicode pairs or partially sending controls', async () => {
   const s = setup();
   s.viewer.receiveFrame({sequence: 1, width: 1, height: 1, pixels: Uint8Array.of(0, 0, 0, 255)});
-  s.viewer.toggleKeyboard(); const field = s.dom.window.document.querySelector('textarea');
+  s.viewer.showKeyboard(); const field = s.dom.window.document.querySelector('textarea');
   field.value = 'a'.repeat(31) + '😀b'; field.dispatchEvent(new s.dom.window.InputEvent('input'));
   await tick(); assert.deepEqual(s.events.map(event => event.text), ['a'.repeat(31), '😀b']);
   field.value = 'safe\x01unsafe'; field.dispatchEvent(new s.dom.window.InputEvent('input'));
   await tick(); assert.equal(s.events.length, 2); assert.equal(s.closes, 1); assert.equal(s.errors.length, 1);
   s.dom.window.close();
+});
+
+test('touching the desktop while using the software keyboard preserves focus and sends the click', async () => {
+  const s = setup();
+  s.viewer.element.getBoundingClientRect = () => ({left: 0, top: 0, right: 10, bottom: 10, width: 10, height: 10});
+  s.viewer.receiveFrame({sequence: 1, width: 1, height: 1, pixels: Uint8Array.of(0, 0, 0, 255)});
+  s.viewer.showKeyboard();
+  const field = s.dom.window.document.querySelector('textarea');
+  const touch = type => {
+    const event = new s.dom.window.Event(type, {bubbles: true, cancelable: true});
+    Object.defineProperty(event, 'changedTouches', {value: [{identifier: 5, clientX: 5, clientY: 5}]});
+    s.viewer.element.dispatchEvent(event);
+    assert.equal(event.defaultPrevented, true);
+  };
+  touch('touchstart'); touch('touchend');
+  assert.equal(s.dom.window.document.activeElement, field);
+  field.value = 'hello'; field.dispatchEvent(new s.dom.window.InputEvent('input'));
+  await tick();
+  assert.deepEqual(s.events.map(event => [event.type, event.down, event.text]), [
+    ['button', true, undefined], ['button', false, undefined], ['text', undefined, 'hello'],
+  ]);
+  // Repeated activation is a show operation, not a focus toggle.
+  s.viewer.showKeyboard(); assert.equal(s.dom.window.document.activeElement, field);
+  s.viewer.close(); s.dom.window.close();
 });
