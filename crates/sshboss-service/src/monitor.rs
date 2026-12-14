@@ -13,10 +13,12 @@ use sshboss_platform::write_private_file_atomic;
 use sshboss_proto::ssh::SshConnection;
 use sshboss_types::{
     MonitorCpu, MonitorCpuCore, MonitorCpuThread, MonitorCustomMetric, MonitorCustomReading,
-    MonitorDisk, MonitorGpu, MonitorMemory, MonitorMetricDisplay,
+    MonitorDisk, MonitorGpu, MonitorMemory,
     MonitorMetricParse, MonitorNetwork, MonitorNetworkInterface, MonitorSample, MonitorSettings, MonitorSettingsDocument,
     MonitorSnapshot, MonitorSwap,
 };
+#[cfg(test)]
+use sshboss_types::MonitorMetricDisplay;
 use rand::RngExt;
 use serde_json::Value;
 

@@ -39,6 +39,13 @@ destination invalidates the revision; review again. Replace removes
 items present only in the destination category. An absent category is left
 alone. Close connections and finish background work before importing.
 
+The **Backup and restore** screen offers a full application export or an
+export of selected sessions and keys. Referenced credentials, matching host
+keys and transfer presets accompany selected sessions; the optional key
+checkbox also includes vault SSH keys not used by those sessions. The same
+screen reviews and restores either kind of backup. Selective export does not
+include unrelated application settings.
+
 Keep backup passwords separately and test a restore before relying on a backup.
 Full and selected key/session exports use the same encrypted category document;
 they differ in which categories and items are included. The authenticated

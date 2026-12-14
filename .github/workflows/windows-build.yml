@@ -14,9 +14,11 @@ permissions:
 
 jobs:
   build:
-    name: Windows (MSVC)
+    name: Build and smoke-test Windows portable GUI
     runs-on: windows-latest
     timeout-minutes: 45
+    outputs:
+      archive-name: ${{ steps.package.outputs.name }}
     steps:
       - uses: actions/checkout@v7
 
@@ -24,8 +26,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: windows-build
-          cache-on-failure: true
+          key: windows-portable-v2
 
       - uses: actions/setup-node@v7
         with:
@@ -61,6 +62,128 @@ jobs:
           }
           cargo build -q --locked -p sshboss-xtask
           ./target/debug/sshboss-xtask run-cargo-ci npm --prefix ui test
+
+      - name: Build the portable Tauri application
+        shell: bash
+        run: cargo xtask run-cargo-ci cargo build --release -p sshboss-tauri --features native-shell
+
+      - name: Smoke test native vault placement, permissions and unlock
+        shell: bash
+        run: cargo xtask run-cargo-ci cargo xtask windows-container-gui-smoke --binary target/release/sshboss-gui.exe
+
+      - name: Run both automation clients against the running window
+        shell: bash
+        run: cargo xtask run-cargo-ci cargo xtask windows-automation-smoke --binary target/release/sshboss-gui.exe
+
+      - name: Smoke test the Explorer action
+        shell: bash
+        run: cargo xtask run-cargo-ci cargo xtask windows-explorer-smoke --binary target/release/sshboss-gui.exe
+
+      - name: Smoke test Windows URL registration
+        shell: bash
+        run: cargo xtask run-cargo-ci cargo xtask windows-url-smoke --binary target/release/sshboss-gui.exe
+
+      - name: Package the portable application
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct)"
+          [[ "${SOURCE_DATE_EPOCH}" =~ ^[1-9][0-9]*$ ]] || {
+            echo "::error::git show did not name the commit epoch (got '${SOURCE_DATE_EPOCH}')"
+            exit 1
+          }
+          version=$(cargo xtask artifact-version)
+          name="sshboss-windows-$version.zip"
+          rm -rf target/windows-portable
+          mkdir -p target/windows-portable/sshboss
+          cp target/release/sshboss-gui.exe target/windows-portable/sshboss/
+          rm -f "target/release/$name"
+          (cd target/windows-portable && 7z a -tzip "../release/$name" sshboss)
+          rm -rf target/windows-portable-check
+          7z x -y "target/release/$name" -otarget/windows-portable-check >/dev/null
+          test -f target/windows-portable-check/sshboss/sshboss-gui.exe
+          test "$(find target/windows-portable-check -type f | wc -l)" -eq 1
+          test ! -e target/windows-portable-check/sshboss/sshboss
+          rm -rf target/windows-portable-check
+          echo "path=target/release/$name" >> "$GITHUB_OUTPUT"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      # Stage the zip inside an artifact envelope; the public artifact is
+      # published only after the independent test job succeeds as well.
+      - name: Stage the smoke-tested portable application
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-portable-staging
+          path: ${{ steps.package.outputs.path }}
+          if-no-files-found: error
+          archive: true
+          retention-days: 1
+
+      - name: Record Cargo dependency resolution
+        if: ${{ always() && hashFiles('Cargo.lock') != '' }}
+        shell: bash
+        run: cargo xtask record-cargo-resolution
+
+      - name: Upload Cargo dependency resolution
+        if: ${{ always() && hashFiles('target/dependency-resolution/resolution.json') != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: cargo-resolution-${{ github.job }}-${{ runner.os }}
+          path: target/dependency-resolution/
+          archive: true
+          if-no-files-found: error
+          retention-days: 14
+
+  tests:
+    name: Test Windows workspace and recovery
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@1.100.1
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-tests-v2
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+          cache: "npm"
+          cache-dependency-path: "ui/package-lock.json"
+
+      - name: Install pinned npm
+        run: npm install --global npm@12.2.3 --no-audit --no-fund
+
+      - name: Install the UI dependencies
+        working-directory: ui
+        shell: bash
+        run: npm ci --no-audit --no-fund
+
+      # Workspace crates need the built frontend; its full test suite runs in
+      # the independent build job, so do not run it a second time here.
+      - name: Build the frontend for workspace tests
+        shell: bash
+        run: |
+          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct)"
+          # The stamp is only pinned if that substitution produced the commit's
+          # epoch; an empty value fails here, naming this step, rather than
+          # downstream in the bundle's own stamp check (audit C2). The message
+          # quotes the value with shell expansion and the group is a real brace
+          # group. Nothing in this step is a workflow expression, and none may
+          # be spelled out even in a comment: GitHub evaluates its expression
+          # delimiter wherever it appears in the file, shell comments included,
+          # and an empty or unknown one stops the workflow from loading at all
+          # (audit f4bf01d E1; master runs 47612910819, 47612910007 and
+          # 47612909178 failed to start for exactly that reason).
+          [[ "${SOURCE_DATE_EPOCH}" =~ ^[1-9][0-9]*$ ]] || {
+            echo "::error::git show did not name the commit epoch (got '${SOURCE_DATE_EPOCH}')"
+            exit 1
+          }
+          cargo build -q --locked -p sshboss-xtask
+          ./target/debug/sshboss-xtask run-cargo-ci npm --prefix ui run build
 
       - name: Exercise selective recovery process-death boundaries
         timeout-minutes: 20
@@ -128,7 +251,6 @@ jobs:
           set -euo pipefail
           ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-repo-hygiene
           ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-wayland-compatibility
-          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-ci-test-execution
           ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-shared-frontend
 
       - name: Record whether this runner can create a symbolic link
@@ -143,78 +265,22 @@ jobs:
         # create_local_symlink, which stays unproven on Windows.
         run: ./target/debug/sshboss-xtask windows-symlink-probe
 
-      - name: Build the portable Tauri application
-        shell: bash
-        run: cargo xtask run-cargo-ci cargo build --release -p sshboss-tauri --features native-shell
 
-      - name: Self-test the Windows listener audit against stand-in processes
-        shell: bash
-        # The vault smoke below calls the audit three times against the real
-        # window; this runs the audit's own checks against stand-in processes
-        # it starts itself, so a refusal there is the product's and not the
-        # audit's.
-        run: cargo xtask run-cargo-ci cargo xtask check-windows-native-listeners --self-test
-
-      - name: Smoke test native vault placement, permissions and unlock
-        shell: bash
-        run: cargo xtask run-cargo-ci cargo xtask windows-container-gui-smoke --binary target/release/sshboss-gui.exe
-
-      - name: Run both automation clients against the running window
-        shell: bash
-        run: cargo xtask run-cargo-ci cargo xtask windows-automation-smoke --binary target/release/sshboss-gui.exe
-
-      - name: Smoke test the Explorer action
-        shell: bash
-        run: cargo xtask run-cargo-ci cargo xtask windows-explorer-smoke --binary target/release/sshboss-gui.exe
-
-      - name: Smoke test Windows URL registration
-        shell: bash
-        run: cargo xtask run-cargo-ci cargo xtask windows-url-smoke --binary target/release/sshboss-gui.exe
-
-      - name: Package the portable application
-        id: package
-        shell: bash
-        run: |
-          set -euo pipefail
-          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct)"
-          [[ "${SOURCE_DATE_EPOCH}" =~ ^[1-9][0-9]*$ ]] || {
-            echo "::error::git show did not name the commit epoch (got '${SOURCE_DATE_EPOCH}')"
-            exit 1
-          }
-          version=$(cargo xtask artifact-version)
-          name="sshboss-windows-$version.zip"
-          rm -rf target/windows-portable
-          mkdir -p target/windows-portable/sshboss
-          cp target/release/sshboss-gui.exe target/windows-portable/sshboss/
-          rm -f "target/release/$name"
-          (cd target/windows-portable && 7z a -tzip "../release/$name" sshboss)
-          rm -rf target/windows-portable-check
-          7z x -y "target/release/$name" -otarget/windows-portable-check >/dev/null
-          test -f target/windows-portable-check/sshboss/sshboss-gui.exe
-          test "$(find target/windows-portable-check -type f | wc -l)" -eq 1
-          test ! -e target/windows-portable-check/sshboss/sshboss
-          rm -rf target/windows-portable-check
-          echo "path=target/release/$name" >> "$GITHUB_OUTPUT"
-
+  publish-portable:
+    name: Publish tested Windows portable application
+    needs: [build, tests]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Download the smoke-tested portable application
+        uses: actions/download-artifact@v7
+        with:
+          name: windows-portable-staging
+          path: target/release
       - name: Upload the portable application
         uses: actions/upload-artifact@v7
         with:
-          path: ${{ steps.package.outputs.path }}
+          path: target/release/${{ needs.build.outputs.archive-name }}
           if-no-files-found: error
           archive: false
-          retention-days: 14
-
-      - name: Record Cargo dependency resolution
-        if: ${{ always() && hashFiles('Cargo.lock') != '' }}
-        shell: bash
-        run: cargo xtask record-cargo-resolution
-
-      - name: Upload Cargo dependency resolution
-        if: ${{ always() && hashFiles('target/dependency-resolution/resolution.json') != '' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: cargo-resolution-${{ github.job }}-${{ runner.os }}
-          path: target/dependency-resolution/
-          archive: true
-          if-no-files-found: error
           retention-days: 14

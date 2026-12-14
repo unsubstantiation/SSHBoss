@@ -503,8 +503,9 @@ pub trait SecretVault: Send + Sync {
     /// `incoming` is private decrypted document data and must never be sent to
     /// an untrusted client; `choices` is a JSON category-choice map. A false
     /// return means unsupported, not permission for an unsafe fallback. The
-    /// caller excludes configuration activity, and must lock/reload the vault
-    /// if publication returns an uncertain error.
+    /// caller excludes configuration activity. A backend must invalidate its
+    /// unlocked session if publication may have occurred but durability could
+    /// not be confirmed; callers must inspect after an error before retrying.
     fn publish_portable_restore(&self, _config_dir: &Path, _incoming: &[u8], _revision: &str, _choices: &[u8]) -> Result<bool, PlatformError> { Ok(false) }
     /// Reject export destinations that would overwrite live container state or its lock.
     fn validate_container_export_destination(&self, _path: &Path) -> Result<(), PlatformError> { Ok(()) }

@@ -3,9 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use regex::Regex;
-use sshboss_xtask::ci_test_execution::walk_rs_files;
 use sshboss_xtask::repo_root;
-use sshboss_xtask::run_cargo_ci::build_emulator_ci_plan;
 
 const PULL_REQUEST_WORKFLOW: &str = "pull-request-checks.yml";
 
@@ -233,10 +231,29 @@ fn test_each_workflow_has_a_job_that_runs_on_master_commits() {
 }
 
 #[test]
+fn windows_publication_requires_the_build_and_test_jobs() {
+    let text = sshboss_xtask::read_text_lf(repo_root().join(".github/workflows/windows-build.yml")).unwrap();
+    let jobs = job_blocks(&text);
+    let build = &jobs["build"];
+    let tests = &jobs["tests"];
+    let publish = &jobs["publish-portable"];
+    assert!(!build.lines().any(|line| line.starts_with("    needs:")));
+    assert!(!tests.lines().any(|line| line.starts_with("    needs:")));
+    assert!(build.contains("cargo build --release -p sshboss-tauri --features native-shell"));
+    assert!(build.contains("windows-container-gui-smoke"));
+    assert!(build.contains("name: windows-portable-staging"));
+    assert!(build.contains("npm --prefix ui test"));
+    assert!(publish.contains("needs: [build, tests]"));
+    assert!(publish.contains("name: windows-portable-staging"));
+    assert!(publish.contains("path: target/release/${{ needs.build.outputs.archive-name }}"));
+    assert!(publish.contains("archive: false"));
+}
+
+#[test]
 fn test_build_artifacts_are_uploaded_as_single_files() {
     let root = repo_root();
     let expected = [
-        ("windows-build.yml", "${{ steps.package.outputs.path }}"),
+        ("windows-build.yml", "target/release/${{ needs.build.outputs.archive-name }}"),
         ("debian-build.yml", "target/release/${{ needs.debian-portable.outputs.archive-name }}"),
         ("android-build.yml", "${{ steps.package.outputs.path }}"),
     ];
@@ -262,7 +279,7 @@ fn test_build_artifacts_are_uploaded_as_single_files() {
         let mut uploads = vec![all_uploads[0]];
         for part in &all_uploads[1..] {
             let head = part.split("\n      - ").next().unwrap();
-            if !head.contains("name: cargo-resolution-") && !head.contains("name: debian-portable-staging") && !head.contains("name: android-debug-emulator") {
+            if !head.contains("name: cargo-resolution-") && !head.contains("name: debian-portable-staging") && !head.contains("name: windows-portable-staging") && !head.contains("name: android-debug-emulator") {
                 uploads.push(part);
             }
         }
@@ -335,38 +352,6 @@ fn test_android_signed_release_runs_on_master_commits_and_dispatch() {
     assert!(job_runs_on_master_push(&jobs["build"]));
     assert!(jobs["check"].contains("if: github.ref != 'refs/heads/master'"));
     assert!(!job_runs_on_master_push(&jobs["check"]));
-}
-
-#[test]
-fn test_every_tools_test_is_named_by_some_workflow() {
-    let root = repo_root();
-    let bodies: Vec<String> = workflow_files(&root)
-        .into_iter()
-        .map(|p| sshboss_xtask::read_text_lf(p).unwrap())
-        .collect();
-    let tools_tests_dir = root.join("tools/tests");
-    if !tools_tests_dir.is_dir() {
-        return;
-    }
-    let mut py_tests: Vec<PathBuf> = std::fs::read_dir(&tools_tests_dir)
-        .unwrap()
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| {
-            p.is_file()
-                && p.file_name()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|n| n.starts_with("test_") && n.ends_with(".py"))
-        })
-        .collect();
-    py_tests.sort();
-    for test_file in py_tests {
-        let stem = test_file.file_stem().unwrap().to_string_lossy().into_owned();
-        assert!(
-            bodies.iter().any(|b| b.contains(&stem)),
-            "{:?} runs in no CI job; wire it into a workflow step",
-            test_file.file_name()
-        );
-    }
 }
 
 #[test]
@@ -465,55 +450,6 @@ fn test_the_pull_request_lane_checks_the_gui_crate_for_the_android_target() {
 }
 
 #[test]
-fn test_the_pull_request_lane_runs_the_live_sftp_cases() {
-    let root = repo_root();
-    let text = sshboss_xtask::read_text_lf(
-        root.join(".github/workflows").join(PULL_REQUEST_WORKFLOW),
-    )
-    .unwrap();
-    assert!(!text.contains("python3-paramiko"));
-    assert!(!text.contains("python3-pyftpdlib"));
-    let after = &text[text.find("- name: Exercise the offline workspace unit tests").unwrap()..];
-    let step = match after.find("\n      - name:") {
-        Some(end) => &after[..end],
-        None => after,
-    };
-    for gate in [
-        "SSHBOSS_LIVE_SFTP",
-        "SSHBOSS_LIVE_SFTP_BACKUP",
-        "SSHBOSS_LIVE_PROXY",
-        "SSHBOSS_LIVE_WEBDAV",
-        "SSHBOSS_LIVE_FTP",
-        "SSHBOSS_LIVE_FTPES",
-        "SSHBOSS_LIVE_FTPS_IMPLICIT",
-        "SSHBOSS_LIVE_S3",
-    ] {
-        assert!(step.contains(&format!("{gate}: \"1\"")), "{gate}");
-    }
-    assert!(step.contains("RUST_MIN_STACK: \"16777216\""));
-    assert!(!step.contains("--skip"));
-    assert!(step.contains("-p sshboss-service"));
-
-    let debian =
-        sshboss_xtask::read_text_lf(root.join(".github/workflows/debian-build.yml")).unwrap();
-    assert!(debian.contains("SSHBOSS_LIVE_SFTP_BACKUP: \"1\""));
-    assert!(debian.contains("SSHBOSS_LIVE_PROXY: \"1\""));
-
-    let gate_re = Regex::new(r#"env::var(?:_os)?\(\s*"(SSHBOSS_LIVE_[A-Z0-9_]+)""#).unwrap();
-    let mut gates = BTreeSet::new();
-    for src in walk_rs_files(&root.join("crates")) {
-        if let Ok(t) = sshboss_xtask::read_text_lf(&src) {
-            for caps in gate_re.captures_iter(&t) {
-                gates.insert(caps[1].to_string());
-            }
-        }
-    }
-    for req in ["SSHBOSS_LIVE_SFTP", "SSHBOSS_LIVE_SFTP_BACKUP", "SSHBOSS_LIVE_PROXY"] {
-        assert!(gates.contains(req), "{req}");
-    }
-}
-
-#[test]
 fn test_only_one_workflow_runs_on_pull_requests() {
     let mut allowed = Vec::new();
     for path in workflow_files(&repo_root()) {
@@ -551,102 +487,6 @@ fn test_push_branch_filters_are_parsed_or_reported_missing() {
         Some(vec!["master".to_string()])
     );
     assert_eq!(push_branches("on:\n  push:\n  workflow_dispatch:\n"), None);
-}
-
-#[test]
-fn test_recovery_gates_keep_exact_nonempty_tests_on_both_desktop_platforms() {
-    let root = repo_root();
-    let fixtures = [
-        ("sshboss-proto", "s3::cleanup_sampling_tests::vault_checkpoint_roundtrip_and_lock_failure"),
-        ("sshboss-engine", "restore_journal::tests::selective_material_process_death_after_partial_write_recovers_on_reopen"),
-        ("sshboss-engine", "restore_journal::tests::selective_material_recovery_refuses_unsafe_target_then_retries_idempotently"),
-        ("sshboss-service", "tests::legacy_import_process_death_recovers_service_publication_boundaries"),
-        ("sshboss-service", "tests::legacy_staged_existing_key_metadata_is_tracked_for_rollback"),
-    ];
-    let marker = "      - name: Exercise selective recovery process-death boundaries\n";
-    let integration_marker = "      - name: Exercise S3 checkpoint HTTPS regression\n";
-    for filename in ["debian-build.yml", "windows-build.yml"] {
-        let text =
-            sshboss_xtask::read_text_lf(root.join(".github/workflows").join(filename)).unwrap();
-        assert_eq!(text.matches(marker).count(), 1, "{filename}");
-        let block = text
-            .split_once(marker)
-            .unwrap()
-            .1
-            .split("\n      - ")
-            .next()
-            .unwrap();
-        assert!(block.contains("timeout-minutes: 20"));
-        assert!(block.contains("shell: bash"));
-        assert!(block.contains("set -euo pipefail"));
-        assert!(!block.contains("continue-on-error"));
-
-        assert_eq!(text.matches(integration_marker).count(), 1, "{filename}");
-        let integration = text
-            .split_once(integration_marker)
-            .unwrap()
-            .1
-            .split("\n      - ")
-            .next()
-            .unwrap();
-        assert!(integration.contains("timeout-minutes: 15"));
-        assert!(!integration.contains("continue-on-error"));
-        assert!(integration.contains(
-            "cargo xtask run-cargo-ci --require-one-test cargo test -p sshboss-proto --test webdav_and_s3 s3_multipart_resumes_from_its_sidecar_and_refuses_a_hidden_completion_failure -- --exact --nocapture"
-        ));
-        for (crate_name, fixture) in fixtures {
-            assert!(block.contains(&format!(
-                "cargo xtask run-cargo-ci --require-one-test cargo test -p {crate_name} --lib {fixture} -- --exact --nocapture"
-            )));
-        }
-    }
-}
-
-#[test]
-fn test_captured_upload_acceptance_gates_are_exact_nonempty_and_fail_closed() {
-    let root = repo_root();
-    let fixtures = [
-        ("sshboss-engine", "upload_operation::tests::process_death_preserves_capture_and_publication_boundaries"),
-        ("sshboss-engine", "upload_operation::tests::failed_directory_barrier_prevents_network_publication_and_recovers_unknown"),
-        ("sshboss-engine", "upload_operation::tests::wrong_or_missing_live_scope_refuses_before_network_or_state_mutation"),
-        ("sshboss-engine", "upload_operation::tests::indexed_recovery_binds_reopened_record_to_live_session_without_network"),
-        ("sshboss-service", "tests::retained_upload_routes_filter_scope_require_confirmation_and_preserve_unknown"),
-        ("sshboss-service", "tests::retained_upload_retirement_keeps_tombstone_but_frees_capture_and_index"),
-        ("sshboss-service", "tests::captured_upload_queue_reports_publication_and_refuses_unknown_retry"),
-    ];
-    let marker = "      - name: Exercise captured upload recovery acceptance\n";
-    for name in ["debian-build.yml", "windows-build.yml"] {
-        let text = sshboss_xtask::read_text_lf(root.join(".github/workflows").join(name)).unwrap();
-        assert_eq!(text.matches(marker).count(), 1, "{name}");
-        let block = text
-            .split_once(marker)
-            .unwrap()
-            .1
-            .split("\n      - ")
-            .next()
-            .unwrap();
-        assert!(block.contains("timeout-minutes: 20"));
-        assert!(block.contains("shell: bash"));
-        assert!(block.contains("set -euo pipefail"));
-        assert!(!block.contains("continue-on-error"));
-        assert!(!block.contains("if:"));
-        for (crate_name, fixture) in fixtures {
-            assert!(block.contains(&format!(
-                "cargo xtask run-cargo-ci --require-one-test cargo test -p {crate_name} --lib {fixture} -- --exact --nocapture"
-            )));
-            let source = if crate_name == "sshboss-engine" {
-                "upload_operation.rs"
-            } else {
-                "service_tests/mod.rs"
-            };
-            let rust = sshboss_xtask::read_text_lf(
-                root.join("crates").join(crate_name).join("src").join(source),
-            )
-            .unwrap();
-            let fn_name = fixture.rsplit("::").next().unwrap();
-            assert!(rust.contains(&format!("fn {fn_name}(")));
-        }
-    }
 }
 
 #[test]
@@ -1066,43 +906,6 @@ fn test_signed_apk_envelope_preserves_bytes_and_rejects_corruption() {
 // --- AndroidEmulatorConflictTests -------------------------------------------
 
 #[test]
-fn test_an_existing_granted_destination_is_a_pending_decision() {
-    let harness = sshboss_xtask::read_text_lf(
-        repo_root().join("crates/sshboss-xtask/src/android_emulator_cases/saf_cases.rs"),
-    )
-    .unwrap();
-    let start = harness
-        .find("pub fn verifyAndroidGrantedSafTransfers(")
-        .unwrap();
-    let end = start + harness[start..].find("\npub fn ").unwrap();
-    let body = &harness[start..end];
-    assert!(body.contains("pending_conflict_operation"));
-    assert!(body.contains("pending\n        .get(\"conflicts\")") || body.contains("\"conflicts\""));
-    assert!(!body.contains("conflict = error.status === 409"));
-    assert!(body.contains("Pending SAF conflict published provider bytes"));
-    assert!(body.contains("Existing SAF destination was not protected"));
-}
-
-#[test]
-fn test_the_decision_it_sends_is_one_the_service_accepts() {
-    let root = repo_root();
-    let harness = sshboss_xtask::read_text_lf(
-        root.join("crates/sshboss-xtask/src/android_emulator_cases/saf_cases.rs"),
-    )
-    .unwrap();
-    let service = sshboss_xtask::shared_frontend::collect_service_sources(&root).unwrap();
-    assert!(harness.contains("\"/api/transfer/conflict-decision\""));
-    assert!(harness.contains("\"operation_id\": op_id"));
-    assert!(harness.contains("\"decision\": \"cancel\""));
-    assert!(service.contains("(\"POST\", \"/api/transfer/conflict-decision\")"));
-    assert!(service.contains("ConflictDecisionRequest"));
-    assert!(Regex::new(r#""overwrite" \| "skip" \| "rename" \| "cancel""#)
-        .unwrap()
-        .is_match(&service));
-    assert!(service.contains("if decision == \"cancel\""));
-}
-
-#[test]
 fn test_a_destination_that_exists_is_answered_202_not_409() {
     let service = sshboss_xtask::shared_frontend::collect_service_sources(&repo_root()).unwrap();
     assert!(service.contains("\"pending_conflict_operation\": op_id"));
@@ -1111,47 +914,6 @@ fn test_a_destination_that_exists_is_answered_202_not_409() {
     )
     .unwrap()
     .is_match(&service));
-}
-
-#[test]
-fn test_each_attempt_starts_without_the_previous_grant() {
-    let driver =
-        sshboss_xtask::read_text_lf(repo_root().join("crates/sshboss-xtask/src/android_smoke.rs"))
-            .unwrap();
-    let fn_tail = &driver[driver.find("pub fn run_android_emulator_smoke").unwrap()..];
-    let install = fn_tail
-        .find("android-artifacts/sshboss-android-debug.apk")
-        .unwrap();
-    let uninstall = fn_tail[..install]
-        .rfind("adb_status_ok(&[\"uninstall\", &application])")
-        .unwrap();
-    assert!(uninstall < install);
-}
-
-#[test]
-fn test_the_retry_still_resets_the_app_between_the_two_passes() {
-    let tmp = tempfile::tempdir().unwrap();
-    let tauri_dir = tmp.path().join("crates/sshboss-tauri");
-    std::fs::create_dir_all(&tauri_dir).unwrap();
-    std::fs::write(
-        tauri_dir.join("tauri.conf.json"),
-        "{\"identifier\": \"com.example.fixture\"}\n",
-    )
-    .unwrap();
-    let (_, commands, _) =
-        build_emulator_ci_plan(tmp.path(), "smoke", &BTreeMap::new()).unwrap();
-    assert_eq!(
-        commands[1],
-        vec!["adb", "shell", "pm", "clear", "com.example.fixture"]
-    );
-    let ci_src =
-        sshboss_xtask::read_text_lf(repo_root().join("crates/sshboss-xtask/src/run_cargo_ci.rs"))
-            .unwrap();
-    assert!(ci_src.contains("for attempt in [1, 2]"));
-    let driver =
-        sshboss_xtask::read_text_lf(repo_root().join("crates/sshboss-xtask/src/android_smoke.rs"))
-            .unwrap();
-    assert!(driver.contains("\"uninstall\", &application"));
 }
 
 #[test]

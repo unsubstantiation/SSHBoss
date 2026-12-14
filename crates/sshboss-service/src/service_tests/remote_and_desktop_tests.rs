@@ -564,6 +564,17 @@ async fn full_restore_waits_for_an_inflight_configuration_operation() {
     assert_eq!(exported.status, 200);
     let encoded = exported.payload["data_base64"].as_str().unwrap().to_string();
 
+    let review = service.dispatch(ApiEnvelope {
+        method: "POST".into(), path: "/api/backup/review".into(),
+        body: json!({"password": "independent backup password", "data_base64": encoded}),
+    });
+    assert_eq!(review.status, 200, "{}", review.payload);
+    let mut choices = serde_json::Map::new();
+    for category in review.payload["categories"].as_array().unwrap() {
+        if category["included"] == true {
+            choices.insert(category["name"].as_str().unwrap().into(), json!({"action":"replace"}));
+        }
+    }
     let reader = service.begin_config_activity().unwrap();
     let request = ApiEnvelope {
         method: "POST".into(),
@@ -571,7 +582,8 @@ async fn full_restore_waits_for_an_inflight_configuration_operation() {
         body: json!({
             "password": "independent backup password",
             "data_base64": encoded,
-            "confirm_replace": true,
+            "revision": review.payload["revision"],
+            "choices": choices,
         }),
     };
     let mut restore = Box::pin(service.dispatch_async(request));

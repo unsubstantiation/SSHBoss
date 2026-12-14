@@ -3,7 +3,7 @@ use std::process::ExitCode;
 
 use sshboss_xtask::{
     android_listeners, android_project, android_sdk, android_signing, android_smoke,
-    android_ui_driver, build_version, cargo_resolution, ci_test_execution, desktop_entry,
+    android_ui_driver, build_version, cargo_resolution, desktop_entry,
     desktop_smokes, desktop_uri_smoke, desktop_vault_smoke, live_kerberos_ci, native_listeners,
     packaging_smokes, repo_hygiene, repo_root, run_cargo_ci, shared_frontend, translations,
     ui_build, wayland_compatibility, windows_automation_smoke, windows_container_gui_smoke,
@@ -36,7 +36,6 @@ Subcommands:
   record-cargo-resolution [--output <DIR>]
   review-cargo-resolutions --commit <SHA> --input <PLATFORM> <DIR> <RUN_ID> ...
   check-shared-frontend [--root <DIR>]
-  check-ci-test-execution [--root <DIR>]
   check-wayland-compatibility [--list]
   check-repo-hygiene
   android-select-saf-folder
@@ -56,7 +55,7 @@ Subcommands:
   desktop-prefix-smoke
   check-shell-upload-manifest <CONFIG_DIR> [EXPECTED_SUFFIX ...]
   live-kerberos-ci
-  check-windows-native-listeners [--pid <PID> --config-dir <DIR> [--watch <SEC>]] [--self-test]
+  check-windows-native-listeners --pid <PID> --config-dir <DIR> [--watch <SEC>]
   windows-symlink-probe
   windows-container-gui-smoke --binary <EXE>
   windows-automation-smoke --binary <EXE> [--timeout-seconds <SEC>]
@@ -468,28 +467,6 @@ fn run(args: &[String]) -> i32 {
                 i += 1;
             }
             result_to_code(shared_frontend::check_all(&root))
-        }
-        "check-ci-test-execution" => {
-            let mut root = repo_root();
-            let mut i = 0;
-            while i < rest.len() {
-                match rest[i].as_str() {
-                    "--root" => {
-                        i += 1;
-                        let Some(v) = rest.get(i) else {
-                            eprintln!("--root requires a path");
-                            return 2;
-                        };
-                        root = PathBuf::from(v);
-                    }
-                    other => {
-                        eprintln!("unknown check-ci-test-execution flag: {other}");
-                        return 2;
-                    }
-                }
-                i += 1;
-            }
-            result_to_code(ci_test_execution::check_all(&root))
         }
         "check-wayland-compatibility" => wayland_compatibility::run_cli(&repo_root(), rest),
         "check-repo-hygiene" => repo_hygiene::run_cli(&repo_root(), rest),

@@ -859,10 +859,7 @@ pub fn publish_reviewed_portable_document(
         match vault.publish_portable_restore(config_dir, &incoming, &decisions.revision, &choices) {
             Ok(true) => Ok(()),
             Ok(false) => Err("Portable restore is unavailable.".into()),
-            Err(error) => {
-                let _ = vault.lock();
-                Err(format!("Restore could not be confirmed: {error}. The vault was locked; unlock and inspect it before retrying."))
-            }
+            Err(error) => Err(format!("Restore failed or could not be confirmed: {error}. Unlock and inspect the vault before retrying."))
         }
     } else {
         publish_resolved_core_legacy(config_dir, &current, &resolved, vault, lock)

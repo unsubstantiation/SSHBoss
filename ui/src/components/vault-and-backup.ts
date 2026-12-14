@@ -19,7 +19,7 @@ export interface VaultBackupElementLike {
 export interface VaultBackupDeps {
   $(id: string): VaultBackupElementLike | null;
   t(key: string, params?: Record<string, unknown>): string;
-  state: { local?: { path?: string }; remote?: { path?: string } };
+  state: { local?: { path?: string }; remote?: { path?: string }; sessions?: { name: string }[] };
   openModal(id: string): void;
   closeModal(id: string): void;
   apiPost<T = Record<string, unknown>>(path: string, body?: Record<string, unknown>): Promise<T>;
@@ -206,7 +206,53 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
     return fullReview;
   }
 
+  let selectionGeneration = 0;
+  let selectionReady = false;
+
+  async function backupScopeChanged(): Promise<void> {
+    const d = getDoc();
+    const scope = d.getElementById('backupScope') as HTMLSelectElement | null;
+    const panel = d.getElementById('backupSelection');
+    const list = d.getElementById('backupSessionList');
+    const status = $('fullBackupStatus');
+    const generation = ++selectionGeneration;
+    selectionReady = false;
+    if (panel) panel.hidden = scope?.value !== 'selected';
+    if (list) list.replaceChildren();
+    if (status) status.textContent = '';
+    if (scope?.value !== 'selected' || !list) return;
+    if (status) status.textContent = t('Loading sessions…');
+    try {
+      await loadSessions();
+      if (generation !== selectionGeneration) return;
+      for (const site of state.sessions || []) {
+        const label = d.createElement('label');
+        label.className = 'site-item';
+        const box = d.createElement('input');
+        box.type = 'checkbox';
+        box.checked = true;
+        box.dataset.name = site.name;
+        label.appendChild(box);
+        const name = d.createElement('span');
+        name.textContent = site.name;
+        label.appendChild(name);
+        list.appendChild(label);
+      }
+      if (!list.childElementCount) list.textContent = t('There are no saved sessions to export.');
+      selectionReady = true;
+      if (status) status.textContent = '';
+    } catch (error) {
+      if (generation === selectionGeneration && status) status.textContent = error instanceof Error ? error.message : String(error);
+    }
+  }
+
+  function setBackupSessionSelection(checked: boolean): void {
+    getDoc().querySelectorAll<HTMLInputElement>('#backupSessionList input[type="checkbox"]').forEach(box => { box.checked = checked; });
+  }
+
   function closeFullBackup(): void {
+    selectionGeneration++;
+    selectionReady = false;
     fullReview?.clear();
     const pw = $('fullBackupPassword');
     const cf = $('fullBackupConfirm');
@@ -231,6 +277,11 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
     if (fl) fl.value = '';
     if (rp) rp.checked = false;
     if (st) st.textContent = '';
+    const scope = getDoc().getElementById('backupScope') as HTMLSelectElement | null;
+    const keys = getDoc().getElementById('backupIncludeKeys') as HTMLInputElement | null;
+    if (scope) scope.value = 'full';
+    if (keys) keys.checked = true;
+    void backupScopeChanged();
     openModal('fullBackupModal');
   }
 
@@ -305,6 +356,18 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
       if (status) status.textContent = t('The backup passwords do not match.');
       return;
     }
+    const scope = getDoc().getElementById('backupScope') as HTMLSelectElement | null;
+    const selected = scope?.value === 'selected';
+    const names = Array.from(getDoc().querySelectorAll<HTMLInputElement>('#backupSessionList input[type="checkbox"]:checked')).map(box => box.dataset.name || '');
+    const includeKeys = (getDoc().getElementById('backupIncludeKeys') as HTMLInputElement | null)?.checked ?? false;
+    if (selected && !selectionReady) {
+      if (status) status.textContent = t('Wait for sessions to load before exporting.');
+      return;
+    }
+    if (selected && !names.length && !includeKeys) {
+      if (status) status.textContent = t('Select at least one session or include saved vault keys.');
+      return;
+    }
     const exportBtn = $('fullBackupExport');
     if (exportBtn) exportBtn.disabled = true;
     if (status) status.textContent = t('Exporting…');
@@ -312,6 +375,7 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
       const data = await apiPost<BackupApiResponse>('/api/backup/portable-export', {
         password,
         save_dir: (state.local && state.local.path) || '',
+        ...(selected ? { selective: true, sessions: names, include_vault_keys: includeKeys } : {}),
       });
       if (!data || !data.success) {
         if (status) status.textContent = (data && data.error ? String(data.error) : '') || t('Export failed');
@@ -361,5 +425,7 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
     reviewFullBackup,
     fullBackupFileChanged,
     exportFullBackup,
+    backupScopeChanged,
+    setBackupSessionSelection,
   };
 }
