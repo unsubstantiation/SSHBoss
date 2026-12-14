@@ -1274,6 +1274,7 @@
     "Installer target:": "Installationsziel:",
     "Installing a key needs an SSH, SFTP or SCP session.": "Zum Installieren eines Schlüssels ist eine SSH-, SFTP- oder SCP-Sitzung nötig.",
     "Installing…": "Wird installiert…",
+    "Interface scale": "Oberflächenskalierung",
     "International AltGr third-level symbols, dead keys, and multi-key IME compositions are passed directly as UTF-8 text without triggering control chords.": "Internationale AltGr-Drittbelegungssymbole, Tottasten und mehrteilige IME-Eingaben werden direkt als UTF-8-Text übergeben, ohne Steuerkombinationen auszulösen.",
     "Invalid backup file encoding.": "Ungültige Kodierung der Sicherungsdatei.",
     "Invalid modification timestamp.": "Ungültiger Änderungszeitstempel.",
