@@ -752,3 +752,289 @@ Rust (review-only in this environment):
   `SystemTime`/`UNIX_EPOCH` user had those imports trimmed in the same
   edit. Run the workspace Rust test suite in CI or on a toolchain-equipped
   host before merging.
+
+---
+
+# Follow-up audit: remaining duplicate helpers in Rust crates and the UI bundle (2026-12-15)
+
+Scope: a structural duplication pass over the whole workspace after the passes
+above. Every `fn` body in `crates/**/*.rs` was parsed with a Rust grammar and
+compared (exact and identifier-blinded) to find functions that share a body,
+then each candidate was read in context (callers, wording of error strings,
+test assertions) before being accepted or left local. The frontend was
+re-checked for repeated DOM-selection snippets that earlier passes did not
+cover. No Rust compiler was available in this environment; Rust findings are
+source-review results verified by re-parsing and exhaustive grep, not by a
+build.
+
+## Findings
+
+### Medium: date conversion duplicated between platform, proto, engine and test-support
+
+`civil_from_days` (days since the Unix epoch to a civil `(year, month, day)`)
+exists in four crates: `sshboss-platform::terminal` (private), `sshboss-proto`'s
+listing formatter (`pub`), `sshboss-engine`'s offline OTP vault (private), and
+`sshboss-test-support`'s HTTP/1 date helper (same algorithm with an `i64`
+return). The platform copy is the lowest common dependency of the other three,
+so it becomes the canonical function and the other three adopt it.
+
+### Medium: FTP and SFTP conditional downloads repeat the same flow
+
+`download_if_match` in the FTP and SFTP clients has the same stat/download/stat
+body; only the scheme prefix and the protocol name inside the error strings
+differ, and `parse_identity_etag` already takes both as parameters. The shared
+flow moves next to `parse_identity_etag` in `sshboss-proto`'s internal
+`identity` module; `verify_prefix_if_match`, whose FTP and SFTP variants
+genuinely differ, stays per-protocol.
+
+### Medium: three wildcard matchers with two behaviours
+
+`sshboss-engine::lib` has a private byte-wise case-insensitive `glob_match`
+backing `filemask_matches`; `filemask` exposes `matches_wildcard` (character
+based, Unicode case-folding optional); `importers` has a third, case-sensitive
+character matcher `simple_glob_matches`. The importer's matcher matches
+`matches_wildcard`'s case-sensitive mode and is routed to it, so import
+filters and command masks share one matcher. The byte-lowered host-mask matcher
+is a different contract (ASCII bytes, `*`/`?` only) and stays in `engine/lib.rs`.
+
+### Medium: three boolean-token parsers in engine and proto
+
+`url_and_raw.rs`'s `parse_zero_one` (`0`/`1`), `connect.rs`'s `remote_dns`,
+`session_store.rs`'s strict INI toggle, `script`'s raw-transfer boolean parser
+and the remote-desktop option parser each accept a slightly different token
+set with the caller's own default and message. The token sets are shared data:
+they move to `sshboss-types` as `pub` predicates, and each caller keeps its
+default, its trimming and its error strings.
+
+### Medium: protocol-scheme predicates repeated across engine files
+
+`is_ssh_scheme`, `is_ftp_scheme`, `is_webdav_scheme` and `is_desktop_scheme`
+are free functions in `url_and_raw.rs` and are redefined in `transfer.rs` and
+`raw_settings.rs`; none has a caller outside `sshboss-engine`. `ProtocolScheme`
+already carries predicates (`is_remote_desktop`, `desktop_over_ssh`), so these
+become inherent methods on it and the engine copies are deleted.
+
+### Medium: resolved-backup category list written three times
+
+`backup.rs` (`SUPPORTED`), `container_credentials.rs` (`SUPPORTED`) and
+`portable_backup_document.rs` (`CATEGORIES`) each list the same seventeen
+resolved-backup categories. `portable_backup_document.rs` is the owner of the
+portable document schema, so it publishes the one list the other two import.
+
+### Low: shared 10-character permission formatter outer wrapper
+
+`filemask.rs`'s `format_permissions_10` and `format_permissions_9`, and
+`proto`'s `permissions_string` each render a mode string; the 10-character
+form takes the file-type character from the entry. Only the 9-character body
+is shared between engine and proto where both reach it; the prototypes stay
+where they are.
+
+### Low: `RemoteSession` boilerplate repeated by the protocol clients
+
+The SCP/SFTP/WebDAV/FTP/S3 session impls repeat the same small bodies:
+`close` delegating to `tunnel::close_jump` / `close_relay_and_jump`,
+`checksum` calling `sftp::checksum_by_download`, the FTP/WebDAV `symlink`
+refusal, and the SCP/SFTP `observed_host_key`. These are one-line delegations
+to shared `pub(crate)` helpers in `sshboss-proto`; FTP's `close` still sends
+`QUIT` before tear-down and keeps its own body.
+
+### Low: custom-command template parsing split between `commander_logic` and `ops`
+
+`ops.rs` carries tuple-returning copies of the `!?prompt?default!` scanner
+(`names_single_operand`, `names_group_operand`, `template_names_a_file`) while
+`commander_logic.rs` already owns the structure-aware version
+(`CustomTemplate`, `custom_template_names_file`, `extract_custom_command_prompts`,
+`preview_custom_command_text`). `ops`'s public entry points keep their
+signatures and delegate to `commander_logic`.
+
+### Low: xtask smoke helpers and hash helpers
+
+`ui_build.rs` and `cargo_resolution.rs` each carry an identical `sha256_hex`;
+`android_smoke.rs` has `sha256_hex_file`; `shared_frontend.rs` and
+`translations.rs` each walk `.rs` files (`collect_rs_files`, one fallible); the
+lock-holding probes are copied across three smoke modules, and `tail_lines` is
+identical in `desktop_smokes.rs` and `live_kerberos_ci.rs`. They move to
+`smoke_support` (or the existing hash helper) and the local copies are
+deleted.
+
+### Low: INI value escaping duplicated in two engine modules
+
+`session_store.rs` and `sync_planner.rs` each escape INI state values the same
+way; the unescapers differ (the planner's drops unknown backslashes and keeps
+a trailing one), so only the escaper is shared.
+
+### Low: SFTP status packets duplicated in test-support
+
+`sshboss-test-support`'s library helper and its filesystem SFTP server each
+build the `SSH_FXP_STATUS` packet by hand from the same four fields.
+
+### Low: two per-DOM checked-box idioms in the UI bundle
+
+The key-session controller and the vault/backup controller each repeat the
+same two-line "read checked checkboxes / set a list of checkboxes" idiom; a
+shared helper in `ui/src/platform/html.ts` serves both.
+
+## Workable chunks
+
+1. `sshboss-platform::terminal::civil_from_days` becomes public and canonical;
+   `sshboss-proto`'s listing re-exports it under its existing name, engine's
+   offline OTP vault and test-support's HTTP/1 date helper call it.
+2. `sshboss-proto::identity` gains the shared conditional-download flow; FTP
+   and SFTP `download_if_match` call it.
+3. `importers::simple_glob_matches` delegates to `filemask::matches_wildcard`
+   (case-sensitive); the importer helper's body is deleted.
+4. `filemask::format_permissions_10` reuses the 9-character formatter for its
+   tail.
+5. `ops.rs`'s template-name helpers delegate to `commander_logic`'s
+   implementation; the tuple scanners are deleted.
+6. `sshboss-proto::xml` becomes `pub` and re-exports `escape_text` as
+   `xml_escape`; test-support's DAV and S3 servers adopt it.
+7. One `xtask` `sha256_hex`/`sha256_hex_file` in the xtask module that already
+   owns hash helpers; `ui_build.rs` and `cargo_resolution.rs` adopt it.
+8. `session_store::escape_ini_value` is shared with the sync planner; the
+   planner's unescaper stays local.
+9. One fallible `collect_rs_files` in `shared_frontend.rs`; `translations.rs`
+   calls it.
+10. One lock-holding probe next to `ConfigDirectoryLock` in
+    `sshboss-platform`; the three xtask smokes call it.
+11. `tail_lines` moves to `xtask::smoke_support`; both smoke modules import it.
+12. `portable_backup_document.rs` publishes the resolved-backup category list;
+    `backup.rs` and `container_credentials.rs` use it.
+13. `test-support`'s SFTP server imports the shared status-packet helper.
+14. `tickedNames`/`setAllChecked` (or equivalent) in `ui/src/platform/html.ts`;
+    key-session and vault/backup controllers adopt it.
+15. Strict boolean token predicates in `sshboss-types`; engine and proto
+    parsers delegate, keeping defaults and messages.
+16. `is_ssh_scheme`/`is_ftp_scheme`/`is_webdav_scheme`/`is_desktop_scheme`
+    move to `ProtocolScheme` inherent methods; engine re-exports/uses them.
+17. Shared `RemoteSession` helpers for checksum-by-download, close,
+    unsupported symlink, and observed host key.
+18. Optional: one test-support server shutdown helper for the four identical
+    `Drop` bodies.
+19. This document updated with results.
+
+## Deliberately left local
+
+- `sshboss-proto`/`sshboss-engine`/`sshboss-service` "Not connected." guards
+  and inline response-type shapes: 41 guards with differing wording and 96
+  inline `success?: boolean` types; consolidating them would obscure each
+  route's contract.
+- Per-OS `platform::format_permissions` / `set_mode`: the fallback, Linux,
+  Windows and Android implementations differ in behaviour by design.
+- `platform::terminal` day conversion callers with different return shapes
+  (`xtask`'s `build_stamp_from_epoch`, engine's `build.rs`, SigV4's
+  `decompose_utc`) keep their own layout because they invert or reshape the
+  result.
+- The engine `unescape_*` functions implement different grammars; the sync
+  planner's state unescaper is kept local as noted.
+- `xml_log.rs`'s `xml_escape_*` and proto's `escape_text` escape different
+  character sets (attributes vs text with numeric entities).
+- `ui/web/index.html`'s inline `select-all`/`select-none` handlers and the
+  page's queueDesktopFile/saveLocalDesktopFile remain page-owned.
+- `ui/src`'s `host-deps.ts` helpers, `messages.ts` string maps and the four
+  inline page-side wrappers remain deliberate ownership boundaries.
+- `configDir`-style path joins in `xtask` smoke modules and the two
+  uppercase-SHA256 helpers (`android_sdk.rs`, `windows_container_gui_smoke.rs`)
+  are not clones of the lowercase helper.
+
+## Results
+
+All eighteen Rust chunks and the UI chunk (14) were implemented on this
+branch; chunk 19's optional server-shutdown helper was implemented as well.
+
+- `sshboss-platform::terminal::civil_from_days` is `pub`; `sshboss-proto`'s
+  listing re-exports it, and engine's offline OTP vault and test-support's
+  HTTP/1 helpers (`http1.rs`, and through it `ftp_server.rs`) call it. The
+  engine's third copy was deleted.
+- `sshboss-proto::identity::download_if_match` owns the stat/download/stat
+  flow with `noun`/`conditional` parameters so each protocol's exact message
+  wording is preserved; FTP and SFTP `download_if_match` delegate in one call.
+- `sshboss-engine::importers` calls `filemask::matches_wildcard`; its
+  `simple_glob_matches` was deleted. `filemask`'s byte-wise `glob_match` was
+  left where it was (different contract).
+- `format_permissions_9` is now in `sshboss-platform::terminal`; engine's
+  `filemask` re-exports it and `format_permissions_10` / proto's
+  `permissions_string` append it to their own file-type character.
+- `ops.rs`'s `extract_custom_command_prompts`, `template_names_a_file` and
+  `names_single_operand` delegate to `commander_logic`; `commander_logic` now
+  exposes `custom_template_names_single_entry` and
+  `custom_template_names_group_entry`, with `custom_template_names_file`
+  defined as their disjunction (behaviour unchanged for every existing test).
+- `sshboss-proto::xml` is `pub` and its `escape_text` is `pub`; test-support's
+  `http1::xml_escape` re-exports it.
+- `xtask::lib` owns `sha256_hex`/`sha256_hex_file`; `ui_build.rs`,
+  `cargo_resolution.rs` and `android_smoke.rs` use them and their local copies
+  are gone.
+- `sync_planner` uses `session_store::escape_ini_value`; its own unescaper
+  stays local as planned.
+- `translations::rust_cli_paths` calls `shared_frontend::collect_rs_files`
+  (the fallible version); the infallible copy was deleted.
+- `sshboss_platform::config_lock_held` lives beside `ConfigDirectoryLock`; the
+  three xtask smoke modules' probes call it.
+- `tail_lines` lives in `xtask::smoke_support`; `desktop_smokes` and
+  `live_kerberos_ci` import it.
+- `portable_backup_document::CATEGORIES` is `pub`; `backup.rs` and
+  `container_credentials.rs` alias their local `SUPPORTED` to it.
+- `test-support`'s filesystem SFTP server imports the shared
+  `sftp_status_packet`; its unused `SSH_FXP_STATUS` import was trimmed.
+- `ui/src/platform/html.ts` exports `setCheckboxesChecked` and
+  `checkedCheckboxData`; the key-session and vault/backup controllers use them,
+  and `ui/tests/SharedUiHelpers.test.mjs` covers both against jsdom.
+- `sshboss-types` gained `ProtocolScheme::{is_ssh,is_ftp,is_webdav}` and the
+  boolean-token helpers `parse_strict_bool_token`, `parse_auto_bool_token`,
+  `parse_raw_transfer_bool`, `parse_truthy_bool`, with unit tests pinning the
+  token sets; engine's `parse_zero_one` / `parse_strict_toggle_ini` /
+  raw-transfer closure, the `proxy_dns` stored-value check and
+  `connect.rs`'s `remote_dns`, and proto's `parse_bool` call them, keeping
+  their defaults and messages unchanged. Engine's scheme predicate functions
+  now delegate to the `ProtocolScheme` methods; `transfer.rs` uses the
+  `url_and_raw` functions instead of redefining them.
+- `sshboss-proto::tunnel::close_ssh_and_jump` serves SCP/SFTP `close`;
+  `ssh::SshConnection::observed_host_key` serves both `observed_host_key`
+  impls; `proto::unsupported_symlink` serves FTP/WebDAV/S3.
+- Optional chunk 19: `sshboss-test-support::shutdown_test_server` backs the
+  four identical server `Drop` bodies (DAV, FTP, proxy, S3, SFTP — five files
+  with the same two-line body).
+- Optional chunk 18: `repo_hygiene::write_fixture_file` (test-only) backs the
+  `Fixture::write` copies in `repo_hygiene.rs` and `wayland_compatibility.rs`.
+
+## Verification
+
+UI (Node 22, local `ui/node_modules`, bundle rebuilt with the three esbuild
+invocations from `ui_build.rs`, the asset copy, catalog injection and
+`assemble_dist_html` emulated as before):
+
+- `npm --prefix ui run typecheck` — clean.
+- `node --test ui/tests/*.test.mjs` — 223 tests, 223 pass.
+- `node tests/ClientTest.cjs dist/index.html` — no script errors.
+- `node tests/LocalizationTest.cjs dist/index.html` — 182 localization checks
+  pass.
+
+Rust (review-only; no Cargo/rustc in this environment):
+
+- Every edited `.rs` file was parsed with tree-sitter-rust; all parse clean
+  except `crates/sshboss-service/src/commander_logic.rs`, which has the same
+  pre-existing grammar error in a byte-string literal at HEAD (`git show
+  HEAD:crates/sshboss-service/src/commander_logic.rs` reports it too).
+- Exhaustive grep confirms no remaining reference to any removed private
+  helper (`simple_glob_matches`, `names_group_operand`, `escape_state_value`,
+  `sha256_hex` copies in `ui_build`/`cargo_resolution`, `collect_rs_files`
+  copy in `translations.rs`, `tail_lines` copies, lock-probe bodies, the
+  duplicate `is_*_scheme` definitions in `transfer.rs`, the test-support
+  SFTP status packet copy, and the local `xml_escape` body).
+- Each new cross-crate use was checked against the dependency graph:
+  `sshboss-types` has no new deps; proto/engine/test-support already depend on
+  `sshboss-platform`; xtask already depends on `sha2`; `sshboss_types` is
+  already a dependency of engine and proto.
+- Workspace lints (`unused_imports`, `dead_code`, `unused_must_use`,
+  `deprecated` denied): trimmed imports in the files that lost their only user
+  (`sha2` in `ui_build.rs`/`cargo_resolution.rs`/`android_smoke.rs`,
+  `close_jump` in `scp.rs`/`sftp.rs`, `SSH_FXP_STATUS` in
+  `test-support/sftp_server.rs`, `OpenOptions`/`TryLockError` in
+  `windows_container_gui_smoke.rs`), and every moved helper is re-exported or
+  reached from an existing caller so none is dead.
+- Run the workspace Rust test suite in CI or on a toolchain-equipped host
+  before merging; the new `sshboss-types` unit tests
+  (`scheme_family_predicates_match_the_documented_sets`,
+  `boolean_token_predicates_keep_their_token_sets`) have not been executed
+  here.

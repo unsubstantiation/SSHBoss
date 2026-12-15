@@ -707,20 +707,6 @@ pub fn rust_cli_messages_in(source: &str) -> Result<BTreeSet<String>, String> {
     Ok(messages)
 }
 
-fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if p.is_dir() {
-            collect_rs_files(&p, out);
-        } else if p.extension().and_then(|e| e.to_str()) == Some("rs") {
-            out.push(p);
-        }
-    }
-}
-
 pub fn rust_cli_paths(root: &Path) -> Result<Vec<PathBuf>, String> {
     let crates_dir = root.join("crates");
     if !crates_dir.is_dir() {
@@ -740,7 +726,7 @@ pub fn rust_cli_paths(root: &Path) -> Result<Vec<PathBuf>, String> {
         if name == "sshboss-i18n" || name == "sshboss-xtask" {
             continue;
         }
-        collect_rs_files(&crate_dir.join("src"), &mut candidates);
+        crate::shared_frontend::collect_rs_files(&crate_dir.join("src"), &mut candidates)?;
     }
     candidates.sort();
     let mut paths = Vec::new();

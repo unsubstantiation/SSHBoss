@@ -15,6 +15,8 @@ use sha2::{Digest, Sha256};
 use sshboss_platform::harness_os::send_unix_signal;
 use sshboss_platform::terminal::set_local_permissions;
 
+use crate::smoke_support::tail_lines;
+
 pub const PRIMARY_REALM: &str = "SSHBOSS.TEST";
 pub const PARTNER_REALM: &str = "PARTNER.TEST";
 pub const UNTRUSTED_REALM: &str = "UNTRUSTED.TEST";
@@ -240,12 +242,6 @@ fn create_passwd_hash(raw_pw: &str) -> Result<String, String> {
         ));
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-}
-
-fn tail_lines(text: &str, n: usize) -> String {
-    let lines: Vec<&str> = text.lines().collect();
-    let start = lines.len().saturating_sub(n);
-    lines[start..].join("\n")
 }
 
 pub fn run_live_kerberos_ci(args: &[String]) -> Result<(), String> {

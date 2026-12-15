@@ -458,6 +458,17 @@ impl SshJumpTunnel {
     }
 }
 
+/// Disconnects a protocol client's destination SSH connection and then closes
+/// its optional jump tunnel, returning the disconnect result.
+pub(crate) async fn close_ssh_and_jump(
+    ssh: &SshConnection,
+    jump_tunnel: &Option<Arc<SshJumpTunnel>>,
+) -> Result<(), ProtoError> {
+    let res = ssh.disconnect().await;
+    close_jump(jump_tunnel).await;
+    res
+}
+
 /// Closes the jump tunnel a protocol client holds, if any. SSH-based clients
 /// (SCP, SFTP) tear down only this part.
 pub async fn close_jump(jump_tunnel: &Option<Arc<SshJumpTunnel>>) {

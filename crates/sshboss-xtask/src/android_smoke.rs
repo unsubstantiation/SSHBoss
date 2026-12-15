@@ -14,7 +14,6 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use regex::Regex;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use crate::smoke_support::create_temp_dir;
 use crate::{android_listeners, android_project, android_ui_driver, repo_root};
@@ -137,17 +136,6 @@ else
 fi
 exit 1
 "#;
-
-fn sha256_hex_file(path: &Path) -> Result<String, String> {
-    let bytes = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    let digest = Sha256::digest(&bytes);
-    let mut out = String::with_capacity(64);
-    for b in digest {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    Ok(out)
-}
 
 fn resolve_application_id(override_id: Option<&str>) -> Result<String, String> {
     if let Some(id) = override_id {
@@ -345,7 +333,7 @@ pub fn run_android_release_launch_check(args: &[String]) -> Result<(), String> {
         ));
     }
 
-    let digest = sha256_hex_file(apk)?;
+    let digest = crate::sha256_hex_file(apk)?;
     println!("::notice title=Release APK identity::sha256 {digest}");
 
     let ro_debuggable = adb_stdout_trimmed(&["shell", "getprop", "ro.debuggable"]);

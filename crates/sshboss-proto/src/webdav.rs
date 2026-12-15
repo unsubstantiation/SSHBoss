@@ -1545,7 +1545,7 @@ impl RemoteSession for WebDavSession {
     }
 
     async fn symlink(&self, _target: &str, _link_path: &str) -> Result<(), ProtoError> {
-        Err(ProtoError::UnsupportedCapability("symlink", self.cfg.scheme))
+        crate::unsupported_symlink(self.cfg.scheme)
     }
 
     async fn chmod(&self, _remote_path: &str, _mode: u32) -> Result<(), ProtoError> {

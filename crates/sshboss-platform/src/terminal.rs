@@ -957,7 +957,9 @@ pub fn take_lost_records() -> (Vec<LostRecord>, usize) {
     )
 }
 
-fn civil_from_days(z: i64) -> (i32, u32, u32) {
+/// Howard Hinnant's `civil_from_days`: converts days since 1970-01-01 into
+/// `(year, month 1..=12, day 1..=31)`.
+pub fn civil_from_days(z: i64) -> (i32, u32, u32) {
     let z = z + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097) as u64;
@@ -969,6 +971,38 @@ fn civil_from_days(z: i64) -> (i32, u32, u32) {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = if m <= 2 { y + 1 } else { y };
     (year as i32, m as u32, d as u32)
+}
+
+/// Formats the nine `rwxr-xr-x` permission characters (setuid/setgid/sticky
+/// included) for a POSIX mode, without the leading file-type character.
+/// Shared by `ls -l` listings, XML logs and FTP/SFTP permission strings.
+pub fn format_permissions_9(mode: u32) -> String {
+    let mut s = String::with_capacity(9);
+    s.push(if (mode & 0o400) != 0 { 'r' } else { '-' });
+    s.push(if (mode & 0o200) != 0 { 'w' } else { '-' });
+    s.push(match ((mode & 0o100) != 0, (mode & 0o4000) != 0) {
+        (true, true) => 's',
+        (false, true) => 'S',
+        (true, false) => 'x',
+        (false, false) => '-',
+    });
+    s.push(if (mode & 0o040) != 0 { 'r' } else { '-' });
+    s.push(if (mode & 0o020) != 0 { 'w' } else { '-' });
+    s.push(match ((mode & 0o010) != 0, (mode & 0o2000) != 0) {
+        (true, true) => 's',
+        (false, true) => 'S',
+        (true, false) => 'x',
+        (false, false) => '-',
+    });
+    s.push(if (mode & 0o004) != 0 { 'r' } else { '-' });
+    s.push(if (mode & 0o002) != 0 { 'w' } else { '-' });
+    s.push(match ((mode & 0o001) != 0, (mode & 0o1000) != 0) {
+        (true, true) => 't',
+        (false, true) => 'T',
+        (true, false) => 'x',
+        (false, false) => '-',
+    });
+    s
 }
 
 /// Converts a Unix epoch timestamp into local `(year, month 1..=12, day 1..=31, hour, min, sec)`.

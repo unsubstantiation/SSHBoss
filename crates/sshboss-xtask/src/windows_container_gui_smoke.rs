@@ -1,7 +1,7 @@
 //! Packaged Windows native WebView2 + UI Automation + portable-vault smoke
 //! harness (`windows-container-gui-smoke`).
 
-use std::fs::{self, OpenOptions, TryLockError};
+use std::fs;
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -49,10 +49,7 @@ fn test_lock_held(lock_path: &Path) -> bool {
     if !lock_path.is_file() {
         return false;
     }
-    let Ok(file) = OpenOptions::new().read(true).write(true).open(lock_path) else {
-        return true;
-    };
-    matches!(file.try_lock(), Err(TryLockError::WouldBlock))
+    sshboss_platform::config_lock_held(lock_path).unwrap_or(true)
 }
 
 fn wait_lock_released(lock_path: &Path, timeout: Duration) -> bool {

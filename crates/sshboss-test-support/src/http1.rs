@@ -426,20 +426,8 @@ pub fn now_unix_f64() -> f64 {
         .as_secs_f64()
 }
 
-/// Howard Hinnant's `civil_from_days`: converts days since 1970-01-01 into `(year, month, day)`.
-pub fn civil_from_days(z: i64) -> (i64, u32, u32) {
-    let z = z + 719_468;
-    let era = (if z >= 0 { z } else { z - 146_096 }) / 146_097;
-    let doe = (z - era * 146_097) as u32;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    (year, m, d)
-}
+/// Days since 1970-01-01 to `(year, month, day)`, from the platform calendar helper.
+pub use sshboss_platform::terminal::civil_from_days;
 
 pub fn format_http_date(epoch_secs: i64) -> String {
     const WDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -486,20 +474,7 @@ pub fn format_ftp_compact_utc(epoch_secs: i64) -> String {
     format!("{year:04}{month:02}{day:02}{hour:02}{min:02}{sec:02}")
 }
 
-pub fn xml_escape(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for ch in value.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
+pub use sshboss_proto::xml::escape_text as xml_escape;
 
 pub fn percent_decode(raw: &str) -> String {
     let bytes = raw.as_bytes();

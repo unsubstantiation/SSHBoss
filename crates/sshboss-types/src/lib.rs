@@ -98,6 +98,61 @@ impl ProtocolScheme {
     pub const fn desktop_over_ssh(self) -> bool {
         matches!(self, Self::X2Go)
     }
+
+    /// True for the SSH-family file protocols (SFTP, SCP, SSH shell).
+    pub const fn is_ssh(self) -> bool {
+        matches!(self, Self::Sftp | Self::Scp | Self::Ssh)
+    }
+
+    /// True for the FTP-family protocols (FTP, explicit FTPS, implicit FTPS).
+    pub const fn is_ftp(self) -> bool {
+        matches!(self, Self::Ftp | Self::Ftps | Self::Ftpes)
+    }
+
+    /// True for the WebDAV-family protocols (DAV, DAVS, WebDAV, WebDAVS).
+    pub const fn is_webdav(self) -> bool {
+        matches!(self, Self::Dav | Self::Davs | Self::Webdav | Self::Webdavs)
+    }
+}
+
+/// Strict `0`/`1`-style boolean tokens (`0`, `off`, `no`, `false` / `1`, `on`,
+/// `yes`, `true`), trimmed and lowercased. Shared by stored extra fields,
+/// `-rawsettings` validation and the Kerberos toggles.
+pub fn parse_strict_bool_token(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "0" | "off" | "no" | "false" => Some(false),
+        "1" | "on" | "yes" | "true" => Some(true),
+        _ => None,
+    }
+}
+
+/// Boolean tokens that also accept `2`/`auto`/`automatic` as `true` (proxy
+/// DNS and localhost toggles where `2` selects automatic behaviour).
+pub fn parse_auto_bool_token(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "0" | "off" | "no" | "false" => Some(false),
+        "1" | "2" | "on" | "yes" | "true" | "auto" | "automatic" => Some(true),
+        _ => None,
+    }
+}
+
+/// Raw transfer setting booleans: `1`/`on`/`true` and `0`/`off`/`false`,
+/// trimmed and lowercased (no `yes`/`no`).
+pub fn parse_raw_transfer_bool(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" => Some(true),
+        "0" | "off" | "false" => Some(false),
+        _ => None,
+    }
+}
+
+/// Truthy-only boolean for desktop option lists (`1`, `on`, `yes`, `true`);
+/// every other value is `false`.
+pub fn parse_truthy_bool(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "1" | "on" | "yes" | "true"
+    )
 }
 
 /// Independent SSH jump-host (tunnel) configuration.
@@ -422,6 +477,39 @@ mod tests {
         assert_eq!(ProtocolScheme::Ftpes.default_port(), 21);
         assert_eq!(ProtocolScheme::Ftps.default_port(), 990);
         assert_eq!(ProtocolScheme::Local.default_port(), 0);
+    }
+
+    #[test]
+    fn scheme_family_predicates_match_the_documented_sets() {
+        assert!(ProtocolScheme::Sftp.is_ssh() && ProtocolScheme::Scp.is_ssh() && ProtocolScheme::Ssh.is_ssh());
+        assert!(!ProtocolScheme::S3.is_ssh() && !ProtocolScheme::X2Go.is_ssh());
+        assert!(ProtocolScheme::Ftp.is_ftp() && ProtocolScheme::Ftps.is_ftp() && ProtocolScheme::Ftpes.is_ftp());
+        assert!(!ProtocolScheme::Sftp.is_ftp());
+        assert!(ProtocolScheme::Dav.is_webdav() && ProtocolScheme::Davs.is_webdav());
+        assert!(ProtocolScheme::Webdav.is_webdav() && ProtocolScheme::Webdavs.is_webdav());
+        assert!(!ProtocolScheme::S3.is_webdav());
+        assert!(ProtocolScheme::Rdp.is_remote_desktop() && ProtocolScheme::X2Go.is_remote_desktop());
+        assert!(!ProtocolScheme::Local.is_remote_desktop());
+    }
+
+    #[test]
+    fn boolean_token_predicates_keep_their_token_sets() {
+        for token in ["0", "off", "no", "false", " Off "] {
+            assert_eq!(parse_strict_bool_token(token), Some(false), "{token}");
+            assert_eq!(parse_auto_bool_token(token), Some(false), "{token}");
+        }
+        for token in ["1", "on", "yes", "true"] {
+            assert_eq!(parse_strict_bool_token(token), Some(true), "{token}");
+            assert_eq!(parse_auto_bool_token(token), Some(true), "{token}");
+        }
+        assert_eq!(parse_auto_bool_token("2"), Some(true));
+        assert_eq!(parse_auto_bool_token("automatic"), Some(true));
+        assert_eq!(parse_strict_bool_token("2"), None);
+        assert_eq!(parse_strict_bool_token("perhaps"), None);
+        assert_eq!(parse_raw_transfer_bool("on"), Some(true));
+        assert_eq!(parse_raw_transfer_bool("yes"), None);
+        assert!(parse_truthy_bool("TRUE"));
+        assert!(!parse_truthy_bool("2"));
     }
 
     #[test]

@@ -5,6 +5,7 @@ import { JSDOM } from 'jsdom';
 import {
   activateTabPane,
   base64ShellCommand,
+  checkedCheckboxData,
   base64ToBytes,
   bytesToBase64,
   copyScriptToClipboard,
@@ -37,6 +38,7 @@ import {
   readTerminalFontSize,
   saveTerminalFontSize,
   sendAcceptingRisks,
+  setCheckboxesChecked,
   sideLabel,
   transferRiskMessage,
   thrownMessage,
@@ -633,6 +635,19 @@ test('activateTabPane toggles one button and pane pair per tab', () => {
   }, 'general');
   assert.equal(find('generalPane').classes.get('active'), true);
   assert.equal(find('networkPane').classes.get('active'), false);
+});
+
+test('checkedCheckboxData and setCheckboxesChecked drive list checkboxes', () => {
+  const dom = new JSDOM(`<ul><li><input type="checkbox" data-name="one" checked></li>
+    <li><input type="checkbox" data-name="two" checked></li>
+    <li><input type="checkbox" data-name="three"></li></ul>`);
+  const doc = dom.window.document;
+  assert.deepEqual(checkedCheckboxData(doc, 'input[type="checkbox"]:checked', 'name'), ['one', 'two']);
+  assert.deepEqual(checkedCheckboxData(doc, 'input[type="checkbox"]', 'missing'), ['', '', '']);
+  setCheckboxesChecked(doc, 'input[type="checkbox"]', false);
+  assert.deepEqual(checkedCheckboxData(doc, 'input[type="checkbox"]:checked', 'name'), []);
+  setCheckboxesChecked(doc, 'input[type="checkbox"]', true);
+  assert.deepEqual(checkedCheckboxData(doc, 'input[type="checkbox"]:checked', 'name'), ['one', 'two', 'three']);
 });
 
 test('decodeBoundedBase64 checks shape, cap and round-trip with per-stage messages', () => {

@@ -12,7 +12,6 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use regex::Regex;
-use sha2::{Digest, Sha256};
 
 pub const INTER_4_1_SHA256: &str =
     "4989b125924991b90d05b2d16e0e388c48f7d5bb8b30539bbf9c755278d0ccaf";
@@ -146,16 +145,6 @@ pub fn read_opentype_windows_names(buf: &[u8]) -> Result<BTreeMap<u16, String>, 
     Ok(names)
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{byte:02x}");
-    }
-    out
-}
-
 pub fn verify_theme_css_policy(css: &str) -> Result<(), String> {
     let face_re = Regex::new(
         r#"(?s)@font-face\s*\{[^}]*font-family:\s*"InterVariable"[^}]*src:\s*url\("\./InterVariable\.ttf"\)\s*format\("truetype"\)"#,
@@ -193,7 +182,7 @@ pub fn check_font_policy(root: &Path, require_dist: bool) -> Result<(), String> 
     let src_font_path = root.join("ui/web/InterVariable.ttf");
     let src_font = std::fs::read(&src_font_path)
         .map_err(|e| format!("failed to read {}: {e}", src_font_path.display()))?;
-    let digest = sha256_hex(&src_font);
+    let digest = crate::sha256_hex(&src_font);
     if digest != INTER_4_1_SHA256 {
         return Err(format!(
             "InterVariable.ttf SHA-256 mismatch: expected {INTER_4_1_SHA256}, got {digest}"

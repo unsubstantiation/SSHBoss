@@ -42,7 +42,7 @@ pub mod tls;
 pub mod tunnel;
 mod uri;
 pub mod webdav;
-mod xml;
+pub mod xml;
 pub mod x2go_control;
 pub mod x2go_transport;
 
@@ -625,6 +625,12 @@ pub trait RemoteSession: Send + Sync {
     fn observed_host_key(&self) -> Option<&str> {
         None
     }
+}
+
+/// Standard refusal for a protocol without symlinks: names the capability and
+/// the session's own scheme in the `UnsupportedCapability` error.
+pub(crate) fn unsupported_symlink(scheme: ProtocolScheme) -> Result<(), ProtoError> {
+    Err(ProtoError::UnsupportedCapability("symlink", scheme))
 }
 
 /// Convenience helper downloading an entire remote file into memory.

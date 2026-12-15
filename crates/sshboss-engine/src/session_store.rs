@@ -283,11 +283,7 @@ fn encode_secret_field(
 }
 
 fn parse_strict_toggle_ini(val: &str) -> Option<bool> {
-    match val.trim().to_ascii_lowercase().as_str() {
-        "0" | "off" | "no" | "false" => Some(false),
-        "1" | "2" | "on" | "yes" | "true" | "auto" | "automatic" => Some(true),
-        _ => None,
-    }
+    sshboss_types::parse_auto_bool_token(val)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -443,11 +439,8 @@ impl SessionStore {
             site.proxy_exclude = map.remove("proxy_exclude").unwrap_or_default();
             site.proxy_dns = map.remove("proxy_dns").unwrap_or_default();
             if !site.proxy_dns.trim().is_empty() {
-                let pd = site.proxy_dns.trim().to_ascii_lowercase();
-                if !matches!(
-                    pd.as_str(),
-                    "0" | "1" | "2" | "off" | "no" | "false" | "auto" | "automatic" | "on" | "yes" | "true"
-                ) && site.proxy_error.is_none()
+                if sshboss_types::parse_auto_bool_token(&site.proxy_dns).is_none()
+                    && site.proxy_error.is_none()
                 {
                     site.proxy_error = Some(format!(
                         "Invalid stored setting 'proxy_dns' value '{}'.",

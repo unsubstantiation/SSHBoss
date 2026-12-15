@@ -15,6 +15,7 @@ use sshboss_proto::{ProgressCallback, RemoteSession, TransferRequest};
 use sshboss_types::{FileEntry, ProtocolScheme, TransferMode};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncReadExt, AsyncWriteExt, AsyncSeekExt};
 use crate::filemask::{FileMask, join_remote_path, mode_from_permissions_str};
+use crate::url_and_raw::{is_ftp_scheme, is_webdav_scheme};
 use crate::presets::{PresetPermissions, ResumeSupportMode, TransferPreset};
 use crate::text_mode::{EolStyle, convert_eol_bytes, wants_ascii_conversion};
 use crate::xml_log::SessionLogger;
@@ -251,23 +252,6 @@ fn speed_u32(speed: Option<u64>) -> u32 {
     speed
         .map(|s| s.min(u64::from(u32::MAX)) as u32)
         .unwrap_or(0)
-}
-
-fn is_webdav_scheme(scheme: ProtocolScheme) -> bool {
-    matches!(
-        scheme,
-        ProtocolScheme::Dav
-            | ProtocolScheme::Davs
-            | ProtocolScheme::Webdav
-            | ProtocolScheme::Webdavs
-    )
-}
-
-fn is_ftp_scheme(scheme: ProtocolScheme) -> bool {
-    matches!(
-        scheme,
-        ProtocolScheme::Ftp | ProtocolScheme::Ftps | ProtocolScheme::Ftpes
-    )
 }
 
 fn validate_protocol_transfer_flags(

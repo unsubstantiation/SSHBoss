@@ -533,7 +533,7 @@ fn prepare_resolved_container_snapshot_inner(
     baseline: Option<&crate::backup_comparison::SecretSnapshot>,
 ) -> Result<Zeroizing<Vec<u8>>, String> {
     use crate::backup_comparison::{encode_resolved_bookmarks, encode_resolved_custom_commands, encode_resolved_host_keys, encode_resolved_monitor, encode_resolved_preferences, encode_resolved_transfer_presets, encode_resolved_workspaces, validate_resolved_material_references, validate_resolved_preset_order};
-    const SUPPORTED: &[&str] = &["sessions", "ssh_keys", "public_keys", "tls_material", "preferences", "ssh_host_keys", "transfer_presets", "transfer_preset_order", "workspaces", "bookmarks", "bookmark_order", "custom_commands", "custom_command_order", "monitor", "accounts", "explorer_commands", "explorer_command_order"];
+    const SUPPORTED: &[&str] = crate::portable_backup_document::CATEGORIES;
     let categories = resolved.categories();
     if categories.keys().any(|name| !SUPPORTED.contains(&name.as_str())) {
         return Err("A resolved backup category is not supported by container preparation yet.".into());

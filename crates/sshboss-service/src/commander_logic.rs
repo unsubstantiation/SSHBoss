@@ -444,11 +444,12 @@ pub fn extract_custom_command_prompts(cmd: &str) -> Vec<CustomCommandPrompt> {
     prompts
 }
 
-/// Returns `true` when `cmd` references selected pane entries (`{file}`, `{files}`,
-/// `{stem}`, `!*`, `!.`, or bare `!`), distinguishing them from `!?prompt?default!`
-/// and session/path tokens (`!!`, `!/`, `!@`, `!#`, `!U`, `!S`).
-pub fn custom_template_names_file(cmd: &str) -> bool {
-    if cmd.contains("{file}") || cmd.contains("{files}") || cmd.contains("{stem}") {
+/// Returns `true` when `cmd` references selected pane entries as a single
+/// placeholder (`{file}`, `{stem}`, `!.`, or bare `!`), so a template runs once
+/// per selected item. `!?prompt?default!` and session/path tokens (`!!`, `!/`,
+/// `!@`, `!#`, `!U`, `!S`) are skipped; `!*` names the whole selection instead.
+pub fn custom_template_names_single_entry(cmd: &str) -> bool {
+    if cmd.contains("{file}") || cmd.contains("{stem}") {
         return true;
     }
     let chars: Vec<char> = cmd.chars().collect();
@@ -456,23 +457,62 @@ pub fn custom_template_names_file(cmd: &str) -> bool {
     while i < chars.len() {
         if chars[i] == '!' {
             match chars.get(i + 1).copied() {
+                Some('!') | Some('/') | Some('@') | Some('#') | Some('U') | Some('S')
+                | Some('*') => {
+                    i += 2;
+                    continue;
+                }
                 Some('?') => {
-                    if let Some(rel_end) = chars[i + 2..].iter().position(|&c| c == '!') {
-                        i += 3 + rel_end;
+                    if let Some(rel) = chars[i + 2..].iter().position(|c| *c == '!') {
+                        i += 2 + rel + 1;
                         continue;
                     }
                     return true;
                 }
-                Some('!' | '/' | '@' | '#' | 'U' | 'S') => {
-                    i += 2;
-                    continue;
-                }
+                Some('.') => return true,
                 _ => return true,
             }
         }
         i += 1;
     }
     false
+}
+
+/// Returns `true` when `cmd` references the whole selection (`{files}` or `!*`).
+pub fn custom_template_names_group_entry(cmd: &str) -> bool {
+    if cmd.contains("{files}") {
+        return true;
+    }
+    let chars: Vec<char> = cmd.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '!' {
+            match chars.get(i + 1).copied() {
+                Some('*') => return true,
+                Some('?') => {
+                    if let Some(rel) = chars[i + 2..].iter().position(|c| *c == '!') {
+                        i += 2 + rel + 1;
+                        continue;
+                    }
+                }
+                Some('!') | Some('/') | Some('@') | Some('#') | Some('U') | Some('S')
+                | Some('.') => {
+                    i += 2;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Returns `true` when `cmd` references selected pane entries (`{file}`, `{files}`,
+/// `{stem}`, `!*`, `!.`, or bare `!`), distinguishing them from `!?prompt?default!`
+/// and session/path tokens (`!!`, `!/`, `!@`, `!#`, `!U`, `!S`).
+pub fn custom_template_names_file(cmd: &str) -> bool {
+    custom_template_names_single_entry(cmd) || custom_template_names_group_entry(cmd)
 }
 
 /// Renders the human-readable confirmation preview for a custom command before execution.

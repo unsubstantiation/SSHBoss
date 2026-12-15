@@ -1092,7 +1092,7 @@ impl RemoteSession for FtpSession {
     }
 
     async fn symlink(&self, _target: &str, _link_path: &str) -> Result<(), ProtoError> {
-        Err(ProtoError::UnsupportedCapability("symlink", self.cfg.scheme))
+        crate::unsupported_symlink(self.cfg.scheme)
     }
 
     async fn chmod(&self, remote_path: &str, mode: u32) -> Result<(), ProtoError> {
@@ -1252,27 +1252,19 @@ impl RemoteSession for FtpSession {
         sink: &mut (dyn AsyncWrite + Unpin + Send),
         progress: Option<&ProgressCallback>,
     ) -> Result<u64, ProtoError> {
-        let (expected_size, expected_mtime) = parse_identity_etag(etag, "ftp:", "FTP")?;
-        let before = self
-            .stat(remote_path)
-            .await?
-            .ok_or_else(|| ProtoError::Transport(format!("Remote FTP file '{remote_path}' does not exist.")))?;
-        if before.is_dir || before.is_symlink || before.size != expected_size || before.mtime != expected_mtime {
-            return Err(ProtoError::Transport(format!(
-                "Remote FTP file '{remote_path}' changed before conditional download."
-            )));
-        }
-        let received = self.download(remote_path, opts, sink, progress).await?;
-        let after = self
-            .stat(remote_path)
-            .await?
-            .ok_or_else(|| ProtoError::Transport(format!("Remote FTP file '{remote_path}' disappeared during download.")))?;
-        if after.is_dir || after.is_symlink || after.size != expected_size || after.mtime != expected_mtime {
-            return Err(ProtoError::Transport(format!(
-                "Remote FTP file '{remote_path}' changed during conditional download."
-            )));
-        }
-        Ok(received)
+        crate::identity::download_if_match(
+            self,
+            etag,
+            "ftp:",
+            "FTP",
+            "Remote FTP file",
+            "conditional download",
+            remote_path,
+            opts,
+            sink,
+            progress,
+        )
+        .await
     }
 
     async fn verify_prefix_if_match(

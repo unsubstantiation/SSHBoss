@@ -1336,7 +1336,15 @@ pub fn run_cli(root: &Path, args: &[String]) -> i32 {
     1
 }
 
+/// Writes `text` to `root/rel` for a test fixture, creating parent directories.
 #[cfg(test)]
+pub(crate) fn write_fixture_file(root: &Path, rel: &str, text: &str) -> PathBuf {
+    let path = root.join(rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
 mod tests {
     use super::*;
     use crate::repo_root;
@@ -1356,10 +1364,7 @@ mod tests {
         }
 
         fn write(&self, rel: &str, text: &str) -> PathBuf {
-            let path = self.root.join(rel);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, text).unwrap();
-            path
+            write_fixture_file(&self.root, rel, text)
         }
 
         fn workflow_findings(&self, step_body: &str, custom: Option<&str>) -> Vec<Finding> {

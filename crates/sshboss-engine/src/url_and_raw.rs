@@ -577,43 +577,25 @@ fn validate_stored_extra_fields(fields: &BTreeMap<String, String>) -> Result<(),
 }
 
 fn parse_zero_one(val: &str) -> Option<bool> {
-    match val.trim().to_ascii_lowercase().as_str() {
-        "0" | "off" | "no" | "false" => Some(false),
-        "1" | "on" | "yes" | "true" => Some(true),
-        _ => None,
-    }
+    sshboss_types::parse_strict_bool_token(val)
 }
 
+/// Scheme-family predicates kept as free functions for existing engine call
+/// sites; the definitions live on [`ProtocolScheme`].
 pub fn is_ssh_scheme(p: ProtocolScheme) -> bool {
-    matches!(
-        p,
-        ProtocolScheme::Sftp | ProtocolScheme::Scp | ProtocolScheme::Ssh
-    )
+    p.is_ssh()
 }
 
 pub fn is_ftp_scheme(p: ProtocolScheme) -> bool {
-    matches!(
-        p,
-        ProtocolScheme::Ftp | ProtocolScheme::Ftps | ProtocolScheme::Ftpes
-    )
+    p.is_ftp()
 }
 
 pub fn is_webdav_scheme(p: ProtocolScheme) -> bool {
-    matches!(
-        p,
-        ProtocolScheme::Dav
-            | ProtocolScheme::Davs
-            | ProtocolScheme::Webdav
-            | ProtocolScheme::Webdavs
-    )
+    p.is_webdav()
 }
 
 pub fn is_desktop_scheme(p: ProtocolScheme) -> bool {
-    matches!(
-        p,
-        ProtocolScheme::Rdp
-            | ProtocolScheme::X2Go
-    )
+    p.is_remote_desktop()
 }
 
 

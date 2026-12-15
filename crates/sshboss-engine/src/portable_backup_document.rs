@@ -23,7 +23,9 @@ const MAX_NAME_BYTES: usize = 1_024;
 // Names describe data domains, not backup types or destination builds. Every
 // backend and both export modes use the same names; selective exports simply
 // omit categories outside the user's selection.
-const CATEGORIES: &[&str] = &[
+/// Every resolved-backup category name the portable document and its legacy
+/// vault and container publications support.
+pub const CATEGORIES: &[&str] = &[
     "sessions", "ssh_keys", "public_keys", "tls_material", "ssh_host_keys",
     "transfer_presets", "transfer_preset_order", "preferences", "workspaces", "bookmarks", "bookmark_order",
     "custom_commands", "custom_command_order", "monitor", "accounts", "explorer_commands", "explorer_command_order",

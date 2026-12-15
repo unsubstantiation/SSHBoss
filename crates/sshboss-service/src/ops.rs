@@ -1323,35 +1323,10 @@ pub fn filename_stem_without_ext(filename: &str) -> &str {
 /// Extracts interactive `!?prompt?default!` (or `!?prompt!`) parameters from a
 /// custom command template in left-to-right appearance order.
 pub fn extract_custom_command_prompts(template_cmd: &str) -> Vec<(String, String)> {
-    let mut prompts = Vec::new();
-    let chars: Vec<char> = template_cmd.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '!' {
-            match chars.get(i + 1).copied() {
-                Some('?') => {
-                    if let Some(rel) = chars[i + 2..].iter().position(|c| *c == '!') {
-                        let inner: String = chars[i + 2..i + 2 + rel].iter().collect();
-                        let (label, default_val) = match inner.split_once('?') {
-                            Some((l, d)) => (l.to_string(), d.to_string()),
-                            None => (inner, String::new()),
-                        };
-                        prompts.push((label, default_val));
-                        i += 2 + rel + 1;
-                        continue;
-                    }
-                }
-                Some('!') | Some('/') | Some('@') | Some('#') | Some('U') | Some('S')
-                | Some('*') | Some('.') => {
-                    i += 2;
-                    continue;
-                }
-                _ => {}
-            }
-        }
-        i += 1;
-    }
-    prompts
+    crate::commander_logic::extract_custom_command_prompts(template_cmd)
+        .into_iter()
+        .map(|prompt| (prompt.label, prompt.default_value))
+        .collect()
 }
 
 pub fn expand_custom_command(
@@ -1672,70 +1647,14 @@ pub fn template_names_a_file(template: &Value) -> bool {
     template
         .get("command")
         .and_then(Value::as_str)
-        .map(|cmd| names_single_operand(cmd) || names_group_operand(cmd))
+        .map(crate::commander_logic::custom_template_names_file)
         .unwrap_or(false)
 }
 
 /// Whether a template line mentions a single-entry placeholder (`{file}`, `{stem}`,
 /// `!.`, or bare `!`) and therefore runs once per selected item.
 fn names_single_operand(template_cmd: &str) -> bool {
-    if template_cmd.contains("{file}") || template_cmd.contains("{stem}") {
-        return true;
-    }
-    let chars: Vec<char> = template_cmd.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '!' {
-            match chars.get(i + 1).copied() {
-                Some('!') | Some('/') | Some('@') | Some('#') | Some('U') | Some('S')
-                | Some('*') => {
-                    i += 2;
-                    continue;
-                }
-                Some('?') => {
-                    if let Some(rel) = chars[i + 2..].iter().position(|c| *c == '!') {
-                        i += 2 + rel + 1;
-                        continue;
-                    }
-                    return true;
-                }
-                Some('.') => return true,
-                _ => return true,
-            }
-        }
-        i += 1;
-    }
-    false
-}
-
-/// Whether a template line mentions a multi-entry placeholder (`{files}` or `!*`).
-fn names_group_operand(template_cmd: &str) -> bool {
-    if template_cmd.contains("{files}") {
-        return true;
-    }
-    let chars: Vec<char> = template_cmd.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '!' {
-            match chars.get(i + 1).copied() {
-                Some('*') => return true,
-                Some('?') => {
-                    if let Some(rel) = chars[i + 2..].iter().position(|c| *c == '!') {
-                        i += 2 + rel + 1;
-                        continue;
-                    }
-                }
-                Some('!') | Some('/') | Some('@') | Some('#') | Some('U') | Some('S')
-                | Some('.') => {
-                    i += 2;
-                    continue;
-                }
-                _ => {}
-            }
-        }
-        i += 1;
-    }
-    false
+    crate::commander_logic::custom_template_names_single_entry(template_cmd)
 }
 
 // ---------------------------------------------------------------------------
