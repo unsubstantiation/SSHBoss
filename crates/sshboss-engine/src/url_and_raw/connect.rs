@@ -232,13 +232,11 @@ pub(super) fn build_proxy_config(spec: &ParsedSiteSpec) -> Result<Option<ProxyCo
     if kind != ProxyKind::LocalCommand && p_host.trim().is_empty() {
         return Err("ProxyMethod requires a non-empty ProxyHost.".to_string());
     }
-    let remote_dns = !matches!(
-        spec.raw_fields
-            .get("proxy_dns")
-            .map(|s| s.to_ascii_lowercase())
-            .as_deref(),
-        Some("0" | "off" | "no" | "false")
-    );
+    let remote_dns = spec
+        .raw_fields
+        .get("proxy_dns")
+        .and_then(|s| sshboss_types::parse_strict_bool_token(s))
+        .unwrap_or(true);
     Ok(Some(ProxyConfig {
         kind,
         host: p_host,

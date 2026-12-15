@@ -104,33 +104,6 @@ fn expand_openssh_tokens(
     out
 }
 
-fn simple_glob_matches(pattern: &str, candidate: &str) -> bool {
-    let p: Vec<char> = pattern.chars().collect();
-    let c: Vec<char> = candidate.chars().collect();
-    let (mut pi, mut ci) = (0usize, 0usize);
-    let (mut star_pi, mut star_ci) = (None::<usize>, 0usize);
-    while ci < c.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == c[ci]) {
-            pi += 1;
-            ci += 1;
-        } else if pi < p.len() && p[pi] == '*' {
-            star_pi = Some(pi);
-            pi += 1;
-            star_ci = ci;
-        } else if let Some(sp) = star_pi {
-            pi = sp + 1;
-            star_ci += 1;
-            ci = star_ci;
-        } else {
-            return false;
-        }
-    }
-    while pi < p.len() && p[pi] == '*' {
-        pi += 1;
-    }
-    pi == p.len()
-}
-
 fn resolve_ssh_include_files(
     patterns: &[String],
     home_dir: Option<&Path>,
@@ -182,7 +155,7 @@ fn resolve_ssh_include_files(
                 let Some(name) = entry.file_name().to_str().map(str::to_string) else {
                     continue;
                 };
-                if simple_glob_matches(file_pat, &name) {
+                if crate::filemask::matches_wildcard(file_pat, &name) {
                     matched_paths.push(entry.path());
                 }
             }

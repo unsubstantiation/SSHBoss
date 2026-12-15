@@ -489,10 +489,7 @@ mod tests {
         }
 
         fn write(&self, rel: &str, text: &str) -> PathBuf {
-            let path = self.root.join(rel);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, text).unwrap();
-            path
+            crate::repo_hygiene::write_fixture_file(&self.root, rel, text)
         }
 
         fn constructs_in(&self, rel: &str, text: &str) -> Vec<Finding> {

@@ -791,34 +791,7 @@ pub fn format_permissions_10(mode: u32, is_dir: bool, is_symlink: bool) -> Strin
     s
 }
 
-pub fn format_permissions_9(mode: u32) -> String {
-    let mut s = String::with_capacity(9);
-    s.push(if (mode & 0o400) != 0 { 'r' } else { '-' });
-    s.push(if (mode & 0o200) != 0 { 'w' } else { '-' });
-    s.push(match ((mode & 0o100) != 0, (mode & 0o4000) != 0) {
-        (true, true) => 's',
-        (false, true) => 'S',
-        (true, false) => 'x',
-        (false, false) => '-',
-    });
-    s.push(if (mode & 0o040) != 0 { 'r' } else { '-' });
-    s.push(if (mode & 0o020) != 0 { 'w' } else { '-' });
-    s.push(match ((mode & 0o010) != 0, (mode & 0o2000) != 0) {
-        (true, true) => 's',
-        (false, true) => 'S',
-        (true, false) => 'x',
-        (false, false) => '-',
-    });
-    s.push(if (mode & 0o004) != 0 { 'r' } else { '-' });
-    s.push(if (mode & 0o002) != 0 { 'w' } else { '-' });
-    s.push(match ((mode & 0o001) != 0, (mode & 0o1000) != 0) {
-        (true, true) => 't',
-        (false, true) => 'T',
-        (true, false) => 'x',
-        (false, false) => '-',
-    });
-    s
-}
+pub use sshboss_platform::terminal::format_permissions_9;
 
 /// Joins two remote POSIX-style paths.
 pub fn join_remote_path(dir: &str, name: &str) -> String {

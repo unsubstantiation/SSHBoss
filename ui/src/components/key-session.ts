@@ -10,6 +10,7 @@ import {
   readFileAsArrayBuffer as readFileAsArrayBufferImpl,
 } from '../platform/files.js';
 import { thrownMessage } from '../platform/errors.js';
+import { checkedCheckboxData, setCheckboxesChecked } from '../platform/html.js';
 
 /**
  * Portable encrypted SSH key & session interchange dialog controller.
@@ -175,25 +176,15 @@ export function createKeySessionController(deps: KeySessionDeps): KeySessionCont
   }
 
   function tickedNames(selector: string): string[] {
-    return Array.from(
-      doc().querySelectorAll<HTMLInputElement>(`${selector} input[type="checkbox"]:checked`),
-    ).map((box) => box.dataset.name || '');
+    return checkedCheckboxData(doc(), `${selector} input[type="checkbox"]:checked`, 'name');
   }
 
   function setKeyExportSelection(checked: boolean): void {
-    doc()
-      .querySelectorAll<HTMLInputElement>('#keyExportList input[type="checkbox"]')
-      .forEach((box) => {
-        box.checked = checked;
-      });
+    setCheckboxesChecked(doc(), '#keyExportList input[type="checkbox"]', checked);
   }
 
   function setKeyImportSelection(checked: boolean): void {
-    doc()
-      .querySelectorAll<HTMLInputElement>('#keyImportList input[type="checkbox"]')
-      .forEach((box) => {
-        box.checked = checked;
-      });
+    setCheckboxesChecked(doc(), '#keyImportList input[type="checkbox"]', checked);
   }
 
   let importReview: ReturnType<typeof createPortableBackupImport> | null = null;

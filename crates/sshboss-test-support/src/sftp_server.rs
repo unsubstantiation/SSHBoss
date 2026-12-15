@@ -22,7 +22,7 @@ use sshboss_proto::sftp::{
     SSH_FXP_DATA, SSH_FXP_EXTENDED, SSH_FXP_EXTENDED_REPLY, SSH_FXP_HANDLE, SSH_FXP_INIT,
     SSH_FXP_LSTAT, SSH_FXP_MKDIR, SSH_FXP_NAME, SSH_FXP_OPEN, SSH_FXP_OPENDIR, SSH_FXP_READ,
     SSH_FXP_READDIR, SSH_FXP_READLINK, SSH_FXP_REALPATH, SSH_FXP_REMOVE, SSH_FXP_RENAME,
-    SSH_FXP_RMDIR, SSH_FXP_SETSTAT, SSH_FXP_STAT, SSH_FXP_STATUS, SSH_FXP_SYMLINK,
+    SSH_FXP_RMDIR, SSH_FXP_SETSTAT, SSH_FXP_STAT, SSH_FXP_SYMLINK,
     SSH_FXP_VERSION, SSH_FXP_WRITE, SSH_FX_EOF, SSH_FX_FAILURE, SSH_FX_NO_SUCH_FILE, SSH_FX_OK,
     SSH_FX_OP_UNSUPPORTED, SSH_FX_PERMISSION_DENIED,
 };
@@ -31,6 +31,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot, Mutex, Notify};
 
 use crate::generate_ed25519_ssh_key;
+use crate::sftp_status_packet;
 
 const USER: &str = "testuser";
 const PASSWORD: &str = "testpass";
@@ -275,12 +276,7 @@ impl SftpTestServer {
 
 impl Drop for SftpTestServer {
     fn drop(&mut self) {
-        if let Some(tx) = self.shutdown_tx.take() {
-            let _ = tx.send(());
-        }
-        if let Some(rt) = self.rt.take() {
-            rt.shutdown_background();
-        }
+        crate::shutdown_test_server(&mut self.shutdown_tx, &mut self.rt);
     }
 }
 
@@ -640,14 +636,6 @@ fn io_err_to_sftp_code(e: &std::io::Error) -> u32 {
         std::io::ErrorKind::PermissionDenied => SSH_FX_PERMISSION_DENIED,
         _ => SSH_FX_FAILURE,
     }
-}
-
-fn sftp_status_packet(req_id: u32, code: u32, msg: &str) -> Vec<u8> {
-    let mut w = SftpPacketWriter::new();
-    w.push_u32(code);
-    w.push_str(msg);
-    w.push_str("en");
-    w.into_framed_packet(SSH_FXP_STATUS, Some(req_id))
 }
 
 fn metadata_to_wire_attrs(meta: &std::fs::Metadata) -> SftpWireAttrs {

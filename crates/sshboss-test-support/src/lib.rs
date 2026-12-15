@@ -21,6 +21,21 @@ pub use proxy_server::{ProxyKind, ProxyServerConfig, ProxyTestServer};
 pub use s3_server::{S3ServerConfig, S3TestServer};
 pub use sftp_server::{SftpServerConfig, SftpTestServer};
 
+/// Stops a loopback test server: signals its accept loop to end and shuts down
+/// its runtime without waiting. Every in-process test server's `Drop` ends
+/// with the same two steps.
+pub(crate) fn shutdown_test_server(
+    shutdown_tx: &mut Option<tokio::sync::oneshot::Sender<()>>,
+    rt: &mut Option<tokio::runtime::Runtime>,
+) {
+    if let Some(tx) = shutdown_tx.take() {
+        let _ = tx.send(());
+    }
+    if let Some(rt) = rt.take() {
+        rt.shutdown_background();
+    }
+}
+
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -1426,7 +1441,9 @@ enum OpenSftpHandle {
     Dir { entries: Vec<(String, SftpWireAttrs)>, returned: bool },
 }
 
-fn sftp_status_packet(req_id: u32, code: u32, msg: &str) -> Vec<u8> {
+/// Builds one SFTP v3 `SSH_FXP_STATUS` reply, shared by the in-memory mock
+/// server and the filesystem SFTP server.
+pub(crate) fn sftp_status_packet(req_id: u32, code: u32, msg: &str) -> Vec<u8> {
     let mut w = SftpPacketWriter::new();
     w.push_u32(code);
     w.push_str(msg);

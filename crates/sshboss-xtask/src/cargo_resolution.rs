@@ -8,21 +8,12 @@ use std::process::Command;
 
 use regex::Regex;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use url::Url;
+
+use crate::sha256_hex;
 
 pub const MAX_LOCK_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for b in digest {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
-}
 
 /// Preserve an existing `Cargo.lock` without resolving or mutating it.
 pub fn record(

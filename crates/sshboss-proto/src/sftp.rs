@@ -17,7 +17,7 @@ use tokio::sync::Mutex;
 use crate::identity::parse_identity_etag;
 use crate::listing::{format_utc_timestamp, permissions_string, S_IFDIR, S_IFLNK, S_IFMT};
 use crate::ssh::{SshConnectConfig, SshConnection};
-use crate::tunnel::{close_jump, connect_ssh_with_optional_jump, SshJumpTunnel};
+use crate::tunnel::{connect_ssh_with_optional_jump, SshJumpTunnel};
 use crate::{ProgressCallback, ProtoError, RateLimiter, RemoteSession, TransferRequest};
 
 pub const SSH_FXP_INIT: u8 = 1;
@@ -773,7 +773,7 @@ impl RemoteSession for SftpClientSession {
     }
 
     fn observed_host_key(&self) -> Option<&str> {
-        Some(self.ssh.observed_fingerprint())
+        self.ssh.observed_host_key()
     }
 
     async fn pwd(&self) -> Result<String, ProtoError> {
@@ -1200,27 +1200,19 @@ impl RemoteSession for SftpClientSession {
         sink: &mut (dyn AsyncWrite + Unpin + Send),
         progress: Option<&ProgressCallback>,
     ) -> Result<u64, ProtoError> {
-        let (expected_size, expected_mtime) = parse_identity_etag(etag, "sftp:", "SFTP")?;
-        let before = self
-            .stat(remote_path)
-            .await?
-            .ok_or_else(|| ProtoError::Transport(format!("Remote file '{remote_path}' does not exist.")))?;
-        if before.is_dir || before.is_symlink || before.size != expected_size || before.mtime != expected_mtime {
-            return Err(ProtoError::Transport(format!(
-                "Remote file '{remote_path}' changed before conditional SFTP download."
-            )));
-        }
-        let received = self.download(remote_path, opts, sink, progress).await?;
-        let after = self
-            .stat(remote_path)
-            .await?
-            .ok_or_else(|| ProtoError::Transport(format!("Remote file '{remote_path}' disappeared during download.")))?;
-        if after.is_dir || after.is_symlink || after.size != expected_size || after.mtime != expected_mtime {
-            return Err(ProtoError::Transport(format!(
-                "Remote file '{remote_path}' changed during conditional SFTP download."
-            )));
-        }
-        Ok(received)
+        crate::identity::download_if_match(
+            self,
+            etag,
+            "sftp:",
+            "SFTP",
+            "Remote file",
+            "conditional SFTP download",
+            remote_path,
+            opts,
+            sink,
+            progress,
+        )
+        .await
     }
 
     async fn verify_prefix_if_match(
@@ -1345,9 +1337,7 @@ impl RemoteSession for SftpClientSession {
     }
 
     async fn close(&self) -> Result<(), ProtoError> {
-        let res = self.ssh.disconnect().await;
-        close_jump(&self.jump_tunnel).await;
-        res
+        crate::tunnel::close_ssh_and_jump(&self.ssh, &self.jump_tunnel).await
     }
 }
 

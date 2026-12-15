@@ -14,7 +14,7 @@ use sshboss_platform::harness_os::{file_unix_mode, send_unix_signal};
 use sshboss_platform::terminal::set_local_permissions;
 
 use crate::native_listeners;
-use crate::smoke_support::{create_temp_dir, TempDirGuard};
+use crate::smoke_support::{create_temp_dir, tail_lines, TempDirGuard};
 
 fn terminate_child(child: &mut Option<Child>) {
     let Some(mut proc) = child.take() else {
@@ -35,18 +35,8 @@ fn terminate_child(child: &mut Option<Child>) {
 }
 
 fn is_lock_held(lock_path: &Path) -> Result<bool, String> {
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(lock_path)
-        .map_err(|e| format!("open {}: {e}", lock_path.display()))?;
-    match file.try_lock() {
-        Ok(()) => Ok(false),
-        Err(std::fs::TryLockError::WouldBlock) => Ok(true),
-        Err(std::fs::TryLockError::Error(e)) => {
-            Err(format!("try_lock {}: {e}", lock_path.display()))
-        }
-    }
+    sshboss_platform::config_lock_held(lock_path)
+        .map_err(|e| format!("{}: {e}", lock_path.display()))
 }
 
 fn assert_vault_lock(lock_path: &Path, expected_held: bool) -> Result<(), String> {
@@ -536,12 +526,6 @@ fn flatten_for_annotation(text: &str, sep: &str) -> String {
         .collect::<Vec<_>>()
         .join(sep)
         .replace('%', "%25")
-}
-
-fn tail_lines(text: &str, count: usize) -> String {
-    let all: Vec<&str> = text.lines().collect();
-    let start = all.len().saturating_sub(count);
-    all[start..].join("\n")
 }
 
 fn emit_wayland_evidence(app_pid: u32, weston_log: &Path, wayland_log: &Path) {

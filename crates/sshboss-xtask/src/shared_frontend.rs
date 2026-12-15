@@ -174,7 +174,8 @@ pub fn collect_service_test_sources(root: &Path) -> Result<String, String> {
     Ok(combined)
 }
 
-fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+/// Recursively collects every `.rs` file below `dir` (missing directories are empty).
+pub(crate) fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     if !dir.is_dir() {
         return Ok(());
     }

@@ -451,13 +451,7 @@ pub(super) fn apply_raw_transfer_pair(flags: &mut TransferFlags, pair: &str) -> 
     let raw_key = raw_k.trim();
     let v = raw_v.trim();
     let key = raw_key.to_ascii_lowercase();
-    let parse_raw_bool = |val: &str| -> Option<bool> {
-        match val.to_ascii_lowercase().as_str() {
-            "1" | "on" | "true" => Some(true),
-            "0" | "off" | "false" => Some(false),
-            _ => None,
-        }
-    };
+    let parse_raw_bool = sshboss_types::parse_raw_transfer_bool;
     match key.as_str() {
         "transfermode" => {
             flags.transfer_mode = match v {

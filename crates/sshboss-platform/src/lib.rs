@@ -1583,6 +1583,22 @@ impl ConfigDirectoryLock {
     }
 }
 
+/// Whether another process currently holds the configuration-directory lock
+/// file at `lock_path`. Opens the persistent lock file and tries the same
+/// advisory lock `ConfigDirectoryLock` takes; a held lock reports `true`.
+pub fn config_lock_held(lock_path: &Path) -> Result<bool, PlatformError> {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(lock_path)
+        .map_err(PlatformError::Io)?;
+    match file.try_lock() {
+        Ok(()) => Ok(false),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+        Err(std::fs::TryLockError::Error(e)) => Err(PlatformError::Io(e)),
+    }
+}
+
 const INSTANCE_IPC_FILE: &str = ".instance-ipc";
 
 /// What one automation request may carry, and the wire cap that covers its

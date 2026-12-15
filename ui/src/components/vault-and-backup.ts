@@ -2,6 +2,7 @@ import { createPortableBackupImport } from './portable-backup-import.js';
 import { base64ToBytes, bytesToBase64, downloadBlobBytes, readFileAsArrayBuffer } from '../platform/files.js';
 import { hostConfirm, hostDocument, type ConfirmDialog } from '../platform/host-deps.js';
 import { thrownMessage } from '../platform/errors.js';
+import { checkedCheckboxData, setCheckboxesChecked } from '../platform/html.js';
 
 /**
  * Local vault password rotation and encrypted full-configuration backup/restore controller.
@@ -240,10 +241,10 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
   }
 
   function setBackupSessionSelection(checked: boolean): void {
-    getDoc().querySelectorAll<HTMLInputElement>('#backupSessionList input[type="checkbox"]').forEach(box => { box.checked = checked; });
+    setCheckboxesChecked(getDoc(), '#backupSessionList input[type="checkbox"]', checked);
   }
   function setBackupKeySelection(checked: boolean): void {
-    getDoc().querySelectorAll<HTMLInputElement>('#backupKeyList input[type="checkbox"]').forEach(box => { box.checked = checked; });
+    setCheckboxesChecked(getDoc(), '#backupKeyList input[type="checkbox"]', checked);
   }
 
   function closeFullBackup(): void {
@@ -273,7 +274,7 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
     if (fl) fl.value = '';
     if (rp) rp.checked = false;
     if (st) st.textContent = '';
-    getDoc().querySelectorAll<HTMLInputElement>('[data-backup-category]').forEach(box => { box.checked = true; });
+    setCheckboxesChecked(getDoc(), '[data-backup-category]', true);
     void loadBackupSelection();
     openModal('fullBackupModal');
   }
@@ -350,9 +351,9 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
       if (status) status.textContent = t('The backup passwords do not match.');
       return;
     }
-    const categories = Array.from(getDoc().querySelectorAll<HTMLInputElement>('[data-backup-category]:checked')).map(box => box.dataset.backupCategory || '');
-    const names = categories.includes('sessions') ? Array.from(getDoc().querySelectorAll<HTMLInputElement>('#backupSessionList input:checked')).map(box => box.dataset.name || '') : [];
-    const keys = categories.includes('ssh_keys') ? Array.from(getDoc().querySelectorAll<HTMLInputElement>('#backupKeyList input:checked')).map(box => box.dataset.name || '') : [];
+    const categories = checkedCheckboxData(getDoc(), '[data-backup-category]:checked', 'backupCategory');
+    const names = categories.includes('sessions') ? checkedCheckboxData(getDoc(), '#backupSessionList input:checked', 'name') : [];
+    const keys = categories.includes('ssh_keys') ? checkedCheckboxData(getDoc(), '#backupKeyList input:checked', 'name') : [];
     if (!selectionReady) {
       if (status) status.textContent = t('Wait for sessions and keys to load before exporting.');
       return;

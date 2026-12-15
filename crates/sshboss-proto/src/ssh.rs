@@ -837,6 +837,12 @@ impl SshConnection {
         &self.observed_fingerprint
     }
 
+    /// The observed host-key fingerprint as the `RemoteSession::observed_host_key`
+    /// answer, shared by the SSH-based protocol clients.
+    pub(crate) fn observed_host_key(&self) -> Option<&str> {
+        Some(self.observed_fingerprint())
+    }
+
     /// Opens a fresh SSH session channel.
     pub async fn open_session_channel(&self) -> Result<Channel<client::Msg>, ProtoError> {
         let guard = self.handle.lock().await;

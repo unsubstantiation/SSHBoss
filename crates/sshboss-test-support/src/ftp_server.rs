@@ -166,12 +166,7 @@ impl FtpTestServer {
 
 impl Drop for FtpTestServer {
     fn drop(&mut self) {
-        if let Some(tx) = self.shutdown_tx.take() {
-            let _ = tx.send(());
-        }
-        if let Some(rt) = self.rt.take() {
-            rt.shutdown_background();
-        }
+        crate::shutdown_test_server(&mut self.shutdown_tx, &mut self.rt);
     }
 }
 

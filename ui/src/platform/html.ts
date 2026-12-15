@@ -39,3 +39,25 @@ export function activateTabPane<E extends TabStripElement>(
     if (pane) pane.classList.toggle('active', active);
   });
 }
+
+/** Sets `checked` on every checkbox matching `selector` (a list's Select all / Select none buttons). */
+export function setCheckboxesChecked(doc: Document, selector: string, checked: boolean): void {
+  doc.querySelectorAll<HTMLInputElement>(selector).forEach((box) => {
+    box.checked = checked;
+  });
+}
+
+/**
+ * Reads one `data-*` value from every checkbox matching `selector` (usually a
+ * checked filter such as `#backupSessionList input[type="checkbox"]:checked`).
+ * A missing attribute reads as the empty string, matching the callers' `|| ''`.
+ */
+export function checkedCheckboxData(
+  doc: Document,
+  selector: string,
+  datasetKey: string,
+): string[] {
+  return Array.from(doc.querySelectorAll<HTMLInputElement>(selector)).map(
+    (box) => box.dataset[datasetKey] || '',
+  );
+}

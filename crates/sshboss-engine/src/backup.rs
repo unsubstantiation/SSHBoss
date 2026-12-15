@@ -972,7 +972,7 @@ pub fn publish_resolved_core_legacy(
     lock: &sshboss_platform::ConfigDirectoryLock,
 ) -> Result<(), String> {
     use crate::backup_comparison::{encode_resolved_bookmarks, encode_resolved_custom_commands, encode_resolved_host_keys, encode_resolved_monitor, encode_resolved_preferences, encode_resolved_transfer_presets, encode_resolved_workspaces};
-    const SUPPORTED: &[&str] = &["sessions", "ssh_keys", "public_keys", "tls_material", "preferences", "ssh_host_keys", "transfer_presets", "transfer_preset_order", "workspaces", "bookmarks", "bookmark_order", "custom_commands", "custom_command_order", "monitor", "accounts", "explorer_commands", "explorer_command_order"];
+    const SUPPORTED: &[&str] = crate::portable_backup_document::CATEGORIES;
     if !vault.supports_legacy_full_backup() || !lock.covers_directory(config_dir) {
         return Err("The matching legacy vault and configuration lock are required.".into());
     }

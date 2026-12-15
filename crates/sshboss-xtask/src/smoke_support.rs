@@ -49,3 +49,11 @@ impl Drop for TempDirGuard {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
+
+/// Joins the last `count` lines of `text` with `\n` for error reports and
+/// GitHub annotations that quote a failing process's log tail.
+pub(crate) fn tail_lines(text: &str, count: usize) -> String {
+    let all: Vec<&str> = text.lines().collect();
+    let start = all.len().saturating_sub(count);
+    all[start..].join("\n")
+}

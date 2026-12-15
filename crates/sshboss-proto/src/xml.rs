@@ -1,7 +1,7 @@
 //! XML text escaping shared by protocol request builders.
 
 /// Escapes XML text content and attribute values for the five predefined entities.
-pub(crate) fn escape_text(text: &str) -> String {
+pub fn escape_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         match ch {

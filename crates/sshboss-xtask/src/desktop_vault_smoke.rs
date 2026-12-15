@@ -182,21 +182,8 @@ mod smoke_impl {
     }
 
     fn is_container_locked(lock_path: &Path) -> Result<bool, String> {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(lock_path)
-            .map_err(|e| format!("open {}: {e}", lock_path.display()))?;
-        match file.try_lock() {
-            Ok(()) => {
-                drop(file);
-                Ok(false)
-            }
-            Err(std::fs::TryLockError::WouldBlock) => Ok(true),
-            Err(std::fs::TryLockError::Error(e)) => {
-                Err(format!("try_lock {}: {e}", lock_path.display()))
-            }
-        }
+        sshboss_platform::config_lock_held(lock_path)
+            .map_err(|e| format!("{}: {e}", lock_path.display()))
     }
 
     struct LiveAtspiNode<'a> {

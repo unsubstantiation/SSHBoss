@@ -107,19 +107,7 @@ pub fn days_from_civil(year: i32, month: u32, day: u32) -> Option<i64> {
     Some(era * 146097 + doe as i64 - 719468)
 }
 
-pub fn civil_from_days(z: i64) -> (i32, u32, u32) {
-    let z = z + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = y + if m <= 2 { 1 } else { 0 };
-    (year as i32, m as u32, d as u32)
-}
+pub use sshboss_platform::terminal::civil_from_days;
 
 pub fn utc_ymdhms_to_unix(
     year: i32,
@@ -259,30 +247,7 @@ pub fn permissions_string(mode: u32) -> String {
     };
     let mut s = String::with_capacity(10);
     s.push(kind);
-    s.push(if (mode & 0o400) != 0 { 'r' } else { '-' });
-    s.push(if (mode & 0o200) != 0 { 'w' } else { '-' });
-    s.push(match (mode & 0o4000 != 0, mode & 0o100 != 0) {
-        (true, true) => 's',
-        (true, false) => 'S',
-        (false, true) => 'x',
-        (false, false) => '-',
-    });
-    s.push(if (mode & 0o040) != 0 { 'r' } else { '-' });
-    s.push(if (mode & 0o020) != 0 { 'w' } else { '-' });
-    s.push(match (mode & 0o2000 != 0, mode & 0o010 != 0) {
-        (true, true) => 's',
-        (true, false) => 'S',
-        (false, true) => 'x',
-        (false, false) => '-',
-    });
-    s.push(if (mode & 0o004) != 0 { 'r' } else { '-' });
-    s.push(if (mode & 0o002) != 0 { 'w' } else { '-' });
-    s.push(match (mode & 0o1000 != 0, mode & 0o001 != 0) {
-        (true, true) => 't',
-        (true, false) => 'T',
-        (false, true) => 'x',
-        (false, false) => '-',
-    });
+    s.push_str(&sshboss_platform::terminal::format_permissions_9(mode));
     s
 }
 

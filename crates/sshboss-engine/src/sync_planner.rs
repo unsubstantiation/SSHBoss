@@ -386,7 +386,7 @@ impl SyncState {
         for (rel, e) in &self.entries {
             out.push_str(&format!(
                 "{}\t{}\t{}\t{}\n",
-                escape_state_value(rel),
+                crate::session_store::escape_ini_value(rel),
                 e.local_time,
                 e.remote_time,
                 e.size
@@ -400,20 +400,6 @@ impl SyncState {
         write_private_file_atomic(path, out.as_bytes())
             .map_err(|e| format!("Cannot write the synchronization state '{}': {e}", path.display()))
     }
-}
-
-fn escape_state_value(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            other => out.push(other),
-        }
-    }
-    out
 }
 
 fn unescape_state_value(text: &str) -> String {

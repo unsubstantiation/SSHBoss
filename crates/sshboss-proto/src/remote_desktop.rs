@@ -85,10 +85,7 @@ impl DesktopOptions {
 }
 
 fn parse_bool(v: &str) -> bool {
-    matches!(
-        v.trim().to_ascii_lowercase().as_str(),
-        "1" | "on" | "yes" | "true"
-    )
+    sshboss_types::parse_truthy_bool(v)
 }
 
 /// Detected or requested kind.
