@@ -621,13 +621,13 @@ impl<'a> SafDocumentPath<'a> {
 
     /// The leaf name with Android's `%XX` escapes resolved (`primary%3ADocs`).
     pub fn leaf_name(&self) -> String {
-        percent_decode_saf(self.leaf())
+        percent_decode(self.leaf())
     }
 }
 
 /// Escapes URI-reserved characters (`%`, `?`, `#`, `/`) in a single SAF child
 /// display name so appending `/document/<encoded>` preserves literal `%XX`,
-/// `?`, and `#` characters across `Uri.parse` and `percent_decode_saf`.
+/// `?`, and `#` characters across `Uri.parse` and `percent_decode`.
 pub fn encode_saf_segment(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     for ch in name.chars() {
@@ -670,14 +670,14 @@ pub fn parse_saf_document_uri(uri: &str) -> Result<SafDocumentPath<'_>, Platform
         Some((tree, tail)) => (tree, tail),
         None => (tree_and_rest, ""),
     };
-    if tree.is_empty() || saf_segment_has_dot_traversal(&percent_decode_saf(tree)) {
+    if tree.is_empty() || saf_segment_has_dot_traversal(&percent_decode(tree)) {
         return Err(unsupported());
     }
     let mut documents = Vec::new();
     if !tail.is_empty() {
         let document = tail.strip_prefix("document/").ok_or_else(unsupported)?;
         for segment in document.split("/document/") {
-            if segment.is_empty() || saf_segment_has_dot_traversal(&percent_decode_saf(segment)) {
+            if segment.is_empty() || saf_segment_has_dot_traversal(&percent_decode(segment)) {
                 return Err(unsupported());
             }
             documents.push(segment);
@@ -693,7 +693,7 @@ fn saf_mkdir_all(bridge: &dyn android::SafBridge, path: &str) -> Result<(), Plat
     // existing one is accepted by the bridge.
     let mut parent = parsed.tree_uri();
     for document in &parsed.documents {
-        let name = percent_decode_saf(document);
+        let name = percent_decode(document);
         if name.is_empty() || name == "." || name == ".." || name.contains('/') {
             return Err(PlatformError::UnsupportedUri(path.to_string()));
         }
@@ -744,8 +744,11 @@ fn saf_rename(
     Ok(())
 }
 
-/// Decodes the `%XX` escapes Android writes into a document id (`primary%3A`).
-pub(crate) fn percent_decode_saf(input: &str) -> String {
+/// Decodes `%XX` escapes in place, leaving bytes that are not a complete escape
+/// untouched. This is the workspace's one percent-decoder: WebDAV paths, PuTTY
+/// import names, service query strings and SAF document ids all decode through
+/// it so a malformed escape cannot behave differently per caller.
+pub fn percent_decode(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
@@ -1590,7 +1593,10 @@ const AUTOMATION_MAX_WIRE: usize = (AUTOMATION_MAX_REQUEST / 3 + 1) * 4 + 128;
 
 type AutomationHandler = std::sync::Arc<dyn Fn(&str) -> (u16, String) + Send + Sync>;
 
-fn constant_time_bytes_eq(a: &[u8], b: &[u8]) -> bool {
+/// Compares two byte slices without leaking where they differ through timing.
+/// The workspace's one constant-time compare: the automation-token check, the
+/// vault staging dedup and the service interchange all share it.
+pub fn constant_time_bytes_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }

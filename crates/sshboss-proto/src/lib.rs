@@ -21,6 +21,7 @@ use zeroize::Zeroizing;
 pub mod desktop_frame_cache;
 pub mod ftp;
 pub mod gssapi;
+mod identity;
 pub mod kdrive_image;
 pub mod kdrive_input;
 pub mod kdrive_wire;

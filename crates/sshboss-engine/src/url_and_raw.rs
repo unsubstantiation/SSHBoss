@@ -145,16 +145,7 @@ pub fn matches_extended_ssh_pin(pin_list: &str, observed: &ObservedServerHostKey
 }
 
 fn hex_decode(hex: &str) -> Result<Vec<u8>, ()> {
-    if !hex.len().is_multiple_of(2) {
-        return Err(());
-    }
-    let mut out = Vec::with_capacity(hex.len() / 2);
-    for pair in hex.as_bytes().as_chunks::<2>().0 {
-        let hi = (pair[0] as char).to_digit(16).ok_or(())?;
-        let lo = (pair[1] as char).to_digit(16).ok_or(())?;
-        out.push(((hi << 4) | lo) as u8);
-    }
-    Ok(out)
+    sshboss_crypto::digests::hex_decode(hex).ok_or(())
 }
 
 pub fn looks_like_legacy_cert_fingerprint(pin: &str) -> bool {

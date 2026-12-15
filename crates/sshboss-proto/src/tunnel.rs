@@ -10,7 +10,7 @@ use russh::client;
 use russh::ChannelStream;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::watch;
+use tokio::sync::{watch, Mutex};
 use tokio::task::JoinHandle;
 
 use crate::proxy::parse_socks5_connect_request;
@@ -456,6 +456,26 @@ impl SshJumpTunnel {
         self.stop_watcher();
         res
     }
+}
+
+/// Closes the jump tunnel a protocol client holds, if any. SSH-based clients
+/// (SCP, SFTP) tear down only this part.
+pub async fn close_jump(jump_tunnel: &Option<Arc<SshJumpTunnel>>) {
+    if let Some(jump) = jump_tunnel {
+        let _ = jump.close().await;
+    }
+}
+
+/// Tears down the SOCKS5 relay and then the jump tunnel that relay-based
+/// clients (S3, WebDAV, FTP) hold on close.
+pub async fn close_relay_and_jump(
+    socks_relay: &Mutex<Option<Socks5JumpRelay>>,
+    jump_tunnel: &Option<Arc<SshJumpTunnel>>,
+) {
+    if let Some(relay) = socks_relay.lock().await.take() {
+        relay.stop().await;
+    }
+    close_jump(jump_tunnel).await;
 }
 
 /// Starts the SSH jump host's SOCKS relay used by non-SSH protocols.

@@ -13,6 +13,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures_core::Stream;
+use sshboss_platform::percent_decode;
 use sshboss_types::{FileEntry, ProtocolScheme};
 use rand::{seq::SliceRandom, Rng};
 use reqwest::{Body, Client, Method, Proxy};
@@ -26,7 +27,7 @@ use crate::ssh::SshConnectConfig;
 use crate::tls::{build_rustls_client_config, TlsSettings};
 use crate::uri::encode_path as percent_encode_path;
 use crate::xml::escape_text as xml_escape;
-use crate::tunnel::{connect_socks5_jump_relay, Socks5JumpRelay, SshJumpTunnel};
+use crate::tunnel::{close_relay_and_jump, connect_socks5_jump_relay, Socks5JumpRelay, SshJumpTunnel};
 use crate::{ProgressCallback, ProtoError, RateLimiter, RemoteSession, TransferRequest};
 
 pub const DAV_PROPERTY_NAMESPACE: &str = "urn:sshboss:properties";
@@ -287,27 +288,6 @@ fn format_reqwest_err(err: &reqwest::Error) -> String {
         cur = src.source();
     }
     out
-}
-
-fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(h), Some(l)) = (
-                (bytes[i + 1] as char).to_digit(16),
-                (bytes[i + 2] as char).to_digit(16),
-            ) {
-                out.push(((h << 4) | l) as u8);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 pub(crate) fn parse_http_date(text: &str) -> Option<i64> {
@@ -1810,12 +1790,7 @@ impl RemoteSession for WebDavSession {
     }
 
     async fn close(&self) -> Result<(), ProtoError> {
-        if let Some(relay) = self.socks_relay.lock().await.take() {
-            relay.stop().await;
-        }
-        if let Some(jump) = &self.jump_tunnel {
-            let _ = jump.close().await;
-        }
+        close_relay_and_jump(&self.socks_relay, &self.jump_tunnel).await;
         Ok(())
     }
 }

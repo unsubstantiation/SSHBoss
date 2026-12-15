@@ -6,6 +6,7 @@
  * TypeScript bundle (`SSHBossCore`).
  */
 
+import { writeClipboardText } from '../platform/clipboard.js';
 import { decodeUtf16Units, readFileTextWithBom } from '../platform/files.js';
 import {
   hostClipboard,
@@ -377,16 +378,7 @@ export function createSessionInterchangeController(deps: SessionInterchangeDeps)
 
   async function copyHostKeyPin(pin: string): Promise<void> {
     if (!pin) return;
-    let copied = false;
-    try {
-      const clip = getClipboard();
-      if (clip) {
-        await clip.writeText(pin);
-        copied = true;
-      }
-    } catch (_) {
-      copied = false;
-    }
+    const copied = await writeClipboardText(getClipboard(), pin);
     toast(copied ? t('Copied host key pin.') : pin, !copied);
   }
 
@@ -571,16 +563,7 @@ export function createSessionInterchangeController(deps: SessionInterchangeDeps)
     const field = $('sessionUrlText');
     const text = field ? field.value : '';
     if (!text) return;
-    let copied = false;
-    try {
-      const clip = getClipboard();
-      if (clip) {
-        await clip.writeText(text);
-        copied = true;
-      }
-    } catch (_) {
-      // Fall back to selection + execCommand below.
-    }
+    let copied = await writeClipboardText(getClipboard(), text);
     if (!copied && field) {
       field.focus();
       if (field.select) field.select();

@@ -1,5 +1,6 @@
 /**
- * Plain-text clipboard copy shared by the page's pane and log context menus.
+ * Plain-text clipboard copy shared by the page's pane and log context menus,
+ * plus the injected clipboard seam the controllers copy through.
  *
  * Tries the native OS clipboard first, then the WebView clipboard API, then a
  * temporary textarea with `document.execCommand('copy')`. Lookups happen on
@@ -8,6 +9,7 @@
  */
 
 import { writeNativeClipboardText } from '../transport/index.js';
+import type { ClipboardWriterLike } from './host-deps.js';
 
 export interface ClipboardHost {
   document?: Document;
@@ -58,4 +60,23 @@ export async function copyTextToClipboard(
     field.remove();
   }
   return copied;
+}
+
+/**
+ * Writes through a controller's injected clipboard writer (the test seam every
+ * controller receives via `hostClipboard`), answering whether the text reached
+ * the clipboard. A missing writer or a rejected write answers `false` instead
+ * of throwing, so the caller only decides what to toast.
+ */
+export async function writeClipboardText(
+  clip: ClipboardWriterLike | null | undefined,
+  text: string,
+): Promise<boolean> {
+  if (!clip || typeof clip.writeText !== 'function') return false;
+  try {
+    await clip.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
 }

@@ -1,5 +1,6 @@
 import { DesktopFrameRenderer } from './desktop-frame-renderer.js';
 import { DesktopInput, type DesktopInputEvent } from './desktop-input.js';
+import { decodeBoundedBase64 } from './files.js';
 import { KDRIVE_MAX_FRAME_BYTES } from './frame-limits.js';
 import { KDriveFramePipeline, type KDriveDecodedImage, type KDriveFrame, type KDriveRegion } from './kdrive-frame-pipeline.js';
 
@@ -60,16 +61,8 @@ const MAX_PENDING_BYTES = 32 * 1024 * 1024;
 const MAX_CACHED_CURSORS = 256;
 const MAX_SELECTION_ACCUM = 2 * 1024 * 1024;
 
-function decodeBase64Bytes(text: unknown, maxBytes: number): Uint8Array {
-  if (typeof text !== 'string' || text.length % 4 !== 0 || text.length > Math.ceil(maxBytes / 3) * 4) {
-    throw new Error('Invalid base64 payload.');
-  }
-  const binary = atob(text);
-  if (binary.length > maxBytes || btoa(binary) !== text) throw new Error('Invalid base64 encoding.');
-  const out = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
-  return out;
-}
+const invalidBase64Payload = () => new Error('Invalid base64 payload.');
+const invalidBase64Encoding = () => new Error('Invalid base64 encoding.');
 
 function unmarshalIpcMessage(input: unknown): KDriveViewerMessage {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Invalid IPC message.');
@@ -95,8 +88,8 @@ function unmarshalIpcMessage(input: unknown): KDriveViewerMessage {
         serial: Number(c.serial), width: Number(c.width), height: Number(c.height),
         hotX: Number(c.hotX), hotY: Number(c.hotY),
         foreground: [fg[0]!, fg[1]!, fg[2]!], background: [bg[0]!, bg[1]!, bg[2]!],
-        data: decodeBase64Bytes(c.data, 256 * 256 * 4),
-        rgba: typeof c.rgba === 'string' ? decodeBase64Bytes(c.rgba, 256 * 256 * 4) : undefined,
+        data: decodeBoundedBase64(c.data, 256 * 256 * 4, { shape: invalidBase64Payload, content: invalidBase64Encoding }),
+        rgba: typeof c.rgba === 'string' ? decodeBoundedBase64(c.rgba, 256 * 256 * 4, { shape: invalidBase64Payload, content: invalidBase64Encoding }) : undefined,
       }
     };
   }
@@ -108,7 +101,7 @@ function unmarshalIpcMessage(input: unknown): KDriveViewerMessage {
       selection: {
         selection: Number(s.selection), format: Number(s.format), chunkSize: Number(s.chunkSize),
         first: s.first, last: s.last, compressedSize: Number(s.compressedSize), total: Number(s.total),
-        data: decodeBase64Bytes(s.data, KDRIVE_MAX_FRAME_BYTES),
+        data: decodeBoundedBase64(s.data, KDRIVE_MAX_FRAME_BYTES, { shape: invalidBase64Payload, content: invalidBase64Encoding }),
         text: typeof s.text === 'string' ? s.text : undefined,
       }
     };
@@ -122,7 +115,7 @@ function unmarshalIpcMessage(input: unknown): KDriveViewerMessage {
       return {
         sourceId: Number(r.sourceId), sourceX: Number(r.sourceX), sourceY: Number(r.sourceY),
         x: Number(r.x), y: Number(r.y), width: Number(r.width), height: Number(r.height),
-        data: decodeBase64Bytes(r.data, KDRIVE_MAX_FRAME_BYTES),
+        data: decodeBoundedBase64(r.data, KDRIVE_MAX_FRAME_BYTES, { shape: invalidBase64Payload, content: invalidBase64Encoding }),
       };
     });
     return {

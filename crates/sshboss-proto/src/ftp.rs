@@ -21,6 +21,7 @@ use tokio_rustls::client::TlsStream;
 use tokio_rustls::TlsConnector;
 use zeroize::Zeroizing;
 
+use crate::identity::parse_identity_etag;
 use crate::listing::{
     civil_from_days, format_utc_timestamp, parse_ftp_compact_utc, parse_list_output,
     parse_mlsx_line,
@@ -28,7 +29,7 @@ use crate::listing::{
 use crate::proxy::{connect_tcp_maybe_proxied, ProxyConfig};
 use crate::ssh::SshConnectConfig;
 use crate::tls::{build_rustls_client_config, TlsSettings};
-use crate::tunnel::{connect_socks5_jump_relay, Socks5JumpRelay, SshJumpTunnel};
+use crate::tunnel::{close_relay_and_jump, connect_socks5_jump_relay, Socks5JumpRelay, SshJumpTunnel};
 use crate::{ProgressCallback, ProtoError, RateLimiter, RemoteSession, TransferRequest};
 
 const FTP_CHUNK_SIZE: usize = 32 * 1024;
@@ -122,24 +123,6 @@ pub fn is_unroutable_pasv_address(address: &str) -> bool {
         return true;
     }
     false
-}
-
-fn parse_ftp_etag(etag: &str) -> Result<(u64, i64), ProtoError> {
-    let inner = etag
-        .strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .and_then(|s| s.strip_prefix("ftp:"))
-        .ok_or_else(|| ProtoError::Transport("Invalid FTP identity tag.".to_string()))?;
-    let (sz, mt) = inner
-        .split_once(':')
-        .ok_or_else(|| ProtoError::Transport("Invalid FTP identity tag.".to_string()))?;
-    let size = sz
-        .parse::<u64>()
-        .map_err(|_| ProtoError::Transport("Invalid FTP identity size.".to_string()))?;
-    let mtime = mt
-        .parse::<i64>()
-        .map_err(|_| ProtoError::Transport("Invalid FTP identity mtime.".to_string()))?;
-    Ok((size, mtime))
 }
 
 fn validate_ftp_arg(arg: &str) -> Result<(), ProtoError> {
@@ -1269,7 +1252,7 @@ impl RemoteSession for FtpSession {
         sink: &mut (dyn AsyncWrite + Unpin + Send),
         progress: Option<&ProgressCallback>,
     ) -> Result<u64, ProtoError> {
-        let (expected_size, expected_mtime) = parse_ftp_etag(etag)?;
+        let (expected_size, expected_mtime) = parse_identity_etag(etag, "ftp:", "FTP")?;
         let before = self
             .stat(remote_path)
             .await?
@@ -1303,7 +1286,7 @@ impl RemoteSession for FtpSession {
         speed_kbytes_per_sec: u32,
     ) -> Result<(), ProtoError> {
         if version_id.is_some() { return Err(ProtoError::Transport("Version-specific prefix verification is unsupported for this protocol.".to_string())); }
-        let (expected_size, expected_mtime) = parse_ftp_etag(etag)?;
+        let (expected_size, expected_mtime) = parse_identity_etag(etag, "ftp:", "FTP")?;
         if expected_size != total_len || prefix_len > total_len {
             return Err(ProtoError::Transport("FTP resume prefix metadata mismatch.".to_string()));
         }
@@ -1515,12 +1498,7 @@ impl RemoteSession for FtpSession {
             let mut inner = self.inner.lock().await;
             let _ = inner.command("QUIT").await;
         }
-        if let Some(relay) = self.socks_relay.lock().await.take() {
-            relay.stop().await;
-        }
-        if let Some(jump) = &self.jump_tunnel {
-            let _ = jump.close().await;
-        }
+        close_relay_and_jump(&self.socks_relay, &self.jump_tunnel).await;
         Ok(())
     }
 }

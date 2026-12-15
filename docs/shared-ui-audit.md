@@ -502,3 +502,253 @@ Remaining page wrappers, per-controller DOM test interfaces, and locale-aware
 entry/byte formatting continue to be deliberate ownership boundaries; this
 pass found no additional business-logic helper that could be moved without
 collapsing distinct controller state or host behavior.
+
+---
+
+# Follow-up audit: remaining shared-code candidates across UI and Rust (2026-12-15)
+
+Scope: a fresh duplication audit of the whole repository after the passes
+above. The frontend was scanned mechanically (exact and identifier-blinded
+clone detection over every `function` in `ui/src` and the inline page script,
+plus targeted greps for re-implemented helpers); the Rust workspace was scanned
+the same way over all 3,571 function bodies in `crates/` using a parse tree, so
+candidates were found by structure rather than by eye. Every candidate below
+was then read in context before being chosen or rejected.
+
+## Findings
+
+### The frontend is close to fully shared
+
+After the four earlier passes, the typed bundle and the page contain no
+cross-file function clone of five or more lines (exact or identifier-blinded),
+and the test suite's only repeated code is file-header boilerplate. Three
+small remnants remained and are chunked below: two bounded base64 decoders,
+five copies of the injected-clipboard try/catch, and the page's two terminal
+copy functions.
+
+### Medium: percent-decoding existed five times with two behaviours
+
+`percent_decode` (or an exact copy under another name) was implemented
+independently in `sshboss-platform` (`percent_decode_saf`, `pub(crate)`),
+`sshboss-proto`'s WebDAV client, `sshboss-engine`'s importers, and
+`sshboss-service`'s query parser, plus a decode-then-take-the-last-path-segment
+variant in `sshboss-tauri`'s Android bridge. The platform, WebDAV, importer and
+tauri copies were byte-for-byte the same algorithm; the service copy additionally
+maps `+` to space because it parses `application/x-www-form-urlencoded` query
+strings. `sshboss-platform` is already a dependency of proto, engine, service
+and tauri, so it can own the primitive without changing the dependency graph.
+
+### Medium: `constant_time_bytes_eq` existed three times
+
+`sshboss-platform`'s automation-token check, `sshboss-engine`'s vault staging
+and `sshboss-service`'s interchange each carried their own identical
+length-guarded XOR compare. Platform is again the lowest common dependency, so
+one `pub` implementation there serves all three.
+
+### Medium: hex encoding existed twice inside `sshboss-crypto` plus a third copy in engine
+
+`sshboss-crypto` defined `hex_encode`/`hex_decode` in `digests.rs` and again in
+`lib.rs` (the only difference was one redundant `let bytes = ...` line), and
+`sshboss-engine`'s `url_and_raw.rs` carried a third decoder with a `Result`
+return type over the same loop.
+
+### Medium: xtask smoke helpers were copied across five modules
+
+`create_temp_dir` (an identical `RUNNER_TEMP` + pid + nanos + sequence loop)
+existed in `desktop_smokes.rs`, `desktop_uri_smoke.rs` and `android_smoke.rs`;
+`struct TempDirGuard` with its identical `Drop` existed in `desktop_smokes.rs`,
+`desktop_uri_smoke.rs` and `packaging_smokes.rs`; `desktop_vault_smoke.rs`
+carried a fifth copy of the same allocation loop under the name
+`create_temp_root`.
+
+### Medium: `local_destination_identity` was implemented twice in `sshboss-service`
+
+`queue.rs` and `sync_and_transfer_ops.rs` each defined the same method on
+different structs: stat through `LocalFs` for a granted folder, else
+`symlink_metadata` for a native path, both feeding the shared
+`destination_identity`.
+
+### Low: FTP and SFTP parsed their identity tags twice, and tore their tunnels down five times
+
+`parse_ftp_etag` and `parse_sftp_etag` differ only in the scheme prefix and the
+protocol word in three error strings. The relay-then-jump teardown tail was
+byte-identical in the S3, WebDAV and FTP clients, and the jump-only part was
+repeated in SCP and SFTP.
+
+### Low (frontend): two bounded base64 decoders
+
+`kdrive-viewer-session.ts` and `rdp-service-viewer.ts` implement the same
+checked decode (shape check, size cap, `atob`, `btoa` round-trip, byte copy)
+with different message strings and one empty-payload difference.
+
+### Low (frontend): five copies of the injected-clipboard try/catch
+
+Checksum copy, search path/results copy and host-key pin/session URL copy each
+re-implemented "ask the injected clipboard writer, swallow the failure" before
+deciding what to toast.
+
+### Low (frontend): the page's terminal copy functions
+
+`copyTerminalAllText` and `copyTerminalSelection` are the same toast-and-catch
+body around two different view calls.
+
+## Workable chunks
+
+1. `sshboss-platform::percent_decode` becomes the single percent-decoder;
+   WebDAV, engine importers, the service query parser (keeping `+` as space)
+   and the tauri Android bridge adopt it. The test-support and
+   `proto/tests` copies stay as deliberate test-double boundaries.
+2. `sshboss-platform::constant_time_bytes_eq` becomes the single
+   implementation; engine vault staging and service interchange import it.
+3. `sshboss-crypto::digests` owns `hex_encode`/`hex_decode`; the `lib.rs`
+   copies are deleted and engine's `url_and_raw::hex_decode` delegates.
+4. New `sshboss-xtask` `smoke_support` module owns `create_temp_dir` and
+   `TempDirGuard`; the five modules above adopt it.
+5. One `local_destination_identity` free function next to
+   `destination_identity` in `sshboss-service`'s `queue.rs`; both struct methods
+   delegate to it.
+6. New internal `sshboss-proto` `identity` module owns
+   `parse_identity_etag`; FTP and SFTP adopt it.
+7. `sshboss-proto::tunnel` gains `close_jump` and `close_relay_and_jump`;
+   S3, WebDAV, FTP, SCP and SFTP adopt them.
+8. `decodeBoundedBase64` in `ui/src/platform/files.ts`; the KDrive viewer
+   session and the RDP service viewer adopt it.
+9. `writeClipboardText` in `ui/src/platform/clipboard.ts`; the checksum, search
+   and session controllers adopt it.
+10. The page's terminal copy functions share one body while keeping both
+    inline-handler names.
+11. This document updated with results.
+
+## Deliberately left local
+
+- `android.rs` and `linux.rs` private-file/fifo/default-dir helpers are
+  byte-identical in places, but the two modules are mutually exclusive
+  `cfg(target_os)` targets and the earlier full-codebase pass already
+  documented OS adapters as intentional. They are never co-compiled.
+- The three engine `unescape_*` functions implement different escape
+  grammars (`\n\r\t\\` with backslash kept for unknown, `\n\r\t` with the
+  backslash dropped for unknown, and `\\`/`\"` only); sharing them would need
+  a rule table that obscures the format differences.
+- `restore_journal::read_file` and `vault_keys::read_file` share structure but
+  not their user-visible error strings or their `Zeroizing`/plain return types.
+- test-support's `exec_request`/`subsystem_request` and the `proto/tests`
+  percent-decoder are test doubles for different servers; the earlier pass
+  deliberately kept them explicit.
+- SCP's and SFTP's `connect` tails diverge in failure cleanup (SFTP
+  disconnects the SSH connection first, SCP does not) and in their
+  `from_ssh_connection` signatures; the difference is noted here rather than
+  merged blind.
+- `remote_desktop.rs`'s `close` tears down jump and SSH in a different order
+  over differently named fields.
+- xtask's `create_smoke_root` uses idempotent `create_dir_all` without the
+  uniqueness loop, and its `sha256_upper_hex` is case-different from
+  `android_smoke`'s `sha256_hex_file`; both are left alone rather than
+  changing smoke-test behaviour that this environment cannot execute.
+## Results
+
+All eleven chunks are complete. What changed per chunk:
+
+1. **`sshboss-platform::percent_decode` (was `percent_decode_saf`).** The
+   platform copy is now `pub` under the general name and its SAF-internal
+   callers were renamed with it. WebDAV deleted its copy and imports the
+   shared one; the engine importers' `percent_decode_utf8` is gone in favour
+   of the same import; `sshboss-service`'s `parse_query` now calls
+   `percent_decode_form`, a wrapper that maps `+` to space before the shared
+   decode (the form-urlencoded behaviour it always had); the tauri Android
+   bridge's `urlencoding_decode` keeps its last-path-segment tail over the
+   shared decode. No behaviour changed. The strict decoders
+   (`percent_decode_strict` for session URLs, xtask's D-Bus address
+   `percent_decode`) reject malformed escapes by contract and stay local, as
+   do the test-support and `proto/tests` test-double copies.
+2. **`sshboss-platform::constant_time_bytes_eq`.** The platform copy is now
+   `pub` with a doc comment; engine vault staging and service interchange
+   deleted their identical copies and import it. The automation-token check
+   keeps using it in place.
+3. **Hex encoding has one owner.** `sshboss-crypto`'s `lib.rs` copies of
+   `hex_encode`/`hex_decode` were deleted in favour of `crate::digests`;
+   engine's `url_and_raw::hex_decode` keeps its `Result` signature as a
+   one-line delegation to `sshboss_crypto::digests::hex_decode`.
+4. **`sshboss-xtask` `smoke_support` (new).** Owns `create_temp_dir` (the
+   `RUNNER_TEMP` + pid + nanos + sequence loop) and `TempDirGuard` (`new`,
+   `path`, `Drop`). `desktop_smokes`, `desktop_uri_smoke`, `android_smoke`,
+   `packaging_smokes` and `desktop_vault_smoke`'s `create_temp_root` use it;
+   the seven local definitions and the `SystemTime`/`UNIX_EPOCH` imports that
+   only served them are gone. Deliberate behaviour notes: `android_smoke`'s
+   allocation error now reads `create temp dir {path}` rather than
+   `create {path}`; `packaging_smokes`' guard now allocates a unique
+   `{prefix}-{pid}-{nanos}-{seq}` directory instead of an idempotent
+   `{prefix}-{pid}-{nanos}` one (its `new`/`path` API is unchanged); the
+   atspi root's final allocation error text moved with it.
+   `windows_container_gui_smoke`'s `create_smoke_root` and
+   `windows_automation_smoke`'s tree builder keep their own idempotent
+   semantics (listed above).
+5. **One `local_destination_identity`.** A
+   `pub fn local_destination_identity(local_fs: &dyn LocalFs, path: &str)`
+   now sits beside `destination_identity` in `sshboss-service`'s `queue.rs`;
+   the `QueueManager` and `CommanderService` methods are gone and their five
+   call sites pass `self.local_fs.as_ref()` directly.
+6. **`sshboss-proto` `identity` (new, internal).**
+   `parse_identity_etag(etag, scheme, label)` owns the quoted
+   `"scheme:size:mtime"` parse with protocol-labelled errors; FTP and SFTP
+   deleted their parsers and pass `"ftp:"`/`"FTP"` and `"sftp:"`/`"SFTP"`.
+7. **`sshboss-proto::tunnel` teardown helpers.** `close_jump` and
+   `close_relay_and_jump`; the S3, WebDAV and FTP relay-then-jump tails
+   (FTP's after its `QUIT`) and the SCP and SFTP jump-only tails now call
+   them, in their original order.
+8. **`decodeBoundedBase64` (`ui/src/platform/files.ts`).** Shape check, size
+   cap, `atob`, `btoa` round-trip and byte copy with per-stage messages
+   (`BoundedBase64Errors`) and an `allowEmpty` flag. The KDrive viewer
+   session's four decode sites and the RDP service viewer's chunk decode
+   adopt it. Deliberate behaviour change: a KDrive payload whose characters
+   are not base64 now fails with the session's `Invalid base64 payload.`
+   error instead of leaking the DOMException `atob` throws (no test asserted
+   the leak).
+9. **`writeClipboardText` (`ui/src/platform/clipboard.ts`).** Answers
+   `false` for a missing writer, a missing `writeText` or a rejected write
+   instead of throwing. The checksum manifest copy, the search path and
+   results copies, the host-key pin copy and the session URL copy lost their
+   private try/catch blocks and keep their existing toast choices and
+   fallbacks (the verify textarea, the raw text, the field selection).
+10. **The page's terminal copy.** `copyTerminalText(source)` owns the shared
+    body (fetch the text, the one toast triple, and the selection-bar refresh
+    only for selections); `copyTerminalAllText` and `copyTerminalSelection`
+    remain as the two inline-handler names with their original ordering of
+    blur/focus, empty-view early return and cleanup.
+11. **This document.**
+
+## Verification
+
+Frontend (run in this environment):
+
+- `npm --prefix ui run typecheck` (strict tsc) clean after every chunk.
+- `node --test ui/tests/*.test.mjs`: 222 tests pass (220 before; the two
+  new cases pin `decodeBoundedBase64`'s stages and `writeClipboardText`'s
+  answers).
+- The bundle was rebuilt with the repository-pinned esbuild settings through
+  an emulated `ui-build` (Cargo is not installed here; the emulation mirrors
+  `crates/sshboss-xtask/src/ui_build.rs`: the three esbuild invocations, the
+  asset copy, the GUI catalog injection and the script assembly).
+  `node tests/ClientTest.cjs dist/index.html` completes with no script
+  errors and `node tests/LocalizationTest.cjs dist/index.html` passes all
+  182 localization checks.
+- Python approximations of `cargo xtask check-shared-frontend`: all 241
+  inline handler names resolve against the page plus `ui/src`; no duplicate
+  top-level page functions; `sendTerminalBytes`, `openTerminalInPage`,
+  `bootTerminalWindow`, `isTerminalCapturingKeys` and `focusCliInput` are
+  still defined; every literal `t()`/`tn()` key decodes into all four
+  catalogs; no new raw `fetch(`/`__TAURI_INTERNALS__` references; no
+  `/api/` strings added or removed.
+
+Rust (review-only in this environment):
+
+- Cargo/rustc are not installed and cannot be fetched here, so the workspace
+  was not compiled or tested locally. Every edited file was re-parsed with a
+  Rust grammar (tree-sitter) and is syntactically clean; each refactor was
+  checked against its call sites by exhaustive grep (no remaining reference
+  to any removed name), against the dependency graph for each new import
+  (platform → proto/engine/service/tauri, crypto → engine, tunnel → the
+  protocol clients), and against the workspace lints (`unused_imports` and
+  `dead_code` are denied) — the five files that lost their only
+  `SystemTime`/`UNIX_EPOCH` user had those imports trimmed in the same
+  edit. Run the workspace Rust test suite in CI or on a toolchain-equipped
+  host before merging.

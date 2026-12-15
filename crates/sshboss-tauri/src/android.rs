@@ -1293,24 +1293,7 @@ pub fn register_saf_tree(
 }
 
 fn urlencoding_decode(s: &str) -> String {
-    let raw = s.as_bytes();
-    let mut bytes = Vec::with_capacity(raw.len());
-    let mut index = 0;
-    while index < raw.len() {
-        if raw[index] == b'%' && index + 2 < raw.len() {
-            if let (Some(hi), Some(lo)) = (
-                (raw[index + 1] as char).to_digit(16),
-                (raw[index + 2] as char).to_digit(16),
-            ) {
-                bytes.push(((hi << 4) | lo) as u8);
-                index += 3;
-                continue;
-            }
-        }
-        bytes.push(raw[index]);
-        index += 1;
-    }
-    let decoded = String::from_utf8_lossy(&bytes);
+    let decoded = sshboss_platform::percent_decode(s);
     decoded
         .rsplit(['/', ':'])
         .find(|part| !part.is_empty())

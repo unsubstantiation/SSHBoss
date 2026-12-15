@@ -13,6 +13,7 @@ import {
   type ClipboardWriterLike,
   type ConfirmDialog,
 } from '../platform/host-deps.js';
+import { writeClipboardText } from '../platform/clipboard.js';
 import { escapeHtml } from '../platform/html.js';
 import { sendAcceptingRisks } from '../platform/transfer-risks.js';
 
@@ -439,16 +440,7 @@ export function createSearchAndKudController(deps: SearchAndKudDeps) {
 
   async function copySearchMatchPath(pathText: string): Promise<void> {
     if (!pathText) return;
-    let copied = false;
-    try {
-      const clip = getClipboard();
-      if (clip) {
-        await clip.writeText(pathText);
-        copied = true;
-      }
-    } catch (_) {
-      copied = false;
-    }
+    const copied = await writeClipboardText(getClipboard(), pathText);
     toast(copied ? t('Copied path to clipboard.') : pathText, !copied);
   }
 
@@ -460,16 +452,7 @@ export function createSearchAndKudController(deps: SearchAndKudDeps) {
     const lines = lastSearchMatches
       .map((m) => (m.snippet ? m.path + ':' + m.line + ': ' + m.snippet : m.path))
       .join('\n');
-    let copied = false;
-    try {
-      const clip = getClipboard();
-      if (clip) {
-        await clip.writeText(lines);
-        copied = true;
-      }
-    } catch (_) {
-      copied = false;
-    }
+    const copied = await writeClipboardText(getClipboard(), lines);
     toast(
       copied ? t('Copied search results to clipboard.') : t('Cannot copy search results.'),
       !copied,

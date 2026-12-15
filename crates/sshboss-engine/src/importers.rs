@@ -5,6 +5,7 @@ use std::path::Path;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
+use sshboss_platform::percent_decode;
 use sshboss_types::{ImportReport, ImportedSite, ProtocolScheme, SkippedImportEntry};
 
 const MAX_IMPORT_ENTRIES: usize = 500;
@@ -912,27 +913,6 @@ pub fn decode_import_text_bytes(bytes: &[u8]) -> Result<zeroize::Zeroizing<Strin
     Ok(zeroize::Zeroizing::new(text.to_string()))
 }
 
-fn percent_decode_utf8(raw: &str) -> String {
-    let bytes = raw.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(hi), Some(lo)) = (
-                (bytes[i + 1] as char).to_digit(16),
-                (bytes[i + 2] as char).to_digit(16),
-            ) {
-                out.push(((hi << 4) | lo) as u8);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 fn unescape_reg_string(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars();
@@ -1169,7 +1149,7 @@ pub fn parse_putty_sessions(text: &str, fallback_name: Option<&str>) -> Result<I
                     let encoded = &inner[pos + MARKER.len()..];
                     if !encoded.is_empty() && !encoded.contains('\\') {
                         current = Some(PuttyBlock {
-                            name: percent_decode_utf8(encoded),
+                            name: percent_decode(encoded),
                             ..PuttyBlock::default()
                         });
                     }
@@ -1196,7 +1176,7 @@ pub fn parse_putty_sessions(text: &str, fallback_name: Option<&str>) -> Result<I
         }
         flush_putty_block(current, &mut report);
     } else {
-        let session_name = percent_decode_utf8(fallback_name.unwrap_or("putty-session").trim());
+        let session_name = percent_decode(fallback_name.unwrap_or("putty-session").trim());
         let mut blk = PuttyBlock {
             name: session_name,
             ..PuttyBlock::default()
@@ -1246,7 +1226,7 @@ pub fn read_putty_sessions_dir(dir: &Path) -> Result<(ImportReport, String), Str
     let mut digest_buf: Vec<u8> = Vec::new();
     let mut total_bytes = 0usize;
     for (file_name, path) in files.into_iter().take(MAX_IMPORT_ENTRIES + 16) {
-        let decoded_name = percent_decode_utf8(&file_name);
+        let decoded_name = percent_decode(&file_name);
         if decoded_name.eq_ignore_ascii_case("Default Settings") {
             continue;
         }
@@ -1615,7 +1595,7 @@ struct IniSessionBlock {
 
 fn apply_ini_session_kv(blk: &mut IniSessionBlock, key: &str, raw_str: &str) {
     let parse_u32 = || raw_str.trim().parse::<u32>().ok();
-    let decoded_str = || percent_decode_utf8(raw_str.trim());
+    let decoded_str = || percent_decode(raw_str.trim());
     match key.to_ascii_lowercase().as_str() {
         "fsprotocol" => blk.fs_protocol = parse_u32(),
         "ftps" => blk.ftps = parse_u32(),
@@ -1822,7 +1802,7 @@ pub fn parse_ini_sessions(text: &str, home_dir: Option<&Path>) -> Result<ImportR
                 let encoded = &inner.trim()["Sessions\\".len()..];
                 if !encoded.is_empty() && !encoded.contains('\\') {
                     current = Some(IniSessionBlock {
-                        name: percent_decode_utf8(encoded),
+                        name: percent_decode(encoded),
                         ..IniSessionBlock::default()
                     });
                 }

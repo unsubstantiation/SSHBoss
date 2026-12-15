@@ -25,7 +25,7 @@ use super::{
     create_private_file, ensure_private_dir, open_private_temp_file, set_mode, KeystoreBridge,
     SafBridge, SAF_CHUNK_BYTES,
 };
-use crate::{encode_saf_segment, gui_os::format_listing_date, parse_saf_document_uri, percent_decode_saf, PlatformError};
+use crate::{encode_saf_segment, gui_os::format_listing_date, parse_saf_document_uri, percent_decode, PlatformError};
 
 pub const MAX_EXPORT_FILES: usize = 32;
 pub const MAX_EXPORT_BYTES: u64 = 512 * 1024 * 1024;
@@ -931,13 +931,13 @@ pub fn resolve_saf_document_id(
 ) -> Result<(String, String), PlatformError> {
     let parsed = parse_saf_document_uri(uri)?;
     let tree_uri = parsed.tree_uri();
-    let grant_id = percent_decode_saf(parsed.tree);
+    let grant_id = percent_decode(parsed.tree);
     if parsed.documents.is_empty() {
         return Ok((tree_uri, grant_id));
     }
     let mut current = grant_id.clone();
     for (idx, segment) in parsed.documents.iter().enumerate() {
-        let wanted = percent_decode_saf(segment);
+        let wanted = percent_decode(segment);
         let children = provider.list_children(&tree_uri, &current)?;
         let mut found: Option<String> = None;
         for child in children {

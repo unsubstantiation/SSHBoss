@@ -13,7 +13,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::listing::{civil_from_days, parse_full_time_columns, parse_unix_listing_line};
 use crate::ssh::{SshConnectConfig, SshConnection};
-use crate::tunnel::{connect_ssh_with_optional_jump, SshJumpTunnel};
+use crate::tunnel::{close_jump, connect_ssh_with_optional_jump, SshJumpTunnel};
 use crate::{ProgressCallback, ProtoError, RateLimiter, RemoteSession, TransferRequest};
 
 const SCP_CHUNK_SIZE: usize = 32 * 1024;
@@ -962,9 +962,7 @@ impl RemoteSession for ScpSession {
 
     async fn close(&self) -> Result<(), ProtoError> {
         let res = self.ssh.disconnect().await;
-        if let Some(jump) = &self.jump_tunnel {
-            let _ = jump.close().await;
-        }
+        close_jump(&self.jump_tunnel).await;
         res
     }
 }

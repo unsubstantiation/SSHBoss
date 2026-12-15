@@ -862,7 +862,7 @@ impl ProviderSaf {
         }
         let mut parent = tree;
         for segment in &parsed.documents {
-            let wanted = percent_decode_saf(segment);
+            let wanted = percent_decode(segment);
             let kids = self.children.lock().unwrap().get(&parent).cloned().unwrap_or_default();
             let found = {
                 let docs = self.docs.lock().unwrap();
@@ -1633,7 +1633,7 @@ fn an_id_that_spells_a_path_a_query_or_a_percent_is_still_one_document() {
             1,
             "an id is one segment, not a chain: {provider_uri}"
         );
-        assert_eq!(percent_decode_saf(parsed.documents[0]), id, "one decode returns the id");
+        assert_eq!(percent_decode(parsed.documents[0]), id, "one decode returns the id");
         assert_eq!(fs.read_bytes(&provider_uri).unwrap(), bytes, "id {id}");
         assert_eq!(
             fs.read_bytes(&ProviderSaf::name_uri(OPAQUE_TREE_A, name)).unwrap(),
@@ -1645,7 +1645,7 @@ fn an_id_that_spells_a_path_a_query_or_a_percent_is_still_one_document() {
     // One decode is what an id means, and the id space is not closed under
     // re-escaping: decoding the percent-shaped id twice names a document the
     // provider does not have, so the read fails instead of finding a sibling.
-    let twice = percent_decode_saf("100%25");
+    let twice = percent_decode("100%25");
     assert_eq!(twice, "100%");
     assert!(fs
         .read_bytes(&ProviderSaf::name_uri(OPAQUE_TREE_A, &twice))

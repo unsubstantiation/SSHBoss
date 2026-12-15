@@ -1,5 +1,6 @@
 import { RdpViewerSession, type RdpDesktopFrame, type RdpViewerTransport } from './rdp-viewer-session.js';
 import type { DesktopInputEvent } from './desktop-input.js';
+import { decodeBoundedBase64 } from './files.js';
 import { DESKTOP_MAX_DIMENSION } from './frame-limits.js';
 
 /** IPC calls must reject on transport errors; service errors are checked here. */
@@ -37,15 +38,7 @@ function integer(value: unknown, min: number, max: number): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min || value > max) throw new Error('Invalid RDP frame metadata.');
   return value;
 }
-function decodeChunk(value: unknown): Uint8Array {
-  if (typeof value !== 'string' || value.length % 4 !== 0 || value.length > Math.ceil(CHUNK_BYTES / 3) * 4) throw new Error('Invalid RDP frame chunk.');
-  let binary: string;
-  try { binary = atob(value); } catch { throw new Error('Invalid RDP frame chunk.'); }
-  if (binary.length === 0 || binary.length > CHUNK_BYTES || btoa(binary) !== value) throw new Error('Invalid RDP frame chunk.');
-  const out = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
-  return out;
-}
+const invalidRdpChunk = () => new Error('Invalid RDP frame chunk.');
 
 /**
  * In-app RDP service adapter. One poll is in flight at a time and only
@@ -177,7 +170,7 @@ export class RdpServiceViewer implements RdpViewerTransport {
     }
     const frame = this.pending;
     if (frame.sequence !== sequence || frame.width !== width || frame.height !== height || frame.offset !== offset || frame.pixels.length !== total) throw new Error('Out-of-order RDP frame chunk.');
-    const bytes = decodeChunk(chunk.data);
+    const bytes = decodeBoundedBase64(chunk.data, CHUNK_BYTES, { shape: invalidRdpChunk }, false);
     if (offset + bytes.length > total || chunk.complete !== (offset + bytes.length === total)) throw new Error('Invalid RDP frame chunk length.');
     frame.pixels.set(bytes, offset);
     frame.offset += bytes.length;

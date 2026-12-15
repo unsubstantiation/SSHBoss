@@ -32,7 +32,7 @@ use crate::ssh::SshConnectConfig;
 use crate::tls::{build_rustls_client_config, TlsSettings};
 use crate::uri::{encode_component, encode_path};
 use crate::xml::escape_text as xml_escape;
-use crate::tunnel::{connect_socks5_jump_relay, Socks5JumpRelay, SshJumpTunnel};
+use crate::tunnel::{close_relay_and_jump, connect_socks5_jump_relay, Socks5JumpRelay, SshJumpTunnel};
 use crate::webdav::{build_reqwest_proxy, parse_http_date, reject_xxe_declarations};
 use crate::{ProgressCallback, ProtoError, RateLimiter, RemoteSession, TransferRequest};
 
@@ -2688,12 +2688,7 @@ impl RemoteSession for S3Session {
     }
 
     async fn close(&self) -> Result<(), ProtoError> {
-        if let Some(relay) = self.socks_relay.lock().await.take() {
-            relay.stop().await;
-        }
-        if let Some(jump) = &self.jump_tunnel {
-            let _ = jump.close().await;
-        }
+        close_relay_and_jump(&self.socks_relay, &self.jump_tunnel).await;
         Ok(())
     }
 }

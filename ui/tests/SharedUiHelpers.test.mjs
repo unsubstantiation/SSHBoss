@@ -10,6 +10,7 @@ import {
   copyScriptToClipboard,
   copyTextToClipboard,
   createTerminalFontStore,
+  decodeBoundedBase64,
   decodeUtf16Units,
   downloadBlobBytes,
   entrySortTime,
@@ -42,6 +43,7 @@ import {
   translateReason,
   requestInstallerScriptSave,
   utf8ToBase64,
+  writeClipboardText,
   writeScriptEditorValue,
 } from '../dist/sshboss-core.mjs';
 
@@ -631,4 +633,54 @@ test('activateTabPane toggles one button and pane pair per tab', () => {
   }, 'general');
   assert.equal(find('generalPane').classes.get('active'), true);
   assert.equal(find('networkPane').classes.get('active'), false);
+});
+
+test('decodeBoundedBase64 checks shape, cap and round-trip with per-stage messages', () => {
+  const shape = () => new Error('shape failed');
+  const content = () => new Error('content failed');
+
+  assert.deepEqual([...decodeBoundedBase64('AQID', 16, { shape, content })], [1, 2, 3]);
+  assert.deepEqual([...decodeBoundedBase64('', 16, { shape, content })], []);
+
+  // A non-string or a wrong-length payload never reaches atob.
+  assert.throws(() => decodeBoundedBase64(null, 16, { shape, content }), /shape failed/);
+  assert.throws(() => decodeBoundedBase64('AQI', 16, { shape, content }), /shape failed/);
+  // A string longer than the cap allows is rejected before decoding.
+  assert.throws(() => decodeBoundedBase64('AQIDJA==', 3, { shape, content }), /shape failed/);
+
+  // Decoded bytes over the cap and a non-canonical encoding fail the content
+  // stage, which defaults to the shape message when no second one is given.
+  assert.throws(() => decodeBoundedBase64('AQID', 2, { shape, content }), /content failed/);
+  assert.throws(() => decodeBoundedBase64('AB==', 16, { shape, content }), /content failed/);
+  assert.throws(() => decodeBoundedBase64('AB==', 16, { shape }), /shape failed/);
+
+  // The RDP chunk decoder refuses an empty payload; the KDrive session allows one.
+  assert.throws(() => decodeBoundedBase64('', 16, { shape, content }, false), /content failed/);
+});
+
+test('writeClipboardText answers through the injected writer without throwing', async () => {
+  const written = [];
+  const writer = {
+    writeText: async (text) => {
+      written.push(text);
+    },
+  };
+
+  assert.equal(await writeClipboardText(writer, 'hello'), true);
+  assert.deepEqual(written, ['hello']);
+
+  assert.equal(await writeClipboardText(null, 'hello'), false);
+  assert.equal(await writeClipboardText(undefined, 'hello'), false);
+  assert.equal(await writeClipboardText({}, 'hello'), false);
+  assert.equal(
+    await writeClipboardText(
+      {
+        writeText: async () => {
+          throw new Error('denied');
+        },
+      },
+      'hello',
+    ),
+    false,
+  );
 });
