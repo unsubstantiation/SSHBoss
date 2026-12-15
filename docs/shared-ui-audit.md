@@ -1,4 +1,4 @@
-# Shared UI ownership audit (in progress)
+# Shared UI ownership audit (completed)
 
 Scope: source review of helper code shared between the inline page script in
 `ui/web/index.html` and the typed bundle in `ui/src/`, based on merged commit
@@ -327,3 +327,178 @@ per-component `*ElementLike` DOM stubs, which are intentionally minimal
 per-controller test seams rather than copies of one supertype. The
 per-controller `formatBytes`/`sideLabel`/`errorMessage` deps stay injected
 because the page owns their locale-aware implementations.
+
+---
+
+# Follow-up audit: remaining GUI save/error helpers (2026-12-15)
+
+Scope: another review of shared-vs-local logic across `ui/web/index.html` and
+all `ui/src/` modules. This pass compared repeated request workflows and
+error conversion routines, in addition to checking existing platform helpers
+for bypasses. It is a focused source audit, not a claim that every line of the
+front end is duplicated or that backend/native platform code should be merged.
+
+## Findings and workable chunks
+
+1. **Installer script save workflow (medium, completed).** The Mosh dialog in
+the page and the typed Remote Desktop controller both performed the same
+script validation (non-empty and no NUL), POST failure handling, localized
+error toast, network-error toast and newline normalization of the returned
+script. Their state updates differ, but this common request contract had no
+single owner. Added `requestInstallerScriptSave` to
+`ui/src/platform/installer-script.ts` and used it from both save paths. The
+callers still own their endpoint payloads, metadata mutation, toolbar refresh,
+and success notification. Save success and failure behavior is pinned in
+`ui/tests/SharedUiHelpers.test.mjs`.
+
+2. **Thrown error text (low, completed).** The key/session import controller
+had a local message-property extractor, while the monitor repeated the
+`Error.message ?? error` conversion at each catch site. Added
+`thrownMessage` to `ui/src/platform/errors.ts` and adopted it in both modules;
+this is separate from `errorMessage`, which applies a localized fallback to
+server diagnostics and intentionally has different semantics. The shared
+format is pinned in `SharedUiHelpers.test.mjs`.
+
+## Deliberately local responsibilities
+
+- Installer script *state* mutation is not shared: Mosh, X2Go and desktop
+  install flows update different response fields and only the dialog knows
+  which cached probe state to refresh.
+- Per-controller `*ElementLike` interfaces remain small, controller-specific
+  test seams rather than growing a broad, over-permissive DOM supertype.
+- Desktop, Android and WebView clipboard/window integrations retain their
+  capability-specific implementations; only their common contracts and safe
+  fallbacks are shared.
+- Short page wrappers around controller actions remain adapters, not duplicated
+  business logic. The prior audit's wrapper patterns and locale-owned
+  formatting helpers remain unchanged.
+
+## Verification
+
+- `npm --prefix ui run typecheck` passes with strict TypeScript settings.
+- `node --test ui/tests/*.test.mjs`: 219 tests pass.
+- Bundles were generated with the repository-pinned esbuild settings and the
+  page assembled locally with GUI locale catalogs for the Node suites. The
+  Rust `cargo xtask ui-build` command itself could not run because Cargo is
+  not installed in this environment. The emulated page was assembled with a
+  valid build stamp and locale catalogs; `ClientTest.cjs` completes without
+  script errors and `LocalizationTest.cjs` passes all 182 checks.
+
+---
+
+# Full-codebase follow-up audit (2026-12-15)
+
+Scope: reviewed the application frontend and Rust workspace (`sshboss-engine`,
+`sshboss-proto`, `sshboss-service`, `sshboss-platform`, `sshboss-tauri`,
+test-support, and xtask) for repeated production logic that has one clear
+owner. Exact-line scans were used as leads, then candidates were checked in
+context so protocol-specific behavior and test doubles were not merged just
+because they looked alike.
+
+## Workable chunks and results
+
+1. **Checksum response assembly (service, completed).** Local and remote
+   checksum handlers independently collected result names, formatted the GNU
+   manifest, chose a default filename, and assembled the same response. Added
+   `commander_logic::build_checksum_results_reply`; both handlers now delegate
+   response construction to it. Existing per-file checksum work and logging
+   remain with their local/remote providers. The existing checksum logic test
+   now pins the complete response shape.
+2. **Bounded SSH key text reading (engine/service, completed).** The engine's
+   vault staging and service interchange code contained the same bounded read,
+   UTF-8 validation, size checks and optional public-sidecar handling. The
+   engine functions are now public and are imported by service interchange;
+   the duplicate service definitions were removed. Added engine tests for the
+   size limit, invalid UTF-8 and absent sidecar.
+3. **URI and XML escaping (protocols, completed).** S3 and WebDAV each held
+   byte-wise RFC 3986 path escaping, and both repeated the five-entity XML
+   escape routine. New internal `proto::uri` and `proto::xml` modules own
+   those primitives. S3 keeps thin named adapters for its path/query call
+   sites, and WebDAV uses the shared path function; decoding and protocol
+   request/signature behavior remain local. Unit tests cover UTF-8, reserved
+   bytes, path separators and XML entities.
+4. **SSH jump setup (protocols, completed).** SCP and SFTP duplicated
+   direct-vs-jump destination setup and its failure cleanup; FTP, WebDAV and
+   S3 also repeated jump-host plus SOCKS-relay setup. Added
+   `connect_ssh_with_optional_jump` and `connect_socks5_jump_relay` to
+   `proto::tunnel`; all five protocol clients now use the shared setup while
+   retaining their distinct session initialization, proxy configuration and
+   lifecycle handling.
+5. **Downloaded-file attributes (engine/queue, completed).** The engine and
+   queue each applied the same `TransferFlags` permission/timestamp rules and
+   reported failures as host warnings. Made the engine's
+   `apply_downloaded_attrs` shared and adopted it in both queue conversion
+   paths; queue-only copies were removed.
+6. **Recursive timestamp safety bounds (service, completed).** Local and
+   remote recursive touch handlers had independent definitions of the same
+   depth and entry caps. Moved the shared values into `recursive_touch.rs`;
+   filesystem/SFTP traversal and provider-specific errors remain separate.
+7. **Frontend helpers (completed in the preceding focused pass).** Shared
+   installer-script save validation/request handling across Mosh and Remote
+   Desktop, and shared thrown-error formatting for key/session import and
+   monitoring; details and tests are in the previous section.
+
+## Similarities intentionally left local
+
+- The local and remote recursive-touch walkers still have different I/O,
+  path, symlink and provider failure semantics. Their caps now share one
+  source, but abstracting the walkers would add an async provider framework
+  without consolidating the actual work safely.
+- Linux/Android/Windows private-file creation follows one API contract but
+  needs OS-specific permissions, no-follow/reparse handling, error behavior
+  and cleanup; those sys implementations are intentional adapters.
+- `sshboss-engine` XML-log attribute/text escaping remains distinct from the
+  protocol XML request helper: the log path preserves attribute whitespace as
+  character references and strips invalid XML 1.0 controls, which are not the
+  same contract as escaping request text.
+- Test-support protocol servers and their fixtures have overlapping wire
+  framing but implement different protocols and failure cases. Test doubles
+  remain explicit rather than being hidden behind a broad mock server.
+- UI DOM test seams and page/controller adapters remain component-specific;
+  shared browser/native behavior is already extracted in the existing
+  platform modules.
+
+## Verification and limits
+
+The UI verification from the focused pass remains green: strict TypeScript
+check, 219 Node tests, client harness with no script errors, and 182
+localization checks. `git diff --check` is clean. Rust source was reviewed and
+Rust unit tests were added for the extracted pure helpers, but Rust builds and
+tests could not be executed because Cargo/rustc are not installed in this
+environment. Run the workspace Rust test suite in CI or on a toolchain-equipped
+host before merging.
+
+---
+
+# UI/GUI follow-up audit (2026-12-15)
+
+Scope: a further pass over `ui/web/index.html` and `ui/src/`, looking for
+remaining copies after the platform-helper and request-flow work above.
+
+## Workable chunks and results
+
+1. **UTC table timestamps (low, completed).** Site Manager's last-connected
+   hint and the S3 version list separately converted Unix seconds to the same
+   compact UTC `YYYY-MM-DD HH:mm:ss` string. Added `formatUtcTimestamp` to
+   `platform/format.ts` and adopted it in both controllers. Their empty-value
+   decisions remain at their call sites. The helper and invalid-epoch
+   behavior are covered in `SharedUiHelpers.test.mjs`.
+2. **Thrown-error display (medium, completed).** `thrownMessage`, added in the
+   preceding pass for Monitor and key/session import, was still bypassed by
+   Local Roots, OS drops and seven vault/backup error handlers. Those callers
+   now share the same message-property extraction rather than carrying their
+   own `Error instanceof` / `message ?? error` variants. Existing UI suites
+   exercise these controller paths; the helper test covers Error, message
+   objects, and primitive values.
+
+## Verification
+
+- `npm --prefix ui run typecheck` passes.
+- `node --test ui/tests/*.test.mjs`: 220 tests pass.
+- The local emulated UI bundle passes `ClientTest.cjs` without script errors
+  and `LocalizationTest.cjs` with all 182 checks.
+
+Remaining page wrappers, per-controller DOM test interfaces, and locale-aware
+entry/byte formatting continue to be deliberate ownership boundaries; this
+pass found no additional business-logic helper that could be moved without
+collapsing distinct controller state or host behavior.

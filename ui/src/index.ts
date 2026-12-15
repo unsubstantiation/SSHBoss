@@ -3,6 +3,7 @@ export * from './transport/index.js';
 export * from './i18n/catalog.js';
 export * from './platform/capabilities.js';
 export * from './platform/format.js';
+export * from './platform/errors.js';
 export * from './platform/files.js';
 export * from './platform/installer-script.js';
 export * from './platform/clipboard.js';

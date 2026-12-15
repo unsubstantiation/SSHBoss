@@ -39,7 +39,9 @@ pub mod sftp;
 pub mod ssh;
 pub mod tls;
 pub mod tunnel;
+mod uri;
 pub mod webdav;
+mod xml;
 pub mod x2go_control;
 pub mod x2go_transport;
 

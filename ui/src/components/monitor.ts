@@ -1,5 +1,6 @@
 import type { TransportClient } from '../transport/client.js';
 import { formatBinaryBytes } from '../platform/format.js';
+import { thrownMessage } from '../platform/errors.js';
 import type {
   MonitorBuiltinMetric, MonitorCustomMetric, MonitorCustomReading, MonitorGpu, MonitorHostConfig, MonitorHostsResponse,
   MonitorSample, MonitorSampleResponse, MonitorResourceAlerts, MonitorSettingsDocument, MonitorSettingsResponse,
@@ -225,7 +226,7 @@ export class ServerMonitor {
       if (!this.configDraft) this.renderContent(); else this.renderStatus();
     } catch (error) {
       if (this.pollingAllowed() && generation === this.generation) {
-        this.options.onError?.(String((error as Error)?.message ?? error));
+        this.options.onError?.(thrownMessage(error));
         this.backendError = this.t('Monitoring could not reach the backend.');
         this.resetResourceAlerts();
         for (const id of ids) {
@@ -390,7 +391,7 @@ export class ServerMonitor {
       if (this.opened && !this.picking) this.renderContent();
       if (this.opened) this.renderStatus();
     } catch (error) {
-      this.options.onError?.(String((error as Error)?.message ?? error));
+      this.options.onError?.(thrownMessage(error));
     }
   }
 
@@ -405,7 +406,7 @@ export class ServerMonitor {
       this.connectTimeout = this.document.settings.connect_timeout_secs;
       return true;
     } catch (error) {
-      this.options.onError?.(String((error as Error)?.message ?? error));
+      this.options.onError?.(thrownMessage(error));
       return false;
     }
   }
@@ -477,7 +478,7 @@ export class ServerMonitor {
       if (this.picking) this.renderPicker(); else this.renderContent();
       this.renderStatus();
     } catch (error) {
-      if (this.opened && generation === this.generation) this.options.onError?.(String((error as Error)?.message ?? error));
+      if (this.opened && generation === this.generation) this.options.onError?.(thrownMessage(error));
     }
   }
 
@@ -553,7 +554,7 @@ export class ServerMonitor {
         } catch (error) {
           this.connecting = false;
           if (this.opened && generation === this.generation) {
-            this.options.onError?.(String((error as Error)?.message ?? error));
+            this.options.onError?.(thrownMessage(error));
             this.renderStatus(); updateCount();
           }
           return;
@@ -570,7 +571,7 @@ export class ServerMonitor {
         try {
           const id = await this.options.connectSite(site, this.connectTimeout);
           if (id !== null && this.opened && generation === this.generation) pendingTabs.add(id);
-        } catch (error) { this.options.onError?.(String((error as Error)?.message ?? error)); }
+        } catch (error) { this.options.onError?.(thrownMessage(error)); }
       }
       this.connecting = false;
       if (!this.opened || generation !== this.generation) return;
@@ -1101,7 +1102,7 @@ export class ServerMonitor {
         .then(reply => {
           if (!reply.success || !reply.reading) throw new Error(this.t('The custom metric test failed.'));
           result.textContent = reply.reading.error || reply.reading.display_text || reply.reading.text || this.t('N/A');
-        }).catch(error => { result.textContent = String((error as Error)?.message ?? error); })
+        }).catch(error => { result.textContent = thrownMessage(error); })
         .finally(() => { test.disabled = false; });
     });
     row.append(name, command, parse, display, unit, regex, remove, onceApproval.wrapper, test, result);
@@ -1210,7 +1211,7 @@ export class ServerMonitor {
     const id = this.current;
     this.pause();
     try { await this.options.openTerminal(id); }
-    catch (error) { this.options.onError?.(String((error as Error)?.message ?? error)); this.resume(); }
+    catch (error) { this.options.onError?.(thrownMessage(error)); this.resume(); }
   }
 }
 

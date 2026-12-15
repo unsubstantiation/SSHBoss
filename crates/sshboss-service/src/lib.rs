@@ -55,6 +55,7 @@ mod desktop_and_terminal;
 mod rdp_routes;
 #[allow(dead_code)]
 mod interchange;
+mod recursive_touch;
 mod local_and_drop_ops;
 mod remote_ops;
 mod router;

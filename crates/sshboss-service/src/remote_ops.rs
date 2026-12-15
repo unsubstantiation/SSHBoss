@@ -1,6 +1,7 @@
 //! Remote filesystem, S3, WebDAV, workspace, and keep-up-to-date operations.
 
 use super::*;
+use super::recursive_touch::{MAX_TOUCH_DEPTH, MAX_TOUCH_ITEMS};
 
 impl CommanderService {
     pub(crate) async fn mkdir_remote_async(&self, body: Value) -> ApiReply {
@@ -1447,8 +1448,6 @@ impl CommanderService {
 
     /// Updates modification timestamps (`set_mtime` / `touch`) on selected remote entries.
     pub(crate) async fn touch_remote_async(&self, body: Value) -> ApiReply {
-        const MAX_TOUCH_DEPTH: usize = 64;
-        const MAX_TOUCH_ITEMS: usize = 10_000;
         let id = match tabs::parse_tab_id_value(body.get("tab")) {
             Some(id) => id,
             None => return api_error(400, "No active tab"),
@@ -1614,21 +1613,9 @@ impl CommanderService {
             };
             results.push(item);
         }
-        let manifest = commander_logic::format_checksum_manifest(&results);
-        let all_names: Vec<String> = results
-            .iter()
-            .filter_map(|r| r.get("name").and_then(Value::as_str).map(str::to_string))
-            .collect();
-        let default_filename = commander_logic::default_checksum_filename(&algorithm, &all_names);
         ApiReply {
             status: 200,
-            payload: json!({
-                "success": true,
-                "algorithm": algorithm,
-                "results": results,
-                "manifest": manifest,
-                "default_filename": default_filename,
-            }),
+            payload: commander_logic::build_checksum_results_reply(&algorithm, results),
         }
     }
 

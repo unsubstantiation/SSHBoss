@@ -10,15 +10,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use sshboss_engine::filemask::{join_remote_path, mode_from_permissions_str};
+use sshboss_engine::filemask::join_remote_path;
 use sshboss_engine::keepuptodate::{run_keep_up_to_date, KeepUpToDateOptions};
-use sshboss_engine::presets::PresetPermissions;
 use sshboss_engine::sync_planner::{
     apply_sync_plan, plan_synchronization, SyncAction, SyncItem, SyncOptions, SyncState,
 };
 use sshboss_engine::text_mode::{convert_eol_bytes, wants_ascii_conversion, EolStyle};
 use sshboss_engine::transfer::{
-    append_staged_file_to_saf, download_single_file, publish_staged_file_to_saf,
+    append_staged_file_to_saf, apply_downloaded_attrs, download_single_file, publish_staged_file_to_saf,
     publish_staged_tree_to_saf, safe_tree_name, stage_saf_upload_source, upload_single_file,
     TransferFlags,
 };
@@ -409,7 +408,7 @@ async fn download_staged_remote_tree(
                     let raw = std::fs::read(&to).map_err(|e| format!("Cannot read staged file '{}': {e}", to.display()))?;
                     let converted = convert_eol_bytes(&raw, child_flags.eol_override.unwrap_or_else(EolStyle::local_native));
                     std::fs::write(&to, &converted).map_err(|e| format!("Cannot write converted file '{}': {e}", to.display()))?;
-                    apply_local_flags_attrs(&to, &current, flags);
+                    apply_downloaded_attrs(&to, &current, flags);
                 }
             }
         }
@@ -418,28 +417,6 @@ async fn download_staged_remote_tree(
         apply_local_file_times(local, entry.mtime, entry.mtime);
     }
     Ok(())
-}
-
-/// The queue's own copy of the engine's attribute step, for the files it stages
-/// and converts itself. A refusal is recorded rather than returned for the same
-/// reason: the file is there, and a mode or a timestamp that did not stick is a
-/// warning the host reports, not a failed task.
-fn apply_local_flags_attrs(local_dest: &Path, info: &sshboss_types::FileEntry, flags: &TransferFlags) {
-    match flags.permissions {
-        PresetPermissions::Off => {}
-        PresetPermissions::FromFile => {
-            let mode = mode_from_permissions_str(&info.permissions);
-            if mode != 0 {
-                apply_local_permissions(local_dest, mode);
-            }
-        }
-        PresetPermissions::Mode(m) => {
-            apply_local_permissions(local_dest, m);
-        }
-    }
-    if flags.preserve_time && info.mtime > 0 {
-        apply_local_file_times(local_dest, info.mtime, info.mtime);
-    }
 }
 
 async fn upload_staged_or_binary_file(
@@ -1654,7 +1631,7 @@ impl QueueManager {
                             let converted = convert_eol_bytes(&raw, f.eol_override.unwrap_or_else(EolStyle::local_native));
                             let staged_conv = stage_dir.path().join("converted");
                             std::fs::write(&staged_conv, &converted).map_err(|e| format!("Cannot write converted download: {e}"))?;
-                            apply_local_flags_attrs(&staged_conv, &entry, &f);
+                            apply_downloaded_attrs(&staged_conv, &entry, &f);
                             if task.cancel_flag.load(Ordering::SeqCst) {
                                 return Err("Transfer cancelled before publication.".to_string());
                             }

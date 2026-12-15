@@ -1,4 +1,5 @@
 import type { TransportClient } from '../transport/client.js';
+import { thrownMessage } from './errors.js';
 import type { FileEntry, LocalRootEntry } from '../types/api.js';
 
 export interface LocalListResult {
@@ -66,7 +67,7 @@ export class LocalRootSwitcher {
       const res = await this.transport.get<{ roots: LocalRootEntry[] }>('/api/local/roots');
       this.roots = Array.isArray(res?.roots) ? res.roots : [];
     } catch (error) {
-      this.onError?.(String((error as Error)?.message ?? error));
+      this.onError?.(thrownMessage(error));
       this.roots = [];
     } finally {
       this.onBusy?.(false);
@@ -171,7 +172,7 @@ export class LocalRootSwitcher {
       try {
         granted = await this.onRequestSaf();
       } catch (error) {
-        this.onError?.(String((error as Error)?.message ?? error));
+        this.onError?.(thrownMessage(error));
       } finally {
         this.onBusy?.(false);
       }
@@ -205,7 +206,7 @@ export class LocalRootSwitcher {
       this.render(this.currentPath);
       this.onNavigate(listing);
     } catch (error) {
-      this.onError?.(String((error as Error)?.message ?? error));
+      this.onError?.(thrownMessage(error));
       this.render();
     } finally {
       this.onBusy?.(false);

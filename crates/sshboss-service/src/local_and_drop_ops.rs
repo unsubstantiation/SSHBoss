@@ -1,6 +1,7 @@
 //! Local pane operations, drag-and-drop staging, presets, XML logs, external editor, cleanup, and transfer queue controls.
 
 use super::*;
+use super::recursive_touch::{MAX_TOUCH_DEPTH, MAX_TOUCH_ITEMS};
 
 fn external_edit_id() -> String {
     let mut bytes = [0u8; 16];
@@ -453,8 +454,6 @@ impl CommanderService {
         mtime: i64,
         recursive: bool,
     ) -> ApiReply {
-        const MAX_TOUCH_DEPTH: usize = 64;
-        const MAX_TOUCH_ITEMS: usize = 10_000;
         if names.is_empty() {
             return ApiReply {
                 status: 400,
@@ -845,21 +844,9 @@ impl CommanderService {
             };
             results.push(item);
         }
-        let manifest = commander_logic::format_checksum_manifest(&results);
-        let all_names: Vec<String> = results
-            .iter()
-            .filter_map(|r| r.get("name").and_then(Value::as_str).map(str::to_string))
-            .collect();
-        let default_filename = commander_logic::default_checksum_filename(&algorithm, &all_names);
         ApiReply {
             status: 200,
-            payload: json!({
-                "success": true,
-                "algorithm": algorithm,
-                "results": results,
-                "manifest": manifest,
-                "default_filename": default_filename,
-            }),
+            payload: commander_logic::build_checksum_results_reply(&algorithm, results),
         }
     }
 

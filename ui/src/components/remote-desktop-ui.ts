@@ -11,6 +11,7 @@ import {
   base64ShellCommand,
   copyScriptToClipboard,
   installerScriptToolbarState,
+  requestInstallerScriptSave,
 } from '../platform/installer-script.js';
 import { copyTextToClipboard } from '../platform/clipboard.js';
 import {
@@ -449,44 +450,32 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
       return false;
     }
     const script = getScriptEditorValue('remoteDesktopScript');
-    if (!script.trim() || script.includes('\0')) {
-      toast(t('Installer script must not be empty.'), true);
-      return false;
-    }
-    try {
-      const data = await apiPost<{
-        success?: boolean;
-        error?: unknown;
-        install_script?: string;
-        default_install_script?: string;
-        is_custom?: boolean;
-      }>('/api/desktop/install-script', { kind: info.target, script });
-      if (!data || !data.success) {
-        toast(errorMessage(data && data.error, t('Cannot store the custom installer script.')), true);
-        return false;
+    const saved = await requestInstallerScriptSave(script, () => apiPost<{
+      success?: boolean;
+      error?: unknown;
+      install_script?: string;
+      default_install_script?: string;
+      is_custom?: boolean;
+    }>('/api/desktop/install-script', { kind: info.target, script }), { t, errorMessage, toast });
+    if (!saved) return false;
+    const { data, script: resolved } = saved;
+    remoteDesktopState.loadedScriptMeta = Object.assign({}, data, { target: info.target });
+    if (remoteDesktopState.lastCheck && remoteDesktopState.lastCheck.data) {
+      if (info.target === 'x2go_xfce') {
+        remoteDesktopState.lastCheck.data.xfce_install_script = resolved;
+        remoteDesktopState.lastCheck.data.default_xfce_install_script = data.default_install_script || remoteDesktopState.lastCheck.data.default_xfce_install_script;
+        remoteDesktopState.lastCheck.data.xfce_is_custom = !!data.is_custom;
+      } else if (remoteDesktopState.lastCheck.kind === info.target) {
+        remoteDesktopState.lastCheck.data.install_script = resolved;
+        remoteDesktopState.lastCheck.data.default_install_script = data.default_install_script || remoteDesktopState.lastCheck.data.default_install_script;
+        remoteDesktopState.lastCheck.data.is_custom = !!data.is_custom;
       }
-      const resolved = normalizeScriptText(data.install_script || script);
-      remoteDesktopState.loadedScriptMeta = Object.assign({}, data, { target: info.target });
-      if (remoteDesktopState.lastCheck && remoteDesktopState.lastCheck.data) {
-        if (info.target === 'x2go_xfce') {
-          remoteDesktopState.lastCheck.data.xfce_install_script = resolved;
-          remoteDesktopState.lastCheck.data.default_xfce_install_script = data.default_install_script || remoteDesktopState.lastCheck.data.default_xfce_install_script;
-          remoteDesktopState.lastCheck.data.xfce_is_custom = !!data.is_custom;
-        } else if (remoteDesktopState.lastCheck.kind === info.target) {
-          remoteDesktopState.lastCheck.data.install_script = resolved;
-          remoteDesktopState.lastCheck.data.default_install_script = data.default_install_script || remoteDesktopState.lastCheck.data.default_install_script;
-          remoteDesktopState.lastCheck.data.is_custom = !!data.is_custom;
-        }
-      }
-      remoteDesktopState.scriptDirty = false;
-      setScriptEditorValue('remoteDesktopScript', resolved);
-      updateRemoteDesktopScriptToolbarState();
-      toast(data.is_custom ? t('Custom installer script saved.') : t('Default installer script restored.'));
-      return true;
-    } catch (e) {
-      toast(t('Cannot reach the SSHBoss backend: {error}', { error: String(e) }), true);
-      return false;
     }
+    remoteDesktopState.scriptDirty = false;
+    setScriptEditorValue('remoteDesktopScript', resolved);
+    updateRemoteDesktopScriptToolbarState();
+    toast(data.is_custom ? t('Custom installer script saved.') : t('Default installer script restored.'));
+    return true;
   }
 
   async function resetCustomRemoteDesktopScript(): Promise<boolean> {

@@ -2,7 +2,7 @@
  * Installer script editing helpers shared by the page's Mosh dialog, the
  * Remote Desktop controller and the Preferences controller: newline
  * normalization, UTF-8 base64 command encoding, script editor text access,
- * toolbar state and script copying.
+ * toolbar state, saving and script copying.
  */
 
 import { copyTextToClipboard } from './clipboard.js';
@@ -103,6 +103,47 @@ export function installerScriptToolbarState(
     saveDisabled: !!meta.combined || !current.trim() || (!modified && !isCustom),
     resetDisabled: !def || (current === def && !isCustom),
   };
+}
+
+export interface InstallerScriptSaveReply {
+  success?: boolean;
+  error?: unknown;
+  install_script?: string;
+  is_custom?: boolean;
+}
+
+export interface InstallerScriptSaveDeps {
+  t(key: string, params?: Record<string, unknown>): string;
+  errorMessage(error: unknown, fallback: string): string;
+  toast(message: string, isError?: boolean): void;
+}
+
+/**
+ * Runs the common validation and request/error handling for custom installer
+ * script saves. State updates remain with each dialog because the Mosh and
+ * Remote Desktop response shapes are intentionally different.
+ */
+export async function requestInstallerScriptSave<Reply extends InstallerScriptSaveReply>(
+  script: string,
+  request: () => Promise<Reply>,
+  deps: InstallerScriptSaveDeps,
+): Promise<{ data: Reply; script: string } | null> {
+  const { t, errorMessage, toast } = deps;
+  if (!script.trim() || script.includes('\0')) {
+    toast(t('Installer script must not be empty.'), true);
+    return null;
+  }
+  try {
+    const data = await request();
+    if (!data || !data.success) {
+      toast(errorMessage(data?.error, t('Cannot store the custom installer script.')), true);
+      return null;
+    }
+    return { data, script: normalizeScriptText(data.install_script || script) };
+  } catch (error) {
+    toast(t('Cannot reach the SSHBoss backend: {error}', { error: String(error) }), true);
+    return null;
+  }
 }
 
 export interface ScriptCopyDeps {

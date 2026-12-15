@@ -9,6 +9,7 @@
  */
 
 import type { TransportClient } from '../transport/client.js';
+import { thrownMessage } from './errors.js';
 
 /** One item the operating system dropped, in path form. */
 export interface DroppedPath {
@@ -137,7 +138,7 @@ export async function dropPaths(
   try {
     result = await transport.post<DropResult>(endpoint, payload);
   } catch (error) {
-    const message = String((error as Error)?.message ?? error);
+    const message = thrownMessage(error);
     return {
       queued: 0,
       failed: items.map(item => ({ path: item.path, error: message })),
