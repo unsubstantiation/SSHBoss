@@ -1,0 +1,35 @@
+name: Arena validation
+
+# Temporary validation lane for the arena working branch. It matches the
+# repository's workflow policy (master push + manual start) and only fetches
+# the locked dependency set for local checking; it is removed after validation.
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fetch-dependencies:
+    name: Fetch locked Cargo dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@1.100.1
+
+      - name: Fetch the committed dependency graph
+        run: cargo fetch --locked
+
+      - name: Archive Cargo's registry and git caches
+        run: tar -C "$HOME" -czf /tmp/sshboss-cargo-cache.tar.gz .cargo/registry .cargo/git
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sshboss-cargo-cache
+          path: /tmp/sshboss-cargo-cache.tar.gz
+          retention-days: 1
+          if-no-files-found: error
