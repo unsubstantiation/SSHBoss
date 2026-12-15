@@ -35,15 +35,21 @@ jobs:
             pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
             librsvg2-dev libxml2-utils
 
-      - name: Compile every workspace test target
+      - name: Test the changed workspace
         run: |
           set -o pipefail
           export CARGO_TERM_COLOR=never
-          cargo test --locked --message-format=short \
+          cargo test --locked --no-fail-fast \
             -p sshboss-platform -p sshboss-types -p sshboss-i18n \
             -p sshboss-crypto -p sshboss-terminal -p sshboss-tauri \
             -p sshboss-test-support -p sshboss-xtask -p sshboss-proto \
-            -p sshboss-engine -p sshboss-service --no-run 2>&1 | tee /tmp/validation.log
+            -p sshboss-engine -p sshboss-service \
+            -- --skip live_ 2>&1 | tee /tmp/validation.log
+
+      - name: Type-check and test the shared UI
+        run: |
+          set -o pipefail
+          npm --prefix ui test 2>&1 | tee -a /tmp/validation.log
 
       - name: Post the bounded log tail to the commit
         if: always()
@@ -56,7 +62,9 @@ jobs:
             echo
             if [ -f /tmp/validation.log ]; then
               echo '```text'
-              tail -c 55000 /tmp/validation.log
+              grep -E "^(test result:|failures:|error:|error\[|warning: build failed)|FAILED|panicked at" /tmp/validation.log | tail -n 250 || true
+              echo '--- log tail ---'
+              tail -c 40000 /tmp/validation.log
               echo '```'
             else
               echo 'No cargo log was produced.'
