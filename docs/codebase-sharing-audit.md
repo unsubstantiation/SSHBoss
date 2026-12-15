@@ -662,11 +662,86 @@ extraction.
 8. Clean up test-support/xtask harness mechanics and the small PPK, Android,
    UI, URI/ETag, and byte-size copies.
 
-## Verification limits
+## Remediation status
 
-This is a source audit. `cargo`/`rustc` are not installed in this environment,
-so no Rust build, Rust test, Android/Gradle test, or Kotlin compilation was run.
-No behavior was changed and no golden vector was regenerated. The detector
-results and line references above come from the current working tree. Before
-any consolidation is merged, the affected Rust/TypeScript test suites and the
-Android emulator/SAF workflows should be run on a toolchain-equipped host.
+Every actionable finding above has been addressed on this branch. The
+implementations preserve the protocol and platform boundaries called out in
+this audit:
+
+| Finding | Resolution in this branch |
+| --- | --- |
+| One-way sync comparison clone | `sync_planner::one_way_differs_for` now owns the shared checksum/compare algorithm. `OneWayDirection` supplies the timestamp verdict; both public planning paths call the same implementation. |
+| S3 multipart-copy and ListObjectsV2 clones | `S3Session::multipart_copy` owns UploadPartCopy framing, completion, and abort behavior for restore and normal copy. `for_each_list_objects_v2_page` owns continuation paging, repeated-token refusal, and XML parsing; callers only aggregate `S3ListPage`. `unique_xml_child_text` covers both multipart confirmation responses. |
+| Filemask semantic drift | `filemask_matches` now delegates to the authoritative `FileMask` parser/matcher for the name-only subset. The UI helper documents and mirrors that subset, including case-sensitive matching, `*.*`, Unicode `?`, comma/semicolon tokens, and directory traversal. `fixtures/masks/conformance.json` is exercised from both Rust and TypeScript. Transfer-only size/date/path criteria remain outside the UI helper. |
+| SAF child URI construction | `sshboss_platform::append_saf_child_uri` is the single constructor used by platform, engine, and service callers, including the sync planner's higher-level wrapper. |
+| Strict filename validation copies | Strict service sites delegate to `sshboss_engine::transfer::safe_tree_name`. `ops::is_remote_listing_component` separately owns the permissive-colon remote-listing family; the trimming GUI, Android display-name, export-count, and SCP validators remain deliberately distinct. |
+| Argon2id/AES-GCM mechanics | `sshboss_crypto::kdf_aead` owns Argon2id parameters, key derivation, and nonce-explicit AES-256-GCM seal/open. The `SSHBDAT1`, `SSHBVLT1`/`SSHBBLB1`, and portable-backup envelopes retain their own headers, AAD, limits, nonce generation, and error text. |
+| Rust/TypeScript contract drift | `UserPreferences`, `TabSummary`, and `ServiceStatusResponse` now include the production fields. `ServiceStatusResponse.tabs` is `Vec<TabSummary>`. `fixtures/api/status-contract.json` is deserialized by Rust and checked with `satisfies` in `ui/src/types/api-contract.ts`; TypeScript runs the check during type-checking. `StoredPreferencesShape` derives from `UserPreferences`, and `SafRootEntry` narrows `LocalRootEntry`. |
+| Android/Linux Unix primitives | `sshboss-platform/src/unix_fs.rs` owns the shared private-file, no-follow open, identity, FIFO, mode, and directory-sync mechanics. Linux and Android re-export them; the generic non-Linux/Android fallback keeps its explicit support policy. |
+| Test-support server scaffolding | `spawn_loopback_server` and `shutdown_test_server` own listener/runtime/shutdown mechanics. `test_auth_none`, `test_auth_password`, `accept_session_channel`, and `accept_request_channel` cover SSH handler plumbing. FTP/SFTP path mapping, CA PEM writing, and compact UTC formatting use shared mechanical helpers while protocol behavior stays in the fixtures. |
+| xtask process/file/probe helpers | `smoke_support` now owns captured/checked process execution, predicate-driven file walking, component filters, GitHub workflow escaping, and loopback probes with explicit read-error policy. Smoke modules supply their existing diagnostics and environment. |
+| PPK repeated parsing | `ValidatedPpkKey` parses and validates components once; OpenSSH and PKCS#8 serializers consume it. Legacy PEM AES-CBC decryption shares a generic block-cipher helper for AES-128/192, with AES-256 behavior unchanged. |
+| Android raw-channel DTO/base64 copies | One `SafMetadataDto`, shared base64 decoding, and small reply/field adapters replace the repeated local definitions. The stable `AndroidState` proxy and domain policy remain in place. |
+| External-URI validation matrix | `fixtures/external-uris.json` is consumed by the Rust and TypeScript tests and by the Android source-contract test. The browser precheck, authoritative Rust validator, and Kotlin OS-boundary recheck remain separate defense-in-depth layers. |
+| Small UI clones | S3 version actions share `runS3VersionAction`; KDrive/RDP input uses `serialized-operation.ts`; session URL inspection/connect shares `applyEnteredSessionUrl(connect)`. The intentionally local WebDAV/DOM wiring listed above was not over-abstracted. |
+| Protocol HTTP helpers | `sshboss_proto::valid_strong_etag` is shared by S3, WebDAV, and the service. `sshboss_crypto::encoding::rfc3986_encode` owns the RFC 3986 byte encoder for proto, service userinfo, SigV4, and test-support. `sshboss_engine::byte_size` owns digit/suffix splitting and checked scaling while callers retain their suffix sets and messages. |
+
+The entries in **Reviewed and intentionally not consolidated** remain intentional
+boundaries. In particular, no generic vault format, universal filename
+validator, cross-protocol filesystem trait, generic RPC form framework, or
+unified external-URI authority was introduced.
+
+## Verification after remediation
+
+The original audit was performed without a Rust toolchain in the sandbox. The
+remediation was subsequently validated in two ways.
+
+### Local checks
+
+- `npm --prefix ui run typecheck` (`tsc --noEmit`): passed.
+- `node --test ui/tests/*.test.mjs`: 223 tests passed, 0 failed.
+- `node ui/tests/ClientTest.cjs ui/dist/index.html`: exited successfully.
+- `node ui/tests/LocalizationTest.cjs ui/dist/index.html`: 182 checks passed,
+  0 failed.
+- Re-running `jscpd@5.4.3` with `--min-lines 5 --min-tokens 50` found 678 Rust
+  clone reports covering 6,348 of 155,457 lines (4.08%, down from 713 reports
+  and 6,762 lines), and 27 TypeScript clone reports covering 241 of 20,920
+  lines (1.15%, down from 29 reports and 257 lines). These counts remain
+  leads, not a defect total; test modules and overlapping ranges still account
+  for much of the reported duplication.
+
+### GitHub Actions checks
+
+`cargo` and `rustc` are not installed in the local sandbox, so Rust compilation
+and tests ran on GitHub-hosted Ubuntu runners using the repository toolchain:
+
+- Compile-only run `49613352478` at `dc22fac04` passed and compiled every
+  workspace test target for all affected crates with `--locked`.
+- Test run `49615714910` at `e21705fa4` ran
+  `cargo test --locked --no-fail-fast` for `sshboss-platform`, `sshboss-types`,
+  `sshboss-i18n`, `sshboss-crypto`, `sshboss-terminal`, `sshboss-tauri`,
+  `sshboss-test-support`, `sshboss-xtask`, `sshboss-proto`, `sshboss-engine`,
+  and `sshboss-service`, with `RUST_MIN_STACK=16777216` and the
+  `SSHBOSS_LIVE_SFTP`, `SSHBOSS_LIVE_SFTP_BACKUP`, `SSHBOSS_LIVE_PROXY`,
+  `SSHBOSS_LIVE_WEBDAV`, `SSHBOSS_LIVE_FTP`, `SSHBOSS_LIVE_FTPES`,
+  `SSHBOSS_LIVE_FTPS_IMPLICIT`, `SSHBOSS_LIVE_S3`, and `SSHBOSS_LIVE_SCP`
+  fixture lanes enabled. Every Rust test target passed. The only skipped test
+  was the workflow-policy assertion that rejects any non-master push trigger:
+  the temporary validation workflow itself was that non-master trigger. The
+  temporary lane was removed after validation.
+- That temporary lane did not run `npm ci`, so its UI step could not resolve
+  the checked-in npm dependencies. This was an environment setup failure, not
+  a TypeScript failure; the same UI commands passed locally against the built
+  bundle as listed above.
+
+### Remaining limits
+
+- Android/Gradle compilation and emulator/SAF workflows, Windows native smoke
+  tests, and the live KDrive/RDP integration lanes require their dedicated CI
+  jobs or hosts; they were not runnable from this Linux sandbox.
+- Rust formatting and Clippy are not repository-defined gates (there is no
+  rustfmt/clippy configuration or workflow invocation). The touched Rust files
+  retain the surrounding style; no wholesale reformat was applied.
+- The validation evidence above covers the consolidation sources and generated
+  UI bundle. Any final workflow-dispatch run on the exact delivered tree should
+  be treated as the authoritative platform-specific addendum.
