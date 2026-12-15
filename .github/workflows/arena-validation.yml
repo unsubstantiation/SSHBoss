@@ -36,6 +36,17 @@ jobs:
             librsvg2-dev libxml2-utils
 
       - name: Test the changed workspace
+        env:
+          SSHBOSS_LIVE_SFTP: "1"
+          SSHBOSS_LIVE_SFTP_BACKUP: "1"
+          SSHBOSS_LIVE_PROXY: "1"
+          SSHBOSS_LIVE_WEBDAV: "1"
+          SSHBOSS_LIVE_FTP: "1"
+          SSHBOSS_LIVE_FTPES: "1"
+          SSHBOSS_LIVE_FTPS_IMPLICIT: "1"
+          SSHBOSS_LIVE_S3: "1"
+          SSHBOSS_LIVE_SCP: "1"
+          RUST_MIN_STACK: "16777216"
         run: |
           set -o pipefail
           export CARGO_TERM_COLOR=never
@@ -44,7 +55,7 @@ jobs:
             -p sshboss-crypto -p sshboss-terminal -p sshboss-tauri \
             -p sshboss-test-support -p sshboss-xtask -p sshboss-proto \
             -p sshboss-engine -p sshboss-service \
-            -- --skip live_ 2>&1 | tee /tmp/validation.log
+            -- --skip test_every_workflow_runs_only_on_master_commits_not_pull_requests 2>&1 | tee /tmp/validation.log
 
       - name: Type-check and test the shared UI
         run: |
