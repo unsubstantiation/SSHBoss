@@ -673,19 +673,16 @@ fn apk_signature(apk: &Path) -> Result<String, String> {
 }
 
 fn collect_apks(dir: &Path, build_type: &str, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_apks(&path, build_type, out);
-        } else if path.extension().and_then(|e| e.to_str()) == Some("apk")
-            && path.components().any(|c| c.as_os_str() == build_type)
-        {
-            out.push(path);
-        }
-    }
+    out.extend(crate::smoke_support::walk_files_where(
+        dir,
+        |_| true,
+        |path| {
+            path.extension().and_then(|extension| extension.to_str()) == Some("apk")
+                && path
+                    .components()
+                    .any(|component| component.as_os_str() == build_type)
+        },
+    ));
 }
 
 pub fn verify_built_android_apks(

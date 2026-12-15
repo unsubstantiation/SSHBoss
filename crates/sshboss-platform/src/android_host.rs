@@ -1425,29 +1425,28 @@ mod tests {
 
     #[test]
     fn external_uri_validator_enforces_web_scheme_and_authority() {
-        for allowed in [
-            "https://example.com/docs/path?a=1#sec",
-            "http://example.com:8080/",
-        ] {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/external-uris.json"
+        ))
+        .expect("external URI fixture");
+        let cases = |key: &str| -> Vec<&str> {
+            fixture[key]
+                .as_array()
+                .unwrap_or_else(|| panic!("fixture {key} is an array"))
+                .iter()
+                .map(|value| value.as_str().expect("URI string"))
+                .collect()
+        };
+        for allowed in cases("allowed") {
             assert!(
                 validate_external_uri(allowed).is_ok(),
                 "expected allowed URI {allowed:?}"
             );
         }
-        for refused in [
-            "",
-            "javascript:alert(1)",
-            "file:///etc/passwd",
-            "sftp://example.com/",
-            "rdp://desktop.example.com:3389",
-            "rdp://example.com/path",
-            "rdp://user:secret@example.com/",
-            "https://user:secret@example.com/",
-            "rdp://example.com/with space",
-            "https://example.com\\evil",
-            "https://example.com:0/",
-            "https:///missing-host",
-        ] {
+        for refused in cases("refused")
+            .into_iter()
+            .chain(cases("native_only_refused"))
+        {
             assert!(
                 validate_external_uri(refused).is_err(),
                 "expected refused URI {refused:?}"

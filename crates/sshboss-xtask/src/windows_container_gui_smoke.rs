@@ -66,10 +66,7 @@ fn wait_lock_released(lock_path: &Path, timeout: Duration) -> bool {
 }
 
 fn escape_github_workflow_error(message: &str) -> String {
-    message
-        .replace('%', "%25")
-        .replace('\r', "%0D")
-        .replace('\n', "%0A")
+    crate::smoke_support::escape_github_workflow_command(message)
 }
 
 fn is_only_mask_chars(value: &str) -> bool {

@@ -8,6 +8,7 @@
 //! frameworks prevent.
 
 use std::io;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -464,6 +465,45 @@ pub fn format_iso8601_millis(epoch_secs: f64) -> String {
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{min:02}:{sec:02}.000Z")
 }
 
+/// Normalizes slash-separated fixture paths without ever consulting the host
+/// filesystem. Both FTP and SFTP share this so `..` and repeated separators
+/// cannot acquire protocol-specific meaning.
+pub fn normalize_virtual_path(path: &str) -> String {
+    let mut stack: Vec<&str> = Vec::new();
+    for segment in path.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                stack.pop();
+            }
+            value => stack.push(value),
+        }
+    }
+    if stack.is_empty() {
+        "/".to_string()
+    } else {
+        format!("/{}", stack.join("/"))
+    }
+}
+
+/// Maps an already-normalized virtual path onto a fixture root. Only normal
+/// host path components are appended; separators and `..` stay virtual.
+pub fn map_virtual_to_fs(root: &Path, virtual_path: &str) -> PathBuf {
+    let mut out = root.to_path_buf();
+    for component in Path::new(virtual_path.trim_start_matches('/')).components() {
+        if let std::path::Component::Normal(segment) = component {
+            out.push(segment);
+        }
+    }
+    out
+}
+
+pub fn write_ca_cert_pem(dir: &Path, file_name: &str, pem: &[u8]) -> PathBuf {
+    let path = dir.join(file_name);
+    std::fs::write(&path, pem).expect("write test CA PEM");
+    path
+}
+
 pub fn format_ftp_compact_utc(epoch_secs: i64) -> String {
     let days = epoch_secs.div_euclid(86_400);
     let rem = epoch_secs.rem_euclid(86_400);
@@ -522,17 +562,7 @@ pub fn parse_query_map(raw_query: &str) -> std::collections::HashMap<String, Vec
 }
 
 pub fn uri_encode(value: &str, keep_slash: bool) -> String {
-    let mut out = String::with_capacity(value.len());
-    for &b in value.as_bytes() {
-        let is_unreserved =
-            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~');
-        if is_unreserved || (keep_slash && b == b'/') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
+    sshboss_crypto::encoding::rfc3986_encode(value, keep_slash)
 }
 
 fn hex_val(b: u8) -> Option<u8> {

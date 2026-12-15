@@ -550,6 +550,58 @@ mod mobile_plugin {
         }
     }
 
+    #[derive(Deserialize)]
+    struct SafMetadataDto {
+        doc_id: String,
+        display_name: Option<String>,
+        size: u64,
+        is_dir: bool,
+        mtime_secs: i64,
+    }
+
+    impl From<SafMetadataDto> for RawSafMetadata {
+        fn from(value: SafMetadataDto) -> Self {
+            Self {
+                doc_id: value.doc_id,
+                display_name: value.display_name,
+                size: value.size,
+                is_dir: value.is_dir,
+                mtime_secs: value.mtime_secs,
+            }
+        }
+    }
+
+    #[derive(Deserialize)]
+    struct DocIdReply {
+        doc_id: String,
+    }
+
+    #[derive(Deserialize)]
+    struct UriReply {
+        uri: String,
+    }
+
+    fn decode_base64_field(value: &str) -> Result<Vec<u8>, base64::DecodeError> {
+        base64::engine::general_purpose::STANDARD.decode(value)
+    }
+
+    impl RawKotlinChannel {
+        fn call_for_string_field<P, R, F>(
+            &self,
+            command: &str,
+            payload: P,
+            extract: F,
+        ) -> Result<String, PlatformError>
+        where
+            P: Serialize,
+            R: serde::de::DeserializeOwned,
+            F: FnOnce(R) -> String,
+        {
+            let reply: R = self.call(command, payload)?;
+            Ok(extract(reply))
+        }
+    }
+
     impl RawSafProvider for RawKotlinChannel {
         fn pick_tree(&self) -> Result<Option<String>, PlatformError> {
             #[derive(Deserialize)]
@@ -601,16 +653,8 @@ mod mobile_plugin {
                 parent_doc_id: &'a str,
             }
             #[derive(Deserialize)]
-            struct MetaDto {
-                doc_id: String,
-                display_name: Option<String>,
-                size: u64,
-                is_dir: bool,
-                mtime_secs: i64,
-            }
-            #[derive(Deserialize)]
             struct Reply {
-                children: Vec<MetaDto>,
+                children: Vec<SafMetadataDto>,
             }
             let reply: Reply = self.call(
                 "safChildren",
@@ -619,17 +663,7 @@ mod mobile_plugin {
                     parent_doc_id,
                 },
             )?;
-            Ok(reply
-                .children
-                .into_iter()
-                .map(|m| RawSafMetadata {
-                    doc_id: m.doc_id,
-                    display_name: m.display_name,
-                    size: m.size,
-                    is_dir: m.is_dir,
-                    mtime_secs: m.mtime_secs,
-                })
-                .collect())
+            Ok(reply.children.into_iter().map(RawSafMetadata::from).collect())
         }
 
         fn stat_doc(
@@ -642,22 +676,8 @@ mod mobile_plugin {
                 tree_uri: &'a str,
                 doc_id: &'a str,
             }
-            #[derive(Deserialize)]
-            struct MetaDto {
-                doc_id: String,
-                display_name: Option<String>,
-                size: u64,
-                is_dir: bool,
-                mtime_secs: i64,
-            }
-            let m: MetaDto = self.call("safStat", Args { tree_uri, doc_id })?;
-            Ok(RawSafMetadata {
-                doc_id: m.doc_id,
-                display_name: m.display_name,
-                size: m.size,
-                is_dir: m.is_dir,
-                mtime_secs: m.mtime_secs,
-            })
+            let metadata: SafMetadataDto = self.call("safStat", Args { tree_uri, doc_id })?;
+            Ok(metadata.into())
         }
 
         fn read_doc_chunk(
@@ -686,8 +706,7 @@ mod mobile_plugin {
             if result.base64.is_empty() {
                 return Ok(Vec::new());
             }
-            base64::engine::general_purpose::STANDARD
-                .decode(result.base64)
+            decode_base64_field(&result.base64)
                 .map_err(|error| PlatformError::Unsupported(error.to_string()))
         }
 
@@ -757,20 +776,15 @@ mod mobile_plugin {
                 parent_doc_id: &'a str,
                 name: &'a str,
             }
-            #[derive(Deserialize)]
-            struct Reply {
-                doc_id: String,
-            }
-            Ok(self
-                .call::<Reply, _>(
-                    "safCreateDir",
-                    Args {
-                        tree_uri,
-                        parent_doc_id,
-                        name,
-                    },
-                )?
-                .doc_id)
+            self.call_for_string_field(
+                "safCreateDir",
+                Args {
+                    tree_uri,
+                    parent_doc_id,
+                    name,
+                },
+                |reply: DocIdReply| reply.doc_id,
+            )
         }
 
         fn delete_doc(&self, tree_uri: &str, doc_id: &str) -> Result<(), PlatformError> {
@@ -795,20 +809,15 @@ mod mobile_plugin {
                 doc_id: &'a str,
                 new_name: &'a str,
             }
-            #[derive(Deserialize)]
-            struct Reply {
-                uri: String,
-            }
-            Ok(self
-                .call::<Reply, _>(
-                    "safRename",
-                    Args {
-                        tree_uri,
-                        doc_id,
-                        new_name,
-                    },
-                )?
-                .uri)
+            self.call_for_string_field(
+                "safRename",
+                Args {
+                    tree_uri,
+                    doc_id,
+                    new_name,
+                },
+                |reply: UriReply| reply.uri,
+            )
         }
     }
 
@@ -844,8 +853,7 @@ mod mobile_plugin {
             if reply.base64.is_empty() {
                 return Ok(Vec::new());
             }
-            base64::engine::general_purpose::STANDARD
-                .decode(reply.base64)
+            decode_base64_field(&reply.base64)
                 .map_err(|e| PlatformError::Unsupported(e.to_string()))
         }
     }
@@ -879,8 +887,7 @@ mod mobile_plugin {
                     payload_base64: base64::engine::general_purpose::STANDARD.encode(plaintext),
                 },
             )?;
-            let iv_raw = base64::engine::general_purpose::STANDARD
-                .decode(reply.iv_base64.unwrap_or_default())
+            let iv_raw = decode_base64_field(&reply.iv_base64.unwrap_or_default())
                 .map_err(|e| PlatformError::SecretVault(e.to_string()))?;
             if iv_raw.len() != 12 {
                 return Err(PlatformError::SecretVault(
@@ -889,8 +896,7 @@ mod mobile_plugin {
             }
             let mut iv = [0u8; 12];
             iv.copy_from_slice(&iv_raw);
-            let ct = base64::engine::general_purpose::STANDARD
-                .decode(reply.output_base64)
+            let ct = decode_base64_field(&reply.output_base64)
                 .map_err(|e| PlatformError::SecretVault(e.to_string()))?;
             Ok((iv, ct))
         }
@@ -918,8 +924,7 @@ mod mobile_plugin {
                     payload_base64: base64::engine::general_purpose::STANDARD.encode(ciphertext),
                 },
             )?;
-            let decoded = base64::engine::general_purpose::STANDARD
-                .decode(&reply.output_base64)
+            let decoded = decode_base64_field(&reply.output_base64)
                 .map_err(|e| PlatformError::SecretVault(e.to_string()))?;
             Ok(Zeroizing::new(decoded))
         }
@@ -947,20 +952,14 @@ mod mobile_plugin {
                     data_base64: base64::engine::general_purpose::STANDARD.encode(plaintext),
                 },
             )?;
-            let iv = base64::engine::general_purpose::STANDARD
-                .decode(reply.iv_base64)
-                .map_err(|e| {
-                    PlatformError::SecretVault(format!(
-                        "Invalid Android Keystore IV encoding: {e}"
-                    ))
-                })?;
-            let ct = base64::engine::general_purpose::STANDARD
-                .decode(reply.ct_base64)
-                .map_err(|e| {
-                    PlatformError::SecretVault(format!(
-                        "Invalid Android Keystore ciphertext encoding: {e}"
-                    ))
-                })?;
+            let iv = decode_base64_field(&reply.iv_base64).map_err(|e| {
+                PlatformError::SecretVault(format!("Invalid Android Keystore IV encoding: {e}"))
+            })?;
+            let ct = decode_base64_field(&reply.ct_base64).map_err(|e| {
+                PlatformError::SecretVault(format!(
+                    "Invalid Android Keystore ciphertext encoding: {e}"
+                ))
+            })?;
             Ok((iv, ct))
         }
 
@@ -981,13 +980,11 @@ mod mobile_plugin {
                     ct_base64: base64::engine::general_purpose::STANDARD.encode(ciphertext),
                 },
             )?;
-            let decoded = base64::engine::general_purpose::STANDARD
-                .decode(&reply.base64)
-                .map_err(|e| {
-                    PlatformError::SecretVault(format!(
-                        "Invalid Android Keystore unwrap encoding: {e}"
-                    ))
-                })?;
+            let decoded = decode_base64_field(&reply.base64).map_err(|e| {
+                PlatformError::SecretVault(format!(
+                    "Invalid Android Keystore unwrap encoding: {e}"
+                ))
+            })?;
             Ok(Zeroizing::new(decoded))
         }
     }

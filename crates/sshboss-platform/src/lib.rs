@@ -93,6 +93,9 @@ pub fn is_sync_filename_supported(name: &str) -> bool {
     true
 }
 
+#[cfg(unix)]
+mod unix_fs;
+
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(target_os = "linux")]
@@ -107,14 +110,31 @@ pub mod android;
 #[cfg(target_os = "android")]
 use android as sys;
 
+/// Join one already-validated provider name onto a SAF document URI. This is
+/// the only place that builds the `document/` segment layout.
+pub use android::host::append_saf_child_uri;
+
 #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "android")))]
 mod fallback_unix {
-    use std::fs::{File, OpenOptions};
-    use std::io::Write;
     use std::path::{Path, PathBuf};
 
     use sshboss_types::LocalRootEntry;
 
+    // Unix hosts outside the named backends still get the audited owner-only
+    // file and no-follow mechanics. Directory sync below intentionally remains
+    // a refusal: this fallback does not claim durability it cannot verify.
+    #[cfg(unix)]
+    pub use crate::unix_fs::{
+        atomic_replace, create_exclusive_private_file, create_fifo, create_private_file,
+        ensure_private_dir, file_identity, format_permissions, open_private_temp_file,
+        open_regular_file_no_follow, set_mode,
+    };
+
+    #[cfg(not(unix))]
+    use std::fs::{File, OpenOptions};
+    #[cfg(not(unix))]
+    use std::io::Write;
+    #[cfg(not(unix))]
     use crate::PlatformError;
 
     pub fn default_config_dir() -> PathBuf {
@@ -134,19 +154,23 @@ mod fallback_unix {
         }]
     }
 
+    #[cfg(not(unix))]
     pub fn format_permissions(_meta: &std::fs::Metadata) -> String {
         String::new()
     }
 
+    #[cfg(not(unix))]
     pub fn set_mode(_path: &Path, _mode: u32) -> Result<(), PlatformError> {
         Ok(())
     }
 
+    #[cfg(not(unix))]
     pub fn ensure_private_dir(dir: &Path) -> Result<(), PlatformError> {
         std::fs::create_dir_all(dir)?;
         Ok(())
     }
 
+    #[cfg(not(unix))]
     pub fn open_private_temp_file(path: &Path) -> Result<File, PlatformError> {
         Ok(OpenOptions::new()
             .write(true)
@@ -155,6 +179,7 @@ mod fallback_unix {
             .open(path)?)
     }
 
+    #[cfg(not(unix))]
     pub fn create_exclusive_private_file(path: &Path, content: &[u8]) -> Result<(), PlatformError> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
@@ -175,15 +200,19 @@ mod fallback_unix {
         Ok(())
     }
 
-    pub fn sync_directory(_path: &Path) -> Result<(), PlatformError> {
-        Err(PlatformError::Unsupported("Directory durability is not implemented on this platform".to_string()))
+    pub fn sync_directory(_path: &Path) -> Result<(), crate::PlatformError> {
+        Err(crate::PlatformError::Unsupported(
+            "Directory durability is not implemented on this platform".to_string(),
+        ))
     }
 
+    #[cfg(not(unix))]
     pub fn atomic_replace(temp_path: &Path, target_path: &Path) -> Result<(), PlatformError> {
         std::fs::rename(temp_path, target_path)?;
         Ok(())
     }
 
+    #[cfg(not(unix))]
     pub fn open_regular_file_no_follow(path: &Path) -> Option<File> {
         let file = OpenOptions::new().read(true).write(true).open(path).ok()?;
         let metadata = file.metadata().ok()?;
@@ -193,19 +222,12 @@ mod fallback_unix {
         Some(file)
     }
 
-    #[cfg(unix)]
-    pub fn file_identity(file: &File, pin: bool) -> Option<((u64, u64, u64), Option<File>)> {
-        use std::os::unix::fs::MetadataExt;
-        let kept = if pin { Some(file.try_clone().ok()?) } else { None };
-        let metadata = kept.as_ref().unwrap_or(file).metadata().ok()?;
-        Some(((metadata.dev(), 0, metadata.ino()), kept))
-    }
-
     #[cfg(not(unix))]
     pub fn file_identity(_file: &File, _pin: bool) -> Option<((u64, u64, u64), Option<File>)> {
         None
     }
 
+    #[cfg(not(unix))]
     pub fn create_private_file(path: &Path) -> Result<File, PlatformError> {
         Ok(OpenOptions::new()
             .read(true)
@@ -214,15 +236,18 @@ mod fallback_unix {
             .open(path)?)
     }
 
+    #[cfg(not(unix))]
     pub fn create_fifo(_path: &Path) -> Result<(), PlatformError> {
-        Err(PlatformError::Unsupported("no FIFO on this platform".to_string()))
+        Err(PlatformError::Unsupported(
+            "no FIFO on this platform".to_string(),
+        ))
     }
 
     pub fn ssh_agent_missing_reason() -> Option<&'static str> {
         None
     }
 
-    pub async fn connect_ssh_agent() -> Result<Option<Box<dyn crate::AsyncStream>>, PlatformError> {
+    pub async fn connect_ssh_agent() -> Result<Option<Box<dyn crate::AsyncStream>>, crate::PlatformError> {
         Ok(None)
     }
 }

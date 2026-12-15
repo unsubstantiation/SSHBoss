@@ -588,11 +588,7 @@ fn saf_split_uri(uri: &str) -> Option<(String, String)> {
 /// URI or a plain path, mirroring `Path::join` for the URI side.
 fn join_fs_child(dir: &str, name: &str) -> String {
     if crate::is_saf_path(dir) {
-        format!(
-            "{}/document/{}",
-            dir.trim_end_matches('/'),
-            sshboss_platform::encode_saf_segment(name)
-        )
+        sshboss_platform::append_saf_child_uri(dir, name)
     } else {
         Path::new(dir).join(name).to_string_lossy().into_owned()
     }
@@ -1238,7 +1234,7 @@ pub(super) async fn delete_remote_tree(
     for child in &children {
         let name = &child.name;
         if name == "." || name == ".." { continue; }
-        if name.is_empty() || name.contains('/') || name.contains('\\') || name.chars().any(char::is_control) {
+        if !crate::ops::is_remote_listing_component(name) {
             return Err(format!("Invalid entry name in directory '{remote_path}'."));
         }
     }

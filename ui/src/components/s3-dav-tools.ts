@@ -340,44 +340,50 @@ export function createS3DavToolsController(deps: S3DavToolsDeps): S3DavToolsCont
     refreshQueue();
   }
 
-  async function deleteS3Version(name: string, versionId: string): Promise<void> {
+  async function runS3VersionAction(
+    endpoint: string,
+    name: string,
+    versionId: string,
+    failureMessage: string,
+    successMessage: string,
+  ): Promise<void> {
     const tab = activeTab();
     if (!tab) {
       toast(t('Not connected.'), true);
       return;
     }
-    const res = await apiPost<SimpleActionResponse>('/api/s3/version-delete', {
+    const res = await apiPost<SimpleActionResponse>(endpoint, {
       tab: tab.id,
       name,
       version_id: versionId,
     });
     if (!res || !res.success) {
-      toast(errorMessage(res && res.error, t('Cannot delete S3 object version.')), true);
+      toast(errorMessage(res && res.error, failureMessage), true);
       return;
     }
-    toast(t('Deleted version {version}.', { version: versionId }));
+    toast(successMessage);
     await refreshS3Versions();
     await loadRemote(state.remote.path);
   }
 
-  async function restoreS3Version(name: string, versionId: string): Promise<void> {
-    const tab = activeTab();
-    if (!tab) {
-      toast(t('Not connected.'), true);
-      return;
-    }
-    const res = await apiPost<SimpleActionResponse>('/api/s3/version-restore', {
-      tab: tab.id,
+  async function deleteS3Version(name: string, versionId: string): Promise<void> {
+    await runS3VersionAction(
+      '/api/s3/version-delete',
       name,
-      version_id: versionId,
-    });
-    if (!res || !res.success) {
-      toast(errorMessage(res && res.error, t('Cannot restore S3 object version.')), true);
-      return;
-    }
-    toast(t('Restored version {version}.', { version: versionId }));
-    await refreshS3Versions();
-    await loadRemote(state.remote.path);
+      versionId,
+      t('Cannot delete S3 object version.'),
+      t('Deleted version {version}.', { version: versionId }),
+    );
+  }
+
+  async function restoreS3Version(name: string, versionId: string): Promise<void> {
+    await runS3VersionAction(
+      '/api/s3/version-restore',
+      name,
+      versionId,
+      t('Cannot restore S3 object version.'),
+      t('Restored version {version}.', { version: versionId }),
+    );
   }
 
   function davLockCacheKey(tab: S3DavTabLike | null | undefined, name: string): string {

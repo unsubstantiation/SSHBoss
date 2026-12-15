@@ -45,25 +45,10 @@ fn hmac_raw(key: &[u8], data: &[u8]) -> [u8; 32] {
     mac.finalize().into_bytes().into()
 }
 
-fn is_unreserved(c: u8) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.' | b'_' | b'~')
-}
-
 /// AWS SigV4 URI encoding (uppercase `%XX`, `~` unescaped, `/` preserved when
 /// `keep_slash` is true).
 pub fn uri_encode(value: &str, keep_slash: bool) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
-    let mut out = String::with_capacity(value.len());
-    for &b in value.as_bytes() {
-        if is_unreserved(b) || (keep_slash && b == b'/') {
-            out.push(b as char);
-        } else {
-            out.push('%');
-            out.push(DIGITS[(b >> 4) as usize] as char);
-            out.push(DIGITS[(b & 0x0f) as usize] as char);
-        }
-    }
-    out
+    crate::encoding::rfc3986_encode(value, keep_slash)
 }
 
 /// Normalizes and sorts raw query-string parameters per AWS SigV4 rules.

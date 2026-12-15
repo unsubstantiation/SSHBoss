@@ -10,6 +10,7 @@ publish.workspace = true
 aes-gcm.workspace = true
 argon2.workspace = true
 base64.workspace = true
+sshboss-crypto = { path = "../sshboss-crypto" }
 sshboss-types = { path = "../sshboss-types" }
 notify.workspace = true
 rand.workspace = true

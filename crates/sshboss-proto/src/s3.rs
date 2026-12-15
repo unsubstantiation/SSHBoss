@@ -76,17 +76,26 @@ pub struct MultipartCheckpoint {
     pub completion_started: bool,
 }
 
+fn unique_xml_child_text<'a, 'input: 'a>(
+    root: roxmltree::Node<'a, 'input>,
+    name: &str,
+) -> Option<&'a str> {
+    let mut nodes = root
+        .children()
+        .filter(|node| node.is_element() && node.tag_name().name() == name);
+    let first = nodes.next()?;
+    if nodes.next().is_some() || first.children().any(|node| node.is_element()) {
+        return None;
+    }
+    first.text()
+}
+
 fn confirm_multipart_response(xml: &str, bucket: &str, key: &str) -> Result<(), ProtoError> {
     reject_xxe_declarations(xml)?;
     let document = roxmltree::Document::parse(xml)
         .map_err(|_| ProtoError::Transport("S3 multipart completion response is malformed; destination may exist.".into()))?;
     let root = document.root_element();
-    let field = |name| {
-        let mut nodes = root.children().filter(|n| n.is_element() && n.tag_name().name() == name);
-        let first = nodes.next()?;
-        if nodes.next().is_some() || first.children().any(|n| n.is_element()) { return None; }
-        first.text()
-    };
+    let field = |name| unique_xml_child_text(root, name);
     if root.tag_name().name() != "CompleteMultipartUploadResult"
         || field("Bucket") != Some(bucket) || field("Key") != Some(key)
         || field("ETag").is_none_or(|value| value.trim().is_empty())
@@ -104,12 +113,7 @@ fn confirm_multipart_initiation(xml: &str, bucket: &str, key: &str) -> Result<St
     let invalid = || ProtoError::Transport("S3 multipart initiation was not confirmed for the requested object; no upload ID was adopted.".into());
     let document = roxmltree::Document::parse(xml).map_err(|_| invalid())?;
     let root = document.root_element();
-    let field = |name| {
-        let mut nodes = root.children().filter(|n| n.is_element() && n.tag_name().name() == name);
-        let first = nodes.next()?;
-        if nodes.next().is_some() || first.children().any(|n| n.is_element()) { return None; }
-        first.text()
-    };
+    let field = |name| unique_xml_child_text(root, name);
     if root.tag_name().name() != "InitiateMultipartUploadResult"
         || field("Bucket") != Some(bucket) || field("Key") != Some(key)
     {
@@ -468,11 +472,6 @@ impl ConditionalUploadJournal {
     }
 }
 
-fn valid_strong_s3_etag(tag: &str) -> bool {
-    tag.len() >= 2 && tag.starts_with('"') && tag.ends_with('"')
-        && !tag[1..tag.len()-1].contains('"') && !tag.chars().any(char::is_control)
-}
-
 #[derive(Clone)]
 pub struct S3ConnectConfig {
     pub use_https: bool,
@@ -575,6 +574,19 @@ pub struct S3Session {
     client: Client,
     jump_tunnel: Option<Arc<SshJumpTunnel>>,
     socks_relay: Mutex<Option<Socks5JumpRelay>>,
+}
+
+struct S3ListedObject {
+    // Absent when a malformed `Contents` element has no `Key` child. The
+    // key-only listing must not turn that into an empty key at an empty prefix.
+    key: Option<String>,
+    size: u64,
+    mtime: i64,
+}
+
+struct S3ListPage {
+    objects: Vec<S3ListedObject>,
+    common_prefixes: Vec<String>,
 }
 
 impl S3Session {
@@ -1304,100 +1316,8 @@ impl S3Session {
             s3_query_encode(trimmed_vid)
         );
         if src_info.size > self.cfg.multipart_threshold {
-            let min_part = self.cfg.min_part_size.max(5 * 1024);
-            let part_size = if src_info.size > min_part * 9_999 {
-                src_info.size.div_ceil(9_999)
-            } else {
-                min_part
-            };
-            let cp = self
-                .initiate_multipart(&bucket, &key, src_info.size, part_size)
+            self.multipart_copy(&bucket, &key, &copy_source, src_info.size)
                 .await?;
-            let mut parts_etags: Vec<(u32, String)> = Vec::new();
-            let mut offset = 0u64;
-            let mut part_num = 1u32;
-            let copy_res: Result<(), ProtoError> = async {
-                while offset < src_info.size {
-                    let end = (offset + part_size).min(src_info.size) - 1;
-                    let qp = vec![
-                        ("partNumber".to_string(), part_num.to_string()),
-                        ("uploadId".to_string(), cp.upload_id.clone()),
-                    ];
-                    let hdrs = vec![
-                        ("x-amz-copy-source".to_string(), copy_source.clone()),
-                        (
-                            "x-amz-copy-source-range".to_string(),
-                            format!("bytes={offset}-{end}"),
-                        ),
-                    ];
-                    let resp = self
-                        .send_signed(
-                            Method::PUT,
-                            Some(&bucket),
-                            &key,
-                            &qp,
-                            &hdrs,
-                            Vec::new(),
-                        )
-                        .await?;
-                    let st = resp.status();
-                    let xml = resp.text().await.unwrap_or_default();
-                    if !st.is_success() || xml.contains("<Error>") {
-                        return Err(parse_s3_error_xml(st, &xml));
-                    }
-                    reject_xxe_declarations(&xml)?;
-                    let doc = roxmltree::Document::parse(&xml).map_err(|e| {
-                        ProtoError::Transport(format!("Malformed UploadPartCopy XML: {e}"))
-                    })?;
-                    let etag = doc
-                        .descendants()
-                        .find(|n| n.is_element() && n.tag_name().name() == "ETag")
-                        .and_then(|n| n.text())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .ok_or_else(|| {
-                            ProtoError::Transport(
-                                "UploadPartCopy XML missing ETag.".to_string(),
-                            )
-                        })?
-                        .to_string();
-                    parts_etags.push((part_num, etag));
-                    offset = end + 1;
-                    part_num += 1;
-                }
-                Ok(())
-            }
-            .await;
-            if let Err(err) = copy_res {
-                self.abort_multipart(&bucket, &key, &cp.upload_id).await;
-                return Err(err);
-            }
-            let mut complete_xml = String::from("<CompleteMultipartUpload>");
-            for (pn, etag) in &parts_etags {
-                complete_xml.push_str(&format!(
-                    "<Part><PartNumber>{pn}</PartNumber><ETag>{}</ETag></Part>",
-                    xml_escape(etag)
-                ));
-            }
-            complete_xml.push_str("</CompleteMultipartUpload>");
-            let qp = vec![("uploadId".to_string(), cp.upload_id.clone())];
-            let hdrs = vec![("content-type".to_string(), "application/xml".to_string())];
-            let resp = self
-                .send_signed(
-                    Method::POST,
-                    Some(&bucket),
-                    &key,
-                    &qp,
-                    &hdrs,
-                    complete_xml.into_bytes(),
-                )
-                .await?;
-            let st = resp.status();
-            let xml = resp.text().await.unwrap_or_default();
-            if !st.is_success() || xml.contains("<Error>") {
-                self.abort_multipart(&bucket, &key, &cp.upload_id).await;
-                return Err(parse_s3_error_xml(st, &xml));
-            }
             return Ok(());
         }
 
@@ -1410,6 +1330,116 @@ impl S3Session {
         let xml = resp.text().await.unwrap_or_default();
         if !status.is_success() || xml.contains("<Error>") {
             return Err(parse_s3_error_xml(status, &xml));
+        }
+        Ok(())
+    }
+
+    /// Copies one object version with UploadPartCopy when it is larger than
+    /// the ordinary copy limit. Both version restore and normal copy use this
+    /// same framing, ETag validation, completion, and abort sequence.
+    async fn multipart_copy(
+        &self,
+        dst_bucket: &str,
+        dst_key: &str,
+        copy_source: &str,
+        source_size: u64,
+    ) -> Result<(), ProtoError> {
+        let min_part = self.cfg.min_part_size.max(5 * 1024);
+        let part_size = if source_size > min_part * 9_999 {
+            source_size.div_ceil(9_999)
+        } else {
+            min_part
+        };
+        let cp = self
+            .initiate_multipart(dst_bucket, dst_key, source_size, part_size)
+            .await?;
+        let copy_res: Result<Vec<(u32, String)>, ProtoError> = async {
+            let mut parts_etags = Vec::new();
+            let mut offset = 0u64;
+            let mut part_num = 1u32;
+            while offset < source_size {
+                let end = (offset + part_size).min(source_size) - 1;
+                let qp = vec![
+                    ("partNumber".to_string(), part_num.to_string()),
+                    ("uploadId".to_string(), cp.upload_id.clone()),
+                ];
+                let hdrs = vec![
+                    ("x-amz-copy-source".to_string(), copy_source.to_string()),
+                    (
+                        "x-amz-copy-source-range".to_string(),
+                        format!("bytes={offset}-{end}"),
+                    ),
+                ];
+                let resp = self
+                    .send_signed(
+                        Method::PUT,
+                        Some(dst_bucket),
+                        dst_key,
+                        &qp,
+                        &hdrs,
+                        Vec::new(),
+                    )
+                    .await?;
+                let st = resp.status();
+                let xml = resp.text().await.unwrap_or_default();
+                if !st.is_success() || xml.contains("<Error>") {
+                    return Err(parse_s3_error_xml(st, &xml));
+                }
+                reject_xxe_declarations(&xml)?;
+                let doc = roxmltree::Document::parse(&xml).map_err(|e| {
+                    ProtoError::Transport(format!("Malformed UploadPartCopy XML: {e}"))
+                })?;
+                let etag = doc
+                    .descendants()
+                    .find(|n| n.is_element() && n.tag_name().name() == "ETag")
+                    .and_then(|n| n.text())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ProtoError::Transport("UploadPartCopy XML missing ETag.".to_string())
+                    })?
+                    .to_string();
+                parts_etags.push((part_num, etag));
+                offset = end + 1;
+                part_num += 1;
+            }
+            Ok(parts_etags)
+        }
+        .await;
+        let parts_etags = match copy_res {
+            Ok(parts) => parts,
+            Err(err) => {
+                self.abort_multipart(dst_bucket, dst_key, &cp.upload_id)
+                    .await;
+                return Err(err);
+            }
+        };
+        let mut complete_xml = String::from("<CompleteMultipartUpload>");
+        for (pn, etag) in &parts_etags {
+            complete_xml.push_str(&format!(
+                "<Part><PartNumber>{pn}</PartNumber><ETag>{}</ETag></Part>",
+                xml_escape(etag)
+            ));
+        }
+        complete_xml.push_str("</CompleteMultipartUpload>");
+        let qp = vec![("uploadId".to_string(), cp.upload_id.clone())];
+        let hdrs = vec![("content-type".to_string(), "application/xml".to_string())];
+        let resp = self
+            .send_signed(
+                Method::POST,
+                Some(dst_bucket),
+                dst_key,
+                &qp,
+                &hdrs,
+                complete_xml.into_bytes(),
+            )
+            .await?;
+        let st = resp.status();
+        let xml = resp.text().await.unwrap_or_default();
+        if !st.is_success() || xml.contains("<Error>") {
+            self.abort_multipart(dst_bucket, dst_key, &cp.upload_id)
+                .await;
+            return Err(parse_s3_error_xml(st, &xml));
         }
         Ok(())
     }
@@ -1691,18 +1721,30 @@ impl S3Session {
         })
     }
 
-    async fn list_all_keys_with_prefix(
+    /// Runs a ListObjectsV2 listing to completion, including continuation
+    /// token validation, and hands each decoded page to `consume`. Aggregation
+    /// (keys versus a directory map) belongs to the caller; pagination and XML
+    /// framing stay in one place.
+    async fn for_each_list_objects_v2_page<F>(
         &self,
         bucket: &str,
         prefix: &str,
-    ) -> Result<Vec<String>, ProtoError> {
-        let mut keys = Vec::new();
+        delimiter: Option<&str>,
+        mut consume: F,
+    ) -> Result<(), ProtoError>
+    where
+        F: FnMut(S3ListPage) -> Result<(), ProtoError>,
+    {
         let mut continuation_token: Option<String> = None;
         loop {
-            let mut qp = vec![
-                ("list-type".to_string(), "2".to_string()),
-                ("prefix".to_string(), prefix.to_string()),
-            ];
+            let mut qp = Vec::with_capacity(4);
+            if let Some(delimiter) = delimiter {
+                qp.push(("delimiter".to_string(), delimiter.to_string()));
+                qp.push(("list-type".to_string(), "2".to_string()));
+            } else {
+                qp.push(("list-type".to_string(), "2".to_string()));
+            }
+            qp.push(("prefix".to_string(), prefix.to_string()));
             if let Some(tok) = &continuation_token {
                 qp.push(("continuation-token".to_string(), tok.clone()));
             }
@@ -1720,20 +1762,51 @@ impl S3Session {
             let doc = roxmltree::Document::parse(&xml).map_err(|e| {
                 ProtoError::Transport(format!("Malformed S3 ListObjectsV2 XML: {e}"))
             })?;
+
+            let mut objects = Vec::new();
             for item in doc
                 .descendants()
                 .filter(|n| n.is_element() && n.tag_name().name() == "Contents")
             {
-                if let Some(key) = item
-                    .children()
-                    .find(|c| c.is_element() && c.tag_name().name() == "Key")
-                    .and_then(|c| c.text())
-                {
-                    if key.starts_with(prefix) {
-                        keys.push(key.to_string());
+                let mut key = None;
+                let mut size = 0u64;
+                let mut mtime = 0i64;
+                for child in item.children().filter(|c| c.is_element()) {
+                    match child.tag_name().name() {
+                        "Key" => key = Some(child.text().unwrap_or("")),
+                        "Size" => {
+                            size = child
+                                .text()
+                                .and_then(|text| text.trim().parse().ok())
+                                .unwrap_or(0);
+                        }
+                        "LastModified" => {
+                            mtime = child.text().and_then(parse_http_date).unwrap_or(0);
+                        }
+                        _ => {}
                     }
                 }
+                objects.push(S3ListedObject {
+                    key: key.map(str::to_string),
+                    size,
+                    mtime,
+                });
             }
+            let common_prefixes = doc
+                .descendants()
+                .filter(|n| n.is_element() && n.tag_name().name() == "CommonPrefixes")
+                .filter_map(|cp| {
+                    cp.children()
+                        .find(|c| c.is_element() && c.tag_name().name() == "Prefix")
+                        .and_then(|c| c.text())
+                        .map(str::to_string)
+                })
+                .collect();
+            consume(S3ListPage {
+                objects,
+                common_prefixes,
+            })?;
+
             let is_truncated = doc
                 .descendants()
                 .find(|n| n.is_element() && n.tag_name().name() == "IsTruncated")
@@ -1763,101 +1836,26 @@ impl S3Session {
             }
             continuation_token = Some(next_tok);
         }
+        Ok(())
+    }
+
+    async fn list_all_keys_with_prefix(
+        &self,
+        bucket: &str,
+        prefix: &str,
+    ) -> Result<Vec<String>, ProtoError> {
+        let mut keys = Vec::new();
+        self.for_each_list_objects_v2_page(bucket, prefix, None, |page| {
+            keys.extend(
+                page.objects
+                    .into_iter()
+                    .filter_map(|object| object.key)
+                    .filter(|key| key.starts_with(prefix)),
+            );
+            Ok(())
+        })
+        .await?;
         Ok(keys)
-    }
-}
-
-#[async_trait]
-impl RemoteSession for S3Session {
-    fn scheme(&self) -> ProtocolScheme {
-        ProtocolScheme::S3
-    }
-
-    fn captured_upload_scope(&self) -> Option<String> {
-        Some(self.cleanup_endpoint_id())
-    }
-
-    async fn pwd(&self) -> Result<String, ProtoError> {
-        match &self.cfg.default_bucket {
-            Some(b) => Ok(format!("/{b}")),
-            None => Ok("/".to_string()),
-        }
-    }
-
-    async fn stat(&self, remote_path: &str) -> Result<Option<FileEntry>, ProtoError> {
-        let (Some(bucket), key) = self.split_bucket_and_key(remote_path)? else {
-            return Ok(Some(FileEntry {
-                name: "/".to_string(),
-                size: 0,
-                is_dir: true,
-                is_symlink: false,
-                broken_link: false,
-                date: String::new(),
-                mtime: 0,
-                permissions: "drwxr-xr-x".to_string(),
-                owner: None,
-                group: None,
-            }));
-        };
-        if key.is_empty() {
-            return Ok(Some(FileEntry {
-                name: bucket,
-                size: 0,
-                is_dir: true,
-                is_symlink: false,
-                broken_link: false,
-                date: String::new(),
-                mtime: 0,
-                permissions: "drwxr-xr-x".to_string(),
-                owner: None,
-                group: None,
-            }));
-        }
-        if let Some(found) = self.stat_version(remote_path, "").await? {
-            return Ok(Some(found));
-        }
-        // Check virtual folder prefix (`key/`)
-        let prefix = format!("{}/", key.trim_end_matches('/'));
-        let qp = vec![
-            ("list-type".to_string(), "2".to_string()),
-            ("max-keys".to_string(), "1".to_string()),
-            ("prefix".to_string(), prefix),
-        ];
-        let resp = self
-            .send_signed(Method::GET, Some(&bucket), "", &qp, &[], Vec::new())
-            .await?;
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
-            return Err(parse_s3_error_xml(status, &body));
-        }
-        let xml = resp.text().await
-            .map_err(|e| ProtoError::Transport(format!("Reading S3 prefix lookup failed: {e}")))?;
-        reject_xxe_declarations(&xml)?;
-        let doc = roxmltree::Document::parse(&xml)
-            .map_err(|e| ProtoError::Transport(format!("Invalid S3 prefix lookup XML: {e}")))?;
-        if doc.root_element().tag_name().name() != "ListBucketResult" {
-            return Err(ProtoError::Transport("Invalid S3 prefix lookup response: expected ListBucketResult.".into()));
-        }
-        let has_item = doc.descendants().any(|n| {
-            n.is_element() && matches!(n.tag_name().name(), "Contents" | "CommonPrefixes")
-        });
-        if has_item {
-            let leaf = key.trim_end_matches('/').rsplit('/').next().unwrap_or(&key);
-            return Ok(Some(FileEntry {
-                name: leaf.to_string(),
-                size: 0,
-                is_dir: true,
-                is_symlink: false,
-                broken_link: false,
-                date: String::new(),
-                mtime: 0,
-                permissions: "drwxr-xr-x".to_string(),
-                owner: None,
-                group: None,
-            }));
-        }
-        Ok(None)
     }
 
     async fn list_dir(&self, remote_path: &str) -> Result<Vec<FileEntry>, ProtoError> {
@@ -1871,88 +1869,35 @@ impl RemoteSession for S3Session {
         };
 
         let mut by_name: BTreeMap<String, FileEntry> = BTreeMap::new();
-        let mut continuation_token: Option<String> = None;
-
-        loop {
-            let mut qp = vec![
-                ("delimiter".to_string(), "/".to_string()),
-                ("list-type".to_string(), "2".to_string()),
-                ("prefix".to_string(), prefix.clone()),
-            ];
-            if let Some(tok) = &continuation_token {
-                qp.push(("continuation-token".to_string(), tok.clone()));
-            }
-            let resp = self
-                .send_signed(Method::GET, Some(&bucket), "", &qp, &[], Vec::new())
-                .await?;
-            let status = resp.status();
-            let xml = resp.text().await.map_err(|e| {
-                ProtoError::Transport(format!("Reading S3 ListObjectsV2 XML failed: {e}"))
-            })?;
-            if !status.is_success() {
-                return Err(parse_s3_error_xml(status, &xml));
-            }
-            reject_xxe_declarations(&xml)?;
-            let doc = roxmltree::Document::parse(&xml)
-                .map_err(|e| ProtoError::Transport(format!("Malformed S3 ListObjectsV2 XML: {e}")))?;
-
-            for cp in doc
-                .descendants()
-                .filter(|n| n.is_element() && n.tag_name().name() == "CommonPrefixes")
-            {
-                if let Some(pstr) = cp
-                    .children()
-                    .find(|c| c.is_element() && c.tag_name().name() == "Prefix")
-                    .and_then(|c| c.text())
-                {
-                    let rel = pstr.strip_prefix(&prefix).unwrap_or(pstr);
-                    let dname = rel.trim_end_matches('/');
-                    if !dname.is_empty() && !dname.contains('/') {
-                        by_name.insert(
-                            dname.to_string(),
-                            FileEntry {
-                                name: dname.to_string(),
-                                size: 0,
-                                is_dir: true,
-                                is_symlink: false,
-                                broken_link: false,
-                                date: String::new(),
-                                mtime: 0,
-                                permissions: "drwxr-xr-x".to_string(),
-                                owner: None,
-                                group: None,
-                            },
-                        );
-                    }
+        self.for_each_list_objects_v2_page(&bucket, &prefix, Some("/"), |page| {
+            for pstr in page.common_prefixes {
+                let rel = pstr.strip_prefix(&prefix).unwrap_or(&pstr);
+                let dname = rel.trim_end_matches('/');
+                if !dname.is_empty() && !dname.contains('/') {
+                    by_name.insert(
+                        dname.to_string(),
+                        FileEntry {
+                            name: dname.to_string(),
+                            size: 0,
+                            is_dir: true,
+                            is_symlink: false,
+                            broken_link: false,
+                            date: String::new(),
+                            mtime: 0,
+                            permissions: "drwxr-xr-x".to_string(),
+                            owner: None,
+                            group: None,
+                        },
+                    );
                 }
             }
 
-            for item in doc
-                .descendants()
-                .filter(|n| n.is_element() && n.tag_name().name() == "Contents")
-            {
-                let mut key = "";
-                let mut size = 0u64;
-                let mut mtime = 0i64;
-                for c in item.children().filter(|c| c.is_element()) {
-                    match c.tag_name().name() {
-                        "Key" => key = c.text().unwrap_or(""),
-                        "Size" => {
-                            size = c
-                                .text()
-                                .and_then(|t| t.trim().parse().ok())
-                                .unwrap_or(0)
-                        }
-                        "LastModified" => {
-                            mtime = c.text().and_then(parse_http_date).unwrap_or(0);
-                        }
-                        _ => {}
-                    }
-                }
+            for object in page.objects {
+                let key = object.key.unwrap_or_default();
                 if key == prefix {
                     continue;
                 }
-                let rel = key.strip_prefix(&prefix).unwrap_or(key);
+                let rel = key.strip_prefix(&prefix).unwrap_or(&key);
                 let is_marker = rel.ends_with('/');
                 let clean = rel.trim_end_matches('/');
                 if clean.is_empty() || clean.contains('/') {
@@ -1960,12 +1905,12 @@ impl RemoteSession for S3Session {
                 }
                 by_name.entry(clean.to_string()).or_insert(FileEntry {
                     name: clean.to_string(),
-                    size: if is_marker { 0 } else { size },
+                    size: if is_marker { 0 } else { object.size },
                     is_dir: is_marker,
                     is_symlink: false,
                     broken_link: false,
-                    date: format_utc_timestamp(mtime),
-                    mtime,
+                    date: format_utc_timestamp(object.mtime),
+                    mtime: object.mtime,
                     permissions: if is_marker {
                         "drwxr-xr-x".to_string()
                     } else {
@@ -1975,36 +1920,9 @@ impl RemoteSession for S3Session {
                     group: None,
                 });
             }
-
-            let is_truncated = doc
-                .descendants()
-                .find(|n| n.is_element() && n.tag_name().name() == "IsTruncated")
-                .and_then(|n| n.text())
-                .map(|t| t.trim().eq_ignore_ascii_case("true"))
-                .unwrap_or(false);
-            if !is_truncated {
-                break;
-            }
-            let next_tok = doc
-                .descendants()
-                .find(|n| n.is_element() && n.tag_name().name() == "NextContinuationToken")
-                .and_then(|n| n.text())
-                .map(|s| s.to_string())
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| {
-                    ProtoError::Transport(
-                        "Truncated S3 ListObjectsV2 response has no continuation token."
-                            .to_string(),
-                    )
-                })?;
-            if continuation_token.as_deref() == Some(next_tok.as_str()) {
-                return Err(ProtoError::Transport(
-                    "Truncated S3 ListObjectsV2 response repeated a continuation token."
-                        .to_string(),
-                ));
-            }
-            continuation_token = Some(next_tok);
-        }
+            Ok(())
+        })
+        .await?;
         Ok(by_name.into_values().collect())
     }
 
@@ -2199,102 +2117,8 @@ impl RemoteSession for S3Session {
         if !from.ends_with(".filepart") {
             if let Ok(Some(src_info)) = self.stat_version(from, "").await {
                 if src_info.size > self.cfg.multipart_threshold {
-                    let min_part = self.cfg.min_part_size.max(5 * 1024);
-                    let part_size = if src_info.size > min_part * 9_999 {
-                        src_info.size.div_ceil(9_999)
-                    } else {
-                        min_part
-                    };
-                    let cp = self
-                        .initiate_multipart(&dst_bucket, &dst_key, src_info.size, part_size)
+                    self.multipart_copy(&dst_bucket, &dst_key, &copy_source, src_info.size)
                         .await?;
-                    let mut parts_etags: Vec<(u32, String)> = Vec::new();
-                    let mut offset = 0u64;
-                    let mut part_num = 1u32;
-                    let copy_res: Result<(), ProtoError> = async {
-                        while offset < src_info.size {
-                            let end = (offset + part_size).min(src_info.size) - 1;
-                            let qp = vec![
-                                ("partNumber".to_string(), part_num.to_string()),
-                                ("uploadId".to_string(), cp.upload_id.clone()),
-                            ];
-                            let hdrs = vec![
-                                ("x-amz-copy-source".to_string(), copy_source.clone()),
-                                (
-                                    "x-amz-copy-source-range".to_string(),
-                                    format!("bytes={offset}-{end}"),
-                                ),
-                            ];
-                            let resp = self
-                                .send_signed(
-                                    Method::PUT,
-                                    Some(&dst_bucket),
-                                    &dst_key,
-                                    &qp,
-                                    &hdrs,
-                                    Vec::new(),
-                                )
-                                .await?;
-                            let st = resp.status();
-                            let xml = resp.text().await.unwrap_or_default();
-                            if !st.is_success() || xml.contains("<Error>") {
-                                return Err(parse_s3_error_xml(st, &xml));
-                            }
-                            reject_xxe_declarations(&xml)?;
-                            let doc = roxmltree::Document::parse(&xml).map_err(|e| {
-                                ProtoError::Transport(format!("Malformed UploadPartCopy XML: {e}"))
-                            })?;
-                            let etag = doc
-                                .descendants()
-                                .find(|n| n.is_element() && n.tag_name().name() == "ETag")
-                                .and_then(|n| n.text())
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .ok_or_else(|| {
-                                    ProtoError::Transport(
-                                        "UploadPartCopy XML missing ETag.".to_string(),
-                                    )
-                                })?
-                                .to_string();
-                            parts_etags.push((part_num, etag));
-                            offset = end + 1;
-                            part_num += 1;
-                        }
-                        Ok(())
-                    }
-                    .await;
-                    if let Err(err) = copy_res {
-                        self.abort_multipart(&dst_bucket, &dst_key, &cp.upload_id)
-                            .await;
-                        return Err(err);
-                    }
-                    let mut complete_xml = String::from("<CompleteMultipartUpload>");
-                    for (pn, etag) in &parts_etags {
-                        complete_xml.push_str(&format!(
-                            "<Part><PartNumber>{pn}</PartNumber><ETag>{}</ETag></Part>",
-                            xml_escape(etag)
-                        ));
-                    }
-                    complete_xml.push_str("</CompleteMultipartUpload>");
-                    let qp = vec![("uploadId".to_string(), cp.upload_id.clone())];
-                    let hdrs = vec![("content-type".to_string(), "application/xml".to_string())];
-                    let resp = self
-                        .send_signed(
-                            Method::POST,
-                            Some(&dst_bucket),
-                            &dst_key,
-                            &qp,
-                            &hdrs,
-                            complete_xml.into_bytes(),
-                        )
-                        .await?;
-                    let st = resp.status();
-                    let xml = resp.text().await.unwrap_or_default();
-                    if !st.is_success() || xml.contains("<Error>") {
-                        self.abort_multipart(&dst_bucket, &dst_key, &cp.upload_id)
-                            .await;
-                        return Err(parse_s3_error_xml(st, &xml));
-                    }
                     return Ok(());
                 }
             }
@@ -2421,7 +2245,7 @@ impl RemoteSession for S3Session {
         &self, remote_path: &str, etag: &str, opts: TransferRequest,
         sink: &mut (dyn AsyncWrite + Unpin + Send), progress: Option<&ProgressCallback>,
     ) -> Result<u64, ProtoError> {
-        if !valid_strong_s3_etag(etag) || opts.version_id.as_deref().is_some_and(str::is_empty) {
+        if !crate::valid_strong_etag(etag) || opts.version_id.as_deref().is_some_and(str::is_empty) {
             return Err(ProtoError::Transport("S3 conditional download requires a strong ETag and a valid version ID.".to_string()));
         }
         let (Some(bucket), key) = self.split_bucket_and_key(remote_path)? else {
@@ -2476,7 +2300,7 @@ impl RemoteSession for S3Session {
         prefix: &mut (dyn AsyncRead + Unpin + Send), version_id: Option<&str>, speed_kbytes_per_sec: u32,
     ) -> Result<(), ProtoError> {
         if version_id.is_some_and(str::is_empty) { return Err(ProtoError::Transport("Invalid S3 version ID.".to_string())); }
-        if !valid_strong_s3_etag(etag) || prefix_len == 0 || prefix_len > total_len {
+        if !crate::valid_strong_etag(etag) || prefix_len == 0 || prefix_len > total_len {
             return Err(ProtoError::Transport("Invalid S3 resume prefix or ETag.".to_string()));
         }
         let (Some(bucket), key) = self.split_bucket_and_key(remote_path)? else {
@@ -2601,7 +2425,7 @@ impl RemoteSession for S3Session {
         source: &mut (dyn AsyncRead + Unpin + Send), total_size: Option<u64>,
         progress: Option<&ProgressCallback>,
     ) -> Result<u64, ProtoError> {
-        if !etag.starts_with('"') || !etag.ends_with('"') || etag.len() < 2 || etag[1..etag.len()-1].contains('"') || etag.chars().any(char::is_control) {
+        if !crate::valid_strong_etag(etag) {
             return Err(ProtoError::Transport("Conditional overwrite requires a single strong ETag.".to_string()));
         }
         self.conditional_put(remote_path, opts, source, total_size, progress, "if-match", etag).await
@@ -2633,7 +2457,7 @@ impl RemoteSession for S3Session {
     }
 
     async fn remove_if_match(&self, remote_path: &str, etag: &str) -> Result<(), ProtoError> {
-        if !etag.starts_with('"') || !etag.ends_with('"') || etag.len() < 2 || etag[1..etag.len() - 1].contains('"') || etag.chars().any(char::is_control) {
+        if !crate::valid_strong_etag(etag) {
             return Err(ProtoError::Transport("Conditional S3 DELETE requires a single strong ETag.".to_string()));
         }
         let (Some(bucket), key) = self.split_bucket_and_key(remote_path)? else {

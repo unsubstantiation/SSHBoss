@@ -249,7 +249,7 @@ export function createSessionInterchangeController(deps: SessionInterchangeDeps)
     return res.session;
   }
 
-  async function loadPastedUrlIntoSiteManager(): Promise<void> {
+  async function applyEnteredSessionUrl(connect: boolean): Promise<void> {
     const pasteEl = $('pasteSessionUrlInput');
     const raw = pasteEl ? pasteEl.value : '';
     const session = await parseEnteredSessionUrl(raw);
@@ -258,18 +258,15 @@ export function createSessionInterchangeController(deps: SessionInterchangeDeps)
     await openSiteManager();
     state.selectedSite = null;
     fillSiteForm(session);
+    if (connect) await connectFromSiteManager(false);
+  }
+
+  async function loadPastedUrlIntoSiteManager(): Promise<void> {
+    await applyEnteredSessionUrl(false);
   }
 
   async function connectPastedSessionUrl(): Promise<void> {
-    const pasteEl = $('pasteSessionUrlInput');
-    const raw = pasteEl ? pasteEl.value : '';
-    const session = await parseEnteredSessionUrl(raw);
-    if (!session) return;
-    closeModal('sessionUrlModal');
-    await openSiteManager();
-    state.selectedSite = null;
-    fillSiteForm(session);
-    await connectFromSiteManager(false);
+    await applyEnteredSessionUrl(true);
   }
 
   async function promptPasteUrlIntoSiteManager(): Promise<void> {

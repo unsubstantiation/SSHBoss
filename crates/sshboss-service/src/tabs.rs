@@ -15,7 +15,7 @@ use sshboss_engine::url_and_raw::{
 use sshboss_platform::gui_os::default_os_username;
 use sshboss_platform::SecretVault;
 use sshboss_proto::RemoteSession;
-use sshboss_types::{ProtocolScheme, SessionConfig, TunnelConfig};
+use sshboss_types::{ProtocolScheme, SessionConfig, TabSummary, TunnelConfig};
 use serde_json::{json, Value};
 
 #[derive(Clone)]
@@ -80,7 +80,7 @@ impl TabRuntime {
         })
     }
 
-    pub fn describe(&self) -> Value {
+    pub fn describe(&self) -> TabSummary {
         let mut redacted = self.session_json.clone();
         if let Some(obj) = redacted.as_object_mut() {
             for key in ["s3_secret_key", "s3_session_token", "proxy_password", "passphrase", "key_passphrase", "clear_password", "clear_key_passphrase", "clear_proxy_password", "keep_password", "keep_key_passphrase", "keep_proxy_password", "keep_tunnel_password", "keep_tunnel_passphrase"] { obj.remove(key); }
@@ -97,22 +97,22 @@ impl TabRuntime {
             self.is_local,
             &protocol,
         );
-        json!({
-            "id": self.id,
-            "name": self.name,
-            "connected": self.connected,
-            "is_local": self.is_local,
-            "is_desktop": is_desktop,
-            "can_install_ssh_key": can_install_ssh_key,
-            "protocol": protocol,
-            "session": redacted,
-            "remote_dir": if self.is_local { &self.other_local_dir } else { &self.remote_dir },
-            "local_dir": self.local_dir,
-            "other_local_dir": self.other_local_dir,
-            "site": self.site_name,
-            "observed_hostkey": self.observed_hostkey,
-            "error": self.error,
-        })
+        TabSummary {
+            id: self.id,
+            name: self.name.clone(),
+            connected: self.connected,
+            is_local: self.is_local,
+            is_desktop,
+            can_install_ssh_key,
+            protocol,
+            local_dir: self.local_dir.clone(),
+            remote_dir: if self.is_local { self.other_local_dir.clone() } else { self.remote_dir.clone() },
+            other_local_dir: self.other_local_dir.clone(),
+            session: redacted,
+            site: self.site_name.clone(),
+            observed_hostkey: self.observed_hostkey.clone(),
+            error: self.error.clone(),
+        }
     }
 }
 
@@ -305,24 +305,41 @@ fn u16_field(obj: &Value, keys: &[&str], default: u16) -> Result<u16, String> {
 }
 
 fn parse_s3_byte_size_field(raw: &str, label: &str) -> Result<u64, String> {
-    let t = raw.trim();
-    let digits = t.bytes().take_while(|b| b.is_ascii_digit()).count();
-    if digits == 0 {
-        return Err(format!("Invalid {label} '{raw}'."));
+    const SUFFIXES: &[(&str, u32)] = &[
+        ("", 0),
+        ("B", 0),
+        ("K", 10),
+        ("KB", 10),
+        ("KIB", 10),
+        ("M", 20),
+        ("MB", 20),
+        ("MIB", 20),
+        ("G", 30),
+        ("GB", 30),
+        ("GIB", 30),
+    ];
+    let parsed = sshboss_engine::byte_size::parse_byte_size(
+        raw,
+        sshboss_engine::byte_size::ByteSizeSyntax {
+            suffixes: SUFFIXES,
+            trim_suffix_whitespace: true,
+        },
+    );
+    match parsed {
+        Ok(bytes) => Ok(bytes),
+        Err(sshboss_engine::byte_size::ByteSizeParseError::MissingDigits) => {
+            Err(format!("Invalid {label} '{raw}'."))
+        }
+        Err(sshboss_engine::byte_size::ByteSizeParseError::NumberOutOfRange) => {
+            Err(format!("{label} '{raw}' is out of range."))
+        }
+        Err(sshboss_engine::byte_size::ByteSizeParseError::InvalidSuffix) => {
+            Err(format!("Invalid unit suffix in {label} '{raw}'."))
+        }
+        Err(sshboss_engine::byte_size::ByteSizeParseError::Overflow) => {
+            Err(format!("{label} '{raw}' overflows byte size."))
+        }
     }
-    let base: u64 = t[..digits]
-        .parse()
-        .map_err(|_| format!("{label} '{raw}' is out of range."))?;
-    let suffix = t[digits..].trim().to_ascii_uppercase();
-    let shift = match suffix.as_str() {
-        "" | "B" => 0u32,
-        "K" | "KB" | "KIB" => 10u32,
-        "M" | "MB" | "MIB" => 20u32,
-        "G" | "GB" | "GIB" => 30u32,
-        _ => return Err(format!("Invalid unit suffix in {label} '{raw}'.")),
-    };
-    base.checked_shl(shift)
-        .ok_or_else(|| format!("{label} '{raw}' overflows byte size."))
 }
 
 /// Parses a GUI session JSON object (optionally inheriting stored credentials
@@ -1393,15 +1410,7 @@ pub fn parsed_spec_to_gui_json(spec: &ParsedSiteSpec) -> Value {
 }
 
 pub(crate) fn percent_encode_userinfo(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for b in raw.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
+    sshboss_crypto::encoding::rfc3986_encode(raw, false)
 }
 
 pub async fn dial_gui_tab_session(

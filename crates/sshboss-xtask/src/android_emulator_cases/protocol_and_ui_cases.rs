@@ -105,20 +105,26 @@ pub fn verifyAndroidIncomingShareIntent(cdp: &mut CdpSession) -> Result<Value, S
 }
 
 pub fn verifyAndroidViewerUriRefusals(cdp: &mut CdpSession) -> Result<(), String> {
-    for uri in [
-        "javascript:alert(1)",
-        "rdp://example.com:3389",
-        "rdp://example.com/path",
-        "rdp://user:secret@example.com/",
-        "rdp://example.com/with space",
-    ] {
-        if cdp
-            .native_invoke("sshboss_open_external_uri", Some(json!({ "uri": uri })))
-            .is_ok()
-        {
-            return Err(format!(
-                "Android external URI bridge accepted an unsafe URI: {uri}"
-            ));
+    // The same conformance table drives the Rust validator and browser
+    // precheck. The native bridge must reject every one of these before the
+    // Kotlin OS-boundary guard is reached.
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/external-uris.json"
+    ))
+    .map_err(|error| format!("external URI fixture is invalid: {error}"))?;
+    for key in ["refused", "native_only_refused"] {
+        let cases = fixture[key]
+            .as_array()
+            .ok_or_else(|| format!("external URI fixture {key} is not an array"))?;
+        for uri in cases.iter().filter_map(Value::as_str) {
+            if cdp
+                .native_invoke("sshboss_open_external_uri", Some(json!({ "uri": uri })))
+                .is_ok()
+            {
+                return Err(format!(
+                    "Android external URI bridge accepted an unsafe URI: {uri}"
+                ));
+            }
         }
     }
     Ok(())

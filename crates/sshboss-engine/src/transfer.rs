@@ -1948,11 +1948,7 @@ pub fn safe_tree_name(name: &str) -> Result<(), String> {
 /// built, so every `/document/` segment inverts exactly. Shared with the
 /// sync planner, which walks granted trees the same way.
 pub(crate) fn join_saf_child(dir_uri: &str, name: &str) -> String {
-    format!(
-        "{}/document/{}",
-        dir_uri.trim_end_matches('/'),
-        sshboss_platform::encode_saf_segment(name)
-    )
+    sshboss_platform::append_saf_child_uri(dir_uri, name)
 }
 
 /// The leaf of a granted URI, decoded, for messages that name a file.

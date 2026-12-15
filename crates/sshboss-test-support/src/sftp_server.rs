@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -30,8 +30,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot, Mutex, Notify};
 
-use crate::generate_ed25519_ssh_key;
-use crate::sftp_status_packet;
+use crate::{
+    accept_request_channel, accept_session_channel, generate_ed25519_ssh_key,
+    sftp_status_packet, test_auth_none, test_auth_password,
+};
 
 const USER: &str = "testuser";
 const PASSWORD: &str = "testpass";
@@ -302,29 +304,11 @@ impl russh::server::Handler for FsSftpSession {
     type Error = russh::Error;
 
     async fn auth_none(&mut self, _user: &str) -> Result<Auth, Self::Error> {
-        if self.shared.cfg.advertise_gssapi {
-            let methods = russh::MethodSet::from(
-                &[
-                    russh::MethodKind::GssapiWithMic,
-                    russh::MethodKind::Password,
-                    russh::MethodKind::PublicKey,
-                ][..],
-            );
-            Ok(Auth::Reject {
-                proceed_with_methods: Some(methods),
-                partial_success: false,
-            })
-        } else {
-            Ok(Auth::reject())
-        }
+        Ok(test_auth_none(self.shared.cfg.advertise_gssapi))
     }
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
-        if user == USER && password == PASSWORD {
-            Ok(Auth::Accept)
-        } else {
-            Ok(Auth::reject())
-        }
+        Ok(test_auth_password(user, password, USER, PASSWORD))
     }
 
     async fn auth_publickey(
@@ -352,8 +336,7 @@ impl russh::server::Handler for FsSftpSession {
         reply: ChannelOpenHandle,
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
-        self.channels.lock().await.insert(channel.id(), channel);
-        reply.accept().await;
+        accept_session_channel(&self.channels, channel, reply).await;
         Ok(())
     }
 
@@ -389,11 +372,10 @@ impl russh::server::Handler for FsSftpSession {
         channel_id: ChannelId,
         session: &mut Session,
     ) -> Result<(), Self::Error> {
-        let Some(channel) = self.channels.lock().await.remove(&channel_id) else {
-            session.channel_failure(channel_id)?;
+        let Some(channel) = accept_request_channel(&self.channels, channel_id, session).await?
+        else {
             return Ok(());
         };
-        session.channel_success(channel_id)?;
         let root = self.shared.cfg.root.clone();
         let drop_notify = Arc::clone(&self.drop_notify);
         tokio::spawn(async move {
@@ -408,18 +390,19 @@ impl russh::server::Handler for FsSftpSession {
         name: &str,
         session: &mut Session,
     ) -> Result<(), Self::Error> {
-        if name == "sftp" {
-            if let Some(channel) = self.channels.lock().await.remove(&channel_id) {
-                session.channel_success(channel_id)?;
-                let shared = Arc::clone(&self.shared);
-                let drop_notify = Arc::clone(&self.drop_notify);
-                tokio::spawn(async move {
-                    let _ = serve_fs_sftp(channel.into_stream(), shared, drop_notify).await;
-                });
-                return Ok(());
-            }
+        if name != "sftp" {
+            session.channel_failure(channel_id)?;
+            return Ok(());
         }
-        session.channel_failure(channel_id)?;
+        let Some(channel) = accept_request_channel(&self.channels, channel_id, session).await?
+        else {
+            return Ok(());
+        };
+        let shared = Arc::clone(&self.shared);
+        let drop_notify = Arc::clone(&self.drop_notify);
+        tokio::spawn(async move {
+            let _ = serve_fs_sftp(channel.into_stream(), shared, drop_notify).await;
+        });
         Ok(())
     }
 
@@ -430,11 +413,10 @@ impl russh::server::Handler for FsSftpSession {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         let cmd = String::from_utf8_lossy(data).into_owned();
-        let Some(channel) = self.channels.lock().await.remove(&channel_id) else {
-            session.channel_failure(channel_id)?;
+        let Some(channel) = accept_request_channel(&self.channels, channel_id, session).await?
+        else {
             return Ok(());
         };
-        session.channel_success(channel_id)?;
         let shared = Arc::clone(&self.shared);
         let drop_notify = Arc::clone(&self.drop_notify);
         tokio::spawn(async move {
@@ -602,32 +584,13 @@ async fn handle_fs_exec(
 }
 
 fn normalize_virtual(path: &str) -> String {
-    let mut stack: Vec<&str> = Vec::new();
-    for seg in path.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => {
-                stack.pop();
-            }
-            s => stack.push(s),
-        }
-    }
-    if stack.is_empty() {
-        "/".to_string()
-    } else {
-        format!("/{}", stack.join("/"))
-    }
+    crate::http1::normalize_virtual_path(path)
 }
 
 fn map_to_fs(root: &Path, raw_path: &str) -> (String, PathBuf) {
     let norm = normalize_virtual(raw_path);
-    let mut out = root.to_path_buf();
-    for comp in Path::new(norm.trim_start_matches('/')).components() {
-        if let Component::Normal(seg) = comp {
-            out.push(seg);
-        }
-    }
-    (norm, out)
+    let mapped = crate::http1::map_virtual_to_fs(root, &norm);
+    (norm, mapped)
 }
 
 fn io_err_to_sftp_code(e: &std::io::Error) -> u32 {

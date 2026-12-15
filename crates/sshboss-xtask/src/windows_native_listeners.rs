@@ -5,8 +5,6 @@
 //! (`check-windows-native-listeners`).
 
 use std::fs;
-use std::io::{ErrorKind, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -49,37 +47,11 @@ impl WindowsAuditEnv for LiveWindowsAuditEnv {
 }
 
 pub fn send_unauthenticated_probe(port: u16, request: &[u8]) -> Result<(), String> {
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3))
-        .map_err(|e| format!("connect {addr}: {e}"))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
-    stream
-        .write_all(request)
-        .and_then(|()| stream.flush())
-        .map_err(|e| format!("write probe to {addr}: {e}"))?;
-    let _ = stream.shutdown(Shutdown::Write);
-    let mut buffer = [0u8; 1024];
-    let read = match stream.read(&mut buffer) {
-        Ok(n) => n,
-        Err(e)
-            if matches!(
-                e.kind(),
-                ErrorKind::ConnectionReset
-                    | ErrorKind::ConnectionAborted
-                    | ErrorKind::TimedOut
-                    | ErrorKind::WouldBlock
-            ) =>
-        {
-            0
-        }
-        Err(_) => 0,
-    };
-    if read > 0 {
-        let reply = String::from_utf8_lossy(&buffer[..read]);
-        return Err(format!("Unauthenticated request received a reply: {reply}"));
-    }
-    Ok(())
+    crate::smoke_support::check_unauthenticated_loopback_probe(
+        port,
+        request,
+        crate::smoke_support::LoopbackProbeErrorPolicy::NoResponseOnReadError,
+    )
 }
 
 fn is_valid_64_hex(token: &str) -> bool {

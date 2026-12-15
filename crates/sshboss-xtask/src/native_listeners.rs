@@ -2,8 +2,7 @@
 //! refuses unauthenticated IPC (`check-native-listeners`).
 
 use std::collections::{BTreeSet, VecDeque};
-use std::io::{ErrorKind, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -140,28 +139,11 @@ pub fn audit_tree(
 }
 
 pub fn assert_no_reply(port: u16, request: &[u8]) -> Result<(), String> {
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let mut sock = TcpStream::connect_timeout(&addr, Duration::from_secs(3))
-        .map_err(|e| format!("failed to connect to {addr}: {e}"))?;
-    let _ = sock.set_write_timeout(Some(Duration::from_secs(3)));
-    let _ = sock.set_read_timeout(Some(Duration::from_secs(3)));
-    sock.write_all(request)
-        .map_err(|e| format!("failed to write probe to {addr}: {e}"))?;
-    let _ = sock.shutdown(Shutdown::Write);
-    let mut buf = [0u8; 1024];
-    match sock.read(&mut buf) {
-        Ok(0) => Ok(()),
-        Ok(_) => Err("unexpected response to unauthenticated request".to_string()),
-        Err(e)
-            if matches!(
-                e.kind(),
-                ErrorKind::ConnectionReset | ErrorKind::TimedOut | ErrorKind::WouldBlock
-            ) =>
-        {
-            Ok(())
-        }
-        Err(e) => Err(format!("unexpected socket read error on {addr}: {e}")),
-    }
+    crate::smoke_support::check_unauthenticated_loopback_probe(
+        port,
+        request,
+        crate::smoke_support::LoopbackProbeErrorPolicy::StrictRead,
+    )
 }
 
 pub fn check_with<S, W>(

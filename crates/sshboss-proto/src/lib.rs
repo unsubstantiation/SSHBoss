@@ -46,6 +46,17 @@ pub mod xml;
 pub mod x2go_control;
 pub mod x2go_transport;
 
+/// A strong HTTP entity tag: one quoted opaque value, no weak prefix and no
+/// embedded quote or control character. Protocol-specific error text belongs to
+/// the caller.
+pub fn valid_strong_etag(tag: &str) -> bool {
+    tag.len() >= 2
+        && tag.starts_with('"')
+        && tag.ends_with('"')
+        && !tag[1..tag.len() - 1].contains('"')
+        && !tag.chars().any(char::is_control)
+}
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ProtoError {
     #[error("SSH host key policy rejects wildcard or unverified trust '{0}'")]

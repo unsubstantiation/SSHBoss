@@ -449,24 +449,25 @@ test('Android external URI dispatch opens web links and rejects viewer and unsaf
       return { opened: true };
     },
   };
-  assert.equal(await openExternalUri('rdp://server.example:3389', { invoker }), false);
-  assert.equal(await openExternalUri('https://example.com/help?topic=rdp#details', { invoker }), true);
-  assert.deepEqual(calls.map((call) => call.command), Array(1).fill('sshboss_open_external_uri'));
-  assert.deepEqual(calls.map((call) => call.payload.uri), [
-    'https://example.com/help?topic=rdp#details',
-  ]);
+  const uriFixture = JSON.parse(fs.readFileSync(
+    path.join(repoRoot, 'fixtures', 'external-uris.json'),
+    'utf8',
+  ));
+  for (const uri of uriFixture.allowed) {
+    assert.equal(await openExternalUri(uri, { invoker }), true, uri);
+  }
+  assert.deepEqual(calls.map((call) => call.command),
+    Array(uriFixture.allowed.length).fill('sshboss_open_external_uri'));
+  assert.deepEqual(calls.map((call) => call.payload.uri), uriFixture.allowed);
 
-  assert.equal(await openExternalUri('javascript:alert(1)', { invoker }), false);
-  assert.equal(await openExternalUri('rdp://user:password@server.example:3389', { invoker }), false);
-  assert.equal(await openExternalUri('rdp:///missing-host', { invoker }), false);
-  for (const unsafe of [
-    'rdp://server.example/path', 'rdp://server.example/?password=secret',
-    'rdp://server.example/#fragment', 'rdp://server.example/?',
-    'rdp://server.example/%2F', 'rdp://server.example/with space',
-    'https://example.com/with\\backslash',
-  ]) assert.equal(await openExternalUri(unsafe, { invoker }), false, unsafe);
-  assert.equal(await openExternalUri('rdp://server.example:3389', { invoker: null }), false);
-  assert.equal(calls.length, 1);
+  const dispatched = calls.length;
+  for (const uri of uriFixture.refused) {
+    assert.equal(await openExternalUri(uri, { invoker }), false, uri);
+  }
+  // Refused URIs never reach the native bridge.
+  assert.equal(calls.length, dispatched);
+  assert.equal(await openExternalUri('https://example.com/', { invoker: null }), false);
+  assert.equal(calls.length, dispatched);
 });
 
 test('the SAF picker degrades to null where no shell can open one', async () => {

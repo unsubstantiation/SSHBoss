@@ -36,6 +36,62 @@ pub(crate) fn shutdown_test_server(
     }
 }
 
+/// Builds the standard two-thread test runtime and a loopback listener, then
+/// runs one `serve(stream, shared)` future per accepted connection. Protocol
+/// fixtures own request parsing and state; this helper owns bind/readiness,
+/// `TCP_NODELAY`, accept-loop shutdown, and task spawning.
+pub(crate) async fn spawn_loopback_server<S, F, Fut>(
+    name: &'static str,
+    bind_port: u16,
+    shared: Arc<S>,
+    serve: F,
+) -> (
+    u16,
+    tokio::sync::oneshot::Sender<()>,
+    tokio::runtime::Runtime,
+)
+where
+    S: Send + Sync + 'static,
+    F: Fn(TcpStream, Arc<S>) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap_or_else(|error| panic!("build {name} runtime: {error}"));
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel();
+    rt.spawn(async move {
+        let listener = TcpListener::bind(("127.0.0.1", bind_port))
+            .await
+            .unwrap_or_else(|error| panic!("bind {name}: {error}"));
+        let port = listener
+            .local_addr()
+            .unwrap_or_else(|error| panic!("{name} local_addr: {error}"))
+            .port();
+        let _ = ready_tx.send(port);
+        loop {
+            tokio::select! {
+                _ = &mut shutdown_rx => break,
+                accepted = listener.accept() => {
+                    let Ok((stream, _)) = accepted else { break; };
+                    let _ = stream.set_nodelay(true);
+                    let conn_shared = Arc::clone(&shared);
+                    let connection = serve(stream, conn_shared);
+                    tokio::spawn(async move {
+                        connection.await;
+                    });
+                }
+            }
+        }
+    });
+    let port = ready_rx
+        .await
+        .unwrap_or_else(|_| panic!("{name} ready"));
+    (port, shutdown_tx, rt)
+}
+
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -580,6 +636,62 @@ impl MemFs {
     }
 }
 
+pub(crate) fn test_auth_none(advertise_gssapi: bool) -> Auth {
+    if advertise_gssapi {
+        let methods = russh::MethodSet::from(
+            &[
+                russh::MethodKind::GssapiWithMic,
+                russh::MethodKind::Password,
+                russh::MethodKind::PublicKey,
+            ][..],
+        );
+        Auth::Reject {
+            proceed_with_methods: Some(methods),
+            partial_success: false,
+        }
+    } else {
+        Auth::reject()
+    }
+}
+
+pub(crate) fn test_auth_password(
+    user: &str,
+    password: &str,
+    expected_user: &str,
+    expected_password: &str,
+) -> Auth {
+    if user == expected_user && password == expected_password {
+        Auth::Accept
+    } else {
+        Auth::reject()
+    }
+}
+
+pub(crate) async fn accept_session_channel(
+    channels: &Arc<Mutex<HashMap<ChannelId, Channel<Msg>>>>,
+    channel: Channel<Msg>,
+    reply: ChannelOpenHandle,
+) {
+    channels.lock().await.insert(channel.id(), channel);
+    reply.accept().await;
+}
+
+/// Removes the channel bound to a subsystem/exec request and sends the matching
+/// SSH success/failure reply. Callers still choose which operation to spawn.
+pub(crate) async fn accept_request_channel(
+    channels: &Arc<Mutex<HashMap<ChannelId, Channel<Msg>>>>,
+    channel_id: ChannelId,
+    session: &mut Session,
+) -> Result<Option<Channel<Msg>>, russh::Error> {
+    let channel = channels.lock().await.remove(&channel_id);
+    let Some(channel) = channel else {
+        session.channel_failure(channel_id)?;
+        return Ok(None);
+    };
+    session.channel_success(channel_id)?;
+    Ok(Some(channel))
+}
+
 #[derive(Clone)]
 pub struct MockSshServer {
     pub fs: Arc<Mutex<MemFs>>,
@@ -611,29 +723,16 @@ impl russh::server::Handler for MockSshSession {
     type Error = russh::Error;
 
     async fn auth_none(&mut self, _user: &str) -> Result<Auth, Self::Error> {
-        if self.server.fs.lock().await.advertise_gssapi {
-            let methods = russh::MethodSet::from(
-                &[
-                    russh::MethodKind::GssapiWithMic,
-                    russh::MethodKind::Password,
-                    russh::MethodKind::PublicKey,
-                ][..],
-            );
-            Ok(Auth::Reject {
-                proceed_with_methods: Some(methods),
-                partial_success: false,
-            })
-        } else {
-            Ok(Auth::reject())
-        }
+        Ok(test_auth_none(self.server.fs.lock().await.advertise_gssapi))
     }
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
-        if user == self.server.allowed_user && password == self.server.allowed_password {
-            Ok(Auth::Accept)
-        } else {
-            Ok(Auth::reject())
-        }
+        Ok(test_auth_password(
+            user,
+            password,
+            &self.server.allowed_user,
+            &self.server.allowed_password,
+        ))
     }
 
     async fn auth_publickey(
@@ -656,8 +755,7 @@ impl russh::server::Handler for MockSshSession {
         reply: ChannelOpenHandle,
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
-        self.channels.lock().await.insert(channel.id(), channel);
-        reply.accept().await;
+        accept_session_channel(&self.channels, channel, reply).await;
         Ok(())
     }
 
@@ -701,19 +799,20 @@ impl russh::server::Handler for MockSshSession {
         name: &str,
         session: &mut Session,
     ) -> Result<(), Self::Error> {
-        if name == "sftp" {
-            if let Some(channel) = self.channels.lock().await.remove(&channel_id) {
-                session.channel_success(channel_id)?;
-                let fs = Arc::clone(&self.server.fs);
-                let check_file_name = self.server.check_file_name;
-                let copy_data = self.server.copy_data;
-                tokio::spawn(async move {
-                    let _ = serve_mock_sftp(channel.into_stream(), fs, check_file_name, copy_data).await;
-                });
-                return Ok(());
-            }
+        if name != "sftp" {
+            session.channel_failure(channel_id)?;
+            return Ok(());
         }
-        session.channel_failure(channel_id)?;
+        let Some(channel) = accept_request_channel(&self.channels, channel_id, session).await?
+        else {
+            return Ok(());
+        };
+        let fs = Arc::clone(&self.server.fs);
+        let check_file_name = self.server.check_file_name;
+        let copy_data = self.server.copy_data;
+        tokio::spawn(async move {
+            let _ = serve_mock_sftp(channel.into_stream(), fs, check_file_name, copy_data).await;
+        });
         Ok(())
     }
 
@@ -724,11 +823,10 @@ impl russh::server::Handler for MockSshSession {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         let cmd = String::from_utf8_lossy(data).into_owned();
-        let Some(channel) = self.channels.lock().await.remove(&channel_id) else {
-            session.channel_failure(channel_id)?;
+        let Some(channel) = accept_request_channel(&self.channels, channel_id, session).await?
+        else {
             return Ok(());
         };
-        session.channel_success(channel_id)?;
         let fs = Arc::clone(&self.server.fs);
         tokio::spawn(async move {
             handle_mock_exec(channel, cmd, fs).await;

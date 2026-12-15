@@ -4,7 +4,7 @@
 
 use std::fs::OpenOptions;
 use std::net::{IpAddr, SocketAddr};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -16,7 +16,6 @@ use tokio_rustls::server::TlsStream;
 use tokio_rustls::TlsAcceptor;
 
 use crate::generate_test_tls_pki;
-use crate::http1::civil_from_days;
 
 const USER: &str = "testuser";
 const PASSWORD: &str = "testpass";
@@ -96,11 +95,6 @@ pub struct FtpTestServer {
 
 impl FtpTestServer {
     pub async fn start(cfg: FtpServerConfig) -> Self {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .expect("build FtpTestServer runtime");
         std::fs::create_dir_all(&cfg.root).expect("create FtpTestServer root");
         let (tls_acceptor, ca_cert_pem) = if cfg.tls {
             let pki = generate_test_tls_pki(0x22);
@@ -118,29 +112,15 @@ impl FtpTestServer {
             stou_seq: AtomicU64::new(1),
             dele_count: AtomicUsize::new(0),
         });
-        let (ready_tx, ready_rx) = oneshot::channel();
-        let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
-        rt.spawn(async move {
-            let listener = TcpListener::bind(("127.0.0.1", bind_port))
-                .await
-                .expect("bind FtpTestServer");
-            let port = listener.local_addr().expect("ftp local_addr").port();
-            let _ = ready_tx.send(port);
-            loop {
-                tokio::select! {
-                    _ = &mut shutdown_rx => break,
-                    accepted = listener.accept() => {
-                        let Ok((tcp, _)) = accepted else { break; };
-                        let _ = tcp.set_nodelay(true);
-                        let conn_shared = Arc::clone(&shared);
-                        tokio::spawn(async move {
-                            let _ = serve_ftp_conn(tcp, conn_shared).await;
-                        });
-                    }
-                }
-            }
-        });
-        let port = ready_rx.await.expect("FtpTestServer ready");
+        let (port, shutdown_tx, rt) = crate::spawn_loopback_server(
+            "FtpTestServer",
+            bind_port,
+            shared,
+            |tcp, shared| async move {
+                let _ = serve_ftp_conn(tcp, shared).await;
+            },
+        )
+        .await;
         Self {
             port,
             ca_cert_pem,
@@ -158,9 +138,7 @@ impl FtpTestServer {
     }
 
     pub fn write_ca_cert(&self, dir: &Path) -> PathBuf {
-        let path = dir.join("ftp-test-ca.pem");
-        std::fs::write(&path, &self.ca_cert_pem).expect("write FTP test CA PEM");
-        path
+        crate::http1::write_ca_cert_pem(dir, "ftp-test-ca.pem", &self.ca_cert_pem)
     }
 }
 
@@ -264,44 +242,15 @@ fn normalize_virtual(cwd: &str, arg: &str) -> String {
     } else {
         format!("{cwd}/{arg}")
     };
-    let mut stack: Vec<&str> = Vec::new();
-    for seg in joined.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => {
-                stack.pop();
-            }
-            s => stack.push(s),
-        }
-    }
-    if stack.is_empty() {
-        "/".to_string()
-    } else {
-        format!("/{}", stack.join("/"))
-    }
+    crate::http1::normalize_virtual_path(&joined)
 }
 
 fn map_to_fs(root: &Path, vpath: &str) -> PathBuf {
-    let mut out = root.to_path_buf();
-    for comp in Path::new(vpath.trim_start_matches('/')).components() {
-        if let Component::Normal(seg) = comp {
-            out.push(seg);
-        }
-    }
-    out
+    crate::http1::map_virtual_to_fs(root, vpath)
 }
 
 fn format_compact_utc(secs: i64) -> String {
-    let ts = secs.max(0);
-    let days = ts.div_euclid(86_400);
-    let rem = ts.rem_euclid(86_400);
-    let (y, m, d) = civil_from_days(days);
-    format!(
-        "{y:04}{m:02}{d:02}{:02}{:02}{:02}",
-        rem / 3600,
-        (rem % 3600) / 60,
-        rem % 60
-    )
+    crate::http1::format_ftp_compact_utc(secs.max(0))
 }
 
 fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {

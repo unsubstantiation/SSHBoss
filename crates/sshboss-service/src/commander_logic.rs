@@ -859,7 +859,7 @@ mod tests {
                     { "name": "broken.bin", "error": "permission denied" },
                 ],
                 "manifest": "aabbccdd00112233  release.tar.gz\n",
-                "default_filename: "SHA256SUMS",
+                "default_filename": "SHA256SUMS",
             })
         );
     }

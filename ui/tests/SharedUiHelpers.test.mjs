@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 
@@ -424,20 +425,28 @@ test('entry helpers classify links and order by modification time', () => {
 
 test('mask helpers match globs, exclude tokens and directory-only tokens', () => {
   assert.equal(globTokenToRegExp('*.log').test('app.log'), true);
-  assert.equal(globTokenToRegExp('*.log').test('app.LOG'), true);
+  assert.equal(globTokenToRegExp('*.log').test('app.LOG'), false);
   assert.equal(globTokenToRegExp('file?.txt').test('file1.txt'), true);
   assert.equal(globTokenToRegExp('a+b.txt').test('a+b.txt'), true);
   assert.equal(globTokenToRegExp('a+b.txt').test('aab.txt'), false);
+  assert.equal(globTokenToRegExp('?').test('😀'), true);
 
-  assert.equal(matchesWildcardMask('', 'a.txt', false), false);
-  assert.equal(matchesWildcardMask('*.txt', 'a.txt', false), true);
-  assert.equal(matchesWildcardMask('*.txt', 'a.log', false), false);
-  assert.equal(matchesWildcardMask('*.txt|secret*', 'secret.txt', false), false);
-  assert.equal(matchesWildcardMask('*.txt|secret*', 'public.txt', false), true);
-  assert.equal(matchesWildcardMask('build/', 'build', false), false);
-  assert.equal(matchesWildcardMask('build/', 'build', true), true);
-  assert.equal(matchesWildcardMask('*', 'anything', false), true);
-  assert.equal(matchesWildcardMask('*.*', 'anything', false), true);
+  const fixture = JSON.parse(fs.readFileSync(
+    new URL('../../fixtures/masks/conformance.json', import.meta.url),
+    'utf8',
+  ));
+  for (const entry of fixture.cases) {
+    assert.equal(
+      matchesWildcardMask(entry.mask, entry.name, entry.is_dir),
+      entry.expected,
+      `mask=${JSON.stringify(entry.mask)} name=${JSON.stringify(entry.name)} is_dir=${entry.is_dir}`,
+    );
+  }
+
+  // Transfer-only criteria/path masks are rejected, never treated as literal
+  // wildcards that could silently select the wrong entries.
+  assert.equal(matchesWildcardMask('*.txt>=1K', 'a.txt', false), false);
+  assert.equal(matchesWildcardMask('docs/*.txt', 'a.txt', false), false);
 });
 
 test('terminal font store clamps, persists and remembers without storage', () => {

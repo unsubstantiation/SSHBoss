@@ -1,0 +1,124 @@
+{
+  "description": "Representative Rust/TypeScript status contract. Both sides decode this exact shape in their test suites.",
+  "user_preferences": {
+    "preset": "manual",
+    "preset_overrides": ["speed"],
+    "transfer": "binary",
+    "filemask": "*.txt",
+    "speed": 0,
+    "resumesupport": "on",
+    "resume": true,
+    "preserve_time": true,
+    "newer_only": false,
+    "append": false,
+    "no_permissions": false,
+    "priority": false,
+    "confirm_overwrite": true,
+    "confirm_delete": true,
+    "permissions": "0644",
+    "preserve_time_dirs": true,
+    "xml_log_enabled": true,
+    "xml_log_path": "/tmp/sshboss-actions.xml",
+    "custom_install_scripts": {
+      "install": "echo install"
+    }
+  },
+  "tab_summary": {
+    "id": 1,
+    "name": "Example",
+    "connected": true,
+    "is_local": false,
+    "is_desktop": false,
+    "can_install_ssh_key": true,
+    "protocol": "sftp",
+    "local_dir": "/tmp",
+    "remote_dir": "/srv",
+    "other_local_dir": "/tmp/other",
+    "session": {
+      "name": "Example",
+      "protocol": "sftp",
+      "host": "example.test",
+      "port": 22,
+      "username": "alice",
+      "hostkey": "SHA256:example",
+      "initial_dir": "/srv",
+      "local_dir": "/tmp"
+    },
+    "site": "Example",
+    "observed_hostkey": "SHA256:observed",
+    "error": ""
+  },
+  "status_response": {
+    "connected": true,
+    "active_tab": 1,
+    "tabs": [
+      {
+        "id": 1,
+        "name": "Example",
+        "connected": true,
+        "is_local": false,
+        "is_desktop": false,
+        "can_install_ssh_key": true,
+        "protocol": "sftp",
+        "local_dir": "/tmp",
+        "remote_dir": "/srv",
+        "other_local_dir": "/tmp/other",
+        "session": {
+          "name": "Example",
+          "protocol": "sftp",
+          "host": "example.test",
+          "port": 22,
+          "username": "alice",
+          "hostkey": "SHA256:example",
+          "initial_dir": "/srv",
+          "local_dir": "/tmp"
+        },
+        "site": "Example",
+        "observed_hostkey": "SHA256:observed",
+        "error": ""
+      }
+    ],
+    "local_dir": "/tmp",
+    "local_roots": [
+      {
+        "path": "/tmp",
+        "label": "Home",
+        "kind": "posix",
+        "read_only": false
+      }
+    ],
+    "remote_dir": "/srv",
+    "other_local_dir": "/tmp/other",
+    "is_local": false,
+    "binary": "sshboss",
+    "paused": false,
+    "vault": "unlocked",
+    "preferences": {
+      "preset": "manual",
+      "preset_overrides": ["speed"],
+      "transfer": "binary",
+      "filemask": "*.txt",
+      "speed": 0,
+      "resumesupport": "on",
+      "resume": true,
+      "preserve_time": true,
+      "newer_only": false,
+      "append": false,
+      "no_permissions": false,
+      "priority": false,
+      "confirm_overwrite": true,
+      "confirm_delete": true,
+      "permissions": "0644",
+      "preserve_time_dirs": true,
+      "xml_log_enabled": true,
+      "xml_log_path": "/tmp/sshboss-actions.xml",
+      "custom_install_scripts": {
+        "install": "echo install"
+      }
+    },
+    "sessions_file": "/tmp/sessions.ini",
+    "gssapi_available": false,
+    "supported_encodings": ["utf-8"],
+    "external_editor_supported": true
+  }
+}

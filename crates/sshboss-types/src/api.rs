@@ -8,7 +8,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use crate::{FileEntry, LocalRootEntry, UserPreferences};
+use crate::{FileEntry, LocalRootEntry, TabSummary, UserPreferences};
 
 fn lenient_opt_u64<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
 where
@@ -249,7 +249,7 @@ pub struct AutomationRunResponse {
 pub struct ServiceStatusResponse {
     pub connected: bool,
     pub active_tab: Option<u64>,
-    pub tabs: Vec<Value>,
+    pub tabs: Vec<TabSummary>,
     pub local_dir: String,
     pub local_roots: Vec<LocalRootEntry>,
     pub remote_dir: String,
@@ -279,9 +279,35 @@ pub struct LocalListResponse {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use serde_json::{json, Value};
 
     use super::*;
+
+    #[test]
+    fn status_contract_fixture_matches_the_typed_rust_wire_shape() {
+        let contract: Value =
+            serde_json::from_str(include_str!("../../../fixtures/api/status-contract.json"))
+                .expect("status contract fixture");
+        for key in ["user_preferences", "tab_summary", "status_response"] {
+            assert!(contract.get(key).is_some(), "fixture is missing {key}");
+        }
+        let preferences: UserPreferences =
+            serde_json::from_value(contract["user_preferences"].clone()).expect("preferences");
+        assert_eq!(
+            serde_json::to_value(preferences).unwrap(),
+            contract["user_preferences"]
+        );
+
+        let tab: TabSummary = serde_json::from_value(contract["tab_summary"].clone()).expect("tab");
+        assert_eq!(serde_json::to_value(tab).unwrap(), contract["tab_summary"]);
+
+        let status: ServiceStatusResponse =
+            serde_json::from_value(contract["status_response"].clone()).expect("status");
+        assert_eq!(
+            serde_json::to_value(status).unwrap(),
+            contract["status_response"]
+        );
+    }
 
     #[test]
     fn tab_id_request_accepts_numeric_and_string_ids_and_ignores_invalid_scalars() {

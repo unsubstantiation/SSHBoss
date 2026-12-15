@@ -14,7 +14,7 @@ use sshboss_platform::harness_os::{file_unix_mode, send_unix_signal};
 use sshboss_platform::terminal::set_local_permissions;
 
 use crate::native_listeners;
-use crate::smoke_support::{create_temp_dir, tail_lines, TempDirGuard};
+use crate::smoke_support::{create_temp_dir, run_checked_captured, tail_lines, TempDirGuard};
 
 fn terminate_child(child: &mut Option<Child>) {
     let Some(mut proc) = child.take() else {
@@ -67,17 +67,19 @@ impl Drop for ContainerSmokeProcs {
 }
 
 fn run_xdotool(args: &[&str]) -> Result<(), String> {
-    let out = Command::new("xdotool")
-        .args(args)
-        .output()
-        .map_err(|e| format!("xdotool {args:?}: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "xdotool {args:?} exited {}: {}",
-            out.status.code().unwrap_or(1),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
+    run_checked_captured(
+        "xdotool",
+        args,
+        |_| {},
+        |error| format!("xdotool {args:?}: {error}"),
+        |out| {
+            format!(
+                "xdotool {args:?} exited {}: {}",
+                out.status.code().unwrap_or(1),
+                String::from_utf8_lossy(&out.stderr).trim()
+            )
+        },
+    )?;
     Ok(())
 }
 

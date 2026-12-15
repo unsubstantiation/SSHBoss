@@ -62,6 +62,8 @@ export interface LocalRootEntry {
 export type TransferMode = 'binary' | 'ascii' | 'automatic';
 
 export interface UserPreferences {
+  preset: string;
+  preset_overrides?: string[];
   transfer: TransferMode;
   filemask: string;
   speed: number;
@@ -76,19 +78,26 @@ export interface UserPreferences {
   confirm_delete: boolean;
   permissions: string;
   preserve_time_dirs: boolean;
+  xml_log_enabled: boolean;
+  xml_log_path?: string;
+  custom_install_scripts?: Record<string, string>;
 }
 
 export interface TabSummary {
   id: number;
   name: string;
   connected: boolean;
+  is_local: boolean;
+  is_desktop: boolean;
+  can_install_ssh_key: boolean;
+  protocol: ProtocolScheme | string;
   local_dir: string;
   remote_dir: string;
+  other_local_dir: string;
   session?: SessionConfig;
+  site: string | null;
   observed_hostkey: string;
   error: string;
-  is_desktop?: boolean;
-  protocol?: ProtocolScheme;
 }
 
 export const DESKTOP_PROTOCOLS: ProtocolScheme[] = ['rdp', 'x2go'];
@@ -230,7 +239,17 @@ export interface StatusResponse {
   tabs: TabSummary[];
   local_dir: string;
   local_roots: LocalRootEntry[];
+  remote_dir: string;
+  other_local_dir: string;
+  is_local: boolean;
+  binary: string;
+  paused: boolean;
+  vault: string;
   preferences: UserPreferences;
+  sessions_file: string;
+  gssapi_available: boolean;
+  supported_encodings: string[];
+  external_editor_supported: boolean;
 }
 
 export interface ApiEnvelope {

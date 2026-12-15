@@ -3,6 +3,7 @@ import { DesktopInput, type DesktopInputEvent } from './desktop-input.js';
 import { isDesktopFrameSize } from './frame-limits.js';
 import { RdpTouchInput } from './rdp-touch-input.js';
 import { RdpSoftKeyboard } from './rdp-soft-keyboard.js';
+import { enqueueSerializedOperation, type SerializedQueueState } from './serialized-operation.js';
 
 /** A complete, decoded RGBA desktop image, produced by the RDP backend. */
 export interface RdpDesktopFrame {
@@ -30,8 +31,10 @@ export class RdpViewerSession {
   private readonly renderer: DesktopFrameRenderer;
   private readonly input: DesktopInput;
   private readonly touchInput: RdpTouchInput;
-  private inputChain: Promise<void> = Promise.resolve();
-  private pendingInput = 0;
+  private readonly inputQueue: SerializedQueueState = {
+    chain: Promise.resolve(),
+    pending: 0,
+  };
   private softKeyboard: RdpSoftKeyboard | null = null;
   private ready = false;
   private readonly send: (event: DesktopInputEvent) => void;
@@ -106,22 +109,13 @@ export class RdpViewerSession {
   }
 
   private enqueue(operation: () => Promise<void>): Promise<void> {
-    if (this.closed) return Promise.reject(new Error('The RDP viewer is closed.'));
-    if (this.pendingInput >= MAX_PENDING_INPUT) {
-      const error = new Error('The RDP input queue is full.');
-      this.fail(error);
-      return Promise.reject(error);
-    }
-    this.pendingInput++;
-    const next = this.inputChain.then(async () => {
-      if (this.closed) throw new Error('The RDP viewer is closed.');
-      await operation();
-    }).catch(error => {
-      if (!this.closed) this.fail(error);
-      throw error;
-    }).finally(() => { this.pendingInput--; });
-    this.inputChain = next.catch(() => {});
-    return next;
+    return enqueueSerializedOperation(this.inputQueue, operation, {
+      limit: MAX_PENDING_INPUT,
+      closedMessage: 'The RDP viewer is closed.',
+      limitMessage: 'The RDP input queue is full.',
+      isClosed: () => this.closed,
+      onError: error => this.fail(error),
+    });
   }
 
   private fail(value: unknown): void {

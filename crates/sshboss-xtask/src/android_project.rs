@@ -102,17 +102,11 @@ const TAURI_UI_CLI_STUDIO_ARGS: &str =
     "\"../../ui/node_modules/@tauri-apps/cli/tauri.js\", \"android\", \"android-studio-script\"";
 
 fn find_files_named(dir: &Path, target_name: &str, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            find_files_named(&path, target_name, out);
-        } else if path.file_name().and_then(|n| n.to_str()) == Some(target_name) {
-            out.push(path);
-        }
-    }
+    out.extend(crate::smoke_support::walk_files_where(
+        dir,
+        |_| true,
+        |path| path.file_name().and_then(|name| name.to_str()) == Some(target_name),
+    ));
 }
 
 /// Rewrite the generated Gradle `BuildTask.kt` so `:app:rustBuild*` invokes
