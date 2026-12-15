@@ -1858,6 +1858,101 @@ impl S3Session {
         Ok(keys)
     }
 
+}
+
+#[async_trait]
+impl RemoteSession for S3Session {
+    fn scheme(&self) -> ProtocolScheme {
+        ProtocolScheme::S3
+    }
+
+    fn captured_upload_scope(&self) -> Option<String> {
+        Some(self.cleanup_endpoint_id())
+    }
+
+    async fn pwd(&self) -> Result<String, ProtoError> {
+        match &self.cfg.default_bucket {
+            Some(b) => Ok(format!("/{b}")),
+            None => Ok("/".to_string()),
+        }
+    }
+
+    async fn stat(&self, remote_path: &str) -> Result<Option<FileEntry>, ProtoError> {
+        let (Some(bucket), key) = self.split_bucket_and_key(remote_path)? else {
+            return Ok(Some(FileEntry {
+                name: "/".to_string(),
+                size: 0,
+                is_dir: true,
+                is_symlink: false,
+                broken_link: false,
+                date: String::new(),
+                mtime: 0,
+                permissions: "drwxr-xr-x".to_string(),
+                owner: None,
+                group: None,
+            }));
+        };
+        if key.is_empty() {
+            return Ok(Some(FileEntry {
+                name: bucket,
+                size: 0,
+                is_dir: true,
+                is_symlink: false,
+                broken_link: false,
+                date: String::new(),
+                mtime: 0,
+                permissions: "drwxr-xr-x".to_string(),
+                owner: None,
+                group: None,
+            }));
+        }
+        if let Some(found) = self.stat_version(remote_path, "").await? {
+            return Ok(Some(found));
+        }
+        // Check virtual folder prefix (`key/`)
+        let prefix = format!("{}/", key.trim_end_matches('/'));
+        let qp = vec![
+            ("list-type".to_string(), "2".to_string()),
+            ("max-keys".to_string(), "1".to_string()),
+            ("prefix".to_string(), prefix),
+        ];
+        let resp = self
+            .send_signed(Method::GET, Some(&bucket), "", &qp, &[], Vec::new())
+            .await?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            return Err(parse_s3_error_xml(status, &body));
+        }
+        let xml = resp.text().await
+            .map_err(|e| ProtoError::Transport(format!("Reading S3 prefix lookup failed: {e}")))?;
+        reject_xxe_declarations(&xml)?;
+        let doc = roxmltree::Document::parse(&xml)
+            .map_err(|e| ProtoError::Transport(format!("Invalid S3 prefix lookup XML: {e}")))?;
+        if doc.root_element().tag_name().name() != "ListBucketResult" {
+            return Err(ProtoError::Transport("Invalid S3 prefix lookup response: expected ListBucketResult.".into()));
+        }
+        let has_item = doc.descendants().any(|n| {
+            n.is_element() && matches!(n.tag_name().name(), "Contents" | "CommonPrefixes")
+        });
+        if has_item {
+            let leaf = key.trim_end_matches('/').rsplit('/').next().unwrap_or(&key);
+            return Ok(Some(FileEntry {
+                name: leaf.to_string(),
+                size: 0,
+                is_dir: true,
+                is_symlink: false,
+                broken_link: false,
+                date: String::new(),
+                mtime: 0,
+                permissions: "drwxr-xr-x".to_string(),
+                owner: None,
+                group: None,
+            }));
+        }
+        Ok(None)
+    }
+
     async fn list_dir(&self, remote_path: &str) -> Result<Vec<FileEntry>, ProtoError> {
         let (Some(bucket), raw_key) = self.split_bucket_and_key(remote_path)? else {
             return self.list_buckets().await;

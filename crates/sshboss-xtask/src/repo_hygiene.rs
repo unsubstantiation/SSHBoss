@@ -1325,6 +1325,7 @@ pub(crate) fn write_fixture_file(root: &Path, rel: &str, text: &str) -> PathBuf 
     path
 }
 
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::repo_root;
