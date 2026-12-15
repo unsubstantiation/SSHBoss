@@ -452,7 +452,7 @@ impl CommanderService {
             if same_tab && source == target { return api_error(400, "Source and destination are the same file."); }
             let (source_entry, tag) = if source_is_dav {
                 match session.dav_stat_with_etag(&source).await {
-                    Ok((Some(entry), Some(tag))) if !entry.is_symlink && sshboss_proto::valid_strong_etag(tag) => (entry, Some(tag)),
+                    Ok((Some(entry), Some(tag))) if !entry.is_symlink && sshboss_proto::valid_strong_etag(&tag) => (entry, Some(tag)),
                     Ok(_) => return api_error(400, "WebDAV transfers require an existing resource and a strong source ETag."),
                     Err(error) => return api_error(400, error.to_string()),
                 }
@@ -466,7 +466,7 @@ impl CommanderService {
                     (entry, None)
                 } else {
                     let tag = match session.s3_get_etag(&source).await {
-                        Ok(Some(tag)) if sshboss_proto::valid_strong_etag(tag) => tag,
+                        Ok(Some(tag)) if sshboss_proto::valid_strong_etag(&tag) => tag,
                         Ok(_) => return api_error(400, "S3 transfers require a strong source ETag."),
                         Err(error) => return api_error(400, error.to_string()),
                     };
@@ -562,7 +562,7 @@ impl CommanderService {
         let from = format!("{}/{}", tab.remote_dir.trim_end_matches('/'), old);
         let to = format!("{}/{}", tab.remote_dir.trim_end_matches('/'), new);
         let (tag, is_dir) = match session.dav_stat_with_etag(&from).await {
-            Ok((Some(entry), Some(tag))) if !entry.is_symlink && sshboss_proto::valid_strong_etag(tag) => (tag, entry.is_dir),
+            Ok((Some(entry), Some(tag))) if !entry.is_symlink && sshboss_proto::valid_strong_etag(&tag) => (tag, entry.is_dir),
             Ok(_) => return api_error(400, "WebDAV rename requires an existing resource and a strong source ETag."),
             Err(error) => return api_error(400, error.to_string()),
         };
@@ -785,7 +785,7 @@ impl CommanderService {
         flags.resume = resume;
         if resume {
             let tag = match session.s3_get_version_etag(&remote_path, &version_id).await {
-                Ok(Some(tag)) if sshboss_proto::valid_strong_etag(tag) => tag,
+                Ok(Some(tag)) if sshboss_proto::valid_strong_etag(&tag) => tag,
                 Ok(_) => return api_error(400, "Version resume requires a strong source ETag."),
                 Err(error) => return api_error(400, error.to_string()),
             };

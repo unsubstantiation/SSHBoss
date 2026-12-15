@@ -859,7 +859,7 @@ impl CommanderService {
                 match sess.scheme() {
                     sshboss_types::ProtocolScheme::S3 => {
                         let tag = match sess.s3_get_etag(&other).await {
-                            Ok(Some(tag)) if sshboss_proto::valid_strong_etag(tag) => tag,
+                            Ok(Some(tag)) if sshboss_proto::valid_strong_etag(&tag) => tag,
                             Ok(_) => return api_error(400, "S3 moves and verified resume require a strong source ETag."),
                             Err(error) => return api_error(400, error.to_string()),
                         };
@@ -870,7 +870,7 @@ impl CommanderService {
                     | sshboss_types::ProtocolScheme::Webdav
                     | sshboss_types::ProtocolScheme::Webdavs => {
                         let tag = match sess.dav_get_etag(&other).await.map(|(tag, missing)| if missing { None } else { tag }) {
-                            Ok(Some(tag)) if sshboss_proto::valid_strong_etag(tag) => tag,
+                            Ok(Some(tag)) if sshboss_proto::valid_strong_etag(&tag) => tag,
                             Ok(_) => return api_error(400, "WebDAV moves and verified resume require a strong source ETag."),
                             Err(error) => return api_error(400, error.to_string()),
                         };

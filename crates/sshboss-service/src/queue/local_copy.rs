@@ -397,7 +397,7 @@ pub(super) fn local_copy_recursive_with_flags(
         return Ok(());
     };
     if !ft.is_symlink() {
-        if let PresetPermissions::Mode(mode) = flags.permissions {
+        if let sshboss_engine::presets::PresetPermissions::Mode(mode) = flags.permissions {
             apply_local_permissions(&copied_target, mode);
         }
         if !flags.preserve_time {

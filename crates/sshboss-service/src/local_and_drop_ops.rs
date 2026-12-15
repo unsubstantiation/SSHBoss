@@ -713,7 +713,7 @@ impl CommanderService {
                     }
                     if child.is_dir {
                         dir_count = dir_count.saturating_add(1);
-                        let sub = sshboss_platform::append_saf_child_uri(dir_uri, &child.name);
+                        let sub = sshboss_platform::append_saf_child_uri(&dir_uri, &child.name);
                         stack.push((sub, depth + 1));
                     } else {
                         file_count = file_count.saturating_add(1);
