@@ -218,6 +218,23 @@ pub fn verify_checksum_results(raw_input: &str, results: &[Value]) -> Value {
     })
 }
 
+/// Builds the common response for locally- and remotely-computed checksums.
+pub fn build_checksum_results_reply(algorithm: &str, results: Vec<Value>) -> Value {
+    let names: Vec<String> = results
+        .iter()
+        .filter_map(|item| item.get("name").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    let manifest = format_checksum_manifest(&results);
+    let default_filename = default_checksum_filename(algorithm, &names);
+    json!({
+        "success": true,
+        "algorithm": algorithm,
+        "results": results,
+        "manifest": manifest,
+        "default_filename": default_filename,
+    })
+}
+
 pub fn build_checksum_manifest_reply(body: &Value) -> Value {
     let algorithm = body
         .get("algorithm")
@@ -791,6 +808,19 @@ mod tests {
         assert_eq!(
             default_checksum_filename("sha-256", &["a.bin".to_string(), "b.bin".to_string()]),
             "SHA256SUMS"
+        );
+        assert_eq!(
+            build_checksum_results_reply("sha-256", results),
+            json!({
+                "success": true,
+                "algorithm": "sha-256",
+                "results": [
+                    { "name": "release.tar.gz", "checksum": "AABBCCDD00112233" },
+                    { "name": "broken.bin", "error": "permission denied" },
+                ],
+                "manifest": "aabbccdd00112233  release.tar.gz\n",
+                "default_filename: "SHA256SUMS",
+            })
         );
     }
 

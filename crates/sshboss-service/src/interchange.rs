@@ -136,7 +136,10 @@ pub(crate) fn looks_like_public_ssh_key(raw_key_text: &str) -> bool {
     false
 }
 
-pub(crate) use sshboss_engine::vault_staging::{derive_vault_key_label, sanitize_vault_key_label, OFFLINEOTP_SSH_SUFFIX, OFFLINEOTP_TUNNEL_SUFFIX};
+pub(crate) use sshboss_engine::vault_staging::{
+    derive_vault_key_label, read_bounded_key, read_bounded_key_optional,
+    sanitize_vault_key_label, OFFLINEOTP_SSH_SUFFIX, OFFLINEOTP_TUNNEL_SUFFIX,
+};
 
 pub(crate) fn read_vault_key_label(key_dir: &Path, id: &str) -> String {
     let label_path = key_dir.join(format!("{id}.label"));
@@ -985,34 +988,6 @@ pub(crate) fn read_offlineotp_keypair(
         return Err(format!("SSH key '{}' contains no key text.", path));
     }
     Ok((public, private))
-}
-
-pub(crate) fn read_bounded_key(path: &Path, limit: u64) -> Result<String, String> {
-    let metadata = std::fs::metadata(path)
-        .map_err(|error| format!("Cannot read SSH key '{}': {error}", path.display()))?;
-    if metadata.len() > limit {
-        return Err(format!("SSH key '{}' exceeds OfflineOTP's 32 KiB per-key limit.", path.display()));
-    }
-    use std::io::Read as _;
-    let file = std::fs::File::open(path)
-        .map_err(|error| format!("Cannot read SSH key '{}': {error}", path.display()))?;
-    let mut bytes = Vec::with_capacity((limit + 1) as usize);
-    file.take(limit + 1).read_to_end(&mut bytes)
-        .map_err(|error| format!("Cannot read SSH key '{}': {error}", path.display()))?;
-    if bytes.len() as u64 > limit {
-        return Err(format!("SSH key '{}' exceeds OfflineOTP's 32 KiB per-key limit.", path.display()));
-    }
-    String::from_utf8(bytes).map_err(|_| format!("SSH key '{}' is not UTF-8 text.", path.display()))
-}
-
-pub(crate) fn read_bounded_key_optional(path: &Path, limit: u64) -> Result<String, String> {
-    match std::fs::metadata(path) {
-        Ok(metadata) if metadata.len() <= limit => read_bounded_key(path, limit)
-            .map_err(|error| error.replace("SSH key", "SSH public key")),
-        Ok(_) => Err(format!("SSH key '{}' exceeds OfflineOTP's 32 KiB per-key limit.", path.display())),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(error) => Err(format!("Cannot read SSH public key '{}': {error}", path.display())),
-    }
 }
 
 pub(crate) struct OfflineOtpImportSite {

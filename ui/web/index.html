@@ -5864,29 +5864,21 @@
 
   async function saveCustomMoshScript() {
     const script = getScriptEditorValue('moshScript');
-    if (!script.trim() || script.includes('\0')) {
-      toast(t('Installer script must not be empty.'), true);
-      return false;
-    }
-    try {
-      const data = await apiPost('/api/mosh/install-script', { script });
-      if (!data || !data.success) {
-        toast(errorMessage(data && data.error, t('Cannot store the custom installer script.')), true);
-        return false;
-      }
-      const resolved = normalizeScriptText(data.install_script || script);
-      moshSetupState.savedScript = resolved;
-      moshSetupState.defaultScript = normalizeScriptText(data.default_install_script || moshSetupState.defaultScript || resolved);
-      moshSetupState.isCustom = !!data.is_custom;
-      if (moshSetupState.data) moshSetupState.data.install_script = resolved;
-      setScriptEditorValue('moshScript', resolved);
-      updateMoshScriptToolbarState();
-      toast(moshSetupState.isCustom ? t('Custom installer script saved.') : t('Default installer script restored.'));
-      return true;
-    } catch (e) {
-      toast(t('Cannot reach the SSHBoss backend: {error}', { error: String(e) }), true);
-      return false;
-    }
+    const saved = await SSHBossCore.requestInstallerScriptSave(
+      script,
+      () => apiPost('/api/mosh/install-script', { script }),
+      { t, errorMessage, toast },
+    );
+    if (!saved) return false;
+    const { data, script: resolved } = saved;
+    moshSetupState.savedScript = resolved;
+    moshSetupState.defaultScript = normalizeScriptText(data.default_install_script || moshSetupState.defaultScript || resolved);
+    moshSetupState.isCustom = !!data.is_custom;
+    if (moshSetupState.data) moshSetupState.data.install_script = resolved;
+    setScriptEditorValue('moshScript', resolved);
+    updateMoshScriptToolbarState();
+    toast(moshSetupState.isCustom ? t('Custom installer script saved.') : t('Default installer script restored.'));
+    return true;
   }
 
   async function resetCustomMoshScript() {

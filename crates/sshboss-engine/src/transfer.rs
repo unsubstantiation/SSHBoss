@@ -986,7 +986,9 @@ pub async fn download_single_file(
 /// the user to fetch a file they have, and staying silent would leave a private
 /// key at 0644 or a preserved timestamp unmoved with nothing anywhere to say so.
 /// `sshboss_platform::terminal::take_unapplied_attributes` is what a host drains.
-fn apply_downloaded_attrs(local_dest: &Path, info: &FileEntry, flags: &TransferFlags) {
+/// Applies shared permission and timestamp flags after a local download has been written.
+/// Attribute failures are recorded for the host rather than turning completed bytes into a failed transfer.
+pub fn apply_downloaded_attrs(local_dest: &Path, info: &FileEntry, flags: &TransferFlags) {
     match flags.permissions {
         PresetPermissions::Off => {}
         PresetPermissions::FromFile => {

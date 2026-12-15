@@ -172,7 +172,8 @@ fn constant_time_bytes_eq(left: &[u8], right: &[u8]) -> bool {
     }
     diff == 0
 }
-fn read_bounded_key(path: &Path, limit: u64) -> Result<String, String> {
+/// Reads bounded UTF-8 SSH key text from disk, rejecting a file that grows past the limit.
+pub fn read_bounded_key(path: &Path, limit: u64) -> Result<String, String> {
     let metadata = std::fs::metadata(path)
         .map_err(|error| format!("Cannot read SSH key '{}': {error}", path.display()))?;
     if metadata.len() > limit {
@@ -190,7 +191,8 @@ fn read_bounded_key(path: &Path, limit: u64) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| format!("SSH key '{}' is not UTF-8 text.", path.display()))
 }
 
-fn read_bounded_key_optional(path: &Path, limit: u64) -> Result<String, String> {
+/// Reads an optional public-key sidecar; a missing file is an empty value.
+pub fn read_bounded_key_optional(path: &Path, limit: u64) -> Result<String, String> {
     match std::fs::metadata(path) {
         Ok(metadata) if metadata.len() <= limit => read_bounded_key(path, limit)
             .map_err(|error| error.replace("SSH key", "SSH public key")),
@@ -317,6 +319,19 @@ mod tests {
     use crate::container_credentials::{ContainerSessionVault, CredentialContainer};
     use crate::session_store::SessionStore;
     use sshboss_types::ProtocolScheme;
+
+    #[test]
+    fn bounded_key_reader_handles_limit_utf8_and_missing_sidecars() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("key.pub");
+        std::fs::write(&key, b"ssh-ed25519 key").unwrap();
+        assert_eq!(read_bounded_key(&key, 15).unwrap(), "ssh-ed25519 key");
+        assert!(read_bounded_key(&key, 14).unwrap_err().contains("32 KiB per-key limit"));
+
+        std::fs::write(&key, &[0xffu8, 0xfe]).unwrap();
+        assert!(read_bounded_key(&key, 15).unwrap_err().contains("not UTF-8 text"));
+        assert_eq!(read_bounded_key_optional(&dir.path().join("missing.pub"), 15).unwrap(), "");
+    }
 
     #[test]
     fn a_public_key_that_cannot_be_read_is_recorded_with_its_reason_and_drained() {

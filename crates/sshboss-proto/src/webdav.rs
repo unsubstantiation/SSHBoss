@@ -24,7 +24,9 @@ use crate::listing::{format_utc_timestamp, utc_ymdhms_to_unix};
 use crate::proxy::{ProxyConfig, ProxyKind};
 use crate::ssh::SshConnectConfig;
 use crate::tls::{build_rustls_client_config, TlsSettings};
-use crate::tunnel::{Socks5JumpRelay, SshJumpTunnel};
+use crate::uri::encode_path as percent_encode_path;
+use crate::xml::escape_text as xml_escape;
+use crate::tunnel::{connect_socks5_jump_relay, Socks5JumpRelay, SshJumpTunnel};
 use crate::{ProgressCallback, ProtoError, RateLimiter, RemoteSession, TransferRequest};
 
 pub const DAV_PROPERTY_NAMESPACE: &str = "urn:sshboss:properties";
@@ -102,21 +104,6 @@ pub fn dav_valid_property_name(name: &str) -> Result<(), ProtoError> {
         }
     }
     Ok(())
-}
-
-fn xml_escape(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
-            _ => out.push(ch),
-        }
-    }
-    out
 }
 
 pub fn dav_property_propfind_body(name: &str) -> Result<String, ProtoError> {
@@ -298,24 +285,6 @@ fn format_reqwest_err(err: &reqwest::Error) -> String {
             out.push_str(&msg);
         }
         cur = src.source();
-    }
-    out
-}
-
-fn percent_encode_path(path: &str) -> String {
-    let mut out = String::with_capacity(path.len() + 8);
-    out.push('/');
-    for (idx, seg) in path.trim_start_matches('/').split('/').enumerate() {
-        if idx > 0 {
-            out.push('/');
-        }
-        for &b in seg.as_bytes() {
-            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-                out.push(b as char);
-            } else {
-                out.push_str(&format!("%{b:02X}"));
-            }
-        }
     }
     out
 }
@@ -716,15 +685,10 @@ impl WebDavSession {
         tunnel_cfg: Option<&SshConnectConfig>,
         tunnel_local_port: u16,
     ) -> Result<Self, ProtoError> {
-        let mut jump_tunnel = None;
-        let mut socks_relay = None;
-
-        if let Some(tcfg) = tunnel_cfg {
-            let jump = Arc::new(SshJumpTunnel::connect(tcfg.clone()).await?);
-            let relay = jump.start_socks5_relay(tunnel_local_port).await?;
+        let (jump_tunnel, socks_relay) =
+            connect_socks5_jump_relay(tunnel_cfg, tunnel_local_port).await?;
+        if let Some(relay) = socks_relay.as_ref() {
             cfg.proxy = Some(relay.proxy_config());
-            jump_tunnel = Some(jump);
-            socks_relay = Some(relay);
         }
 
         let tls_cfg = build_rustls_client_config(&cfg.tls)?;

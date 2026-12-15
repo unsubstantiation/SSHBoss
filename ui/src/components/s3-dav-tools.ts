@@ -13,6 +13,7 @@ import {
 } from '../platform/host-deps.js';
 import { joinPath } from '../platform/paths.js';
 import { sendAcceptingRisks } from '../platform/transfer-risks.js';
+import { formatUtcTimestamp } from '../platform/format.js';
 
 export interface S3DavElementLike {
   value: string;
@@ -226,9 +227,7 @@ export function createS3DavToolsController(deps: S3DavToolsDeps): S3DavToolsCont
       const tdSize = d.createElement('td');
       tdSize.textContent = ver.is_delete_marker ? '' : formatBytes(ver.size || 0);
       const tdDate = d.createElement('td');
-      tdDate.textContent = ver.mtime
-        ? new Date(ver.mtime * 1000).toISOString().slice(0, 19).replace('T', ' ')
-        : '';
+      tdDate.textContent = ver.mtime ? formatUtcTimestamp(ver.mtime) : '';
       const tdAct = d.createElement('td');
       if (!ver.is_delete_marker) {
         const dlBtn = d.createElement('button');

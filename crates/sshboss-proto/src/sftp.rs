@@ -16,7 +16,7 @@ use tokio::sync::Mutex;
 
 use crate::listing::{format_utc_timestamp, permissions_string, S_IFDIR, S_IFLNK, S_IFMT};
 use crate::ssh::{SshConnectConfig, SshConnection};
-use crate::tunnel::SshJumpTunnel;
+use crate::tunnel::{connect_ssh_with_optional_jump, SshJumpTunnel};
 use crate::{ProgressCallback, ProtoError, RateLimiter, RemoteSession, TransferRequest};
 
 pub const SSH_FXP_INIT: u8 = 1;
@@ -615,30 +615,8 @@ impl SftpClientSession {
         tunnel_cfg: Option<&SshConnectConfig>,
         tunnel_local_port: u16,
     ) -> Result<Self, ProtoError> {
-        let (ssh, jump_tunnel) = if let Some(tcfg) = tunnel_cfg {
-            let jump = Arc::new(SshJumpTunnel::connect(tcfg.clone()).await?);
-            let stream = match jump
-                .open_destination_stream(&dest_cfg.host, dest_cfg.port, tunnel_local_port)
-                .await
-            {
-                Ok(s) => s,
-                Err(e) => {
-                    let _ = jump.close().await;
-                    return Err(e);
-                }
-            };
-            let conn = match SshConnection::connect_over_stream(dest_cfg, stream).await {
-                Ok(c) => c,
-                Err(e) => {
-                    let _ = jump.close().await;
-                    return Err(e);
-                }
-            };
-            (Arc::new(conn), Some(jump))
-        } else {
-            (Arc::new(SshConnection::connect(dest_cfg).await?), None)
-        };
-
+        let (ssh, jump_tunnel) =
+            connect_ssh_with_optional_jump(dest_cfg, tunnel_cfg, tunnel_local_port).await?;
         let ssh_cleanup = Arc::clone(&ssh);
         let mut session = match Self::from_ssh_connection(scheme, ssh, jump_tunnel.clone()).await {
             Ok(s) => s,

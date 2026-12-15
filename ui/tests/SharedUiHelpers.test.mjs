@@ -15,6 +15,7 @@ import {
   entrySortTime,
   errorMessage,
   formatEntryDate,
+  formatUtcTimestamp,
   globTokenToRegExp,
   hostClipboard,
   hostConfirm,
@@ -37,7 +38,9 @@ import {
   sendAcceptingRisks,
   sideLabel,
   transferRiskMessage,
+  thrownMessage,
   translateReason,
+  requestInstallerScriptSave,
   utf8ToBase64,
   writeScriptEditorValue,
 } from '../dist/sshboss-core.mjs';
@@ -173,6 +176,50 @@ test('installer script helpers normalize newlines and encode UTF-8', () => {
   assert.equal(readScriptEditorValue({ value: undefined, textContent: 'from-text\r\n' }), 'from-text\n');
   assert.equal(readScriptEditorValue(null), '');
   writeScriptEditorValue(null, 'ignored');
+});
+
+test('installer script save validation, normalization and failures are shared by Mosh and Remote Desktop', async () => {
+  const notices = [];
+  const deps = {
+    t: (key, params) => params ? `${key} ${JSON.stringify(params)}` : key,
+    errorMessage: (error, fallback) => error ? `${fallback}: ${error}` : fallback,
+    toast: (message, isError) => notices.push({ message, isError }),
+  };
+  let calls = 0;
+  const invalid = await requestInstallerScriptSave('  \0bad', async () => {
+    calls++;
+    return { success: true };
+  }, deps);
+  assert.equal(invalid, null);
+  assert.equal(calls, 0);
+  assert.deepEqual(notices.at(-1), { message: 'Installer script must not be empty.', isError: true });
+
+  const saved = await requestInstallerScriptSave('echo hi\r\n', async () => {
+    calls++;
+    return { success: true, install_script: 'echo server\r\n', default_install_script: 'echo default', is_custom: true };
+  }, deps);
+  assert.equal(calls, 1);
+  assert.equal(saved.script, 'echo server\n');
+  assert.equal(saved.data.default_install_script, 'echo default');
+  assert.equal(notices.length, 1, 'success notices remain the dialog callers’ responsibility');
+
+  const rejected = await requestInstallerScriptSave('echo hi', async () => ({ success: false, error: 'disk full' }), deps);
+  assert.equal(rejected, null);
+  assert.deepEqual(notices.at(-1), {
+    message: 'Cannot store the custom installer script.: disk full', isError: true,
+  });
+  const unavailable = await requestInstallerScriptSave('echo hi', async () => { throw new Error('offline'); }, deps);
+  assert.equal(unavailable, null);
+  assert.deepEqual(notices.at(-1), {
+    message: 'Cannot reach the SSHBoss backend: {error} {"error":"Error: offline"}', isError: true,
+  });
+});
+
+test('thrownMessage shares readable Error and message-property formatting', () => {
+  assert.equal(thrownMessage(new Error('offline')), 'offline');
+  assert.equal(thrownMessage({ message: 'server failed' }), 'server failed');
+  assert.equal(thrownMessage({ message: 0 }), '0');
+  assert.equal(thrownMessage('plain failure'), 'plain failure');
 });
 
 test('installer script toolbar state is one rule for Mosh, RDP and Preferences', () => {
@@ -340,6 +387,14 @@ test('message helpers label sides, translate sync reasons and keep diagnostics',
   assert.equal(errorMessage('Server said no', 'Fallback', raw), 'Fallback\nServer said no');
   const catalogued = (key) => (key === 'Server said no' ? 'Server lehnte ab' : key);
   assert.equal(errorMessage('Server said no', 'Fallback', catalogued), 'Fallback\nServer lehnte ab');
+});
+
+test('UTC timestamps use one compact display format and reject invalid epochs', () => {
+  assert.equal(formatUtcTimestamp(0), '1970-01-01 00:00:00');
+  assert.equal(formatUtcTimestamp(1700000000), '2023-11-14 22:13:20');
+  assert.equal(formatUtcTimestamp(null), '');
+  assert.equal(formatUtcTimestamp(Number.NaN), '');
+  assert.equal(formatUtcTimestamp(1e100), '');
 });
 
 test('entry helpers classify links and order by modification time', () => {

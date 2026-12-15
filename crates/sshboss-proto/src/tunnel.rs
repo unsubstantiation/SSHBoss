@@ -458,6 +458,50 @@ impl SshJumpTunnel {
     }
 }
 
+/// Starts the SSH jump host's SOCKS relay used by non-SSH protocols.
+pub async fn connect_socks5_jump_relay(
+    tunnel_cfg: Option<&SshConnectConfig>,
+    tunnel_local_port: u16,
+) -> Result<(Option<Arc<SshJumpTunnel>>, Option<Socks5JumpRelay>), ProtoError> {
+    let Some(tunnel_cfg) = tunnel_cfg else {
+        return Ok((None, None));
+    };
+    let jump = Arc::new(SshJumpTunnel::connect(tunnel_cfg.clone()).await?);
+    let relay = jump.start_socks5_relay(tunnel_local_port).await?;
+    Ok((Some(jump), Some(relay)))
+}
+
+/// Connects to an SSH destination directly or through an authenticated jump host.
+/// Failed destination setup closes the jump transport before returning its error.
+pub async fn connect_ssh_with_optional_jump(
+    dest_cfg: &SshConnectConfig,
+    tunnel_cfg: Option<&SshConnectConfig>,
+    tunnel_local_port: u16,
+) -> Result<(Arc<SshConnection>, Option<Arc<SshJumpTunnel>>), ProtoError> {
+    let Some(tunnel_cfg) = tunnel_cfg else {
+        return Ok((Arc::new(SshConnection::connect(dest_cfg).await?), None));
+    };
+    let jump = Arc::new(SshJumpTunnel::connect(tunnel_cfg.clone()).await?);
+    let stream = match jump
+        .open_destination_stream(&dest_cfg.host, dest_cfg.port, tunnel_local_port)
+        .await
+    {
+        Ok(stream) => stream,
+        Err(error) => {
+            let _ = jump.close().await;
+            return Err(error);
+        }
+    };
+    let connection = match SshConnection::connect_over_stream(dest_cfg, stream).await {
+        Ok(connection) => connection,
+        Err(error) => {
+            let _ = jump.close().await;
+            return Err(error);
+        }
+    };
+    Ok((Arc::new(connection), Some(jump)))
+}
+
 impl Drop for SshJumpTunnel {
     fn drop(&mut self) {
         self.stop_watcher();

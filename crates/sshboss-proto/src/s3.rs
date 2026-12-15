@@ -30,7 +30,9 @@ use crate::listing::format_utc_timestamp;
 use crate::proxy::ProxyConfig;
 use crate::ssh::SshConnectConfig;
 use crate::tls::{build_rustls_client_config, TlsSettings};
-use crate::tunnel::{Socks5JumpRelay, SshJumpTunnel};
+use crate::uri::{encode_component, encode_path};
+use crate::xml::escape_text as xml_escape;
+use crate::tunnel::{connect_socks5_jump_relay, Socks5JumpRelay, SshJumpTunnel};
 use crate::webdav::{build_reqwest_proxy, parse_http_date, reject_xxe_declarations};
 use crate::{ProgressCallback, ProtoError, RateLimiter, RemoteSession, TransferRequest};
 
@@ -531,48 +533,11 @@ impl Default for S3ConnectConfig {
 }
 
 fn s3_uri_encode_path(path: &str) -> String {
-    let mut out = String::with_capacity(path.len() + 8);
-    out.push('/');
-    for (i, seg) in path.trim_start_matches('/').split('/').enumerate() {
-        if i > 0 {
-            out.push('/');
-        }
-        for &b in seg.as_bytes() {
-            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-                out.push(b as char);
-            } else {
-                out.push_str(&format!("%{b:02X}"));
-            }
-        }
-    }
-    out
+    encode_path(path)
 }
 
 fn s3_query_encode(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for &b in value.as_bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
-fn xml_escape(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
-            _ => out.push(ch),
-        }
-    }
-    out
+    encode_component(value)
 }
 
 fn parse_s3_error_xml(status: reqwest::StatusCode, body: &str) -> ProtoError {
@@ -618,14 +583,10 @@ impl S3Session {
         tunnel_cfg: Option<&SshConnectConfig>,
         tunnel_local_port: u16,
     ) -> Result<Self, ProtoError> {
-        let mut jump_tunnel = None;
-        let mut socks_relay = None;
-        if let Some(tcfg) = tunnel_cfg {
-            let jump = Arc::new(SshJumpTunnel::connect(tcfg.clone()).await?);
-            let relay = jump.start_socks5_relay(tunnel_local_port).await?;
+        let (jump_tunnel, socks_relay) =
+            connect_socks5_jump_relay(tunnel_cfg, tunnel_local_port).await?;
+        if let Some(relay) = socks_relay.as_ref() {
             cfg.proxy = Some(relay.proxy_config());
-            jump_tunnel = Some(jump);
-            socks_relay = Some(relay);
         }
 
         if cfg.access_key_id.trim().is_empty() || cfg.secret_access_key.is_empty() {

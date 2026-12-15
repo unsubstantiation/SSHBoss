@@ -13,7 +13,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::listing::{civil_from_days, parse_full_time_columns, parse_unix_listing_line};
 use crate::ssh::{SshConnectConfig, SshConnection};
-use crate::tunnel::SshJumpTunnel;
+use crate::tunnel::{connect_ssh_with_optional_jump, SshJumpTunnel};
 use crate::{ProgressCallback, ProtoError, RateLimiter, RemoteSession, TransferRequest};
 
 const SCP_CHUNK_SIZE: usize = 32 * 1024;
@@ -303,29 +303,8 @@ impl ScpSession {
         tunnel_cfg: Option<&SshConnectConfig>,
         tunnel_local_port: u16,
     ) -> Result<Self, ProtoError> {
-        let (ssh, jump_tunnel) = if let Some(tcfg) = tunnel_cfg {
-            let jump = Arc::new(SshJumpTunnel::connect(tcfg.clone()).await?);
-            let stream = match jump
-                .open_destination_stream(&dest_cfg.host, dest_cfg.port, tunnel_local_port)
-                .await
-            {
-                Ok(s) => s,
-                Err(e) => {
-                    let _ = jump.close().await;
-                    return Err(e);
-                }
-            };
-            let conn = match SshConnection::connect_over_stream(dest_cfg, stream).await {
-                Ok(c) => c,
-                Err(e) => {
-                    let _ = jump.close().await;
-                    return Err(e);
-                }
-            };
-            (Arc::new(conn), Some(jump))
-        } else {
-            (Arc::new(SshConnection::connect(dest_cfg).await?), None)
-        };
+        let (ssh, jump_tunnel) =
+            connect_ssh_with_optional_jump(dest_cfg, tunnel_cfg, tunnel_local_port).await?;
         let mut session = match Self::from_ssh_connection(ssh, jump_tunnel.clone()).await {
             Ok(s) => s,
             Err(e) => {

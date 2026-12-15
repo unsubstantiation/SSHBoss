@@ -9,6 +9,7 @@ import {
   downloadBlobBytes,
   readFileAsArrayBuffer as readFileAsArrayBufferImpl,
 } from '../platform/files.js';
+import { thrownMessage } from '../platform/errors.js';
 
 /**
  * Portable encrypted SSH key & session interchange dialog controller.
@@ -93,16 +94,6 @@ export interface KeySessionController {
   setKeyImportSelection(checked: boolean): void;
   keyImportFileChanged(): void;
   scanKeySessionBackup(): Promise<void>;
-}
-
-function formatThrownMessage(err: unknown): string {
-  if (err && typeof err === 'object' && 'message' in err) {
-    const msg = (err as { message?: unknown }).message;
-    if (msg) {
-      return String(msg);
-    }
-  }
-  return String(err);
 }
 
 export function createKeySessionController(deps: KeySessionDeps): KeySessionController {
@@ -330,7 +321,7 @@ export function createKeySessionController(deps: KeySessionDeps): KeySessionCont
       await reviewController().review(base64, password);
       $('keyImportStatus').textContent = t('Choose an action for each included category and resolve each conflict.');
     } catch (e) {
-      $('keyImportStatus').textContent = formatThrownMessage(e);
+      $('keyImportStatus').textContent = thrownMessage(e);
     }
   }
 
@@ -359,7 +350,7 @@ export function createKeySessionController(deps: KeySessionDeps): KeySessionCont
       refreshImportedSite(affectedSessions);
       if ($('sshKeyVaultModal').classList.contains('open')) await refreshSshKeyVaultPicker();
     } catch (e) {
-      $('keyImportStatus').textContent = formatThrownMessage(e);
+      $('keyImportStatus').textContent = thrownMessage(e);
     }
   }
 

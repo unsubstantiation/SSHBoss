@@ -9,6 +9,7 @@
 import { hostDocument } from '../platform/host-deps.js';
 import { activateTabPane, escapeHtml } from '../platform/html.js';
 import { readFileAsText } from '../platform/files.js';
+import { formatUtcTimestamp } from '../platform/format.js';
 
 export interface SiteManagerElementLike {
   value: string;
@@ -781,7 +782,7 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
       const lu = Number(site.last_used) || 0;
       if (lu > 0) {
         $('siteLastUsedHint')!.textContent = t('Last connected: {date}', {
-          date: new Date(lu * 1000).toISOString().slice(0, 19).replace('T', ' '),
+          date: formatUtcTimestamp(lu),
         });
         $('siteLastUsedHint')!.style.display = '';
       } else {

@@ -28,7 +28,7 @@ use crate::listing::{
 use crate::proxy::{connect_tcp_maybe_proxied, ProxyConfig};
 use crate::ssh::SshConnectConfig;
 use crate::tls::{build_rustls_client_config, TlsSettings};
-use crate::tunnel::{Socks5JumpRelay, SshJumpTunnel};
+use crate::tunnel::{connect_socks5_jump_relay, Socks5JumpRelay, SshJumpTunnel};
 use crate::{ProgressCallback, ProtoError, RateLimiter, RemoteSession, TransferRequest};
 
 const FTP_CHUNK_SIZE: usize = 32 * 1024;
@@ -510,14 +510,10 @@ impl FtpSession {
         tunnel_cfg: Option<&SshConnectConfig>,
         tunnel_local_port: u16,
     ) -> Result<Self, ProtoError> {
-        let mut jump_tunnel = None;
-        let mut socks_relay = None;
-        if let Some(tcfg) = tunnel_cfg {
-            let jump = Arc::new(SshJumpTunnel::connect(tcfg.clone()).await?);
-            let relay = jump.start_socks5_relay(tunnel_local_port).await?;
+        let (jump_tunnel, socks_relay) =
+            connect_socks5_jump_relay(tunnel_cfg, tunnel_local_port).await?;
+        if let Some(relay) = socks_relay.as_ref() {
             cfg.proxy = Some(relay.proxy_config());
-            jump_tunnel = Some(jump);
-            socks_relay = Some(relay);
         }
 
         let needs_tls = matches!(cfg.scheme, ProtocolScheme::Ftps | ProtocolScheme::Ftpes);

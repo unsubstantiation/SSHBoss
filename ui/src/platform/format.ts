@@ -47,3 +47,13 @@ export function formatBinaryBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return 'N/A';
   return formatByteCount(bytes, { binary: true });
 }
+
+/** Formats Unix seconds as the UTC timestamp convention used in compact GUI tables. */
+export function formatUtcTimestamp(epochSeconds: unknown): string {
+  if (epochSeconds === null || epochSeconds === undefined || epochSeconds === '') return '';
+  const seconds = Number(epochSeconds);
+  if (!Number.isFinite(seconds)) return '';
+  const date = new Date(seconds * 1000);
+  if (!Number.isFinite(date.getTime())) return '';
+  return date.toISOString().slice(0, 19).replace('T', ' ');
+}
