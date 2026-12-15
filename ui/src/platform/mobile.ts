@@ -1,3 +1,5 @@
+import { setTabButtonActive } from './html.js';
+
 export type MobilePaneId = 'local' | 'remote' | 'queue' | 'terminal';
 
 export interface ExtraKeySpec {
@@ -268,9 +270,7 @@ export class MobileShellController {
     if (!this.bottomNav) return;
     for (const btn of Array.from(this.bottomNav.querySelectorAll('[data-pane]'))) {
       const pane = btn.getAttribute('data-pane');
-      const active = pane === this.activePane;
-      btn.classList.toggle('active', active);
-      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+      setTabButtonActive(btn, pane === this.activePane);
     }
   }
 

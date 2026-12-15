@@ -5,7 +5,13 @@
  * TypeScript bundle (`SSHBossCore`).
  */
 
+import {
+  hostConfirm,
+  hostDocument,
+  type ConfirmDialog,
+} from '../platform/host-deps.js';
 import { escapeHtml } from '../platform/html.js';
+import { sendAcceptingRisks } from '../platform/transfer-risks.js';
 
 export interface SyncOptionElementLike {
   value: string;
@@ -59,7 +65,7 @@ export interface SynchronizationDeps {
   errorMessage(raw: unknown, fallback: string): string;
   apiPost<T = Record<string, unknown>>(path: string, body?: Record<string, unknown>): Promise<T>;
   doc?: Document;
-  confirmDialog?: (message: string) => boolean;
+  confirmDialog?: ConfirmDialog;
 }
 
 interface SyncPreviewResponse {
@@ -71,8 +77,6 @@ interface SyncPreviewResponse {
 interface SyncRunResponse {
   success?: boolean;
   error?: unknown;
-  saf_publication_risk?: boolean;
-  staged_publish_risk?: boolean;
 }
 
 export function createSynchronizationController(deps: SynchronizationDeps) {
@@ -81,9 +85,8 @@ export function createSynchronizationController(deps: SynchronizationDeps) {
     openModal, closeModal, switchTab, refreshQueue,
     toast, errorMessage, apiPost,
   } = deps;
-  const getDoc = (): Document => deps.doc ?? document;
-  const askConfirm = (msg: string): boolean =>
-    deps.confirmDialog ? deps.confirmDialog(msg) : confirm(msg);
+  const getDoc = (): Document => hostDocument(deps.doc);
+  const askConfirm = hostConfirm(deps.confirmDialog);
 
   function openSynchronize(): void {
     // A granted side plans through LocalFs and stages file bytes, so the
@@ -367,17 +370,12 @@ export function createSynchronizationController(deps: SynchronizationDeps) {
       settings.excluded_paths = Array.from(state.syncExcludedPaths);
     }
     if (settings.delete && !askConfirm(t("Delete obsolete files as part of this synchronization?"))) return;
-    let result = await apiPost<SyncRunResponse>('/api/sync/run', settings);
-    if (result && result.saf_publication_risk) {
-      if (!askConfirm(t("Android granted folders cannot guarantee no-overwrite during concurrent changes. Another file may be overwritten, and interruption may leave a partial document. Continue?"))) return;
-      settings.accept_saf_publication_risk = true;
-      result = await apiPost<SyncRunResponse>('/api/sync/run', settings);
-    }
-    if (result && result.staged_publish_risk) {
-      if (!askConfirm(t("Publishing over SFTP, SCP, SSH or FTP replaces existing files through the server's staged mode; another file may be overwritten. Continue?"))) return;
-      settings.accept_staged_publish_risk = true;
-      result = await apiPost<SyncRunResponse>('/api/sync/run', settings);
-    }
+    const riskRun = await sendAcceptingRisks(
+      (approvals) => apiPost<SyncRunResponse>('/api/sync/run', { ...settings, ...approvals }),
+      { risks: ['saf_publication_risk', 'staged_publish_risk'], confirm: askConfirm, t },
+    );
+    if (riskRun.cancelled) return;
+    const result = riskRun.reply;
     if (result.success) {
       closeModal('syncModal');
       switchTab('queue');

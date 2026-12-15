@@ -140,6 +140,10 @@ export interface DesktopCheckResponse {
   checked: boolean;
   via_ssh?: boolean;
   via_tab?: number | null;
+  /** The desktop environment detected on the server (X2Go probes only). */
+  desktop?: string | null;
+  /** Whether the desktop probe ran at all (X2Go probes only). */
+  desktop_checked?: boolean;
   kind: string;
   host: string;
   port: number;
@@ -155,6 +159,7 @@ export interface DesktopCheckResponse {
   reason: string;
   can_install: boolean;
   message?: string;
+  error?: string;
   prompt?: DesktopCheckPrompt;
 }
 

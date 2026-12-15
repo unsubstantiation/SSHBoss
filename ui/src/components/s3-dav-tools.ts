@@ -6,7 +6,13 @@
  * typed TypeScript bundle (`SSHBossCore`).
  */
 
+import {
+  hostConfirm,
+  hostDocument,
+  type ConfirmDialog,
+} from '../platform/host-deps.js';
 import { joinPath } from '../platform/paths.js';
+import { sendAcceptingRisks } from '../platform/transfer-risks.js';
 
 export interface S3DavElementLike {
   value: string;
@@ -52,7 +58,7 @@ export interface S3DavToolsDeps {
   refreshQueue(): unknown;
   loadRemote(path: string): Promise<unknown>;
   doc?: Document;
-  confirmDialog?: (message: string) => boolean;
+  confirmDialog?: ConfirmDialog;
 }
 
 interface S3VersionEntry {
@@ -72,7 +78,6 @@ interface S3VersionsResponse {
 interface S3VersionDownloadResponse {
   success?: boolean;
   error?: unknown;
-  saf_publication_risk?: boolean;
   conflicts?: string[];
 }
 
@@ -139,15 +144,8 @@ export function createS3DavToolsController(deps: S3DavToolsDeps): S3DavToolsCont
     refreshQueue,
     loadRemote,
   } = deps;
-  const doc = (): Document => deps.doc ?? document;
-  const confirmUser = (message: string): boolean => {
-    if (deps.confirmDialog) {
-      return deps.confirmDialog(message);
-    }
-    return typeof window !== 'undefined' && typeof window.confirm === 'function'
-      ? window.confirm(message)
-      : false;
-  };
+  const doc = (): Document => hostDocument(deps.doc);
+  const confirmUser = hostConfirm(deps.confirmDialog);
 
   const davSessionLocks: Record<string, string> = Object.create(null) as Record<string, string>;
 
@@ -311,20 +309,13 @@ export function createS3DavToolsController(deps: S3DavToolsDeps): S3DavToolsCont
     if (targetName) {
       payload.target_name = targetName;
     }
-    let res = await apiPost<S3VersionDownloadResponse>('/api/s3/version-download', payload);
-    if (res && res.saf_publication_risk) {
-      if (
-        !confirmUser(
-          t(
-            'Android granted folders cannot guarantee no-overwrite during concurrent changes. Another file may be overwritten, and interruption may leave a partial document. Continue?',
-          ),
-        )
-      ) {
-        return;
-      }
-      payload.accept_saf_publication_risk = true;
-      res = await apiPost<S3VersionDownloadResponse>('/api/s3/version-download', payload);
-    }
+    const riskRun = await sendAcceptingRisks(
+      (approvals) =>
+        apiPost<S3VersionDownloadResponse>('/api/s3/version-download', { ...payload, ...approvals }),
+      { risks: ['saf_publication_risk'], confirm: confirmUser, t },
+    );
+    if (riskRun.cancelled) return;
+    let res = riskRun.reply;
     if (res && !res.success && Array.isArray(res.conflicts) && res.conflicts.length) {
       const preferences = getPreferences();
       const mustConfirm = !preferences || preferences.confirm_overwrite !== false;

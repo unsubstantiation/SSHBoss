@@ -6,6 +6,14 @@
  * TypeScript bundle (`SSHBossCore`).
  */
 
+import {
+  hostConfirm,
+  hostDocument,
+  hostPrompt,
+  hostWindow,
+  type ConfirmDialog,
+  type PromptDialog,
+} from '../platform/host-deps.js';
 import { encodePath, isSafPath, joinPath, localParentPath, parentPath } from '../platform/paths.js';
 
 export type EditorPaneSide = 'local' | 'remote';
@@ -98,8 +106,8 @@ export interface EditorModalDeps {
   apiPost<T = Record<string, unknown>>(path: string, body?: Record<string, unknown>): Promise<T>;
   win?: Window & { SSHBossEditor?: EditorBundleGlobal };
   doc?: Document;
-  confirmDialog?: (message: string) => boolean;
-  promptDialog?: (message: string, defaultValue?: string) => string | null;
+  confirmDialog?: ConfirmDialog;
+  promptDialog?: PromptDialog;
 }
 
 interface EditorFileInfo {
@@ -156,12 +164,10 @@ export function createEditorModalController(deps: EditorModalDeps) {
     toast, errorMessage, apiGet, apiPost,
   } = deps;
   const getWin = (): Window & { SSHBossEditor?: EditorBundleGlobal } =>
-    deps.win ?? (window as Window & { SSHBossEditor?: EditorBundleGlobal });
-  const getDoc = (): Document => deps.doc ?? document;
-  const askConfirm = (msg: string): boolean =>
-    deps.confirmDialog ? deps.confirmDialog(msg) : confirm(msg);
-  const askPrompt = (msg: string, def?: string): string | null =>
-    deps.promptDialog ? deps.promptDialog(msg, def) : prompt(msg, def);
+    hostWindow<Window & { SSHBossEditor?: EditorBundleGlobal }>(deps.win);
+  const getDoc = (): Document => hostDocument(deps.doc);
+  const askConfirm = hostConfirm(deps.confirmDialog);
+  const askPrompt = hostPrompt(deps.promptDialog);
 
   let externalEditorPollTimer: ReturnType<typeof setInterval> | null = null;
   let editorPollTimer: ReturnType<typeof setInterval> | null = null;

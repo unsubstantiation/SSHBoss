@@ -6,7 +6,15 @@
  * TypeScript bundle (`SSHBossCore`).
  */
 
+import {
+  hostClipboard,
+  hostConfirm,
+  hostDocument,
+  type ClipboardWriterLike,
+  type ConfirmDialog,
+} from '../platform/host-deps.js';
 import { escapeHtml } from '../platform/html.js';
+import { sendAcceptingRisks } from '../platform/transfer-risks.js';
 
 import { isSafPath, localParentPath, parentPath } from '../platform/paths.js';
 
@@ -75,8 +83,8 @@ export interface SearchAndKudDeps {
   errorMessage(raw: unknown, fallback: string): string;
   apiPost<T = Record<string, unknown>>(path: string, body?: Record<string, unknown>): Promise<T>;
   doc?: Document;
-  confirmDialog?: (message: string) => boolean;
-  clipboard?: { writeText(text: string): Promise<void> } | null;
+  confirmDialog?: ConfirmDialog;
+  clipboard?: ClipboardWriterLike | null;
 }
 
 interface SearchApiResponse {
@@ -92,7 +100,6 @@ interface SearchApiResponse {
 interface KeepUpToDateResponse {
   success?: boolean;
   error?: unknown;
-  saf_publication_risk?: boolean;
 }
 
 export function createSearchAndKudController(deps: SearchAndKudDeps) {
@@ -121,14 +128,9 @@ export function createSearchAndKudController(deps: SearchAndKudDeps) {
     apiPost,
   } = deps;
 
-  const doc = deps.doc ?? document;
-  const confirmUser = deps.confirmDialog ?? ((msg: string) => confirm(msg));
-  const getClipboard = () =>
-    deps.clipboard !== undefined
-      ? deps.clipboard
-      : typeof navigator !== 'undefined' && navigator.clipboard
-        ? navigator.clipboard
-        : null;
+  const doc = hostDocument(deps.doc);
+  const confirmUser = hostConfirm(deps.confirmDialog);
+  const getClipboard = (): ClipboardWriterLike | null => hostClipboard(deps.clipboard);
 
   let lastSearchMatches: SearchMatchEntry[] = [];
 
@@ -564,20 +566,13 @@ export function createSearchAndKudController(deps: SearchAndKudDeps) {
     if (delEl && delEl.checked) payload.delete = true;
     const contEl = $('kudContinueOnError');
     if (contEl && contEl.checked) payload.continue_on_error = true;
-    let result = await apiPost<KeepUpToDateResponse>('/api/transfer/keepuptodate', payload);
-    if (result && result.saf_publication_risk) {
-      if (
-        !confirmUser(
-          t(
-            'Android granted folders cannot guarantee no-overwrite during concurrent changes. Another file may be overwritten, and interruption may leave a partial document. Continue?',
-          ),
-        )
-      ) {
-        return;
-      }
-      payload.accept_saf_publication_risk = true;
-      result = await apiPost<KeepUpToDateResponse>('/api/transfer/keepuptodate', payload);
-    }
+    const riskRun = await sendAcceptingRisks(
+      (approvals) =>
+        apiPost<KeepUpToDateResponse>('/api/transfer/keepuptodate', { ...payload, ...approvals }),
+      { risks: ['saf_publication_risk'], confirm: confirmUser, t },
+    );
+    if (riskRun.cancelled) return;
+    const result = riskRun.reply;
     if (!result.success) {
       toast(errorMessage(result.error, t('Cannot start watching the directory.')), true);
       return;

@@ -1,5 +1,9 @@
 import { createPortableBackupImport } from './portable-backup-import.js';
 import {
+  hostDocument,
+  type ConfirmDialog,
+} from '../platform/host-deps.js';
+import {
   base64ToBytes,
   bytesToBase64 as bytesToBase64Impl,
   downloadBlobBytes,
@@ -64,7 +68,7 @@ export interface KeySessionDeps {
   readFileAsArrayBuffer?(file: Blob, errorMessage?: string): Promise<ArrayBuffer>;
   bytesToBase64?(bytes: Uint8Array): string;
   doc?: Document;
-  confirmDialog?: (message: string) => boolean;
+  confirmDialog?: ConfirmDialog;
 }
 
 interface SummarizeSessionsResponse {
@@ -115,7 +119,7 @@ export function createKeySessionController(deps: KeySessionDeps): KeySessionCont
   } = deps;
   const readFileAsArrayBuffer = deps.readFileAsArrayBuffer;
   const bytesToBase64 = deps.bytesToBase64;
-  const doc = (): Document => deps.doc ?? document;
+  const doc = (): Document => hostDocument(deps.doc);
 
   function renderKeySessionRows(
     list: KeySessionElementLike,

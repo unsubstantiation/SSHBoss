@@ -21,7 +21,7 @@
  *    instead of an English fragment.
  */
 
-import { formatBytes } from '../components/monitor.js';
+import { formatBinaryBytes } from './format.js';
 
 /** One row of the transfer queue, as the service reports it. */
 export interface TransferProgressRow {
@@ -65,12 +65,12 @@ export function transferStatusLine(rows: readonly TransferProgressRow[]): string
     parts.push(`${Math.max(0, Math.min(100, Math.round(percent)))}%`);
   }
   if (total > 0) {
-    parts.push(`${formatBytes(done)}/${formatBytes(total)}`);
+    parts.push(`${formatBinaryBytes(done)}/${formatBinaryBytes(total)}`);
   } else if (done > 0) {
-    parts.push(formatBytes(done));
+    parts.push(formatBinaryBytes(done));
   }
   if (Number.isFinite(row.speed_bps) && (row.speed_bps as number) > 0) {
-    parts.push(`${formatBytes(row.speed_bps as number)}/s`);
+    parts.push(`${formatBinaryBytes(row.speed_bps as number)}/s`);
   }
   const behind = active - 1;
   if (behind > 0) parts.push(`+${behind}`);

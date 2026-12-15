@@ -13,6 +13,13 @@ import {
   installerScriptToolbarState,
 } from '../platform/installer-script.js';
 import { copyTextToClipboard } from '../platform/clipboard.js';
+import {
+  hostConfirm,
+  hostDocument,
+  hostWindow,
+  type ConfirmDialog,
+} from '../platform/host-deps.js';
+import type { DesktopCheckResponse } from '../types/api.js';
 
 export interface RemoteDesktopOptionLike {
   value: string;
@@ -112,26 +119,16 @@ export interface RemoteDesktopDeps {
   apiPost<T = Record<string, unknown>>(path: string, body?: Record<string, unknown>): Promise<T>;
   win?: Window & { SSHBossCore?: RemoteDesktopCoreGlobals };
   doc?: Document;
-  confirmDialog?: (message: string) => boolean;
+  confirmDialog?: ConfirmDialog;
 }
 
-interface DesktopCheckData {
-  success?: boolean;
-  error?: string;
-  reason?: string;
-  available?: boolean;
-  checked?: boolean;
-  via_ssh?: boolean;
-  can_install?: boolean;
-  desktop?: string;
-  desktop_checked?: boolean;
-  install_script?: string;
-  default_install_script?: string;
-  is_custom?: boolean;
-  xfce_install_script?: string;
-  default_xfce_install_script?: string;
-  xfce_is_custom?: boolean;
-}
+/**
+ * A desktop-check reply with every field optional: live probes, cached
+ * results and test fixtures all carry partial data. The field set is the
+ * shared `DesktopCheckResponse`, so the controller and the wire type cannot
+ * drift apart.
+ */
+type DesktopCheckData = Partial<DesktopCheckResponse>;
 
 interface LoadedScriptMeta {
   success?: boolean;
@@ -172,10 +169,9 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     toast, errorMessage, apiGet, apiPost,
   } = deps;
   const getWin = (): Window & { SSHBossCore?: RemoteDesktopCoreGlobals } =>
-    deps.win ?? (window as Window & { SSHBossCore?: RemoteDesktopCoreGlobals });
-  const getDoc = (): Document => deps.doc ?? document;
-  const askConfirm = (msg: string): boolean =>
-    deps.confirmDialog ? deps.confirmDialog(msg) : confirm(msg);
+    hostWindow<Window & { SSHBossCore?: RemoteDesktopCoreGlobals }>(deps.win);
+  const getDoc = (): Document => hostDocument(deps.doc);
+  const askConfirm = hostConfirm(deps.confirmDialog);
 
   const SSH_DESKTOP_CARRIER_PROTOCOLS = ['sftp', 'scp', 'ssh', 'x2go'];
 

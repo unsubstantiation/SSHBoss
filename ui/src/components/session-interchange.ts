@@ -7,6 +7,15 @@
  */
 
 import { decodeUtf16Units, readFileTextWithBom } from '../platform/files.js';
+import {
+  hostClipboard,
+  hostConfirm,
+  hostDocument,
+  hostPrompt,
+  type ClipboardWriterLike,
+  type ConfirmDialog,
+  type PromptDialog,
+} from '../platform/host-deps.js';
 
 export interface SessionTabSummary {
   id: number;
@@ -78,9 +87,9 @@ export interface SessionInterchangeDeps {
   apiGet<T = Record<string, unknown>>(path: string): Promise<T>;
   apiPost<T = Record<string, unknown>>(path: string, body?: Record<string, unknown>): Promise<T>;
   doc?: Document;
-  promptDialog?: (message: string, defaultValue?: string) => string | null;
-  confirmDialog?: (message: string) => boolean;
-  clipboard?: { writeText(text: string): Promise<void> } | null;
+  promptDialog?: PromptDialog;
+  confirmDialog?: ConfirmDialog;
+  clipboard?: ClipboardWriterLike | null;
 }
 
 interface SessionUrlApiResponse {
@@ -132,16 +141,10 @@ export function createSessionInterchangeController(deps: SessionInterchangeDeps)
     apiPost,
   } = deps;
 
-  const doc = deps.doc ?? document;
-  const promptUser =
-    deps.promptDialog ?? ((msg: string, def?: string) => (def !== undefined ? prompt(msg, def) : prompt(msg)));
-  const confirmUser = deps.confirmDialog ?? ((msg: string) => confirm(msg));
-  const getClipboard = () =>
-    deps.clipboard !== undefined
-      ? deps.clipboard
-      : typeof navigator !== 'undefined' && navigator.clipboard
-        ? navigator.clipboard
-        : null;
+  const doc = hostDocument(deps.doc);
+  const promptUser = hostPrompt(deps.promptDialog);
+  const confirmUser = hostConfirm(deps.confirmDialog);
+  const getClipboard = (): ClipboardWriterLike | null => hostClipboard(deps.clipboard);
 
   let lastSessionUrlData: SessionUrlApiResponse | null = null;
   let takingLaunchUrl = false;

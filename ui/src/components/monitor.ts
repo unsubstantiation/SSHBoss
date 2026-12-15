@@ -1,5 +1,5 @@
 import type { TransportClient } from '../transport/client.js';
-import { formatByteCount } from '../platform/format.js';
+import { formatBinaryBytes } from '../platform/format.js';
 import type {
   MonitorBuiltinMetric, MonitorCustomMetric, MonitorCustomReading, MonitorGpu, MonitorHostConfig, MonitorHostsResponse,
   MonitorSample, MonitorSampleResponse, MonitorResourceAlerts, MonitorSettingsDocument, MonitorSettingsResponse,
@@ -742,11 +742,11 @@ export class ServerMonitor {
     }
     if (this.enabled(id, 'mem')) {
       metrics.append(this.metric('RAM', snapshot.memory?.percent ?? null, snapshot.memory
-        ? `${formatBytes(snapshot.memory.used_bytes)} / ${formatBytes(snapshot.memory.total_bytes)}` : this.t('Unavailable'), undefined, sparklines.mem));
+        ? `${formatBinaryBytes(snapshot.memory.used_bytes)} / ${formatBinaryBytes(snapshot.memory.total_bytes)}` : this.t('Unavailable'), undefined, sparklines.mem));
     }
     if (this.enabled(id, 'swap')) {
       metrics.append(this.metric('Swap', snapshot.swap?.percent ?? null, snapshot.swap
-        ? `${formatBytes(snapshot.swap.used_bytes)} / ${formatBytes(snapshot.swap.total_bytes)}` : this.t('Unavailable'), undefined, sparklines.swap));
+        ? `${formatBinaryBytes(snapshot.swap.used_bytes)} / ${formatBinaryBytes(snapshot.swap.total_bytes)}` : this.t('Unavailable'), undefined, sparklines.swap));
     }
     if (this.enabled(id, 'disk')) {
       metrics.append(this.metric('Disk', snapshot.disk_max_percent ?? null, snapshot.disks.length ? [...snapshot.disks].sort((a, b) => b.percent - a.percent).slice(0, 2).map(disk => `${disk.mount} · ${disk.percent.toFixed(1)}%`).join(' / ') : this.t('Unavailable'), undefined, sparklines.disk));
@@ -761,9 +761,9 @@ export class ServerMonitor {
       const rxText = network?.rx_rate_text || this.t('N/A');
       const txText = network?.tx_rate_text || this.t('N/A');
       metrics.append(this.scalarMetric('Net in', rxText, sparklines.net_in,
-        network && network.rx_bytes_per_sec === null ? this.t('Waiting for two successful samples; reconnects and counter resets also reset network rates.') : network ? this.t('Total received: {bytes}', { bytes: formatBytes(network.rx_bytes_total) }) : this.t('Network telemetry is unavailable.')));
+        network && network.rx_bytes_per_sec === null ? this.t('Waiting for two successful samples; reconnects and counter resets also reset network rates.') : network ? this.t('Total received: {bytes}', { bytes: formatBinaryBytes(network.rx_bytes_total) }) : this.t('Network telemetry is unavailable.')));
       metrics.append(this.scalarMetric('Net out', txText, sparklines.net_out,
-        network && network.tx_bytes_per_sec === null ? this.t('Waiting for two successful samples; reconnects and counter resets also reset network rates.') : network ? this.t('Total sent: {bytes}', { bytes: formatBytes(network.tx_bytes_total) }) : this.t('Network telemetry is unavailable.')));
+        network && network.tx_bytes_per_sec === null ? this.t('Waiting for two successful samples; reconnects and counter resets also reset network rates.') : network ? this.t('Total sent: {bytes}', { bytes: formatBinaryBytes(network.tx_bytes_total) }) : this.t('Network telemetry is unavailable.')));
     }
     const gpus = snapshot.gpus;
     if (this.enabled(id, 'gpu')) {
@@ -917,7 +917,7 @@ export class ServerMonitor {
       const disks = this.element('section', 'monitor-section');
       disks.append(this.element('h4', '', this.t('Mounted filesystems')));
       for (const disk of snapshot.disks) disks.append(this.metric(disk.mount, disk.percent,
-        `${disk.device} · ${formatBytes(disk.used_bytes)} / ${formatBytes(disk.total_bytes)} · ${formatBytes(disk.available_bytes)} ${this.t('available')}`));
+        `${disk.device} · ${formatBinaryBytes(disk.used_bytes)} / ${formatBinaryBytes(disk.total_bytes)} · ${formatBinaryBytes(disk.available_bytes)} ${this.t('available')}`));
       if (!snapshot.disks.length) disks.append(this.element('p', 'hint', this.t('Disk telemetry is unavailable.')));
       card.append(disks);
     }
@@ -960,7 +960,7 @@ export class ServerMonitor {
     card.append(header);
     card.append(this.metric('GPU', gpu.percent, gpu.driver ? `${this.t('Driver')} ${gpu.driver}` : this.t('Driver unavailable')));
     if (!this.compact) card.append(this.metric('VRAM', gpu.vram_percent ?? null,
-      gpu.memory_used_bytes !== null && gpu.memory_total_bytes !== null ? `${formatBytes(gpu.memory_used_bytes)} / ${formatBytes(gpu.memory_total_bytes)}` : this.t('Unavailable')));
+      gpu.memory_used_bytes !== null && gpu.memory_total_bytes !== null ? `${formatBinaryBytes(gpu.memory_used_bytes)} / ${formatBinaryBytes(gpu.memory_total_bytes)}` : this.t('Unavailable')));
     const temperature = this.element('p', 'monitor-gpu-stat', `${this.t('Temperature')} (${this.t(gpu.temperature_sensor)}): ${gpu.temperature_c === null ? this.t('N/A') : `${gpu.temperature_c.toFixed(1)} °C`}${gpu.temperature_limit_c === null ? '' : ` / ${gpu.temperature_limit_c} °C`}`);
     card.append(temperature);
     const fill = gpu.thermal_fill_percent ?? null;
@@ -1214,12 +1214,3 @@ export class ServerMonitor {
   }
 }
 
-/**
- * Byte counts as one short string. Exported because the terminal's transfer line
- * reports the same numbers the monitor does, and two formatters would eventually
- * disagree about whether a size is "1.5 MiB" or "1.50 MiB".
- */
-export function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return 'N/A';
-  return formatByteCount(bytes, { binary: true });
-}

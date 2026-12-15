@@ -7,6 +7,7 @@
  * TypeScript bundle (`SSHBossCore`).
  */
 
+import { hostDocument, hostWindow } from '../platform/host-deps.js';
 import { nativeInvoker } from '../transport/index.js';
 import { escapeHtml } from '../platform/html.js';
 
@@ -94,8 +95,8 @@ export function createPropertiesAndRemoteOpsController(deps: PropertiesAndRemote
     toast, errorMessage, addClientLog, switchTab, refreshQueue,
     refreshPanes, apiGet, apiPost,
   } = deps;
-  const getDoc = (): Document => deps.doc ?? document;
-  const getWin = (): unknown => deps.win ?? window;
+  const getDoc = (): Document => hostDocument(deps.doc);
+  const getWin = (): unknown => hostWindow<unknown>(deps.win);
 
   function propertyRow(label: string, value: unknown): HTMLTableRowElement {
     const d = getDoc();

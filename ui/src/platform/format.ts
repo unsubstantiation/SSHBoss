@@ -35,3 +35,15 @@ export function formatByteCount(bytes: unknown, options: ByteFormatOptions = {})
     minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: false,
   }) + ' ' + SHORT_UNITS[unit];
 }
+
+/**
+ * Byte counts as one short binary string (`1.5 MiB`, `N/A` when there is no
+ * valid count), the convention the monitor and the terminal's transfer strip
+ * share - two formatters would eventually disagree about "1.5 MiB" versus
+ * "1.50 MiB". Named for its units because the page's `formatBytes` formats
+ * with the viewer's locale instead, and the two are easy to confuse.
+ */
+export function formatBinaryBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return 'N/A';
+  return formatByteCount(bytes, { binary: true });
+}

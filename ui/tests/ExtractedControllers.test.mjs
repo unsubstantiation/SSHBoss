@@ -775,7 +775,7 @@ test('vault stage recovery retains unsafe stages and requires explicit confirmat
   ];
   const controller = createVaultAndBackupController({
     $: id => doc.getElementById(id), doc, t: x => x, state: {},
-    openModal: () => {}, closeModal: () => {}, confirmFn: () => confirmed,
+    openModal: () => {}, closeModal: () => {}, confirmDialog: () => confirmed,
     apiPost: async (path, body) => {
       posts.push({ path, body });
       if (path.endsWith('/inspect')) return { success: true, stages };

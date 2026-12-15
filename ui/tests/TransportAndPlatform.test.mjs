@@ -26,6 +26,7 @@ import {
   normalizeLocale,
   openExternalUri,
   requestSafTree,
+  sendAcceptingRisks,
   shareFiles,
   safLimitationReason,
   sharedFeatureSet,
@@ -676,7 +677,10 @@ test('Built ui/dist/index.html boots inside Tauri IPC mode with zero HTTP calls'
  *
  * Every way a file arrives (a pane transfer, a browser byte drop, a native
  * path drop) goes through `applyDropApprovals`, so the tests load that and the
- * transfer wrapper together instead of a copy that could drift.
+ * transfer wrapper together instead of a copy that could drift. The loop asks
+ * its risk questions through `SSHBossCore.sendAcceptingRisks`; the real shared
+ * helper is bound in as `SSHBossCore` so the extracted page code exercises the
+ * same rule set the controllers use.
  */
 function loadApprovalDecision(apiPost, preferences, confirm, t) {
   const html = fs
@@ -691,8 +695,9 @@ function loadApprovalDecision(apiPost, preferences, confirm, t) {
     'preferences',
     'confirm',
     't',
+    'SSHBossCore',
     `${approvals[0]}\n${pane[0]}; return queueWithOverwriteDecision;`,
-  )(apiPost, preferences, confirm, t);
+  )(apiPost, preferences, confirm, t, { sendAcceptingRisks });
 }
 
 test('overwrite confirmation forwards the original WebDAV conflict ETag', async () => {
@@ -820,7 +825,7 @@ test('remote moves require separate confirmation for non-transactional and direc
     normalizeScriptText: s => s,
     apiGet: async () => ({}),
     apiPost: post,
-    confirmFn: () => { confirmations++; return true; },
+    confirmDialog: () => { confirmations++; return true; },
     initialRemoteTransferState: { tab: 8, names: ['data'], targets: [] },
   });
   await ctrl.runRemoteTransfer(true);
@@ -858,7 +863,7 @@ test('SFTP remote copy requires explicit source-race confirmation', async () => 
       normalizeScriptText: s => s,
       apiGet: async () => ({}),
       apiPost: post,
-      confirmFn: () => { confirmations++; return accepted; },
+      confirmDialog: () => { confirmations++; return accepted; },
       initialRemoteTransferState: { tab: 8, names: ['tree'], targets: [] },
     });
     await ctrl.runRemoteTransfer(false);
@@ -896,7 +901,7 @@ test('WebDAV directory copy requires explicit non-snapshot confirmation', async 
       normalizeScriptText: s => s,
       apiGet: async () => ({}),
       apiPost: post,
-      confirmFn: () => accepted,
+      confirmDialog: () => accepted,
       initialRemoteTransferState: { tab: 8, names: ['tree'], targets: [] },
     });
     await ctrl.runRemoteTransfer(false);

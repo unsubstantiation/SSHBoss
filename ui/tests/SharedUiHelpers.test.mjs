@@ -3,6 +3,7 @@ import test from 'node:test';
 import { JSDOM } from 'jsdom';
 
 import {
+  activateTabPane,
   base64ShellCommand,
   base64ToBytes,
   bytesToBase64,
@@ -15,11 +16,17 @@ import {
   errorMessage,
   formatEntryDate,
   globTokenToRegExp,
+  hostClipboard,
+  hostConfirm,
+  hostDocument,
+  hostPrompt,
+  hostWindow,
   installerScriptToolbarState,
   isBrokenEntry,
   isSymlinkEntry,
   matchesWildcardMask,
   normalizeScriptText,
+  optionalHostDocument,
   readFileAsArrayBuffer,
   readFileAsBase64,
   readFileAsText,
@@ -27,7 +34,9 @@ import {
   readScriptEditorValue,
   readTerminalFontSize,
   saveTerminalFontSize,
+  sendAcceptingRisks,
   sideLabel,
+  transferRiskMessage,
   translateReason,
   utf8ToBase64,
   writeScriptEditorValue,
@@ -400,4 +409,171 @@ test('terminal font store clamps, persists and remembers without storage', () =>
   assert.equal(readTerminalFontSize(noStorageStore, locked, 13), 13);
   assert.equal(saveTerminalFontSize(noStorageStore, 20, locked), 20);
   assert.equal(readTerminalFontSize(noStorageStore, locked, 13), 20);
+});
+
+test('host-deps fallbacks honour injected seams and guard missing globals', async () => {
+  const { JSDOM: JD } = await import('jsdom');
+  const dom = new JD('<!doctype html><body></body>');
+  const globals = ['document', 'window', 'confirm', 'prompt'];
+  const saved = new Map();
+  for (const name of globals) {
+    saved.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    delete globalThis[name];
+  }
+  try {
+    // Document: the injected stub wins; only `undefined`/`null` fall through.
+    const docStub = dom.window.document.implementation.createHTMLDocument('stub');
+    assert.equal(hostDocument(docStub), docStub);
+    assert.equal(optionalHostDocument(undefined), undefined, 'no global document, no throw');
+    assert.equal(optionalHostDocument(null), undefined);
+    globalThis.document = dom.window.document;
+    assert.equal(hostDocument(undefined), dom.window.document);
+    assert.equal(optionalHostDocument(undefined), dom.window.document);
+    delete globalThis.document;
+
+    // Window: same rule, typed per caller.
+    const winStub = { marker: true };
+    assert.equal(hostWindow(winStub), winStub);
+    assert.equal(hostWindow(undefined), undefined, 'no global window, no throw');
+    globalThis.window = dom.window;
+    assert.equal(hostWindow(undefined), dom.window);
+    delete globalThis.window;
+
+    // Confirm: refusing is the answer where no global exists.
+    assert.equal(hostConfirm(undefined)('Continue?'), false, 'no global confirm answers false');
+    assert.equal(hostConfirm(() => true)('Continue?'), true, 'the injected seam wins');
+    let asked = '';
+    globalThis.confirm = (message) => { asked = message; return true; };
+    assert.equal(hostConfirm(undefined)('Continue?'), true);
+    assert.equal(asked, 'Continue?');
+    assert.equal(hostConfirm(() => false)('Continue?'), false, 'the injected seam beats the global');
+    delete globalThis.confirm;
+
+    // Prompt: `null` where absent, and the default is only passed when given.
+    assert.equal(hostPrompt(undefined)('Name?', 'x'), null, 'no global prompt answers null');
+    assert.equal(hostPrompt(() => 'y')('Name?', 'x'), 'y');
+    const calls = [];
+    globalThis.prompt = (...args) => { calls.push(args); return 'z'; };
+    assert.equal(hostPrompt(undefined)('Name?'), 'z');
+    assert.equal(hostPrompt(undefined)('Name?', 'x'), 'z');
+    assert.deepEqual(calls, [['Name?'], ['Name?', 'x']], 'the default is only forwarded when given');
+    delete globalThis.prompt;
+
+    // Clipboard: an injected null means "no clipboard" and is honoured.
+    const writer = { writeText: async () => {} };
+    assert.equal(hostClipboard(writer), writer);
+    assert.equal(hostClipboard(null), null);
+    assert.equal(hostClipboard(undefined), null, 'no navigator.clipboard falls back to null');
+  } finally {
+    for (const name of globals) {
+      delete globalThis[name];
+      const desc = saved.get(name);
+      if (desc) Object.defineProperty(globalThis, name, desc);
+    }
+    dom.window.close();
+  }
+});
+
+test('sendAcceptingRisks asks each risk once and accumulates approvals', async () => {
+  const t = (key) => key;
+
+  // One risk: refusal sends no retry and reports cancellation.
+  {
+    const requests = [];
+    const send = async (approvals) => {
+      requests.push({ ...approvals });
+      return approvals.accept_saf_publication_risk ? { success: true } : { saf_publication_risk: true };
+    };
+    const declined = await sendAcceptingRisks(send, {
+      risks: ['saf_publication_risk'], confirm: () => false, t,
+    });
+    assert.equal(declined.cancelled, true);
+    assert.equal(declined.stopped, false);
+    assert.equal(requests.length, 1, 'a refusal never retries');
+
+    requests.length = 0;
+    const accepted = await sendAcceptingRisks(send, {
+      risks: ['saf_publication_risk'], confirm: () => true, t,
+    });
+    assert.equal(accepted.cancelled, false);
+    assert.equal(accepted.result.success, true);
+    assert.deepEqual(requests, [{}, { accept_saf_publication_risk: true }]);
+  }
+
+  // A retry may reveal the next risk; every request carries the approvals so far.
+  {
+    const requests = [];
+    const send = async (approvals) => {
+      requests.push({ ...approvals });
+      if (!approvals.accept_cross_move_risk) return { cross_move_risk: true };
+      if (!approvals.accept_directory_move_risk) return { directory_move_risk: true };
+      return { success: true };
+    };
+    const prompts = [];
+    const accepted = await sendAcceptingRisks(send, {
+      risks: ['sftp_copy_risk', 'directory_copy_risk', 'cross_move_risk', 'directory_move_risk'],
+      confirm: (message) => { prompts.push(message); return true; },
+      t,
+    });
+    assert.equal(accepted.result.success, true);
+    assert.equal(prompts.length, 2, 'only the raised risks are asked');
+    assert.deepEqual(requests[2], {
+      accept_cross_move_risk: true,
+      accept_directory_move_risk: true,
+    }, 'later retries carry every approval accepted so far');
+  }
+
+  // stopWhen hands control back before any question is asked.
+  {
+    let asked = 0;
+    const stopped = await sendAcceptingRisks(async () => ({ pending_conflict_operation: true, saf_publication_risk: true }), {
+      risks: ['saf_publication_risk'], confirm: () => { asked++; return true; }, t,
+      stopWhen: (result) => Boolean(result.pending_conflict_operation),
+    });
+    assert.equal(stopped.stopped, true);
+    assert.equal(stopped.cancelled, false);
+    assert.equal(asked, 0);
+  }
+
+  // The risk prompts are catalog keys with one canonical spelling each.
+  assert.equal(transferRiskMessage(t, 'directory_copy_risk'),
+    'WebDAV directory copies are not snapshots: concurrent changes can affect the copied tree or redirect writes. Interruptions may leave a partial destination. Continue?');
+  assert.ok(transferRiskMessage(t, 'saf_publication_risk').includes('overwritten'));
+  assert.ok(transferRiskMessage(t, 'best_effort_resume_risk').includes('corrupt'));
+});
+
+test('activateTabPane toggles one button and pane pair per tab', () => {
+  const made = new Map();
+  const find = (id) => {
+    if (!made.has(id)) {
+      const classes = new Map();
+      const attrs = new Map();
+      made.set(id, {
+        classList: { toggle: (name, force) => classes.set(name, force) },
+        setAttribute: (name, value) => attrs.set(name, value),
+        classes,
+        attrs,
+      });
+    }
+    return made.get(id);
+  };
+  activateTabPane(find, {
+    general: ['generalBtn', 'generalPane'],
+    network: ['networkBtn', 'networkPane'],
+  }, 'network');
+  assert.equal(find('networkBtn').classes.get('active'), true);
+  assert.equal(find('networkBtn').attrs.get('aria-selected'), 'true');
+  assert.equal(find('networkPane').classes.get('active'), true);
+  assert.equal(find('generalBtn').classes.get('active'), false);
+  assert.equal(find('generalBtn').attrs.get('aria-selected'), 'false');
+  assert.equal(find('generalPane').classes.get('active'), false);
+
+  // Missing elements are tolerated; the rest still switch.
+  const partial = (id) => (id === 'networkBtn' ? null : find(id));
+  activateTabPane(partial, {
+    general: ['generalBtn', 'generalPane'],
+    network: ['networkBtn', 'networkPane'],
+  }, 'general');
+  assert.equal(find('generalPane').classes.get('active'), true);
+  assert.equal(find('networkPane').classes.get('active'), false);
 });
