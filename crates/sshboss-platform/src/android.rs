@@ -4,16 +4,16 @@
 #[path = "android_host.rs"]
 pub mod host;
 
+#[cfg(not(unix))]
 use std::fs::{File, OpenOptions};
-#[cfg(unix)]
-use std::fs::Permissions;
+#[cfg(not(unix))]
 use std::io::Write;
 // The SAF bridge is compiled on every host so a desktop build can test the
-// `content://` paths; only a real Unix host can enforce POSIX modes, so those
-// calls stay behind `cfg(unix)` and the portable fallbacks take over.
-#[cfg(unix)]
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+// `content://` paths. On Unix hosts its owner-only filesystem mechanics are
+// shared with the Linux backend; portable host-test fallbacks follow below.
+#[cfg(not(unix))]
+use std::path::Path;
+use std::path::PathBuf;
 
 use sshboss_types::{FileEntry, LocalRootEntry};
 
@@ -250,8 +250,16 @@ pub fn list_roots(saf: Option<&dyn SafBridge>) -> Result<Vec<LocalRootEntry>, Pl
 }
 
 #[cfg(unix)]
-pub fn format_permissions(meta: &std::fs::Metadata) -> String {
-    format!("{:04o}", meta.mode() & 0o7777)
+pub use crate::unix_fs::{
+    atomic_replace, create_exclusive_private_file, create_fifo, create_private_file,
+    ensure_private_dir, file_identity, format_permissions, open_private_temp_file,
+    open_regular_file_no_follow, set_mode, sync_directory,
+};
+
+#[cfg(not(unix))]
+fn private_options() -> OpenOptions {
+    // The app-private directory is the guard where POSIX modes do not apply.
+    OpenOptions::new()
 }
 
 #[cfg(not(unix))]
@@ -263,12 +271,6 @@ pub fn format_permissions(meta: &std::fs::Metadata) -> String {
     }
 }
 
-#[cfg(unix)]
-pub fn set_mode(path: &Path, mode: u32) -> Result<(), PlatformError> {
-    std::fs::set_permissions(path, Permissions::from_mode(mode & 0o7777))?;
-    Ok(())
-}
-
 #[cfg(not(unix))]
 pub fn set_mode(path: &Path, mode: u32) -> Result<(), PlatformError> {
     let mut perms = std::fs::metadata(path)?.permissions();
@@ -277,46 +279,22 @@ pub fn set_mode(path: &Path, mode: u32) -> Result<(), PlatformError> {
     Ok(())
 }
 
-#[cfg(unix)]
-pub fn ensure_private_dir(dir: &Path) -> Result<(), PlatformError> {
-    let existed = dir.exists();
-    std::fs::create_dir_all(dir)?;
-    if let Err(err) = std::fs::set_permissions(dir, Permissions::from_mode(0o700)) {
-        if !existed || err.kind() != std::io::ErrorKind::PermissionDenied {
-            return Err(PlatformError::Io(err));
-        }
-    }
-    Ok(())
-}
-
 #[cfg(not(unix))]
 pub fn ensure_private_dir(dir: &Path) -> Result<(), PlatformError> {
     std::fs::create_dir_all(dir)?;
     Ok(())
 }
 
-/// Options for a file only this app may read (`0600`). Elsewhere the app-private
-/// directory is the guard, so the mode request simply does not apply.
-#[cfg_attr(not(unix), allow(unused_mut))]
-fn private_options() -> OpenOptions {
-    let mut options = OpenOptions::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options
-}
-
+#[cfg(not(unix))]
 pub fn open_private_temp_file(path: &Path) -> Result<File, PlatformError> {
-    let file = private_options()
+    Ok(private_options()
         .write(true)
         .create(true)
         .truncate(true)
-        .open(path)?;
-    Ok(file)
+        .open(path)?)
 }
 
+#[cfg(not(unix))]
 pub fn create_exclusive_private_file(path: &Path, content: &[u8]) -> Result<(), PlatformError> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
@@ -339,25 +317,6 @@ pub fn create_exclusive_private_file(path: &Path, content: &[u8]) -> Result<(), 
     Ok(())
 }
 
-/// Android is Unix underneath, but an app may not create a FIFO or a device
-/// node in its own directory, so the `O_NOFOLLOW`/link-count inspection of
-/// `linux.rs` is enough here too.
-#[cfg(unix)]
-pub fn open_regular_file_no_follow(path: &Path) -> Option<File> {
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .ok()?;
-    let metadata = file.metadata().ok()?;
-    if !metadata.is_file() || metadata.nlink() != 1 || metadata.mode() & libc::S_IFMT != libc::S_IFREG {
-        return None;
-    }
-    Some(file)
-}
-
 #[cfg(not(unix))]
 pub fn open_regular_file_no_follow(path: &Path) -> Option<File> {
     // No `O_NOFOLLOW` here, so the link count is checked after the open the way
@@ -367,13 +326,6 @@ pub fn open_regular_file_no_follow(path: &Path) -> Option<File> {
         return None;
     }
     Some(file)
-}
-
-#[cfg(unix)]
-pub fn file_identity(file: &File, pin: bool) -> Option<((u64, u64, u64), Option<File>)> {
-    let kept = if pin { Some(file.try_clone().ok()?) } else { None };
-    let metadata = kept.as_ref().unwrap_or(file).metadata().ok()?;
-    Some(((metadata.dev(), 0, metadata.ino()), kept))
 }
 
 #[cfg(target_os = "windows")]
@@ -386,20 +338,6 @@ pub fn file_identity(_file: &File, _pin: bool) -> Option<((u64, u64, u64), Optio
     None
 }
 
-/// Creates a FIFO (`mkfifo`) so a test can prove a special file is refused.
-#[cfg(unix)]
-pub fn create_fifo(path: &Path) -> Result<(), PlatformError> {
-    use std::os::unix::ffi::OsStrExt;
-    let name = std::ffi::CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| PlatformError::Unsupported("path contains a NUL byte".to_string()))?;
-    // SAFETY: `name` is a NUL-terminated C string and the mode is a plain int.
-    if unsafe { libc::mkfifo(name.as_ptr(), 0o600) } == 0 {
-        Ok(())
-    } else {
-        Err(PlatformError::Io(std::io::Error::last_os_error()))
-    }
-}
-
 #[cfg(not(unix))]
 pub fn create_fifo(_path: &Path) -> Result<(), PlatformError> {
     Err(PlatformError::Unsupported(
@@ -407,7 +345,7 @@ pub fn create_fifo(_path: &Path) -> Result<(), PlatformError> {
     ))
 }
 
-/// Creates a file that only this app may read (`0600`).
+#[cfg(not(unix))]
 pub fn create_private_file(path: &Path) -> Result<File, PlatformError> {
     Ok(private_options()
         .read(true)
@@ -416,11 +354,13 @@ pub fn create_private_file(path: &Path) -> Result<File, PlatformError> {
         .open(path)?)
 }
 
+#[cfg(not(unix))]
 pub fn sync_directory(path: &Path) -> Result<(), PlatformError> {
     File::open(path)?.sync_all()?;
     Ok(())
 }
 
+#[cfg(not(unix))]
 pub fn atomic_replace(temp_path: &Path, target_path: &Path) -> Result<(), PlatformError> {
     std::fs::rename(temp_path, target_path)?;
     Ok(())

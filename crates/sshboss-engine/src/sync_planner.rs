@@ -798,12 +798,13 @@ pub async fn plan_synchronization(
                 let action_and_reason = match opts.mode {
                     SyncMode::Local => {
                         let local_uri = join_saf_rel(&local_root_str, &rel);
-                        let diff = one_way_differs(
+                        let diff = one_way_differs_for(
                             session,
-                            &join_remote_path(remote_root, &rel),
                             &local_root.join(&rel),
+                            &join_remote_path(remote_root, &rel),
                             r,
                             l,
+                            OneWayDirection::Download,
                             opts.criteria,
                             opts.mirror,
                             saf_fs.map(|fs| (fs, local_uri.as_str())),
@@ -813,12 +814,13 @@ pub async fn plan_synchronization(
                     }
                     SyncMode::Remote => {
                         let local_uri = join_saf_rel(&local_root_str, &rel);
-                        let diff = one_way_differs_upload(
+                        let diff = one_way_differs_for(
                             session,
                             &local_root.join(&rel),
                             &join_remote_path(remote_root, &rel),
                             l,
                             r,
+                            OneWayDirection::Upload,
                             opts.criteria,
                             opts.mirror,
                             saf_fs.map(|fs| (fs, local_uri.as_str())),
@@ -935,66 +937,32 @@ pub async fn plan_synchronization(
     Ok(items)
 }
 
-async fn one_way_differs(
-    session: &dyn RemoteSession,
-    remote_path: &str,
-    local_path: &Path,
-    src_remote: &TreeEntry,
-    dst_local: &TreeEntry,
-    criteria: SyncCriteria,
-    mirror: bool,
-    local_saf: Option<(&dyn LocalFs, &str)>,
-) -> Result<Option<String>, String> {
-    if criteria.is_empty() {
-        return Ok(Some("criteria=none".to_string()));
-    }
-    if criteria.time && src_remote.mtime > 0 && dst_local.mtime > 0 {
-        if src_remote.mtime > dst_local.mtime {
-            return Ok(Some("remote is newer".to_string()));
-        }
-        if mirror && src_remote.mtime != dst_local.mtime {
-            return Ok(Some("timestamp differs (-mirror)".to_string()));
-        }
-    }
-    if criteria.size && src_remote.size != dst_local.size {
-        return Ok(Some("size differs".to_string()));
-    }
-    if criteria.checksum {
-        // The bridge carries whole documents, so an over-cap file refuses
-        // the plan on its fresh stat, before the read spends the memory.
-        let local_bytes = match local_saf {
-            Some((fs, uri)) => {
-                let info = fs.stat(uri).map_err(|e| format!("Cannot inspect '{uri}' for checksum: {e}"))?;
-                if info.size > MAX_SAF_DOCUMENT_BYTES {
-                    // Named by what the provider reported: on a provider with
-                    // opaque ids the URI's last segment is a token that appears
-                    // nowhere in the folder the reader is being told about.
-                    let name = sshboss_platform::saf_display_name(&info.name, uri);
-                    return Err(saf_document_too_large(&name, info.size));
-                }
-                fs.read_bytes(uri).map_err(|e| format!("Cannot read '{uri}' for checksum: {e}"))?
-            }
-            None => std::fs::read(local_path)
-                .map_err(|e| format!("Cannot read '{}' for checksum: {e}", local_path.display()))?,
-        };
-        let local_hex = sha256_hex(&local_bytes);
-        let remote_hex = session
-            .checksum("sha-256", remote_path)
-            .await
-            .map_err(|e| format!("Cannot hash remote '{remote_path}': {e}"))?;
-        if !local_hex.eq_ignore_ascii_case(&remote_hex) {
-            return Ok(Some("contents differ".to_string()));
-        }
-    }
-    Ok(None)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OneWayDirection {
+    Download,
+    Upload,
 }
 
-async fn one_way_differs_upload(
+impl OneWayDirection {
+    fn newer_reason(self) -> &'static str {
+        match self {
+            Self::Download => "remote is newer",
+            Self::Upload => "local is newer",
+        }
+    }
+}
+
+/// Shared one-way difference check. `source`/`destination` describe the copy
+/// direction; local and remote paths always keep their natural identity for
+/// the checksum read, so both directions exercise the same SAF and digest
+/// logic and can only differ in their timestamp verdict.
+async fn one_way_differs_for(
     session: &dyn RemoteSession,
     local_path: &Path,
     remote_path: &str,
-    src_local: &TreeEntry,
-    dst_remote: &TreeEntry,
+    source: &TreeEntry,
+    destination: &TreeEntry,
+    direction: OneWayDirection,
     criteria: SyncCriteria,
     mirror: bool,
     local_saf: Option<(&dyn LocalFs, &str)>,
@@ -1002,15 +970,15 @@ async fn one_way_differs_upload(
     if criteria.is_empty() {
         return Ok(Some("criteria=none".to_string()));
     }
-    if criteria.time && src_local.mtime > 0 && dst_remote.mtime > 0 {
-        if src_local.mtime > dst_remote.mtime {
-            return Ok(Some("local is newer".to_string()));
+    if criteria.time && source.mtime > 0 && destination.mtime > 0 {
+        if source.mtime > destination.mtime {
+            return Ok(Some(direction.newer_reason().to_string()));
         }
-        if mirror && src_local.mtime != dst_remote.mtime {
+        if mirror && source.mtime != destination.mtime {
             return Ok(Some("timestamp differs (-mirror)".to_string()));
         }
     }
-    if criteria.size && src_local.size != dst_remote.size {
+    if criteria.size && source.size != destination.size {
         return Ok(Some("size differs".to_string()));
     }
     if criteria.checksum {

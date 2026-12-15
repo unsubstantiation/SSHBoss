@@ -5,10 +5,10 @@
 //! a 16-byte salt and a 12-byte nonce. The complete header is authenticated.
 //! The build name is informational: readers do not compare it with their own.
 
-use aes_gcm::aead::{Aead, KeyInit, Payload};
-use aes_gcm::Aes256Gcm;
-use argon2::{Algorithm, Argon2, Params, Version};
 use rand::TryRng;
+use sshboss_crypto::kdf_aead::{
+    aes256gcm_open, aes256gcm_seal, argon2id_key_32, Argon2idParams,
+};
 use zeroize::Zeroizing;
 
 pub const BUILD_NAME_LEN: usize = 19;
@@ -31,12 +31,8 @@ pub fn has_header(bytes: &[u8]) -> bool {
 
 fn key(password: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>, String> {
     sshboss_platform::password_policy::validate_new_password(password).map_err(str::to_string)?;
-    let params = Params::new(64 * 1024, 3, 1, Some(32)).map_err(|e| e.to_string())?;
-    let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
-    let mut key = Zeroizing::new([0u8; 32]);
-    argon.hash_password_into(password.as_bytes(), salt, &mut *key)
-        .map_err(|_| "Cannot derive backup key".to_string())?;
-    Ok(key)
+    argon2id_key_32(password.as_bytes(), salt, Argon2idParams::SSHBOSS_V1)
+        .map_err(|_| "Cannot derive backup key".to_string())
 }
 
 /// Encrypt a payload with fresh randomness and the exporting build name.
@@ -53,13 +49,12 @@ fn seal_with_build_name(plaintext: &[u8], password: &str, max_plaintext: usize, 
     rand::rngs::SysRng.try_fill_bytes(&mut salt).map_err(|e| format!("Secure randomness unavailable: {e}"))?;
     rand::rngs::SysRng.try_fill_bytes(&mut nonce).map_err(|e| format!("Secure randomness unavailable: {e}"))?;
     let key = key(password, &salt)?;
-    let cipher = Aes256Gcm::new_from_slice(&*key).map_err(|_| "Invalid backup key")?;
     let mut header = Vec::with_capacity(HEADER_LEN);
     header.extend_from_slice(build_name.as_bytes());
     header.extend_from_slice(&salt);
     header.extend_from_slice(&nonce);
-    let ciphertext = cipher.encrypt(nonce.as_slice().try_into().expect("nonce length"),
-        Payload { msg: plaintext, aad: &header }).map_err(|_| "Could not encrypt backup".to_string())?;
+    let ciphertext = aes256gcm_seal(&key, &nonce, plaintext, &header)
+        .map_err(|_| "Could not encrypt backup".to_string())?;
     header.extend_from_slice(&ciphertext);
     Ok(header)
 }
@@ -74,11 +69,9 @@ pub fn open(bytes: &[u8], password: &str, max_plaintext: usize) -> Result<Zeroiz
     let salt = &bytes[BUILD_NAME_LEN..BUILD_NAME_LEN + SALT_LEN];
     let nonce = &bytes[BUILD_NAME_LEN + SALT_LEN..HEADER_LEN];
     let key = key(password, salt)?;
-    let cipher = Aes256Gcm::new_from_slice(&*key).map_err(|_| "Invalid backup key")?;
-    let decrypted = cipher.decrypt(nonce.try_into().expect("nonce length"),
-        Payload { msg: &bytes[HEADER_LEN..], aad: &bytes[..HEADER_LEN] })
-        .map_err(|_| "Wrong backup password or corrupted backup".to_string())?;
-    Ok(Zeroizing::new(decrypted))
+    let nonce: &[u8; NONCE_LEN] = nonce.try_into().expect("nonce length");
+    aes256gcm_open(&key, nonce, &bytes[HEADER_LEN..], &bytes[..HEADER_LEN])
+        .map_err(|_| "Wrong backup password or corrupted backup".to_string())
 }
 
 #[cfg(test)]

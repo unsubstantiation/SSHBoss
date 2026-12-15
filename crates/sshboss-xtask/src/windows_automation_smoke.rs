@@ -87,9 +87,7 @@ fn seed_webdav_file(port: u16, path: &str, body: &[u8]) -> Result<(), String> {
 }
 
 fn escape_github_workflow_error(msg: &str) -> String {
-    msg.replace('%', "%25")
-        .replace('\r', "%0D")
-        .replace('\n', "%0A")
+    crate::smoke_support::escape_github_workflow_command(msg)
 }
 
 pub fn format_reply(status: u16, payload_text: &str) -> String {

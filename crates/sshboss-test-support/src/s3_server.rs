@@ -18,7 +18,7 @@ use regex::Regex;
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 use subtle::ConstantTimeEq as _;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 use tokio_rustls::TlsAcceptor;
 
@@ -275,11 +275,6 @@ pub struct S3TestServer {
 
 impl S3TestServer {
     pub async fn start(cfg: S3ServerConfig) -> Self {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .expect("build S3TestServer runtime");
         let pki = generate_test_tls_pki(0x11);
         let acceptor = TlsAcceptor::from(Arc::clone(&pki.server_config));
         let bind_port = cfg.port;
@@ -287,33 +282,20 @@ impl S3TestServer {
             store: Mutex::new(S3Store::new(&cfg)),
             cfg,
         });
-        let loop_shared = Arc::clone(&shared);
-        let (ready_tx, ready_rx) = oneshot::channel();
-        let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
-        rt.spawn(async move {
-            let listener = TcpListener::bind(("127.0.0.1", bind_port))
-                .await
-                .expect("bind S3TestServer");
-            let port = listener.local_addr().expect("s3 local_addr").port();
-            let _ = ready_tx.send(port);
-            loop {
-                tokio::select! {
-                    _ = &mut shutdown_rx => break,
-                    accepted = listener.accept() => {
-                        let Ok((tcp, _)) = accepted else { break; };
-                        let _ = tcp.set_nodelay(true);
-                        let acc = acceptor.clone();
-                        let conn_shared = Arc::clone(&loop_shared);
-                        tokio::spawn(async move {
-                            if let Ok(tls) = acc.accept(tcp).await {
-                                serve_s3_conn(tls, conn_shared).await;
-                            }
-                        });
+        let (port, shutdown_tx, rt) = crate::spawn_loopback_server(
+            "S3TestServer",
+            bind_port,
+            Arc::clone(&shared),
+            move |tcp, shared| {
+                let acceptor = acceptor.clone();
+                async move {
+                    if let Ok(tls) = acceptor.accept(tcp).await {
+                        serve_s3_conn(tls, shared).await;
                     }
                 }
-            }
-        });
-        let port = ready_rx.await.expect("S3TestServer ready");
+            },
+        )
+        .await;
         Self {
             port,
             ca_cert_pem: pki.ca_cert_pem,
@@ -332,9 +314,7 @@ impl S3TestServer {
     }
 
     pub fn write_ca_cert(&self, dir: &Path) -> PathBuf {
-        let path = dir.join("s3-test-ca.pem");
-        std::fs::write(&path, &self.ca_cert_pem).expect("write S3 test CA PEM");
-        path
+        crate::http1::write_ca_cert_pem(dir, "s3-test-ca.pem", &self.ca_cert_pem)
     }
 
     pub fn state(&self) -> Value {

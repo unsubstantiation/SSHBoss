@@ -947,8 +947,7 @@ fn finish_unqueued_drop_with(path: &Path, reply: ApiReply, remove: impl FnOnce(&
 }
 
 fn editor_strong_etag(tag: &str) -> bool {
-    tag.starts_with('"') && tag.ends_with('"') && tag.len() >= 2
-        && !tag[1..tag.len()-1].contains('"') && !tag.chars().any(char::is_control)
+    sshboss_proto::valid_strong_etag(tag)
 }
 
 fn editor_conditional_protocol(session: &dyn sshboss_proto::RemoteSession) -> bool {
@@ -1002,10 +1001,7 @@ fn resolve_contained(base: &str, name: &str) -> Result<String, String> {
     if is_saf_path(base) {
         let base = base.trim_end_matches('/');
         sshboss_platform::parse_saf_document_uri(base).map_err(|error| error.to_string())?;
-        return Ok(format!(
-            "{base}/document/{}",
-            sshboss_platform::encode_saf_segment(name)
-        ));
+        return Ok(sshboss_platform::append_saf_child_uri(base, name));
     }
     if base.is_empty() || !Path::new(base).is_absolute() { return Err("The local directory of this panel is not set.".to_string()); }
     let base_path = Path::new(base);

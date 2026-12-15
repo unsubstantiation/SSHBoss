@@ -7,10 +7,10 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use aes_gcm::aead::{Aead, KeyInit, Payload};
-use aes_gcm::Aes256Gcm;
-use argon2::{Algorithm, Argon2, Params, Version};
 use rand::Rng;
+use sshboss_crypto::kdf_aead::{
+    aes256gcm_open, aes256gcm_seal, argon2id_key_32, Argon2idParams,
+};
 use zeroize::Zeroizing;
 
 use crate::android::KeystoreBridge;
@@ -185,8 +185,7 @@ impl crate::ServiceSecretVault for PasswordSecretVault {
 pub fn seal_blob_with_master_key(plaintext: &[u8], master: &[u8; 32]) -> Result<Vec<u8>, PlatformError> {
     let mut nonce = [0u8; NONCE_LEN];
     rand::rng().fill_bytes(&mut nonce);
-    let cipher = Aes256Gcm::new_from_slice(master).map_err(|_| vault_error("Invalid local vault key"))?;
-    let ciphertext = cipher.encrypt(nonce.as_slice().try_into().expect("AES-GCM nonce length"), Payload { msg: plaintext, aad: BLOB_MAGIC })
+    let ciphertext = aes256gcm_seal(master, &nonce, plaintext, BLOB_MAGIC)
         .map_err(|_| vault_error("Could not encrypt local vault data"))?;
     let mut output = Vec::with_capacity(BLOB_MAGIC.len() + nonce.len() + ciphertext.len());
     output.extend_from_slice(BLOB_MAGIC);
@@ -203,11 +202,11 @@ pub fn open_blob_with_master_key(encrypted: &[u8], master: &[u8; 32]) -> Result<
     }
     let nonce_start = BLOB_MAGIC.len();
     let ciphertext_start = nonce_start + NONCE_LEN;
-    let cipher = Aes256Gcm::new_from_slice(master).map_err(|_| vault_error("Invalid local vault key"))?;
-    let plaintext = cipher.decrypt((&encrypted[nonce_start..ciphertext_start]).try_into().expect("AES-GCM nonce length"),
-        Payload { msg: &encrypted[ciphertext_start..], aad: BLOB_MAGIC })
-        .map_err(|_| vault_error("Could not decrypt local vault data"))?;
-    Ok(Zeroizing::new(plaintext))
+    let nonce: &[u8; NONCE_LEN] = (&encrypted[nonce_start..ciphertext_start])
+        .try_into()
+        .expect("AES-GCM nonce length");
+    aes256gcm_open(master, nonce, &encrypted[ciphertext_start..], BLOB_MAGIC)
+        .map_err(|_| vault_error("Could not decrypt local vault data"))
 }
 
 fn validate_password(password: &str) -> Result<(), PlatformError> {
@@ -217,11 +216,13 @@ fn validate_password(password: &str) -> Result<(), PlatformError> {
 }
 
 fn derive_wrapping_key(password: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>, PlatformError> {
-    let params = Params::new(ARGON_MEMORY_KIB, ARGON_ITERATIONS, 1, Some(32)).map_err(|_| vault_error("Invalid password KDF parameters"))?;
-    let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
-    let mut key = Zeroizing::new([0u8; 32]);
-    argon.hash_password_into(password.as_bytes(), salt, &mut *key).map_err(|_| vault_error("Could not derive vault key"))?;
-    Ok(key)
+    let params = Argon2idParams {
+        memory_kib: ARGON_MEMORY_KIB,
+        iterations: ARGON_ITERATIONS,
+        lanes: 1,
+    };
+    argon2id_key_32(password.as_bytes(), salt, params)
+        .map_err(|_| vault_error("Could not derive vault key"))
 }
 
 fn wrap_master_key(master: &[u8; MASTER_KEY_LEN], password: &str) -> Result<Vec<u8>, PlatformError> {
@@ -230,8 +231,7 @@ fn wrap_master_key(master: &[u8; MASTER_KEY_LEN], password: &str) -> Result<Vec<
     rand::rng().fill_bytes(&mut salt);
     rand::rng().fill_bytes(&mut nonce);
     let wrapping_key = derive_wrapping_key(password, &salt)?;
-    let cipher = Aes256Gcm::new_from_slice(&wrapping_key[..]).map_err(|_| vault_error("Invalid vault wrapping key"))?;
-    let encrypted = cipher.encrypt(nonce.as_slice().try_into().expect("AES-GCM nonce length"), Payload { msg: master, aad: WRAP_MAGIC })
+    let encrypted = aes256gcm_seal(&wrapping_key, &nonce, master, WRAP_MAGIC)
         .map_err(|_| vault_error("Could not protect vault master key"))?;
     let mut output = Vec::with_capacity(WRAP_MAGIC.len() + SALT_LEN + NONCE_LEN + encrypted.len());
     output.extend_from_slice(WRAP_MAGIC);
@@ -248,10 +248,11 @@ fn unwrap_master_key(bytes: &[u8], password: &str) -> Result<Zeroizing<[u8; MAST
     let nonce_start = salt_start + SALT_LEN;
     let ciphertext_start = nonce_start + NONCE_LEN;
     let wrapping_key = derive_wrapping_key(password, &bytes[salt_start..nonce_start])?;
-    let cipher = Aes256Gcm::new_from_slice(&wrapping_key[..]).map_err(|_| vault_error("Invalid vault wrapping key"))?;
-    let plaintext = Zeroizing::new(cipher.decrypt((&bytes[nonce_start..ciphertext_start]).try_into().expect("AES-GCM nonce length"),
-        Payload { msg: &bytes[ciphertext_start..], aad: WRAP_MAGIC })
-        .map_err(|_| vault_error("Incorrect vault password or damaged vault"))?);
+    let nonce: &[u8; NONCE_LEN] = (&bytes[nonce_start..ciphertext_start])
+        .try_into()
+        .expect("AES-GCM nonce length");
+    let plaintext = aes256gcm_open(&wrapping_key, nonce, &bytes[ciphertext_start..], WRAP_MAGIC)
+        .map_err(|_| vault_error("Incorrect vault password or damaged vault"))?;
     if plaintext.len() != MASTER_KEY_LEN { return Err(vault_error("Invalid unwrapped vault key length")); }
     let mut master = Zeroizing::new([0u8; MASTER_KEY_LEN]);
     master.copy_from_slice(&plaintext);
@@ -265,6 +266,8 @@ fn vault_error(message: &str) -> PlatformError { PlatformError::SecretVault(mess
 mod tests {
     use super::*;
     use crate::NativeSecretVault;
+    use aes_gcm::aead::{Aead, KeyInit, Payload};
+    use aes_gcm::Aes256Gcm;
 
     #[test]
     fn new_password_floor_preserves_legacy_unlock() {

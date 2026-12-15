@@ -3,6 +3,7 @@ import { DesktopInput, type DesktopInputEvent } from './desktop-input.js';
 import { decodeBoundedBase64 } from './files.js';
 import { KDRIVE_MAX_FRAME_BYTES } from './frame-limits.js';
 import { KDriveFramePipeline, type KDriveDecodedImage, type KDriveFrame, type KDriveRegion } from './kdrive-frame-pipeline.js';
+import { enqueueSerializedOperation, type SerializedQueueState } from './serialized-operation.js';
 
 export interface KDriveCursorPayload {
   serial: number;
@@ -167,8 +168,10 @@ export class KDriveViewerSession {
   private activeSelection: number | null = null;
   private closed = false;
   private chain: Promise<void> = Promise.resolve();
-  private inputChain: Promise<void> = Promise.resolve();
-  private pendingInputs = 0;
+  private readonly inputQueue: SerializedQueueState = {
+    chain: Promise.resolve(),
+    pending: 0,
+  };
   private pendingMessages = 0;
   private pendingBytes = 0;
   private cancelMainRequest: ((error: Error) => void) | null = null;
@@ -186,21 +189,13 @@ export class KDriveViewerSession {
   public get element(): HTMLCanvasElement { return this.renderer.element; }
 
   private enqueueTransport(op: () => Promise<void>): Promise<void> {
-    if (this.closed) return Promise.reject(new Error('KDrive viewer is closed.'));
-    if (this.pendingInputs >= MAX_PENDING_INPUTS) {
-      this.fail();
-      return Promise.reject(new Error('KDrive input queue limit exceeded.'));
-    }
-    this.pendingInputs++;
-    const next = this.inputChain.then(async () => {
-      if (this.closed) throw new Error('KDrive viewer is closed.');
-      await op();
-    }).catch(err => {
-      if (!this.closed) this.fail();
-      throw err;
-    }).finally(() => { this.pendingInputs--; });
-    this.inputChain = next.catch(() => {});
-    return next;
+    return enqueueSerializedOperation(this.inputQueue, op, {
+      limit: MAX_PENDING_INPUTS,
+      closedMessage: 'KDrive viewer is closed.',
+      limitMessage: 'KDrive input queue limit exceeded.',
+      isClosed: () => this.closed,
+      onError: () => this.fail(),
+    });
   }
 
   public resize(width: number, height: number): Promise<void> {

@@ -171,9 +171,18 @@ pub async fn download_bounded(session: &dyn RemoteSession, path: &str, limit: us
     download_bounded_counted(session, path, limit).await.0
 }
 
-fn safe_search_entry_name(name: &str) -> bool {
-    !name.is_empty() && name != "." && name != ".."
-        && !name.contains(['/', '\\']) && !name.chars().any(char::is_control)
+/// Remote-listing component policy shared by search and recursive delete.
+///
+/// This intentionally differs from the strict local/destination
+/// [`sshboss_engine::transfer::safe_tree_name`] policy: a server-provided
+/// remote name may legally contain `:`. It also differs from the trimming GUI
+/// `validate_leaf_name` helper and from Android's display-name policy.
+pub(crate) fn is_remote_listing_component(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains(['/', '\\'])
+        && !name.chars().any(char::is_control)
 }
 
 /// Reads a text file locally for the Commander editor, enforcing `MAX_GUI_EDIT_BYTES`
@@ -631,7 +640,7 @@ async fn search_remote_walk(
         if entry.name == "." || entry.name == ".." {
             continue;
         }
-        if !safe_search_entry_name(&entry.name) {
+        if !is_remote_listing_component(&entry.name) {
             stats.skipped += 1;
             continue;
         }
@@ -989,7 +998,7 @@ fn search_saf_walk(
         if entry.name == "." || entry.name == ".." {
             continue;
         }
-        if !safe_search_entry_name(&entry.name) {
+        if !is_remote_listing_component(&entry.name) {
             stats.skipped += 1;
             continue;
         }
@@ -1001,11 +1010,7 @@ fn search_saf_walk(
             stats.skipped += 1;
             continue;
         }
-        let full_uri = format!(
-            "{}/document/{}",
-            dir_uri.trim_end_matches('/'),
-            sshboss_platform::encode_saf_segment(&entry.name)
-        );
+        let full_uri = sshboss_platform::append_saf_child_uri(dir_uri, &entry.name);
         let rel_path = if rel_prefix.is_empty() {
             entry.name.clone()
         } else {

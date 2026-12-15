@@ -802,7 +802,7 @@ impl CommanderService {
                         Err(error) => return api_error(400, error.to_string()),
                     }
                 } else { None };
-                if let Some(tag) = tag.filter(|tag| tag.starts_with('"') && tag.ends_with('"') && tag.len() >= 2 && !tag[1..tag.len()-1].contains('"') && !tag.chars().any(char::is_control)) {
+                if let Some(tag) = tag.filter(|tag| sshboss_proto::valid_strong_etag(tag)) {
                     conflict_versions.insert(name.to_string(), json!(tag));
                 }
             }
@@ -859,7 +859,7 @@ impl CommanderService {
                 match sess.scheme() {
                     sshboss_types::ProtocolScheme::S3 => {
                         let tag = match sess.s3_get_etag(&other).await {
-                            Ok(Some(tag)) if tag.starts_with('"') && tag.ends_with('"') && tag.len() >= 2 && !tag[1..tag.len()-1].contains('"') && !tag.chars().any(char::is_control) => tag,
+                            Ok(Some(tag)) if sshboss_proto::valid_strong_etag(&tag) => tag,
                             Ok(_) => return api_error(400, "S3 moves and verified resume require a strong source ETag."),
                             Err(error) => return api_error(400, error.to_string()),
                         };
@@ -870,7 +870,7 @@ impl CommanderService {
                     | sshboss_types::ProtocolScheme::Webdav
                     | sshboss_types::ProtocolScheme::Webdavs => {
                         let tag = match sess.dav_get_etag(&other).await.map(|(tag, missing)| if missing { None } else { tag }) {
-                            Ok(Some(tag)) if tag.starts_with('"') && tag.ends_with('"') && tag.len() >= 2 && !tag[1..tag.len()-1].contains('"') && !tag.chars().any(char::is_control) => tag,
+                            Ok(Some(tag)) if sshboss_proto::valid_strong_etag(&tag) => tag,
                             Ok(_) => return api_error(400, "WebDAV moves and verified resume require a strong source ETag."),
                             Err(error) => return api_error(400, error.to_string()),
                         };
@@ -894,7 +894,7 @@ impl CommanderService {
             if allow_overwrite && (is_dav_upload || is_s3_upload) {
                 let tag = body.get("conflict_versions").and_then(|v| v.get(name)).and_then(Value::as_str);
                 match tag {
-                    Some(tag) if tag.starts_with('"') && tag.ends_with('"') && tag.len() >= 2 && !tag[1..tag.len()-1].contains('"') && !tag.chars().any(char::is_control) => flags.overwrite_etag = Some(tag.to_string()),
+                    Some(tag) if sshboss_proto::valid_strong_etag(tag) => flags.overwrite_etag = Some(tag.to_string()),
                     _ => return api_error(400, "Overwrite requires the strong ETag returned with the original conflict."),
                 }
             }

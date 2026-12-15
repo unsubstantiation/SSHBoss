@@ -65,13 +65,7 @@ pub fn scanned_files(root: &Path) -> Vec<PathBuf> {
 }
 
 pub fn is_fixture(path: &Path, root: &Path) -> bool {
-    let Ok(rel) = path.strip_prefix(root) else {
-        return false;
-    };
-    rel.components().any(|c| {
-        let s = c.as_os_str().to_string_lossy();
-        FIXTURE_DIRECTORIES.contains(&s.as_ref())
-    })
+    crate::smoke_support::relative_path_has_component(path, root, FIXTURE_DIRECTORIES)
 }
 
 pub fn rule_scope(scope: &str, path: &Path, root: &Path) -> bool {

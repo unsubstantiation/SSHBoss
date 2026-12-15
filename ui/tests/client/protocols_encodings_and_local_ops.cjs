@@ -961,7 +961,7 @@ module.exports = async function runSuite(ctx) {
     window.setPaneFilter('local', '*.rs');
     const filteredWildcard = Array.from(doc.querySelectorAll('#localFileList tr')).map(r => r.dataset.name);
     check('setPaneFilter supports wildcard masks in the pane quick filter',
-      JSON.stringify(filteredWildcard) === JSON.stringify(['zeta.rs']));
+      JSON.stringify(filteredWildcard) === JSON.stringify(['docs', 'zeta.rs']));
     window.setPaneFilter('local', '');
     window.eval('state.local.sortKey = null; state.local.sortDir = "asc"; renderPane("local");');
 

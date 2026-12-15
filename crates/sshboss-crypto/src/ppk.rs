@@ -496,24 +496,55 @@ fn left_pad_scalar(be_bytes: &[u8], target_len: usize) -> Option<Zeroizing<Vec<u
     Some(padded)
 }
 
-/// Validates mathematical consistency of `ppk` + decrypted `plain` and builds
-/// the inner keypair payload of an `openssh-key-v1` private section.
-fn build_validated_openssh_keypair_payload(
-    ppk: &ParsedPpk,
-    plain: &[u8],
-) -> Result<Zeroizing<Vec<u8>>, PpkError> {
+/// One fully validated PPK key. Parsing and cryptographic consistency checks
+/// happen exactly once; the OpenSSH and PKCS#8 serializers consume this enum
+/// rather than reparsing public/private blobs.
+enum ValidatedPpkKey {
+    Ed25519 {
+        public_key: Vec<u8>,
+        seed: Zeroizing<[u8; 32]>,
+        comment: String,
+    },
+    Rsa {
+        e: Vec<u8>,
+        n: Vec<u8>,
+        d: Zeroizing<Vec<u8>>,
+        p: Zeroizing<Vec<u8>>,
+        q: Zeroizing<Vec<u8>>,
+        iqmp: Zeroizing<Vec<u8>>,
+        comment: String,
+    },
+    Dsa {
+        p: Vec<u8>,
+        q: Vec<u8>,
+        g: Vec<u8>,
+        y: Vec<u8>,
+        x: Zeroizing<Vec<u8>>,
+        comment: String,
+    },
+    Ecdsa {
+        algorithm: String,
+        curve: String,
+        curve_bytes: Vec<u8>,
+        point: Vec<u8>,
+        scalar: Zeroizing<Vec<u8>>,
+        comment: String,
+    },
+}
+
+/// Validates mathematical consistency of `ppk` + decrypted `plain` once.
+/// Output-format code below is pure serialization of this validated value.
+fn validate_ppk_key(ppk: &ParsedPpk, plain: &[u8]) -> Result<ValidatedPpkKey, PpkError> {
     let mut pub_pos = 0usize;
-    let alg_bytes = get_ssh_bytes(&ppk.public_blob, &mut pub_pos)
-        .ok_or(PpkError::InvalidKeyComponents)?;
+    let alg_bytes =
+        get_ssh_bytes(&ppk.public_blob, &mut pub_pos).ok_or(PpkError::InvalidKeyComponents)?;
     if alg_bytes != ppk.algorithm.as_bytes() {
         return Err(PpkError::InvalidKeyComponents);
     }
 
     let mut priv_pos = 0usize;
-    let mut payload = Zeroizing::new(Vec::new());
-    let cleaned_comment = clean_comment(&ppk.comment);
-
-    match ppk.algorithm.as_str() {
+    let comment = clean_comment(&ppk.comment);
+    let key = match ppk.algorithm.as_str() {
         "ssh-ed25519" => {
             let pub_key = get_ssh_bytes(&ppk.public_blob, &mut pub_pos)
                 .ok_or(PpkError::InvalidKeyComponents)?;
@@ -540,15 +571,11 @@ fn build_validated_openssh_keypair_payload(
             if !bool::from(derived_pub.ct_eq(pub_key)) {
                 return Err(PpkError::InvalidKeyComponents);
             }
-
-            let mut seed_and_pub = Zeroizing::new(Vec::with_capacity(64));
-            seed_and_pub.extend_from_slice(seed_arr);
-            seed_and_pub.extend_from_slice(pub_key);
-
-            put_ssh_bytes(&mut payload, b"ssh-ed25519");
-            put_ssh_bytes(&mut payload, pub_key);
-            put_ssh_bytes(&mut payload, &seed_and_pub);
-            put_ssh_bytes(&mut payload, cleaned_comment.as_bytes());
+            ValidatedPpkKey::Ed25519 {
+                public_key: pub_key.to_vec(),
+                seed: Zeroizing::new(*seed_arr),
+                comment,
+            }
         }
         "ssh-rsa" => {
             let e_bytes = get_non_negative_mpint(&ppk.public_blob, &mut pub_pos)
@@ -588,14 +615,15 @@ fn build_validated_openssh_keypair_payload(
                 return Err(PpkError::InvalidKeyComponents);
             }
 
-            put_ssh_bytes(&mut payload, b"ssh-rsa");
-            put_mpint_positive(&mut payload, n_bytes);
-            put_mpint_positive(&mut payload, e_bytes);
-            put_mpint_positive(&mut payload, d_bytes);
-            put_mpint_positive(&mut payload, iqmp_bytes);
-            put_mpint_positive(&mut payload, p_bytes);
-            put_mpint_positive(&mut payload, q_bytes);
-            put_ssh_bytes(&mut payload, cleaned_comment.as_bytes());
+            ValidatedPpkKey::Rsa {
+                e: e_bytes.to_vec(),
+                n: n_bytes.to_vec(),
+                d: Zeroizing::new(d_bytes.to_vec()),
+                p: Zeroizing::new(p_bytes.to_vec()),
+                q: Zeroizing::new(q_bytes.to_vec()),
+                iqmp: Zeroizing::new(iqmp_bytes.to_vec()),
+                comment,
+            }
         }
         "ssh-dss" => {
             let p_bytes = get_non_negative_mpint(&ppk.public_blob, &mut pub_pos)
@@ -622,18 +650,24 @@ fn build_validated_openssh_keypair_payload(
             let x = BigUint::from_bytes_be(x_bytes);
             let one = BigUint::from(1u32);
             let zero = BigUint::from(0u32);
-            if p <= one || q <= one || x == zero || x >= q || ((&p - &one) % &q) != zero || g.modpow(&x, &p) != y
+            if p <= one
+                || q <= one
+                || x == zero
+                || x >= q
+                || ((&p - &one) % &q) != zero
+                || g.modpow(&x, &p) != y
             {
                 return Err(PpkError::InvalidKeyComponents);
             }
 
-            put_ssh_bytes(&mut payload, b"ssh-dss");
-            put_mpint_positive(&mut payload, p_bytes);
-            put_mpint_positive(&mut payload, q_bytes);
-            put_mpint_positive(&mut payload, g_bytes);
-            put_mpint_positive(&mut payload, y_bytes);
-            put_mpint_positive(&mut payload, x_bytes);
-            put_ssh_bytes(&mut payload, cleaned_comment.as_bytes());
+            ValidatedPpkKey::Dsa {
+                p: p_bytes.to_vec(),
+                q: q_bytes.to_vec(),
+                g: g_bytes.to_vec(),
+                y: y_bytes.to_vec(),
+                x: Zeroizing::new(x_bytes.to_vec()),
+                comment,
+            }
         }
         alg if alg.starts_with("ecdsa-sha2-") => {
             let curve_bytes = get_ssh_bytes(&ppk.public_blob, &mut pub_pos)
@@ -643,8 +677,8 @@ fn build_validated_openssh_keypair_payload(
             if pub_pos != ppk.public_blob.len() {
                 return Err(PpkError::InvalidKeyComponents);
             }
-            let curve = std::str::from_utf8(curve_bytes)
-                .map_err(|_| PpkError::InvalidKeyComponents)?;
+            let curve =
+                std::str::from_utf8(curve_bytes).map_err(|_| PpkError::InvalidKeyComponents)?;
             if alg != format!("ecdsa-sha2-{curve}") {
                 return Err(PpkError::InvalidKeyComponents);
             }
@@ -676,15 +710,90 @@ fn build_validated_openssh_keypair_payload(
                 return Err(PpkError::InvalidKeyComponents);
             }
 
-            put_ssh_bytes(&mut payload, alg.as_bytes());
-            put_ssh_bytes(&mut payload, curve_bytes);
-            put_ssh_bytes(&mut payload, point_bytes);
-            put_mpint_positive(&mut payload, scalar_be);
-            put_ssh_bytes(&mut payload, cleaned_comment.as_bytes());
+            ValidatedPpkKey::Ecdsa {
+                algorithm: alg.to_string(),
+                curve: curve.to_string(),
+                curve_bytes: curve_bytes.to_vec(),
+                point: point_bytes.to_vec(),
+                scalar: Zeroizing::new(scalar_be.to_vec()),
+                comment,
+            }
         }
         other => return Err(PpkError::UnsupportedAlgorithm(other.to_string())),
-    }
+    };
+    Ok(key)
+}
 
+/// Builds the inner keypair payload of an `openssh-key-v1` private section.
+fn build_validated_openssh_keypair_payload(
+    ppk: &ParsedPpk,
+    plain: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, PpkError> {
+    let mut payload = Zeroizing::new(Vec::new());
+    match validate_ppk_key(ppk, plain)? {
+        ValidatedPpkKey::Ed25519 {
+            public_key,
+            seed,
+            comment,
+        } => {
+            let mut seed_and_pub = Zeroizing::new(Vec::with_capacity(64));
+            seed_and_pub.extend_from_slice(&*seed);
+            seed_and_pub.extend_from_slice(&public_key);
+
+            put_ssh_bytes(&mut payload, b"ssh-ed25519");
+            put_ssh_bytes(&mut payload, &public_key);
+            put_ssh_bytes(&mut payload, &seed_and_pub);
+            put_ssh_bytes(&mut payload, comment.as_bytes());
+        }
+        ValidatedPpkKey::Rsa {
+            e,
+            n,
+            d,
+            p,
+            q,
+            iqmp,
+            comment,
+        } => {
+            put_ssh_bytes(&mut payload, b"ssh-rsa");
+            put_mpint_positive(&mut payload, &n);
+            put_mpint_positive(&mut payload, &e);
+            put_mpint_positive(&mut payload, &d);
+            put_mpint_positive(&mut payload, &iqmp);
+            put_mpint_positive(&mut payload, &p);
+            put_mpint_positive(&mut payload, &q);
+            put_ssh_bytes(&mut payload, comment.as_bytes());
+        }
+        ValidatedPpkKey::Dsa {
+            p,
+            q,
+            g,
+            y,
+            x,
+            comment,
+        } => {
+            put_ssh_bytes(&mut payload, b"ssh-dss");
+            put_mpint_positive(&mut payload, &p);
+            put_mpint_positive(&mut payload, &q);
+            put_mpint_positive(&mut payload, &g);
+            put_mpint_positive(&mut payload, &y);
+            put_mpint_positive(&mut payload, &x);
+            put_ssh_bytes(&mut payload, comment.as_bytes());
+        }
+        ValidatedPpkKey::Ecdsa {
+            algorithm,
+            curve_bytes,
+            point,
+            scalar,
+            comment,
+            ..
+        } => {
+            put_ssh_bytes(&mut payload, algorithm.as_bytes());
+            put_ssh_bytes(&mut payload, &curve_bytes);
+            put_ssh_bytes(&mut payload, &point);
+            put_mpint_positive(&mut payload, &scalar);
+            put_ssh_bytes(&mut payload, comment.as_bytes());
+        }
+    }
     Ok(payload)
 }
 
@@ -692,7 +801,7 @@ fn build_validated_openssh_keypair_payload(
 pub fn ppk_authorized_keys_line(ppk_text: &str, passphrase: &str) -> Result<String, PpkError> {
     let ppk = parse_ppk_str(ppk_text)?;
     let plain = decrypt_and_verify_ppk(&ppk, passphrase)?;
-    let _ = build_validated_openssh_keypair_payload(&ppk, &plain)?;
+    let _ = validate_ppk_key(&ppk, &plain)?;
 
     let mut line = format!("{} {}", ppk.algorithm, BASE64.encode(&ppk.public_blob));
     let comment = clean_comment(&ppk.comment);
@@ -827,6 +936,30 @@ fn der_int_u32(val: u32) -> Vec<u8> {
     der_int_be(&val.to_be_bytes())
 }
 
+fn aes_cbc_decrypt_blocks<C>(key: &[u8], iv: &[u8; 16], ciphertext: &[u8]) -> Zeroizing<Vec<u8>>
+where
+    C: BlockCipherDecrypt<BlockSize = aes::cipher::consts::U16> + KeyInit,
+{
+    let cipher = C::new_from_slice(key).expect("valid AES key length");
+    let mut plain = Zeroizing::new(vec![0u8; ciphertext.len()]);
+    let mut prev = *iv;
+    for (cipher_block, plain_block) in ciphertext
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .zip(plain.as_chunks_mut::<16>().0.iter_mut())
+    {
+        let mut block = Array::from(*cipher_block);
+        cipher.decrypt_block(&mut block);
+        for ((dst, &byte), &iv_byte) in plain_block.iter_mut().zip(block.iter()).zip(prev.iter()) {
+            *dst = byte ^ iv_byte;
+        }
+        prev = *cipher_block;
+        block.zeroize();
+    }
+    plain
+}
+
 fn aes256_cbc_encrypt_pkcs7(key: &[u8; 32], iv: &[u8; 16], plain: &[u8]) -> Vec<u8> {
     let cipher = Aes256::new_from_slice(key).expect("32-byte AES-256 key");
     let pad_len = 16 - (plain.len() % 16);
@@ -877,45 +1010,35 @@ pub fn ppk_to_pkcs8_pem(
 ) -> Result<Zeroizing<String>, PpkError> {
     let ppk = parse_ppk_str(ppk_text)?;
     let plain = decrypt_and_verify_ppk(&ppk, input_passphrase)?;
-    // Reuse full cryptographic keypair consistency checks first
-    let _ = build_validated_openssh_keypair_payload(&ppk, &plain)?;
+    let validated = validate_ppk_key(&ppk, &plain)?;
 
-    let mut pub_pos = 0usize;
-    let _ = get_ssh_bytes(&ppk.public_blob, &mut pub_pos).ok_or(PpkError::InvalidKeyComponents)?;
-    let mut priv_pos = 0usize;
-
-    let pkcs8_der: Zeroizing<Vec<u8>> = match ppk.algorithm.as_str() {
-        "ssh-rsa" => {
-            let e_bytes = get_non_negative_mpint(&ppk.public_blob, &mut pub_pos)
-                .ok_or(PpkError::InvalidKeyComponents)?;
-            let n_bytes = get_non_negative_mpint(&ppk.public_blob, &mut pub_pos)
-                .ok_or(PpkError::InvalidKeyComponents)?;
-            let d_bytes =
-                get_non_negative_mpint(&plain, &mut priv_pos).ok_or(PpkError::InvalidKeyComponents)?;
-            let p_bytes =
-                get_non_negative_mpint(&plain, &mut priv_pos).ok_or(PpkError::InvalidKeyComponents)?;
-            let q_bytes =
-                get_non_negative_mpint(&plain, &mut priv_pos).ok_or(PpkError::InvalidKeyComponents)?;
-            let iqmp_bytes =
-                get_non_negative_mpint(&plain, &mut priv_pos).ok_or(PpkError::InvalidKeyComponents)?;
-
+    let pkcs8_der: Zeroizing<Vec<u8>> = match validated {
+        ValidatedPpkKey::Rsa {
+            e,
+            n,
+            d,
+            p,
+            q,
+            iqmp,
+            ..
+        } => {
             let one = BigUint::from(1u32);
-            let d = BigUint::from_bytes_be(d_bytes);
-            let p = BigUint::from_bytes_be(p_bytes);
-            let q = BigUint::from_bytes_be(q_bytes);
-            let dmp1 = (&d % (&p - &one)).to_bytes_be();
-            let dmq1 = (&d % (&q - &one)).to_bytes_be();
+            let d_int = BigUint::from_bytes_be(&d);
+            let p_int = BigUint::from_bytes_be(&p);
+            let q_int = BigUint::from_bytes_be(&q);
+            let dmp1 = (&d_int % (&p_int - &one)).to_bytes_be();
+            let dmq1 = (&d_int % (&q_int - &one)).to_bytes_be();
 
             let mut rsa_seq = Vec::new();
             rsa_seq.extend_from_slice(&der_int_u32(0));
-            rsa_seq.extend_from_slice(&der_int_be(n_bytes));
-            rsa_seq.extend_from_slice(&der_int_be(e_bytes));
-            rsa_seq.extend_from_slice(&der_int_be(d_bytes));
-            rsa_seq.extend_from_slice(&der_int_be(p_bytes));
-            rsa_seq.extend_from_slice(&der_int_be(q_bytes));
+            rsa_seq.extend_from_slice(&der_int_be(&n));
+            rsa_seq.extend_from_slice(&der_int_be(&e));
+            rsa_seq.extend_from_slice(&der_int_be(&d));
+            rsa_seq.extend_from_slice(&der_int_be(&p));
+            rsa_seq.extend_from_slice(&der_int_be(&q));
             rsa_seq.extend_from_slice(&der_int_be(&dmp1));
             rsa_seq.extend_from_slice(&der_int_be(&dmq1));
-            rsa_seq.extend_from_slice(&der_int_be(iqmp_bytes));
+            rsa_seq.extend_from_slice(&der_int_be(&iqmp));
             let rsa_der = Zeroizing::new(der_tlv(0x30, &rsa_seq));
             rsa_seq.zeroize();
 
@@ -929,19 +1052,8 @@ pub fn ppk_to_pkcs8_pem(
             pki.zeroize();
             out
         }
-        "ssh-ed25519" => {
-            let pub_key = get_ssh_bytes(&ppk.public_blob, &mut pub_pos)
-                .ok_or(PpkError::InvalidKeyComponents)?;
-            let raw_secret =
-                get_ssh_bytes(&plain, &mut priv_pos).ok_or(PpkError::InvalidKeyComponents)?;
-            let seed_slice: &[u8] = if raw_secret.len() == 33 && raw_secret[0] == 0 {
-                &raw_secret[1..]
-            } else if raw_secret.len() == 64 && bool::from(raw_secret[32..].ct_eq(pub_key)) {
-                &raw_secret[..32]
-            } else {
-                raw_secret
-            };
-            let curve_priv = Zeroizing::new(der_tlv(0x04, seed_slice));
+        ValidatedPpkKey::Ed25519 { seed, .. } => {
+            let curve_priv = Zeroizing::new(der_tlv(0x04, &*seed));
             let alg_id = der_tlv(0x06, &[0x2b, 0x65, 0x70]);
             let mut pki = Vec::new();
             pki.extend_from_slice(&der_int_u32(0));
@@ -951,27 +1063,24 @@ pub fn ppk_to_pkcs8_pem(
             pki.zeroize();
             out
         }
-        alg if alg.starts_with("ecdsa-sha2-") => {
-            let curve_bytes = get_ssh_bytes(&ppk.public_blob, &mut pub_pos)
-                .ok_or(PpkError::InvalidKeyComponents)?;
-            let point_bytes = get_ssh_bytes(&ppk.public_blob, &mut pub_pos)
-                .ok_or(PpkError::InvalidKeyComponents)?;
-            let scalar_be =
-                get_non_negative_mpint(&plain, &mut priv_pos).ok_or(PpkError::InvalidKeyComponents)?;
-            let curve = std::str::from_utf8(curve_bytes)
-                .map_err(|_| PpkError::InvalidKeyComponents)?;
-            let (scalar_len, curve_oid): (usize, &[u8]) = match curve {
+        ValidatedPpkKey::Ecdsa {
+            curve,
+            point,
+            scalar,
+            ..
+        } => {
+            let (scalar_len, curve_oid): (usize, &[u8]) = match curve.as_str() {
                 "nistp256" => (32, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07]),
                 "nistp384" => (48, &[0x2b, 0x81, 0x04, 0x00, 0x22]),
                 "nistp521" => (66, &[0x2b, 0x81, 0x04, 0x00, 0x23]),
                 _ => return Err(PpkError::UnsupportedAlgorithm(ppk.algorithm.clone())),
             };
             let padded_scalar =
-                left_pad_scalar(scalar_be, scalar_len).ok_or(PpkError::InvalidKeyComponents)?;
+                left_pad_scalar(&scalar, scalar_len).ok_or(PpkError::InvalidKeyComponents)?;
 
-            let mut bit_str_body = Vec::with_capacity(1 + point_bytes.len());
+            let mut bit_str_body = Vec::with_capacity(1 + point.len());
             bit_str_body.push(0x00);
-            bit_str_body.extend_from_slice(point_bytes);
+            bit_str_body.extend_from_slice(&point);
             let pub_bit_str = der_tlv(0x03, &bit_str_body);
 
             let mut ec_seq = Vec::new();
@@ -991,27 +1100,16 @@ pub fn ppk_to_pkcs8_pem(
             pki.zeroize();
             out
         }
-        "ssh-dss" => {
-            let p_bytes = get_non_negative_mpint(&ppk.public_blob, &mut pub_pos)
-                .ok_or(PpkError::InvalidKeyComponents)?;
-            let q_bytes = get_non_negative_mpint(&ppk.public_blob, &mut pub_pos)
-                .ok_or(PpkError::InvalidKeyComponents)?;
-            let g_bytes = get_non_negative_mpint(&ppk.public_blob, &mut pub_pos)
-                .ok_or(PpkError::InvalidKeyComponents)?;
-            let _y_bytes = get_non_negative_mpint(&ppk.public_blob, &mut pub_pos)
-                .ok_or(PpkError::InvalidKeyComponents)?;
-            let x_bytes =
-                get_non_negative_mpint(&plain, &mut priv_pos).ok_or(PpkError::InvalidKeyComponents)?;
-
+        ValidatedPpkKey::Dsa { p, q, g, x, .. } => {
             let mut dsa_params = Vec::new();
-            dsa_params.extend_from_slice(&der_int_be(p_bytes));
-            dsa_params.extend_from_slice(&der_int_be(q_bytes));
-            dsa_params.extend_from_slice(&der_int_be(g_bytes));
+            dsa_params.extend_from_slice(&der_int_be(&p));
+            dsa_params.extend_from_slice(&der_int_be(&q));
+            dsa_params.extend_from_slice(&der_int_be(&g));
 
             let mut alg_id = der_tlv(0x06, &[0x2a, 0x86, 0x48, 0xce, 0x38, 0x04, 0x01]);
             alg_id.extend_from_slice(&der_tlv(0x30, &dsa_params));
 
-            let x_der = Zeroizing::new(der_int_be(x_bytes));
+            let x_der = Zeroizing::new(der_int_be(&x));
             let mut pki = Vec::new();
             pki.extend_from_slice(&der_int_u32(0));
             pki.extend_from_slice(&der_tlv(0x30, &alg_id));
@@ -1020,7 +1118,6 @@ pub fn ppk_to_pkcs8_pem(
             pki.zeroize();
             out
         }
-        other => return Err(PpkError::UnsupportedAlgorithm(other.to_string())),
     };
 
     let Some(pw) = output_passphrase.filter(|s| !s.is_empty()) else {
@@ -1166,57 +1263,26 @@ pub fn decrypt_legacy_encrypted_pem(
         ));
     }
 
-    let mut plain = Zeroizing::new(vec![0u8; ciphertext.len()]);
-    match dek_cipher.as_str() {
+    let plain = match dek_cipher.as_str() {
         "AES-128-CBC" => {
             let key = evp_bytes_to_key_md5(passphrase.as_bytes(), &salt8, 16);
-            let cipher = Aes128::new_from_slice(&key).expect("16-byte key");
-            let mut prev = iv;
-            for (c_blk, p_blk) in ciphertext
-                .as_chunks::<16>()
-                .0
-                .iter()
-                .zip(plain.as_chunks_mut::<16>().0.iter_mut())
-            {
-                let mut blk = Array::from(*c_blk);
-                cipher.decrypt_block(&mut blk);
-                for ((dst, &b), &iv_b) in p_blk.iter_mut().zip(blk.iter()).zip(prev.iter()) {
-                    *dst = b ^ iv_b;
-                }
-                prev = *c_blk;
-                blk.zeroize();
-            }
+            aes_cbc_decrypt_blocks::<Aes128>(&key, &iv, &ciphertext)
         }
         "AES-192-CBC" => {
             let key = evp_bytes_to_key_md5(passphrase.as_bytes(), &salt8, 24);
-            let cipher = Aes192::new_from_slice(&key).expect("24-byte key");
-            let mut prev = iv;
-            for (c_blk, p_blk) in ciphertext
-                .as_chunks::<16>()
-                .0
-                .iter()
-                .zip(plain.as_chunks_mut::<16>().0.iter_mut())
-            {
-                let mut blk = Array::from(*c_blk);
-                cipher.decrypt_block(&mut blk);
-                for ((dst, &b), &iv_b) in p_blk.iter_mut().zip(blk.iter()).zip(prev.iter()) {
-                    *dst = b ^ iv_b;
-                }
-                prev = *c_blk;
-                blk.zeroize();
-            }
+            aes_cbc_decrypt_blocks::<Aes192>(&key, &iv, &ciphertext)
         }
         "AES-256-CBC" => {
             let key = evp_bytes_to_key_md5(passphrase.as_bytes(), &salt8, 32);
             let aes_key: &[u8; 32] = (&key[..32]).try_into().expect("32-byte key");
-            plain = aes256_cbc_decrypt_nopad(aes_key, &iv, &ciphertext)?;
+            aes256_cbc_decrypt_nopad(aes_key, &iv, &ciphertext)?
         }
         other => {
             return Err(PpkError::UnsupportedAlgorithm(format!(
                 "Unsupported PEM DEK-Info cipher: {other}"
             )));
         }
-    }
+    };
 
     let pad_len = *plain.last().unwrap_or(&0) as usize;
     if pad_len == 0 || pad_len > 16 || pad_len > plain.len() {

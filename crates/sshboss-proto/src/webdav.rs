@@ -1228,11 +1228,6 @@ fn parse_propfind_multistatus(xml: &str) -> Result<Vec<DavParsedResponse>, Proto
     Ok(results)
 }
 
-fn valid_strong_etag(tag: &str) -> bool {
-    tag.len() >= 2 && tag.starts_with('"') && tag.ends_with('"')
-        && !tag[1..tag.len()-1].contains('"') && !tag.chars().any(char::is_control)
-}
-
 impl WebDavSession {
     async fn download_inner(
         &self,
@@ -1245,7 +1240,7 @@ impl WebDavSession {
         let client = if etag.is_some() { &self.no_redirect_client } else { &self.client };
         let mut req = self.apply_auth(client.get(self.url_for(remote_path, false)));
         if let Some(tag) = etag {
-            if !valid_strong_etag(tag) { return Err(ProtoError::Transport("Conditional download requires a strong ETag.".to_string())); }
+            if !crate::valid_strong_etag(tag) { return Err(ProtoError::Transport("Conditional download requires a strong ETag.".to_string())); }
             req = req.header("If-Match", tag);
         }
         if opts.resume_offset > 0 {
@@ -1646,7 +1641,7 @@ impl RemoteSession for WebDavSession {
         prefix: &mut (dyn AsyncRead + Unpin + Send), version_id: Option<&str>, speed_kbytes_per_sec: u32,
     ) -> Result<(), ProtoError> {
         if version_id.is_some() { return Err(ProtoError::Transport("Version-specific prefix verification is unsupported for WebDAV.".to_string())); }
-        if !valid_strong_etag(etag) || prefix_len == 0 || prefix_len > total_len {
+        if !crate::valid_strong_etag(etag) || prefix_len == 0 || prefix_len > total_len {
             return Err(ProtoError::Transport("Invalid verified-resume prefix or ETag.".to_string()));
         }
         let mut response = self.apply_auth(self.no_redirect_client.get(self.url_for(remote_path, false)))
@@ -1679,7 +1674,7 @@ impl RemoteSession for WebDavSession {
     }
 
     async fn dav_move_if_match(&self, from: &str, to: &str, etag: &str, is_dir: bool) -> Result<(), ProtoError> {
-        if !valid_strong_etag(etag) { return Err(ProtoError::Transport("Conditional MOVE requires a strong ETag.".to_string())); }
+        if !crate::valid_strong_etag(etag) { return Err(ProtoError::Transport("Conditional MOVE requires a strong ETag.".to_string())); }
         let method = Method::from_bytes(b"MOVE").map_err(|e| ProtoError::Transport(format!("Invalid MOVE method: {e}")))?;
         let response = self.apply_auth(self.no_redirect_client.request(method, self.url_for(from, is_dir)))
             .header("Destination", self.url_for(to, is_dir)).header("Overwrite", "F").header("If-Match", etag)
@@ -1691,7 +1686,7 @@ impl RemoteSession for WebDavSession {
     }
 
     async fn remove_if_match(&self, remote_path: &str, etag: &str) -> Result<(), ProtoError> {
-        if !valid_strong_etag(etag) { return Err(ProtoError::Transport("Conditional delete requires a strong ETag.".to_string())); }
+        if !crate::valid_strong_etag(etag) { return Err(ProtoError::Transport("Conditional delete requires a strong ETag.".to_string())); }
         let response = self.apply_auth(self.no_redirect_client.delete(self.url_for(remote_path, false)))
             .header("If-Match", etag).send().await
             .map_err(|e| ProtoError::Transport(format!("Conditional WebDAV DELETE failed: {}", format_reqwest_err(&e))))?;
@@ -1726,7 +1721,7 @@ impl RemoteSession for WebDavSession {
         progress: Option<&ProgressCallback>,
     ) -> Result<u64, ProtoError> {
         // If-Match requires a strong entity tag, not a wildcard or weak tag.
-        if !etag.starts_with('"') || !etag.ends_with('"') || etag.len() < 2 || etag[1..etag.len()-1].contains('"') || etag.chars().any(char::is_control) {
+        if !crate::valid_strong_etag(etag) {
             return Err(ProtoError::Transport("A strong WebDAV ETag is required for overwrite.".to_string()));
         }
         if let Some(bytes) = self.try_locked_upload(remote_path, opts.clone(), source, total_size, progress, Some(etag)).await? {

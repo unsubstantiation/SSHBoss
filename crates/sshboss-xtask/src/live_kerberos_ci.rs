@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use sshboss_platform::harness_os::send_unix_signal;
 use sshboss_platform::terminal::set_local_permissions;
 
-use crate::smoke_support::tail_lines;
+use crate::smoke_support::{run_checked_captured, tail_lines};
 
 pub const PRIMARY_REALM: &str = "SSHBOSS.TEST";
 pub const PARTNER_REALM: &str = "PARTNER.TEST";
@@ -203,19 +203,22 @@ fn run_checked_with_env(
     args: &[&str],
     envs: &BTreeMap<&str, String>,
 ) -> Result<(), String> {
-    let out = Command::new(program)
-        .args(args)
-        .envs(envs)
-        .output()
-        .map_err(|e| format!("spawn {program} {args:?}: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "{program} {args:?} exited {}: {}{}",
-            out.status.code().unwrap_or(1),
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        ));
-    }
+    run_checked_captured(
+        program,
+        args,
+        |command| {
+            command.envs(envs);
+        },
+        |error| format!("spawn {program} {args:?}: {error}"),
+        |out| {
+            format!(
+                "{program} {args:?} exited {}: {}{}",
+                out.status.code().unwrap_or(1),
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            )
+        },
+    )?;
     Ok(())
 }
 

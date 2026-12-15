@@ -21,7 +21,7 @@ mod smoke_impl {
         enter_verified_path, focused_location_entry, location_diagnostics, select_existing_file,
         wait_for_location, ChooserNode,
     };
-    use crate::smoke_support::create_temp_dir;
+    use crate::smoke_support::{create_temp_dir, run_checked_captured};
 
     fn prefix_chars(s: &str, max_chars: usize) -> &str {
         match s.char_indices().nth(max_chars) {
@@ -103,18 +103,20 @@ mod smoke_impl {
     }
 
     fn run_checked(program: &str, args: &[&str]) -> Result<(), String> {
-        let out = Command::new(program)
-            .args(args)
-            .output()
-            .map_err(|e| format!("failed to spawn {program} {args:?}: {e}"))?;
-        if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            return Err(format!(
-                "{program} {args:?} exited with {}: {}",
-                out.status,
-                stderr.trim()
-            ));
-        }
+        run_checked_captured(
+            program,
+            args,
+            |_| {},
+            |error| format!("failed to spawn {program} {args:?}: {error}"),
+            |out| {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                format!(
+                    "{program} {args:?} exited with {}: {}",
+                    out.status,
+                    stderr.trim()
+                )
+            },
+        )?;
         Ok(())
     }
 

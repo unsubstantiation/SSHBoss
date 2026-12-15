@@ -188,26 +188,7 @@ pub fn run_prepare_android_sdk(args: &[String]) -> Result<(), String> {
 }
 
 fn walk_matching_files(root: &Path, predicate: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
-    fn visit(dir: &Path, pred: &dyn Fn(&Path) -> bool, out: &mut Vec<PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-        paths.sort();
-        for p in paths {
-            if p.is_dir() {
-                visit(&p, pred, out);
-            } else if p.is_file() && pred(&p) {
-                out.push(p);
-            }
-        }
-    }
-    let mut out = Vec::new();
-    if root.is_dir() {
-        visit(root, predicate, &mut out);
-    }
-    out.sort();
-    out
+    crate::smoke_support::walk_files_where(root, |_| true, predicate)
 }
 
 fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {

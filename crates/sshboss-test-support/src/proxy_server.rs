@@ -16,7 +16,7 @@ use std::time::Duration;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 use tokio::sync::{oneshot, Notify};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,11 +103,6 @@ pub struct ProxyTestServer {
 
 impl ProxyTestServer {
     pub async fn start(cfg: ProxyServerConfig) -> Self {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .expect("build ProxyTestServer runtime");
         let bind_port = cfg.port;
         let shared = Arc::new(ProxyShared {
             kind: cfg.kind,
@@ -117,30 +112,15 @@ impl ProxyTestServer {
             cursor: AtomicUsize::new(0),
             notify: Notify::new(),
         });
-        let loop_shared = Arc::clone(&shared);
-        let (ready_tx, ready_rx) = oneshot::channel();
-        let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
-        rt.spawn(async move {
-            let listener = TcpListener::bind(("127.0.0.1", bind_port))
-                .await
-                .expect("bind ProxyTestServer");
-            let port = listener.local_addr().expect("proxy local_addr").port();
-            let _ = ready_tx.send(port);
-            loop {
-                tokio::select! {
-                    _ = &mut shutdown_rx => break,
-                    accepted = listener.accept() => {
-                        let Ok((client, _)) = accepted else { break; };
-                        let _ = client.set_nodelay(true);
-                        let conn_shared = Arc::clone(&loop_shared);
-                        tokio::spawn(async move {
-                            let _ = handle_client(client, conn_shared).await;
-                        });
-                    }
-                }
-            }
-        });
-        let port = ready_rx.await.expect("ProxyTestServer ready");
+        let (port, shutdown_tx, rt) = crate::spawn_loopback_server(
+            "ProxyTestServer",
+            bind_port,
+            Arc::clone(&shared),
+            |client, shared| async move {
+                let _ = handle_client(client, shared).await;
+            },
+        )
+        .await;
         Self {
             port,
             shared,

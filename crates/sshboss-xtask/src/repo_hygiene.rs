@@ -59,37 +59,17 @@ pub fn rel_posix(path: &Path, root: &Path) -> String {
 }
 
 fn should_skip_rel(path: &Path, root: &Path) -> bool {
-    let Ok(rel) = path.strip_prefix(root) else {
-        return false;
-    };
-    rel.components().any(|c| {
-        let s = c.as_os_str().to_string_lossy();
-        SKIP_DIRS.contains(&s.as_ref())
-    })
+    crate::smoke_support::relative_path_has_component(path, root, SKIP_DIRS)
 }
 
 pub fn walk_all_files(base: &Path, root: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    fn visit(dir: &Path, root: &Path, out: &mut Vec<PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
-        paths.sort();
-        for p in paths {
-            if should_skip_rel(&p, root) {
-                continue;
-            }
-            if p.is_dir() {
-                visit(&p, root, out);
-            } else if p.is_file() {
-                out.push(p);
-            }
-        }
+    // The old per-entry skip also refused to descend when the starting
+    // directory itself was below an excluded component.
+    if should_skip_rel(base, root) {
+        return Vec::new();
     }
-    visit(base, root, &mut out);
-    out.sort();
-    out
+    let included = |path: &Path| !should_skip_rel(path, root);
+    crate::smoke_support::walk_files_where(base, included, included)
 }
 
 pub fn check_brand_references(root: &Path) -> Vec<Finding> {
@@ -1345,6 +1325,7 @@ pub(crate) fn write_fixture_file(root: &Path, rel: &str, text: &str) -> PathBuf 
     path
 }
 
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::repo_root;

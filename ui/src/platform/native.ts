@@ -23,12 +23,7 @@ import type { LocalRootEntry } from '../types/api.js';
  */
 export type NativeInvoker = TauriInternalsLike;
 
-export interface SafRootEntry {
-  path: string;
-  label: string;
-  kind: 'saf_tree';
-  read_only: boolean;
-}
+export type SafRootEntry = Omit<LocalRootEntry, 'kind'> & { kind: 'saf_tree' };
 
 interface SafTreeReply {
   success?: boolean;
@@ -48,9 +43,12 @@ export async function openExternalUri(
   if (!invoker) return false;
   try {
     if (/[\s\u0000-\u001f\u007f\\]/.test(uri)) return false;
+    // `URL` treats `https:///host` as a host, while the native contract
+    // requires an authority immediately after the scheme separator.
+    if (!/^https?:\/\/[^/?#]+/i.test(uri)) return false;
     const parsed = new URL(uri);
     if (!['http:', 'https:'].includes(parsed.protocol) ||
-        !parsed.hostname || parsed.username || parsed.password) return false;
+        !parsed.hostname || parsed.port === '0' || parsed.username || parsed.password) return false;
     const reply = await invoker.invoke<{ opened?: boolean }>('sshboss_open_external_uri', { uri });
     return reply?.opened === true;
   } catch {

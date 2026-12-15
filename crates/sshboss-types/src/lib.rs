@@ -395,15 +395,31 @@ impl Default for UserPreferences {
 }
 
 /// Summary of an open Commander tab.
+///
+/// `session` is the redacted session JSON emitted by the service. It
+/// intentionally remains a JSON object because local, remote-desktop and
+/// protocol-specific fields coexist there; the surrounding summary is typed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TabSummary {
     pub id: u64,
     pub name: String,
     pub connected: bool,
+    #[serde(default)]
+    pub is_local: bool,
+    #[serde(default)]
+    pub is_desktop: bool,
+    #[serde(default)]
+    pub can_install_ssh_key: bool,
+    #[serde(default)]
+    pub protocol: String,
     pub local_dir: String,
     pub remote_dir: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session: Option<SessionConfig>,
+    #[serde(default)]
+    pub other_local_dir: String,
+    #[serde(default)]
+    pub session: serde_json::Value,
+    #[serde(default)]
+    pub site: Option<String>,
     #[serde(default)]
     pub observed_hostkey: String,
     #[serde(default)]

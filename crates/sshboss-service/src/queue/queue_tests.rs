@@ -1032,7 +1032,7 @@ fn local_link_copy_preserves_source_target_and_non_unicode_link_text() {
     let target = root.path().join("target");
     std::fs::write(&target, b"previous").unwrap();
     let mut flags = TransferFlags::default();
-    flags.permissions = PresetPermissions::Mode(0o600);
+    flags.permissions = sshboss_engine::presets::PresetPermissions::Mode(0o600);
     flags.preserve_time = false;
     execute_local_item_with_flags(&source, &target, false, ConflictPolicy::Overwrite, &flags, &cancel, &progress).unwrap();
     assert_eq!(std::fs::read_link(&target).unwrap(), destination_of_link);
@@ -1051,7 +1051,7 @@ fn local_copy_attributes_follow_the_copied_name_and_not_skipped_files() {
     std::fs::write(&source, b"new").unwrap();
     std::fs::write(&target, b"old").unwrap();
     std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
-    let flags = TransferFlags { permissions: PresetPermissions::Mode(0o600), ..Default::default() };
+    let flags = TransferFlags { permissions: sshboss_engine::presets::PresetPermissions::Mode(0o600), ..Default::default() };
     let progress = |_: u64, _: u64| {};
     let cancel = AtomicBool::new(false);
     let mut copied = 0;

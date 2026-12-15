@@ -824,7 +824,7 @@ impl CommanderService {
     pub(crate) fn handle_status(&self) -> ApiReply {
         let g = self.state.lock().expect("state mutex");
         let roots = self.local_fs.list_roots().unwrap_or_default();
-        let tabs: Vec<Value> = g.tabs.values().map(|t| t.describe()).collect();
+        let tabs: Vec<sshboss_types::TabSummary> = g.tabs.values().map(|t| t.describe()).collect();
         ApiReply::ok(ServiceStatusResponse {
             connected: g.active_tab_id.is_some(),
             active_tab: g.active_tab_id,

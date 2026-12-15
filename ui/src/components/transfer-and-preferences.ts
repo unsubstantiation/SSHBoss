@@ -14,6 +14,7 @@ import {
 } from '../platform/host-deps.js';
 import { installerScriptToolbarState } from '../platform/installer-script.js';
 import { sendAcceptingRisks } from '../platform/transfer-risks.js';
+import type { UserPreferences } from '../types/api.js';
 
 export interface TransferPreferencesDomElement {
   id?: string;
@@ -53,28 +54,17 @@ export interface TransferSettingsShape {
   preserveTimeDirs?: boolean;
 }
 
-export interface StoredPreferencesShape {
-  preset?: string;
-  preset_overrides?: string[];
-  transfer?: string;
-  filemask?: string;
-  speed?: number;
-  resumesupport?: string;
-  resume?: boolean;
-  preserve_time?: boolean;
-  newer_only?: boolean;
-  append?: boolean;
-  no_permissions?: boolean;
-  priority?: boolean;
-  permissions?: string;
-  preserve_time_dirs?: boolean;
-  confirm_overwrite?: boolean;
-  confirm_delete?: boolean;
-  xml_log_enabled?: boolean;
-  xml_log_path?: string;
-  custom_install_scripts?: Record<string, string>;
+/**
+ * Draft-friendly view of the canonical preference contract.
+ *
+ * `transfer` remains `string` while a form value is being edited; every other
+ * field is derived from `UserPreferences` so a new persisted preference cannot
+ * be added only to the canonical type and silently dropped by this UI.
+ */
+export type StoredPreferencesShape = Omit<Partial<UserPreferences>, 'transfer'> & {
+  transfer?: UserPreferences['transfer'] | string;
   [key: string]: unknown;
-}
+};
 
 export interface TransferPresetRecord {
   name?: string;

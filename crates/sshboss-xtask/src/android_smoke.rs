@@ -15,7 +15,7 @@ use base64::Engine as _;
 use regex::Regex;
 use serde_json::Value;
 
-use crate::smoke_support::create_temp_dir;
+use crate::smoke_support::{create_temp_dir, run_checked_captured};
 use crate::{android_listeners, android_project, android_ui_driver, repo_root};
 
 /// Default wall-clock budget (seconds) for the device-side restore watcher.
@@ -182,33 +182,37 @@ fn adb_status_ok(args: &[&str]) -> bool {
 }
 
 fn adb_checked(args: &[&str]) -> Result<(), String> {
-    let out = Command::new("adb")
-        .args(args)
-        .output()
-        .map_err(|e| format!("adb {args:?}: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "adb {args:?} exited {}: {}{}",
-            out.status.code().unwrap_or(1),
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        ));
-    }
+    run_checked_captured(
+        "adb",
+        args,
+        |_| {},
+        |error| format!("adb {args:?}: {error}"),
+        |out| {
+            format!(
+                "adb {args:?} exited {}: {}{}",
+                out.status.code().unwrap_or(1),
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            )
+        },
+    )?;
     Ok(())
 }
 
 fn adb_exec_out_bytes(args: &[&str]) -> Result<Vec<u8>, String> {
-    let out = Command::new("adb")
-        .args(args)
-        .output()
-        .map_err(|e| format!("adb {args:?}: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "adb {args:?} exited {}: {}",
-            out.status.code().unwrap_or(1),
-            String::from_utf8_lossy(&out.stderr)
-        ));
-    }
+    let out = run_checked_captured(
+        "adb",
+        args,
+        |_| {},
+        |error| format!("adb {args:?}: {error}"),
+        |out| {
+            format!(
+                "adb {args:?} exited {}: {}",
+                out.status.code().unwrap_or(1),
+                String::from_utf8_lossy(&out.stderr)
+            )
+        },
+    )?;
     Ok(out.stdout)
 }
 

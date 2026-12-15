@@ -4,10 +4,10 @@
 //! transactions, or integrate with the active vault. Callers must not persist
 //! plaintext. The format is SSHBoss-specific, not an OfflineOTP container.
 
-use aes_gcm::aead::{Aead, KeyInit, Payload};
-use aes_gcm::Aes256Gcm;
-use argon2::{Algorithm, Argon2, Params, Version};
 use rand::Rng;
+use sshboss_crypto::kdf_aead::{
+    aes256gcm_open, aes256gcm_seal, argon2id_key_32, Argon2idParams,
+};
 use zeroize::Zeroizing;
 
 use crate::PlatformError;
@@ -28,13 +28,8 @@ fn derive_key(password: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>, Platfo
     if !(6..=1024).contains(&password.encode_utf16().count()) {
         return Err(error("Application vault password must be 6 to 1024 UTF-16 units"));
     }
-    let params = Params::new(64 * 1024, 3, 1, Some(32))
-        .map_err(|_| error("Invalid application vault KDF"))?;
-    let mut key = Zeroizing::new([0u8; 32]);
-    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-        .hash_password_into(password.as_bytes(), salt, &mut *key)
-        .map_err(|_| error("Could not derive application vault key"))?;
-    Ok(key)
+    argon2id_key_32(password.as_bytes(), salt, Argon2idParams::SSHBOSS_V1)
+        .map_err(|_| error("Could not derive application vault key"))
 }
 
 /// Encrypt a payload with a fresh salt and nonce. The entire header is authenticated.
@@ -47,9 +42,10 @@ pub fn seal(plaintext: &[u8], password: &str) -> Result<Vec<u8>, PlatformError> 
     header[..MAGIC.len()].copy_from_slice(MAGIC);
     rand::rng().fill_bytes(&mut header[MAGIC.len()..]);
     let key = derive_key(password, &header[MAGIC.len()..MAGIC.len() + SALT_LEN])?;
-    let cipher = Aes256Gcm::new_from_slice(&key[..]).map_err(|_| error("Invalid application vault key"))?;
-    let nonce = (&header[HEADER_LEN - NONCE_LEN..]).try_into().expect("AES-GCM nonce length");
-    let ciphertext = cipher.encrypt(nonce, Payload { msg: plaintext, aad: &header })
+    let nonce: &[u8; NONCE_LEN] = (&header[HEADER_LEN - NONCE_LEN..])
+        .try_into()
+        .expect("AES-GCM nonce length");
+    let ciphertext = aes256gcm_seal(&key, nonce, plaintext, &header)
         .map_err(|_| error("Could not encrypt application vault"))?;
     let mut output = Vec::with_capacity(HEADER_LEN + ciphertext.len());
     output.extend_from_slice(&header);
@@ -78,11 +74,11 @@ impl UnlockedKey {
         if header[MAGIC.len()..MAGIC.len() + SALT_LEN] != self.salt {
             return Err(error("Application vault changed while unlocked"));
         }
-        let cipher = Aes256Gcm::new_from_slice(&self.key[..]).map_err(|_| error("Invalid application vault key"))?;
-        let nonce = (&header[HEADER_LEN - NONCE_LEN..]).try_into().expect("AES-GCM nonce length");
-        let plaintext = cipher.decrypt(nonce, Payload { msg: &bytes[HEADER_LEN..], aad: header })
-            .map_err(|_| error("Incorrect application vault password or damaged vault"))?;
-        Ok(Zeroizing::new(plaintext))
+        let nonce: &[u8; NONCE_LEN] = (&header[HEADER_LEN - NONCE_LEN..])
+            .try_into()
+            .expect("AES-GCM nonce length");
+        aes256gcm_open(&self.key, nonce, &bytes[HEADER_LEN..], header)
+            .map_err(|_| error("Incorrect application vault password or damaged vault"))
     }
 
     pub(crate) fn seal(&self, plaintext: &[u8]) -> Result<Vec<u8>, PlatformError> {
@@ -91,8 +87,10 @@ impl UnlockedKey {
         header[..MAGIC.len()].copy_from_slice(MAGIC);
         header[MAGIC.len()..MAGIC.len() + SALT_LEN].copy_from_slice(&self.salt);
         rand::rng().fill_bytes(&mut header[HEADER_LEN - NONCE_LEN..]);
-        let cipher = Aes256Gcm::new_from_slice(&self.key[..]).map_err(|_| error("Invalid application vault key"))?;
-        let ciphertext = cipher.encrypt((&header[HEADER_LEN - NONCE_LEN..]).try_into().expect("AES-GCM nonce length"), Payload { msg: plaintext, aad: &header })
+        let nonce: &[u8; NONCE_LEN] = (&header[HEADER_LEN - NONCE_LEN..])
+            .try_into()
+            .expect("AES-GCM nonce length");
+        let ciphertext = aes256gcm_seal(&self.key, nonce, plaintext, &header)
             .map_err(|_| error("Could not encrypt application vault"))?;
         let mut output = Vec::with_capacity(HEADER_LEN + ciphertext.len());
         output.extend_from_slice(&header);
@@ -117,6 +115,8 @@ pub fn open(bytes: &[u8], password: &str) -> Result<Zeroizing<Vec<u8>>, Platform
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aes_gcm::aead::{Aead, KeyInit, Payload};
+    use aes_gcm::Aes256Gcm;
 
     #[test]
     fn round_trip_randomizes_and_rejects_wrong_password_or_damage() {

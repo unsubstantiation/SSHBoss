@@ -5411,6 +5411,7 @@ name = "sshboss-crypto"
 version = "2026.11.15"
 dependencies = [
  "aes",
+ "aes-gcm",
  "argon2",
  "base64 0.23.1",
  "bcrypt-pbkdf",
@@ -5479,9 +5480,11 @@ dependencies = [
  "argon2",
  "base64 0.23.1",
  "libc",
- "notify",
- "rand 0.10.5",
- "sshboss-types",
+"notify",
+"rand 0.10.5",
+"serde_json",
+"sshboss-crypto",
+"sshboss-types",
  "thiserror 2.0.21",
  "tokio",
  "windows-sys 0.101.0",

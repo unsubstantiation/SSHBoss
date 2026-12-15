@@ -1,0 +1,30 @@
+{
+  "description": "Shared external-URI policy cases. Rust is authoritative before the Android bridge; the browser runs the same precheck without a bridge round trip. The Kotlin guard is a final OS-boundary scheme/host check and is covered by the Android source-contract test.",
+  "allowed": [
+    "https://example.com/docs/path?a=1#sec",
+    "http://example.com:8080/",
+    "https://example.com",
+    "http://127.0.0.1:8080/path",
+    "https://[2001:db8::1]/x",
+    "https://example.com:443/"
+  ],
+  "refused": [
+    "",
+    "javascript:alert(1)",
+    "file:///etc/passwd",
+    "sftp://example.com/",
+    "rdp://desktop.example.com:3389",
+    "rdp://example.com/path",
+    "https://user:secret@example.com/",
+    "rdp://user:secret@example.com/",
+    "https://example.com/with space",
+    "https://example.com\\evil",
+    "https://example.com/line\nbreak",
+    "https:///missing-host",
+    "https://example.com:0/"
+  ],
+  "native_only_refused": [
+    "https://example.com:abc/",
+    "https://example.com:/"
+  ]
+}

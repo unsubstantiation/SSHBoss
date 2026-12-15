@@ -329,6 +329,8 @@ mod tests {
             crate::read_text_lf(root.join("crates/sshboss-service/src/tabs.rs")).unwrap();
         let hostkeys_rs =
             crate::read_text_lf(root.join("crates/sshboss-engine/src/hostkeys.rs")).unwrap();
+        let engine_byte_size =
+            crate::read_text_lf(root.join("crates/sshboss-engine/src/byte_size.rs")).unwrap();
         let index_html = crate::read_text_lf(root.join("ui/web/index.html")).unwrap();
         let ui_ts: String = collect_ui_ts_sources(&root)
             .unwrap()
@@ -349,6 +351,7 @@ mod tests {
         assert!(queue_rs.contains("pub fn filter_excluded_sync_items("));
         assert!(lib_rs.contains("fn parse_sync_transfer_options("));
         assert!(tabs_rs.contains("fn parse_s3_byte_size_field("));
+        assert!(engine_byte_size.contains("pub fn parse_byte_size("));
         assert!(tabs_rs.contains("pub fn format_session_url_with_options("));
         assert!(tabs_rs.contains("pub fn parsed_spec_to_gui_json("));
         assert!(tabs_rs.contains(

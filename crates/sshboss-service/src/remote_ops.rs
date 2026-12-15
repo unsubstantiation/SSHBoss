@@ -3,6 +3,13 @@
 use super::*;
 use super::recursive_touch::{MAX_TOUCH_DEPTH, MAX_TOUCH_ITEMS};
 
+/// Strict destination/leaf policy shared with the engine's tree walker. Error
+/// wording stays with each endpoint; the permitted single-component shape does
+/// not. SAF and remote-display-name validators are intentionally different.
+fn valid_safe_remote_name(name: &str) -> bool {
+    sshboss_engine::transfer::safe_tree_name(name).is_ok()
+}
+
 impl CommanderService {
     pub(crate) async fn mkdir_remote_async(&self, body: Value) -> ApiReply {
         self.mkdir_remote_async_with_base(body).await
@@ -18,7 +25,7 @@ impl CommanderService {
         };
         if tab.is_local { return self.handle_remote_mkdir(body); }
         let name = match body.get("name").and_then(Value::as_str) {
-            Some(name) if !name.is_empty() && name != "." && name != ".." && !name.contains('/') && !name.contains('\\') && !name.contains(':') && !name.chars().any(char::is_control) => name,
+            Some(name) if valid_safe_remote_name(name) => name,
             _ => return api_error(400, "A single valid directory name is required."),
         };
         let session = match tab.remote { Some(session) => session, None => return api_error(400, "Not connected") };
@@ -70,7 +77,7 @@ impl CommanderService {
         for item in names {
             let name = item.as_str().or_else(|| item.get("name").and_then(Value::as_str));
             let name = match name {
-                Some(name) if !name.is_empty() && name != "." && name != ".." && !name.contains('/') && !name.contains('\\') && !name.contains(':') && !name.chars().any(char::is_control) => name,
+                Some(name) if valid_safe_remote_name(name) => name,
                 _ => return api_error(400, "Invalid file name"),
             };
             let path = format!("{}/{}", tab.remote_dir.trim_end_matches('/'), name);
@@ -434,16 +441,18 @@ impl CommanderService {
         let mut jobs = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for value in names {
-            let name = match value.as_str() { Some(name) if !name.is_empty() && name != "." && name != ".." && !name.contains('/') && !name.contains('\\') && !name.contains(':') && !name.chars().any(char::is_control) => name, _ => return api_error(400, "Invalid file name") };
+            let name = match value.as_str() { Some(name) if valid_safe_remote_name(name) => name, _ => return api_error(400, "Invalid file name") };
             if !seen.insert(name) { return api_error(400, "Duplicate file name"); }
             // Outside the mask nothing is copied; the dialog's own text says so.
-            if !mask.is_empty() && !sshboss_engine::filemask_matches(&mask, name, false) { continue; }
+            if !mask.is_empty() && !sshboss_engine::filemask_matches(&mask, name, false) {
+                continue;
+            }
             let source = format!("{}/{}", tab.remote_dir.trim_end_matches('/'), name);
             let target = format!("{}/{}", directory.trim_end_matches('/'), name);
             if same_tab && source == target { return api_error(400, "Source and destination are the same file."); }
             let (source_entry, tag) = if source_is_dav {
                 match session.dav_stat_with_etag(&source).await {
-                    Ok((Some(entry), Some(tag))) if !entry.is_symlink && tag.starts_with('"') && tag.ends_with('"') && tag.len() >= 2 && !tag[1..tag.len()-1].contains('"') && !tag.chars().any(char::is_control) => (entry, Some(tag)),
+                    Ok((Some(entry), Some(tag))) if !entry.is_symlink && sshboss_proto::valid_strong_etag(&tag) => (entry, Some(tag)),
                     Ok(_) => return api_error(400, "WebDAV transfers require an existing resource and a strong source ETag."),
                     Err(error) => return api_error(400, error.to_string()),
                 }
@@ -457,7 +466,7 @@ impl CommanderService {
                     (entry, None)
                 } else {
                     let tag = match session.s3_get_etag(&source).await {
-                        Ok(Some(tag)) if tag.starts_with('"') && tag.ends_with('"') && tag.len() >= 2 && !tag[1..tag.len()-1].contains('"') && !tag.chars().any(char::is_control) => tag,
+                        Ok(Some(tag)) if sshboss_proto::valid_strong_etag(&tag) => tag,
                         Ok(_) => return api_error(400, "S3 transfers require a strong source ETag."),
                         Err(error) => return api_error(400, error.to_string()),
                     };
@@ -546,14 +555,14 @@ impl CommanderService {
         if !matches!(session.scheme(), sshboss_types::ProtocolScheme::Dav | sshboss_types::ProtocolScheme::Davs | sshboss_types::ProtocolScheme::Webdav | sshboss_types::ProtocolScheme::Webdavs) {
             return api_error(501, "Safe remote renaming is currently supported only for WebDAV resources.");
         }
-        let valid_name = |name: &str| !name.is_empty() && name != "." && name != ".." && !name.contains('/') && !name.contains('\\') && !name.contains(':') && !name.chars().any(char::is_control);
+        let valid_name = |name: &str| valid_safe_remote_name(name);
         let old = body.get("old_name").and_then(Value::as_str).unwrap_or("");
         let new = body.get("new_name").and_then(Value::as_str).unwrap_or("");
         if !valid_name(old) || !valid_name(new) || old == new { return api_error(400, "Select two different single file names."); }
         let from = format!("{}/{}", tab.remote_dir.trim_end_matches('/'), old);
         let to = format!("{}/{}", tab.remote_dir.trim_end_matches('/'), new);
         let (tag, is_dir) = match session.dav_stat_with_etag(&from).await {
-            Ok((Some(entry), Some(tag))) if !entry.is_symlink && tag.starts_with('"') && tag.ends_with('"') && tag.len() >= 2 && !tag[1..tag.len()-1].contains('"') && !tag.chars().any(char::is_control) => (tag, entry.is_dir),
+            Ok((Some(entry), Some(tag))) if !entry.is_symlink && sshboss_proto::valid_strong_etag(&tag) => (tag, entry.is_dir),
             Ok(_) => return api_error(400, "WebDAV rename requires an existing resource and a strong source ETag."),
             Err(error) => return api_error(400, error.to_string()),
         };
@@ -776,7 +785,7 @@ impl CommanderService {
         flags.resume = resume;
         if resume {
             let tag = match session.s3_get_version_etag(&remote_path, &version_id).await {
-                Ok(Some(tag)) if tag.starts_with('"') && tag.ends_with('"') && tag.len() >= 2 && !tag[1..tag.len()-1].contains('"') && !tag.chars().any(char::is_control) => tag,
+                Ok(Some(tag)) if sshboss_proto::valid_strong_etag(&tag) => tag,
                 Ok(_) => return api_error(400, "Version resume requires a strong source ETag."),
                 Err(error) => return api_error(400, error.to_string()),
             };

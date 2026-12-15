@@ -10,7 +10,7 @@ use base64::Engine as _;
 use regex::Regex;
 use serde_json::{json, Value};
 use sha1::{Digest as _, Sha1};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 
 use crate::http1::{
@@ -427,40 +427,18 @@ pub struct DavTestServer {
 
 impl DavTestServer {
     pub async fn start(cfg: DavServerConfig) -> Self {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .expect("build DavTestServer runtime");
         let bind_port = cfg.port;
         let shared = Arc::new(DavShared {
             store: Mutex::new(DavStore::new(&cfg)),
             cfg,
         });
-        let loop_shared = Arc::clone(&shared);
-        let (ready_tx, ready_rx) = oneshot::channel();
-        let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
-        rt.spawn(async move {
-            let listener = TcpListener::bind(("127.0.0.1", bind_port))
-                .await
-                .expect("bind DavTestServer");
-            let port = listener.local_addr().expect("dav local_addr").port();
-            let _ = ready_tx.send(port);
-            loop {
-                tokio::select! {
-                    _ = &mut shutdown_rx => break,
-                    accepted = listener.accept() => {
-                        let Ok((stream, _)) = accepted else { break; };
-                        let _ = stream.set_nodelay(true);
-                        let conn_shared = Arc::clone(&loop_shared);
-                        tokio::spawn(async move {
-                            serve_dav_conn(stream, conn_shared).await;
-                        });
-                    }
-                }
-            }
-        });
-        let port = ready_rx.await.expect("DavTestServer ready");
+        let (port, shutdown_tx, rt) = crate::spawn_loopback_server(
+            "DavTestServer",
+            bind_port,
+            Arc::clone(&shared),
+            |stream, shared| serve_dav_conn(stream, shared),
+        )
+        .await;
         Self {
             port,
             shared,

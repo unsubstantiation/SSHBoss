@@ -2,6 +2,7 @@
 //! host-key cache, and session-importer engine.
 
 pub mod backup;
+pub mod byte_size;
 pub mod backup_comparison;
 pub mod config_stores;
 pub mod container_credentials;
@@ -56,74 +57,30 @@ pub fn filepart_name(target_name: &str) -> String {
     format!("{target_name}.filepart")
 }
 
-/// Evaluates SSHBoss wildcard masks (`*`, `?`) with semicolon-separated
-/// include patterns and optional `|` exclude patterns (`*.log;*.txt|debug*`).
-pub fn filemask_matches(mask_spec: &str, name: &str, case_sensitive: bool) -> bool {
-    let trimmed = mask_spec.trim();
-    if trimmed.is_empty() || trimmed == "*" || trimmed == "*.*" {
-        return true;
-    }
-    let (include_part, exclude_part) = trimmed.split_once('|').unwrap_or((trimmed, ""));
-    let candidate = if case_sensitive {
-        name.to_string()
-    } else {
-        name.to_ascii_lowercase()
+/// Evaluates the name-only form of the authoritative
+/// [`filemask::FileMask`] syntax. Both comma and semicolon separate tokens;
+/// `|` separates include and exclude groups. Wildcards are case-sensitive and
+/// Unicode-scalar aware, matching the transfer mask for this subset.
+///
+/// This compatibility helper intentionally does not evaluate size/date
+/// criteria or relative-path tokens; the transfer engine does so through
+/// `FileMask::accepts`. Such transfer-only masks are rejected rather than
+/// evaluated against incomplete metadata. Callers that have the full entry
+/// should use `FileMask::accepts` directly.
+pub fn filemask_matches(mask_spec: &str, name: &str, is_directory: bool) -> bool {
+    let mask = match filemask::FileMask::parse(mask_spec) {
+        Ok(mask) => mask,
+        Err(_) => return false,
     };
-
-    for excl in exclude_part.split(';').map(str::trim).filter(|s| !s.is_empty()) {
-        let pat = if case_sensitive {
-            excl.to_string()
-        } else {
-            excl.to_ascii_lowercase()
-        };
-        if glob_match(pat.as_bytes(), candidate.as_bytes()) {
-            return false;
-        }
+    let is_name_only = mask
+        .include
+        .iter()
+        .chain(&mask.exclude)
+        .all(|token| token.criteria.is_empty() && !token.is_path);
+    if !is_name_only {
+        return false;
     }
-
-    let includes: Vec<&str> = include_part
-        .split(';')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect();
-    if includes.is_empty() {
-        return true;
-    }
-    includes.into_iter().any(|inc| {
-        let pat = if case_sensitive {
-            inc.to_string()
-        } else {
-            inc.to_ascii_lowercase()
-        };
-        glob_match(pat.as_bytes(), candidate.as_bytes())
-    })
-}
-
-fn glob_match(pattern: &[u8], text: &[u8]) -> bool {
-    let (mut p, mut t) = (0usize, 0usize);
-    let mut star_idx: Option<usize> = None;
-    let mut match_idx = 0usize;
-
-    while t < text.len() {
-        if p < pattern.len() && (pattern[p] == b'?' || pattern[p] == text[t]) {
-            p += 1;
-            t += 1;
-        } else if p < pattern.len() && pattern[p] == b'*' {
-            star_idx = Some(p);
-            match_idx = t;
-            p += 1;
-        } else if let Some(star) = star_idx {
-            p = star + 1;
-            match_idx += 1;
-            t = match_idx;
-        } else {
-            return false;
-        }
-    }
-    while p < pattern.len() && pattern[p] == b'*' {
-        p += 1;
-    }
-    p == pattern.len()
+    mask.accepts_name(name, is_directory)
 }
 
 /// Parses an octal (`0644`, `755`) or symbolic (`u+x,go-w`) permission mode
@@ -168,9 +125,53 @@ mod tests {
 
     #[test]
     fn filemask_supports_include_and_exclude_lists() {
-        assert!(filemask_matches("*.rs;*.toml|target*", "lib.rs", true));
-        assert!(!filemask_matches("*.rs;*.toml|*test*", "lib_test.rs", true));
-        assert!(filemask_matches("*.LOG", "transfer.log", false));
+        assert!(filemask_matches("*.rs;*.toml|target*", "lib.rs", false));
+        assert!(!filemask_matches("*.rs;*.toml|*test*", "lib_test.rs", false));
+        assert!(!filemask_matches("*.LOG", "transfer.log", false));
+        assert!(filemask_matches("*.LOG", "transfer.LOG", false));
+        assert!(filemask_matches("*.rs,*.toml", "lib.toml", false));
+        assert!(!filemask_matches("*.*", "README", false));
+        assert!(filemask_matches("", "anything", false));
+        assert!(filemask_matches("a|b|c", "a", false) == false);
+    }
+
+    #[test]
+    fn filemask_matches_shared_conformance_table() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            mask: String,
+            name: String,
+            is_dir: bool,
+            expected: bool,
+        }
+        #[derive(serde::Deserialize)]
+        struct Fixture {
+            cases: Vec<Case>,
+        }
+        let fixture: Fixture = serde_json::from_str(include_str!(
+            "../../../fixtures/masks/conformance.json"
+        ))
+        .expect("shared filemask conformance fixture");
+        for case in fixture.cases {
+            assert_eq!(
+                filemask_matches(&case.mask, &case.name, case.is_dir),
+                case.expected,
+                "mask={:?} name={:?} is_dir={}",
+                case.mask,
+                case.name,
+                case.is_dir
+            );
+            // The canonical transfer matcher must agree for this simple
+            // name-only subset, not merely the compatibility helper.
+            let canonical = filemask::FileMask::parse(&case.mask)
+                .map(|mask| mask.accepts_name(&case.name, case.is_dir))
+                .unwrap_or(false);
+            assert_eq!(
+                canonical, case.expected,
+                "FileMask disagreement for mask={:?} name={:?} is_dir={}",
+                case.mask, case.name, case.is_dir
+            );
+        }
     }
 
     #[test]

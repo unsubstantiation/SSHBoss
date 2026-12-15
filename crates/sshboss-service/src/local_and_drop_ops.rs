@@ -713,11 +713,7 @@ impl CommanderService {
                     }
                     if child.is_dir {
                         dir_count = dir_count.saturating_add(1);
-                        let sub = format!(
-                            "{}/document/{}",
-                            dir_uri.trim_end_matches('/'),
-                            sshboss_platform::encode_saf_segment(&child.name)
-                        );
+                        let sub = sshboss_platform::append_saf_child_uri(&dir_uri, &child.name);
                         stack.push((sub, depth + 1));
                     } else {
                         file_count = file_count.saturating_add(1);
@@ -915,7 +911,7 @@ impl CommanderService {
                         .expect("state mutex")
                         .tabs
                         .get(&id)
-                        .map(|t| t.describe().get("session").cloned().unwrap_or_else(|| json!({})))
+                        .map(|t| t.describe().session)
                 })
                 .unwrap_or_else(|| json!({}))
         });

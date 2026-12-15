@@ -3,10 +3,11 @@
 
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use regex::Regex;
+
+use crate::smoke_support::run_checked_captured;
 
 pub const ANR_TEXT: &str = "isn't responding";
 pub const PICKER_POLLS: usize = 45;
@@ -77,19 +78,21 @@ pub struct ProcessAdbDriver;
 
 impl AdbDriver for ProcessAdbDriver {
     fn adb(&mut self, args: &[&str]) -> Result<String, String> {
-        let out = Command::new("adb")
-            .args(args)
-            .output()
-            .map_err(|e| format!("failed to execute adb: {e}"))?;
-        if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            return Err(format!(
-                "adb {:?} exited with {}: {}",
-                args,
-                out.status,
-                stderr.trim()
-            ));
-        }
+        let out = run_checked_captured(
+            "adb",
+            args,
+            |_| {},
+            |error| format!("failed to execute adb: {error}"),
+            |out| {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                format!(
+                    "adb {:?} exited with {}: {}",
+                    args,
+                    out.status,
+                    stderr.trim()
+                )
+            },
+        )?;
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
