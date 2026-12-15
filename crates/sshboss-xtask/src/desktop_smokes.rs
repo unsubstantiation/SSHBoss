@@ -6,7 +6,7 @@ use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use regex::Regex;
 use serde_json::Value;
@@ -14,35 +14,7 @@ use sshboss_platform::harness_os::{file_unix_mode, send_unix_signal};
 use sshboss_platform::terminal::set_local_permissions;
 
 use crate::native_listeners;
-
-fn create_temp_dir(prefix: &str) -> Result<PathBuf, String> {
-    let base = std::env::var_os("RUNNER_TEMP")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    let pid = std::process::id();
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    for seq in 0..1000u32 {
-        let dir = base.join(format!("{prefix}-{pid}-{nanos}-{seq}"));
-        match fs::create_dir(&dir) {
-            Ok(()) => return Ok(dir),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(format!("create temp dir {}: {e}", dir.display())),
-        }
-    }
-    Err(format!("could not allocate temp dir for {prefix}"))
-}
-
-struct TempDirGuard(PathBuf);
-
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use crate::smoke_support::{create_temp_dir, TempDirGuard};
 
 fn terminate_child(child: &mut Option<Child>) {
     let Some(mut proc) = child.take() else {

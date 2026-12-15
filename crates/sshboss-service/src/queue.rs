@@ -780,6 +780,22 @@ pub fn destination_identity(size: u64, mtime: i64, is_dir: bool) -> String {
     format!("{size}:{mtime}:{}", if is_dir { "dir" } else { "file" })
 }
 
+/// Identity of a local destination (native path or granted folder), or `None`
+/// when it cannot be read as present. The queue's overwrite revalidation and
+/// the sync/transfer conflict checks read the same destination the same way.
+pub fn local_destination_identity(local_fs: &dyn LocalFs, path: &str) -> Option<String> {
+    if crate::is_saf_path(path) {
+        local_fs.stat(path).ok().map(|info| destination_identity(info.size, info.mtime, info.is_dir))
+    } else {
+        std::fs::symlink_metadata(path).ok().map(|meta| {
+            let mtime = meta.modified().ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64).unwrap_or(0);
+            destination_identity(meta.len(), mtime, meta.is_dir())
+        })
+    }
+}
+
 #[derive(Clone)]
 pub struct QueueManager {
     inner: Arc<Mutex<QueueState>>,
@@ -895,26 +911,11 @@ impl QueueManager {
         self.inner.lock().ok().and_then(|g| g.expected_destinations.get(&id).cloned())
     }
 
-    /// Identity of a local destination (native path or granted folder), or
-    /// `None` when it cannot be read as present.
-    fn local_destination_identity(&self, path: &str) -> Option<String> {
-        if crate::is_saf_path(path) {
-            self.local_fs.stat(path).ok().map(|info| destination_identity(info.size, info.mtime, info.is_dir))
-        } else {
-            std::fs::symlink_metadata(path).ok().map(|meta| {
-                let mtime = meta.modified().ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs() as i64).unwrap_or(0);
-                destination_identity(meta.len(), mtime, meta.is_dir())
-            })
-        }
-    }
-
     /// Execution-time revalidation of an approved overwrite. Returns the
     /// refusal when the destination is not the one that was approved.
     fn check_expected_local_destination(&self, task_id: u64, path: &str) -> Result<(), String> {
         let Some(expected) = self.expected_destination(task_id) else { return Ok(()) };
-        match self.local_destination_identity(path) {
+        match local_destination_identity(self.local_fs.as_ref(), path) {
             Some(current) if current == expected => Ok(()),
             Some(_) => Err("Destination changed since overwrite was approved; refusing to overwrite.".to_string()),
             None => Err("Destination changed since overwrite was approved: it no longer exists.".to_string()),

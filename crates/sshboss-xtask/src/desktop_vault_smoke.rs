@@ -14,13 +14,14 @@ mod smoke_impl {
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
     use std::thread;
-    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant};
 
     use crate::atspi::{AtspiClient, AtspiRef, STATE_FOCUSED, STATE_SENSITIVE};
     use crate::native_chooser::{
         enter_verified_path, focused_location_entry, location_diagnostics, select_existing_file,
         wait_for_location, ChooserNode,
     };
+    use crate::smoke_support::create_temp_dir;
 
     fn prefix_chars(s: &str, max_chars: usize) -> &str {
         match s.char_indices().nth(max_chars) {
@@ -42,27 +43,9 @@ mod smoke_impl {
     }
 
     fn create_temp_root() -> Result<PathBuf, String> {
-        let base = std::env::var_os("RUNNER_TEMP")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir);
-        let pid = std::process::id();
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        for seq in 0..1000u32 {
-            let candidate = base.join(format!("sshboss-atspi-{pid}-{nanos}-{seq}"));
-            match fs::create_dir(&candidate) {
-                Ok(()) => {
-                    return fs::canonicalize(&candidate)
-                        .map_err(|e| format!("canonicalize {}: {e}", candidate.display()));
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(format!("create temp dir {}: {e}", candidate.display())),
-            }
-        }
-        Err("could not allocate unique sshboss-atspi temp directory".into())
+        let candidate = create_temp_dir("sshboss-atspi")?;
+        fs::canonicalize(&candidate)
+            .map_err(|e| format!("canonicalize {}: {e}", candidate.display()))
     }
 
     fn terminate_process(child: &mut Child, timeout: Duration) {

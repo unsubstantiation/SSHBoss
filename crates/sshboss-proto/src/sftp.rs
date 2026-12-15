@@ -14,9 +14,10 @@ use russh::ChannelStream;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::Mutex;
 
+use crate::identity::parse_identity_etag;
 use crate::listing::{format_utc_timestamp, permissions_string, S_IFDIR, S_IFLNK, S_IFMT};
 use crate::ssh::{SshConnectConfig, SshConnection};
-use crate::tunnel::{connect_ssh_with_optional_jump, SshJumpTunnel};
+use crate::tunnel::{close_jump, connect_ssh_with_optional_jump, SshJumpTunnel};
 use crate::{ProgressCallback, ProtoError, RateLimiter, RemoteSession, TransferRequest};
 
 pub const SSH_FXP_INIT: u8 = 1;
@@ -426,24 +427,6 @@ impl SftpTransport {
             "Stat '{remote_path}' returned unexpected packet {rtype}."
         )))
     }
-}
-
-fn parse_sftp_etag(etag: &str) -> Result<(u64, i64), ProtoError> {
-    let inner = etag
-        .strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .and_then(|s| s.strip_prefix("sftp:"))
-        .ok_or_else(|| ProtoError::Transport("Invalid SFTP identity tag.".to_string()))?;
-    let (sz, mt) = inner
-        .split_once(':')
-        .ok_or_else(|| ProtoError::Transport("Invalid SFTP identity tag.".to_string()))?;
-    let size = sz
-        .parse::<u64>()
-        .map_err(|_| ProtoError::Transport("Invalid SFTP identity size.".to_string()))?;
-    let mtime = mt
-        .parse::<i64>()
-        .map_err(|_| ProtoError::Transport("Invalid SFTP identity mtime.".to_string()))?;
-    Ok((size, mtime))
 }
 
 fn join_posix_path(dir: &str, name: &str) -> String {
@@ -1217,7 +1200,7 @@ impl RemoteSession for SftpClientSession {
         sink: &mut (dyn AsyncWrite + Unpin + Send),
         progress: Option<&ProgressCallback>,
     ) -> Result<u64, ProtoError> {
-        let (expected_size, expected_mtime) = parse_sftp_etag(etag)?;
+        let (expected_size, expected_mtime) = parse_identity_etag(etag, "sftp:", "SFTP")?;
         let before = self
             .stat(remote_path)
             .await?
@@ -1251,7 +1234,7 @@ impl RemoteSession for SftpClientSession {
         speed_kbytes_per_sec: u32,
     ) -> Result<(), ProtoError> {
         if version_id.is_some() { return Err(ProtoError::Transport("Version-specific prefix verification is unsupported for this protocol.".to_string())); }
-        let (expected_size, expected_mtime) = parse_sftp_etag(etag)?;
+        let (expected_size, expected_mtime) = parse_identity_etag(etag, "sftp:", "SFTP")?;
         if expected_size != total_len || prefix_len > total_len {
             return Err(ProtoError::Transport("SFTP resume prefix metadata mismatch.".to_string()));
         }
@@ -1363,9 +1346,7 @@ impl RemoteSession for SftpClientSession {
 
     async fn close(&self) -> Result<(), ProtoError> {
         let res = self.ssh.disconnect().await;
-        if let Some(jump) = &self.jump_tunnel {
-            let _ = jump.close().await;
-        }
+        close_jump(&self.jump_tunnel).await;
         res
     }
 }

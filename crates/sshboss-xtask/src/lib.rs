@@ -26,6 +26,7 @@ pub mod packaging_smokes;
 pub mod repo_hygiene;
 pub mod run_cargo_ci;
 pub mod shared_frontend;
+pub mod smoke_support;
 pub mod translations;
 pub mod ui_build;
 pub mod wayland_compatibility;

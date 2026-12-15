@@ -1298,25 +1298,16 @@ fn parse_query(query: &str) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
     for pair in query.split('&') {
         if pair.is_empty() { continue; }
-        let (k,v) = match pair.split_once('=') { Some((k,v)) => (percent_decode(k), percent_decode(v)), None => (percent_decode(pair), String::new())};
+        let (k,v) = match pair.split_once('=') { Some((k,v)) => (percent_decode_form(k), percent_decode_form(v)), None => (percent_decode_form(pair), String::new())};
         map.insert(k,v);
     }
     map
 }
-fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i=0;
-    while i < bytes.len() {
-        if bytes[i]==b'+' { out.push(b' '); i+=1; }
-        else if bytes[i]==b'%' && i+2 < bytes.len() {
-            if let (Some(hi), Some(lo)) = ((bytes[i+1] as char).to_digit(16), (bytes[i+2] as char).to_digit(16)) {
-                out.push(((hi<<4)|lo) as u8); i+=3; continue;
-            }
-            out.push(bytes[i]); i+=1;
-        } else { out.push(bytes[i]); i+=1; }
-    }
-    String::from_utf8_lossy(&out).into_owned()
+fn percent_decode_form(input: &str) -> String {
+    // Query strings are form-encoded: a literal `+` stands for a space, and a
+    // percent escape decodes to the same bytes either way, so the shared
+    // percent-decoder runs after the substitution.
+    sshboss_platform::percent_decode(&input.replace('+', " "))
 }
 
 #[cfg(test)]

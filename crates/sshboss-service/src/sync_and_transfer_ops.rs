@@ -783,7 +783,7 @@ impl CommanderService {
                 // about. The decision revalidates this identity, and the
                 // worker revalidates it again at execution time.
                 conflict_identity = if tab.is_local || !upload {
-                    self.local_destination_identity(&destination)
+                    queue::local_destination_identity(self.local_fs.as_ref(), &destination)
                 } else {
                     match session.as_ref().unwrap().stat(&other).await {
                         Ok(Some(entry)) => Some(queue::destination_identity(entry.size, entry.mtime, entry.is_dir)),
@@ -960,29 +960,16 @@ impl CommanderService {
     }
 
 
-    pub(crate) fn local_destination_identity(&self, path: &str) -> Option<String> {
-        if is_saf_path(path) {
-            self.local_fs.stat(path).ok().map(|info| queue::destination_identity(info.size, info.mtime, info.is_dir))
-        } else {
-            std::fs::symlink_metadata(path).ok().map(|meta| {
-                let mtime = meta.modified().ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs() as i64).unwrap_or(0);
-                queue::destination_identity(meta.len(), mtime, meta.is_dir())
-            })
-        }
-    }
-
     /// Current identity of the destination a prepared job would write to.
     pub(crate) async fn current_destination_identity(&self, job: &queue::QueueJob, destination: &str) -> Option<String> {
         match job {
-            queue::QueueJob::LocalCopyOrMove { target, .. } => self.local_destination_identity(&target.to_string_lossy()),
-            queue::QueueJob::RemoteDownload { local_dest, .. } => self.local_destination_identity(&local_dest.to_string_lossy()),
+            queue::QueueJob::LocalCopyOrMove { target, .. } => queue::local_destination_identity(self.local_fs.as_ref(), &target.to_string_lossy()),
+            queue::QueueJob::RemoteDownload { local_dest, .. } => queue::local_destination_identity(self.local_fs.as_ref(), &local_dest.to_string_lossy()),
             queue::QueueJob::RemoteUpload { session, remote_dest, .. } => match session.stat(remote_dest).await {
                 Ok(Some(entry)) => Some(queue::destination_identity(entry.size, entry.mtime, entry.is_dir)),
                 _ => None,
             },
-            _ => self.local_destination_identity(destination),
+            _ => queue::local_destination_identity(self.local_fs.as_ref(), destination),
         }
     }
 

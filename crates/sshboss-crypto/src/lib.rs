@@ -22,6 +22,8 @@ use subtle::ConstantTimeEq;
 use thiserror::Error;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+use crate::digests::{hex_decode, hex_encode};
+
 type HmacSha256 = Hmac<Sha256>;
 
 pub const SSHBOSS1_PREFIX: &str = "sshboss1$";
@@ -260,30 +262,6 @@ pub fn decrypt_password(encoded: &str, master: &SessionMasterKey) -> Result<Stri
     let plain_bytes = xor_keystream(&enc_key, nonce, cipher);
     enc_key.zeroize();
     String::from_utf8(plain_bytes).map_err(|_| CryptoError::InvalidUtf8)
-}
-
-fn hex_encode(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
-}
-
-fn hex_decode(text: &str) -> Option<Vec<u8>> {
-    if !text.len().is_multiple_of(2) {
-        return None;
-    }
-    let mut out = Vec::with_capacity(text.len() / 2);
-    let bytes = text.as_bytes();
-    for pair in bytes.as_chunks::<2>().0 {
-        let hi = (pair[0] as char).to_digit(16)?;
-        let lo = (pair[1] as char).to_digit(16)?;
-        out.push(((hi << 4) | lo) as u8);
-    }
-    Some(out)
 }
 
 /// Hashes an account login password with PBKDF2-HMAC-SHA256 (300,000 rounds),

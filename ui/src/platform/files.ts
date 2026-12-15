@@ -30,6 +30,48 @@ export function base64ToBytes(base64: string): Uint8Array {
   return bytes;
 }
 
+export interface BoundedBase64Errors {
+  /** Reports a payload that is not a well-formed, size-capped base64 string. */
+  shape: () => Error;
+  /** Reports decoded bytes over the cap or a failed round-trip. Defaults to `shape`. */
+  content?: () => Error;
+}
+
+/**
+ * Decodes a base64 payload that must stay within `maxBytes`: the string shape
+ * is checked before `atob`, the decoded size after, and the result must
+ * round-trip through `btoa`. `errors` picks the message for each failure
+ * stage, and `allowEmpty` (default `true`) decides whether a zero-length
+ * payload is a valid decode. The KDrive viewer session and the RDP service
+ * viewer share this checked decode so a hostile frame cannot slip past one
+ * of them.
+ */
+export function decodeBoundedBase64(
+  text: unknown,
+  maxBytes: number,
+  errors: BoundedBase64Errors,
+  allowEmpty = true,
+): Uint8Array {
+  const content = errors.content ?? errors.shape;
+  if (typeof text !== 'string' || text.length % 4 !== 0 || text.length > Math.ceil(maxBytes / 3) * 4) {
+    throw errors.shape();
+  }
+  let binary: string;
+  try {
+    binary = atob(text);
+  } catch {
+    throw errors.shape();
+  }
+  if ((!allowEmpty && binary.length === 0) || binary.length > maxBytes || btoa(binary) !== text) {
+    throw content();
+  }
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
 /** Reads a picked file as an ArrayBuffer, reporting a caller-localized error. */
 export function readFileAsArrayBuffer(
   file: Blob,

@@ -5,10 +5,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use regex::Regex;
 use sshboss_platform::harness_os::{file_unix_mode, send_unix_signal};
+
+use crate::smoke_support::{create_temp_dir, TempDirGuard};
 
 pub const REQUIRED_TOOLS: &[&str] = &[
     "update-desktop-database",
@@ -53,35 +55,6 @@ fn require_tool(label: &str, tool: &str) -> Result<(), String> {
 fn notice(label: &str, msg: &str) {
     let escaped = msg.replace('%', "%25").replace('\r', "%0D").replace('\n', " ");
     println!("::notice::[{label}] {escaped}");
-}
-
-fn create_temp_dir(prefix: &str) -> Result<PathBuf, String> {
-    let base = std::env::var_os("RUNNER_TEMP")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    let pid = std::process::id();
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    for seq in 0..1000u32 {
-        let dir = base.join(format!("{prefix}-{pid}-{nanos}-{seq}"));
-        match fs::create_dir(&dir) {
-            Ok(()) => return Ok(dir),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(format!("create temp dir {}: {e}", dir.display())),
-        }
-    }
-    Err(format!("could not allocate temp dir for {prefix}"))
-}
-
-struct TempDirGuard(PathBuf);
-
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
 }
 
 fn parse_gio_mime_default(output: &str) -> String {

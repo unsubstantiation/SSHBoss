@@ -6335,30 +6335,32 @@
     focusActiveTerminal();
   }
 
-  async function copyTerminalAllText() {
+  /* Both copy buttons share this body: fetch the text from the requested
+   * view, toast the same success/empty/failure messages, and refresh the
+   * selection bar only when a selection was the source. */
+  async function copyTerminalText(source) {
     const view = embeddedTerminal && embeddedTerminal.view;
-    blurTerminalControl();
-    focusActiveTerminal();
-    if (!view) return;
-    try {
-      const text = await view.copyAllText();
-      toast(text ? t('Copied to the clipboard.') : t('There is no terminal text to copy.'), !text);
-    } catch (_) {
-      toast(t('Cannot copy terminal text to the clipboard.'), true);
+    if (source === 'all') {
+      blurTerminalControl();
+      focusActiveTerminal();
     }
-  }
-
-  async function copyTerminalSelection() {
-    const view = embeddedTerminal && embeddedTerminal.view;
     if (!view) return;
     try {
-      const text = await view.copySelection();
+      const text = await (source === 'all' ? view.copyAllText() : view.copySelection());
       toast(text ? t('Copied to the clipboard.') : t('There is no terminal text to copy.'), !text);
     } catch (_) {
       toast(t('Cannot copy terminal text to the clipboard.'), true);
     } finally {
-      syncTerminalSelectionBar();
+      if (source === 'selection') syncTerminalSelectionBar();
     }
+  }
+
+  async function copyTerminalAllText() {
+    await copyTerminalText('all');
+  }
+
+  async function copyTerminalSelection() {
+    await copyTerminalText('selection');
   }
 
   async function clearTerminalSelection() {

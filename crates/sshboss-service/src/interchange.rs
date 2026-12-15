@@ -1,6 +1,7 @@
 //! Session import scanning, SSH key material normalization, and OfflineOTP interchange.
 
 use super::*;
+use sshboss_platform::constant_time_bytes_eq;
 
 /// operation. An explicitly empty selection is allowed here and rejected by
 /// the handlers with a clear message.
@@ -157,17 +158,6 @@ pub(crate) fn read_vault_key_label(key_dir: &Path, id: &str) -> String {
             Some(derive_vault_key_label("", &public, id))
         })
         .unwrap_or_else(|| format!("SSH key {}", &id[..id.len().min(8)]))
-}
-
-pub(crate) fn constant_time_bytes_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&lhs, &rhs) in left.iter().zip(right.iter()) {
-        diff |= lhs ^ rhs;
-    }
-    diff == 0
 }
 
 pub(crate) fn find_existing_vault_key_id(

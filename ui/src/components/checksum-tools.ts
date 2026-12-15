@@ -13,6 +13,7 @@ import {
   type ClipboardWriterLike,
   type PromptDialog,
 } from '../platform/host-deps.js';
+import { writeClipboardText } from '../platform/clipboard.js';
 import { joinPath } from '../platform/paths.js';
 
 export type ChecksumPaneSide = 'local' | 'remote';
@@ -381,16 +382,11 @@ export function createChecksumToolsController(deps: ChecksumToolsDeps): Checksum
     if (!manifest) {
       return;
     }
-    try {
-      const clip = getClipboard();
-      if (clip && typeof clip.writeText === 'function') {
-        await clip.writeText(manifest.trimEnd());
-        toast(t('Copied checksums to the clipboard.'));
-        return;
-      }
-    } catch {
-      // Fall back to Verify textarea below.
+    if (await writeClipboardText(getClipboard(), manifest.trimEnd())) {
+      toast(t('Copied checksums to the clipboard.'));
+      return;
     }
+    // Fall back to Verify textarea below.
     const verifyInput = $('checksumVerifyInput');
     if (verifyInput) {
       verifyInput.value = manifest.trimEnd();

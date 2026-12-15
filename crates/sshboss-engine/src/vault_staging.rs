@@ -2,6 +2,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use rand::Rng;
+use sshboss_platform::constant_time_bytes_eq;
 use crate::session_store::StoredSite;
 use crate::vault_keys::valid_id as valid_vault_key_id;
 const LOCAL_VAULT_KEY_PREFIX: &str = "vaultkey://";
@@ -161,16 +162,6 @@ pub fn derive_vault_key_label(explicit_label: &str, public_key: &str, id: &str) 
         }
     }
     format!("SSH key {}", &id[..id.len().min(8)])
-}
-fn constant_time_bytes_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&lhs, &rhs) in left.iter().zip(right.iter()) {
-        diff |= lhs ^ rhs;
-    }
-    diff == 0
 }
 /// Reads bounded UTF-8 SSH key text from disk, rejecting a file that grows past the limit.
 pub fn read_bounded_key(path: &Path, limit: u64) -> Result<String, String> {
