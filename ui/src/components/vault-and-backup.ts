@@ -1,5 +1,6 @@
 import { createPortableBackupImport } from './portable-backup-import.js';
 import { base64ToBytes, bytesToBase64, downloadBlobBytes, readFileAsArrayBuffer } from '../platform/files.js';
+import { hostConfirm, hostDocument, type ConfirmDialog } from '../platform/host-deps.js';
 
 /**
  * Local vault password rotation and encrypted full-configuration backup/restore controller.
@@ -37,7 +38,7 @@ export interface VaultBackupDeps {
   refreshImportedSite?(names: string[]): void;
   refreshSshKeyVaultPicker?(): Promise<unknown>;
   doc?: Document;
-  confirmFn?(message: string): boolean;
+  confirmDialog?: ConfirmDialog;
 }
 
 interface BackupApiResponse {
@@ -55,7 +56,8 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
     loadWorkspaces, loadCustomCommands, refreshStatus,
     loadLocal, loadRemote, refreshQueue,
   } = deps;
-  const getDoc = (): Document => deps.doc ?? document;
+  const getDoc = (): Document => hostDocument(deps.doc);
+  const askConfirm = hostConfirm(deps.confirmDialog);
 
   interface RecoveryStage { name: string; status: 'duplicate' | 'divergent' | 'unreadable' }
 
@@ -92,7 +94,7 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
           button.textContent = t('Remove duplicate');
           button.addEventListener('click', async () => {
             const message = t('Remove this authenticated duplicate stage? This cannot be undone. Divergent and unreadable stages will be retained.\n\n{name}', { name: stage.name });
-            const confirmed = deps.confirmFn ? deps.confirmFn(message) : confirm(message);
+            const confirmed = askConfirm(message);
             if (!confirmed) return;
             button.disabled = true;
             try {

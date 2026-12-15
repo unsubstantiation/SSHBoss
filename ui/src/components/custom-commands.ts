@@ -5,6 +5,14 @@
  * TypeScript bundle (`SSHBossCore`).
  */
 
+import {
+  hostConfirm,
+  hostDocument,
+  hostPrompt,
+  type ConfirmDialog,
+  type PromptDialog,
+} from '../platform/host-deps.js';
+
 export type CustomCommandSide = 'local' | 'remote';
 
 export interface CustomCommandTemplate {
@@ -47,8 +55,8 @@ export interface CustomCommandsDeps {
   refreshPanes(side?: string | null): Promise<unknown>;
   apiPost<T = Record<string, unknown>>(path: string, body?: Record<string, unknown>): Promise<T>;
   doc?: Document;
-  promptDialog?: (message: string, defaultValue?: string) => string | null;
-  confirmDialog?: (message: string) => boolean;
+  promptDialog?: PromptDialog;
+  confirmDialog?: ConfirmDialog;
 }
 
 interface CustomCommandsApiResponse {
@@ -85,10 +93,9 @@ export function createCustomCommandsController(deps: CustomCommandsDeps) {
     apiPost,
   } = deps;
 
-  const doc = deps.doc ?? document;
-  const promptUser =
-    deps.promptDialog ?? ((msg: string, def?: string) => (def !== undefined ? prompt(msg, def) : prompt(msg)));
-  const confirmUser = deps.confirmDialog ?? ((msg: string) => confirm(msg));
+  const doc = hostDocument(deps.doc);
+  const promptUser = hostPrompt(deps.promptDialog);
+  const confirmUser = hostConfirm(deps.confirmDialog);
 
   let customCommands: CustomCommandTemplate[] = [];
   let selectedCustomCommand: string | null = null;

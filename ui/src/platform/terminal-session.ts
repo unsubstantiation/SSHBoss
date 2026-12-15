@@ -19,7 +19,7 @@ import { readNativeClipboardText } from '../transport/index.js';
 import { copyTextToClipboard } from './clipboard.js';
 import type { TerminalFrame, TerminalModes } from './terminal.js';
 import { TerminalRenderer } from './terminal.js';
-import { TerminalInput } from './terminal-input.js';
+import { TerminalInput, type TerminalKeyEvent } from './terminal-input.js';
 
 /** One cell of the visible screen, counted from the top-left of the viewport. */
 export interface Cell {
@@ -28,17 +28,7 @@ export interface Cell {
 }
 
 /** The keyboard state a key press needs to become bytes. */
-export interface KeyEventLike {
-  key: string;
-  code?: string;
-  ctrlKey?: boolean;
-  altKey?: boolean;
-  shiftKey?: boolean;
-  metaKey?: boolean;
-  isComposing?: boolean;
-  getModifierState?: (keyArg: string) => boolean;
-  preventDefault?: () => void;
-}
+export type KeyEventLike = TerminalKeyEvent;
 
 const LEGACY_KEY_NAMES: Record<string, string> = {
   Subtract: '-',

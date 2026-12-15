@@ -123,9 +123,9 @@ stubs. `custom-commands.ts` now labels custom-command scopes through the same
   `ClientTest`, `LocalizationTest`: 214 tests, 182 localization checks, no
   script errors). Python approximations of the xtask gates found no duplicate
   top-level page functions, the required `sendTerminalBytes`,
-  `openTerminalInPage` and `bootTerminalWindow` definitions still present,
-  the xtask inline-handler rule finding no unresolved handler names, no
-  uncatalogued literal `t()`/`tn()` keys in `ui/src`, and no raw
+  `openTerminalInPage` and `bootTerminalWindow` definitions still present, the
+  xtask inline-handler rule finding no unresolved handler names, no uncatalogued
+  literal `t()`/`tn()` keys in `ui/src`, and no raw
   `fetch(`/`__TAURI_INTERNALS__` references in the new modules (the existing
   `platform/capabilities.ts` and `platform/native.ts` hits are inside comments,
   which the xtask boundary check strips). The real `cargo xtask` gates and Rust
@@ -134,10 +134,13 @@ stubs. `custom-commands.ts` now labels custom-command scopes through the same
 
 ## Remaining work
 
-- `checksum-tools.ts`, `search-and-kud.ts` and `session-interchange.ts` still
+- ~~`checksum-tools.ts`, `search-and-kud.ts` and `session-interchange.ts` still
   hold per-controller clipboard getters with injectable `clipboard` deps for
   tests; replacing them with the shared clipboard helper would remove the test
-  seam, so they were left alone.
+  seam, so they were left alone.~~ Superseded by the follow-up audit below:
+  the getters now share `hostClipboard` in `platform/host-deps.ts` while the
+  injectable `clipboard` dep remains a test seam (an injected `null` is still
+  honoured as "no clipboard").
 - A similarity scan of page functions against `ui/src` flagged short page
   wrappers whose call sequences also appear inside large controller factories
   (`closeTab`, `reconnectTab`, `clearFinished`, `retryTask`, `cancelTask`).
@@ -145,3 +148,182 @@ stubs. `custom-commands.ts` now labels custom-command scopes through the same
   consolidated.
 - Do not interpret this partial list of findings as a clean bill of health for
   other frontend helpers, page state, or the Rust service behind the UI.
+
+---
+
+# Follow-up audit: helper code inside `ui/src` that is not shared (2026-12-15)
+
+Scope: a fresh duplication audit of the whole `ui/` codebase (the inline page
+script in `ui/web/index.html` plus every module in `ui/src/`), run after the
+findings above. The page's one-line `SSHBossCore.*` wrappers are already
+shared; the remaining duplication is *inside* the typed bundle and between the
+page's risk-approval loop and the controllers that grew copies of it.
+
+## Findings
+
+### Medium: transfer-risk approval loops were copied five times, one already divergent
+
+The confirm-and-retry rule for transfer risks ("flag → confirm →
+`accept_<flag>` → repeat the same request") is implemented independently in
+five places: the page's `applyDropApprovals` (which says in its own comment
+that keeping it in one place is what stops a second copy of the rules from
+growing), `transfer-and-preferences.ts` (`runRemoteTransfer`: sftp copy,
+directory copy, cross move, directory move), `synchronization.ts` (SAF
+publication, staged publish), `s3-dav-tools.ts` (SAF publication for version
+downloads) and `search-and-kud.ts` (SAF publication for keep-up-to-date). The
+SAF prompt is copy-pasted word for word in four of them. The two
+`directory_copy_risk` prompts had already diverged into two catalogued
+strings: the page asks about "WebDAV directory copies" while the remote
+transfer dialog dropped the protocol name even though the backend raises the
+flag only for WebDAV-family sources in both endpoints
+(`sync_and_transfer_ops.rs`, `remote_ops.rs`).
+
+### Medium: injected host-deps fallbacks were re-implemented per controller
+
+Sixteen controller factories repeat the same "injected stub else global"
+closures: `deps.doc ?? document` (in four shapes: `getDoc()`, `doc()`, eager
+`const doc`, and the tolerant variant in `transfer-and-preferences.ts`),
+`deps.confirmDialog ?? confirm` (nine copies, plus one `confirmFn` spelling in
+`transfer-and-preferences.ts`), `deps.promptDialog ?? prompt` (six copies),
+the injectable clipboard getter (three copies), and `deps.win ?? window`
+(three copies). The fallbacks had already drifted: `checksum-tools.ts` guards
+`typeof prompt === 'function'`, `s3-dav-tools.ts` guards
+`typeof window.confirm`, the others use the bare globals; `custom-commands.ts`
+and friends capture the document eagerly at factory time (which would throw in
+a document-less host) while others wrap it in a getter. None of the page
+controllers' callers pass these seams - only tests do - so the duplication is
+purely the fallback logic.
+
+### Low: `TerminalKeyEvent` and `KeyEventLike` are one interface written twice
+
+`platform/terminal-input.ts` and `platform/terminal-session.ts` each declare
+the same structural key-event interface under different names.
+
+### Low: `DesktopCheckData` shadows the shared `DesktopCheckResponse`
+
+`components/remote-desktop-ui.ts` declares a local `DesktopCheckData` that is a
+partial copy of `types/api.ts`'s `DesktopCheckResponse`. The copy exists
+because the shared type is missing the `desktop`, `desktop_checked` and
+`error` fields the service actually returns
+(`desktop_and_terminal.rs` builds `desktop_checked` and `desktop` into every
+check reply). The two copies can now drift field names independently.
+
+### Low: monitor's `formatBytes` collides with the page's `formatBytes`
+
+`components/monitor.ts` exports `formatBytes` = `formatByteCount(bytes,
+{binary: true})`, while the page's `formatBytes` (the dep every controller
+receives) is `formatByteCount(bytes, {locale})`. Same name on the same
+`SSHBossCore` namespace, different units.
+
+## Chunk list (worked through below)
+
+1. `platform/host-deps.ts`: shared host-deps fallbacks and the dep function
+   types (`ConfirmDialog`, `PromptDialog`, `ClipboardWriterLike`), adopted by
+   all controllers; `confirmFn` renamed to `confirmDialog` in
+   `transfer-and-preferences.ts` and `vault-and-backup.ts` (tests updated).
+2. `platform/transfer-risks.ts`: one risk flag vocabulary, one set of prompt
+   messages and one `sendAcceptingRisks` loop, adopted by the four controllers
+   and by the page's `applyDropApprovals` (whose public shape the client
+   suites pin). Deliberate behaviour change: the remote transfer dialog's
+   `directory_copy_risk` prompt becomes the page's "WebDAV directory copies"
+   wording (the flag is raised only for WebDAV-family sources on both
+   endpoints); the superseded catalog string stays in the locales, which
+   `update-translations` tolerates.
+3. Shared tab-pane activation (`activateTabPane`, `setTabButtonActive`) for
+   `switchSiteFormTab`, `switchPrefTab` and the mobile bottom nav.
+4. `TerminalKeyEvent` becomes an alias of `KeyEventLike`.
+5. `DesktopCheckResponse` gains `error`, `desktop`, `desktop_checked`;
+   `remote-desktop-ui.ts` uses `Partial<DesktopCheckResponse>` instead of its
+   local copy.
+6. monitor's `formatBytes` becomes `formatBinaryBytes` in `platform/format.ts`.
+7. This document updated with results.
+
+## Results
+
+All seven chunks are complete. What changed per chunk:
+
+1. **`platform/host-deps.ts` (new).** One implementation of "injected stub
+   else global" for the document, window, `confirm`, `prompt` and the
+   clipboard writer: `hostDocument`, `optionalHostDocument`, `hostWindow`,
+   `hostConfirm`, `hostPrompt`, `hostClipboard`, plus the shared
+   `ConfirmDialog`/`PromptDialog`/`ClipboardWriterLike` dep types. The
+   stricter guarded fallbacks won: `hostConfirm` answers `false` and
+   `hostPrompt` answers `null` where no global exists (the behaviour only
+   `checksum-tools.ts` and `s3-dav-tools.ts` had), and the eager
+   `deps.doc ?? document` captures became safe in a document-less host.
+   Sixteen controllers now use the helpers; each keeps its own local names
+   (`askConfirm`, `confirmUser`, `promptUser`, `getDoc`, `getWin`) so call
+   sites and the injected test seams are unchanged. The inconsistent
+   `confirmFn` seam in `transfer-and-preferences.ts` and `vault-and-backup.ts`
+   is spelled `confirmDialog` like everywhere else; the four test call sites
+   were updated. Pinned in `ui/tests/SharedUiHelpers.test.mjs`.
+2. **`platform/transfer-risks.ts` (new).** `TransferRiskFlag` (eight flags),
+   `TransferRiskFlags`, `TransferRiskApprovals`, `transferRiskMessage` (the
+   canonical prompt per flag, kept as literal t() arguments so the catalog
+   check still sees them) and `sendAcceptingRisks` (send → confirm each raised
+   risk in order → repeat with one more `accept_<flag>`, refusing stops
+   without a retry, an optional `stopWhen` hands control back). Adopted by
+   `s3-dav-tools.ts`, `search-and-kud.ts`, `synchronization.ts` (SAF +
+   staged publish) and `transfer-and-preferences.ts` (sftp copy, directory
+   copy, cross move, directory move). The page's `applyDropApprovals` keeps
+   its pinned public shape and its directory-conflict/overwrite flows but
+   asks its four risks through `SSHBossCore.sendAcceptingRisks` with
+   `stopWhen: pending_conflict_operation`; `loadApprovalDecision` in
+   `TransportAndPlatform.test.mjs` binds the real helper into the extracted
+   page code so the tests exercise the shared rule set. Deliberate behaviour
+   change: the remote transfer dialog's `directory_copy_risk` question is now
+   the page's "WebDAV directory copies are not snapshots..." wording; both
+   strings remain catalogued and the backend raises the flag only for
+   WebDAV-family sources on both endpoints (`sync_and_transfer_ops.rs`,
+   `remote_ops.rs`). Pinned in `ui/tests/SharedUiHelpers.test.mjs`.
+3. **`platform/html.ts`: `TabStripElement`, `setTabButtonActive`,
+   `activateTabPane`.** `switchSiteFormTab` and `switchPrefTab` are now
+   three-line id maps over the shared walk, and the mobile bottom nav shares
+   the button state pair. Pinned in `ui/tests/SharedUiHelpers.test.mjs`.
+4. **One key-event type.** `TerminalKeyEvent` in `platform/terminal-input.ts`
+   is the single definition (it already owned the input side); `KeyEventLike`
+   in `platform/terminal-session.ts` is now an alias, keeping both public
+   names. `terminal-session.ts` already imported `terminal-input.ts`, so this
+   adds no module cycle.
+5. **One desktop-check type.** `DesktopCheckResponse` in `types/api.ts` gains
+   the `desktop`, `desktop_checked` and `error` fields the service actually
+   returns (`desktop_and_terminal.rs` builds the first two into every check
+   reply); `remote-desktop-ui.ts`'s local `DesktopCheckData` is now
+   `Partial<DesktopCheckResponse>`.
+6. **`formatBinaryBytes` in `platform/format.ts`.** The monitor's
+   `formatBytes` moved beside `formatByteCount` under a name that says it
+   formats binary units, so it can no longer be confused with the page's
+   locale-based `formatBytes` (the dep every controller receives) on the
+   `SSHBossCore` namespace. `platform/transfer-status.ts` lost its backwards
+   `components/monitor.js` import. Invalid counts still read `N/A`.
+
+Verification (2026-12-15, this environment has no Rust toolchain, so the
+`cargo xtask` gates were approximated in source and the node suites were run
+against an emulated `ui-build`):
+
+- `npm --prefix ui run typecheck` (tsc 7 strict) clean.
+- `node --test tests/*.test.mjs`: 217 tests, 0 failures.
+- `node tests/ClientTest.cjs dist/index.html`: all cases, no script errors.
+- `node tests/LocalizationTest.cjs dist/index.html`: 182 localization checks.
+- Python approximations of the xtask gates: no duplicate top-level page
+  functions; `sendTerminalBytes`, `openTerminalInPage`, `bootTerminalWindow`,
+  `isTerminalCapturingKeys` and `focusCliInput` still defined; all 241 inline
+  handler names resolve against page + `ui/src`; no uncatalogued literal
+  t()/tn() keys in the page or `ui/src` (the one `t('...')` pattern a doc
+  comment briefly introduced was reworded so the literal extractor cannot
+  see it); all 155 referenced `/api/...` endpoints and 124 method/path pairs
+  are routed in `sshboss-service`; `ui/web/index.html` still loads no
+  standalone external JS. The real `cargo run -p sshboss-xtask --
+  check-shared-frontend`, `check-font-policy`, `update-translations --check`
+  and the Rust test suites still need CI or a toolchain-equipped host.
+- No raw `fetch(`/`__TAURI_INTERNALS__` references were introduced; the new
+  modules touch `globalThis`/`navigator` only through the documented
+  fallbacks.
+
+Remaining unshared patterns observed and deliberately not consolidated:
+the page wrapper call sequences from the earlier audit (`closeTab`,
+`reconnectTab`, `clearFinished`, `retryTask`, `cancelTask`), and the
+per-component `*ElementLike` DOM stubs, which are intentionally minimal
+per-controller test seams rather than copies of one supertype. The
+per-controller `formatBytes`/`sideLabel`/`errorMessage` deps stay injected
+because the page owns their locale-aware implementations.

@@ -6,7 +6,8 @@
  * TypeScript bundle (`SSHBossCore`).
  */
 
-import { escapeHtml } from '../platform/html.js';
+import { hostDocument } from '../platform/host-deps.js';
+import { activateTabPane, escapeHtml } from '../platform/html.js';
 import { readFileAsText } from '../platform/files.js';
 
 export interface SiteManagerElementLike {
@@ -195,7 +196,7 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
     loadRemote, loadTransferPresets, openRemoteDesktop,
     showHostKeyChallenge, apiGet, apiPost,
   } = deps;
-  const getDoc = (): Document => deps.doc ?? document;
+  const getDoc = (): Document => hostDocument(deps.doc);
 
   let sshKeyPickerTargetId = 'siteKey';
   let sshKeyPickerRequest = 0;
@@ -570,21 +571,11 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
   }
 
   function switchSiteFormTab(name: string): void {
-    const map: Record<string, [string, string]> = {
+    activateTabPane($, {
       general: ['siteTabGeneralBtn', 'siteTabGeneral'],
       network: ['siteTabNetworkBtn', 'siteTabNetwork'],
       protocol: ['siteTabProtocolBtn', 'siteTabProtocol'],
-    };
-    Object.entries(map).forEach(([key, [btnId, paneId]]) => {
-      const active = key === name;
-      const btn = $(btnId);
-      if (btn) {
-        btn.classList.toggle('active', active);
-        btn.setAttribute('aria-selected', active ? 'true' : 'false');
-      }
-      const pane = $(paneId);
-      if (pane) pane.classList.toggle('active', active);
-    });
+    }, name);
   }
 
   function siteProtocolChanged(): void {

@@ -6,6 +6,13 @@
  * typed TypeScript bundle (`SSHBossCore`).
  */
 
+import {
+  hostClipboard,
+  hostDocument,
+  hostPrompt,
+  type ClipboardWriterLike,
+  type PromptDialog,
+} from '../platform/host-deps.js';
 import { joinPath } from '../platform/paths.js';
 
 export type ChecksumPaneSide = 'local' | 'remote';
@@ -62,8 +69,8 @@ export interface ChecksumToolsDeps {
     body?: Record<string, unknown>,
   ): Promise<T>;
   doc?: Document;
-  promptDialog?: (message: string, defaultValue?: string) => string | null;
-  clipboard?: { writeText(text: string): Promise<void> } | null;
+  promptDialog?: PromptDialog;
+  clipboard?: ClipboardWriterLike | null;
 }
 
 interface ChecksumModalState {
@@ -133,19 +140,9 @@ export function createChecksumToolsController(deps: ChecksumToolsDeps): Checksum
     refreshPanes,
     apiPost,
   } = deps;
-  const doc = (): Document => deps.doc ?? document;
-  const promptUser = (message: string, defaultValue?: string): string | null => {
-    if (deps.promptDialog) {
-      return deps.promptDialog(message, defaultValue);
-    }
-    return typeof prompt === 'function' ? prompt(message, defaultValue) : null;
-  };
-  const getClipboard = (): { writeText(text: string): Promise<void> } | null => {
-    if (deps.clipboard !== undefined) {
-      return deps.clipboard;
-    }
-    return typeof navigator !== 'undefined' && navigator.clipboard ? navigator.clipboard : null;
-  };
+  const doc = (): Document => hostDocument(deps.doc);
+  const promptUser = hostPrompt(deps.promptDialog);
+  const getClipboard = (): ClipboardWriterLike | null => hostClipboard(deps.clipboard);
 
   let checksumModalState: ChecksumModalState | null = null;
 

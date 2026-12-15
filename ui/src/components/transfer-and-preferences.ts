@@ -6,7 +6,14 @@
  * TypeScript bundle (`SSHBossCore`).
  */
 
+import { activateTabPane } from '../platform/html.js';
+import {
+  hostConfirm,
+  optionalHostDocument,
+  type ConfirmDialog,
+} from '../platform/host-deps.js';
 import { installerScriptToolbarState } from '../platform/installer-script.js';
+import { sendAcceptingRisks } from '../platform/transfer-risks.js';
 
 export interface TransferPreferencesDomElement {
   id?: string;
@@ -140,7 +147,7 @@ export interface TransferAndPreferencesDeps {
   readSettings?(): TransferSettingsShape;
   readPreferences?(): StoredPreferencesShape | null;
   onSettingsChanged?(settings: TransferSettingsShape, prefs: StoredPreferencesShape | null): void;
-  confirmFn?(message: string): boolean;
+  confirmDialog?: ConfirmDialog;
   doc?: Document;
   initialRemoteTransferState?: { tab: number | string | null; names: string[]; targets: RemoteTransferTarget[] };
 }
@@ -180,10 +187,8 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
     getScriptEditorValue, setScriptEditorValue, normalizeScriptText,
     apiGet, apiPost,
   } = deps;
-  const getDoc = (): Document | undefined =>
-    deps.doc ?? (typeof document !== 'undefined' ? document : undefined);
-  const askConfirm = (msg: string): boolean =>
-    deps.confirmFn ? deps.confirmFn(msg) : confirm(msg);
+  const getDoc = (): Document | undefined => optionalHostDocument(deps.doc);
+  const askConfirm = hostConfirm(deps.confirmDialog);
 
   let localTransferSettings: TransferSettingsShape = Object.assign({}, TRANSFER_DEFAULTS);
   let pendingPresetOverrides = new Set<string>();
@@ -949,21 +954,11 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
   }
 
   function switchPrefTab(name: string): void {
-    const map: Record<string, [string, string]> = {
+    activateTabPane($, {
       transfers: ['prefTabTransfersBtn', 'prefTabTransfers'],
       safety: ['prefTabSafetyBtn', 'prefTabSafety'],
       scripts: ['prefTabScriptsBtn', 'prefTabScripts'],
-    };
-    Object.entries(map).forEach(([key, [btnId, paneId]]) => {
-      const active = key === name;
-      const btn = $(btnId);
-      if (btn) {
-        btn.classList.toggle('active', active);
-        btn.setAttribute('aria-selected', active ? 'true' : 'false');
-      }
-      const pane = $(paneId);
-      if (pane) pane.classList.toggle('active', active);
-    });
+    }, name);
   }
 
   async function openPreferences(): Promise<void> {
@@ -1165,29 +1160,18 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
     type RemoteTransferApiResponse = {
       success?: boolean;
       error?: unknown;
-      sftp_copy_risk?: boolean;
-      directory_copy_risk?: boolean;
-      cross_move_risk?: boolean;
-      directory_move_risk?: boolean;
     };
-    let result = await apiPost<RemoteTransferApiResponse>('/api/remote/transfer', payload);
-    if (result.sftp_copy_risk && askConfirm(t('SFTP copies cannot pin the source. Concurrent changes or path substitutions may affect what is copied. Directory copies are not transactional and a partial remote tree may remain. Continue?'))) {
-      payload.accept_sftp_copy_risk = true;
-      result = await apiPost<RemoteTransferApiResponse>('/api/remote/transfer', payload);
-    }
-    if (result.directory_copy_risk && askConfirm(t('Directory copies are not snapshots: concurrent changes can affect the copied tree. Destination path changes may redirect writes, and interruptions may leave a partial remote tree. Continue?'))) {
-      payload.accept_directory_copy_risk = true;
-      result = await apiPost<RemoteTransferApiResponse>('/api/remote/transfer', payload);
-    }
-    if (result.cross_move_risk && askConfirm(t('Cross-server moves are not transactional. An interruption can leave a duplicate or partial destination, and source deletion may be unconfirmed. Destination changes are not locked. Continue?'))) {
-      payload.accept_cross_move_risk = true;
-      result = await apiPost<RemoteTransferApiResponse>('/api/remote/transfer', payload);
-    }
-    if (result.directory_move_risk && askConfirm(t("The server's directory ETag may not cover all children. Files added or changed concurrently may be moved too. Continue?"))) {
-      payload.accept_directory_move_risk = true;
-      result = await apiPost<RemoteTransferApiResponse>('/api/remote/transfer', payload);
-    }
-    if (!result.success) {
+    const riskRun = await sendAcceptingRisks(
+      (approvals) =>
+        apiPost<RemoteTransferApiResponse>('/api/remote/transfer', { ...payload, ...approvals }),
+      {
+        risks: ['sftp_copy_risk', 'directory_copy_risk', 'cross_move_risk', 'directory_move_risk'],
+        confirm: askConfirm,
+        t,
+      },
+    );
+    const result = riskRun.reply;
+    if (riskRun.cancelled || !result.success) {
       $('remoteTransferStatus')!.textContent = errorMessage(result.error,
         t(moveItem ? 'Cannot queue the move.' : 'Cannot queue the copy.'));
       return;

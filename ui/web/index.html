@@ -4275,46 +4275,39 @@
    * window's path drop. The backend answers "ask" with 409 because a queue
    * thread cannot show a dialog; this loop asks, in the order the risks have to
    * be accepted, and repeats the same request with one more approval each time.
-   * Keeping it in one place is what makes a drop and a pane transfer behave
-   * alike instead of growing a second copy of these rules. */
+   * The risk prompts and the retry rule are `SSHBossCore.sendAcceptingRisks`,
+   * the same code the synchronization, remote transfer and S3 dialogs use, so
+   * a drop and a pane transfer behave alike instead of growing a second copy
+   * of these rules. */
   async function applyDropApprovals(send, options) {
     const settings = options || {};
     let approvals = {};
-    const run = async () => send(approvals);
-    let outcome = await run();
-    let result = outcome.result || {};
-    // A retained conflict decision is answered in the queue panel, not by a
-    // synchronous prompt: the prepared jobs stay server-side until decided.
-    if (result.pending_conflict_operation) return outcome;
-    if (result.saf_publication_risk) {
-      if (!confirm(t("Android granted folders cannot guarantee no-overwrite during concurrent changes. Another file may be overwritten, and interruption may leave a partial document. Continue?"))) return Object.assign(outcome, {cancelled: true});
-      approvals = Object.assign({}, approvals, {accept_saf_publication_risk: true});
-      outcome = await run(); result = outcome.result || {};
-      if (result.pending_conflict_operation) return outcome;
-    }
-    if (result.ftp_rename_risk) {
-      if (!confirm(t("FTP/FTPS cannot guarantee that the destination stays unchanged. Another client's file could be overwritten when the temporary upload is renamed, even if no overwrite was approved. Interruptions may leave a temporary file and require reconnecting. Continue?"))) return Object.assign(outcome, {cancelled: true});
-      approvals = Object.assign({}, approvals, {accept_ftp_rename_risk: true});
-      outcome = await run(); result = outcome.result || {};
-      if (result.pending_conflict_operation) return outcome;
-    }
-    if (result.best_effort_resume_risk) {
-      if (!confirm(t("FTP/SFTP cannot lock the source while resuming. Concurrent changes to the remote file or local partial can produce a corrupt download even if size and modification time match. Resume on a best-effort basis?"))) return Object.assign(outcome, {cancelled: true});
-      approvals = Object.assign({}, approvals, {accept_best_effort_resume_risk: true});
-      outcome = await run(); result = outcome.result || {};
-      if (result.pending_conflict_operation) return outcome;
-    }
-    if (result.directory_copy_risk) {
-      if (!confirm(t("WebDAV directory copies are not snapshots: concurrent changes can affect the copied tree or redirect writes. Interruptions may leave a partial destination. Continue?"))) return Object.assign(outcome, {cancelled: true});
-      approvals = Object.assign({}, approvals, {accept_directory_copy_risk: true});
-      outcome = await run(); result = outcome.result || {};
-      if (result.pending_conflict_operation) return outcome;
-    }
+    let outcome = null;
+    let result = {};
+    const run = async (extra) => {
+      approvals = Object.assign({}, approvals, extra);
+      outcome = await send(approvals);
+      result = outcome.result || {};
+      return outcome;
+    };
+    const riskRun = await SSHBossCore.sendAcceptingRisks(
+      async (extra) => { await run(extra); return result; },
+      {
+        risks: ['saf_publication_risk', 'ftp_rename_risk', 'best_effort_resume_risk', 'directory_copy_risk'],
+        confirm: (message) => confirm(message),
+        t,
+        // A retained conflict decision is answered in the queue panel, not by
+        // a synchronous prompt: the prepared jobs stay server-side until
+        // decided.
+        stopWhen: (seen) => Boolean(seen.pending_conflict_operation),
+      },
+    );
+    if (riskRun.cancelled) return Object.assign(outcome, {cancelled: true});
+    if (riskRun.stopped) return outcome;
     if (result.directory_conflicts && result.directory_conflicts.length) {
       const names = result.directory_conflicts;
       if (!confirm(t("The destination already contains these directories: {names}.\n\nMerge them? Observed file conflicts stop the transfer.", {names: names.join(', ')}))) return Object.assign(outcome, {cancelled: true});
-      approvals = Object.assign({}, approvals, {merge_directories: names});
-      outcome = await run(); result = outcome.result || {};
+      await run({merge_directories: names});
       if (result.pending_conflict_operation) return outcome;
     }
     if (result.conflicts && result.conflicts.length) {
@@ -4327,10 +4320,9 @@
           names: result.conflicts.join(', ')
         }));
       if (!overwrite) return Object.assign(outcome, {cancelled: true});
-      approvals = Object.assign({}, approvals, {
+      await run({
         overwrite: 'overwrite', conflict_versions: result.conflict_versions || {}
       });
-      outcome = await run(); result = outcome.result || {};
       if (result.pending_conflict_operation) return outcome;
     }
     outcome.result = result;

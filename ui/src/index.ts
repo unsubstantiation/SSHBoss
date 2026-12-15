@@ -9,6 +9,8 @@ export * from './platform/clipboard.js';
 export * from './platform/entries.js';
 export * from './platform/masks.js';
 export * from './platform/messages.js';
+export * from './platform/host-deps.js';
+export * from './platform/transfer-risks.js';
 export * from './platform/terminal-font.js';
 export * from './platform/html.js';
 export * from './platform/paths.js';
