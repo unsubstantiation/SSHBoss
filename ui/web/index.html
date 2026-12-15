@@ -2515,11 +2515,11 @@
       Object.assign({}, values, {count}));
   }
   function translateReason(reason) {
-    const parts = /^(.*) \((\d+) against (\d+) bytes\)$/.exec(reason || '');
-    return parts ? t('{reason} ({source} against {target} bytes)', {
-      reason: t(parts[1]), source: parts[2], target: parts[3]}) : t(reason || '');
+    return SSHBossCore.translateReason(reason, t);
   }
-  function sideLabel(side) { return side === 'local' ? t('Local') : t('Remote'); }
+  function sideLabel(side) {
+    return SSHBossCore.sideLabel(side, t);
+  }
 
   const LANGUAGE_NAMES = {en:'English', es:'Español', de:'Deutsch', fr:'Français',
     it:'Italiano', pt:'Português', pt_BR:'Português (Brasil)', nl:'Nederlands',
@@ -2742,11 +2742,7 @@
   }
 
   function errorMessage(detail, fallback) {
-    // Keep server/OS diagnostics verbatim, but never replace a translated UI
-    // explanation with opaque backend output. Exact catalogued diagnostics
-    // can be translated without interpreting names or arbitrary substrings.
-    const translated = detail ? t(String(detail)) : '';
-    return !translated || translated === fallback ? fallback : fallback + '\n' + translated;
+    return SSHBossCore.errorMessage(detail, fallback, t);
   }
 
   /* Where an error goes. A popup was gone after four seconds and took the
@@ -2781,20 +2777,15 @@
   }
 
   function isSymlinkEntry(entry) {
-    return Boolean(entry && (entry.is_symlink || entry.is_link));
+    return SSHBossCore.isSymlinkEntry(entry);
   }
 
   function isBrokenEntry(entry) {
-    return Boolean(entry && (entry.broken_link || entry.is_broken));
+    return SSHBossCore.isBrokenEntry(entry);
   }
 
   function formatEntryDate(entry) {
-    if (!entry) return '';
-    if (entry.date) return String(entry.date);
-    if (typeof entry.mtime === 'number' && entry.mtime > 0) {
-      return new Date(entry.mtime * 1000).toLocaleString(languageTag);
-    }
-    return '';
+    return SSHBossCore.formatEntryDate(entry, languageTag);
   }
 
   function joinPath(base, name) {
@@ -3490,13 +3481,7 @@
   }
 
   function entrySortTime(entry) {
-    if (!entry) return 0;
-    if (typeof entry.mtime === 'number' && Number.isFinite(entry.mtime)) return entry.mtime * 1000;
-    if (entry.date) {
-      const parsed = Date.parse(String(entry.date));
-      if (Number.isFinite(parsed)) return parsed;
-    }
-    return 0;
+    return SSHBossCore.entrySortTime(entry);
   }
 
   function visiblePaneEntries(side) {
@@ -4183,19 +4168,7 @@
    * file once and sends the same base64 body on both transports: one endpoint,
    * one set of rules, no second upload path that only one app has. */
   function readDroppedFile(file) {
-    // `FileReader` rather than `File.arrayBuffer()`: the WebKit in the system
-    // WebView of older Android and the jsdom the tests use still lack the
-    // promise method, and a drop that throws there is a drop that does nothing.
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onerror = () => reject(reader.error || new Error('Cannot read the dropped file.'));
-      reader.onload = () => {
-        const result = String(reader.result || '');
-        const comma = result.indexOf(',');
-        resolve(comma >= 0 ? result.substring(comma + 1) : '');
-      };
-      reader.readAsDataURL(file);
-    });
+    return SSHBossCore.readFileAsBase64(file, t('The file could not be read.'));
   }
 
   async function queueDesktopFile(file, relativePath) {
@@ -4525,38 +4498,11 @@
   }
 
   function globTokenToRegExp(pattern) {
-    let expr = '^';
-    for (let i = 0; i < pattern.length; i++) {
-      const ch = pattern[i];
-      if (ch === '*') expr += '.*';
-      else if (ch === '?') expr += '.';
-      else expr += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    }
-    expr += '$';
-    return new RegExp(expr, 'i');
+    return SSHBossCore.globTokenToRegExp(pattern);
   }
 
   function matchesWildcardMask(rawMask, entryName, isDir) {
-    const mask = String(rawMask || '').trim();
-    if (!mask) return false;
-    const [incPart, excPart = ''] = mask.split('|', 2);
-    const parseTokens = part => part.split(/[;,]/).map(s => s.trim()).filter(Boolean);
-    const includes = parseTokens(incPart);
-    const excludes = parseTokens(excPart);
-    const matchToken = tok => {
-      const dirOnly = tok.endsWith('/');
-      if (dirOnly && !isDir) return false;
-      const clean = dirOnly ? tok.slice(0, -1) : tok;
-      if (!clean || clean === '*' || clean === '*.*') {
-        if (clean === '*.*' && !dirOnly) return true;
-        return true;
-      }
-      return globTokenToRegExp(clean).test(entryName);
-    };
-    const included = includes.length === 0 ? true : includes.some(matchToken);
-    if (!included) return false;
-    if (excludes.some(matchToken)) return false;
-    return true;
+    return SSHBossCore.matchesWildcardMask(rawMask, entryName, isDir);
   }
 
   function selectByMaskPrompt(selectMode) {
@@ -5677,30 +5623,7 @@
   }
 
   async function copyTextToClipboard(text) {
-    if (!text) return false;
-    let copied = false;
-    try {
-      if (window.SSHBossCore && typeof window.SSHBossCore.writeNativeClipboardText === 'function') {
-        copied = await window.SSHBossCore.writeNativeClipboardText(text, window);
-      }
-    } catch (_) { /* fall back to WebView clipboard */ }
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(text);
-        copied = true;
-      }
-    } catch (_) { /* fall back to textarea copy */ }
-    if (!copied) {
-      const field = document.createElement('textarea');
-      field.value = text;
-      field.style.cssText = 'position:fixed;left:-9999px;top:0';
-      document.body.appendChild(field);
-      field.focus();
-      field.select();
-      try { copied = document.execCommand('copy'); } catch (_) { copied = false; }
-      field.remove();
-    }
-    return copied;
+    return SSHBossCore.copyTextToClipboard(text, window);
   }
 
   async function paneContextCopyPath() {
@@ -5742,22 +5665,7 @@
     logCopying = true;
     closeLogContextMenu();
     if (!text) { logCopying = false; if (logsRenderPending) renderLogs(); return; }
-    let copied = false;
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(text);
-        copied = true;
-      }
-    } catch (_) { /* Some WebViews require the selection-based fallback. */ }
-    if (!copied) {
-      const field = document.createElement('textarea');
-      field.value = text;
-      field.style.cssText = 'position:fixed;left:-9999px;top:0';
-      document.body.appendChild(field);
-      field.focus(); field.select();
-      try { copied = document.execCommand('copy'); } catch (_) { copied = false; }
-      field.remove();
-    }
+    const copied = await copyTextToClipboard(text);
     const selection = window.getSelection();
     if (selection && ranges.length) {
       selection.removeAllRanges();
@@ -5930,51 +5838,30 @@
   };
 
   function normalizeScriptText(raw) {
-    return String(raw || '').replace(/\r\n?/g, '\n');
+    return SSHBossCore.normalizeScriptText(raw);
   }
 
   function utf8ToBase64(text) {
-    const normalized = normalizeScriptText(text);
-    if (typeof TextEncoder !== 'undefined') {
-      const bytes = new TextEncoder().encode(normalized);
-      let binary = '';
-      for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-      return btoa(binary);
-    }
-    return btoa(unescape(encodeURIComponent(normalized)));
+    return SSHBossCore.utf8ToBase64(text);
   }
 
   function setScriptEditorValue(id, text) {
-    const el = $(id);
-    if (!el) return;
-    const normalized = normalizeScriptText(text);
-    el.textContent = normalized;
-    el.value = normalized;
+    SSHBossCore.writeScriptEditorValue($(id), text);
   }
 
   function getScriptEditorValue(id) {
-    const el = $(id);
-    if (!el) return '';
-    const val = typeof el.value === 'string' ? el.value : (el.textContent || '');
-    return normalizeScriptText(val);
+    return SSHBossCore.readScriptEditorValue($(id));
   }
 
   function updateMoshScriptToolbarState() {
-    const current = getScriptEditorValue('moshScript');
-    const saved = normalizeScriptText(moshSetupState.savedScript || '');
-    const def = normalizeScriptText(moshSetupState.defaultScript || saved);
+    const toolbar = SSHBossCore.installerScriptToolbarState(
+      getScriptEditorValue('moshScript'), moshSetupState, t);
     const stateEl = $('moshScriptState');
     const saveBtn = $('moshSaveScriptBtn');
     const resetBtn = $('moshResetScriptBtn');
-    const modified = !!current && current !== saved;
-    if (stateEl) {
-      if (!current.trim()) stateEl.textContent = '';
-      else if (modified) stateEl.textContent = t('Edited (unsaved)');
-      else if (moshSetupState.isCustom) stateEl.textContent = t('Custom saved script');
-      else stateEl.textContent = t('Default script');
-    }
-    if (saveBtn) saveBtn.disabled = !current.trim() || (!modified && !moshSetupState.isCustom);
-    if (resetBtn) resetBtn.disabled = (!def || (current === def && !moshSetupState.isCustom));
+    if (stateEl) stateEl.textContent = toolbar.message;
+    if (saveBtn) saveBtn.disabled = toolbar.saveDisabled;
+    if (resetBtn) resetBtn.disabled = toolbar.resetDisabled;
   }
 
   function onMoshScriptInput() {
@@ -6164,7 +6051,7 @@
     }
     $('moshInstallStatus').textContent = '';
     $('moshInstallBtn').disabled = true;
-    const command = "printf %s '" + utf8ToBase64(script) + "' | base64 -d | bash";
+    const command = SSHBossCore.base64ShellCommand(script);
     closeModal('moshSetupModal');
     const opened = await openTerminal(tab.id, false, command, { forceSsh: true });
     if (opened) {
@@ -6177,20 +6064,9 @@
   }
 
   function copyMoshScript() {
-    const txt = getScriptEditorValue('moshScript');
-    if (!txt) { toast(t('No script to copy.'), true); return; }
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(txt).then(() => toast(t('Script copied to clipboard.'))).catch(() => fallbackCopyMosh(txt));
-    } else fallbackCopyMosh(txt);
-    function fallbackCopyMosh(s) {
-      const ta = document.createElement('textarea');
-      ta.value = s;
-      document.body.appendChild(ta);
-      ta.select();
-      try { document.execCommand('copy'); toast(t('Script copied.')); }
-      catch (_) { toast(t('Copy failed — select the script manually.'), true); }
-      document.body.removeChild(ta);
-    }
+    void SSHBossCore.copyScriptToClipboard(getScriptEditorValue('moshScript'), {
+      doc: document, toast, t,
+    });
   }
 
   async function fallbackMoshToSshTerminal() {
@@ -6294,30 +6170,18 @@
     return SSHBossCore.isAndroidHost(caps);
   }
 
-  let rememberedTerminalFontSize = null;
+  const terminalFontStore = SSHBossCore.createTerminalFontStore();
+  function terminalFontStorage() {
+    try { return window.localStorage; } catch (_) { return null; }
+  }
   function readTerminalFontSize() {
     const fallback = (window.SSHBossCore && Number.isFinite(window.SSHBossCore.DEFAULT_TERMINAL_FONT_SIZE))
       ? window.SSHBossCore.DEFAULT_TERMINAL_FONT_SIZE : 11;
-    try {
-      const raw = localStorage.getItem('sshboss-terminal-font-size');
-      if (raw !== null && raw !== '') {
-        const parsed = Number(raw);
-        if (Number.isFinite(parsed)) {
-          const clamped = Math.max(8, Math.min(32, Math.round(parsed)));
-          rememberedTerminalFontSize = clamped;
-          return clamped;
-        }
-      }
-    } catch (_) {}
-    return rememberedTerminalFontSize !== null ? rememberedTerminalFontSize : fallback;
+    return SSHBossCore.readTerminalFontSize(terminalFontStore, terminalFontStorage(), fallback);
   }
 
   function saveTerminalFontSize(size) {
-    if (!Number.isFinite(size)) return;
-    const clamped = Math.max(8, Math.min(32, Math.round(size)));
-    rememberedTerminalFontSize = clamped;
-    try { localStorage.setItem('sshboss-terminal-font-size', String(clamped)); }
-    catch (_) {}
+    SSHBossCore.saveTerminalFontSize(terminalFontStore, size, terminalFontStorage());
   }
 
   function openTerminalInPage(terminal, tab, returnToMonitor, isMosh = false) {

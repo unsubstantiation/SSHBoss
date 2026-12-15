@@ -7,6 +7,12 @@
  */
 
 import { isAndroidHost } from '../platform/capabilities.js';
+import {
+  base64ShellCommand,
+  copyScriptToClipboard,
+  installerScriptToolbarState,
+} from '../platform/installer-script.js';
+import { copyTextToClipboard } from '../platform/clipboard.js';
 
 export interface RemoteDesktopOptionLike {
   value: string;
@@ -396,19 +402,13 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
   function updateRemoteDesktopScriptToolbarState(): void {
     const current = getScriptEditorValue('remoteDesktopScript');
     const info = activeRemoteDesktopScriptInfo();
+    const toolbar = installerScriptToolbarState(current, info, t);
     const stateEl = $('remoteDesktopScriptState');
     const saveBtn = $('remoteDesktopSaveScriptBtn');
     const resetBtn = $('remoteDesktopResetScriptBtn');
-    const modified = !!current && (!info.savedScript || current !== info.savedScript);
-    if (stateEl) {
-      if (!current.trim()) stateEl.textContent = '';
-      else if (info.combined) stateEl.textContent = t('Combined X2Go + XFCE preview (untick XFCE or use Preferences to save separately)');
-      else if (modified) stateEl.textContent = t('Edited (unsaved)');
-      else if (info.isCustom) stateEl.textContent = t('Custom saved script');
-      else stateEl.textContent = t('Default script');
-    }
-    if (saveBtn) saveBtn.disabled = info.combined || !current.trim() || (!modified && !info.isCustom);
-    if (resetBtn) resetBtn.disabled = (!current.trim() && !info.isCustom && !info.defaultScript);
+    if (stateEl) stateEl.textContent = toolbar.message;
+    if (saveBtn) saveBtn.disabled = toolbar.saveDisabled;
+    if (resetBtn) resetBtn.disabled = toolbar.resetDisabled;
   }
 
   function onRemoteDesktopScriptInput(): void {
@@ -1070,13 +1070,8 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
   }
 
   async function receiveX2GoClipboard(text: string): Promise<void> {
-    const w = getWin();
     try {
-      if (w.SSHBossCore && typeof w.SSHBossCore.writeNativeClipboardText === 'function' &&
-          await w.SSHBossCore.writeNativeClipboardText(text, w)) return;
-      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-        await navigator.clipboard.writeText(text);
-      }
+      await copyTextToClipboard(text, getWin(), { textareaFallback: false });
     } catch (_) { /* Clipboard permissions can be unavailable in a WebView. */ }
   }
 
@@ -1313,8 +1308,8 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     if (installBtn) installBtn.disabled = true;
     if (kind === 'x2go') {
       const command = edited === scripts.join('\n\n')
-        ? scripts.map(script => "printf %s '" + utf8ToBase64(script) + "' | base64 -d | bash").join(' && ')
-        : "printf %s '" + utf8ToBase64(edited) + "' | base64 -d | bash";
+        ? scripts.map(script => base64ShellCommand(script, utf8ToBase64)).join(' && ')
+        : base64ShellCommand(edited, utf8ToBase64);
       closeModal('remoteDesktopModal');
       const opened = await openTerminal(selectedTab, false, command, { forceSsh: true });
       if (opened) toast(t('Follow the installer in the terminal, then check the server again.'));
@@ -1346,29 +1341,11 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
   }
 
   function copyRemoteDesktopScript(): void {
-    const txt = getScriptEditorValue('remoteDesktopScript');
-    if (!txt) { toast(t('No script to copy.'), true); return; }
-    const fallbackCopy = (s: string) => {
-      const d = getDoc();
-      const ta = d.createElement('textarea');
-      ta.value = s;
-      d.body.appendChild(ta);
-      ta.select();
-      try {
-        d.execCommand('copy');
-        toast(t('Script copied.'));
-      } catch (_) {
-        toast(t('Copy failed — select the script manually.'), true);
-      }
-      d.body.removeChild(ta);
-    };
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(txt)
-        .then(() => toast(t('Script copied to clipboard.')))
-        .catch(() => fallbackCopy(txt));
-    } else {
-      fallbackCopy(txt);
-    }
+    void copyScriptToClipboard(getScriptEditorValue('remoteDesktopScript'), {
+      doc: getDoc(),
+      toast,
+      t,
+    });
   }
 
   return {

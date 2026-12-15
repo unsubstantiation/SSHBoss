@@ -1,4 +1,10 @@
 import { createPortableBackupImport } from './portable-backup-import.js';
+import {
+  base64ToBytes,
+  bytesToBase64 as bytesToBase64Impl,
+  downloadBlobBytes,
+  readFileAsArrayBuffer as readFileAsArrayBufferImpl,
+} from '../platform/files.js';
 
 /**
  * Portable encrypted SSH key & session interchange dialog controller.
@@ -55,8 +61,8 @@ export interface KeySessionDeps {
   refreshImportedSite(names: string[]): void;
   refreshSshKeyVaultPicker(): Promise<unknown>;
   refreshPortableRestore?(): Promise<unknown>;
-  readFileAsArrayBuffer(file: Blob): Promise<ArrayBuffer>;
-  bytesToBase64(bytes: Uint8Array): string;
+  readFileAsArrayBuffer?(file: Blob, errorMessage?: string): Promise<ArrayBuffer>;
+  bytesToBase64?(bytes: Uint8Array): string;
   doc?: Document;
   confirmDialog?: (message: string) => boolean;
 }
@@ -106,9 +112,9 @@ export function createKeySessionController(deps: KeySessionDeps): KeySessionCont
     loadSessions,
     refreshImportedSite,
     refreshSshKeyVaultPicker,
-    readFileAsArrayBuffer,
-    bytesToBase64,
   } = deps;
+  const readFileAsArrayBuffer = deps.readFileAsArrayBuffer;
+  const bytesToBase64 = deps.bytesToBase64;
   const doc = (): Document => deps.doc ?? document;
 
   function renderKeySessionRows(
@@ -264,23 +270,12 @@ export function createKeySessionController(deps: KeySessionDeps): KeySessionCont
           await loadLocal(state.local.path);
         }
       } else {
-        const raw = atob(data.data_base64 || '');
-        const bytes = new Uint8Array(raw.length);
-        for (let i = 0; i < raw.length; i++) {
-          bytes[i] = raw.charCodeAt(i);
+        const bytes = base64ToBytes(data.data_base64 || '');
+        try {
+          downloadBlobBytes(bytes, data.filename || '', doc());
+        } finally {
+          bytes.fill(0);
         }
-        const objectUrl = URL.createObjectURL(
-          new Blob([bytes], { type: 'application/octet-stream' }),
-        );
-        bytes.fill(0);
-        const d = doc();
-        const link = d.createElement('a');
-        link.href = objectUrl;
-        link.download = data.filename || '';
-        d.body.appendChild(link);
-        link.click();
-        link.remove();
-        setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
       }
       $('keyExportStatus').textContent = t(
         'Encrypted export written: {filename}.',
@@ -309,12 +304,13 @@ export function createKeySessionController(deps: KeySessionDeps): KeySessionCont
     if (file.size > 16 * 1024 * 1024 + 128) {
       throw new Error(t('Key/Session backups are limited to 16 MiB.'));
     }
-    const bytes = new Uint8Array(await readFileAsArrayBuffer(file));
+    const reader = readFileAsArrayBuffer ?? readFileAsArrayBufferImpl;
+    const bytes = new Uint8Array(await reader(file, t('The file could not be read.')));
     if ($('keyImportFile').files?.[0] !== file) {
       bytes.fill(0);
       throw new Error(t('The selected backup file changed. Read the backup again.'));
     }
-    return { bytes, base64: bytesToBase64(bytes) };
+    return { bytes, base64: (bytesToBase64 ?? bytesToBase64Impl)(bytes) };
   }
 
   async function scanKeySessionBackup(): Promise<void> {
