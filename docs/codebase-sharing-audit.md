@@ -727,12 +727,15 @@ and tests ran on GitHub-hosted Ubuntu runners using the repository toolchain:
   `SSHBOSS_LIVE_FTPS_IMPLICIT`, `SSHBOSS_LIVE_S3`, and `SSHBOSS_LIVE_SCP`
   fixture lanes enabled. Every Rust test target passed. The only skipped test
   was the workflow-policy assertion that rejects any non-master push trigger:
-  the temporary validation workflow itself was that non-master trigger. The
-  temporary lane was removed after validation.
-- That temporary lane did not run `npm ci`, so its UI step could not resolve
-  the checked-in npm dependencies. This was an environment setup failure, not
-  a TypeScript failure; the same UI commands passed locally against the built
-  bundle as listed above.
+  the temporary validation workflow itself was that non-master trigger.
+- Final run `49625225315` at `435b33f24` removed the temporary lane from the
+  runner's workspace before testing, then ran the same full workspace command
+  with no skipped tests, followed by `npm ci --prefix ui` and the complete
+  `npm --prefix ui test` (type-check, bundle build, 223 Node tests,
+  `ClientTest.cjs`, and `LocalizationTest.cjs`). The run concluded
+  successfully, including the workflow-policy test, all protocol fixture
+  lanes, and the UI suite. The reporting lane is absent from the delivered
+  tree.
 
 ### Remaining limits
 
@@ -743,5 +746,5 @@ and tests ran on GitHub-hosted Ubuntu runners using the repository toolchain:
   rustfmt/clippy configuration or workflow invocation). The touched Rust files
   retain the surrounding style; no wholesale reformat was applied.
 - The validation evidence above covers the consolidation sources and generated
-  UI bundle. Any final workflow-dispatch run on the exact delivered tree should
-  be treated as the authoritative platform-specific addendum.
+  UI bundle on Linux. Platform-specific lanes must still run in their normal
+  CI environments before a release.
