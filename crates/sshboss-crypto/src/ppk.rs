@@ -1263,27 +1263,26 @@ pub fn decrypt_legacy_encrypted_pem(
         ));
     }
 
-    let mut plain = Zeroizing::new(vec![0u8; ciphertext.len()]);
-    match dek_cipher.as_str() {
+    let plain = match dek_cipher.as_str() {
         "AES-128-CBC" => {
             let key = evp_bytes_to_key_md5(passphrase.as_bytes(), &salt8, 16);
-            plain = aes_cbc_decrypt_blocks::<Aes128>(&key, &iv, &ciphertext);
+            aes_cbc_decrypt_blocks::<Aes128>(&key, &iv, &ciphertext)
         }
         "AES-192-CBC" => {
             let key = evp_bytes_to_key_md5(passphrase.as_bytes(), &salt8, 24);
-            plain = aes_cbc_decrypt_blocks::<Aes192>(&key, &iv, &ciphertext);
+            aes_cbc_decrypt_blocks::<Aes192>(&key, &iv, &ciphertext)
         }
         "AES-256-CBC" => {
             let key = evp_bytes_to_key_md5(passphrase.as_bytes(), &salt8, 32);
             let aes_key: &[u8; 32] = (&key[..32]).try_into().expect("32-byte key");
-            plain = aes256_cbc_decrypt_nopad(aes_key, &iv, &ciphertext)?;
+            aes256_cbc_decrypt_nopad(aes_key, &iv, &ciphertext)?
         }
         other => {
             return Err(PpkError::UnsupportedAlgorithm(format!(
                 "Unsupported PEM DEK-Info cipher: {other}"
             )));
         }
-    }
+    };
 
     let pad_len = *plain.last().unwrap_or(&0) as usize;
     if pad_len == 0 || pad_len > 16 || pad_len > plain.len() {

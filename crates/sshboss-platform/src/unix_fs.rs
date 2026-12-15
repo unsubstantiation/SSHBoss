@@ -30,7 +30,9 @@ pub fn ensure_private_dir(dir: &Path) -> Result<(), PlatformError> {
 }
 
 fn private_options() -> OpenOptions {
-    OpenOptions::new().mode(0o600)
+    let mut options = OpenOptions::new();
+    options.mode(0o600);
+    options
 }
 
 pub fn open_private_temp_file(path: &Path) -> Result<File, PlatformError> {

@@ -11,7 +11,9 @@ use std::io::Write;
 // The SAF bridge is compiled on every host so a desktop build can test the
 // `content://` paths. On Unix hosts its owner-only filesystem mechanics are
 // shared with the Linux backend; portable host-test fallbacks follow below.
-use std::path::{Path, PathBuf};
+#[cfg(not(unix))]
+use std::path::Path;
+use std::path::PathBuf;
 
 use sshboss_types::{FileEntry, LocalRootEntry};
 
