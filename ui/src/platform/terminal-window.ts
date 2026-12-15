@@ -10,11 +10,12 @@
  */
 
 import type { TransportClient } from '../transport/client.js';
+import { clampTerminalFontSize } from './terminal.js';
 import {
-  DEFAULT_TERMINAL_FONT_SIZE,
-  TERMINAL_FONT_SIZE_STORAGE_KEY,
-  clampTerminalFontSize,
-} from './terminal.js';
+  createTerminalFontStore,
+  readTerminalFontSize,
+  saveTerminalFontSize,
+} from './terminal-font.js';
 import { TerminalSession } from './terminal-session.js';
 
 export interface TerminalWindowOptions {
@@ -67,7 +68,7 @@ interface OpenReply {
   error?: string;
 }
 
-let rememberedWindowFontSize: number | null = null;
+const windowFontStore = createTerminalFontStore();
 
 /**
  * Opens (or attaches to) one terminal and keeps it painted until it ends.
@@ -314,35 +315,10 @@ export class TerminalWindow {
     if (typeof this.options.fontSize === 'number' && Number.isFinite(this.options.fontSize)) {
       return clampTerminalFontSize(this.options.fontSize);
     }
-    try {
-      const raw = this.getStorage()?.getItem(TERMINAL_FONT_SIZE_STORAGE_KEY) ?? null;
-      if (raw !== null && raw !== '') {
-        const parsed = Number(raw);
-        if (Number.isFinite(parsed)) {
-          const clamped = clampTerminalFontSize(parsed);
-          rememberedWindowFontSize = clamped;
-          return clamped;
-        }
-      }
-    } catch {
-      // Ignore unavailable storage and fall back to in-memory or default.
-    }
-    return rememberedWindowFontSize ?? DEFAULT_TERMINAL_FONT_SIZE;
+    return readTerminalFontSize(windowFontStore, this.getStorage());
   }
 
   private persistFontSize(size: number): void {
-    if (!Number.isFinite(size)) {
-      return;
-    }
-    const clamped = clampTerminalFontSize(size);
-    rememberedWindowFontSize = clamped;
-    try {
-      this.getStorage()?.setItem(
-        TERMINAL_FONT_SIZE_STORAGE_KEY,
-        String(clamped),
-      );
-    } catch {
-      // Ignore unavailable storage.
-    }
+    saveTerminalFontSize(windowFontStore, size, this.getStorage());
   }
 }

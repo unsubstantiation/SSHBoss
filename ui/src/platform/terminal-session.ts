@@ -15,7 +15,8 @@
  */
 
 import type { TransportClient } from '../transport/client.js';
-import { readNativeClipboardText, writeNativeClipboardText } from '../transport/index.js';
+import { readNativeClipboardText } from '../transport/index.js';
+import { copyTextToClipboard } from './clipboard.js';
 import type { TerminalFrame, TerminalModes } from './terminal.js';
 import { TerminalRenderer } from './terminal.js';
 import { TerminalInput } from './terminal-input.js';
@@ -960,22 +961,7 @@ export class TerminalSession {
   private async writeClipboard(text: string): Promise<void> {
     const doc = this.renderer.element.ownerDocument;
     const win = doc?.defaultView;
-    const nativeWrote = await writeNativeClipboardText(text, win);
-    try {
-      const clipboard = win?.navigator?.clipboard;
-      if (clipboard?.writeText) { await clipboard.writeText(text); return; }
-    } catch { /* Fall back to native clipboard result or the document copy command. */ }
-    if (nativeWrote) return;
-    const field = doc.createElement('textarea');
-    field.value = text;
-    field.setAttribute('readonly', '');
-    field.style.position = 'fixed';
-    field.style.left = '-10000px';
-    doc.body.appendChild(field);
-    field.select();
-    let copied = false;
-    try { copied = doc.execCommand('copy'); } catch { /* Report failure below. */ }
-    field.remove();
+    const copied = await copyTextToClipboard(text, win);
     if (!copied) throw new Error('Cannot copy terminal text to the clipboard.');
   }
 

@@ -7,6 +7,7 @@
  */
 
 import { escapeHtml } from '../platform/html.js';
+import { readFileAsText } from '../platform/files.js';
 
 export interface SiteManagerElementLike {
   value: string;
@@ -222,14 +223,7 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
         toast(t('Choose a non-empty SSH key file no larger than 1 MiB.'), true);
         return;
       }
-      const contents = typeof file.text === 'function'
-        ? await file.text()
-        : await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result || ''));
-          reader.onerror = () => reject(reader.error || new Error('Could not read the file.'));
-          reader.readAsText(file);
-        });
+      const contents = await readFileAsText(file, t('The file could not be read.'));
       if (!contents) {
         toast(t('Choose a non-empty SSH key file no larger than 1 MiB.'), true);
         return;

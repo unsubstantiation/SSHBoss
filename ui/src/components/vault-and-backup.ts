@@ -1,4 +1,5 @@
 import { createPortableBackupImport } from './portable-backup-import.js';
+import { base64ToBytes, bytesToBase64, downloadBlobBytes, readFileAsArrayBuffer } from '../platform/files.js';
 
 /**
  * Local vault password rotation and encrypted full-configuration backup/restore controller.
@@ -55,25 +56,6 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
     loadLocal, loadRemote, refreshQueue,
   } = deps;
   const getDoc = (): Document => deps.doc ?? document;
-
-  function readFileAsArrayBuffer(file: Blob): Promise<ArrayBuffer> {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onerror = () => reject(new Error(t('The file could not be read.')));
-      reader.onload = () => resolve(reader.result as ArrayBuffer);
-      reader.readAsArrayBuffer(file);
-    });
-  }
-
-  function bytesToBase64(buffer: ArrayBuffer | Uint8Array): string {
-    const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
-    let binary = '';
-    const chunk = 0x4000;
-    for (let offset = 0; offset < bytes.length; offset += chunk) {
-      binary += String.fromCharCode(...bytes.subarray(offset, Math.min(offset + chunk, bytes.length)));
-    }
-    return btoa(binary);
-  }
 
   interface RecoveryStage { name: string; status: 'duplicate' | 'divergent' | 'unreadable' }
 
@@ -297,7 +279,7 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
     const file = $('fullBackupFile')?.files?.[0];
     if (!file) throw new Error(t('Choose a backup file first.'));
     if (file.size > 16 * 1024 * 1024 + 128) throw new Error(t('Backups are limited to 16 MiB in the GUI.'));
-    const bytes = new Uint8Array(await readFileAsArrayBuffer(file));
+    const bytes = new Uint8Array(await readFileAsArrayBuffer(file, t('The file could not be read.')));
     try { return { file, base64: bytesToBase64(bytes) }; } finally { bytes.fill(0); }
   }
 
@@ -392,19 +374,12 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
       if (data.saved_path) {
         if (state.local && state.local.path) await loadLocal(state.local.path);
       } else if (data.data_base64) {
-        const raw = atob(data.data_base64);
-        const bytes = new Uint8Array(raw.length);
-        for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-        const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
-        bytes.fill(0);
-        const d = getDoc();
-        const link = d.createElement('a');
-        link.href = url;
-        link.download = data.filename || 'sshboss-backup.bin';
-        d.body.appendChild(link);
-        link.click();
-        link.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        const bytes = base64ToBytes(data.data_base64);
+        try {
+          downloadBlobBytes(bytes, data.filename || 'sshboss-backup.bin', getDoc());
+        } finally {
+          bytes.fill(0);
+        }
       }
       if (status) status.textContent = t('Encrypted backup download started.');
     } catch (e) {

@@ -141,7 +141,7 @@ export function createCustomCommandsController(deps: CustomCommandsDeps) {
       title.textContent = command.name;
       const scope = doc.createElement('span');
       scope.className = 'custom-command-scope';
-      scope.textContent = command.scope === 'local' ? t('Local') : t('Remote');
+      scope.textContent = sideLabel(command.scope ?? 'remote');
       const body = doc.createElement('code');
       body.textContent = command.command;
       row.appendChild(title);

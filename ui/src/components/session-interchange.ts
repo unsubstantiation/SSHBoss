@@ -6,6 +6,8 @@
  * TypeScript bundle (`SSHBossCore`).
  */
 
+import { decodeUtf16Units, readFileTextWithBom } from '../platform/files.js';
+
 export interface SessionTabSummary {
   id: number;
   is_local?: boolean;
@@ -597,50 +599,8 @@ export function createSessionInterchangeController(deps: SessionInterchangeDeps)
     if (inp) inp.value = '';
   }
 
-  function decodeUtf16Units(bytes: Uint8Array, littleEndian: boolean): string {
-    const decoder = typeof TextDecoder !== 'undefined' ? TextDecoder : null;
-    if (decoder) {
-      return new decoder(littleEndian ? 'utf-16le' : 'utf-16be').decode(bytes);
-    }
-    let out = '';
-    const end = bytes.length - (bytes.length % 2);
-    for (let i = 0; i < end; i += 2) {
-      const b0 = bytes[i] ?? 0;
-      const b1 = bytes[i + 1] ?? 0;
-      const code = littleEndian ? b0 | (b1 << 8) : (b0 << 8) | b1;
-      out += String.fromCharCode(code);
-    }
-    return out;
-  }
-
-  async function readPickedTextFile(file: File): Promise<string> {
-    if (file && typeof file.arrayBuffer === 'function') {
-      const buf = await file.arrayBuffer();
-      const bytes = new Uint8Array(buf);
-      if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
-        return decodeUtf16Units(bytes.subarray(2), true);
-      }
-      if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
-        return decodeUtf16Units(bytes.subarray(2), false);
-      }
-      if (typeof TextDecoder !== 'undefined') {
-        return new TextDecoder('utf-8').decode(bytes);
-      }
-      let utf8 = '';
-      for (let i = 0; i < bytes.length; i++) utf8 += String.fromCharCode(bytes[i] ?? 0);
-      try {
-        return decodeURIComponent(escape(utf8));
-      } catch (_) {
-        return utf8;
-      }
-    }
-    if (file && typeof file.text === 'function') return await file.text();
-    return await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ''));
-      reader.onerror = () => reject(reader.error || new Error('Cannot read file'));
-      reader.readAsText(file);
-    });
+  function readPickedTextFile(file: File): Promise<string> {
+    return readFileTextWithBom(file, t('The file could not be read.'));
   }
 
   async function handleImportFilePicked(event?: {

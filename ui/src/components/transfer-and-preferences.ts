@@ -6,6 +6,8 @@
  * TypeScript bundle (`SSHBossCore`).
  */
 
+import { installerScriptToolbarState } from '../platform/installer-script.js';
+
 export interface TransferPreferencesDomElement {
   id?: string;
   value: string;
@@ -852,20 +854,13 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
 
   function updatePrefInstallScriptToolbarState(): void {
     const current = getScriptEditorValue('prefInstallScriptEditor');
-    const saved = normalizeScriptText(prefInstallScriptMeta.savedScript || '');
-    const def = normalizeScriptText(prefInstallScriptMeta.defaultScript || saved);
-    const modified = !!current && current !== saved;
+    const toolbar = installerScriptToolbarState(current, prefInstallScriptMeta, t);
     const stateEl = $('prefInstallScriptState');
     const saveBtn = $('prefSaveInstallScriptBtn');
     const resetBtn = $('prefResetInstallScriptBtn');
-    if (stateEl) {
-      if (!current.trim()) stateEl.textContent = '';
-      else if (modified) stateEl.textContent = t('Edited (unsaved)');
-      else if (prefInstallScriptMeta.isCustom) stateEl.textContent = t('Custom saved script');
-      else stateEl.textContent = t('Default script');
-    }
-    if (saveBtn) saveBtn.disabled = !current.trim() || (!modified && !prefInstallScriptMeta.isCustom);
-    if (resetBtn) resetBtn.disabled = (!def || (current === def && !prefInstallScriptMeta.isCustom));
+    if (stateEl) stateEl.textContent = toolbar.message;
+    if (saveBtn) saveBtn.disabled = toolbar.saveDisabled;
+    if (resetBtn) resetBtn.disabled = toolbar.resetDisabled;
   }
 
   function onPrefInstallScriptInput(): void {
