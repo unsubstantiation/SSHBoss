@@ -5,7 +5,7 @@ name: Arena validation
 # the locked dependency set for local checking; it is removed after validation.
 on:
   push:
-    branches: [master]
+    branches: [arena/69efc51d-sshboss]
   workflow_dispatch:
 
 permissions:
