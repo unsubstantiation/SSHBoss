@@ -70,6 +70,17 @@ mod executable_file_tests {
     }
 }
 
+/// Best-effort OS/distribution identifier for display-only backup metadata.
+/// Linux reports the `ID` from `/etc/os-release`; other targets use Rust's OS
+/// identifier. The filesystem probe lives in the platform crate, not the engine.
+pub fn distribution_id() -> String {
+    #[cfg(target_os = "linux")]
+    if let Some(id) = linux::distribution_id() {
+        return id;
+    }
+    std::env::consts::OS.to_string()
+}
+
 /// Whether synchronization must conservatively detect case aliases on the
 /// host filesystem. This is not a complete model of filesystem-specific rules.
 pub fn sync_paths_case_insensitive() -> bool {

@@ -213,7 +213,7 @@ module.exports = async function runSuite(ctx) {
     };
     responses['/api/android/share/cancel'] = { success: true };
     window.SSHBossCore = new Proxy(origCore, { get(target, key) {
-      if (key === 'hostCapabilities') return () => ({ ...target.hostCapabilities({ host: window }), platform: 'android', nativeIpc: true });
+      if (key === 'hostCapabilities') return () => target.hostCapabilities(window.__testHostCapabilities('android'));
       if (key === 'shareFiles') return () => new Promise(resolve => { releaseShare = resolve; });
       return Reflect.get(target, key);
     }});
@@ -369,16 +369,17 @@ module.exports = async function runSuite(ctx) {
     delete responses['/api/editor/external'];
 
     // 12. Native desktop drop onto right pane of a dual-local tab routes target='local' to state.remote.path.
-    const prevDropCore = window.SSHBossCore;
-    let capturedDropTarget = null;
-    window.SSHBossCore = new Proxy(prevDropCore, { get(target, key) {
-      if (key === 'dropPaths') {
-        return async (_transport, _items, opts) => {
-          capturedDropTarget = opts;
-          return { queued: 1, failed: [] };
+    const prevDropTransport = window.SSHBossTransport;
+    let capturedDropRequest = null;
+    window.SSHBossTransport = new Proxy(prevDropTransport, { get(target, key) {
+      if (key === 'post') {
+        return async (endpoint, payload) => {
+          capturedDropRequest = { endpoint, payload };
+          return { success: true };
         };
       }
-      return Reflect.get(target, key);
+      const value = Reflect.get(target, key, target);
+      return typeof value === 'function' ? value.bind(target) : value;
     }});
     const prevTabs = JSON.parse(JSON.stringify(window.__testTabsSnapshot ? window.__testTabsSnapshot() : null));
     const prevStatusResp = responses['/api/status'];
@@ -401,16 +402,19 @@ module.exports = async function runSuite(ctx) {
     nativeCallbacks.get(listener.handler)({ payload: { paths: ['/tmp/desktop-note.txt'], position: { x: 40, y: 60 } } });
     await new Promise(resolve => setTimeout(resolve, 20));
     check('native event routes physical coordinates to the pane in CSS pixels',
-      hitPoint && hitPoint[0] === 20 && hitPoint[1] === 30 && capturedDropTarget && capturedDropTarget.directory === '/tmp/otherlocal');
+      hitPoint && hitPoint[0] === 20 && hitPoint[1] === 30 && capturedDropRequest &&
+      capturedDropRequest.endpoint === '/api/local/drop' &&
+      capturedDropRequest.payload.local_dir === '/tmp/otherlocal');
     window.document.elementFromPoint = originalHitTest;
     if (originalRatio) Object.defineProperty(window, 'devicePixelRatio', originalRatio);
-    await window.handleNativeDrop({ paths: ['/tmp/desktop-note.txt'], side: 'remote' });
-    check('dual-local native drop onto right pane uses target=local and right-pane directory',
-      capturedDropTarget &&
-      capturedDropTarget.target === 'local' &&
-      capturedDropTarget.directory === '/tmp/otherlocal' &&
-      capturedDropTarget.tab === 99);
-    window.SSHBossCore = prevDropCore;
+    capturedDropRequest = null;
+    nativeCallbacks.get(listener.handler)({ payload: { paths: ['/tmp/desktop-note.txt'], side: 'remote' } });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    check('dual-local native drop onto right pane uses local endpoint and right-pane directory',
+      capturedDropRequest &&
+      capturedDropRequest.endpoint === '/api/local/drop' &&
+      capturedDropRequest.payload.local_dir === '/tmp/otherlocal');
+    window.SSHBossTransport = prevDropTransport;
     responses['/api/status'] = prevStatusResp;
     responses['/api/remote/list'] = prevRemoteListResp;
     await window.refreshStatus();
@@ -471,7 +475,8 @@ module.exports = async function runSuite(ctx) {
       JSON.parse(localSearchCall.options.body).pattern === '*.txt|node_modules/' &&
       JSON.parse(localSearchCall.options.body).content_query === 'ship');
     const firstMatchRow = doc.getElementById('searchResults').children[0];
-    await firstMatchRow.ondblclick();
+    firstMatchRow.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }));
+    await wait(0);
     check('double-clicking a Windows local search result navigates local pane to Windows parent directory',
       lastLocalListPath === 'C:\\Users\\alice\\Documents');
     window.__TAURI_INTERNALS__.invoke = origInvokeSearch;
@@ -598,6 +603,7 @@ module.exports = async function runSuite(ctx) {
       host: 'example.com',
       port: 22,
       tunnel: true,
+      tunnel_error: 'Tunnel credentials need attention',
       has_tunnel_password: true,
       has_tunnel_passphrase: true,
       has_proxy_password: true
@@ -606,6 +612,25 @@ module.exports = async function runSuite(ctx) {
       doc.getElementById('siteTunnelPass').placeholder.includes('stored') &&
       doc.getElementById('siteTunnelPassphrase').placeholder.includes('stored') &&
       doc.getElementById('siteProxyPassword').placeholder.includes('stored'));
+    check('Site Manager retains a stored tunnel error until a credential is edited',
+      window.currentSiteForm().tunnel_error === 'Tunnel credentials need attention');
+    doc.getElementById('siteTunnelPass').dispatchEvent(new window.Event('input', { bubbles: true }));
+    check('editing the tunnel password clears the stored tunnel error',
+      window.currentSiteForm().tunnel_error === '');
+    window.fillSiteForm({
+      name: 'tunneled-site',
+      protocol: 'sftp',
+      host: 'example.com',
+      port: 22,
+      tunnel: true,
+      tunnel_error: 'Tunnel credentials need attention',
+      has_tunnel_password: true,
+      has_tunnel_passphrase: true,
+      has_proxy_password: true
+    });
+    doc.getElementById('siteTunnelPassphrase').dispatchEvent(new window.Event('input', { bubbles: true }));
+    check('editing the tunnel passphrase also clears the stored tunnel error',
+      window.currentSiteForm().tunnel_error === '');
 
     // Modal shortcut isolation: openModal moves focus into the modal, and Backspace / F8 on activeElement do not mutate background panes.
     doc.getElementById('localPane').focus();
@@ -633,7 +658,7 @@ module.exports = async function runSuite(ctx) {
     window.SSHBossCore = new Proxy(prevTermCore, {
       get(target, key) {
         if (key === 'hostCapabilities') {
-          return () => Object.assign(target.hostCapabilities({ host: window }), { platform: 'android' });
+          return () => target.hostCapabilities(window.__testHostCapabilities('android'));
         }
         if (key === 'terminalWindow') {
           return (opts) => ({
@@ -936,19 +961,27 @@ module.exports = async function runSuite(ctx) {
       state.local.selection.add('.env');
       renderPane('local');
     `);
-    window.togglePaneSort('local', 'size');
-    const localSizeAscNames = Array.from(doc.querySelectorAll('#localFileList tr')).map(r => r.dataset.name);
     const sizeHeader = doc.querySelector('#localPane thead th[data-sort-col="size"]');
+    sizeHeader.click();
+    const localSizeAscNames = Array.from(doc.querySelectorAll('#localFileList tr')).map(r => r.dataset.name);
     check('Clicking Size header sorts directories first then files ascending with aria-sort',
       JSON.stringify(localSizeAscNames) === JSON.stringify(['docs', '.env', 'alpha.txt', 'zeta.rs']) &&
       sizeHeader.getAttribute('aria-sort') === 'ascending' &&
       sizeHeader.dataset.sortIndicator === '▲');
-    window.togglePaneSort('local', 'size');
+    sizeHeader.click();
     const localSizeDescNames = Array.from(doc.querySelectorAll('#localFileList tr')).map(r => r.dataset.name);
     check('Clicking Size header again flips sort descending while keeping directories first',
       JSON.stringify(localSizeDescNames) === JSON.stringify(['docs', 'zeta.rs', 'alpha.txt', '.env']) &&
       sizeHeader.getAttribute('aria-sort') === 'descending' &&
       sizeHeader.dataset.sortIndicator === '▼');
+    const enterSort = new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    sizeHeader.dispatchEvent(enterSort);
+    check('Enter on a sortable header sorts and prevents its default action',
+      enterSort.defaultPrevented && sizeHeader.getAttribute('aria-sort') === 'ascending');
+    const spaceSort = new window.KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+    sizeHeader.dispatchEvent(spaceSort);
+    check('Space on a sortable header sorts and prevents scrolling',
+      spaceSort.defaultPrevented && sizeHeader.getAttribute('aria-sort') === 'descending');
 
     window.toggleHiddenFiles();
     const afterHideNames = Array.from(doc.querySelectorAll('#localFileList tr')).map(r => r.dataset.name);
@@ -958,11 +991,14 @@ module.exports = async function runSuite(ctx) {
       !window.eval('state.local.selection.has(".env")'));
     window.toggleHiddenFiles();
 
-    window.setPaneFilter('local', '*.rs');
+    const localFilterInput = doc.getElementById('localFilterInput');
+    localFilterInput.value = '*.rs';
+    localFilterInput.dispatchEvent(new window.Event('input', { bubbles: true }));
     const filteredWildcard = Array.from(doc.querySelectorAll('#localFileList tr')).map(r => r.dataset.name);
-    check('setPaneFilter supports wildcard masks in the pane quick filter',
+    check('typed input events set the local pane wildcard filter',
       JSON.stringify(filteredWildcard) === JSON.stringify(['docs', 'zeta.rs']));
-    window.setPaneFilter('local', '');
+    localFilterInput.value = '';
+    localFilterInput.dispatchEvent(new window.Event('input', { bubbles: true }));
     window.eval('state.local.sortKey = null; state.local.sortDir = "asc"; renderPane("local");');
 
     // 2. Right-click file pane context menu.
@@ -1062,16 +1098,19 @@ module.exports = async function runSuite(ctx) {
     await window.execCliCommand();
     cliInput.value = 'stat alpha.txt';
     await window.execCliCommand();
+    const pressCliKey = key => cliInput.dispatchEvent(new window.KeyboardEvent('keydown', {
+      key, bubbles: true, cancelable: true
+    }));
     cliInput.value = 'draft';
-    window.handleCliInputKeydown(new window.KeyboardEvent('keydown', { key: 'ArrowUp', cancelable: true }));
+    pressCliKey('ArrowUp');
     const up1 = cliInput.value;
-    window.handleCliInputKeydown(new window.KeyboardEvent('keydown', { key: 'ArrowUp', cancelable: true }));
+    pressCliKey('ArrowUp');
     const up2 = cliInput.value;
-    window.handleCliInputKeydown(new window.KeyboardEvent('keydown', { key: 'ArrowDown', cancelable: true }));
-    window.handleCliInputKeydown(new window.KeyboardEvent('keydown', { key: 'ArrowDown', cancelable: true }));
+    pressCliKey('ArrowDown');
+    pressCliKey('ArrowDown');
     const restoredDraft = cliInput.value;
     cliInput.value = 'syn';
-    window.handleCliInputKeydown(new window.KeyboardEvent('keydown', { key: 'Tab', cancelable: true }));
+    pressCliKey('Tab');
     const tabCompleted = cliInput.value;
     cliInput.value = 'clear';
     await window.execCliCommand();

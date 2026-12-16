@@ -158,23 +158,23 @@ export function createWorkspacesBookmarksController(deps: WorkspacesBookmarksDep
       const open = doc.createElement('button');
       open.className = 'btn tiny';
       open.textContent = t('Open');
-      open.onclick = () => {
+      open.addEventListener('click', () => {
         void openWorkspace(workspace.name);
-      };
+      });
       row.appendChild(open);
       const rename = doc.createElement('button');
       rename.className = 'btn tiny';
       rename.textContent = t('Rename');
-      rename.onclick = () => {
+      rename.addEventListener('click', () => {
         void renameWorkspace(workspace.name);
-      };
+      });
       row.appendChild(rename);
       const remove = doc.createElement('button');
       remove.className = 'btn tiny';
       remove.textContent = t('Delete');
-      remove.onclick = () => {
+      remove.addEventListener('click', () => {
         void deleteWorkspace(workspace.name);
-      };
+      });
       row.appendChild(remove);
       list.appendChild(row);
     }
@@ -422,41 +422,41 @@ export function createWorkspacesBookmarksController(deps: WorkspacesBookmarksDep
       const go = doc.createElement('button');
       go.className = 'btn tiny';
       go.textContent = t('Go');
-      go.onclick = () => {
+      go.addEventListener('click', () => {
         void goBookmark(bookmarkSide, bookmarkSide === 'both' ? entry : entry.path || '');
-      };
+      });
       row.appendChild(go);
       if (!query && visible.length > 1) {
         const upBtn = doc.createElement('button');
         upBtn.className = 'btn tiny';
         upBtn.textContent = t('Move up');
         upBtn.disabled = idx === 0;
-        upBtn.onclick = () => {
+        upBtn.addEventListener('click', () => {
           void reorderBookmark(bookmarkSide, entry.name, 'up');
-        };
+        });
         row.appendChild(upBtn);
         const downBtn = doc.createElement('button');
         downBtn.className = 'btn tiny';
         downBtn.textContent = t('Move down');
         downBtn.disabled = idx === visible.length - 1;
-        downBtn.onclick = () => {
+        downBtn.addEventListener('click', () => {
           void reorderBookmark(bookmarkSide, entry.name, 'down');
-        };
+        });
         row.appendChild(downBtn);
       }
       const rename = doc.createElement('button');
       rename.className = 'btn tiny';
       rename.textContent = t('Rename');
-      rename.onclick = () => {
+      rename.addEventListener('click', () => {
         void renameBookmark(bookmarkSide, entry);
-      };
+      });
       row.appendChild(rename);
       const remove = doc.createElement('button');
       remove.className = 'btn tiny';
       remove.textContent = t('Delete');
-      remove.onclick = () => {
+      remove.addEventListener('click', () => {
         void deleteBookmark(bookmarkSide, entry.name);
-      };
+      });
       row.appendChild(remove);
       list.appendChild(row);
     }

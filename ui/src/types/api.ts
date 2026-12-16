@@ -59,6 +59,16 @@ export interface LocalRootEntry {
   read_only: boolean;
 }
 
+export interface LocalRootsResponse {
+  roots: LocalRootEntry[];
+}
+
+export interface LocalListResponse {
+  success: boolean;
+  path: string;
+  entries: FileEntry[];
+}
+
 export type TransferMode = 'binary' | 'ascii' | 'automatic';
 
 export interface UserPreferences {
@@ -213,15 +223,42 @@ export interface DesktopInstallResponse {
 
 export interface TransferQueueItem {
   id: number;
-  type: string;
-  status: string;
+  tab_id: number | null;
+  direction: string;
+  label: string;
+  detail: string;
   source: string;
   destination: string;
-  bytes_done: number;
-  bytes_total: number;
+  local_path: string;
+  remote_path: string;
+  status: string;
+  type: string;
   percent: number;
-  detail: string;
-  error: string;
+  bytes_done: number;
+  bytes_transferred: number;
+  bytes_total: number;
+  progress: number;
+  speed_bps: number;
+  error: string | null;
+  cleanup_error: string | null;
+  retryable: boolean;
+  retry_blocked_reason: string | null;
+  upload_publication_state: string | null;
+  delete_removed: number | null;
+}
+
+export interface PendingConflictSummary {
+  operation_id: string;
+  tab_id: number;
+  direction: string;
+  conflicts: string[];
+  can_rename: boolean;
+}
+
+export interface TransfersListResponse {
+  transfers: TransferQueueItem[];
+  paused: boolean;
+  pending_conflicts: PendingConflictSummary[];
 }
 
 export interface HostKeyChallenge {
@@ -231,6 +268,28 @@ export interface HostKeyChallenge {
   host: string;
   port: number;
   fingerprint: string;
+}
+
+export type HostPlatform = 'linux' | 'windows' | 'android' | 'unknown';
+
+/** Wire contract returned by the native host before platform-only UI is enabled. */
+export interface HostCapabilitiesResponse {
+  transport: 'tauri';
+  platform: HostPlatform;
+  nativeIpc: boolean;
+  localRoots: boolean;
+  safTrees: boolean;
+  shareIntents: boolean;
+  foregroundTransfers: boolean;
+  fileDrop: boolean;
+  nativeFileDrop: boolean;
+  desktopLaunchers: boolean;
+  terminal: boolean;
+  backgroundTransfers: boolean;
+  sshAgent: boolean;
+  gssapi: boolean;
+  gssapiKex: boolean;
+  biometrics: boolean;
 }
 
 export interface StatusResponse {

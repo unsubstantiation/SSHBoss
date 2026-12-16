@@ -321,11 +321,12 @@ module.exports = async function runSuite(ctx) {
       calls.slice(before).filter(call => /uploads\/recovery\/(reconcile|retire)/.test(call.path)).length === 0);
     const button = panel.children[0].querySelector('button');
     mockState.confirmResult = false;
-    await button.onclick();
+    button.click();
     check('declining reconciliation sends no action',
       calls.slice(before).filter(call => call.path === '/api/uploads/recovery/reconcile').length === 0);
     mockState.confirmResult = true;
-    await button.onclick();
+    button.click();
+    await wait(20);
     const action = calls.slice(before).find(call => call.path === '/api/uploads/recovery/reconcile');
     const body = action && JSON.parse(action.options.body);
     check('confirmed reconciliation sends exact record identity and originating tab',
@@ -727,7 +728,7 @@ module.exports = async function runSuite(ctx) {
   // unavailable the note names supported runtimes, and where it is available
   // the note is the unwired key exchange.
   const gssapiHostMissing = !gssapiStubInstalled &&
-    window.SSHBossCore.hostCapabilities({ host: window }).gssapi === false;
+    window.SSHBossCore.hostCapabilities(window.__testHostCapabilities('linux')).gssapi === false;
   check('the Kerberos hint shows the gap reason',
     gssapiStubInstalled ? gssapiHintHidden === true :
       (gssapiHintHidden === false && text('siteGssapiHint').includes(
@@ -753,7 +754,7 @@ module.exports = async function runSuite(ctx) {
     text('serverMonitorScreen').includes('1.00 Mbps') && text('serverMonitorScreen').includes('2.00 Mbps'));
   const monitorCore = window.SSHBossCore;
   window.SSHBossCore = new Proxy(monitorCore, { get(target, key) {
-    if (key === 'hostCapabilities') return () => ({ ...target.hostCapabilities({ host: window }), platform: 'android' });
+    if (key === 'hostCapabilities') return () => target.hostCapabilities(window.__testHostCapabilities('android'));
     return Reflect.get(target, key);
   }});
   [...doc.querySelectorAll('#serverMonitorScreen button')].find(b => b.textContent === 'SSH shell').click();

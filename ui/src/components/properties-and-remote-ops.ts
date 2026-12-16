@@ -158,7 +158,7 @@ export function createPropertiesAndRemoteOpsController(deps: PropertiesAndRemote
     btn.type = 'button';
     btn.className = 'btn tiny prop-calc-size-btn';
     btn.textContent = t('Calculate size');
-    btn.onclick = async () => {
+    btn.addEventListener('click', async () => {
       btn.disabled = true;
       text.textContent = t('Calculating\u2026');
       const tab = activeTab();
@@ -194,7 +194,7 @@ export function createPropertiesAndRemoteOpsController(deps: PropertiesAndRemote
       if (bytesCellId && $(bytesCellId)) {
         $(bytesCellId)!.textContent = String(item.total_size || 0);
       }
-    };
+    });
     wrap.appendChild(text);
     wrap.appendChild(btn);
     return wrap;
@@ -264,14 +264,14 @@ export function createPropertiesAndRemoteOpsController(deps: PropertiesAndRemote
         if (typeof initialBits === 'number') {
           box.checked = (initialBits & mask) !== 0;
         }
-        box.onchange = syncBoxesToInput;
+        box.addEventListener('change', syncBoxesToInput);
         lbl.appendChild(box);
         lbl.appendChild(d.createTextNode(' ' + labelText));
         matrix.appendChild(lbl);
         bitBoxes.push({ mask, box });
       }
     }
-    input.oninput = syncInputToBoxes;
+    input.addEventListener('input', syncInputToBoxes);
     body.appendChild(matrix);
 
     if (hasDirectory) {
@@ -296,7 +296,7 @@ export function createPropertiesAndRemoteOpsController(deps: PropertiesAndRemote
     const button = d.createElement('button');
     button.className = 'btn';
     button.textContent = t('Change rights');
-    button.onclick = () => { void applyPropertiesRights(side, names); };
+    button.addEventListener('click', () => { void applyPropertiesRights(side, names); });
     row.appendChild(label);
     row.appendChild(input);
     row.appendChild(button);
@@ -354,15 +354,15 @@ export function createPropertiesAndRemoteOpsController(deps: PropertiesAndRemote
     nowBtn.className = 'btn btn-small';
     nowBtn.id = 'propertiesMtimeNowBtn';
     nowBtn.textContent = t('Now');
-    nowBtn.onclick = () => {
+    nowBtn.addEventListener('click', () => {
       input.value = formatDatetimeLocalInput(Math.floor(Date.now() / 1000));
-    };
+    });
     const applyBtn = d.createElement('button');
     applyBtn.type = 'button';
     applyBtn.className = 'btn';
     applyBtn.id = 'propertiesApplyMtimeBtn';
     applyBtn.textContent = t('Apply timestamp');
-    applyBtn.onclick = () => { void applyPropertiesMtime(side, names); };
+    applyBtn.addEventListener('click', () => { void applyPropertiesMtime(side, names); });
     speedRow.appendChild(input);
     speedRow.appendChild(nowBtn);
     speedRow.appendChild(applyBtn);

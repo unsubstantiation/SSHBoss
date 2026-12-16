@@ -9,6 +9,7 @@
  */
 
 import type { TransportClient } from '../transport/client.js';
+import type { TransferRiskFlags } from './transfer-risks.js';
 import { thrownMessage } from './errors.js';
 
 /** One item the operating system dropped, in path form. */
@@ -20,7 +21,7 @@ export interface DroppedPath {
 }
 
 /** The reply both drop endpoints answer with. */
-export interface DropResult {
+export interface DropResult extends TransferRiskFlags {
   success?: boolean;
   error?: string;
   /** Names the destination already has; the page asks before replacing them. */
@@ -138,14 +139,24 @@ export async function dropPaths(
   try {
     result = await transport.post<DropResult>(endpoint, payload);
   } catch (error) {
-    const message = thrownMessage(error);
-    return {
-      queued: 0,
-      failed: items.map(item => ({ path: item.path, error: message })),
-      result: { success: false, error: message },
-      payload,
-      endpoint,
-    };
+    // Native IPC transports reject non-2xx status codes but preserve the
+    // structured response. Keep overwrite/risk details so the shared approval
+    // loop can make the same decision as it does for a successful HTTP reply.
+    const body = error && typeof error === 'object'
+      ? (error as { payload?: unknown }).payload
+      : null;
+    if (body && typeof body === 'object' && !Array.isArray(body)) {
+      result = { ...(body as DropResult), success: false };
+    } else {
+      const message = thrownMessage(error);
+      return {
+        queued: 0,
+        failed: items.map(item => ({ path: item.path, error: message })),
+        result: { success: false, error: message },
+        payload,
+        endpoint,
+      };
+    }
   }
   if (result && result.success === false) {
     const message = String(result.error ?? 'refused');

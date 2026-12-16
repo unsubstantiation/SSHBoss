@@ -12,7 +12,7 @@
 //! as files under `/` or `C:\`, so the same page code drives both apps.
 
 use sshboss_service::CommanderService;
-use sshboss_types::{ApiEnvelope, ApiReply};
+use sshboss_types::{ApiEnvelope, ApiReply, HostCapabilitiesResponse, HostPlatform};
 
 pub mod android;
 pub mod navigation;
@@ -95,8 +95,29 @@ impl TauriBridge {
 
     /// Direct IPC entrypoint invoked by `TauriTransport` in `ui/src/transport/tauri.ts`.
     pub fn invoke(&self, envelope: ApiEnvelope) -> ApiReply {
+        if is_host_capabilities_request(&envelope) {
+            return ApiReply::ok(self.host_capabilities());
+        }
         if let Some(error) = self.stage_incoming_android_shares(&envelope) { return error; }
         self.service.dispatch(envelope)
+    }
+
+    /// One host-authored capability profile for the shared WebView. The
+    /// platform is a compile-time fact; Android bridge flags are read from the
+    /// registered runtime adapters so an absent plugin fails closed.
+    fn host_capabilities(&self) -> HostCapabilitiesResponse {
+        let platform = current_host_platform();
+        let bridges = HostCapabilityBridges {
+            saf_trees: self.android.saf_bridge_available(),
+            share_intents: self.android.share_bridge_available(),
+            foreground_transfers: self.android.foreground_service_available(),
+            biometrics: self.android.biometric_bridge_available(),
+        };
+        host_capabilities_for(
+            platform,
+            bridges,
+            sshboss_platform::gssapi_sys::is_system_gssapi_available(),
+        )
     }
 
     fn stage_incoming_android_shares(&self, envelope: &ApiEnvelope) -> Option<ApiReply> {
@@ -119,6 +140,9 @@ impl TauriBridge {
     }
 
     pub async fn invoke_async(&self, envelope: ApiEnvelope) -> ApiReply {
+        if is_host_capabilities_request(&envelope) {
+            return ApiReply::ok(self.host_capabilities());
+        }
         if let Some(error) = self.stage_incoming_android_shares(&envelope) { return error; }
         self.service.dispatch_async(envelope).await
     }
@@ -126,6 +150,81 @@ impl TauriBridge {
     pub fn android_state(&self) -> &std::sync::Arc<android::AndroidState> {
         &self.android
     }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct HostCapabilityBridges {
+    saf_trees: bool,
+    share_intents: bool,
+    foreground_transfers: bool,
+    biometrics: bool,
+}
+
+fn current_host_platform() -> HostPlatform {
+    if cfg!(target_os = "android") {
+        HostPlatform::Android
+    } else if cfg!(target_os = "windows") {
+        HostPlatform::Windows
+    } else if cfg!(target_os = "linux") {
+        HostPlatform::Linux
+    } else {
+        HostPlatform::Unknown
+    }
+}
+
+/// Construct one profile from facts the Rust host owns. This is kept pure so
+/// every supported target profile can be checked on any test runner.
+fn host_capabilities_for(
+    platform: HostPlatform,
+    bridges: HostCapabilityBridges,
+    gssapi_available: bool,
+) -> HostCapabilitiesResponse {
+    let android = platform == HostPlatform::Android;
+    let desktop = matches!(platform, HostPlatform::Linux | HostPlatform::Windows);
+    if !android && !desktop {
+        return HostCapabilitiesResponse {
+            transport: "tauri".to_string(),
+            platform,
+            native_ipc: false,
+            local_roots: false,
+            saf_trees: false,
+            share_intents: false,
+            foreground_transfers: false,
+            file_drop: false,
+            native_file_drop: false,
+            desktop_launchers: false,
+            terminal: false,
+            background_transfers: false,
+            ssh_agent: false,
+            gssapi: false,
+            gssapi_kex: false,
+            biometrics: false,
+        };
+    }
+    let foreground_transfers = android && bridges.foreground_transfers;
+    HostCapabilitiesResponse {
+        transport: "tauri".to_string(),
+        platform,
+        native_ipc: true,
+        local_roots: true,
+        saf_trees: android && bridges.saf_trees,
+        share_intents: android && bridges.share_intents,
+        foreground_transfers,
+        file_drop: true,
+        native_file_drop: desktop,
+        desktop_launchers: desktop || android,
+        terminal: true,
+        background_transfers: if android { foreground_transfers } else { desktop },
+        ssh_agent: desktop,
+        gssapi: desktop && gssapi_available,
+        gssapi_kex: false,
+        biometrics: android && bridges.biometrics,
+    }
+}
+
+fn is_host_capabilities_request(envelope: &ApiEnvelope) -> bool {
+    envelope.method.eq_ignore_ascii_case("GET")
+        && envelope.path.split('?').next() == Some("/api/host/capabilities")
 }
 
 // Kept separate so the failure/retry contract is testable without Android.
@@ -1062,6 +1161,100 @@ mod tests {
         });
         assert_eq!(reply.status, 200);
         assert!(reply.payload.get("local_roots").is_some());
+        drop(bridge);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn host_capability_profiles_match_the_shared_rust_typescript_fixture() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/api/host-capabilities-contract.json"
+        ))
+        .unwrap();
+        let profiles = json!({
+            "linux": host_capabilities_for(
+                HostPlatform::Linux,
+                HostCapabilityBridges::default(),
+                true,
+            ),
+            "windows": host_capabilities_for(
+                HostPlatform::Windows,
+                HostCapabilityBridges::default(),
+                true,
+            ),
+            "android": host_capabilities_for(
+                HostPlatform::Android,
+                HostCapabilityBridges {
+                    saf_trees: true,
+                    share_intents: true,
+                    foreground_transfers: true,
+                    biometrics: true,
+                },
+                false,
+            ),
+        });
+        assert_eq!(profiles, fixture["profiles"]);
+    }
+
+    #[test]
+    fn unknown_host_capability_profile_fails_closed_even_if_bridges_were_passed() {
+        let profile = serde_json::to_value(host_capabilities_for(
+            HostPlatform::Unknown,
+            HostCapabilityBridges {
+                saf_trees: true,
+                share_intents: true,
+                foreground_transfers: true,
+                biometrics: true,
+            },
+            true,
+        ))
+        .unwrap();
+        assert_eq!(profile["platform"], "unknown");
+        for capability in [
+            "nativeIpc",
+            "localRoots",
+            "safTrees",
+            "shareIntents",
+            "foregroundTransfers",
+            "fileDrop",
+            "nativeFileDrop",
+            "desktopLaunchers",
+            "terminal",
+            "backgroundTransfers",
+            "sshAgent",
+            "gssapi",
+            "gssapiKex",
+            "biometrics",
+        ] {
+            assert_eq!(profile[capability], false, "unknown host grants {capability}");
+        }
+    }
+
+    #[test]
+    fn host_capability_endpoint_reports_the_compiled_platform_and_fails_closed_without_android_bridges() {
+        let root = std::env::temp_dir().join(format!(
+            "sshboss-tauri-capabilities-{}",
+            std::process::id()
+        ));
+        let bridge = TauriBridge::new(CommanderService::new(
+            root.clone(),
+            std::sync::Arc::new(sshboss_platform::NativeLocalFs::new()),
+        ));
+        let reply = bridge.invoke(ApiEnvelope {
+            method: "GET".to_string(),
+            path: "/api/host/capabilities".to_string(),
+            body: json!({}),
+        });
+        assert_eq!(reply.status, 200);
+        assert_eq!(
+            reply.payload,
+            serde_json::to_value(host_capabilities_for(
+                current_host_platform(),
+                HostCapabilityBridges::default(),
+                sshboss_platform::gssapi_sys::is_system_gssapi_available(),
+            ))
+            .unwrap()
+        );
         drop(bridge);
         let _ = std::fs::remove_dir_all(root);
     }

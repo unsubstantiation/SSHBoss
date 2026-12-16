@@ -160,13 +160,13 @@ export function createCustomCommandsController(deps: CustomCommandsDeps) {
         desc.textContent = command.description;
         row.appendChild(desc);
       }
-      row.onclick = () => selectCustomCommand(index);
-      row.onkeydown = (event: KeyboardEvent) => {
+      row.addEventListener('click', () => selectCustomCommand(index));
+      row.addEventListener('keydown', (event: KeyboardEvent) => {
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault();
           selectCustomCommand(index);
         }
-      };
+      });
       list.appendChild(row);
     });
   }

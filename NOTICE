@@ -86,12 +86,13 @@ XML action log: it is written in this program's own urn:sshboss:session:1.0
 namespace (docs/sshboss-session-1.0.xsd), not in a namespace that names another
 program.
 
-Provenance: the upstream development snapshot the parity ledger in
-docs/upstream-parity.json is pinned to is
+Provenance: retained ported tests use upstream case names for comparison with
+the development snapshot at
 https://github.com/winscp/winscp/tree/246bbd42342c4443bd9ff806e91dc0bca9f83869
-(the commit is recorded there as 246bbd42342c4443bd9ff806e91dc0bca9f83869). It is
-named here for attribution and for a reader who wants to check the record, not as
-an identifier this project's code uses.
+(commit 246bbd42342c4443bd9ff806e91dc0bca9f83869). This link is provided for
+attribution and independent review, not as an identifier this project's code
+uses. The former parity ledger is not included in this source tree; current
+behavior is defined by the shipped implementation and its tests.
 
 
 Privacy

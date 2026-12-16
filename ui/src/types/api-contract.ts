@@ -5,11 +5,19 @@
 // protocol/transfer unions the wire format uses; object shape is still checked.
 
 import contract from '../../../fixtures/api/status-contract.json';
+import hostCapabilitiesContract from '../../../fixtures/api/host-capabilities-contract.json';
+import localFilesContract from '../../../fixtures/api/local-files-contract.json';
+import transfersContract from '../../../fixtures/api/transfers-contract.json';
 import type {
+  HostCapabilitiesResponse,
+  HostPlatform,
+  LocalListResponse,
   LocalRootEntry,
+  LocalRootsResponse,
   SessionConfig,
   StatusResponse,
   TabSummary,
+  TransfersListResponse,
   UserPreferences,
 } from './api.js';
 
@@ -36,3 +44,34 @@ export const statusResponseContract = {
   })),
   preferences: userPreferencesContract,
 } satisfies StatusResponse;
+
+export const hostCapabilitiesContracts = {
+  linux: {
+    ...hostCapabilitiesContract.profiles.linux,
+    transport: 'tauri' as const,
+    platform: 'linux' as HostPlatform,
+  },
+  windows: {
+    ...hostCapabilitiesContract.profiles.windows,
+    transport: 'tauri' as const,
+    platform: 'windows' as HostPlatform,
+  },
+  android: {
+    ...hostCapabilitiesContract.profiles.android,
+    transport: 'tauri' as const,
+    platform: 'android' as HostPlatform,
+  },
+} satisfies Record<'linux' | 'windows' | 'android', HostCapabilitiesResponse>;
+
+export const localRootsResponseContract = {
+  roots: localFilesContract.roots_response.roots.map(root => ({
+    ...root,
+    kind: root.kind as LocalRootEntry['kind'],
+  })),
+} satisfies LocalRootsResponse;
+
+export const localListResponseContract =
+  localFilesContract.local_list_response satisfies LocalListResponse;
+
+export const transfersListResponseContract =
+  transfersContract.transfers_response satisfies TransfersListResponse;

@@ -1,11 +1,12 @@
 import type { TransportClient } from '../transport/client.js';
 import { thrownMessage } from './errors.js';
-import type { FileEntry, LocalRootEntry } from '../types/api.js';
+import type {
+  LocalListResponse,
+  LocalRootEntry,
+  LocalRootsResponse,
+} from '../types/api.js';
 
-export interface LocalListResult {
-  path: string;
-  entries: FileEntry[];
-}
+export type LocalListResult = Pick<LocalListResponse, 'path' | 'entries'>;
 
 export interface LocalRootSwitcherOptions {
   transport: TransportClient;
@@ -64,7 +65,7 @@ export class LocalRootSwitcher {
   public async refreshRoots(currentPath?: string): Promise<LocalRootEntry[]> {
     this.onBusy?.(true);
     try {
-      const res = await this.transport.get<{ roots: LocalRootEntry[] }>('/api/local/roots');
+      const res = await this.transport.get<LocalRootsResponse>('/api/local/roots');
       this.roots = Array.isArray(res?.roots) ? res.roots : [];
     } catch (error) {
       this.onError?.(thrownMessage(error));
@@ -199,7 +200,7 @@ export class LocalRootSwitcher {
       const tabParam = tabId !== null && tabId !== undefined && tabId !== ''
         ? `&tab=${encodeURIComponent(String(tabId))}`
         : '';
-      const listing = await this.transport.get<LocalListResult>(
+      const listing = await this.transport.get<LocalListResponse>(
         `/api/local/list?path=${encodeURIComponent(path)}${tabParam}`,
       );
       this.currentPath = listing.path;

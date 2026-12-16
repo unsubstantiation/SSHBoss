@@ -35,8 +35,12 @@ const REMOTE_ENTRIES = [
   { name: 'keep.txt', size: 22, is_dir: false, date: 'Oct 13 07:07', permissions: '-rw-r--r--' },
   { name: 'testdir', size: 60, is_dir: true, date: 'Oct 13 07:08', permissions: 'drwxr-xr-x' }
 ];
+const HOST_CAPABILITY_PROFILES = JSON.parse(fs.readFileSync(
+  path.join(__dirname, '..', '..', '..', 'fixtures', 'api', 'host-capabilities-contract.json'), 'utf8'
+)).profiles;
 
 const responses = {
+  '/api/host/capabilities': HOST_CAPABILITY_PROFILES.linux,
   '/api/vault/status': { success: true, vault: 'unlocked' },
   '/api/vault/keys': { success: true, keys: [
     { reference: 'vaultkey://0123456789abcdef0123456789abcdef', label: 'work-laptop-key' }
@@ -525,6 +529,11 @@ const dom = new JSDOM(html, {
   runScripts: 'dangerously',
   pretendToBeVisual: true,
   beforeParse(window) {
+    window.__testHostCapabilities = (platform = 'linux', overrides = {}) => {
+      const known = HOST_CAPABILITY_PROFILES[platform];
+      const base = known || HOST_CAPABILITY_PROFILES.linux;
+      return Object.assign({}, base, { platform }, overrides);
+    };
     window.TextEncoder = require("util").TextEncoder;
     // The page has one backend: the native shell's in-process IPC. A network
     // request would mean the browser host came back.
@@ -582,7 +591,15 @@ const dom = new JSDOM(html, {
           nativeListeners.push(args);
           return 1;
         }
-        return invoke(args.envelope);
+        if (cmd === 'plugin:event|unlisten') return {};
+        if (cmd === 'sshboss_biometric_status') return { available: true, enabled: false };
+        if (cmd === 'sshboss_biometric_unlock') return { success: true };
+        if (cmd === 'sshboss_biometric_disable' || cmd === 'sshboss_biometric_enroll') return { success: true };
+        if (cmd === 'sshboss_share_files') return { success: true };
+        if (cmd.startsWith('sshboss_foreground_')) return { success: true, running: true };
+        if (cmd === 'sshboss_open_external_uri') return { opened: true };
+        if (cmd === 'sshboss_invoke') return invoke(args.envelope);
+        return { success: true };
       }
     };
     const invoke = envelope => {

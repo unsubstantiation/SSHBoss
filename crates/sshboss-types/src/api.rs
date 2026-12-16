@@ -265,6 +265,39 @@ pub struct ServiceStatusResponse {
     pub external_editor_supported: bool,
 }
 
+/// Capabilities reported by the native Tauri host, not inferred by the WebView.
+/// Field names are camelCase to match the shared TypeScript `HostCapabilities`
+/// view model. Android-only integrations reflect registered runtime bridges.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostCapabilitiesResponse {
+    pub transport: String,
+    pub platform: HostPlatform,
+    pub native_ipc: bool,
+    pub local_roots: bool,
+    pub saf_trees: bool,
+    pub share_intents: bool,
+    pub foreground_transfers: bool,
+    pub file_drop: bool,
+    pub native_file_drop: bool,
+    pub desktop_launchers: bool,
+    pub terminal: bool,
+    pub background_transfers: bool,
+    pub ssh_agent: bool,
+    pub gssapi: bool,
+    pub gssapi_kex: bool,
+    pub biometrics: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HostPlatform {
+    Linux,
+    Windows,
+    Android,
+    Unknown,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalRootsResponse {
     pub roots: Vec<LocalRootEntry>,
@@ -282,6 +315,7 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::*;
+    use crate::TransferQueueItem;
 
     #[test]
     fn status_contract_fixture_matches_the_typed_rust_wire_shape() {
@@ -306,6 +340,50 @@ mod tests {
         assert_eq!(
             serde_json::to_value(status).unwrap(),
             contract["status_response"]
+        );
+    }
+
+    #[test]
+    fn local_files_contract_fixture_matches_typed_rust_responses() {
+        let contract: Value = serde_json::from_str(include_str!(
+            "../../../fixtures/api/local-files-contract.json"
+        ))
+        .expect("local files contract fixture");
+
+        let roots: LocalRootsResponse =
+            serde_json::from_value(contract["roots_response"].clone()).expect("local roots");
+        assert_eq!(serde_json::to_value(roots).unwrap(), contract["roots_response"]);
+
+        let listing: LocalListResponse = serde_json::from_value(
+            contract["local_list_response"].clone(),
+        )
+        .expect("local listing");
+        assert_eq!(
+            serde_json::to_value(listing).unwrap(),
+            contract["local_list_response"]
+        );
+    }
+
+    #[test]
+    fn transfers_contract_fixture_matches_the_typed_rust_wire_shape() {
+        let contract: Value = serde_json::from_str(include_str!(
+            "../../../fixtures/api/transfers-contract.json"
+        ))
+        .expect("transfers contract fixture");
+        let response: TransfersListResponse = serde_json::from_value(
+            contract["transfers_response"].clone(),
+        )
+        .expect("transfers response");
+        assert_eq!(
+            serde_json::to_value(&response).unwrap(),
+            contract["transfers_response"]
+        );
+
+        let item: TransferQueueItem =
+            serde_json::from_value(response.transfers[0].clone()).expect("transfer item");
+        assert_eq!(
+            serde_json::to_value(item).unwrap(),
+            contract["transfers_response"]["transfers"][0]
         );
     }
 

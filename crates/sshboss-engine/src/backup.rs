@@ -520,7 +520,7 @@ fn capture_legacy_backup(
         read_optional_text(&config_dir.join("explorer-commands.json"))?;
 
     let now = chrono_lite_now_utc();
-    let created_on = detect_distribution_id();
+    let created_on = sshboss_platform::distribution_id();
 
     let bundle = BackupBundle {
         version: 1,
@@ -1649,30 +1649,6 @@ fn chrono_lite_now_utc() -> String {
     format!("{secs}")
 }
 
-fn detect_distribution_id() -> String {
-    // Best-effort OS/distro identifier for the `created_on` display field.
-    // Runtime check via consts::OS avoids #[cfg(target_os)] in sshboss-engine
-    // per repository hygiene (OS branches live in sshboss-platform).
-    let os = std::env::consts::OS;
-    if os == "windows" {
-        return "windows".to_string();
-    }
-    if os == "android" {
-        return "android".to_string();
-    }
-    // Linux and other Unix: try /etc/os-release, fallback to OS string.
-    if let Ok(os_release) = std::fs::read_to_string("/etc/os-release") {
-        for line in os_release.lines() {
-            if let Some(val) = line.strip_prefix("ID=") {
-                let id = val.trim_matches('"').trim().to_string();
-                if !id.is_empty() {
-                    return id;
-                }
-            }
-        }
-    }
-    os.to_string()
-}
 
 #[cfg(test)]
 mod tests {

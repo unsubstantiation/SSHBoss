@@ -1253,20 +1253,24 @@ async fn the_channel_carries_a_session_round_trip() {
     })).await;
     assert_eq!(queued["status"], 200, "{queued}");
 
-    let mut completed = false;
+    let mut completed_task = None;
     for _ in 0..600 {
         let transfers = call(&svc, "GET", "/api/transfers", json!({})).await;
         let tasks = transfers["payload"]["transfers"].as_array().cloned().unwrap_or_default();
         if let Some(task) = tasks.first() {
             match task["status"].as_str() {
-                Some("Completed") => { completed = true; break; }
+                Some("Completed") => { completed_task = Some(task.clone()); break; }
                 Some("Failed") | Some("Cancelled") => panic!("the download failed: {task}"),
                 _ => {}
             }
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    assert!(completed, "the channel's download never completed");
+    let completed_task = completed_task.expect("the channel's download never completed");
+    let typed_task: TransferQueueItem =
+        serde_json::from_value(completed_task).expect("transfer queue item wire DTO");
+    assert_eq!(typed_task.kind, "download");
+    assert_eq!(typed_task.status, "Completed");
     assert_eq!(std::fs::read(local.join("channel.txt")).unwrap(), b"carried by the channel");
 
     let closed = call(&svc, "POST", "/api/tabs/close", json!({ "tab": id })).await;

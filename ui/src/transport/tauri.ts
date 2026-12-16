@@ -14,6 +14,8 @@ export interface TauriWindowMetadata {
 
 export interface TauriInternalsLike {
   invoke<T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T>;
+  /** Tauri's callback bridge used by the event plugin to deliver native events. */
+  transformCallback?(callback: (payload: unknown) => void, once?: boolean): number;
   metadata?: TauriWindowMetadata;
 }
 

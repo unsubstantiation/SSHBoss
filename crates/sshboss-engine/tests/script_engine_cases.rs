@@ -1,13 +1,10 @@
-//! Rust ports of the `script` cases the parity ledger
-//! (`docs/upstream-parity.json`, suite `engine-script`) cites, plus the
-//! engine-level cases the retired `unit` and `live-*` suites were the only
-//! evidence for.
+//! Rust ports of upstream `script` cases, plus engine-level cases for which the
+//! retired `unit` and `live-*` suites were the only evidence. These cases
+//! exercise behavior through the shipped engine APIs and script interpreter.
 //!
-//! These cases exercise behavior through the engine's APIs and script
-//! interpreter, using code this repository ships.
-//!
-//! Each case carries the upstream case name of the same name; the tests
-//! carrying that name are what the ledger cites as evidence.
+//! Ported cases retain their upstream test names so their correspondence can be
+//! reviewed. The executable Rust tests, not a separate parity ledger, are the
+//! evidence for current behavior.
 
 use std::path::Path;
 

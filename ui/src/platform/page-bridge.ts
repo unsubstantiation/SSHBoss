@@ -9,8 +9,16 @@
 import { SSHBossKeySession } from '../components/key-session.js';
 import { createTransport, readTauriWindowLabel, type TransportClient } from '../transport/index.js';
 import type { LocalRootEntry } from '../types/api.js';
-import { requestSafTree } from './native.js';
+import {
+  disableBiometrics,
+  enrollBiometrics,
+  listenNativeFileDrop,
+  readBiometricStatus,
+  requestSafTree,
+  unlockWithBiometrics,
+} from './native.js';
 import { LocalRootSwitcher, type LocalRootSwitcherOptions } from './roots.js';
+import { subscribeNativeFileDrops } from './native-drop-listener.js';
 import { mountAppShell } from './shell.js';
 import { TerminalWindow, type TerminalWindowOptions } from './terminal-window.js';
 
@@ -38,6 +46,12 @@ export interface PageBridgeMethods {
   mountAppShell: typeof mountAppShell;
   terminalWindowLabel: typeof terminalWindowLabel;
   terminalWindow: typeof terminalWindow;
+  listenNativeFileDrop: typeof listenNativeFileDrop;
+  subscribeNativeFileDrops: typeof subscribeNativeFileDrops;
+  readBiometricStatus: typeof readBiometricStatus;
+  unlockWithBiometrics: typeof unlockWithBiometrics;
+  disableBiometrics: typeof disableBiometrics;
+  enrollBiometrics: typeof enrollBiometrics;
 }
 
 export interface SSHBossWindowGlobals {
@@ -56,6 +70,12 @@ export function installWindowGlobals<T extends Record<string, unknown>>(
     mountAppShell,
     terminalWindowLabel,
     terminalWindow,
+    listenNativeFileDrop,
+    subscribeNativeFileDrops,
+    readBiometricStatus,
+    unlockWithBiometrics,
+    disableBiometrics,
+    enrollBiometrics,
   });
   if (host && typeof host === 'object') {
     const win = host as SSHBossWindowGlobals;

@@ -97,13 +97,13 @@ module.exports = async function runSuite(ctx) {
       doc.getElementById('propRight_ur').checked &&
       !doc.getElementById('propRight_gw').checked);
     doc.getElementById('propRight_gw').checked = true;
-    doc.getElementById('propRight_gw').onchange();
+    doc.getElementById('propRight_gw').dispatchEvent(new window.Event('change', { bubbles: true }));
     doc.getElementById('propRight_suid').checked = true;
-    doc.getElementById('propRight_suid').onchange();
+    doc.getElementById('propRight_suid').dispatchEvent(new window.Event('change', { bubbles: true }));
     check('Toggling permission checkboxes updates #propertiesMode octal value including special bits',
       doc.getElementById('propertiesMode').value === '4775');
     doc.getElementById('propertiesMode').value = '0750';
-    doc.getElementById('propertiesMode').oninput();
+    doc.getElementById('propertiesMode').dispatchEvent(new window.Event('input', { bubbles: true }));
     check('Typing octal mode into #propertiesMode syncs checkboxes two-way',
       !doc.getElementById('propRight_suid').checked &&
       !doc.getElementById('propRight_gw').checked &&
@@ -117,7 +117,12 @@ module.exports = async function runSuite(ctx) {
       doc.getElementById('propBytes_0').textContent === '20480');
     responses['/api/remote/rights'] = { success: true };
     doc.getElementById('propertiesRecursive').checked = true;
-    await window.applyPropertiesRights('remote', ['subdir']);
+    const rightsApplyButton = Array.from(doc.querySelectorAll('#propertiesBody button'))
+      .find(button => button.textContent === 'Change rights');
+    check('Properties Change rights control uses a listener instead of an onclick property',
+      !!rightsApplyButton && rightsApplyButton.onclick === null);
+    rightsApplyButton.click();
+    await wait(40);
     const recRightsBody = JSON.parse(calls.filter(c => c.path === '/api/remote/rights').pop().options.body);
     check('applyPropertiesRights forwards recursive=true when #propertiesRecursive is checked',
       recRightsBody.recursive === true && recRightsBody.mode === '0750');
@@ -145,11 +150,19 @@ module.exports = async function runSuite(ctx) {
     doc.getElementById('syncPreserveTime').checked = false;
     await window.previewSynchronization();
     const syncBoxes = doc.querySelectorAll('#syncPreview .sync-item-check');
-    check('Synchronize preview renders per-item checkboxes and Select all / Clear all bar',
-      syncBoxes.length === 3 && !!doc.querySelector('#syncSummary .plan-select-bar'));
+    const syncSelectAll = doc.querySelector('#syncSummary .plan-select-bar button:first-child');
+    const syncClearAll = doc.querySelector('#syncSummary .plan-select-bar button:last-child');
+    check('Synchronize preview renders listener-backed Select all / Clear all controls',
+      syncBoxes.length === 3 && !!syncSelectAll && !!syncClearAll &&
+      !syncSelectAll.hasAttribute('onclick') && !syncClearAll.hasAttribute('onclick'));
+    syncClearAll.click();
+    const allCleared = [...syncBoxes].every(box => !box.checked);
+    syncSelectAll.click();
+    check('Synchronize preview bulk controls update selected items without inline code',
+      allCleared && [...syncBoxes].every(box => box.checked));
     // Uncheck obsolete_dir/keep.txt -> parent obsolete_dir delete-remote must also be excluded.
     syncBoxes[2].checked = false;
-    syncBoxes[2].onchange();
+    syncBoxes[2].dispatchEvent(new window.Event('change', { bubbles: true }));
     check('Unchecking a child item also prevents deleting its parent directory in sync preview',
       !syncBoxes[1].checked && syncBoxes[0].checked &&
       doc.querySelectorAll('#syncPreview .plan-item.excluded').length === 2);
@@ -565,7 +578,11 @@ module.exports = async function runSuite(ctx) {
       doc.getElementById('propertiesMtimeInput').value.length >= 16);
     doc.getElementById('propertiesMtimeNowBtn').click();
     doc.getElementById('propertiesMtimeRecursive').checked = true;
-    await window.applyPropertiesMtime('local', ['stamp_dir']);
+    const applyMtimeButton = doc.getElementById('propertiesApplyMtimeBtn');
+    check('Apply timestamp control uses a listener instead of an onclick property',
+      !!applyMtimeButton && applyMtimeButton.onclick === null);
+    applyMtimeButton.click();
+    await wait(40);
     const localTouchBody = JSON.parse(calls.filter(c => c.path === '/api/local/touch').pop().options.body);
     check('applyPropertiesMtime posts mtime and recursive=true to /api/local/touch',
       typeof localTouchBody.mtime === 'number' &&
@@ -622,8 +639,17 @@ module.exports = async function runSuite(ctx) {
       siteRenBody.new_name === 'Prod/web-primary' &&
       !siteRenBody.folder);
     responses['/api/sessions/rename'] = { success: true, name: 'Staging', renamed: 1 };
+    wfState.sessions = [
+      { name: 'Prod/web1', protocol: 'sftp', host: '10.0.0.5', port: 22, username: 'deploy' }
+    ];
+    wfState.selectedSite = 'Prod/web1';
+    window.renderSites();
     window.prompt = () => 'Staging';
-    await window.renameSiteFolder('Prod');
+    const folderRenameButton = doc.querySelector('#siteList .site-folder-rename');
+    check('Site Manager folder rename control uses a click listener',
+      !!folderRenameButton && folderRenameButton.onclick === null);
+    folderRenameButton.click();
+    await wait(40);
     window.prompt = origPromptRen;
     const folderRenBody = JSON.parse(calls.filter(c => c.path === '/api/sessions/rename').pop().options.body);
     check('renameSiteFolder posts folder=true to /api/sessions/rename',
@@ -789,6 +815,26 @@ module.exports = async function runSuite(ctx) {
       doc.querySelector('#siteList .site-item span').textContent.includes('Beta/two'));
     const siteKey = (key, options = {}) => doc.activeElement.dispatchEvent(
       new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...options }));
+    const initialSiteRow = doc.querySelector('#siteList .site-item');
+    check('Site Manager rows use event listeners for click and keyboard activation',
+      initialSiteRow.onclick === null && initialSiteRow.onkeydown === null);
+    initialSiteRow.click();
+    check('clicking a Site Manager row selects and fills its session',
+      wfState.selectedSite === 'Beta/two' && doc.getElementById('siteName').value === 'Beta/two');
+    const alphaSiteRow = [...doc.querySelectorAll('#siteList .site-item')]
+      .find((row) => row.textContent.includes('Alpha/one'));
+    alphaSiteRow.focus();
+    siteKey('Enter');
+    check('Enter activates a focused Site Manager row through its key listener',
+      wfState.selectedSite === 'Alpha/one' && doc.getElementById('siteName').value === 'Alpha/one');
+    const betaSiteRow = [...doc.querySelectorAll('#siteList .site-item')]
+      .find((row) => row.textContent.includes('Beta/two'));
+    betaSiteRow.focus();
+    const siteSpaceKey = new window.KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+    betaSiteRow.dispatchEvent(siteSpaceKey);
+    check('Space activates a focused Site Manager row and prevents page scrolling',
+      wfState.selectedSite === 'Beta/two' && doc.getElementById('siteName').value === 'Beta/two' &&
+      siteSpaceKey.defaultPrevented);
     doc.querySelector('#siteList .site-item').focus();
     siteKey('ArrowDown');
     check('Site Manager arrow navigation selects the next displayed session and retains focus',
@@ -800,9 +846,10 @@ module.exports = async function runSuite(ctx) {
     check('Site Manager D selects the next session', wfState.selectedSite === 'Alpha/one');
     siteKey('s', { ctrlKey: true });
     check('Site Manager leaves modified shortcuts alone', wfState.selectedSite === 'Alpha/one');
-    doc.getElementById('siteSearchInput').value = 'alpha.example';
-    window.renderSites();
-    check('Site Manager filter narrows #siteList by host/name',
+    const siteSearchInput = doc.getElementById('siteSearchInput');
+    siteSearchInput.value = 'alpha.example';
+    siteSearchInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+    check('typed input events filter Site Manager by host/name',
       doc.querySelectorAll('#siteList .site-item').length === 1 &&
       doc.querySelector('#siteList .site-item span').textContent.includes('Alpha/one'));
     doc.querySelector('#siteList .site-item').focus();
@@ -817,7 +864,8 @@ module.exports = async function runSuite(ctx) {
     check('fillSiteForm displays Last connected timestamp when last_used is present',
       doc.getElementById('siteLastUsedHint').style.display !== 'none' &&
       doc.getElementById('siteLastUsedHint').textContent.includes('2023-11-14'));
-    doc.getElementById('siteSearchInput').value = '';
+    siteSearchInput.value = '';
+    siteSearchInput.dispatchEvent(new window.Event('input', { bubbles: true }));
     doc.getElementById('siteSortSelect').value = 'name';
     wfState.sessions = prevSitesForFilter;
     window.renderSites();
@@ -882,13 +930,14 @@ module.exports = async function runSuite(ctx) {
       !!khImportCall &&
       JSON.parse(khImportCall.options.body).action === 'import_known_hosts' &&
       doc.getElementById('hostKeysStatus').textContent.includes('2'));
-    doc.getElementById('hostKeysSearchInput').value = 'db.example.test';
-    window.filterCachedHostKeys();
-    check('filterCachedHostKeys narrows #hostKeysList by query',
+    const hostKeysSearchInput = doc.getElementById('hostKeysSearchInput');
+    hostKeysSearchInput.value = 'db.example.test';
+    hostKeysSearchInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+    check('typed input events filter cached host keys by query',
       doc.getElementById('hostKeysList').children.length === 1 &&
       doc.getElementById('hostKeysList').textContent.includes('db.example.test:2222'));
-    doc.getElementById('hostKeysSearchInput').value = '';
-    window.filterCachedHostKeys();
+    hostKeysSearchInput.value = '';
+    hostKeysSearchInput.dispatchEvent(new window.Event('input', { bubbles: true }));
     window.closeModal('hostKeysModal');
     delete responses['/api/hostkeys'];
 
@@ -1043,13 +1092,14 @@ module.exports = async function runSuite(ctx) {
       ]
     };
     await window.openBookmarks('local');
-    doc.getElementById('bookmarkSearchInput').value = 'beta';
-    window.filterBookmarksView();
-    check('bookmarkSearchInput filters visible bookmark rows without mutating total count',
+    const bookmarkSearchInput = doc.getElementById('bookmarkSearchInput');
+    bookmarkSearchInput.value = 'beta';
+    bookmarkSearchInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+    check('typed input events filter visible bookmarks without mutating total count',
       doc.getElementById('bookmarkList').children.length === 1 &&
       doc.getElementById('bookmarkList').textContent.includes('beta'));
-    doc.getElementById('bookmarkSearchInput').value = '';
-    window.filterBookmarksView();
+    bookmarkSearchInput.value = '';
+    bookmarkSearchInput.dispatchEvent(new window.Event('input', { bubbles: true }));
     await window.reorderBookmark('local', 'beta', 'up');
     const bmReorderCall = calls.filter(c => c.path === '/api/bookmarks/reorder').pop();
     check('reorderBookmark posts side, name, and direction to /api/bookmarks/reorder and updates order',
@@ -1171,18 +1221,18 @@ module.exports = async function runSuite(ctx) {
       !doc.querySelector('.floating-action-bar'));
     const originalFocus = wfState.focusPane;
     window.focusPane('local');
-    doc.querySelector('.mobile-file-actions [onclick="selectAllInFocusedPane()"]').click();
+    doc.querySelector('.mobile-file-actions [data-click-action="shell-select-all"]').click();
     check('narrow-screen select all acts on the focused local pane', wfState.local.selection.size === wfState.local.entries.length);
-    doc.querySelector('.mobile-file-actions [onclick="clearFocusedSelection()"]').click();
+    doc.querySelector('.mobile-file-actions [data-click-action="shell-clear-selection"]').click();
     check('narrow-screen deselect clears the focused pane', wfState.local.selection.size === 0);
     window.focusPane('remote');
-    doc.querySelector('.mobile-file-actions [onclick="selectAllInFocusedPane()"]').click();
+    doc.querySelector('.mobile-file-actions [data-click-action="shell-select-all"]').click();
     check('narrow-screen select all acts on the focused remote pane', wfState.remote.selection.size === wfState.remote.entries.length);
-    doc.querySelector('.mobile-file-actions [onclick="clearFocusedSelection()"]').click();
+    doc.querySelector('.mobile-file-actions [data-click-action="shell-clear-selection"]').click();
     check('narrow-screen deselect clears the remote pane', wfState.remote.selection.size === 0);
     window.focusPane(originalFocus);
 
-    window.switchSiteFormTab('network');
+    doc.getElementById('siteTabNetworkBtn').click();
     check('switchSiteFormTab("network") activates Tunnel & Proxy pane and hides Connection pane',
       doc.getElementById('siteTabNetwork').classList.contains('active') &&
       !doc.getElementById('siteTabGeneral').classList.contains('active') &&
@@ -1264,17 +1314,17 @@ module.exports = async function runSuite(ctx) {
     check('clicking collapsed dock tab re-expands lowerPanel',
       !doc.getElementById('lowerPanel').classList.contains('collapsed'));
 
-    window.switchPrefTab('safety');
+    doc.getElementById('prefTabSafetyBtn').click();
     check('Preferences 3-tab navigation switches cleanly between Transfers, Safety, and Scripts',
       doc.getElementById('prefTabSafety').classList.contains('active') &&
       !doc.getElementById('prefTabTransfers').classList.contains('active') &&
       doc.getElementById('prefTabSafetyBtn').getAttribute('aria-selected') === 'true');
-    window.switchPrefTab('scripts');
+    doc.getElementById('prefTabScriptsBtn').click();
     check('Preferences Scripts sub-tab activates installer scripts section',
       doc.getElementById('prefTabScripts').classList.contains('active') &&
       !!doc.querySelector('#fullBackupModal .dialog-grid-2') &&
       !!doc.querySelector('#davToolsModal .dialog-grid-2'));
-    window.switchPrefTab('transfers');
+    doc.getElementById('prefTabTransfersBtn').click();
 
     // CLI Console focus & shortcut isolation + Help menu Terminal Help entry.
     {
@@ -1302,8 +1352,8 @@ module.exports = async function runSuite(ctx) {
         doc.activeElement !== doc.getElementById('cliInput'));
 
       check('Help menu and SSHBoss Help modal both expose Terminal Help',
-        !!doc.querySelector('#helpMenu button[onclick*="showTerminalCopyHelp"]') &&
-        !!doc.querySelector('#helpModal button[onclick*="showTerminalCopyHelp"]'));
+        !!doc.querySelector('#helpMenu button[data-menu-action="open-terminal-help"]') &&
+        !!doc.querySelector('#helpModal button[data-click-action="dialog-help-terminal-copy"]'));
       window.showTerminalCopyHelp();
       doc.dispatchEvent(new window.KeyboardEvent('keydown', { key: '-', bubbles: true, cancelable: true }));
       doc.dispatchEvent(new window.KeyboardEvent('keydown', { key: '+', bubbles: true, cancelable: true }));
@@ -1435,11 +1485,14 @@ module.exports = async function runSuite(ctx) {
       // 3. CLI Console: expanded canonical Tab-completion (`lmkdir`, `find`, `savepreset`, `backup`)
       //    and `lcd` updating `state.local.path` from `result.local_dir` on local/disconnected tabs.
       const cliIn = doc.getElementById('cliInput');
+      const pressCliKey = key => cliIn.dispatchEvent(new window.KeyboardEvent('keydown', {
+        key, bubbles: true, cancelable: true
+      }));
       cliIn.value = 'lmk';
-      window.handleCliInputKeydown(new window.KeyboardEvent('keydown', { key: 'Tab', cancelable: true }));
+      pressCliKey('Tab');
       const completedLmkdir = cliIn.value;
       cliIn.value = 'savep';
-      window.handleCliInputKeydown(new window.KeyboardEvent('keydown', { key: 'Tab', cancelable: true }));
+      pressCliKey('Tab');
       const completedSavepreset = cliIn.value;
       const prevLocalPath = wfState.local.path;
       const prevExecResp = responses['/api/command/exec'];

@@ -34,12 +34,70 @@ interface SafTreeReply {
 
 export { nativeInvoker };
 
+export interface BiometricStatus {
+  available: boolean;
+  enabled: boolean;
+}
+
+function requiredNativeInvoker(invoker?: NativeInvoker | null): NativeInvoker {
+  const candidate = invoker === undefined ? nativeInvoker() : invoker;
+  if (!candidate) throw new Error('The native SSHBoss bridge is not available.');
+  return candidate;
+}
+
+export interface NativeInvokerOption {
+  invoker?: NativeInvoker | null;
+}
+
+function resolveNativeInvoker(options: NativeInvokerOption): NativeInvoker | null {
+  return options.invoker === undefined ? nativeInvoker() : options.invoker;
+}
+
+/** Native Android commands kept behind the shared page bridge. */
+export async function readBiometricStatus(options: NativeInvokerOption = {}): Promise<BiometricStatus> {
+  return requiredNativeInvoker(options.invoker).invoke<BiometricStatus>('sshboss_biometric_status');
+}
+
+export async function unlockWithBiometrics(options: NativeInvokerOption = {}): Promise<{ success?: boolean }> {
+  return requiredNativeInvoker(options.invoker).invoke<{ success?: boolean }>('sshboss_biometric_unlock');
+}
+
+export async function disableBiometrics(options: NativeInvokerOption = {}): Promise<unknown> {
+  return requiredNativeInvoker(options.invoker).invoke('sshboss_biometric_disable');
+}
+
+export async function enrollBiometrics(password: string, options: NativeInvokerOption = {}): Promise<unknown> {
+  return requiredNativeInvoker(options.invoker).invoke('sshboss_biometric_enroll', { password });
+}
+
+/** Subscribe to the desktop shell's operating-system file-drop event. */
+export async function listenNativeFileDrop(
+  handler: (event: unknown) => void,
+  options: NativeInvokerOption = {},
+): Promise<() => void> {
+  const invoker = resolveNativeInvoker(options);
+  if (!invoker?.transformCallback) return () => {};
+  const eventName = 'native:file-drop';
+  const callback = invoker.transformCallback(handler);
+  const eventId = await invoker.invoke<number>('plugin:event|listen', {
+    event: eventName,
+    target: { kind: 'Any' },
+    handler: callback,
+  });
+  if (!Number.isSafeInteger(eventId)) return () => {};
+  return () => {
+    void Promise.resolve()
+      .then(() => invoker.invoke('plugin:event|unlisten', { event: eventName, eventId }))
+      .catch(() => {});
+  };
+}
+
 /** Opens a validated web URL in a browser. */
 export async function openExternalUri(
   uri: string,
-  options: { invoker?: NativeInvoker | null } = {},
+  options: NativeInvokerOption = {},
 ): Promise<boolean> {
-  const invoker = options.invoker ?? nativeInvoker();
+  const invoker = resolveNativeInvoker(options);
   if (!invoker) return false;
   try {
     if (/[\s\u0000-\u001f\u007f\\]/.test(uri)) return false;
@@ -64,12 +122,11 @@ export async function openExternalUri(
  * `registerTree` is used when the URI is already known (a share intent, a saved
  * root, or the shell's own `sshboss_pick_saf_tree` that only returns a URI).
  */
-export async function requestSafTree(options: {
-  invoker?: NativeInvoker | null;
+export async function requestSafTree(options: NativeInvokerOption & {
   registerTree?: (uri: string) => Promise<SafRootEntry | null>;
 } = {}): Promise<LocalRootEntry | null> {
   const register = options.registerTree ?? (async (uri: string) => {
-    const invoker = options.invoker ?? nativeInvoker();
+    const invoker = resolveNativeInvoker(options);
     if (!invoker) {
       return null;
     }
@@ -80,7 +137,7 @@ export async function requestSafTree(options: {
     return reply.root;
   });
 
-  const invoker = options.invoker ?? nativeInvoker();
+  const invoker = resolveNativeInvoker(options);
   if (!invoker && !options.registerTree) {
     return null;
   }
@@ -126,9 +183,9 @@ export async function listSafRoots(transport: TransportClient): Promise<LocalRoo
  */
 export async function handleShareIntent(
   uris: string[],
-  options: { invoker?: NativeInvoker | null } = {},
+  options: NativeInvokerOption = {},
 ): Promise<{ staged: string[]; manifest: Record<string, unknown> } | null> {
-  const invoker = options.invoker ?? nativeInvoker();
+  const invoker = resolveNativeInvoker(options);
   if (!invoker || uris.length === 0) {
     return null;
   }
@@ -147,9 +204,9 @@ export async function handleShareIntent(
 /** Opens Android's chooser after the native host stages the selected files. */
 export async function shareFiles(
   source: { side: 'local' | 'remote'; tab: number | null; directory: string; names: string[] },
-  options: { invoker?: NativeInvoker | null } = {},
+  options: NativeInvokerOption = {},
 ): Promise<void> {
-  const invoker = options.invoker ?? nativeInvoker();
+  const invoker = resolveNativeInvoker(options);
   if (!invoker) throw new Error('Android sharing is not available.');
   await invoker.invoke('sshboss_share_files', source);
 }

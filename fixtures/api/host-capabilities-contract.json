@@ -1,0 +1,58 @@
+{
+  "profiles": {
+    "linux": {
+      "transport": "tauri",
+      "platform": "linux",
+      "nativeIpc": true,
+      "localRoots": true,
+      "safTrees": false,
+      "shareIntents": false,
+      "foregroundTransfers": false,
+      "fileDrop": true,
+      "nativeFileDrop": true,
+      "desktopLaunchers": true,
+      "terminal": true,
+      "backgroundTransfers": true,
+      "sshAgent": true,
+      "gssapi": true,
+      "gssapiKex": false,
+      "biometrics": false
+    },
+    "windows": {
+      "transport": "tauri",
+      "platform": "windows",
+      "nativeIpc": true,
+      "localRoots": true,
+      "safTrees": false,
+      "shareIntents": false,
+      "foregroundTransfers": false,
+      "fileDrop": true,
+      "nativeFileDrop": true,
+      "desktopLaunchers": true,
+      "terminal": true,
+      "backgroundTransfers": true,
+      "sshAgent": true,
+      "gssapi": true,
+      "gssapiKex": false,
+      "biometrics": false
+    },
+    "android": {
+      "transport": "tauri",
+      "platform": "android",
+      "nativeIpc": true,
+      "localRoots": true,
+      "safTrees": true,
+      "shareIntents": true,
+      "foregroundTransfers": true,
+      "fileDrop": true,
+      "nativeFileDrop": false,
+      "desktopLaunchers": true,
+      "terminal": true,
+      "backgroundTransfers": true,
+      "sshAgent": false,
+      "gssapi": false,
+      "gssapiKex": false,
+      "biometrics": true
+    }
+  }
+}

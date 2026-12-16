@@ -1,0 +1,41 @@
+{
+  "transfers_response": {
+    "transfers": [
+      {
+        "upload_publication_state": null,
+        "delete_removed": null,
+        "id": 41,
+        "tab_id": 7,
+        "direction": "upload",
+        "label": "report.csv",
+        "detail": "report.csv",
+        "source": "/home/alice/report.csv",
+        "destination": "/incoming/report.csv",
+        "local_path": "/home/alice/report.csv",
+        "remote_path": "/incoming/report.csv",
+        "status": "Running",
+        "type": "upload",
+        "percent": 25.0,
+        "bytes_done": 256,
+        "bytes_transferred": 256,
+        "bytes_total": 1024,
+        "progress": 25.0,
+        "speed_bps": 512,
+        "error": null,
+        "cleanup_error": null,
+        "retryable": true,
+        "retry_blocked_reason": null
+      }
+    ],
+    "paused": false,
+    "pending_conflicts": [
+      {
+        "operation_id": "conflict-41",
+        "tab_id": 7,
+        "direction": "upload",
+        "conflicts": ["report.csv"],
+        "can_rename": true
+      }
+    ]
+  }
+}
