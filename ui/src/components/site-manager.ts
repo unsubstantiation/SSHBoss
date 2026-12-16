@@ -32,6 +32,28 @@ export interface SiteManagerElementLike {
   appendChild(child: Node): Node;
 }
 
+/** Delegate Site Manager tunnel credential edits to the typed controller. */
+export function bindSiteTunnelCredentialInputs(
+  root: Document,
+  onCredentialInput: () => void,
+): () => void {
+  const onInput = (event: Event): void => {
+    const target = event.target as Element | null;
+    if (!target || typeof target.closest !== 'function') return;
+    const input = target.closest<HTMLElement>('[data-site-tunnel-credential]');
+    if (!input || !root.documentElement.contains(input)) return;
+    onCredentialInput();
+  };
+
+  root.addEventListener('input', onInput);
+  let bound = true;
+  return () => {
+    if (!bound) return;
+    bound = false;
+    root.removeEventListener('input', onInput);
+  };
+}
+
 export interface SiteRecord {
   name?: string;
   protocol?: string;
@@ -472,13 +494,13 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
           renBtn.className = 'btn tiny site-folder-rename';
           renBtn.textContent = '✎';
           renBtn.title = t('Rename folder "{folder}"', { folder });
-          renBtn.onclick = (event: MouseEvent) => { event.stopPropagation(); void renameSiteFolder(folder); };
+          renBtn.addEventListener('click', (event: MouseEvent) => { event.stopPropagation(); void renameSiteFolder(folder); });
           div.appendChild(renBtn);
           const delBtn = d.createElement('button');
           delBtn.className = 'btn tiny site-folder site-folder-delete';
           delBtn.textContent = '×';
           delBtn.title = t('Delete folder "{folder}"', { folder });
-          delBtn.onclick = (event: MouseEvent) => { event.stopPropagation(); void deleteSiteFolder(folder); };
+          delBtn.addEventListener('click', (event: MouseEvent) => { event.stopPropagation(); void deleteSiteFolder(folder); });
           div.appendChild(delBtn);
         }
       }
@@ -487,8 +509,8 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
         const selectedRow = d.querySelector<HTMLElement>('#siteList .site-item.selected');
         selectedRow?.focus();
       };
-      div.onclick = () => selectAndFocus(site);
-      div.onkeydown = (event: KeyboardEvent) => {
+      div.addEventListener('click', () => selectAndFocus(site));
+      div.addEventListener('keydown', (event: KeyboardEvent) => {
         if (event.target !== div || event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
         const key = event.key.toLowerCase();
         const direction = ['arrowup', 'arrowleft', 'w', 'a'].includes(key) ? -1
@@ -501,7 +523,7 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
           event.preventDefault();
           selectAndFocus(site);
         }
-      };
+      });
       list.appendChild(div);
     }
     if (!state.sessions.length) {
@@ -556,6 +578,10 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
 
   function siteTunnelChanged(): void {
     $('siteTunnelFields')!.disabled = !$('siteTunnel')!.checked;
+  }
+
+  function onSiteTunnelCredentialInput(): void {
+    siteTunnelError = '';
   }
 
   function siteS3ProtocolChanged(): void {
@@ -1159,6 +1185,7 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
     renameSiteFolder,
     defaultPort,
     siteTunnelChanged,
+    onSiteTunnelCredentialInput,
     siteS3ProtocolChanged,
     switchSiteFormTab,
     siteProtocolChanged,

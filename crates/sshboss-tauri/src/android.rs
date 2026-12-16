@@ -72,8 +72,14 @@ mod imp {
         pub fn set_saf(&self, bridge: Arc<dyn SafBridge>) {
             *self.saf.lock().unwrap() = Some(bridge);
         }
+        pub fn saf_bridge_available(&self) -> bool {
+            self.saf.lock().unwrap().is_some()
+        }
         pub fn set_share(&self, bridge: Arc<dyn ShareBridge>) {
             *self.share.lock().unwrap() = Some(bridge);
+        }
+        pub fn share_bridge_available(&self) -> bool {
+            self.share.lock().unwrap().is_some()
         }
         pub fn set_intent_drainer(
             &self,
@@ -103,6 +109,9 @@ mod imp {
         pub fn set_foreground_service(&self, bridge: Arc<dyn ForegroundServiceBridge>) {
             *self.fg.lock().unwrap() = Some(bridge);
         }
+        pub fn foreground_service_available(&self) -> bool {
+            self.fg.lock().unwrap().is_some()
+        }
         pub fn set_keystore(&self, bridge: Arc<dyn KeystoreBridge>) {
             *self.keystore.lock().unwrap() = Some(bridge);
         }
@@ -111,6 +120,9 @@ mod imp {
         }
         pub fn set_biometric(&self, bridge: Arc<dyn super::BiometricBridge>) {
             *self.biometric.lock().unwrap() = Some(bridge);
+        }
+        pub fn biometric_bridge_available(&self) -> bool {
+            self.biometric.lock().unwrap().is_some()
         }
         pub fn biometric_bridge(&self) -> Option<Arc<dyn super::BiometricBridge>> {
             self.biometric.lock().unwrap().clone()
@@ -398,6 +410,18 @@ mod imp {
             Ok(None)
         }
         pub fn set_saf(&self, _bridge: std::sync::Arc<dyn sshboss_platform::android::SafBridge>) {}
+        pub fn saf_bridge_available(&self) -> bool {
+            false
+        }
+        pub fn share_bridge_available(&self) -> bool {
+            false
+        }
+        pub fn foreground_service_available(&self) -> bool {
+            false
+        }
+        pub fn biometric_bridge_available(&self) -> bool {
+            false
+        }
         pub fn drain_pending_intents(&self) -> Result<(), PlatformError> {
             Ok(())
         }

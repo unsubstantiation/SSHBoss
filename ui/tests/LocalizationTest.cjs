@@ -90,7 +90,7 @@ async function run() {
       check('Spanish selected', doc.documentElement.lang === 'es');
       check('translated title', doc.querySelector('title').textContent.includes('Transferencia segura'));
       check('translated ARIA', doc.querySelector('#localPane').getAttribute('aria-label') === 'Panel local');
-      check('translated toolbar', doc.querySelector('[onclick="openSiteManager()"] .tool-label').textContent === 'Nueva sesión');
+      check('translated toolbar', doc.querySelector('[data-click-action="shell-new-session"] .tool-label').textContent === 'Nueva sesión');
       w.openFullBackup(); await pause();
       check('backup session selection is translated', doc.querySelector('#backupSessionList').textContent.includes('No hay sesiones guardadas para exportar.'));
       w.closeFullBackup();
@@ -136,7 +136,7 @@ async function run() {
       check('French selected', doc.documentElement.lang === 'fr');
       check('French title', doc.querySelector('title').textContent.includes('Transfert de fichiers sécurisé'));
       check('French ARIA', doc.querySelector('#localPane').getAttribute('aria-label') === 'Panneau local');
-      check('French toolbar', doc.querySelector('[onclick="openSiteManager()"] .tool-label').textContent === 'Nouvelle session');
+      check('French toolbar', doc.querySelector('[data-click-action="shell-new-session"] .tool-label').textContent === 'Nouvelle session');
       check('French no-break space before a colon',
         doc.querySelector('#statusBadge').textContent === 'Connecté\u00a0: Delete');
       check('French transfer type and status', doc.querySelector('#queueList').textContent.includes('Envoyer') &&

@@ -436,7 +436,14 @@ module.exports = async function runSuite(ctx) {
   // Site manager renders folder hierarchy and supports deleting a folder.
   check('site manager renders folder header for slash-delimited site',
     doc.querySelectorAll('#siteList .site-folder').length === 1);
-  await window.deleteSiteFolder('GUI');
+  const folderDeleteButton = doc.querySelector('#siteList .site-folder-delete');
+  const originalFolderConfirm = window.confirm;
+  window.confirm = () => true;
+  check('Site Manager folder delete control uses a click listener',
+    !!folderDeleteButton && folderDeleteButton.onclick === null);
+  folderDeleteButton.click();
+  await new Promise(resolve => setTimeout(resolve, 40));
+  window.confirm = originalFolderConfirm;
   const folderDel = calls.filter(c => c.path === '/api/sessions/delete').pop();
   check('deleting a site folder posts folder:true',
     folderDel && JSON.parse(folderDel.options.body).name === 'GUI' &&
@@ -824,12 +831,15 @@ module.exports = async function runSuite(ctx) {
       !text('importStatus').includes('secret'));
   const importPostsBefore = calls.filter(call => call.path === '/api/sessions/import' &&
     (call.options.method || 'GET').toUpperCase() === 'POST').length;
-  doc.getElementById('importPath').value = '/changed/source';
+  const importPath = doc.getElementById('importPath');
+  importPath.value = '/changed/source';
+  importPath.dispatchEvent(new window.Event('input', { bubbles: true }));
   await window.runSessionImport();
   check('changing the import path requires a fresh scan before importing',
     calls.filter(call => call.path === '/api/sessions/import' &&
       (call.options.method || 'GET').toUpperCase() === 'POST').length === importPostsBefore);
-  doc.getElementById('importPath').value = '';
+  importPath.value = '';
+  importPath.dispatchEvent(new window.Event('input', { bubbles: true }));
   doc.querySelectorAll('#importList input[type="checkbox"]')[1].checked = false;
   const sessionsBefore = calls.filter(call => call.path === '/api/sessions').length;
   doc.getElementById('importOverwrite').checked = true;
@@ -871,8 +881,11 @@ module.exports = async function runSuite(ctx) {
   doc.getElementById('vaultGateError').textContent = '';
 
   {
-    const originalUserAgent = Object.getOwnPropertyDescriptor(window.navigator, 'userAgent');
-    Object.defineProperty(window.navigator, 'userAgent', {configurable: true, value: 'Android'});
+    const originalCore = window.SSHBossCore;
+    window.SSHBossCore = new Proxy(originalCore, { get(target, key) {
+      if (key === 'hostCapabilities') return () => target.hostCapabilities(window.__testHostCapabilities('android'));
+      return Reflect.get(target, key);
+    }});
     const originalInvoke = window.__TAURI_INTERNALS__.invoke;
     const bioCalls = [];
     let bioStatus = {available: true, enabled: true};
@@ -888,18 +901,21 @@ module.exports = async function runSuite(ctx) {
     let gatePromise = window.requireLocalVaultUnlock();
     await wait(20);
     check('Android vault offers biometric unlock only when enrolled', doc.getElementById('vaultBiometricButton').style.display !== 'none' && doc.getElementById('vaultBiometricEnrollRow').style.display === 'none');
-    await doc.getElementById('vaultBiometricButton').onclick();
+    doc.getElementById('vaultBiometricButton').click();
+    await wait(0);
     check('cancelled biometric authentication keeps the password gate open', doc.getElementById('vaultGate').style.display === 'flex' && text('vaultGateError').includes('password'));
     unlockSucceeds = true;
-    await doc.getElementById('vaultBiometricButton').onclick();
+    doc.getElementById('vaultBiometricButton').click();
+    await wait(0);
     check('successful biometric unlock closes gate without passing a password to the page', await gatePromise && bioCalls.filter(c => c.cmd === 'sshboss_biometric_unlock').every(c => !c.args));
     bioStatus = {available: true, enabled: true};
     gatePromise = window.requireLocalVaultUnlock();
     await wait(20);
-    await doc.getElementById('vaultBiometricDisable').onclick();
+    doc.getElementById('vaultBiometricDisable').click();
+    await wait(0);
     check('biometric unlock can be disabled from the password gate', bioCalls.some(c => c.cmd === 'sshboss_biometric_disable') && doc.getElementById('vaultBiometricButton').style.display === 'none');
     doc.getElementById('vaultPassword').value = 'vault-password';
-    await doc.getElementById('vaultGateForm').onsubmit({preventDefault() {}});
+    doc.getElementById('vaultGateForm').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
     await gatePromise;
     bioStatus = {available: true, enabled: false};
     gatePromise = window.requireLocalVaultUnlock();
@@ -907,12 +923,11 @@ module.exports = async function runSuite(ctx) {
     check('biometric enrollment is opt-in', doc.getElementById('vaultBiometricEnrollRow').style.display !== 'none' && !doc.getElementById('vaultBiometricEnroll').checked);
     doc.getElementById('vaultBiometricEnroll').checked = true;
     doc.getElementById('vaultPassword').value = 'vault-password';
-    await doc.getElementById('vaultGateForm').onsubmit({preventDefault() {}});
+    doc.getElementById('vaultGateForm').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
     check('password unlock explicitly enrolls biometrics only after success', await gatePromise && bioCalls.some(c => c.cmd === 'sshboss_biometric_enroll' && c.args.password === 'vault-password') && !doc.getElementById('vaultPassword').value);
     responses['/api/vault/status'] = previousVaultStatus;
     window.__TAURI_INTERNALS__.invoke = originalInvoke;
-    if (originalUserAgent) Object.defineProperty(window.navigator, 'userAgent', originalUserAgent);
-    else delete window.navigator.userAgent;
+    window.SSHBossCore = originalCore;
   }
 
   window.openVaultPasswordChange();

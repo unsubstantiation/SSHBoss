@@ -10,157 +10,101 @@
  * feature surface.
  */
 
-import type { TransportMode } from '../transport/client.js';
-import { detectTransportMode } from '../transport/index.js';
+import type { HostCapabilitiesResponse, HostPlatform } from '../types/api.js';
 
-export type HostPlatform =
-  | 'linux'
-  | 'windows'
-  | 'macos'
-  | 'android'
-  | 'ios'
-  | 'unknown';
+export type { HostCapabilitiesResponse, HostPlatform };
+export type HostCapabilities = HostCapabilitiesResponse;
 
-export interface HostCapabilities {
-  /** Always `tauri`: the page only ever talks to the native shell. */
-  transport: TransportMode;
-  /** Operating system the *backend* runs on, as far as the page can tell. */
-  platform: HostPlatform;
-  /** In-process IPC (`invoke`) instead of fetch() + bearer token. */
-  nativeIpc: boolean;
-  /** `/api/local/roots` answers with drives, POSIX roots or app storage. */
-  localRoots: boolean;
-  /** A folder picker hands the backend a `content://` tree URI. */
-  safTrees: boolean;
-  /** Other apps can send files here (Android share sheet, OS "Open with"). */
-  shareIntents: boolean;
-  /** Transfers survive the window losing focus (Android foreground service). */
-  foregroundTransfers: boolean;
-  /** A file manager drop is delivered through the page's drop handlers. */
-  fileDrop: boolean;
-  /** The shell reports OS file drops as events instead of HTML5 drops. */
-  nativeFileDrop: boolean;
-  /** Remote desktop viewers (RDP/X2Go) can be launched. */
-  desktopLaunchers: boolean;
-  /** An interactive terminal can be opened on a session. */
-  terminal: boolean;
-  /** Transfers keep running after the app is closed or backgrounded. */
-  backgroundTransfers: boolean;
-  /** The backend can ask an SSH agent for keys during login. */
-  sshAgent: boolean;
-  /** The backend can attempt Kerberos (GSSAPI) authentication. */
-  gssapi: boolean;
-  /** The backend honors GSSAPI key exchange. */
-  gssapiKex: boolean;
-}
-
-export interface HostGlobals {
-  navigator?: { userAgent?: string; platform?: string };
-  navigator_platform?: string;
-}
+const HOST_PLATFORMS = ['linux', 'windows', 'android', 'unknown'] as const;
+const HOST_CAPABILITY_FLAGS = [
+  'nativeIpc',
+  'localRoots',
+  'safTrees',
+  'shareIntents',
+  'foregroundTransfers',
+  'fileDrop',
+  'nativeFileDrop',
+  'desktopLaunchers',
+  'terminal',
+  'backgroundTransfers',
+  'sshAgent',
+  'gssapi',
+  'gssapiKex',
+  'biometrics',
+] as const satisfies readonly (keyof HostCapabilitiesResponse)[];
 
 /**
- * The transport the page uses, which is always the native shell's IPC.
- *
- * The probe itself lives in the transport layer: host capability detection
- * must not open a second, private path to the native bridge.
+ * Normalize the native host's capability response. Never use the WebView user
+ * agent or a platform-name default to grant a native feature; absent or
+ * malformed host data disables every integration until the host answers.
  */
-export function detectHostKind(host: unknown = globalThis): TransportMode {
-  return detectTransportMode(host);
-}
-
-/**
- * Maps a `navigator.userAgent` / `navigator.platform` pair to a host platform.
- */
-export function detectHostPlatform(host: unknown = globalThis): HostPlatform {
-  const candidate = host as HostGlobals | null | undefined;
-  const nav = candidate?.navigator;
-  const text = `${nav?.userAgent ?? ''} ${nav?.platform ?? candidate?.navigator_platform ?? ''}`.toLowerCase();
-  if (!text.trim()) {
-    return 'unknown';
+export function hostCapabilities(response: unknown = null): HostCapabilities {
+  if (!response || typeof response !== 'object' || Array.isArray(response)) {
+    return unavailableHostCapabilities();
   }
-  if (text.includes('android')) {
-    return 'android';
+  const candidate = response as Record<string, unknown>;
+  if (candidate.transport !== 'tauri' ||
+      !HOST_PLATFORMS.includes(candidate.platform as HostPlatform) ||
+      !HOST_CAPABILITY_FLAGS.every(flag => typeof candidate[flag] === 'boolean')) {
+    return unavailableHostCapabilities();
   }
-  if (/iphone|ipad|ipod/.test(text)) {
-    return 'ios';
+  const platform = candidate.platform as HostPlatform;
+  if (platform === 'unknown' && HOST_CAPABILITY_FLAGS.some(flag => candidate[flag] !== false)) {
+    return unavailableHostCapabilities();
   }
-  if (text.includes('win')) {
-    return 'windows';
-  }
-  if (text.includes('mac os') || text.includes('macintosh')) {
-    return 'macos';
-  }
-  if (text.includes('linux') || text.includes('x11')) {
-    return 'linux';
-  }
-  return 'unknown';
-}
-
-export interface HostCapabilityOptions {
-  /** The window to inspect; defaults to `globalThis`. */
-  host?: unknown;
-  /** Overrides the detected transport (used by tests and by the native shell). */
-  transport?: TransportMode;
-  /** Overrides the detected platform (the backend may know better). */
-  platform?: HostPlatform;
-  /** Backend answers `/api/local/roots` with something other than a fallback. */
-  localRoots?: boolean;
-  /** Android shell registers the SAF folder picker. */
-  safTrees?: boolean;
-  shareIntents?: boolean;
-  foregroundTransfers?: boolean;
-  nativeFileDrop?: boolean;
-  desktopLaunchers?: boolean;
-  terminal?: boolean;
-  /** Backend can reach an SSH agent (the shell may know better). */
-  sshAgent?: boolean;
-  /** Backend can attempt Kerberos (the shell may know better). */
-  gssapi?: boolean;
-  /** Backend honors GSSAPI key exchange (the shell may know better). */
-  gssapiKex?: boolean;
-}
-
-/**
- * The capability set for one embedder.
- *
- * The Android native build registers its SAF, share-intent, and foreground
- * transfer plugin in `build_native_app`; only a native Android WebView may
- * advertise those integrations. Native desktop launchers and OS drop events
- * are distinct from Android's intent-based viewer launch and incoming
- * share-sheet handling.
- */
-export function hostCapabilities(options: HostCapabilityOptions = {}): HostCapabilities {
-  const host = options.host ?? globalThis;
-  const transport = options.transport ?? detectHostKind(host);
-  const platform = options.platform ?? detectHostPlatform(host);
-  const native = transport === 'tauri';
-  const android = platform === 'android';
-  const androidNative = native && android;
-  const safTrees = options.safTrees ?? androidNative;
-  const shareIntents = options.shareIntents ?? androidNative;
-  const foregroundTransfers = options.foregroundTransfers ?? androidNative;
   return {
-    transport,
+    transport: 'tauri',
     platform,
-    nativeIpc: native,
-    localRoots: options.localRoots ?? true,
-    safTrees,
-    shareIntents,
-    foregroundTransfers,
-    sshAgent: options.sshAgent ?? !android,
-    // Linux (libgssapi_krb5) and Windows (SSPI) builds support Kerberos
-    // authentication; Android lacks a Kerberos runtime. Key exchange remains
-    // unwired on every build, so it stays off unless overridden.
-    gssapi: options.gssapi ?? (platform === 'linux' || platform === 'windows'),
-    gssapiKex: options.gssapiKex ?? false,
-    fileDrop: true,
-    nativeFileDrop: options.nativeFileDrop ?? (native && !android),
-    desktopLaunchers: options.desktopLaunchers ?? (
-      native && ['linux', 'windows', 'macos', 'android'].includes(platform)
-    ),
-    terminal: options.terminal ?? true,
-    backgroundTransfers: foregroundTransfers || !android,
+    nativeIpc: candidate.nativeIpc as boolean,
+    localRoots: candidate.localRoots as boolean,
+    safTrees: candidate.safTrees as boolean,
+    shareIntents: candidate.shareIntents as boolean,
+    foregroundTransfers: candidate.foregroundTransfers as boolean,
+    fileDrop: candidate.fileDrop as boolean,
+    nativeFileDrop: candidate.nativeFileDrop as boolean,
+    desktopLaunchers: candidate.desktopLaunchers as boolean,
+    terminal: candidate.terminal as boolean,
+    backgroundTransfers: candidate.backgroundTransfers as boolean,
+    sshAgent: candidate.sshAgent as boolean,
+    gssapi: candidate.gssapi as boolean,
+    gssapiKex: candidate.gssapiKex as boolean,
+    biometrics: candidate.biometrics as boolean,
+  };
+}
+
+/**
+ * Read the native profile through the page's existing request boundary. The
+ * request callback is injected so this module stays independent of any host
+ * transport implementation and can be tested without a WebView.
+ */
+export async function loadHostCapabilities(
+  request: (path: string) => Promise<unknown>,
+): Promise<HostCapabilities> {
+  try {
+    return hostCapabilities(await request('/api/host/capabilities'));
+  } catch {
+    return unavailableHostCapabilities();
+  }
+}
+
+function unavailableHostCapabilities(): HostCapabilities {
+  return {
+    transport: 'tauri',
+    platform: 'unknown',
+    nativeIpc: false,
+    localRoots: false,
+    safTrees: false,
+    shareIntents: false,
+    foregroundTransfers: false,
+    fileDrop: false,
+    nativeFileDrop: false,
+    desktopLaunchers: false,
+    terminal: false,
+    backgroundTransfers: false,
+    sshAgent: false,
+    gssapi: false,
+    gssapiKex: false,
+    biometrics: false,
   };
 }
 
@@ -215,6 +159,9 @@ export function hostDifferenceReason(
   }
   if (capability === 'shareIntents' && !caps.shareIntents) {
     return 'File sharing from other apps is not integrated in this build.';
+  }
+  if (capability === 'biometrics' && !caps.biometrics) {
+    return 'Biometric unlock is not available in this build; use the vault password.';
   }
   if ((capability === 'foregroundTransfers' || capability === 'backgroundTransfers') && !caps[capability]) {
     return 'Background transfer support is not available in this build.';

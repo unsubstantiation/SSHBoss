@@ -198,7 +198,7 @@ pub(super) fn run_fixture_full_interruption_import(
 }
 
 // ---------------------------------------------------------------------------
-// Cited verification cases (`docs/upstream-parity.json` -> `android-emulator`)
+// Android-emulator verification cases for vault and backup recovery behavior.
 // ---------------------------------------------------------------------------
 
 pub fn verifyAndroidInterruptedImportRecovered(cdp: &mut CdpSession) -> Result<Value, String> {

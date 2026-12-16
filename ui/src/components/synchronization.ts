@@ -283,6 +283,14 @@ export function createSynchronizationController(deps: SynchronizationDeps) {
     state.syncPreviewSignature = JSON.stringify(settings);
     const summary = result.plan.summary || {};
     const summaryEl = $('syncSummary');
+    const previewButton = (label: string, action: () => void): HTMLButtonElement => {
+      const button = d.createElement('button');
+      button.type = 'button';
+      button.className = 'btn tiny';
+      button.textContent = t(label);
+      button.addEventListener('click', action);
+      return button;
+    };
     if (summaryEl) {
       summaryEl.textContent = t(
         "{upload} to upload, {download} to download, {local} local and {remote} remote deletions, {conflicts} conflict(s), {unchanged} unchanged.",
@@ -299,18 +307,21 @@ export function createSynchronizationController(deps: SynchronizationDeps) {
       if (actionableCount > 0) {
         const selectBar = d.createElement('span');
         selectBar.className = 'plan-select-bar';
-        selectBar.innerHTML =
-          ("<button type=\"button\" class=\"btn tiny\" onclick=\"setAllSyncPreviewItems(true)\">" + escapeHtml(t("Select all")) + "</button>") +
-          ("<button type=\"button\" class=\"btn tiny\" onclick=\"setAllSyncPreviewItems(false)\">" + escapeHtml(t("Clear all")) + "</button>");
+        selectBar.append(
+          previewButton('Select all', () => setAllSyncPreviewItems(true)),
+          previewButton('Clear all', () => setAllSyncPreviewItems(false)),
+        );
         summaryEl.appendChild(selectBar);
       }
       if ((summary.conflict || 0) > 0) {
         const bar = d.createElement('span');
         bar.className = 'plan-conflict-bar';
-        bar.innerHTML = ("<span>" + escapeHtml(t("Resolve:")) + "</span>") +
-          ("<button class=\"btn tiny\" onclick=\"resolveSyncConflictPolicy('local')\">" + escapeHtml(t("Local wins")) + "</button>") +
-          ("<button class=\"btn tiny\" onclick=\"resolveSyncConflictPolicy('remote')\">" + escapeHtml(t("Remote wins")) + "</button>") +
-          ("<button class=\"btn tiny\" onclick=\"resolveSyncConflictPolicy('newer')\">" + escapeHtml(t("Newer wins")) + "</button>");
+        const resolveLabel = d.createElement('span');
+        resolveLabel.textContent = t('Resolve:');
+        bar.append(resolveLabel,
+          previewButton('Local wins', () => { void resolveSyncConflictPolicy('local'); }),
+          previewButton('Remote wins', () => { void resolveSyncConflictPolicy('remote'); }),
+          previewButton('Newer wins', () => { void resolveSyncConflictPolicy('newer'); }));
         summaryEl.appendChild(bar);
       }
     }
@@ -327,7 +338,7 @@ export function createSynchronizationController(deps: SynchronizationDeps) {
           cb.className = 'sync-item-check';
           cb.checked = true;
           cb.setAttribute('aria-label', item.path);
-          cb.onchange = () => toggleSyncPreviewItem(item.path, cb.checked);
+          cb.addEventListener('change', () => toggleSyncPreviewItem(item.path, cb.checked));
           div.appendChild(cb);
         }
         const actionSpan = d.createElement('span');

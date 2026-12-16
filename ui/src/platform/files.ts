@@ -79,8 +79,8 @@ export function readFileAsArrayBuffer(
 ): Promise<ArrayBuffer> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onerror = () => reject(new Error(errorMessage));
-    reader.onload = () => resolve(reader.result as ArrayBuffer);
+    reader.addEventListener('error', () => reject(new Error(errorMessage)), { once: true });
+    reader.addEventListener('load', () => resolve(reader.result as ArrayBuffer), { once: true });
     reader.readAsArrayBuffer(file);
   });
 }
@@ -96,8 +96,8 @@ export async function readFileAsText(
   }
   return await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(reader.error || new Error(errorMessage));
+    reader.addEventListener('load', () => resolve(String(reader.result || '')), { once: true });
+    reader.addEventListener('error', () => reject(reader.error || new Error(errorMessage)), { once: true });
     reader.readAsText(file);
   });
 }
@@ -156,8 +156,8 @@ export async function readFileTextWithBom(
   }
   return await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(reader.error || new Error(errorMessage));
+    reader.addEventListener('load', () => resolve(String(reader.result || '')), { once: true });
+    reader.addEventListener('error', () => reject(reader.error || new Error(errorMessage)), { once: true });
     reader.readAsText(file);
   });
 }
@@ -174,12 +174,12 @@ export function readFileAsBase64(
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onerror = () => reject(reader.error || new Error(errorMessage));
-    reader.onload = () => {
+    reader.addEventListener('error', () => reject(reader.error || new Error(errorMessage)), { once: true });
+    reader.addEventListener('load', () => {
       const result = String(reader.result || '');
       const comma = result.indexOf(',');
       resolve(comma >= 0 ? result.substring(comma + 1) : '');
-    };
+    }, { once: true });
     reader.readAsDataURL(file);
   });
 }

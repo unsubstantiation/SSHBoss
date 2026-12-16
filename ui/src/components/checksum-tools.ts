@@ -211,27 +211,27 @@ export function createChecksumToolsController(deps: ChecksumToolsDeps): Checksum
     recalcBtn.id = 'checksumRecalcBtn';
     recalcBtn.className = 'btn';
     recalcBtn.textContent = t('Recalculate');
-    recalcBtn.onclick = () => {
+    recalcBtn.addEventListener('click', () => {
       void recalculateChecksumModal();
-    };
+    });
 
     const copyBtn = d.createElement('button');
     copyBtn.type = 'button';
     copyBtn.id = 'checksumCopyAllBtn';
     copyBtn.className = 'btn';
     copyBtn.textContent = t('Copy manifest');
-    copyBtn.onclick = () => {
+    copyBtn.addEventListener('click', () => {
       void copyChecksumManifest();
-    };
+    });
 
     const saveBtn = d.createElement('button');
     saveBtn.type = 'button';
     saveBtn.id = 'checksumSaveFileBtn';
     saveBtn.className = 'btn';
     saveBtn.textContent = t('Save checksum file');
-    saveBtn.onclick = () => {
+    saveBtn.addEventListener('click', () => {
       void saveChecksumManifestFile();
-    };
+    });
 
     controls.appendChild(algSelect);
     controls.appendChild(recalcBtn);
@@ -269,9 +269,9 @@ export function createChecksumToolsController(deps: ChecksumToolsDeps): Checksum
     verifyBtn.id = 'checksumVerifyBtn';
     verifyBtn.className = 'btn btn-primary';
     verifyBtn.textContent = t('Verify');
-    verifyBtn.onclick = () => {
+    verifyBtn.addEventListener('click', () => {
       void verifyChecksumsInModal();
-    };
+    });
     verifyRow.appendChild(verifyInput);
     verifyRow.appendChild(verifyBtn);
     body.appendChild(verifyRow);

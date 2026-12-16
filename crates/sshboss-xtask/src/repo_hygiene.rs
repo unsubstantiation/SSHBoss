@@ -564,9 +564,6 @@ pub fn check_ui_transport_boundary(root: &Path) -> Vec<Finding> {
     static RAW_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let mut findings = Vec::new();
     let ui_src = root.join("ui").join("src");
-    if !ui_src.is_dir() {
-        return findings;
-    }
     let raw_re = RAW_RE.get_or_init(|| {
         Regex::new(
             r"(?:\bwindow\s*\.\s*fetch\s*\(|\bglobalThis\s*\.\s*fetch\s*\(|\bfetch\s*\(|\b__TAURI_INTERNALS__\b)",
@@ -603,6 +600,30 @@ pub fn check_ui_transport_boundary(root: &Path) -> Vec<Finding> {
                 line,
                 "ui-raw-transport".to_string(),
                 "direct fetch() or __TAURI_INTERNALS__ outside ui/src/transport/; route requests through TransportClient".to_string(),
+                m.as_str().trim().to_string(),
+            ));
+        }
+    }
+
+    // `ui/web/index.html` ships the source page's inline script and event
+    // handlers. Scan it as well as the extracted TypeScript so a native
+    // transport escape hatch cannot hide outside the bundle's checked tree.
+    let page_path = root.join("ui/web/index.html");
+    if let Ok(raw) = crate::read_text_lf(&page_path) {
+        let newlines = newline_offsets(&raw);
+        for m in raw_re.find_iter(&raw) {
+            if m.as_str().starts_with("fetch")
+                && m.start() > 0
+                && raw.as_bytes()[m.start() - 1] == b'.'
+            {
+                continue;
+            }
+            let line = line_at(&newlines, m.start());
+            findings.push((
+                page_path.clone(),
+                line,
+                "ui-raw-transport".to_string(),
+                "direct fetch() or __TAURI_INTERNALS__ in shipped page markup or inline code; route requests through TransportClient".to_string(),
                 m.as_str().trim().to_string(),
             ));
         }
@@ -1488,6 +1509,18 @@ mod tests {
             names(&check_ui_transport_boundary(&fx.root)),
             vec!["ui-raw-transport", "ui-raw-transport"]
         );
+    }
+
+    #[test]
+    fn test_raw_transport_in_shipped_page_markup_is_rejected() {
+        let fx = Fixture::new();
+        fx.write(
+            "ui/web/index.html",
+            "<button onclick=\"fetch('/api/status')\">Load</button>\n<script>window.__TAURI_INTERNALS__.invoke('command')</script>\n",
+        );
+        let findings = check_ui_transport_boundary(&fx.root);
+        assert_eq!(names(&findings), vec!["ui-raw-transport", "ui-raw-transport"]);
+        assert_eq!(findings.iter().map(|finding| finding.1).collect::<Vec<_>>(), vec![1, 2]);
     }
 
     #[test]

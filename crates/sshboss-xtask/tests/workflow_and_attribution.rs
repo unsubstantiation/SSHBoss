@@ -510,6 +510,34 @@ fn test_the_parser_reads_the_mapping_form() {
     );
 }
 
+#[test]
+fn test_pull_request_smoke_covers_the_declared_android_minimum_api() {
+    let root = repo_root();
+    let config: serde_json::Value = serde_json::from_str(
+        &sshboss_xtask::read_text_lf(root.join("crates/sshboss-tauri/tauri.conf.json")).unwrap(),
+    )
+    .unwrap();
+    let min_sdk = config["bundle"]["android"]["minSdkVersion"]
+        .as_i64()
+        .expect("declared Android minSdkVersion")
+        .to_string();
+    let workflow = sshboss_xtask::read_text_lf(
+        root.join(".github/workflows/pull-request-checks.yml"),
+    )
+    .unwrap();
+    let step = workflow
+        .split_once("      - name: Exercise the declared Android minimum in the WebView\n")
+        .expect("PR workflow exercises the declared Android minimum")
+        .1
+        .split_once("\n  kdrive-smoke:")
+        .expect("Android emulator job ends before the next job")
+        .0;
+    assert!(step.contains(&format!("api-level: {min_sdk}")));
+    assert!(step.contains("cargo xtask android-emulator-ci smoke"));
+    assert!(step.contains("target: google_apis"));
+    assert!(step.contains("adb shell dumpsys webviewupdate"));
+}
+
 // --- AttributionTests -------------------------------------------------------
 
 #[test]

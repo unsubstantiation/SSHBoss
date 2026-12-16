@@ -154,8 +154,7 @@ module.exports = async function runSuite(ctx) {
     const asPlatform = platform => new Proxy(realCore, {
       get(target, key) {
         if (key === 'hostCapabilities') {
-          return () => Object.assign(
-            target.hostCapabilities({ host: window }), { platform });
+          return () => target.hostCapabilities(window.__testHostCapabilities(platform));
         }
         const value = Reflect.get(target, key);
         return typeof value === 'function' ? value.bind(target) : value;
@@ -193,8 +192,9 @@ module.exports = async function runSuite(ctx) {
     responses['/api/status'] = desktopTestStatus;
     await window.refreshStatus();
     window.openRemoteDesktop();
-    doc.getElementById('remoteDesktopKind').value = 'x2go';
-    window.remoteDesktopKindChanged();
+    const remoteDesktopKind = doc.getElementById('remoteDesktopKind');
+    remoteDesktopKind.value = 'x2go';
+    remoteDesktopKind.dispatchEvent(new window.Event('change', { bubbles: true }));
     await new Promise(resolve => setTimeout(resolve, 50));
     check('missing X2Go offers an explicit installation on the selected server',
       doc.getElementById('remoteDesktopPrompt').style.display === 'block' &&
@@ -240,8 +240,9 @@ module.exports = async function runSuite(ctx) {
     doc.getElementById('remoteDesktopKind').value = 'x2go';
     window.remoteDesktopKindChanged();
     await new Promise(resolve => setTimeout(resolve, 50));
-    doc.getElementById('remoteDesktopXfce').checked = true;
-    window.updateRemoteDesktopScript();
+    const remoteDesktopXfce = doc.getElementById('remoteDesktopXfce');
+    remoteDesktopXfce.checked = true;
+    remoteDesktopXfce.dispatchEvent(new window.Event('change', { bubbles: true }));
     check('opting in includes the XFCE installer in the expanded preview',
       doc.getElementById('remoteDesktopScriptDetails').open &&
       doc.getElementById('remoteDesktopScript').textContent === responses['/api/desktop/check'].install_script + '\n\n' + responses['/api/desktop/check'].xfce_install_script);
@@ -282,9 +283,10 @@ module.exports = async function runSuite(ctx) {
     doc.getElementById('remoteDesktopKind').value = 'x2go';
     window.remoteDesktopKindChanged();
     await new Promise(resolve => setTimeout(resolve, 50));
-    doc.getElementById('remoteDesktopHost').value = 'other.example';
-    window.remoteDesktopSelectionChanged();
-    check('changing the target invalidates the previous install approval',
+    const changedHost = doc.getElementById('remoteDesktopHost');
+    changedHost.value = 'other.example';
+    changedHost.dispatchEvent(new window.Event('input', { bubbles: true }));
+    check('Remote Desktop host input events invalidate the previous install approval',
       doc.getElementById('remoteDesktopInstallBtn').disabled);
     const beforeStaleInstall = calls.filter(call => call.path === '/api/terminal/input').length;
     await window.installRemoteDesktop();
@@ -418,7 +420,7 @@ module.exports = async function runSuite(ctx) {
     const savedCoreForX2GoAndroid = window.SSHBossCore;
     window.SSHBossCore = new Proxy(savedCoreForX2GoAndroid, {
       get(target, key) {
-        if (key === 'hostCapabilities') return () => ({ ...target.hostCapabilities({ host: window }), platform: 'android', desktopLaunchers: true });
+        if (key === 'hostCapabilities') return () => target.hostCapabilities(window.__testHostCapabilities('android'));
         return Reflect.get(target, key);
       }
     });
@@ -464,8 +466,9 @@ module.exports = async function runSuite(ctx) {
       check8022Body && check8022Body.tab === 12 && check8022Body.kind === 'x2go' &&
       check8022Body.host === '' && check8022Body.port === 8022 &&
       doc.getElementById('remoteDesktopPort').disabled);
-    doc.getElementById('remoteDesktopTab').value = '13';
-    window.remoteDesktopSelectionChanged();
+    const remoteDesktopTab = doc.getElementById('remoteDesktopTab');
+    remoteDesktopTab.value = '13';
+    remoteDesktopTab.dispatchEvent(new window.Event('change', { bubbles: true }));
     await new Promise(resolve => setTimeout(resolve, 40));
     const check2222 = calls.filter(call => call.path === '/api/desktop/check').pop();
     const check2222Body = check2222 && JSON.parse(check2222.options.body);
@@ -638,7 +641,7 @@ module.exports = async function runSuite(ctx) {
     const selectionBar = doc.getElementById('terminalSelectionBar');
     check('the copy bar is out of the way until something is selected',
       !!selectionBar && selectionBar.hidden === true, String(selectionBar && selectionBar.hidden));
-    check('terminal footer exposes copy all and help without a copy selected button', !!doc.querySelector('#terminalModal button[onclick="copyTerminalAllText()"]') && !!doc.querySelector('#terminalModal button[onclick="showTerminalCopyHelp()"]') && !doc.getElementById('terminalCopySelected'));
+    check('terminal footer exposes copy all and help without a copy selected button', !!doc.querySelector('#terminalModal button[data-click-action="viewer-terminal-copy-all"]') && !!doc.querySelector('#terminalModal button[data-click-action="viewer-terminal-help"]') && !doc.getElementById('terminalCopySelected'));
     const shrink = doc.querySelector('#terminalModal button[aria-label="Decrease terminal text size"]');
     const grow = doc.querySelector('#terminalModal button[aria-label="Increase terminal text size"]');
     const terminalModalEl = doc.getElementById('terminalModal');
@@ -658,7 +661,7 @@ module.exports = async function runSuite(ctx) {
     await window.copyTerminalAllText();
     lastWindow.selectAll();
     check('selecting text offers to copy it',
-      selectionBar.hidden === false && !!selectionBar.querySelector('button[onclick="copyTerminalSelection()"]'),
+      selectionBar.hidden === false && !!selectionBar.querySelector('button[data-click-action="viewer-terminal-copy-selection"]'),
       String(selectionBar.hidden));
     await window.copyTerminalSelection();
     check('copying from the terminal selection bar closes the bar',
@@ -852,11 +855,7 @@ module.exports = async function runSuite(ctx) {
       window.SSHBossCore = new Proxy(realCore, {
         get(target, key) {
           if (key === 'hostCapabilities') {
-            return () => Object.assign(target.hostCapabilities({ host: window }), {
-              platform: 'android',
-              foregroundTransfers: true,
-              separateWindows: false
-            });
+            return () => target.hostCapabilities(window.__testHostCapabilities('android'));
           }
           if (key === 'ForegroundTransferBridge') {
             return FakeForegroundBridge;
@@ -1157,7 +1156,7 @@ module.exports = async function runSuite(ctx) {
     await window.openTerminal(null, false, null, { mosh: true });
     const moshEditor = doc.getElementById('moshScript');
     moshEditor.value = '#!/bin/bash\n# édité\nsudo apt-get install -y mosh\n';
-    window.onMoshScriptInput();
+    moshEditor.dispatchEvent(new window.Event('input', { bubbles: true }));
     check('editing Mosh installer marks toolbar state as unsaved',
       text('moshScriptState').includes('Edited'));
     responses['/api/mosh/install-script'] = {
@@ -1214,7 +1213,7 @@ module.exports = async function runSuite(ctx) {
     await new Promise(resolve => setTimeout(resolve, 40));
     const rdEditor = doc.getElementById('remoteDesktopScript');
     rdEditor.value = '#!/bin/bash\necho custom-inline-rdp\n';
-    window.onRemoteDesktopScriptInput();
+    rdEditor.dispatchEvent(new window.Event('input', { bubbles: true }));
     responses['/api/desktop/check'] = {
       success: true, checked: true, available: true, via_ssh: true, can_install: false,
       kind: 'rdp', host: '127.0.0.1', port: 3389,
@@ -1238,7 +1237,7 @@ module.exports = async function runSuite(ctx) {
     check('Load script button populates Remote Desktop script editor even when already installed',
       rdEditor.value === '#!/bin/bash\necho loaded-rdp\n');
     rdEditor.value = '#!/bin/bash\necho saved-rdp\n';
-    window.onRemoteDesktopScriptInput();
+    rdEditor.dispatchEvent(new window.Event('input', { bubbles: true }));
     responses['/api/desktop/install-script'] = {
       success: true, kind: 'rdp', target: 'rdp',
       install_script: '#!/bin/bash\necho saved-rdp\n',
@@ -1265,7 +1264,7 @@ module.exports = async function runSuite(ctx) {
     window.remoteDesktopKindChanged();
     await new Promise(resolve => setTimeout(resolve, 40));
     rdEditor.value = '#!/bin/bash\necho edited-x2go-custom\n';
-    window.onRemoteDesktopScriptInput();
+    rdEditor.dispatchEvent(new window.Event('input', { bubbles: true }));
     await window.installRemoteDesktop();
     const x2goEditedInput = JSON.parse(calls.filter(call => call.path === '/api/terminal/input').pop().options.body);
     const x2goEditedCmd = Buffer.from(x2goEditedInput.data, 'base64').toString();
@@ -1297,8 +1296,9 @@ module.exports = async function runSuite(ctx) {
     await window.loadPrefInstallScriptTarget();
     check('switching Preferences installer target loads that target script',
       doc.getElementById('prefInstallScriptEditor').value === '#!/bin/bash\necho pref-default-xfce\n');
-    doc.getElementById('prefInstallScriptEditor').value = '#!/bin/bash\necho pref-custom-xfce\n';
-    window.onPrefInstallScriptInput();
+    const prefInstallScriptEditor = doc.getElementById('prefInstallScriptEditor');
+    prefInstallScriptEditor.value = '#!/bin/bash\necho pref-custom-xfce\n';
+    prefInstallScriptEditor.dispatchEvent(new window.Event('input', { bubbles: true }));
     responses['/api/desktop/install-script'] = {
       success: true, kind: 'x2go_xfce', target: 'x2go_xfce',
       install_script: '#!/bin/bash\necho pref-custom-xfce\n',

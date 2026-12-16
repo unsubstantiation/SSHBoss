@@ -1,0 +1,63 @@
+{
+  "description": "Representative Rust/TypeScript local roots and local listing response contract.",
+  "roots_response": {
+    "roots": [
+      {
+        "path": "/home/alice",
+        "label": "Home (alice)",
+        "kind": "posix",
+        "read_only": false
+      },
+      {
+        "path": "C:\\",
+        "label": "C: (System)",
+        "kind": "drive",
+        "read_only": false
+      },
+      {
+        "path": "content://com.android.externalstorage.documents/tree/primary%3ADownload",
+        "label": "Downloads (SAF)",
+        "kind": "saf_tree",
+        "read_only": true
+      }
+    ]
+  },
+  "local_list_response": {
+    "success": true,
+    "path": "/home/alice",
+    "entries": [
+      {
+        "name": "readme.txt",
+        "size": 12,
+        "is_dir": false,
+        "is_symlink": false,
+        "broken_link": false,
+        "date": "2026-12-15 10:30:00",
+        "mtime": 1797330600,
+        "permissions": "-rw-r--r--",
+        "owner": "alice",
+        "group": "users"
+      },
+      {
+        "name": "current",
+        "size": 0,
+        "is_dir": false,
+        "is_symlink": true,
+        "broken_link": false,
+        "date": "2026-12-15 10:29:00",
+        "mtime": 1797330540,
+        "permissions": "lrwxrwxrwx"
+      },
+      {
+        "name": "missing-link",
+        "size": 0,
+        "is_dir": false,
+        "is_symlink": true,
+        "broken_link": true,
+        "date": "",
+        "mtime": 0,
+        "permissions": "lrwxrwxrwx"
+      }
+    ]
+  }
+}

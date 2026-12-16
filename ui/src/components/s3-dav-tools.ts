@@ -233,26 +233,26 @@ export function createS3DavToolsController(deps: S3DavToolsDeps): S3DavToolsCont
         const dlBtn = d.createElement('button');
         dlBtn.className = 'btn';
         dlBtn.textContent = t('Download');
-        dlBtn.onclick = () => {
+        dlBtn.addEventListener('click', () => {
           void downloadS3Version(name, ver.version_id);
-        };
+        });
         tdAct.appendChild(dlBtn);
         const copyBtn = d.createElement('button');
         copyBtn.className = 'btn';
         copyBtn.style.marginLeft = '6px';
         copyBtn.textContent = t('Save copy');
-        copyBtn.onclick = () => {
+        copyBtn.addEventListener('click', () => {
           void downloadS3VersionCopy(name, ver.version_id);
-        };
+        });
         tdAct.appendChild(copyBtn);
         if (!ver.is_latest) {
           const restoreBtn = d.createElement('button');
           restoreBtn.className = 'btn s3-version-restore';
           restoreBtn.style.marginLeft = '6px';
           restoreBtn.textContent = t('Restore');
-          restoreBtn.onclick = () => {
+          restoreBtn.addEventListener('click', () => {
             void restoreS3Version(name, ver.version_id);
-          };
+          });
           tdAct.appendChild(restoreBtn);
         }
       }
@@ -260,9 +260,9 @@ export function createS3DavToolsController(deps: S3DavToolsDeps): S3DavToolsCont
       delBtn.className = 'btn';
       delBtn.style.marginLeft = '6px';
       delBtn.textContent = t('Delete');
-      delBtn.onclick = () => {
+      delBtn.addEventListener('click', () => {
         void deleteS3Version(name, ver.version_id);
-      };
+      });
       tdAct.appendChild(delBtn);
       tr.appendChild(tdId);
       tr.appendChild(tdSize);

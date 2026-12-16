@@ -121,26 +121,32 @@ folder ([Debian notes](docs/debian.md)). The app's version is a build stamp,
 
 ## Android
 
-The Android target uses the Tauri WebView and the same Rust
-backend; see [docs/android.md](docs/android.md) for the signed release APK's
-build, signing and limitations, including app-private
-storage defaults and non-durable foreground-service transfers. Master CI
-uploads the signed APK as an artifact.
+The Android target declares API 26 as its minimum and uses the system Tauri
+WebView with the same Rust backend. The WebView must support ES2025; a device
+meeting the Android API minimum can still have an outdated WebView. Pull-request
+CI now attempts the existing startup/transfer smoke on API 26 as well as API 35
+and logs the API 26 emulator's WebView provider/version; this does not replace
+checks on physical devices or WebViews without Google Play updates. See
+[docs/android.md](docs/android.md) for the signed release APK's
+build, signing and limitations, including app-private storage defaults and
+non-durable foreground-service transfers. Master CI uploads the signed APK as
+an artifact.
 
 ## Continuous integration
 
-The workflows in `.github/workflows/` run on pushes to `master` (not on pull
-requests) and can be started by hand from the Actions tab or with
-`gh workflow run "Android build" --ref <branch>`; GitHub offers manual dispatch
-only where the default-branch workflow declares `workflow_dispatch`. On
-`master`, the Debian, Windows and Android jobs build, test, smoke-test and
-upload artifacts for the manual release process — the portable Linux bundle,
-the portable Windows bundle, and the signed Android APK. No GitHub Release
-is created, and the Debian job's `.deb` is exercised, not published. The
-`master` Android build runs in the `android-release` environment, signing,
-verifying and launch-checking the APK with the release keystore; manual runs on
-other branches build the unsigned debug APK and run the emulator smoke check
-without release secrets.
+The workflows in `.github/workflows/` have different triggers. The pull-request
+checks run on pull requests targeting `master`; the Debian, Windows, Android,
+backup-portability and X2Go integration workflows run on pushes to `master`.
+Workflows that declare `workflow_dispatch` can also be started from the Actions
+tab or with `gh workflow run "Android build" --ref <branch>`; GitHub offers
+manual dispatch only where the default-branch workflow declares it. On `master`,
+the Debian, Windows and Android jobs build, test, smoke-test and upload artifacts
+for the manual release process — the portable Linux bundle, the portable Windows
+bundle, and the signed Android APK. No GitHub Release is created, and the Debian
+job's `.deb` is exercised, not published. The `master` Android build runs in the
+`android-release` environment, signing, verifying and launch-checking the APK
+with the release keystore; manual runs on other branches build the unsigned
+debug APK and run the emulator smoke check without release secrets.
 
 ## Historical material
 

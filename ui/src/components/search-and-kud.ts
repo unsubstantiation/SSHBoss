@@ -338,17 +338,17 @@ export function createSearchAndKudController(deps: SearchAndKudDeps) {
       goBtn.type = 'button';
       goBtn.className = 'btn tiny';
       goBtn.textContent = t('Go');
-      goBtn.onclick = (ev: MouseEvent) => {
+      goBtn.addEventListener('click', (ev: MouseEvent) => {
         ev.stopPropagation();
         void navigateToMatch(match);
-      };
+      });
       actionBar.appendChild(goBtn);
       if (!match.is_dir) {
         const viewBtn = doc.createElement('button');
         viewBtn.type = 'button';
         viewBtn.className = 'btn tiny';
         viewBtn.textContent = t('View');
-        viewBtn.onclick = (ev: MouseEvent) => {
+        viewBtn.addEventListener('click', (ev: MouseEvent) => {
           ev.stopPropagation();
           closeModal('searchModal');
           void openEditor(
@@ -358,13 +358,13 @@ export function createSearchAndKudController(deps: SearchAndKudDeps) {
             requestedEncoding,
             match.line,
           );
-        };
+        });
         actionBar.appendChild(viewBtn);
         const editBtn = doc.createElement('button');
         editBtn.type = 'button';
         editBtn.className = 'btn tiny';
         editBtn.textContent = t('Edit');
-        editBtn.onclick = (ev: MouseEvent) => {
+        editBtn.addEventListener('click', (ev: MouseEvent) => {
           ev.stopPropagation();
           closeModal('searchModal');
           void openEditor(
@@ -374,7 +374,7 @@ export function createSearchAndKudController(deps: SearchAndKudDeps) {
             requestedEncoding,
             match.line,
           );
-        };
+        });
         actionBar.appendChild(editBtn);
       }
       div.appendChild(actionBar);
@@ -386,23 +386,23 @@ export function createSearchAndKudController(deps: SearchAndKudDeps) {
         xferBtn.type = 'button';
         xferBtn.className = 'btn tiny';
         xferBtn.textContent = t(isLocal ? 'Upload' : 'Download');
-        xferBtn.onclick = (ev: MouseEvent) => {
+        xferBtn.addEventListener('click', (ev: MouseEvent) => {
           ev.stopPropagation();
           void transferSearchMatch(match, isLocal);
-        };
+        });
         extraBar.appendChild(xferBtn);
       }
       const copyPathBtn = doc.createElement('button');
       copyPathBtn.type = 'button';
       copyPathBtn.className = 'btn tiny';
       copyPathBtn.textContent = t('Copy path');
-      copyPathBtn.onclick = (ev: MouseEvent) => {
+      copyPathBtn.addEventListener('click', (ev: MouseEvent) => {
         ev.stopPropagation();
         void copySearchMatchPath(match.path);
-      };
+      });
       extraBar.appendChild(copyPathBtn);
       div.appendChild(extraBar);
-      div.ondblclick = async () => navigateToMatch(match);
+      div.addEventListener('dblclick', () => { void navigateToMatch(match); });
       list.appendChild(div);
     }
   }

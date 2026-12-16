@@ -311,6 +311,17 @@ jobs:
           script: |
             cargo xtask android-emulator-ci smoke
 
+      - name: Exercise the declared Android minimum in the WebView
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 26
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: |
+            adb shell dumpsys webviewupdate
+            cargo xtask android-emulator-ci smoke
+
   kdrive-smoke:
     name: Ubuntu KDrive over SSH
     runs-on: ubuntu-24.04

@@ -582,10 +582,9 @@ async fn bounded_exec_interleaves_streams_and_enforces_combined_limit() {
 }
 
 // ---------------------------------------------------------------------------
-// Granular ports of the `live-sftp` suite cases cited by the parity ledger
-// (`docs/upstream-parity.json`, suite `proto-ssh`). Each test mirrors the
-// case of the same name in source/linux/tests/LiveSftpTest.py and runs
-// against the shared in-memory mock.
+// Granular ports of cases from the retired `live-sftp` suite. Each test mirrors
+// the case of the same name in source/linux/tests/LiveSftpTest.py and runs
+// against the shared in-memory mock; the test itself is the current evidence.
 // ---------------------------------------------------------------------------
 
 /// A connection with the wrong password is refused, not retried open.

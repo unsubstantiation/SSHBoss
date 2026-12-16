@@ -426,22 +426,34 @@ pub struct TabSummary {
     pub error: String,
 }
 
-/// Queued background operation state.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Queued background operation state as returned by `/api/transfers` and its
+/// `transfers:updated` event. Keep this aligned with `QueuedTransferTask::as_json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TransferQueueItem {
     pub id: u64,
-    #[serde(rename = "type")]
-    pub kind: String,
-    pub status: String,
+    pub tab_id: Option<u64>,
+    pub direction: String,
+    pub label: String,
+    pub detail: String,
     pub source: String,
     pub destination: String,
+    pub local_path: String,
+    pub remote_path: String,
+    pub status: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub percent: f64,
     pub bytes_done: u64,
+    pub bytes_transferred: u64,
     pub bytes_total: u64,
-    pub percent: u8,
-    #[serde(default)]
-    pub detail: String,
-    #[serde(default)]
-    pub error: String,
+    pub progress: f64,
+    pub speed_bps: u64,
+    pub error: Option<String>,
+    pub cleanup_error: Option<String>,
+    pub retryable: bool,
+    pub retry_blocked_reason: Option<String>,
+    pub upload_publication_state: Option<String>,
+    pub delete_removed: Option<u64>,
 }
 
 /// Host-key challenge distinguishing the jump host from the destination server.

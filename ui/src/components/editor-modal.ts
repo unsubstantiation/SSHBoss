@@ -635,6 +635,19 @@ export function createEditorModalController(deps: EditorModalDeps) {
     }
   }
 
+  const editorFormatChangeDocument = getDoc();
+  const onEditorFormatChange = (event: Event): void => {
+    const target = event.target;
+    if (target === $('editorEol') || target === $('editorBom')) markDirty();
+  };
+  editorFormatChangeDocument.addEventListener('change', onEditorFormatChange);
+  let editorFormatChangeBound = true;
+  function disposeEditorFormatChangeListener(): void {
+    if (!editorFormatChangeBound) return;
+    editorFormatChangeBound = false;
+    editorFormatChangeDocument.removeEventListener('change', onEditorFormatChange);
+  }
+
   async function reloadEditorFile(): Promise<void> {
     if (!state.editor) return;
     if (state.editor.dirty && !askConfirm(t("Discard your changes and reload?"))) return;
@@ -809,6 +822,7 @@ export function createEditorModalController(deps: EditorModalDeps) {
     openEditorGotoLine,
     editorFormatChanged,
     markDirty,
+    disposeEditorFormatChangeListener,
     reloadEditorFile,
     saveEditorFile,
     saveEditorFileAs,

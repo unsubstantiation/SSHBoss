@@ -1,11 +1,8 @@
-//! Granular ports of the `live-sftp` suite cases the parity ledger
-//! (`docs/upstream-parity.json`, suite `engine-sftp`) cites, plus the
-//! change-guards proving where this build diverges from the upstream case
-//! until the gap is closed. Each upstream-mirroring test carries the
-//! upstream case of the same name; tests carrying that name are what the
-//! ledger cites as evidence. Everything runs against the shared in-memory
-//! mock SSH/SFTP server — the same one the `proto-ssh` suite uses — driving
-//! the script interpreter end to end.
+//! Granular ports of the upstream `live-sftp` suite, plus change-guards proving
+//! where this build deliberately diverges from a corresponding case. Ported
+//! tests retain upstream case names for review. Everything runs against the
+//! shared in-memory mock SSH/SFTP server — the same one the `proto-ssh` suite
+//! uses — driving the script interpreter end to end.
 //!
 //! Unguarded SFTP uploads stay refused by design ("Unguarded SFTP/FTP
 //! uploads are disabled; ..."). Scripts that must overwrite on the server

@@ -240,6 +240,50 @@ test('per-server pause and metric/custom configuration are persisted and applied
   s.monitor.dispose();
 });
 
+test('monitor configuration and one-time command cloning do not require structuredClone', async () => {
+  const savedMetric = { id: 'saved', name: 'Existing metric', command: 'printf 1', parse: 'number', display: 'sparkline', unit: '' };
+  const savedDocument = { version: 1,
+    settings: { interval_secs: 5, connect_timeout_secs: 10, poll_timeout_secs: 10, outage_threshold: 3,
+      notify_on_outage: true, beep_on_outage: false, beep_cooldown_secs: 10 },
+    hosts: { 'tab:1': { enabled_metrics: ['cpu'], custom_metrics: [savedMetric], paused: false,
+      resource_alerts: { cpu_percent: null, memory_percent: null, disk_percent: null,
+        gpu_temperature_c: null, sustained_seconds: 30, cooldown_seconds: 300 } } } };
+  let testedMetric = null;
+  const s = setup({ transport: {
+    async get(path) {
+      if (path === '/api/monitor/settings') return { success: true, document: savedDocument };
+      return { success: true, max_hosts: 32, tabs: [
+        { tab: 1, key: 'tab:1', name: 'server-1', host: '10.0.0.2', port: 22, protocol: 'sftp', site: null },
+      ], sites: [] };
+    },
+    async post(path, body) {
+      if (path === '/api/monitor/test-custom') {
+        testedMetric = body.metric;
+        return { success: true, reading: { display_text: '1', error: '' } };
+      }
+      return { success: true, samples: body.tabs.map(id => sample(id)) };
+    },
+  } });
+  await s.monitor.open();
+  s.root.querySelector('.monitor-picker-item input').click();
+  button(s.root, 'Monitor selected servers').click(); await flush(); await flush();
+  const originalStructuredClone = globalThis.structuredClone;
+  try {
+    globalThis.structuredClone = undefined;
+    button(s.root, 'Configure').click();
+    const command = s.root.querySelector('[aria-label="Custom metric command"]');
+    command.value = 'printf 2'; command.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    assert.equal(savedMetric.command, 'printf 1', 'editing the draft does not mutate the saved config');
+    s.root.querySelector('.monitor-test-approval input').click();
+    button(s.root, 'Test command once').click(); await flush();
+    assert.equal(testedMetric.command, 'printf 2');
+    assert.equal(savedMetric.command, 'printf 1');
+  } finally {
+    globalThis.structuredClone = originalStructuredClone;
+    s.monitor.dispose();
+  }
+});
+
 test('picker clears old saved sites while reloading and after a failed refresh', async () => {
   let calls = 0; let release;
   const s = setup({ transport: { async get(path) {

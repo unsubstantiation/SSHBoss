@@ -332,17 +332,17 @@ export function createSessionInterchangeController(deps: SessionInterchangeDeps)
       copyBtn.type = 'button';
       copyBtn.className = 'btn tiny';
       copyBtn.textContent = t('Copy');
-      copyBtn.onclick = () => {
+      copyBtn.addEventListener('click', () => {
         void copyHostKeyPin(entry.pin || entry.key_type + ' ' + entry.fingerprint);
-      };
+      });
       row.appendChild(copyBtn);
       const delBtn = doc.createElement('button');
       delBtn.type = 'button';
       delBtn.className = 'btn tiny';
       delBtn.textContent = t('Delete');
-      delBtn.onclick = () => {
+      delBtn.addEventListener('click', () => {
         void deleteCachedHostKey(entry);
-      };
+      });
       row.appendChild(delBtn);
       list.appendChild(row);
     }

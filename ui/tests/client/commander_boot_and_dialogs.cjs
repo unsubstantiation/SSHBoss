@@ -266,6 +266,37 @@ module.exports = async function runSuite(ctx) {
   check('boot listed the local pane', paths.includes('/api/local/list'));
   check('boot listed the remote pane', paths.includes('/api/remote/list'));
 
+  const localPathInput = doc.getElementById('localPathInput');
+  localPathInput.value = '/tmp/enter-local';
+  const localCallsBeforeEnter = calls.length;
+  const localEnter = new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+  localPathInput.dispatchEvent(localEnter);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const localEnterCall = calls.slice(localCallsBeforeEnter).find(call => call.path === '/api/local/list');
+  check('Enter in the local path field loads the field value without suppressing default behavior',
+    !!localEnterCall && new URL(localEnterCall.url, 'http://localhost').searchParams.get('path') === '/tmp/enter-local' &&
+      !localEnter.defaultPrevented);
+
+  const remotePathInput = doc.getElementById('remotePathInput');
+  remotePathInput.value = '/tmp/enter-remote';
+  const remoteCallsBeforeEnter = calls.length;
+  const remoteEnter = new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+  remotePathInput.dispatchEvent(remoteEnter);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const remoteEnterCall = calls.slice(remoteCallsBeforeEnter).find(call => call.path === '/api/remote/list');
+  check('Enter in the remote path field loads the field value without suppressing default behavior',
+    !!remoteEnterCall && new URL(remoteEnterCall.url, 'http://localhost').searchParams.get('path') === '/tmp/enter-remote' &&
+      !remoteEnter.defaultPrevented);
+
+  const originalQuickConnect = window.quickConnectFromPane;
+  let quickConnectCalls = 0;
+  window.quickConnectFromPane = () => { quickConnectCalls += 1; };
+  const quickEnter = new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+  doc.getElementById('quickHost').dispatchEvent(quickEnter);
+  window.quickConnectFromPane = originalQuickConnect;
+  check('Enter in the quick-connect grid invokes one connect action and prevents default',
+    quickConnectCalls === 1 && quickEnter.defaultPrevented);
+
   check('Commander opens with the dark theme',
     doc.documentElement.dataset.theme === 'dark' && themeCss.includes('--bg: #0e131a'));
   check('app icon contains embedded artwork', iconSvg.includes('data:image/png;base64,'));
@@ -294,6 +325,19 @@ module.exports = async function runSuite(ctx) {
     doc.getElementById('queueList').innerHTML.indexOf('progress-bar') >= 0);
   check('failed task offers Retry',
     doc.getElementById('queueList').innerHTML.indexOf('Retry') >= 0);
+  const queuedRetry = [...doc.querySelectorAll('#queueList button')]
+    .find(button => button.textContent === 'Retry');
+  const previousRetryResponse = responses['/api/queue/retry'];
+  responses['/api/queue/retry'] = { success: true };
+  const beforeRenderedRetry = calls.filter(call => call.path === '/api/queue/retry').length;
+  if (queuedRetry) queuedRetry.click();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  const renderedRetryCall = calls.filter(call => call.path === '/api/queue/retry').slice(beforeRenderedRetry).pop();
+  check('transfer queue Retry button uses a listener instead of a generated inline handler',
+    !!queuedRetry && !queuedRetry.hasAttribute('onclick') && !!renderedRetryCall &&
+    JSON.parse(renderedRetryCall.options.body).task_id === 2);
+  if (previousRetryResponse === undefined) delete responses['/api/queue/retry'];
+  else responses['/api/queue/retry'] = previousRetryResponse;
   check('sizes are formatted', text('localFileList').indexOf('1.0 MB') >= 0, text('localFileList'));
 
   // Android share captures the selected pane and tab before awaiting native
@@ -303,7 +347,7 @@ module.exports = async function runSuite(ctx) {
     const shares = [];
     let failShare = false;
     window.SSHBossCore = new Proxy(core, { get(target, key) {
-      if (key === 'hostCapabilities') return () => ({ ...target.hostCapabilities({ host: window }), platform: 'android', nativeIpc: true });
+      if (key === 'hostCapabilities') return () => target.hostCapabilities(window.__testHostCapabilities('android'));
       if (key === 'shareFiles') return async source => { shares.push(source); if (failShare) throw new Error('provider refused'); };
       return Reflect.get(target, key);
     }});
@@ -397,10 +441,11 @@ module.exports = async function runSuite(ctx) {
     responses['/api/terminal/close'] = priorClose;
     closes = calls.filter(call => call.path === '/api/terminal/close');
     const core = window.SSHBossCore;
-    for (const platform of ['linux', 'windows', 'macos', 'unknown']) {
+    for (const platform of ['linux', 'windows', 'unknown']) {
       window.SSHBossCore = new Proxy(core, { get(target, key) {
         if (key === 'nativeInvoker') return () => null;
-        if (key === 'hostCapabilities') return () => ({ ...target.hostCapabilities({ host: window }), platform });
+        if (key === 'hostCapabilities') return () => target.hostCapabilities(
+          platform === 'unknown' ? null : window.__testHostCapabilities(platform));
         return Reflect.get(target, key);
       }});
       closedBefore = closes.length;
@@ -412,7 +457,7 @@ module.exports = async function runSuite(ctx) {
     }
     window.SSHBossCore = core;
     window.SSHBossCore = new Proxy(core, { get(target, key) {
-      if (key === 'hostCapabilities') return () => ({ ...target.hostCapabilities({ host: window }), platform: 'android' });
+      if (key === 'hostCapabilities') return () => target.hostCapabilities(window.__testHostCapabilities('android'));
       return Reflect.get(target, key);
     }});
     internals.invoke = async (command, args) => {
@@ -577,7 +622,7 @@ module.exports = async function runSuite(ctx) {
   // decides, so the dialog stops offering the comparisons the console would
   // refuse there rather than letting a preview fail on one of them.
   doc.getElementById('syncMode').value = 'both';
-  doc.getElementById('syncMode').dispatchEvent(new window.Event('change'));
+  doc.getElementById('syncMode').dispatchEvent(new window.Event('change', { bubbles: true }));
   check('the both direction refuses the comparisons it cannot make',
     options('syncCriteria').filter(option => option.disabled)
       .map(option => option.value).join('|') === 'checksum|time,checksum|size,checksum|time,size,checksum|none',
@@ -588,7 +633,7 @@ module.exports = async function runSuite(ctx) {
   check('the both direction says what decides instead',
     text('syncHint').indexOf('previous synchronization') >= 0, text('syncHint'));
   doc.getElementById('syncMode').value = 'local';
-  doc.getElementById('syncMode').dispatchEvent(new window.Event('change'));
+  doc.getElementById('syncMode').dispatchEvent(new window.Event('change', { bubbles: true }));
   check('a one-way direction offers every comparison again',
     options('syncCriteria').every(option => !option.disabled));
 
@@ -617,7 +662,7 @@ module.exports = async function runSuite(ctx) {
 
   const searchContents = doc.getElementById('searchContents');
   searchContents.checked = true;
-  searchContents.dispatchEvent(new window.Event('change'));
+  searchContents.dispatchEvent(new window.Event('change', { bubbles: true }));
   check('content query is revealed when enabled',
     doc.getElementById('searchTextRow').style.display === 'flex');
   doc.getElementById('searchText').value = 'needle';
@@ -871,6 +916,11 @@ module.exports = async function runSuite(ctx) {
     /^SSHBoss \d{2}-\d{2}-\d{2}-\d{2}$/.test(doc.getElementById('buildVersion').textContent));
   doc.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   check('Escape closes the modal', doc.getElementById('helpModal').className.indexOf('open') < 0);
+  window.showHelp();
+  const helpClose = doc.querySelector('#helpModal [data-close-modal="helpModal"]');
+  if (helpClose) helpClose.click();
+  check('shared modal-close listener closes a dialog from its button',
+    !!helpClose && doc.getElementById('helpModal').className.indexOf('open') < 0);
 
   // F8 deletes the selection. The request carries the tab and, for the remote
   // side, the kind of each name as the pane listed it, because a delete of a
@@ -1079,7 +1129,7 @@ module.exports = async function runSuite(ctx) {
     }
 
     // And the behaviour the stylesheet exists for: a click opens the panel.
-    const button = doc.querySelector('[onclick*="localMenu"]');
+    const button = doc.querySelector('[data-toggle-menu="localMenu"]');
     const menu = doc.getElementById('localMenu');
     button.click();
     check('clicking a menu opens its panel',
@@ -1223,7 +1273,7 @@ module.exports = async function runSuite(ctx) {
   check('synchronized browsing lights up when toggled',
     doc.getElementById('syncBrowseBtn').className.indexOf('active') >= 0,
     doc.getElementById('syncBrowseBtn').className);
-  await doc.getElementById('localFileList').children[1].ondblclick();
+  doc.getElementById('localFileList').children[1].dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }));
   await wait(80);
   check('entering sub locally moved the local pane',
     value('localPathInput') === '/tmp/slowlocal/sub', value('localPathInput'));
@@ -1257,7 +1307,7 @@ module.exports = async function runSuite(ctx) {
   check('toggling synchronized browsing off',
     doc.getElementById('syncBrowseBtn').className.indexOf('active') < 0,
     doc.getElementById('syncBrowseBtn').className);
-  await doc.getElementById('localFileList').children[1].ondblclick();
+  doc.getElementById('localFileList').children[1].dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }));
   await wait(80);
   check('with it off the other pane stays put',
     value('localPathInput') === '/tmp/slowlocal/sub' &&

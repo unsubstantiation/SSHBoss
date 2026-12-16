@@ -108,11 +108,13 @@ test('file readers handle ArrayBuffer, text, dropped base64 and UTF-16 BOM files
 
 test('file read failures carry the caller-localized message', async () => {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'FileReader');
-  class FailingFileReader {
-    constructor() { this.result = null; this.error = null; }
-    readAsArrayBuffer() { this.onerror?.(); }
-    readAsText() { this.onerror?.(); }
-    readAsDataURL() { this.onerror?.(); }
+  class FailingFileReader extends EventTarget {
+    constructor() { super(); this.result = null; this.error = null; }
+    set onload(_handler) { throw new Error('FileReader load must use addEventListener'); }
+    set onerror(_handler) { throw new Error('FileReader error must use addEventListener'); }
+    readAsArrayBuffer() { this.dispatchEvent(new Event('error')); }
+    readAsText() { this.dispatchEvent(new Event('error')); }
+    readAsDataURL() { this.dispatchEvent(new Event('error')); }
   }
   globalThis.FileReader = FailingFileReader;
   try {

@@ -9,8 +9,10 @@ import {
   EXTRA_KEYS,
   SHARED_FEATURES,
   ForegroundTransferBridge,
+  ForegroundTransferController,
   hostCapabilities,
   hostDifferenceReason,
+  loadHostCapabilities,
   I18nCatalog,
   LocalRootSwitcher,
   MobileShellController,
@@ -19,14 +21,37 @@ import {
   applyCtrlModifier,
   createTransport,
   detectTransportMode,
+  applyDropApprovals,
+  queueWithOverwriteDecision,
   dropPaths,
   dropRequest,
   droppedLeafName,
+  listenNativeFileDrop,
+  subscribeNativeFileDrops,
+  bindBiometricGateButtons,
+  createNativeDropController,
+  bindPaneDropEvents,
+  bindModalCloseActions,
+  bindMenuItemActions,
+  bindMenuToggleActions,
+  bindPaneSortEvents,
+  bindCommanderEnterActions,
+  bindRemoteDesktopSelectionInputs,
+  bindRemoteDesktopChangeActions,
+  bindSiteTunnelCredentialInputs,
+  bindInputActionEvents,
+  bindChangeActionEvents,
+  bindClickActionEvents,
+  createCliInputController,
+  readBiometricStatus,
+  unlockWithBiometrics,
+  disableBiometrics,
+  enrollBiometrics,
   normalizeDropPayload,
+  resolveNativeDropSide,
   normalizeLocale,
   openExternalUri,
   requestSafTree,
-  sendAcceptingRisks,
   shareFiles,
   safLimitationReason,
   sharedFeatureSet,
@@ -34,6 +59,12 @@ import {
 
 const testsDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(testsDir, '..', '..');
+const hostCapabilityContract = JSON.parse(fs.readFileSync(
+  path.join(repoRoot, 'fixtures', 'api', 'host-capabilities-contract.json'), 'utf8',
+));
+const localFilesContract = JSON.parse(fs.readFileSync(
+  path.join(repoRoot, 'fixtures', 'api', 'local-files-contract.json'), 'utf8',
+));
 
 function loadUnifiedGuiBundles() {
   const bundles = {};
@@ -91,6 +122,198 @@ test('Android outgoing share passes the selected source and preserves native err
   await assert.rejects(() => shareFiles(source, { invoker: { invoke: async () => { throw new Error('provider refused'); } } }), /provider refused/);
 });
 
+test('native Android commands and desktop drop events stay behind the shared native bridge', async () => {
+  const calls = [];
+  const callbacks = new Map();
+  const invoker = {
+    transformCallback(callback) {
+      const id = callbacks.size + 1;
+      callbacks.set(id, callback);
+      return id;
+    },
+    invoke: async (command, args) => {
+      calls.push({ command, args });
+      if (command === 'sshboss_biometric_status') return { available: true, enabled: false };
+      if (command === 'sshboss_biometric_unlock') return { success: true };
+      if (command === 'plugin:event|listen') return 27;
+      return { success: true };
+    },
+  };
+  assert.deepEqual(await readBiometricStatus({ invoker }), { available: true, enabled: false });
+  assert.deepEqual(await unlockWithBiometrics({ invoker }), { success: true });
+  await disableBiometrics({ invoker });
+  await enrollBiometrics('vault-password', { invoker });
+
+  const delivered = [];
+  const unlisten = await listenNativeFileDrop(event => delivered.push(event), { invoker });
+  const registration = calls.find(call => call.command === 'plugin:event|listen');
+  assert.equal(registration.args.event, 'native:file-drop');
+  assert.equal(registration.args.target.kind, 'Any');
+  assert.equal(typeof registration.args.handler, 'number');
+  callbacks.get(registration.args.handler)({ payload: { paths: ['/tmp/drop.txt'] } });
+  assert.deepEqual(delivered, [{ payload: { paths: ['/tmp/drop.txt'] } }]);
+  unlisten();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(calls.filter(call => call.command === 'plugin:event|unlisten').map(call => call.args), [
+    { event: 'native:file-drop', eventId: 27 },
+  ]);
+  assert.deepEqual(calls.filter(call => call.command.startsWith('sshboss_biometric_')).map(call => call.command), [
+    'sshboss_biometric_status',
+    'sshboss_biometric_unlock',
+    'sshboss_biometric_disable',
+    'sshboss_biometric_enroll',
+  ]);
+  await assert.rejects(() => readBiometricStatus({ invoker: null }), /bridge is not available/);
+  const noNativeListener = await listenNativeFileDrop(() => {}, { invoker: null });
+  assert.equal(typeof noNativeListener, 'function');
+});
+
+test('native drop subscription gates capabilities and owns cleanup safely', async () => {
+  const lifecycle = new JSDOM('').window;
+  let registrations = 0;
+  const unavailable = subscribeNativeFileDrops({ nativeFileDrop: false }, () => {
+    assert.fail('an unavailable native drop capability must not deliver events');
+  }, {
+    lifecycle,
+    listen: () => { registrations += 1; return () => {}; },
+  });
+  unavailable();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(registrations, 0);
+
+  const received = [];
+  let deliver;
+  let unlistened = 0;
+  const dispose = subscribeNativeFileDrops({ nativeFileDrop: true }, payload => {
+    received.push(payload);
+    if (payload && payload.reject) throw new Error('drop refused');
+  }, {
+    lifecycle,
+    listen: handler => {
+      registrations += 1;
+      deliver = handler;
+      return () => { unlistened += 1; };
+    },
+  });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(registrations, 1);
+  assert.equal(typeof deliver, 'function');
+
+  deliver({ payload: { paths: ['/tmp/one.txt'] } });
+  deliver({ paths: ['/tmp/two.txt'] });
+  deliver({ payload: { reject: true } });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(received, [
+    { paths: ['/tmp/one.txt'] },
+    { paths: ['/tmp/two.txt'] },
+    { reject: true },
+  ]);
+
+  lifecycle.dispatchEvent(new lifecycle.Event('beforeunload'));
+  assert.equal(unlistened, 1);
+  dispose();
+  assert.equal(unlistened, 1, 'cleanup is idempotent after unload');
+  deliver({ payload: { paths: ['/tmp/late.txt'] } });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(received.length, 3, 'events after disposal are ignored');
+  lifecycle.close();
+});
+
+test('native drop registration resolving after disposal is immediately released', async () => {
+  let finishRegistration;
+  let unlistened = 0;
+  const dispose = subscribeNativeFileDrops({ nativeFileDrop: true }, () => {}, {
+    lifecycle: null,
+    listen: () => new Promise(resolve => { finishRegistration = resolve; }),
+  });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(typeof finishRegistration, 'function');
+  dispose();
+  finishRegistration(() => { unlistened += 1; });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(unlistened, 1);
+});
+
+test('vault biometric button handlers stay in the typed shared controller', async () => {
+  const dom = new JSDOM('<button id="unlock"></button><button id="disable"></button>');
+  const calls = [];
+  const callbacks = [];
+  let rejectUnlock = false;
+  let rejectDisable = false;
+  const invoker = {
+    invoke: async command => {
+      calls.push(command);
+      if (command === 'sshboss_biometric_unlock' && rejectUnlock) throw new Error('cancelled');
+      if (command === 'sshboss_biometric_disable' && rejectDisable) throw new Error('refused');
+      return { success: true };
+    },
+  };
+  bindBiometricGateButtons({
+    unlock: dom.window.document.getElementById('unlock'),
+    disable: dom.window.document.getElementById('disable'),
+  }, {
+    setBusy: busy => callbacks.push(`busy:${busy}`),
+    clearError: () => callbacks.push('clear'),
+    unlocked: () => callbacks.push('unlocked'),
+    unlockFailed: () => callbacks.push('unlock-failed'),
+    disabled: () => callbacks.push('disabled'),
+    disableFailed: () => callbacks.push('disable-failed'),
+  }, { invoker });
+
+  dom.window.document.getElementById('unlock').click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(callbacks, ['busy:true', 'clear', 'unlocked', 'busy:false']);
+  rejectUnlock = true;
+  callbacks.length = 0;
+  dom.window.document.getElementById('unlock').click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(callbacks, ['busy:true', 'clear', 'unlock-failed', 'busy:false']);
+  rejectDisable = false;
+  callbacks.length = 0;
+  dom.window.document.getElementById('disable').click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(callbacks, ['busy:true', 'clear', 'disabled', 'busy:false']);
+  rejectDisable = true;
+  callbacks.length = 0;
+  dom.window.document.getElementById('disable').click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(callbacks, ['busy:true', 'clear', 'disable-failed', 'busy:false']);
+  assert.deepEqual(calls, [
+    'sshboss_biometric_unlock',
+    'sshboss_biometric_unlock',
+    'sshboss_biometric_disable',
+    'sshboss_biometric_disable',
+  ]);
+  dom.window.close();
+});
+
+test('vault biometric button rebinding replaces callbacks without duplicate actions', async () => {
+  const dom = new JSDOM('<button id="unlock"></button><button id="disable"></button>');
+  const buttons = {
+    unlock: dom.window.document.getElementById('unlock'),
+    disable: dom.window.document.getElementById('disable'),
+  };
+  const obsolete = [];
+  const current = [];
+  const callbacks = sink => ({
+    setBusy: busy => sink.push(`busy:${busy}`),
+    clearError: () => sink.push('clear'),
+    unlocked: () => sink.push('unlocked'),
+    unlockFailed: () => sink.push('unlock-failed'),
+    disabled: () => sink.push('disabled'),
+    disableFailed: () => sink.push('disable-failed'),
+  });
+  const native = { invoker: { invoke: async () => ({ success: true }) } };
+  bindBiometricGateButtons(buttons, callbacks(obsolete), native);
+  bindBiometricGateButtons(buttons, callbacks(current), native);
+
+  buttons.unlock.click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(current, ['busy:true', 'clear', 'unlocked', 'busy:false']);
+  assert.deepEqual(obsolete, []);
+  dom.window.close();
+});
+
 test('TauriTransport retains structured failures for connection and overwrite dialogs', async () => {
   const challenge = { tab: 7, role: 'destination', fingerprint: 'ssh-ed25519 SHA256:test' };
   const client = new TauriTransport({
@@ -128,6 +351,45 @@ test('I18nCatalog consumes unified locales/*.json with CLDR plurals and single-p
     catalog.t('Line {line}: {snippet}', { line: 4, snippet: '{line} $&' }),
     'Línea 4: {line} $&',
   );
+});
+
+test('LocalRootSwitcher consumes the shared cross-platform local-files response fixture', async () => {
+  const dom = new JSDOM('<!doctype html><select id="roots"></select>');
+  const selectEl = dom.window.document.getElementById('roots');
+  const calls = [];
+  const navigated = [];
+  const localPath = localFilesContract.local_list_response.path;
+  const transport = new TauriTransport({
+    invoke: async (_cmd, { envelope }) => {
+      calls.push(envelope.path);
+      if (envelope.path === '/api/local/roots') {
+        return { status: 200, payload: localFilesContract.roots_response };
+      }
+      if (envelope.path.startsWith('/api/local/list?path=')) {
+        return { status: 200, payload: localFilesContract.local_list_response };
+      }
+      return { status: 404, payload: { error: 'not found' } };
+    },
+  });
+  const switcher = new LocalRootSwitcher({
+    transport,
+    selectElement: selectEl,
+    getTabId: () => 7,
+    onNavigate: listing => navigated.push(listing),
+  });
+
+  await switcher.refreshRoots(localPath);
+  assert.deepEqual(switcher.availableRoots, localFilesContract.roots_response.roots);
+  assert.equal(selectEl.value, localPath);
+  selectEl.dispatchEvent(new dom.window.Event('change'));
+  await new Promise(resolve => setTimeout(resolve, 0));
+
+  assert.deepEqual(navigated, [localFilesContract.local_list_response]);
+  assert.deepEqual(calls, [
+    '/api/local/roots',
+    `/api/local/list?path=${encodeURIComponent(localPath)}&tab=7`,
+  ]);
+  dom.window.close();
 });
 
 test('LocalRootSwitcher renders Windows drives and Android SAF folder picker without raw fetch', async () => {
@@ -317,7 +579,9 @@ test('Built ui/dist/index.html mounts the local root switcher in the native app'
           const target = args.envelope.path;
           requested.push(target);
           let payload = { success: true };
-          if (target.includes('/api/vault/status')) {
+          if (target === '/api/host/capabilities') {
+            payload = hostCapabilityContract.profiles.linux;
+          } else if (target.includes('/api/vault/status')) {
             payload = { success: true, vault: 'unlocked' };
           } else if (target.includes('/api/status')) {
             payload = { connected: false, active_tab: null, tabs: [], local_dir: '/home/alice' };
@@ -351,94 +615,102 @@ test('Built ui/dist/index.html mounts the local root switcher in the native app'
   dom.window.close();
 });
 
-test('all native targets expose the shared feature contract and report only installed host integrations', () => {
-  const debian = hostCapabilities({ transport: 'tauri', platform: 'linux' });
-  const windows = hostCapabilities({ transport: 'tauri', platform: 'windows' });
-  const android = hostCapabilities({ transport: 'tauri', platform: 'android' });
+test('host capabilities are parsed from the Rust-owned contract, never inferred from a WebView user agent', () => {
+  const fixture = hostCapabilityContract;
+  const linux = hostCapabilities(fixture.profiles.linux);
+  const windows = hostCapabilities(fixture.profiles.windows);
+  const android = hostCapabilities(fixture.profiles.android);
 
-  // The shared service/frontend contract is identical across Debian, Windows,
-  // and Android. Host integrations are checked separately and never inferred
-  // from an OS name if no implementation was registered.
+  // The shared service/frontend contract is identical across Linux, Windows,
+  // and Android. Native integrations are separate and come from the host DTO.
   assert.deepEqual(sharedFeatureSet(), [...SHARED_FEATURES]);
   assert.equal(sharedFeatureSet().length, 15);
-
-  for (const caps of [debian, windows, android]) {
-    for (const feature of ['localRoots', 'fileDrop', 'terminal']) {
-      assert.equal(caps[feature], true, `${feature} must exist on ${caps.platform}`);
-    }
-    // The one transport is the shell's IPC, on every app.
+  for (const caps of [linux, windows, android]) {
     assert.equal(caps.transport, 'tauri');
     assert.equal(caps.nativeIpc, true);
+    assert.equal(caps.localRoots, true);
+    assert.equal(caps.fileDrop, true);
+    assert.equal(caps.terminal, true);
   }
 
-  assert.equal(debian.desktopLaunchers, true);
+  assert.equal(linux.desktopLaunchers, true);
   assert.equal(windows.desktopLaunchers, true);
   assert.equal(android.desktopLaunchers, true);
-  assert.equal(debian.nativeFileDrop, true);
+  assert.equal(linux.nativeFileDrop, true);
   assert.equal(windows.nativeFileDrop, true);
   assert.equal(android.nativeFileDrop, false);
-  assert.equal(android.nativeFileDrop, false);
-
-  // The native Android shell registers these implementations; OS detection
-  // alone does not grant them.
-  for (const bridge of ['safTrees', 'shareIntents', 'foregroundTransfers', 'desktopLaunchers']) {
+  for (const bridge of ['safTrees', 'shareIntents', 'foregroundTransfers', 'biometrics']) {
     assert.equal(android[bridge], true, `${bridge} is registered by the Android host`);
   }
   assert.equal(android.backgroundTransfers, true);
-  const missingAndroidBridge = hostCapabilities({ transport: 'tauri', platform: 'android', safTrees: false, shareIntents: false });
+
+  const missingAndroidBridge = hostCapabilities({
+    ...fixture.profiles.android,
+    safTrees: false,
+    shareIntents: false,
+    foregroundTransfers: false,
+    backgroundTransfers: false,
+    biometrics: false,
+  });
   assert.match(hostDifferenceReason('safTrees', missingAndroidBridge) ?? '', /not available/);
   assert.match(hostDifferenceReason('shareIntents', missingAndroidBridge) ?? '', /not integrated/);
+  assert.match(hostDifferenceReason('biometrics', missingAndroidBridge) ?? '', /vault password/);
+  assert.match(hostDifferenceReason('foregroundTransfers', missingAndroidBridge) ?? '', /not available/);
 
-  // SSH agent lookup is the inverse: every build assumes an agent except the
-  // Android backend, which has none, and the gap always has a stated reason.
-  assert.equal(debian.sshAgent, true);
+  assert.equal(linux.sshAgent, true);
   assert.equal(windows.sshAgent, true);
   assert.equal(android.sshAgent, false);
-  assert.equal(hostDifferenceReason('sshAgent', debian), null);
+  assert.equal(hostDifferenceReason('sshAgent', linux), null);
   assert.match(hostDifferenceReason('sshAgent', android) ?? '', /private key file/);
 
-  // Kerberos is supported on Linux (libgssapi_krb5) and Windows (SSPI);
-  // Android lacks it, and key exchange is unwired everywhere so it is off on all three apps.
-  assert.equal(debian.gssapi, true);
+  // `gssapi` is the runtime probe; it may be false on a supported OS when the
+  // optional system provider is absent. GSSAPI key exchange stays disabled.
+  assert.equal(linux.gssapi, true);
   assert.equal(windows.gssapi, true);
   assert.equal(android.gssapi, false);
-  assert.equal(hostDifferenceReason('gssapi', debian), null);
-  assert.equal(hostDifferenceReason('gssapi', windows), null);
-  assert.match(hostDifferenceReason('gssapi', android) ?? '', /Linux Kerberos runtime or Windows SSPI/);
-  for (const caps of [debian, windows, android]) {
+  for (const caps of [linux, windows, android]) {
     assert.equal(caps.gssapiKex, false, `key exchange is unwired on ${caps.platform}`);
   }
-  assert.match(hostDifferenceReason('gssapiKex', debian) ?? '', /not supported/);
-
-  // A missing control always has a stated reason; silent capability gaps are
-  // the parity bug this inventory exists to catch.
+  assert.match(hostDifferenceReason('gssapiKex', linux) ?? '', /not supported/);
   assert.equal(hostDifferenceReason('desktopLaunchers', android), null);
   assert.equal(hostDifferenceReason('terminal', android), null);
 
-  // The description is derived from the window the page runs in, so the page
-  // can ask it instead of probing the native bridge at each call site.
-  const fakeDesktop = { navigator: { userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' } };
-  assert.deepEqual(
-    [hostCapabilities({ host: fakeDesktop }).transport, hostCapabilities({ host: fakeDesktop }).platform],
-    ['tauri', 'linux'],
-  );
-  // A window that cannot name its operating system claims no OS-specific
-  // integration rather than guessing one.
-  assert.equal(hostCapabilities({ host: {} }).platform, 'unknown');
-  const fakeAndroid = {
-    navigator: { userAgent: 'Mozilla/5.0 (Linux; Android 14)' },
-    __TAURI_INTERNALS__: { invoke: async () => ({}) },
-  };
-  const detected = hostCapabilities({ host: fakeAndroid });
-  assert.equal(detected.transport, 'tauri');
-  assert.equal(detected.platform, 'android');
-  // The actual native Android build registers the Kotlin host plugin.
-  assert.equal(detected.safTrees, true);
-  assert.equal(detected.shareIntents, true);
-  assert.equal(detected.foregroundTransfers, true);
-  assert.equal(detected.desktopLaunchers, true);
-  assert.equal(hostCapabilities({ host: fakeDesktop }).shareIntents, false);
-  assert.equal(hostCapabilities({ host: fakeDesktop }).foregroundTransfers, false);
+  // A complete response is required. Unknown, missing or malformed data fails
+  // closed, and neither Linux nor Android user-agent text changes that answer.
+  const unavailable = hostCapabilities(null);
+  assert.equal(unavailable.platform, 'unknown');
+  assert.equal(unavailable.nativeIpc, false);
+  assert.equal(unavailable.safTrees, false);
+  assert.equal(hostCapabilities({ ...fixture.profiles.linux, platform: 'macos' }).platform, 'unknown');
+  const fakeAndroid = { navigator: { userAgent: 'Mozilla/5.0 (Linux; Android 14)' } };
+  assert.equal(hostCapabilities(fakeAndroid).platform, 'unknown');
+  assert.equal(hostCapabilities(fakeAndroid).safTrees, false);
+  const unsupportedProfile = hostCapabilities({ ...fixture.profiles.linux, platform: 'unknown' });
+  assert.equal(unsupportedProfile.nativeIpc, false);
+  assert.equal(unsupportedProfile.terminal, false);
+  assert.equal(unsupportedProfile.desktopLaunchers, false);
+});
+
+test('host capability loading uses the shared API boundary and fails closed on errors', async () => {
+  const requests = [];
+  const loaded = await loadHostCapabilities(async path => {
+    requests.push(path);
+    return hostCapabilityContract.profiles.android;
+  });
+  assert.deepEqual(requests, ['/api/host/capabilities']);
+  assert.equal(loaded.platform, 'android');
+  assert.equal(loaded.biometrics, true);
+
+  const unavailable = await loadHostCapabilities(async () => {
+    throw new Error('native IPC unavailable');
+  });
+  assert.equal(unavailable.platform, 'unknown');
+  assert.equal(unavailable.nativeIpc, false);
+  assert.equal(unavailable.biometrics, false);
+
+  const malformed = await loadHostCapabilities(async () => ({ platform: 'android', safTrees: true }));
+  assert.equal(malformed.platform, 'unknown');
+  assert.equal(malformed.safTrees, false);
 });
 
 test('Android external URI dispatch opens web links and rejects viewer and unsafe URIs', async () => {
@@ -531,6 +803,586 @@ test('the foreground bridge drops duplicate percentages and stops cleanly', asyn
   assert.equal(await absent.stop(), false);
 });
 
+test('foreground transfer controller prioritizes queue work, terminal sessions and tunnel keepalives', () => {
+  const calls = [];
+  let running = false;
+  let tunnelKeepalive = false;
+  const bridge = {
+    available: true,
+    get isRunning() { return running; },
+    async start(title, ongoing) {
+      calls.push(['start', title, ongoing]);
+      running = true;
+      return true;
+    },
+    async update(done, total) {
+      calls.push(['update', done, total]);
+      return true;
+    },
+    async stop() {
+      calls.push(['stop']);
+      running = false;
+      return true;
+    },
+  };
+  const controller = new ForegroundTransferController({
+    getBridge: () => bridge,
+    transferTitle: count => `Transfer Queue (${count})`,
+    terminalTitle: kind => kind === 'mosh' ? 'Mosh Terminal' : 'Terminal',
+    tunnelKeepaliveRunning: () => tunnelKeepalive,
+  });
+
+  controller.sync([
+    { status: 'Queued', bytes_done: 0, bytes_total: 0 },
+    { status: 'Running', bytes_done: 256, bytes_total: 1024 },
+  ], 'mosh');
+  controller.sync([{ status: 'Running', bytes_done: 512, bytes_total: 1024 }]);
+  controller.sync([], 'mosh');
+  controller.sync([], 'mosh');
+  controller.sync([]);
+
+  // A desktop tunnel can outlive visible queue/terminal work; don't stop its
+  // service until that independent keepalive also ends.
+  running = true;
+  tunnelKeepalive = true;
+  controller.sync([]);
+  tunnelKeepalive = false;
+  controller.sync([]);
+
+  assert.deepEqual(calls, [
+    ['start', 'Transfer Queue (2)', 2],
+    ['update', 256, 1024],
+    ['update', 512, 1024],
+    ['start', 'Mosh Terminal', 1],
+    ['stop'],
+    ['stop'],
+  ]);
+});
+
+test('foreground transfer controller stays inert without the registered capability bridge', () => {
+  const controller = new ForegroundTransferController({
+    getBridge: () => null,
+    transferTitle: count => `Transfer Queue (${count})`,
+    terminalTitle: kind => kind === 'mosh' ? 'Mosh Terminal' : 'Terminal',
+    tunnelKeepaliveRunning: () => false,
+  });
+  assert.doesNotThrow(() => controller.sync([{ status: 'Running', bytes_done: 1, bytes_total: 2 }], 'terminal'));
+});
+
+test('shared pane event binding wires drag, drop and context menus and cleans up', () => {
+  const dom = new JSDOM(`
+    <div class="pane" data-shell-pane="local"><div class="file-table-container"></div></div>
+    <div class="pane" data-shell-pane="remote"><div class="file-table-container"></div></div>
+  `);
+  const calls = [];
+  const handlers = {
+    dragOver: (side, event) => calls.push(['dragover', side, event.type]),
+    dragLeave: (side, event) => calls.push(['dragleave', side, event.type]),
+    drop: (side, event) => calls.push(['drop', side, event.type]),
+    contextMenu: (side, event) => calls.push(['contextmenu', side, event.type]),
+  };
+  const unbind = bindPaneDropEvents(dom.window.document, handlers);
+  const local = dom.window.document.querySelector('[data-shell-pane="local"]');
+  const remote = dom.window.document.querySelector('[data-shell-pane="remote"]');
+  const fileContainer = remote.querySelector('.file-table-container');
+  for (const type of ['dragover', 'dragleave', 'drop']) {
+    local.dispatchEvent(new dom.window.Event(type, {bubbles: true}));
+  }
+  fileContainer.dispatchEvent(new dom.window.MouseEvent('contextmenu', {bubbles: true}));
+  assert.deepEqual(calls, [
+    ['dragover', 'local', 'dragover'],
+    ['dragleave', 'local', 'dragleave'],
+    ['drop', 'local', 'drop'],
+    ['contextmenu', 'remote', 'contextmenu'],
+  ]);
+  unbind();
+  unbind();
+  remote.dispatchEvent(new dom.window.Event('drop', {bubbles: true}));
+  fileContainer.dispatchEvent(new dom.window.MouseEvent('contextmenu', {bubbles: true}));
+  assert.equal(calls.length, 4, 'cleanup is idempotent and removes every listener');
+  dom.window.close();
+});
+
+test('modal close actions are delegated, work for later nodes and detach safely', () => {
+  const dom = new JSDOM('<!doctype html><main id="app"><button data-close-modal="help"><span>Close</span></button></main>');
+  const calls = [];
+  const unbind = bindModalCloseActions(dom.window.document, id => calls.push(id));
+  dom.window.document.querySelector('span').click();
+  const dynamic = dom.window.document.createElement('button');
+  dynamic.dataset.closeModal = 'preferences';
+  dom.window.document.querySelector('main').append(dynamic);
+  dynamic.click();
+  assert.deepEqual(calls, ['help', 'preferences']);
+  unbind();
+  unbind();
+  dynamic.click();
+  assert.deepEqual(calls, ['help', 'preferences'], 'cleanup is idempotent');
+  dom.window.close();
+});
+
+test('menu item actions delegate typed callbacks for nested and dynamic controls', () => {
+  const dom = new JSDOM('<!doctype html><main><button data-menu-action="open-site"><span>Open site</span></button><button data-menu-action="unknown"></button></main>');
+  const calls = [];
+  const unbind = bindMenuItemActions(dom.window.document, {
+    'open-site': (trigger, event) => calls.push([trigger.dataset.menuAction, trigger.tagName, event.type]),
+  });
+  dom.window.document.querySelector('span').click();
+  dom.window.document.querySelector('[data-menu-action="unknown"]').click();
+  const dynamic = dom.window.document.createElement('button');
+  dynamic.dataset.menuAction = 'open-site';
+  dom.window.document.querySelector('main').append(dynamic);
+  dynamic.click();
+  assert.deepEqual(calls, [
+    ['open-site', 'BUTTON', 'click'],
+    ['open-site', 'BUTTON', 'click'],
+  ]);
+  unbind();
+  unbind();
+  dynamic.click();
+  assert.equal(calls.length, 2, 'cleanup is idempotent');
+  dom.window.close();
+});
+
+test('menu toggle actions preserve their target and detach safely', () => {
+  const dom = new JSDOM('<!doctype html><main><button data-toggle-menu="filesMenu"><span>Files</span></button></main>');
+  const calls = [];
+  const unbind = bindMenuToggleActions(dom.window.document, (id, trigger) => calls.push([id, trigger]));
+  dom.window.document.querySelector('span').click();
+  const trigger = dom.window.document.querySelector('button');
+  assert.deepEqual(calls, [['filesMenu', trigger]]);
+  unbind();
+  trigger.click();
+  assert.equal(calls.length, 1);
+  dom.window.close();
+});
+
+test('pane sort headers delegate click, Enter and Space actions with idempotent cleanup', () => {
+  const dom = new JSDOM('<!doctype html><main><table><thead><tr><th data-sort-side="local" data-sort-col="size" tabindex="0"><span>Size</span></th></tr></thead></table></main>');
+  const calls = [];
+  const unbind = bindPaneSortEvents(dom.window.document, (side, column) => calls.push([side, column]));
+  const header = dom.window.document.querySelector('th');
+  dom.window.document.querySelector('span').click();
+  const enter = new dom.window.KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true});
+  header.dispatchEvent(enter);
+  const space = new dom.window.KeyboardEvent('keydown', {key: ' ', bubbles: true, cancelable: true});
+  header.dispatchEvent(space);
+
+  const dynamic = dom.window.document.createElement('th');
+  dynamic.dataset.sortSide = 'remote';
+  dynamic.dataset.sortCol = 'mtime';
+  dom.window.document.querySelector('tr').append(dynamic);
+  dynamic.click();
+  const unsupportedKey = new dom.window.KeyboardEvent('keydown', {key: 'Tab', bubbles: true, cancelable: true});
+  dynamic.dispatchEvent(unsupportedKey);
+  const invalidSide = dom.window.document.createElement('th');
+  invalidSide.dataset.sortSide = 'other';
+  invalidSide.dataset.sortCol = 'name';
+  dom.window.document.querySelector('tr').append(invalidSide);
+  invalidSide.click();
+
+  assert.equal(enter.defaultPrevented, true);
+  assert.equal(space.defaultPrevented, true);
+  assert.equal(unsupportedKey.defaultPrevented, false);
+  assert.deepEqual(calls, [
+    ['local', 'size'],
+    ['local', 'size'],
+    ['local', 'size'],
+    ['remote', 'mtime'],
+  ]);
+  unbind();
+  unbind();
+  dynamic.click();
+  assert.equal(calls.length, 4, 'cleanup is idempotent and detaches both event types');
+  dom.window.close();
+});
+
+test('Commander Enter actions route path and quick-connect keys with the original defaults', () => {
+  const dom = new JSDOM('<!doctype html><main><input data-enter-action="local-path"><input data-enter-action="remote-path"><div data-enter-action="quick-connect"><button><span>Connect</span></button></div></main>');
+  const calls = [];
+  const unbind = bindCommanderEnterActions(dom.window.document, {
+    localPath: () => calls.push('local'),
+    remotePath: () => calls.push('remote'),
+    quickConnect: () => calls.push('quick'),
+  });
+  const [local, remote] = dom.window.document.querySelectorAll('input');
+  const localEnter = new dom.window.KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true});
+  local.dispatchEvent(localEnter);
+  const remoteEnter = new dom.window.KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true});
+  remote.dispatchEvent(remoteEnter);
+  const quickEnter = new dom.window.KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true});
+  dom.window.document.querySelector('span').dispatchEvent(quickEnter);
+  const otherKey = new dom.window.KeyboardEvent('keydown', {key: ' ', bubbles: true, cancelable: true});
+  local.dispatchEvent(otherKey);
+
+  assert.deepEqual(calls, ['local', 'remote', 'quick']);
+  assert.equal(localEnter.defaultPrevented, false, 'path Enter keeps its original default behavior');
+  assert.equal(remoteEnter.defaultPrevented, false, 'remote path Enter keeps its original default behavior');
+  assert.equal(quickEnter.defaultPrevented, true, 'quick-connect Enter suppresses its default action');
+  assert.equal(otherKey.defaultPrevented, false);
+
+  const dynamic = dom.window.document.createElement('input');
+  dynamic.dataset.enterAction = 'local-path';
+  dom.window.document.querySelector('main').append(dynamic);
+  dynamic.dispatchEvent(new dom.window.KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+  assert.deepEqual(calls, ['local', 'remote', 'quick', 'local']);
+  unbind();
+  unbind();
+  dynamic.dispatchEvent(new dom.window.KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+  assert.deepEqual(calls, ['local', 'remote', 'quick', 'local'], 'cleanup is idempotent');
+  dom.window.close();
+});
+
+test('CLI input controller handles submission, history, completion, and disposal', () => {
+  const dom = new JSDOM('<!doctype html><input id="cliInput"><div id="cliOutput"></div>');
+  const input = dom.window.document.getElementById('cliInput');
+  const output = dom.window.document.getElementById('cliOutput');
+  let executions = 0;
+  const controller = createCliInputController({
+    input,
+    output,
+    execute: () => { executions += 1; },
+    maxHistory: 2,
+  });
+  const press = key => {
+    const event = new dom.window.KeyboardEvent('keydown', {key, bubbles: true, cancelable: true});
+    input.dispatchEvent(event);
+    return event;
+  };
+
+  const enter = press('Enter');
+  assert.equal(enter.defaultPrevented, true);
+  assert.equal(executions, 1);
+  controller.recordCommand('pwd');
+  controller.recordCommand('stat');
+  input.value = 'draft';
+  assert.equal(press('ArrowUp').defaultPrevented, true);
+  assert.equal(input.value, 'stat');
+  press('ArrowUp');
+  assert.equal(input.value, 'pwd');
+  press('ArrowDown');
+  assert.equal(input.value, 'stat');
+  press('ArrowDown');
+  assert.equal(input.value, 'draft', 'history navigation restores the current draft');
+
+  input.value = 'syn';
+  assert.equal(press('Tab').defaultPrevented, true);
+  assert.equal(input.value, 'synchronize ');
+  input.value = 'p';
+  press('Tab');
+  assert.equal(input.value, 'p');
+  assert.match(output.textContent, /presets  property  put  pwd/);
+  input.value = 'pwd ';
+  const argumentTab = press('Tab');
+  assert.equal(argumentTab.defaultPrevented, false, 'Tab remains available after a command argument begins');
+  assert.equal(input.value, 'pwd ');
+
+  controller.recordCommand('one');
+  controller.recordCommand('two');
+  controller.recordCommand('three');
+  input.value = 'scratch';
+  press('ArrowUp');
+  assert.equal(input.value, 'three');
+  press('ArrowUp');
+  assert.equal(input.value, 'two', 'history is capped at the configured length');
+
+  controller.dispose();
+  controller.dispose();
+  const afterDispose = press('Enter');
+  assert.equal(afterDispose.defaultPrevented, false);
+  assert.equal(executions, 1, 'disposed listeners no longer submit commands');
+  dom.window.close();
+});
+
+test('Remote Desktop host and port input events are bound through a typed listener', () => {
+  const dom = new JSDOM(`<!doctype html>
+    <input id="remoteDesktopHost" data-remote-desktop-selection-input />
+    <input id="remoteDesktopPort" data-remote-desktop-selection-input />
+    <input id="unrelatedInput" />
+  `);
+  let changes = 0;
+  const unbind = bindRemoteDesktopSelectionInputs(dom.window.document, () => { changes++; });
+  const dispatchInput = (id) => {
+    dom.window.document.getElementById(id).dispatchEvent(new dom.window.Event('input', {bubbles: true}));
+  };
+
+  dispatchInput('remoteDesktopHost');
+  dispatchInput('remoteDesktopPort');
+  dispatchInput('unrelatedInput');
+  assert.equal(changes, 2, 'only host and port input events update the selection');
+
+  unbind();
+  unbind();
+  dispatchInput('remoteDesktopHost');
+  dispatchInput('remoteDesktopPort');
+  assert.equal(changes, 2, 'disposing the listener is idempotent');
+  dom.window.close();
+});
+
+test('Remote Desktop select and checkbox changes dispatch typed actions and clean up', () => {
+  const dom = new JSDOM(`<!doctype html>
+    <select id="remoteDesktopTab" data-remote-desktop-change="selection"><option value="1">One</option></select>
+    <select id="remoteDesktopKind" data-remote-desktop-change="kind"><option value="rdp">RDP</option></select>
+    <input id="remoteDesktopXfce" type="checkbox" data-remote-desktop-change="xfce" />
+    <select id="unknownAction" data-remote-desktop-change="unknown"></select>
+    <select id="unrelatedSelect"></select>
+  `);
+  const calls = [];
+  const unbind = bindRemoteDesktopChangeActions(dom.window.document, {
+    selection: () => calls.push('selection'),
+    kind: () => calls.push('kind'),
+    xfce: () => calls.push('xfce'),
+  });
+  const dispatchChange = id => {
+    dom.window.document.getElementById(id).dispatchEvent(new dom.window.Event('change', {bubbles: true}));
+  };
+
+  dispatchChange('remoteDesktopTab');
+  dispatchChange('remoteDesktopKind');
+  dispatchChange('remoteDesktopXfce');
+  dispatchChange('unknownAction');
+  dispatchChange('unrelatedSelect');
+  assert.deepEqual(calls, ['selection', 'kind', 'xfce']);
+
+  unbind();
+  unbind();
+  dispatchChange('remoteDesktopTab');
+  assert.equal(calls.length, 3, 'disposed handlers do not receive further changes');
+  dom.window.close();
+});
+
+test('Site Manager tunnel credential inputs use a typed listener with idempotent cleanup', () => {
+  const dom = new JSDOM(`<!doctype html>
+    <input id="siteTunnelPass" data-site-tunnel-credential />
+    <input id="siteTunnelPassphrase" data-site-tunnel-credential />
+    <input id="unrelatedInput" />
+  `);
+  let changes = 0;
+  const unbind = bindSiteTunnelCredentialInputs(dom.window.document, () => { changes++; });
+  const dispatchInput = (id) => {
+    dom.window.document.getElementById(id).dispatchEvent(new dom.window.Event('input', {bubbles: true}));
+  };
+
+  dispatchInput('siteTunnelPass');
+  dispatchInput('siteTunnelPassphrase');
+  dispatchInput('unrelatedInput');
+  assert.equal(changes, 2, 'only tunnel password and passphrase inputs clear the tunnel error');
+
+  unbind();
+  unbind();
+  dispatchInput('siteTunnelPass');
+  dispatchInput('siteTunnelPassphrase');
+  assert.equal(changes, 2, 'disposal detaches the delegated listener once');
+  dom.window.close();
+});
+
+test('shared typed input actions route matching inputs and detach idempotently', () => {
+  const dom = new JSDOM(`<!doctype html>
+    <input id="localFilter" data-input-action="filter-local-pane" value="*.rs" />
+    <textarea id="scriptEditor" data-input-action="save-script">echo ready</textarea>
+    <input id="unknownAction" data-input-action="not-registered" />
+    <input id="unrelatedInput" />
+  `);
+  const calls = [];
+  const unbind = bindInputActionEvents(dom.window.document, {
+    'filter-local-pane': input => calls.push(['filter-local-pane', input.value]),
+    'save-script': input => calls.push(['save-script', input.value]),
+  });
+  const dispatchInput = id => {
+    dom.window.document.getElementById(id).dispatchEvent(new dom.window.Event('input', {bubbles: true}));
+  };
+
+  dispatchInput('localFilter');
+  dispatchInput('scriptEditor');
+  dispatchInput('unknownAction');
+  dispatchInput('unrelatedInput');
+  assert.deepEqual(calls, [['filter-local-pane', '*.rs'], ['save-script', 'echo ready']]);
+
+  unbind();
+  unbind();
+  dispatchInput('localFilter');
+  assert.equal(calls.length, 2, 'disposed input actions are not called again');
+  dom.window.close();
+});
+
+test('shared typed change actions route form and file-input events and detach idempotently', () => {
+  const dom = new JSDOM(`<!doctype html>
+    <select id="siteProtocol" data-change-action="site-protocol"><option value="sftp">SFTP</option></select>
+    <input id="siteKeyFileInput" type="file" data-change-action="site-key-file" />
+    <input id="syncMirror" type="checkbox" data-change-action="sync-mirror" />
+    <select id="unknownAction" data-change-action="not-registered"></select>
+    <select id="unrelatedSelect"></select>
+  `);
+  const calls = [];
+  const unbind = bindChangeActionEvents(dom.window.document, {
+    'site-protocol': target => calls.push(['site-protocol', target.id]),
+    'site-key-file': (target, event) => calls.push(['site-key-file', target.id, event.target.id]),
+    'sync-mirror': target => calls.push(['sync-mirror', target.id]),
+  });
+  const dispatchChange = id => {
+    dom.window.document.getElementById(id).dispatchEvent(new dom.window.Event('change', {bubbles: true}));
+  };
+
+  dispatchChange('siteProtocol');
+  dispatchChange('siteKeyFileInput');
+  dispatchChange('syncMirror');
+  dispatchChange('unknownAction');
+  dispatchChange('unrelatedSelect');
+  assert.deepEqual(calls, [
+    ['site-protocol', 'siteProtocol'],
+    ['site-key-file', 'siteKeyFileInput', 'siteKeyFileInput'],
+    ['sync-mirror', 'syncMirror'],
+  ]);
+
+  unbind();
+  unbind();
+  dispatchChange('siteProtocol');
+  assert.equal(calls.length, 3, 'disposed handlers do not receive later changes');
+  dom.window.close();
+});
+
+test('shared typed click actions route nested and dynamic controls in bubble order', () => {
+  const dom = new JSDOM('<!doctype html><main><div data-click-action="focus-pane"><button data-click-action="copy"><span>Copy</span></button></div></main>');
+  const calls = [];
+  const unbind = bindClickActionEvents(dom.window.document, {
+    'focus-pane': target => calls.push(['focus', target.tagName]),
+    copy: (target, event) => {
+      calls.push(['copy', target.tagName, event.type]);
+      return false;
+    },
+  });
+  const nestedButton = dom.window.document.querySelector('button');
+  nestedButton.addEventListener('click', () => nestedButton.remove());
+  dom.window.document.querySelector('span').click();
+  assert.deepEqual(calls, [
+    ['copy', 'BUTTON', 'click'],
+    ['focus', 'DIV'],
+  ]);
+  const dynamic = dom.window.document.createElement('button');
+  dynamic.dataset.clickAction = 'copy';
+  dom.window.document.querySelector('main').append(dynamic);
+  const dynamicClick = new dom.window.MouseEvent('click', {bubbles: true, cancelable: true});
+  dynamic.dispatchEvent(dynamicClick);
+  assert.equal(dynamicClick.defaultPrevented, true, 'a false action result cancels the native default');
+  assert.equal(calls.length, 3, 'new delegated controls are handled');
+  unbind();
+  unbind();
+  dynamic.click();
+  assert.equal(calls.length, 3, 'cleanup is idempotent');
+  dom.window.close();
+});
+
+test('the shared page has no static inline event attributes and registers every delegated action', () => {
+  const html = fs.readFileSync(path.join(repoRoot, 'ui', 'web', 'index.html'), 'utf8');
+  const doc = new JSDOM(html).window.document;
+  const inlineHandlers = [...doc.querySelectorAll('*')]
+    .flatMap(element => element.getAttributeNames().filter(name => /^on[a-z]+$/i.test(name)));
+  assert.equal(inlineHandlers.length, 0,
+    `static inline event-handler attributes remain: ${inlineHandlers.join(', ')}`);
+  assert.doesNotMatch(html, /\.on[a-z]+\s*=/i,
+    'page-owned generated controls use addEventListener instead of DOM0 event properties');
+  assert.match(html, /vaultGateForm\.addEventListener\('submit'/,
+    'vault password form submission uses a standard event listener');
+  assert.match(html, /bindModalCloseActions\(\)/,
+    'modal close controls bind through the shared platform module');
+  assert.doesNotMatch(html, /onclick="closeModal\('[^']+'\)"/,
+    'direct modal close attributes have been removed');
+  assert.match(html, /bindMenuToggleActions\(\)/,
+    'menu toggles bind through the shared platform module');
+  assert.match(html, /bindMenuItemActions\(\)/,
+    'menu commands bind through the shared platform module');
+  assert.doesNotMatch(html, /onclick="menuAction\(/,
+    'menu commands are not encoded in inline handlers');
+  const menuActions = [...doc.querySelectorAll('[data-menu-action]')]
+    .map(element => element.getAttribute('data-menu-action'));
+  assert.equal(menuActions.length, 88, 'the menu action inventory stays complete');
+  for (const action of new Set(menuActions)) {
+    assert.ok(html.includes(`'${action}':`), `menu action ${action} has a registered callback`);
+  }
+  assert.doesNotMatch(html, /onclick="toggleMenu\('/,
+    'menu toggles are not encoded in event attributes');
+  assert.match(html, /bindCommanderPaneSortEvents\(\)/,
+    'sortable headers bind through the shared platform module');
+  assert.doesNotMatch(html, /onclick="togglePaneSort\('/,
+    'sortable header clicks are not encoded in event attributes');
+  assert.doesNotMatch(html, /onkeydown="if\(event\.key==='Enter'\|\|event\.key===' '\)/,
+    'sortable header keyboard actions are not encoded in event attributes');
+  assert.match(html, /bindCommanderEnterActions\(\)/,
+    'path and quick-connect Enter actions bind through the shared platform module');
+  assert.doesNotMatch(html, /onkeydown="if\(event\.key==='Enter'\)/,
+    'path and quick-connect Enter actions are not encoded in event attributes');
+  assert.match(html, /bindCliInputEvents\(\)/,
+    'the CLI input binds through its shared controller');
+  assert.match(html, /bindRemoteDesktopSelectionInputs\(\)/,
+    'Remote Desktop host and port inputs bind through the typed controller');
+  assert.doesNotMatch(html, /oninput="remoteDesktopSelectionChanged\(\)"/,
+    'Remote Desktop host and port inputs are not encoded as inline handlers');
+  const remoteDesktopSource = fs.readFileSync(path.join(repoRoot, 'ui', 'src', 'components', 'remote-desktop-ui.ts'), 'utf8');
+  assert.match(remoteDesktopSource, /export function bindRemoteDesktopSelectionInputs/);
+  assert.match(remoteDesktopSource, /addEventListener\('input', onInput\)/);
+  assert.match(remoteDesktopSource, /export function bindRemoteDesktopChangeActions/);
+  assert.match(html, /bindRemoteDesktopChangeActions\(\)/,
+    'Remote Desktop tab, kind, and XFCE changes use typed listeners');
+  assert.doesNotMatch(html, /onchange="remoteDesktop(?:SelectionChanged|KindChanged)\(\)"/);
+  assert.match(html, /bindSiteTunnelCredentialInputs\(\)/,
+    'Site Manager tunnel credentials bind through the typed controller');
+  assert.doesNotMatch(html, /oninput="siteTunnelError = ''"/,
+    'tunnel error clearing is not encoded in inline handlers');
+  const siteManagerSource = fs.readFileSync(path.join(repoRoot, 'ui', 'src', 'components', 'site-manager.ts'), 'utf8');
+  assert.match(siteManagerSource, /export function bindSiteTunnelCredentialInputs/);
+  assert.match(siteManagerSource, /function onSiteTunnelCredentialInput\(\): void/);
+  assert.match(html, /bindSharedInputActions\(\)/,
+    'remaining shared page input actions bind through the typed event module');
+  assert.equal(doc.querySelectorAll('[oninput]').length, 0,
+    'no static inline input handlers remain');
+  const inputActionSource = fs.readFileSync(path.join(repoRoot, 'ui', 'src', 'platform', 'input-action-events.ts'), 'utf8');
+  assert.match(inputActionSource, /export function bindInputActionEvents/);
+  assert.match(inputActionSource, /root\.addEventListener\('input', onInput\)/);
+  assert.match(html, /bindSharedChangeActions\(\)/,
+    'shared page change actions bind through the typed event module');
+  assert.match(html, /bindCommanderShellActions\(\)/,
+    'Commander shell and pane actions use delegated listeners');
+  assert.match(html, /bindCommonDialogActions\(\)/,
+    'common workspace, preference, and help dialog actions use delegated listeners');
+  assert.match(html, /bindConnectionSecurityDialogActions\(\)/,
+    'Site Manager and security dialog actions use delegated listeners');
+  assert.match(html, /bindRemoteDesktopAndTerminalActions\(\)/,
+    'Remote Desktop, terminal, and viewer controls use delegated listeners');
+  assert.match(html, /bindTransferBackupAndProtocolDialogActions\(\)/,
+    'backup, transfer, host-key, and protocol dialog actions use delegated listeners');
+  assert.match(html, /bindEditingAndSearchDialogActions\(\)/,
+    'synchronization, editor, search, and custom-command actions use delegated listeners');
+  const clickActions = [...doc.querySelectorAll('[data-click-action]')]
+    .map(element => element.getAttribute('data-click-action'));
+  assert.equal(clickActions.length, 267,
+    'the migrated action attributes have stable delegated names');
+  for (const action of new Set(clickActions)) {
+    assert.ok(html.includes(`'${action}':`), `click action ${action} has a registered callback`);
+  }
+  const clickActionSource = fs.readFileSync(path.join(repoRoot, 'ui', 'src', 'platform', 'click-action-events.ts'), 'utf8');
+  assert.match(clickActionSource, /export function bindClickActionEvents/);
+  assert.match(clickActionSource, /root\.addEventListener\('click', onClick\)/);
+  assert.equal(doc.querySelectorAll('[onchange]').length, 0,
+    'no static inline change handlers remain');
+  const changeActionSource = fs.readFileSync(path.join(repoRoot, 'ui', 'src', 'platform', 'change-action-events.ts'), 'utf8');
+  assert.match(changeActionSource, /export function bindChangeActionEvents/);
+  assert.match(changeActionSource, /root\.addEventListener\('change', onChange\)/);
+  assert.equal(doc.querySelectorAll('[onkeydown]').length, 0,
+    'no static keydown handlers remain inline');
+  assert.doesNotMatch(html, /onchange="markDirty\(\)"/,
+    'editor format changes are not encoded as inline handlers');
+  const editorSource = fs.readFileSync(path.join(repoRoot, 'ui', 'src', 'components', 'editor-modal.ts'), 'utf8');
+  assert.match(editorSource, /editorFormatChangeDocument\.addEventListener\('change', onEditorFormatChange\)/,
+    'editor format changes are delegated by the typed editor controller');
+  const syncSource = fs.readFileSync(path.join(repoRoot, 'ui', 'src', 'components', 'synchronization.ts'), 'utf8');
+  assert.doesNotMatch(syncSource, /onclick\s*=/,
+    'synchronization controls must use registered listeners, not generated handler markup');
+  const queueRenderer = html.slice(html.indexOf('async function refreshQueue()'), html.indexOf('function renderPendingConflicts()'));
+  assert.ok(queueRenderer.length > 0, 'queue renderer source was found');
+  assert.doesNotMatch(queueRenderer, /onclick\s*=/,
+    'task-specific queue controls must use DOM listeners, not interpolated handlers');
+  doc.defaultView.close();
+});
+
 test('the page gates each Android-only bridge on the capability it needs', async () => {
   // The page asks the bundle what this host can do instead of probing the
   // native bridge at each call site. A bridge that is not offered here is one
@@ -540,10 +1392,38 @@ test('the page gates each Android-only bridge on the capability it needs', async
     path.join(repoRoot, 'ui', 'src', 'components', 'properties-and-remote-ops.ts'),
     'utf8',
   );
-  const combinedUi = `${html}\n${propsTs}`;
+  const dropListenerTs = fs.readFileSync(
+    path.join(repoRoot, 'ui', 'src', 'platform', 'native-drop-listener.ts'),
+    'utf8',
+  );
+  const dropControllerTs = fs.readFileSync(
+    path.join(repoRoot, 'ui', 'src', 'platform', 'native-drop-controller.ts'),
+    'utf8',
+  );
+  const dropTargetTs = fs.readFileSync(
+    path.join(repoRoot, 'ui', 'src', 'platform', 'drop-target.ts'),
+    'utf8',
+  );
+  const paneDropEventsTs = fs.readFileSync(
+    path.join(repoRoot, 'ui', 'src', 'platform', 'pane-drop-events.ts'),
+    'utf8',
+  );
+  const combinedUi = `${html}\n${propsTs}\n${dropListenerTs}\n${dropControllerTs}\n${paneDropEventsTs}`;
   assert.match(html, /function hostCaps\(\)/, 'the page asks the bundle for capabilities');
   assert.match(html, /typeof window\.SSHBossCore\.hostCapabilities !== 'function'/);
   assert.match(html, /hostDifferenceReason/);
+  assert.match(html, /core && core\.createNativeDropController/,
+    'the page constructs the shared native-drop workflow');
+  assert.match(dropControllerTs, /resolveNativeDropSide\(/,
+    'native drop pane selection stays in the typed controller');
+  assert.match(dropTargetTs, /export function resolveNativeDropSide/);
+  assert.match(html, /bindCommanderPaneEvents\(\)/,
+    'the page binds Commander drop events through the typed platform helper');
+  assert.match(paneDropEventsTs, /export function bindPaneDropEvents/);
+  assert.doesNotMatch(html, /ondragover=|ondragleave=|ondrop=|oncontextmenu=/,
+    'pane drag/drop and file context menus do not rely on inline event attributes');
+  assert.doesNotMatch(html, /__TAURI_INTERNALS__|sshboss_biometric_/,
+    'page code leaves native commands and event registration to the typed bridge');
 
   // Folder grants, share hand-offs and the foreground service each read the
   // capability that names them, so a host without the bridge never calls it.
@@ -592,12 +1472,13 @@ test('the page gates each Android-only bridge on the capability it needs', async
 
   const drops = html.match(/function listenForNativeDrops\(\) \{[\s\S]*?\n  \}/);
   assert.ok(drops, 'the native drop listener exists');
-  assert.match(drops[0], /nativeFileDrop/);
+  assert.match(drops[0], /subscribeNativeFileDrops/);
+  assert.match(drops[0], /hostCaps\(\)/);
 
   // Every capability the page asks about is one the bundle actually reports,
   // so a rename cannot leave the gate silently always-false.
-  const caps = hostCapabilities({ transport: 'tauri', platform: 'android' });
-  for (const name of ['safTrees', 'shareIntents', 'foregroundTransfers', 'nativeFileDrop']) {
+  const caps = hostCapabilities(hostCapabilityContract.profiles.android);
+  for (const name of ['safTrees', 'shareIntents', 'foregroundTransfers', 'nativeFileDrop', 'biometrics']) {
     assert.equal(typeof caps[name], 'boolean', `${name} is reported`);
     assert.ok(combinedUi.includes(name), `${name} is consulted by the UI`);
   }
@@ -619,6 +1500,9 @@ test('Built ui/dist/index.html boots inside Tauri IPC mode with zero HTTP calls'
         invoke: async (cmd, args) => {
           ipcCalls.push({ cmd, path: args.envelope.path });
           const p = args.envelope.path;
+          if (p === '/api/host/capabilities') {
+            return { status: 200, payload: hostCapabilityContract.profiles.linux };
+          }
           if (p === '/api/test-challenge') {
             return { status: 409, payload: { success: false, error: 'Verify host key', challenge: { tab: 7, fingerprint: 'SHA256:test' } } };
           }
@@ -663,6 +1547,7 @@ test('Built ui/dist/index.html boots inside Tauri IPC mode with zero HTTP calls'
 
   await new Promise((r) => setTimeout(r, 80));
   assert.equal(dom.window.SSHBossTransport.mode, 'tauri');
+  assert.ok(ipcCalls.some((c) => c.cmd === 'sshboss_invoke' && c.path === '/api/host/capabilities'));
   assert.ok(ipcCalls.some((c) => c.cmd === 'sshboss_invoke' && c.path === '/api/status'));
   const challenge = await dom.window.api('/api/test-challenge', { method: 'POST', body: '{}' });
   assert.equal(challenge.success, false);
@@ -674,32 +1559,51 @@ test('Built ui/dist/index.html boots inside Tauri IPC mode with zero HTTP calls'
 });
 
 /**
- * The page's one conflict/approval loop, as a function the tests can call.
- *
- * Every way a file arrives (a pane transfer, a browser byte drop, a native
- * path drop) goes through `applyDropApprovals`, so the tests load that and the
- * transfer wrapper together instead of a copy that could drift. The loop asks
- * its risk questions through `SSHBossCore.sendAcceptingRisks`; the real shared
- * helper is bound in as `SSHBossCore` so the extracted page code exercises the
- * same rule set the controllers use.
+ * The queue adapter from the page, wired to the compiled shared drop-approval
+ * module. It verifies the actual page-to-bundle boundary, not copied logic.
  */
 function loadApprovalDecision(apiPost, preferences, confirm, t) {
   const html = fs
     .readFileSync(path.join(repoRoot, 'ui', 'web', 'index.html'), 'utf8')
     .replace(/\r\n/g, '\n');
-  const approvals = html.match(/async function applyDropApprovals\(send, options\) \{[\s\S]*?\n  \}\n/);
-  const pane = html.match(/async function queueWithOverwriteDecision\(endpoint, payload\) \{[\s\S]*?\n  \}\n/);
-  assert.ok(approvals, 'the shared approval loop exists');
-  assert.ok(pane, 'a pane transfer uses the shared approval loop');
+  const adapter = html.match(/async function queueWithOverwriteDecision\(endpoint, payload\) \{[\s\S]*?\n  \}\n/);
+  assert.ok(adapter, 'a pane transfer uses the shared queue approval adapter');
+  assert.match(adapter[0], /SSHBossCore\.queueWithOverwriteDecision/);
   return new Function(
+    'window',
     'apiPost',
     'preferences',
     'confirm',
     't',
-    'SSHBossCore',
-    `${approvals[0]}\n${pane[0]}; return queueWithOverwriteDecision;`,
-  )(apiPost, preferences, confirm, t, { sendAcceptingRisks });
+    `${adapter[0]}; return queueWithOverwriteDecision;`,
+  )({ SSHBossCore: { queueWithOverwriteDecision } }, apiPost, preferences, confirm, t);
 }
+
+test('drop approvals leave retained conflicts for the queue instead of prompting', async () => {
+  let sends = 0;
+  let confirmations = 0;
+  const outcome = {
+    queued: 0,
+    failed: [],
+    result: {
+      pending_conflict_operation: { id: 'queued-drop-1' },
+      ftp_rename_risk: true,
+      conflicts: ['existing.txt'],
+    },
+    payload: {},
+    endpoint: '/api/transfer/drop',
+  };
+  const actual = await applyDropApprovals(async () => {
+    sends += 1;
+    return outcome;
+  }, {
+    confirm: () => { confirmations += 1; return true; },
+    t: message => message,
+  });
+  assert.equal(actual, outcome);
+  assert.equal(sends, 1);
+  assert.equal(confirmations, 0);
+});
 
 test('overwrite confirmation forwards the original WebDAV conflict ETag', async () => {
   const calls = [];
@@ -1042,6 +1946,167 @@ test('the touch shell is mounted from the shared bundle in every host', async ()
   dom.window.close();
 });
 
+function makeNativeDropController(overrides = {}) {
+  return createNativeDropController({
+    transport: () => ({ post: async () => ({ success: true }) }),
+    state: () => ({ focusPane: 'remote', local: { path: '/home/me' }, remote: { path: '/srv/incoming' } }),
+    activeTab: () => ({ connected: true, is_local: false }),
+    tabId: () => 7,
+    devicePixelRatio: () => 1,
+    paneAt: () => null,
+    autoOverwrite: () => false,
+    confirm: () => true,
+    t: message => message,
+    tn: (singular, plural, count, values = {}) => (count === 1 ? singular : plural)
+      .replace(/\{count\}/g, String(count))
+      .replace(/\{reason\}/g, String(values.reason ?? '')),
+    toast: () => {},
+    switchToQueue: () => {},
+    refreshQueue: () => {},
+    refreshPanes: async () => {},
+    ...overrides,
+  });
+}
+
+test('native drop controller sends the selected local paths and refreshes that pane', async () => {
+  const posts = [];
+  const toasts = [];
+  const refreshed = [];
+  let queueRefreshes = 0;
+  const controller = makeNativeDropController({
+    transport: () => ({
+      post: async (endpoint, payload) => {
+        posts.push({ endpoint, payload });
+        return { success: true };
+      },
+    }),
+    activeTab: () => null,
+    toast: (message, isError) => toasts.push({ message, isError }),
+    refreshPanes: async side => refreshed.push(side),
+    refreshQueue: () => { queueRefreshes += 1; },
+  });
+
+  await controller.handle({ side: 'local', paths: ['/tmp/one.txt', '/tmp/two.txt'] });
+  assert.deepEqual(posts, [{
+    endpoint: '/api/local/drop',
+    payload: {
+      name: 'one.txt',
+      relative_path: '',
+      source_path: '/tmp/one.txt',
+      source_paths: ['/tmp/one.txt', '/tmp/two.txt'],
+      directories: [],
+      source_kind: 'file',
+      local_dir: '/home/me',
+    },
+  }]);
+  assert.deepEqual(toasts, [{ message: 'Saved 2 desktop items to local directory.', isError: undefined }]);
+  assert.deepEqual(refreshed, ['local']);
+  assert.equal(queueRefreshes, 0);
+  assert.equal(controller.busy, false);
+});
+
+test('native drop controller leaves remote disconnection and retained conflicts to the right UI', async () => {
+  const calls = [];
+  const toasts = [];
+  let switchedToQueue = 0;
+  let queueRefreshes = 0;
+  let paneRefreshes = 0;
+  let confirms = 0;
+  const disconnected = makeNativeDropController({
+    activeTab: () => null,
+    transport: () => ({ post: async (...args) => { calls.push(args); return { success: true }; } }),
+    toast: (message, isError) => toasts.push({ message, isError }),
+  });
+  await disconnected.handle({ side: 'remote', paths: ['/tmp/file.txt'] });
+  assert.deepEqual(toasts, [{ message: 'Not connected.', isError: true }]);
+  assert.equal(calls.length, 0);
+
+  const queued = makeNativeDropController({
+    transport: () => ({
+      post: async (endpoint, payload) => {
+        calls.push({ endpoint, payload });
+        return {
+          success: false,
+          pending_conflict_operation: { id: 'drop-1' },
+          ftp_rename_risk: true,
+        };
+      },
+    }),
+    confirm: () => { confirms += 1; return true; },
+    toast: (message, isError) => toasts.push({ message, isError }),
+    switchToQueue: () => { switchedToQueue += 1; },
+    refreshQueue: () => { queueRefreshes += 1; },
+    refreshPanes: async () => { paneRefreshes += 1; },
+  });
+  await queued.handle({ side: 'remote', paths: ['/tmp/file.txt'] });
+  assert.equal(calls.length, 1);
+  assert.equal(confirms, 0, 'the queue owns the retained risk/conflict decision');
+  assert.deepEqual(toasts.at(-1), { message: 'Waiting for overwrite decision in the queue.', isError: undefined });
+  assert.equal(switchedToQueue, 1);
+  assert.equal(queueRefreshes, 1);
+  assert.equal(paneRefreshes, 0);
+});
+
+test('native drop controller serializes overlapping path drops', async () => {
+  let resolvePost;
+  const requests = [];
+  const controller = makeNativeDropController({
+    transport: () => ({
+      post: (endpoint, payload) => {
+        requests.push({ endpoint, payload });
+        return new Promise(resolve => { resolvePost = resolve; });
+      },
+    }),
+  });
+  const first = controller.handle({ side: 'local', paths: ['/tmp/first.txt'] });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(controller.busy, true);
+  await controller.handle({ side: 'local', paths: ['/tmp/second.txt'] });
+  assert.equal(requests.length, 1);
+  resolvePost({ success: true });
+  await first;
+  assert.equal(controller.busy, false);
+  assert.equal(requests.length, 1);
+});
+
+test('native drop pane resolution prefers explicit side and scales shell coordinates', () => {
+  const hitTests = [];
+  const hitLocal = position => {
+    hitTests.push(position);
+    return 'local';
+  };
+  assert.equal(resolveNativeDropSide({ side: 'remote', position: { x: 80, y: 40 } }, 'local', 2, hitLocal), 'remote');
+  assert.equal(resolveNativeDropSide({ side: 'local' }, 'remote', 1, hitLocal), 'local');
+  assert.equal(hitTests.length, 0, 'explicit side avoids unnecessary hit testing');
+
+  assert.equal(resolveNativeDropSide(
+    { position: { x: 240, y: 120 } },
+    'remote',
+    2,
+    position => { hitTests.push(position); return 'remote'; },
+  ), 'remote');
+  assert.deepEqual(hitTests, [{ clientX: 120, clientY: 60 }]);
+
+  assert.equal(resolveNativeDropSide(
+    { position: { x: 10, y: 20 } },
+    'local',
+    0,
+    position => { hitTests.push(position); return 'local'; },
+  ), 'local');
+  assert.deepEqual(hitTests.at(-1), { clientX: 10, clientY: 20 }, 'invalid scale defaults to one');
+
+  const beforeInvalid = hitTests.length;
+  assert.equal(resolveNativeDropSide(
+    { position: { x: Number.NaN, y: 10 } },
+    'local',
+    2,
+    hitLocal,
+  ), 'local');
+  assert.equal(hitTests.length, beforeInvalid, 'malformed positions fall back without hit testing');
+  assert.equal(resolveNativeDropSide({ position: { x: 0, y: 0 } }, 'remote', 1, () => null), 'remote');
+  assert.equal(resolveNativeDropSide(null, 'local', 1, hitLocal), 'local');
+});
+
 test('an operating-system drop names paths once and the queue answers once', async () => {
   // The desktop window and the Android share sheet hand over paths; a browser
   // hands over bytes. The request shape is what keeps them one behaviour, so it
@@ -1096,6 +2161,16 @@ test('an operating-system drop names paths once and the queue answers once', asy
   assert.deepEqual(refused.result.conflicts, ['project']);
   assert.equal(refused.failed.length, 2);
   assert.equal(refused.failed[0].error, 'Destination exists');
+  const nativeRefusing = {
+    post: async () => {
+      throw new TransportError('Destination exists', 409, {
+        payload: { success: false, error: 'Destination exists', conflicts: ['project'], conflict_versions: { project: 'v1' } },
+      });
+    },
+  };
+  const nativeRefused = await dropPaths(nativeRefusing, items, { target: 'local', directory: '/home/me' });
+  assert.deepEqual(nativeRefused.result.conflicts, ['project']);
+  assert.deepEqual(nativeRefused.result.conflict_versions, { project: 'v1' });
 
   // An approval is the same request plus one decision, which is what makes a
   // retry safe: nothing else about the drop changes.

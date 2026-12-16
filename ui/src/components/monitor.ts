@@ -42,6 +42,19 @@ function defaultHostConfig(): MonitorHostConfig {
   return { enabled_metrics: [...BUILTIN_METRICS], custom_metrics: [], paused: false };
 }
 
+function cloneMonitorHostConfig(config: MonitorHostConfig): MonitorHostConfig {
+  return {
+    ...config,
+    enabled_metrics: [...config.enabled_metrics],
+    custom_metrics: config.custom_metrics.map(metric => ({ ...metric })),
+    ...(config.resource_alerts ? { resource_alerts: { ...config.resource_alerts } } : {}),
+  };
+}
+
+function cloneMonitorCustomMetric(metric: MonitorCustomMetric): MonitorCustomMetric {
+  return { ...metric };
+}
+
 function defaultDocument(): MonitorSettingsDocument {
   return {
     version: 1,
@@ -978,7 +991,7 @@ export class ServerMonitor {
 
   private openConfig(id: number): void {
     this.configKey = this.hostKey(id);
-    this.configDraft = structuredClone(this.hostConfig(this.configKey));
+    this.configDraft = cloneMonitorHostConfig(this.hostConfig(this.configKey));
     this.configApproved = false;
     this.renderContent();
   }
@@ -1093,7 +1106,7 @@ export class ServerMonitor {
       if (!onceApproval.input.checked) { result.textContent = this.t('Approve this one-time remote command before testing.'); return; }
       const tab = this.selectedHosts.find(id => this.hostKey(id) === this.configKey);
       if (tab === undefined) { result.textContent = this.t('Select a connected server before testing.'); return; }
-      const draft = structuredClone(metric);
+      const draft = cloneMonitorCustomMetric(metric);
       onceApproval.input.checked = false;
       test.disabled = true;
       result.textContent = this.t('Running the command once on the remote server…');

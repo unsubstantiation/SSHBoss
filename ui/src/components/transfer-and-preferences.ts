@@ -369,7 +369,7 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
     btn.type = 'button';
     btn.className = 'btn tiny';
     btn.textContent = t('Apply');
-    btn.onclick = () => applyMatchedTransferPreset();
+    btn.addEventListener('click', () => applyMatchedTransferPreset());
     hint.appendChild(btn);
   }
 

@@ -22,14 +22,28 @@ test('createWorkspacesBookmarksController opens bookmarks, filters rows, and reo
     <input id="bookmarkSearchInput" value="" />
     <div id="bookmarkList"></div>
     <div id="bookmarkStatus"></div>
+    <div id="workspacesModal"></div>
+    <div id="workspaceList"></div>
+    <div id="workspaceStatus"></div>
+    <input id="workspaceCloseExisting" type="checkbox" />
   `);
   const doc = dom.window.document;
   const $ = (id) => doc.getElementById(id);
   const posts = [];
+  const modalActions = [];
+  const localLoads = [];
+  const remoteLoads = [];
+  const promptValues = [];
+  const workspaces = [{ name: 'ops', tab_count: 2, tabs: [{ site: 'prod/web1' }] }];
+  const bookmarks = [
+    { name: 'deploy-dir', path: '/srv/deploy' },
+    { name: 'logs-dir', path: '/var/log' },
+  ];
   const state = {
     local: { path: '/home/tester' },
     remote: { path: '/srv/deploy' },
     workspaces: [],
+    activeTab: null,
   };
   const ctrl = createWorkspacesBookmarksController({
     $,
@@ -38,35 +52,43 @@ test('createWorkspacesBookmarksController opens bookmarks, filters rows, and reo
     tn: (s, p, n) => (n === 1 ? s : p).replace('{count}', String(n)),
     sideLabel: (side) => side,
     state,
-    openModal: () => {},
-    closeModal: () => {},
+    openModal: (id) => { modalActions.push(`open:${id}`); },
+    closeModal: (id) => { modalActions.push(`close:${id}`); },
     toast: () => {},
     errorMessage: (raw, fb) => String(raw || fb),
     refreshStatus: async () => {},
     refreshPanes: async () => {},
     refreshQueue: () => {},
-    loadLocal: async () => {},
-    loadRemote: async () => {},
+    loadLocal: async (path) => { localLoads.push(path); },
+    loadRemote: async (path) => { remoteLoads.push(path); },
     automaticChallenges: [],
     showNextAutomaticChallenge: () => {},
-    apiGet: async () => ({
-      success: true,
-      bookmarks: [
-        { name: 'deploy-dir', path: '/srv/deploy' },
-        { name: 'logs-dir', path: '/var/log' },
-      ],
-    }),
+    apiGet: async (url) => {
+      if (url === '/api/workspaces') return { success: true, file: '/tmp/workspaces.json', workspaces };
+      return { success: true, bookmarks };
+    },
     apiPost: async (url, body) => {
       posts.push([url, body]);
-      return {
-        success: true,
-        bookmarks: [
-          { name: 'logs-dir', path: '/var/log' },
-          { name: 'deploy-dir', path: '/srv/deploy' },
-        ],
-      };
+      if (url === '/api/bookmarks/reorder') {
+        return {
+          success: true,
+          bookmarks: body.direction === 'up' ? bookmarks.slice().reverse() : bookmarks.slice(),
+        };
+      }
+      if (url === '/api/workspaces/open') {
+        return { success: true, active_tab: 9, opened: [{ name: 'web1' }], failed: [] };
+      }
+      return { success: true, bookmarks };
     },
+    promptDialog: () => promptValues.shift() ?? null,
+    confirmDialog: () => true,
   });
+
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const findBookmarkRow = (name) => [...doc.querySelectorAll('#bookmarkList .site-item')]
+    .find((row) => row.textContent.includes(name));
+  const buttonIn = (row, label) => [...row.querySelectorAll('button')]
+    .find((button) => button.textContent === label);
 
   await ctrl.openBookmarks('remote');
   assert.equal(doc.querySelectorAll('#bookmarkList .site-item').length, 2);
@@ -76,16 +98,56 @@ test('createWorkspacesBookmarksController opens bookmarks, filters rows, and reo
   assert.equal(doc.querySelectorAll('#bookmarkList .site-item').length, 1);
 
   doc.getElementById('bookmarkSearchInput').value = '';
-  await ctrl.reorderBookmark('remote', 'logs-dir', 'up');
-  assert.ok(
-    posts.some(
-      ([url, body]) =>
-        url === '/api/bookmarks/reorder' &&
-        body.side === 'remote' &&
-        body.name === 'logs-dir' &&
-        body.direction === 'up',
-    ),
-  );
+  ctrl.filterBookmarksView();
+  const visibleBookmarkButtons = [...doc.querySelectorAll('#bookmarkList button')];
+  assert.ok(visibleBookmarkButtons.length > 0);
+  assert.ok(visibleBookmarkButtons.every((button) => button.onclick === null));
+  const logsRow = findBookmarkRow('logs-dir');
+  buttonIn(logsRow, 'Move up').click();
+  await settle();
+  assert.ok(posts.some(([url, body]) => url === '/api/bookmarks/reorder' &&
+    body.side === 'remote' && body.name === 'logs-dir' && body.direction === 'up'));
+  assert.ok(doc.querySelector('#bookmarkList .site-item').textContent.includes('logs-dir'));
+
+  buttonIn(findBookmarkRow('logs-dir'), 'Move down').click();
+  await settle();
+  assert.ok(posts.some(([url, body]) => url === '/api/bookmarks/reorder' &&
+    body.side === 'remote' && body.name === 'logs-dir' && body.direction === 'down'));
+
+  buttonIn(findBookmarkRow('deploy-dir'), 'Go').click();
+  await settle();
+  assert.deepEqual(remoteLoads, ['/srv/deploy']);
+  assert.ok(modalActions.includes('close:bookmarksModal'));
+
+  promptValues.push('logs-renamed');
+  buttonIn(findBookmarkRow('logs-dir'), 'Rename').click();
+  await settle();
+  assert.ok(posts.some(([url, body]) => url === '/api/bookmarks/save' &&
+    body.side === 'remote' && body.old_name === 'logs-dir' &&
+    body.name === 'logs-renamed' && body.path === '/var/log'));
+  buttonIn(findBookmarkRow('logs-dir'), 'Delete').click();
+  await settle();
+  assert.ok(posts.some(([url, body]) => url === '/api/bookmarks/delete' &&
+    body.side === 'remote' && body.name === 'logs-dir'));
+
+  await ctrl.openWorkspaces();
+  const workspaceRow = doc.querySelector('#workspaceList .site-item');
+  const workspaceButtons = [...workspaceRow.querySelectorAll('button')];
+  assert.deepEqual(workspaceButtons.map((button) => button.textContent), ['Open', 'Rename', 'Delete']);
+  assert.ok(workspaceButtons.every((button) => button.onclick === null));
+  buttonIn(workspaceRow, 'Open').click();
+  await settle();
+  assert.ok(posts.some(([url, body]) => url === '/api/workspaces/open' && body.name === 'ops'));
+  assert.equal(state.activeTab, 9);
+
+  promptValues.push('ops-renamed');
+  buttonIn(doc.querySelector('#workspaceList .site-item'), 'Rename').click();
+  await settle();
+  assert.ok(posts.some(([url, body]) => url === '/api/workspaces/rename' &&
+    body.old_name === 'ops' && body.new_name === 'ops-renamed'));
+  buttonIn(doc.querySelector('#workspaceList .site-item'), 'Delete').click();
+  await settle();
+  assert.ok(posts.some(([url, body]) => url === '/api/workspaces/delete' && body.name === 'ops'));
 });
 
 test('createSessionInterchangeController parses session URLs and manages cached host keys', async () => {
@@ -98,6 +160,8 @@ test('createSessionInterchangeController parses session URLs and manages cached 
   const doc = dom.window.document;
   const $ = (id) => doc.getElementById(id);
   let filled = null;
+  let copiedPin = '';
+  const hostKeyPosts = [];
   const ctrl = createSessionInterchangeController({
     $,
     doc,
@@ -121,23 +185,28 @@ test('createSessionInterchangeController parses session URLs and manages cached 
         return {
           success: true,
           entries: [
-            { host: 'prod.example.com', port: 22, algorithm: 'ssh-ed25519', fingerprint: 'SHA256:abc' },
-            { host: 'stage.example.com', port: 22, algorithm: 'ssh-ed25519', fingerprint: 'SHA256:def' },
+          { host: 'prod.example.com', port: 22, host_port: 'prod.example.com:22', key_type: 'ssh-ed25519', fingerprint: 'SHA256:abc', pin: 'ssh-ed25519 SHA256:abc' },
+          { host: 'stage.example.com', port: 22, host_port: 'stage.example.com:22', key_type: 'ssh-ed25519', fingerprint: 'SHA256:def', pin: 'ssh-ed25519 SHA256:def' },
           ],
         };
       }
       return { success: true };
     },
-    apiPost: async (url) => {
+    apiPost: async (url, body) => {
+      if (url === '/api/hostkeys') hostKeyPosts.push(body);
       if (url === '/api/session/url') {
         return {
           success: true,
           session: { host: '10.0.0.9', port: 2222, username: 'ubuntu', protocol: 'sftp' },
         };
       }
+      if (url === '/api/hostkeys' && body?.action === 'delete') {
+        return { success: true, entries: [] };
+      }
       return { success: true };
     },
-    clipboard: { writeText: async () => {} },
+    confirmDialog: () => true,
+    clipboard: { writeText: async (value) => { copiedPin = value; } },
   });
 
   await ctrl.loadPastedUrlIntoSiteManager();
@@ -149,7 +218,22 @@ test('createSessionInterchangeController parses session URLs and manages cached 
   assert.equal(doc.querySelectorAll('#hostKeysList .site-item').length, 2);
   doc.getElementById('hostKeysSearchInput').value = 'stage';
   ctrl.filterCachedHostKeys();
+  const stageRow = doc.querySelector('#hostKeysList .site-item');
+  assert.ok(stageRow);
   assert.equal(doc.querySelectorAll('#hostKeysList .site-item').length, 1);
+  const [copyButton, deleteButton] = stageRow.querySelectorAll('button');
+  assert.ok(copyButton && deleteButton);
+  assert.equal(copyButton.onclick, null);
+  assert.equal(deleteButton.onclick, null);
+
+  copyButton.click();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(copiedPin, 'ssh-ed25519 SHA256:def');
+
+  deleteButton.click();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(hostKeyPosts, [{ action: 'delete', host_port: 'stage.example.com:22', key_type: 'ssh-ed25519' }]);
+  assert.equal(doc.querySelectorAll('#hostKeysList .site-item').length, 0);
 });
 
 test('createSearchAndKudController submits bounded search parameters and renders match rows', async () => {
@@ -173,36 +257,46 @@ test('createSearchAndKudController submits bounded search parameters and renders
   const doc = dom.window.document;
   const $ = (id) => doc.getElementById(id);
   let postedBody = null;
+  const editorCalls = [];
+  const queuedTransfers = [];
+  const navigatedRemotePaths = [];
+  const renderedPanes = [];
+  const closedModals = [];
+  let copiedPath = '';
+  const state = {
+    focusPane: 'remote',
+    connected: true,
+    local: { path: '/home/tester', selection: new Set() },
+    remote: { path: '/var/www', selection: new Set() },
+  };
   const ctrl = createSearchAndKudController({
     $,
     doc,
     t: (key) => key,
     tn: (s, p, n) => (n === 1 ? s : p).replace('{count}', String(n)),
-    state: {
-      focusPane: 'remote',
-      connected: true,
-      local: { path: '/home/tester', selected: new Set() },
-      remote: { path: '/var/www', selected: new Set() },
-    },
+    state,
     activeTab: () => ({ id: 3, connected: true, is_local: false }),
     tabId: () => 3,
     populateEncodingSelects: () => {},
     selectEncoding: () => 'auto',
     formatBytes: (n) => `${n} B`,
     escapeHtml: (s) => String(s ?? ''),
-    localParentPath: (p) => p,
-    parentPath: (p) => p,
+    localParentPath: (p) => p.slice(0, p.lastIndexOf('/')),
+    parentPath: (p) => p.slice(0, p.lastIndexOf('/')),
     isSafPath: () => false,
     loadLocal: async () => {},
-    loadRemote: async () => {},
-    renderPane: () => {},
-    openEditor: async () => {},
+    loadRemote: async (path) => { navigatedRemotePaths.push(path); },
+    renderPane: (side) => { renderedPanes.push(side); },
+    openEditor: async (...args) => { editorCalls.push(args); },
     transferOptions: () => ({}),
-    queueWithOverwriteDecision: async () => ({ success: true }),
+    queueWithOverwriteDecision: async (...args) => {
+      queuedTransfers.push(args);
+      return { success: true };
+    },
     refreshQueue: () => {},
     switchTab: () => {},
     openModal: () => {},
-    closeModal: () => {},
+    closeModal: (id) => { closedModals.push(id); },
     toast: () => {},
     errorMessage: (raw, fb) => String(raw || fb),
     apiPost: async (url, body) => {
@@ -210,7 +304,7 @@ test('createSearchAndKudController submits bounded search parameters and renders
         postedBody = body;
         return {
           success: true,
-          matches: [{ path: '/var/www/nginx.conf', size: 128, line: 4, preview: 'listen 443 ssl;' }],
+          matches: [{ name: 'nginx.conf', path: '/var/www/nginx.conf', size: 128, line: 4, snippet: 'listen 443 ssl;' }],
           scanned: 12,
           skipped: 0,
           bytes_scanned: 1024,
@@ -219,7 +313,7 @@ test('createSearchAndKudController submits bounded search parameters and renders
       }
       return { success: true };
     },
-    clipboard: { writeText: async () => {} },
+    clipboard: { writeText: async (value) => { copiedPath = value; } },
   });
 
   await ctrl.runSearch();
@@ -227,6 +321,45 @@ test('createSearchAndKudController submits bounded search parameters and renders
   assert.equal(postedBody.pattern, '*.conf');
   assert.equal(postedBody.case_sensitive, true);
   assert.equal(doc.querySelectorAll('#searchResults .plan-item').length, 1);
+
+  const row = doc.querySelector('#searchResults .plan-item');
+  const buttons = [...row.querySelectorAll('button')];
+  assert.deepEqual(buttons.map((button) => button.textContent), ['Go', 'View', 'Edit', 'Download', 'Copy path']);
+  assert.equal(row.ondblclick, null);
+  assert.ok(buttons.every((button) => button.onclick === null));
+  const click = (label) => buttons.find((button) => button.textContent === label).click();
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  click('View');
+  await settle();
+  assert.deepEqual(editorCalls[0], ['/var/www/nginx.conf', 'remote', true, 'auto', 4]);
+  click('Edit');
+  await settle();
+  assert.deepEqual(editorCalls[1], ['/var/www/nginx.conf', 'remote', false, 'auto', 4]);
+
+  click('Download');
+  await settle();
+  assert.equal(queuedTransfers[0][0], '/api/transfer/download');
+  assert.deepEqual(queuedTransfers[0][1], {
+    tab: 3,
+    names: ['nginx.conf'],
+    local_dir: '/home/tester',
+    remote_dir: '/var/www',
+  });
+
+  click('Copy path');
+  await settle();
+  assert.equal(copiedPath, '/var/www/nginx.conf');
+
+  click('Go');
+  await settle();
+  assert.deepEqual(navigatedRemotePaths, ['/var/www']);
+  assert.deepEqual(renderedPanes, ['remote']);
+  assert.ok(state.remote.selection.has('nginx.conf'));
+  row.dispatchEvent(new dom.window.MouseEvent('dblclick', { bubbles: true }));
+  await settle();
+  assert.deepEqual(navigatedRemotePaths, ['/var/www', '/var/www']);
+  assert.deepEqual(closedModals, ['searchModal', 'searchModal', 'searchModal', 'searchModal']);
 });
 
 test('createCustomCommandsController renders templates and posts explicit confirmation on run', async () => {
@@ -290,8 +423,19 @@ test('createCustomCommandsController renders templates and posts explicit confir
   });
 
   await ctrl.openCustomCommands();
-  ctrl.selectCustomCommand(0);
+  const row = doc.querySelector('#customCommandsList .custom-command');
+  assert.ok(row);
+  assert.equal(row.onclick, null);
+  assert.equal(row.onkeydown, null);
+  row.click();
   assert.equal(doc.getElementById('customCmdName').value, 'Checksum');
+  for (const key of ['Enter', ' ']) {
+    doc.getElementById('customCmdName').value = '';
+    const event = new dom.window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+    row.dispatchEvent(event);
+    assert.equal(event.defaultPrevented, true, `${key} activation prevents page scrolling/submission`);
+    assert.equal(doc.getElementById('customCmdName').value, 'Checksum');
+  }
   await ctrl.runCustomCommand();
   assert.equal(confirmCount, 1);
   assert.ok(posts.some(([, body]) => body?.action === 'run' && body?.name === 'Checksum'));
@@ -365,7 +509,10 @@ test('createSynchronizationController toggles child/ancestor exclusions and queu
 
   ctrl.openSynchronize();
   await ctrl.previewSynchronization();
-  ctrl.toggleSyncPreviewItem('sub', false);
+  const parentCheckbox = doc.querySelector('#syncPreview .sync-item-check');
+  assert.ok(parentCheckbox);
+  parentCheckbox.checked = false;
+  parentCheckbox.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
   assert.ok(state.syncExcludedPaths.has('sub'));
   assert.ok(state.syncExcludedPaths.has('sub/a.txt'));
   await ctrl.runSynchronization();
@@ -448,6 +595,20 @@ test('createEditorModalController opens remote file, tracks dirty flag, and save
   });
 
   await ctrl.editSelected('remote');
+  const eol = $('editorEol');
+  const bom = $('editorBom');
+  eol.value = 'crlf';
+  eol.dispatchEvent(new dom.window.Event('change', {bubbles: true}));
+  assert.equal(state.editor.dirty, true, 'changing line endings marks the document dirty');
+  eol.value = 'lf';
+  eol.dispatchEvent(new dom.window.Event('change', {bubbles: true}));
+  assert.equal(state.editor.dirty, false, 'restoring the original line endings clears the dirty flag');
+  bom.checked = true;
+  bom.dispatchEvent(new dom.window.Event('change', {bubbles: true}));
+  assert.equal(state.editor.dirty, true, 'changing BOM marks the document dirty');
+  bom.checked = false;
+  bom.dispatchEvent(new dom.window.Event('change', {bubbles: true}));
+  assert.equal(state.editor.dirty, false, 'restoring the original BOM state clears the dirty flag');
   ctrl.setEditorValue('port=9090\n');
   ctrl.markDirty();
   assert.equal(state.editor.dirty, true);
@@ -455,6 +616,11 @@ test('createEditorModalController opens remote file, tracks dirty flag, and save
   assert.equal(savedPayload.content, 'port=9090\n');
   assert.equal(savedPayload.base_etag, '"v1"');
   await ctrl.closeEditor();
+  ctrl.disposeEditorFormatChangeListener();
+  ctrl.disposeEditorFormatChangeListener();
+  eol.value = 'crlf';
+  eol.dispatchEvent(new dom.window.Event('change', {bubbles: true}));
+  assert.equal(state.editor.dirty, false, 'disposed format listeners no longer mark the document dirty');
 });
 
 test('createRemoteDesktopController and createVaultAndBackupController validate inputs and round-trip binary base64', async () => {
