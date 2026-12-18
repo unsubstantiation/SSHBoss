@@ -1535,7 +1535,7 @@ fn verifyNavigationGuard(
 }
 
 pub(super) fn run_fixture_initial(cdp: &mut CdpSession, ctx: &PhaseContext<'_>) -> Result<Value, String> {
-    let caps = cdp.evaluate("window.SSHBossCore.hostCapabilities({ host: window })")?;
+    let caps = cdp.evaluate("window.SSHBossCore.loadHostCapabilities(apiGet)")?;
     for bridge in [
         "safTrees",
         "shareIntents",
