@@ -463,6 +463,23 @@ fn test_the_pull_request_lane_checks_the_gui_crate_for_the_android_target() {
 }
 
 #[test]
+fn test_single_test_guards_have_exact_filters() {
+    for path in workflow_files(&repo_root()) {
+        let text = sshboss_xtask::read_text_lf(&path).unwrap();
+        for (index, line) in text.lines().enumerate() {
+            if line.contains("run-cargo-ci --require-one-test") {
+                assert!(
+                    line.contains("--exact"),
+                    "{}:{} uses the single-test guard without an exact filter",
+                    path.display(),
+                    index + 1
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn test_only_one_workflow_runs_on_pull_requests() {
     let mut allowed = Vec::new();
     for path in workflow_files(&repo_root()) {

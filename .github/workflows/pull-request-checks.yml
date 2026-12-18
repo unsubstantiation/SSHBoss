@@ -115,11 +115,13 @@ jobs:
           # explicitly exercise concurrent writers, lease churn, lock
           # contention, or parallel lock cycles; rerunning every deterministic
           # engine unit test ten times added time without increasing race coverage.
+          # These substring filters each select multiple tests, so the wrapper's
+          # single-exact-test guard must not be used here.
           for attempt in {1..10}; do
             echo "Engine concurrency stress run $attempt of 10"
-            ./target/debug/sshboss-xtask run-cargo-ci --require-one-test cargo test --locked -p sshboss-engine --lib concurrent -- --nocapture
-            ./target/debug/sshboss-xtask run-cargo-ci --require-one-test cargo test --locked -p sshboss-engine --lib contention -- --nocapture
-            ./target/debug/sshboss-xtask run-cargo-ci --require-one-test cargo test --locked -p sshboss-engine --lib many_parallel_cycles -- --nocapture
+            ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked -p sshboss-engine --lib concurrent -- --nocapture
+            ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked -p sshboss-engine --lib contention -- --nocapture
+            ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked -p sshboss-engine --lib many_parallel_cycles -- --nocapture
           done
 
       - name: Check repository gates
