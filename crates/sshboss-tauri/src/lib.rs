@@ -223,8 +223,8 @@ fn host_capabilities_for(
 }
 
 fn is_host_capabilities_request(envelope: &ApiEnvelope) -> bool {
-    envelope.method.eq_ignore_ascii_case("GET")
-        && envelope.path.split('?').next() == Some("/api/host/capabilities")
+    let (method, path) = ("GET", "/api/host/capabilities");
+    envelope.method.eq_ignore_ascii_case(method) && envelope.path.split('?').next() == Some(path)
 }
 
 // Kept separate so the failure/retry contract is testable without Android.

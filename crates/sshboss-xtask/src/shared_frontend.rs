@@ -211,7 +211,11 @@ pub fn check_all(root: &Path) -> Result<(), String> {
     let index_text = crate::read_text_lf(&page_path)
         .map_err(|e| format!("{}: {e}", page_path.display()))?;
     let ui_sources = collect_ui_ts_sources(root)?;
-    let service = collect_service_sources(root)?;
+    let mut service = collect_service_sources(root)?;
+    // Tauri intercepts host requests before dispatch to the shared service.
+    let host = crate::read_text_lf(root.join("crates/sshboss-tauri/src/lib.rs"))
+        .map_err(|e| format!("reading Tauri host routes: {e}"))?;
+    service.push_str(host.split("#[cfg(test)]\nmod tests").next().unwrap_or_default());
 
     let mut combined_page = index_text.clone();
     for (_, ts_text) in &ui_sources {
