@@ -1471,28 +1471,40 @@ mod win_imp {
     pub(super) fn windows_uia_replace_backup_categories(hwnd: isize) -> Result<usize, String> {
         let session = UiaSession::new()?;
         let root = session.element_from_handle(hwnd)?;
-        let elements = session.find_all(&root, TREE_SCOPE_DESCENDANTS)?;
         let mut names = Vec::new();
         windows_activate_window(hwnd);
-        for item in elements {
-            if elem_control_type(&item).ok().as_deref() != Some("ComboBox") { continue; }
-            let name = elem_name(&item).unwrap_or_default();
-            if !name.starts_with("Category action: ") { continue; }
-            // IUIAutomationElement::SetFocus is the first method after IUnknown.
-            let hr = unsafe {
-                let f: unsafe extern "system" fn(*mut c_void) -> i32 =
-                    std::mem::transmute(item.method_ptr(3));
-                f(item.as_ptr())
-            };
-            if hr < 0 { return Err(format!("Cannot focus {name}: 0x{:08x}", hr as u32)); }
-            thread::sleep(Duration::from_millis(100));
-            // HTML select options are Choose, Skip, Merge, Replace (then an
-            // optional order choice). Home makes the operation deterministic.
-            for key in [0x24, 0x28, 0x28, 0x28] {
-                send_inputs(&vk_down_up(key))?;
-                thread::sleep(Duration::from_millis(40));
+        // WebView2 can expose more controls as focus scrolls the review.
+        // Refresh the tree instead of relying on the initial viewport.
+        loop {
+            let before = names.len();
+            for item in session.find_all(&root, TREE_SCOPE_DESCENDANTS)? {
+                if elem_control_type(&item).ok().as_deref() != Some("ComboBox") { continue; }
+                let name = elem_name(&item).unwrap_or_default();
+                if !name.starts_with("Category action: ") || names.contains(&name) { continue; }
+                for attempt in 0..3 {
+                    // IUIAutomationElement::SetFocus follows IUnknown.
+                    let hr = unsafe {
+                        let f: unsafe extern "system" fn(*mut c_void) -> i32 =
+                            std::mem::transmute(item.method_ptr(3));
+                        f(item.as_ptr())
+                    };
+                    if hr < 0 { return Err(format!("Cannot focus {name}: 0x{:08x}", hr as u32)); }
+                    thread::sleep(Duration::from_millis(200));
+                    // Select Replace by its unique initial in the English smoke UI.
+                    send_inputs(&vk_down_up(0x52))?;
+                    thread::sleep(Duration::from_millis(150));
+                    match element_value(&item)? {
+                        Some(value) if value == "Replace entire category" => break,
+                        None => break, // Some providers expose only SelectionPattern.
+                        Some(value) if attempt == 2 => {
+                            return Err(format!("{name} stayed at {value:?} instead of Replace"));
+                        }
+                        _ => thread::sleep(Duration::from_millis(800)),
+                    }
+                }
+                names.push(name);
             }
-            names.push(name);
+            if names.len() == before { break; }
         }
         if !names.iter().any(|name| name == "Category action: sessions") {
             return Err(format!("Backup review has no sessions category: {names:?}"));
@@ -1507,8 +1519,12 @@ mod win_imp {
         let session = UiaSession::new()?;
         let item = find_matching_descendant(&session, hwnd, name, "Edit")?
             .ok_or_else(|| format!("Control {name} (Edit) not found"))?;
+        element_value(&item)
+    }
+
+    fn element_value(item: &ComPtr) -> Result<Option<String>, String> {
         let Some(val_pat) =
-            elem_pattern(&item, UIA_VALUE_PATTERN_ID, &IID_IUIAUTOMATION_VALUE_PATTERN)
+            elem_pattern(item, UIA_VALUE_PATTERN_ID, &IID_IUIAUTOMATION_VALUE_PATTERN)
         else {
             return Ok(None);
         };

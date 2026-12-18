@@ -473,7 +473,7 @@ mod tests {
     }
 
     #[test]
-    fn test_every_inline_handler_names_a_function_the_page_defines() {
+    fn test_page_actions_have_handlers() {
         let root = repo_root();
         let index_html = crate::read_text_lf(root.join("ui/web/index.html")).unwrap();
         let ui_sources = collect_ui_ts_sources(&root).unwrap();
@@ -487,10 +487,17 @@ mod tests {
             "inline handlers name nothing: {}",
             missing.join(", ")
         );
-        assert!(
-            handler_names(&index_html).len() > 100,
-            "the page's inline handlers are no longer being found"
-        );
+        // The page now delegates events through named action maps.
+        let actions = Regex::new(r#"data-(?:click|change|input)-action="([^"]+)""#).unwrap();
+        let keys = Regex::new(r"'([^'\n]+)'\s*:").unwrap();
+        let registered: BTreeSet<_> = keys.captures_iter(&index_html)
+            .map(|m| m[1].to_owned()).collect();
+        let used: BTreeSet<_> = actions.captures_iter(&index_html)
+            .map(|m| m[1].to_owned()).collect();
+        assert!(used.len() > 100, "delegated actions are no longer being found");
+        for action in used {
+            assert!(registered.contains(&action), "unregistered action: {action}");
+        }
     }
 
     #[test]
