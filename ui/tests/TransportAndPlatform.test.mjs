@@ -1427,9 +1427,13 @@ test('the page gates each Android-only bridge on the capability it needs', async
 
   // Folder grants, share hand-offs and the foreground service each read the
   // capability that names them, so a host without the bridge never calls it.
-  const canGrant = html.match(/const canGrantFolders = \(\) => Boolean\([\s\S]*?\);/);
-  assert.ok(canGrant, 'the SAF control is gated');
-  assert.match(canGrant[0], /safTrees/);
+  const canGrantStart = html.indexOf('const canGrantFolders = () =>');
+  const canGrantEnd = html.indexOf('\n\n  function initLocalRootSwitcher', canGrantStart);
+  assert.ok(canGrantStart >= 0 && canGrantEnd > canGrantStart, 'the SAF control is gated');
+  const canGrant = html.slice(canGrantStart, canGrantEnd);
+  assert.match(canGrant, /hostCaps\(\)/);
+  assert.match(canGrant, /requestAndroidFolder/);
+  assert.match(canGrant, /safTrees/);
 
   const { createPropertiesAndRemoteOpsController } = await import('../dist/sshboss-core.mjs');
   let consumed = false;

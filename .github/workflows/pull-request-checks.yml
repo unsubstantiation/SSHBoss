@@ -329,8 +329,8 @@ jobs:
         run: |
           set -euo pipefail
           npm ci --prefix ui --no-audit --no-fund
-          # UI tests run in the Android emulator lane; this lane only needs the
-          # generated dist files embedded by the Android-target cargo check.
+          # The workspace and Android build lanes run the UI tests; this lane
+          # only needs the generated dist files embedded by the Android target.
           cargo xtask run-cargo-ci npm --prefix ui run build
 
       - name: Check the GUI crate for the Android target

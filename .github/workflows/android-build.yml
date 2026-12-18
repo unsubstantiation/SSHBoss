@@ -100,37 +100,6 @@ jobs:
       - name: Verify generated Android toolchain versions
         run: bash .github/scripts/check-android-toolchain.sh
 
-  host-tests:
-    name: Android host Rust suites
-    if: github.ref == 'refs/heads/master'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: dtolnay/rust-toolchain@1.100.1
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: android-host-tests
-          cache-on-failure: true
-
-      - name: Exercise the Rust workspace test suites
-        run: |
-          set -euo pipefail
-          cargo build -q --locked -p sshboss-xtask
-          ./target/debug/sshboss-xtask run-cargo-ci cargo test -p sshboss-i18n -p sshboss-xtask -p sshboss-platform -p sshboss-terminal -p sshboss-proto -p sshboss-engine -p sshboss-service -- --nocapture --skip live_
-
-      # The one live case this host can run for the SCP row: the host step
-      # above skips every live_ case, so the row cited no Android evidence
-      # for the recursive tree streams (audit 32e1974, N5). `SftpTestServer`
-      # in `sshboss-test-support` execs the real OpenSSH scp on this host.
-      # --require-one-test fails the step when the filter names nothing.
-      - name: Run the live SCP tree case against the real scp on this host
-        env:
-          SSHBOSS_LIVE_SCP: "1"
-        run: ./target/debug/sshboss-xtask run-cargo-ci --require-one-test cargo test -p sshboss-service --lib tests::live_scp_recursive_streams_carry_trees_between_the_real_openssh_scp -- --exact --nocapture
-
   # The Linux host workspace suite (including the live SCP case) runs in the
   # Debian workflow on the same master push. Keep this workflow focused on
   # Android-specific arm64 packaging and target compilation.
