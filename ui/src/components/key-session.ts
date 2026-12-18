@@ -1,3 +1,4 @@
+import { isValidBackupPassword } from '../platform/backup-password.js';
 import { createPortableBackupImport } from './portable-backup-import.js';
 import {
   hostDocument,
@@ -224,7 +225,7 @@ export function createKeySessionController(deps: KeySessionDeps): KeySessionCont
 
   async function exportKeySession(): Promise<void> {
     const password = $('keyExportPassword').value;
-    if (Array.from(password).length < 8 || password.length > 1024) {
+    if (!isValidBackupPassword(password)) {
       $('keyExportStatus').textContent = t('Password must be at least 8 characters and at most 1024 UTF-16 units.');
       return;
     }
@@ -304,7 +305,7 @@ export function createKeySessionController(deps: KeySessionDeps): KeySessionCont
     importReview?.clear();
     $('keyImportStatus').textContent = t('Reading...');
     try {
-      if (Array.from(password).length < 8 || password.length > 1024) {
+      if (!isValidBackupPassword(password)) {
         throw new Error(t('Password must be at least 8 characters and at most 1024 UTF-16 units.'));
       }
       const { bytes, base64 } = await readKeyImportBackup();

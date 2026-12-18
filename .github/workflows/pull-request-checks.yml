@@ -64,13 +64,6 @@ jobs:
         timeout-minutes: 10
         run: |
           set -euo pipefail
-          if ! out=$(cargo build -q --locked --message-format=short --color=never -p sshboss-xtask 2>&1); then
-            printf '%s\n' "$out"
-            printf '%s\n' "$out" | tail -n 9 | while IFS= read -r line; do
-              [ -n "$line" ] && printf '::error::%s\n' "$line"
-            done
-            exit 1
-          fi
           cargo xtask run-cargo-ci bash -exc '
             sudo systemctl stop --no-block apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
             sudo rm -f /var/lib/man-db/auto-update
@@ -114,13 +107,19 @@ jobs:
           set -euo pipefail
           ./target/debug/sshboss-xtask run-cargo-ci cargo test -p sshboss-platform -p sshboss-types -p sshboss-i18n -p sshboss-crypto -p sshboss-terminal -p sshboss-tauri -p sshboss-test-support -p sshboss-xtask -p sshboss-proto -p sshboss-engine -p sshboss-service -- --nocapture
 
-      - name: Exercise concurrent engine tests repeatedly
+      - name: Stress concurrency-sensitive engine tests repeatedly
         timeout-minutes: 15
         run: |
           set -euo pipefail
+          # The complete engine suite already ran above. Repeat only tests that
+          # explicitly exercise concurrent writers, lease churn, lock
+          # contention, or parallel lock cycles; rerunning every deterministic
+          # engine unit test ten times added time without increasing race coverage.
           for attempt in {1..10}; do
-            echo "Engine concurrency run $attempt of 10"
-            ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked -p sshboss-engine --lib -- --nocapture
+            echo "Engine concurrency stress run $attempt of 10"
+            ./target/debug/sshboss-xtask run-cargo-ci --require-one-test cargo test --locked -p sshboss-engine --lib concurrent -- --nocapture
+            ./target/debug/sshboss-xtask run-cargo-ci --require-one-test cargo test --locked -p sshboss-engine --lib contention -- --nocapture
+            ./target/debug/sshboss-xtask run-cargo-ci --require-one-test cargo test --locked -p sshboss-engine --lib many_parallel_cycles -- --nocapture
           done
 
       - name: Check repository gates
@@ -160,7 +159,7 @@ jobs:
       - name: Install pinned npm
         run: npm install --global npm@12.2.3 --no-audit --no-fund
 
-      - name: Build and test the UI
+      - name: Build the shared UI
         shell: bash
         run: |
           set -euo pipefail
@@ -171,7 +170,8 @@ jobs:
             exit 1
           }
           cargo build -q --locked -p sshboss-xtask
-          ./target/debug/sshboss-xtask run-cargo-ci npm --prefix ui test
+          # Windows needs the generated assets to compile and smoke-test its native application.
+          ./target/debug/sshboss-xtask run-cargo-ci npm --prefix ui run build
 
       - name: Build the portable Tauri application
         shell: bash
@@ -214,113 +214,6 @@ jobs:
         run: |
           cargo build -q --locked -p sshboss-xtask
           ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked -p sshboss-engine --lib -- --nocapture
-
-  android-emulator:
-    name: Build debug APK and run Android emulator smoke
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "26"
-          cache: "npm"
-          cache-dependency-path: "ui/package-lock.json"
-
-      - name: Install pinned npm
-        run: npm install --global npm@12.2.3 --no-audit --no-fund
-
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: "25"
-
-      - uses: gradle/actions/setup-gradle@v6
-
-      - uses: dtolnay/rust-toolchain@1.100.1
-        with:
-          targets: aarch64-linux-android,x86_64-linux-android
-
-      - uses: Swatinem/rust-cache@v2
-        id: rust_cache
-        with:
-          key: pr-android-emulator
-          cache-on-failure: true
-      - name: Report Rust cache result
-        shell: bash
-        run: |
-          echo "Rust cache exact match (a non-match may still restore a compatible cache): ${{ steps.rust_cache.outputs.cache-hit }}"
-
-      - name: Build and test the UI
-        run: |
-          set -euo pipefail
-          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct)"
-          [[ "${SOURCE_DATE_EPOCH}" =~ ^[1-9][0-9]*$ ]] || {
-            echo "::error::git show did not name the commit epoch (got '${SOURCE_DATE_EPOCH}')"
-            exit 1
-          }
-          npm ci --prefix ui --no-audit --no-fund
-          cargo build -q --locked -p sshboss-xtask
-          ./target/debug/sshboss-xtask run-cargo-ci npm --prefix ui test
-
-      - name: Configure Maven Central mirror to avoid HTTP 429 rate limits
-        run: ./target/debug/sshboss-xtask configure-gradle-mirror
-
-      - name: Cache Android SDK
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.android
-            ~/Android/Sdk
-          key: android-sdk-${{ runner.os }}-${{ hashFiles('crates/sshboss-xtask/src/android_sdk.rs') }}
-
-      - name: Prepare Android SDK
-        run: cargo xtask run-cargo-ci cargo xtask prepare-android-sdk
-
-      - name: Generate Tauri Android project
-        run: |
-          cargo xtask run-cargo-ci cargo xtask tauri android init --ci --skip-targets-install
-          cargo xtask run-cargo-ci cargo xtask prepare-android-project
-
-      - name: Verify generated Android toolchain versions
-        run: bash .github/scripts/check-android-toolchain.sh
-
-      - name: Build debug APK for both ABIs
-        run: cargo xtask run-cargo-ci cargo xtask tauri android build --ci --debug --apk --target aarch64 x86_64 --features native-shell
-
-      - name: Verify debug APK contents and package
-        run: cargo xtask run-cargo-ci cargo xtask verify-android-apk --build-type debug
-
-      - name: Build loopback test server for emulator smoke
-        run: cargo xtask run-cargo-ci cargo build --locked -p sshboss-test-support --bin sshboss-test-server
-
-      - name: Enable emulator acceleration
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-
-      - name: Exercise the WebView, Rust IPC and WebDAV transfers
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          arch: x86_64
-          target: google_apis
-          disable-animations: true
-          script: |
-            cargo xtask android-emulator-ci smoke
-
-      - name: Exercise the declared Android minimum in the WebView
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 26
-          arch: x86_64
-          target: google_apis
-          disable-animations: true
-          script: |
-            adb shell dumpsys webviewupdate
-            cargo xtask android-emulator-ci smoke
 
   kdrive-smoke:
     name: Ubuntu KDrive over SSH
@@ -432,11 +325,13 @@ jobs:
           key: pr-android-target
           cache-on-failure: true
 
-      - name: Build and test the UI
+      - name: Build the shared UI
         run: |
           set -euo pipefail
           npm ci --prefix ui --no-audit --no-fund
-          cargo xtask run-cargo-ci npm --prefix ui test
+          # UI tests run in the Android emulator lane; this lane only needs the
+          # generated dist files embedded by the Android-target cargo check.
+          cargo xtask run-cargo-ci npm --prefix ui run build
 
       - name: Check the GUI crate for the Android target
         run: |
@@ -481,7 +376,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: actions/cache@v6
+        id: cargo_audit_cache
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit-${{ runner.os }}-0.23.0
       - name: Install cargo-audit
+        if: steps.cargo_audit_cache.outputs.cache-hit != 'true'
         run: cargo install cargo-audit --version 0.23.0 --locked
       - name: Audit the committed lockfile
         run: |

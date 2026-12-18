@@ -174,13 +174,13 @@ Android SDK platform 36/build-tools 36.0.0, and the Android NDK. Set `ANDROID_HO
 NDK directories. From the repository root:
 
 ```sh
-rustup target add aarch64-linux-android x86_64-linux-android
+rustup target add aarch64-linux-android
 npm ci --prefix ui
 npm run build --prefix ui
 cargo xtask tauri android init --ci --skip-targets-install
 cargo xtask prepare-android-project
 cargo xtask android-release-signing     # reads the signing environment above
-cargo xtask tauri android build --ci --apk --target aarch64 x86_64 --features native-shell
+cargo xtask tauri android build --ci --apk --target aarch64 --features native-shell
 cargo xtask verify-android-apk --build-type release
 ```
 
@@ -195,44 +195,16 @@ to 36 until API 37 is available and tested; keep the SDK and JDK in sync when
 upgrading the CLI. It also pins the Gradle distribution SHA-256 and rejects
 unexpected wrapper URLs or checksums. Gradle verifies the distribution on first
 download; this does not re-verify an already cached distribution.
-The signed APK is the `universal` flavor Tauri's Gradle
-plugin defines for the requested ABIs:
+The signed APK is built for the required `arm64-v8a` ABI only. Tauri's Gradle
+plugin names the output flavor `universal` even when one ABI is requested:
 `crates/sshboss-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk`.
 
-Adding `--debug` to the build command instead produces the debuggable APK the
-emulator smoke test runs against, signed with the development key:
-
-```sh
-cargo xtask tauri android build --ci --debug --apk --target aarch64 x86_64 --features native-shell
-```
-
 The Android GitHub Actions workflow runs on every push to `master` - and by
-hand, from the Actions tab or `gh workflow run "Android build" --ref <branch>`,
-which is how a branch is built before it is merged - and builds, verifies and
-uploads the verified signed APK as an unarchived artifact named
-`sshboss-android-YY-MM-DD-HH.apk`, and creates no release;
-releases are managed by hand. It then builds an x86-64 debug APK, exercises
-the WebView, Rust IPC and WebDAV transfers on an emulator through the debug
-build's DevTools endpoint, and finally installs the release APK itself with
-`cargo xtask android-release-launch-check`, which proves it starts, keeps running,
-is not debuggable and installs under the configured application ID - and that
-the running release exposes no `webview_devtools_remote` inspection socket and
-owns no listening TCP socket, loopback or routable, while it is idle. It does
-not create an AAB.
-
-A third job, `user-build`, runs that same check on a different image and rebuilds
-nothing. Every verdict above comes from a `google_apis` emulator, whose
-`ro.debuggable` is 1, and on such an image a process that hosts a WebView is
-given a DevTools socket whether its own code asked for one or not - which is why
-the check reports a foreign row instead of charging it to the build.
-`user-build` boots a `google_apis_playstore` image, where `ro.debuggable` is 0,
-downloads the APK the signed job uploaded (named for the file itself, because
-`archive: false` makes the file's name the artifact's) and drives it through
-`cargo xtask android-release-launch-check`, reporting the APK's digest first so the
-verdict is tied to that build rather than to a second one that could differ. It
-needs no secrets and no `environment`, because it signs nothing, and it leaves
-the signed job's image alone: the WebView, Rust IPC, WebDAV and backup suites'
-evidence comes from that one.
+hand, from the Actions tab or `gh workflow run "Android build" --ref <branch>`.
+It builds, verifies and uploads the signed APK as an unarchived artifact named
+`sshboss-android-YY-MM-DD-HH.apk`; releases are managed by hand. CI no longer
+builds x86_64 debug APKs or runs Android emulator tests. It does not create an
+AAB. Android runtime behavior must be verified on physical arm64 devices.
 
 ### What a granted folder is not
 

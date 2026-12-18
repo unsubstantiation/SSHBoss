@@ -848,7 +848,7 @@ export class ServerMonitor {
     const snap = sample.status === 'ok' ? sample.snapshot : null;
     const valid = (value: number | null | undefined): number | null => typeof value === 'number' && Number.isFinite(value) ? value : null;
     const series = this.history.get(sample.tab) ?? [];
-    const previous = series.at(-1);
+    const previous = series[series.length - 1];
     if (previous && now - previous.time > Math.max(2 * (this.interval + this.timeout) * 1000, 10_000)) {
       series.push({ time: previous.time + 1, cpu: null, mem: null, disk: null });
     }

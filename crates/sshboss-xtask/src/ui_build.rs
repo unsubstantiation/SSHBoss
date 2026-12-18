@@ -247,11 +247,15 @@ pub fn assemble_dist_html(
     let stamp_json = serde_json::to_string(build_stamp)
         .map_err(|e| format!("failed to encode build stamp: {e}"))?;
     let build_version_line = format!("window.SSHBossBuildVersion = {stamp_json};");
+    // Chromium 69 (Android API 26's WebView) predates the globalThis binding.
+    // esbuild lowers syntax, not built-in globals, so provide it before any
+    // bundled module evaluates default parameters that reference globalThis.
+    let global_this_compat = r#"if (typeof globalThis === "undefined") Object.defineProperty(window, "globalThis", { value: window, writable: true, configurable: true });"#;
 
     let dist_html = normalized.replacen(
         PAGE_SCRIPT_ANCHOR,
         &format!(
-            "  <script>\n{build_version_line}\n{iife_code}\n{editor_iife_code}</script>\n<script>\n  // Catalog data is generated"
+            "  <script>\n{global_this_compat}\n{build_version_line}\n{iife_code}\n{editor_iife_code}</script>\n<script>\n  // Catalog data is generated"
         ),
         1,
     );
@@ -378,8 +382,10 @@ fn run_esbuild(ui_root: &Path, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-// Kept in sync with ui/tsconfig.json; esbuild does not polyfill runtime APIs.
-const UI_JS_TARGET: &str = "es2025";
+// Android API 26's bundled WebView is Chromium 69; lower all three browser
+// bundles to its syntax level. TypeScript's `target` remains modern for type
+// checking only (`noEmit`), and esbuild handles syntax lowering (not API polyfills).
+const UI_JS_TARGET: &str = "chrome69";
 
 pub fn run_ui_build(root: &Path) -> Result<(), String> {
     let configured_epoch = std::env::var("SOURCE_DATE_EPOCH").ok();
@@ -542,13 +548,16 @@ mod tests {
     }
 
     #[test]
-    fn javascript_target_matches_typescript_configuration() {
+    fn javascript_target_supports_the_minimum_android_webview() {
         let config = std::fs::read_to_string(repo_root().join("ui/tsconfig.json")).unwrap();
         let config: serde_json::Value = serde_json::from_str(&config).unwrap();
         let options = &config["compilerOptions"];
-        assert_eq!(options["target"].as_str().unwrap().to_ascii_lowercase(), UI_JS_TARGET);
+        assert_eq!(UI_JS_TARGET, "chrome69");
+        // TypeScript runs with noEmit; its modern target/lib govern source
+        // checking, while esbuild lowers emitted browser code to Chrome 69.
+        assert_eq!(options["target"].as_str(), Some("ES2025"));
         assert!(options["lib"].as_array().unwrap().iter().any(|lib| {
-            lib.as_str().is_some_and(|name| name.eq_ignore_ascii_case(UI_JS_TARGET))
+            lib.as_str().is_some_and(|name| name.eq_ignore_ascii_case("ES2025"))
         }));
     }
 
@@ -580,6 +589,10 @@ mod tests {
         .expect("real source page must assemble");
 
         assert!(assembled.contains("window.SSHBossBuildVersion = \"26-12-06-00\";"));
+        assert!(
+            assembled.find("Object.defineProperty(window, \"globalThis\"").unwrap()
+                < assembled.find("window.SSHBossCore = {};").unwrap()
+        );
         assert!(assembled.contains("window.SSHBossCore = {};"));
         assert!(assembled.contains("window.SSHBossEditor = {};"));
         assert!(assembled.contains("\"Site Manager\""));

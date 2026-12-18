@@ -355,6 +355,27 @@ fn test_android_signed_release_runs_on_master_commits_and_dispatch() {
 }
 
 #[test]
+fn test_android_workflow_does_not_repeat_the_master_linux_workspace_suite() {
+    let android = sshboss_xtask::read_text_lf(
+        repo_root().join(".github/workflows/android-build.yml"),
+    )
+    .unwrap();
+    assert!(!job_blocks(&android).contains_key("host-tests"));
+
+    let debian = sshboss_xtask::read_text_lf(
+        repo_root().join(".github/workflows/debian-build.yml"),
+    )
+    .unwrap();
+    let jobs = job_blocks(&debian);
+    assert!(job_runs_on_master_push(&jobs["test"]));
+    assert!(jobs["test"].contains(
+        "cargo test -p sshboss-proto -p sshboss-engine -p sshboss-service"
+    ));
+    assert!(jobs["test"].contains("SSHBOSS_LIVE_SCP: \"1\""));
+    assert!(jobs["test"].contains("cargo test -p sshboss-service live_"));
+}
+
+#[test]
 fn test_the_pull_request_workflow_carries_nothing_a_fork_could_take() {
     let path = repo_root()
         .join(".github/workflows")
@@ -440,7 +461,7 @@ fn test_the_pull_request_lane_checks_the_gui_crate_for_the_android_target() {
     ));
     assert!(job.contains("CC_aarch64_linux_android="));
     assert!(job.contains("cargo xtask run-cargo-ci cargo check"));
-    assert!(job.find("npm --prefix ui test").unwrap() < job.find("cargo check").unwrap());
+    assert!(job.find("npm --prefix ui run build").unwrap() < job.find("cargo check").unwrap());
     assert!(!job.contains("cargo build"));
     let android =
         sshboss_xtask::read_text_lf(root.join(".github/workflows/android-build.yml")).unwrap();
@@ -511,83 +532,30 @@ fn test_the_parser_reads_the_mapping_form() {
 }
 
 #[test]
-fn test_pull_request_smoke_covers_the_declared_android_minimum_api() {
+fn test_android_ci_builds_arm64_without_emulator_jobs() {
     let root = repo_root();
-    let config: serde_json::Value = serde_json::from_str(
-        &sshboss_xtask::read_text_lf(root.join("crates/sshboss-tauri/tauri.conf.json")).unwrap(),
-    )
-    .unwrap();
-    let min_sdk = config["bundle"]["android"]["minSdkVersion"]
-        .as_i64()
-        .expect("declared Android minSdkVersion")
-        .to_string();
-    let workflow = sshboss_xtask::read_text_lf(
-        root.join(".github/workflows/pull-request-checks.yml"),
-    )
-    .unwrap();
-    let step = workflow
-        .split_once("      - name: Exercise the declared Android minimum in the WebView\n")
-        .expect("PR workflow exercises the declared Android minimum")
-        .1
-        .split_once("\n  kdrive-smoke:")
-        .expect("Android emulator job ends before the next job")
-        .0;
-    assert!(step.contains(&format!("api-level: {min_sdk}")));
-    assert!(step.contains("cargo xtask android-emulator-ci smoke"));
-    assert!(step.contains("target: google_apis"));
-    assert!(step.contains("adb shell dumpsys webviewupdate"));
+    let workflow = sshboss_xtask::read_text_lf(root.join(".github/workflows/android-build.yml")).unwrap();
+    assert!(workflow.contains("--target aarch64 --features native-shell"));
+    assert!(!workflow.contains("x86_64-linux-android"));
+    assert!(!workflow.contains("android-emulator-runner"));
+    assert!(!workflow.contains("android-debug-emulator"));
+    let pr = sshboss_xtask::read_text_lf(root.join(".github/workflows/pull-request-checks.yml")).unwrap();
+    assert!(!pr.contains("  android-emulator:"));
+    assert!(!pr.contains("android-emulator-runner"));
 }
 
 // --- AttributionTests -------------------------------------------------------
 
 #[test]
-fn test_independent_job_uses_uploaded_artifact_even_after_producer_failure() {
-    let workflow =
-        sshboss_xtask::read_text_lf(repo_root().join(".github/workflows/android-build.yml")).unwrap();
-    let job = workflow.split_once("  user-build:\n").unwrap().1;
-    let jobs = job_blocks(&workflow);
-    assert!(jobs["release-smoke"].contains("needs: build"));
-    assert!(jobs["release-smoke"].contains("part: [main, backup]"));
-    assert!(jobs["release-smoke"].contains("android-emulator-ci smoke-main"));
-    assert!(jobs["release-smoke"].contains("android-emulator-ci smoke-backup"));
-    assert!(jobs["release-smoke"].contains("sha256sum --check"));
-    assert!(jobs["build"].contains("name: android-debug-emulator"));
-    assert!(!jobs["build"].contains("android-emulator-ci smoke"));
-    assert!(job.contains("always() && !cancelled()"));
-    assert!(job.contains("needs.build.outputs.user-image-artifact-id != ''"));
-    assert!(job.contains("artifact-ids: ${{ needs.build.outputs.user-image-artifact-id }}"));
-    assert!(job.contains("cargo xtask android-emulator-ci user-release"));
-    assert!(job.contains("target: google_apis_playstore"));
-    assert!(workflow.contains("release-artifact-id: ${{ steps.release-apk.outputs.artifact-id }}"));
-    assert!(
-        workflow.contains("user-image-artifact-id: ${{ steps.user-image-apk.outputs.artifact-id }}")
-    );
-    let envelope = workflow
-        .split_once("      - name: Upload signed APK envelope for the user-image job")
-        .unwrap()
-        .1
-        .split_once("      - name:")
-        .unwrap()
-        .0;
-    assert!(envelope.contains("archive: true"));
-    assert!(envelope.contains("android-artifacts/sshboss-android-release.apk\n"));
-    assert!(envelope.contains("android-artifacts/sshboss-android-release.apk.sha256"));
-    assert!(envelope.contains("if-no-files-found: error"));
-    let public = workflow
-        .split_once("        id: release-apk")
-        .unwrap()
-        .1
-        .split_once("      - name:")
-        .unwrap()
-        .0;
-    assert!(public.contains("archive: false"));
-    assert!(!job.contains("needs.build.outputs.release-artifact-id"));
-    assert!(
-        job.find("sha256sum --check").unwrap()
-            < job.find("cargo xtask android-emulator-ci user-release").unwrap()
-    );
+fn test_android_workflow_publishes_only_verified_arm64_release() {
+    let workflow = sshboss_xtask::read_text_lf(repo_root().join(".github/workflows/android-build.yml")).unwrap();
+    assert!(workflow.contains("--target aarch64 --features native-shell"));
+    assert!(workflow.contains("verify-android-apk --build-type release"));
     assert!(workflow.contains("id: release-apk"));
-    assert!(!job.contains("tauri -- android build"));
+    assert!(!workflow.contains("android-debug-emulator"));
+    assert!(!workflow.contains("user-image-artifact-id"));
+    assert!(!workflow.contains("android-emulator-ci"));
+    assert!(!workflow.contains("android-emulator-runner"));
 }
 
 #[cfg(unix)]

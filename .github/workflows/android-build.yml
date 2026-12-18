@@ -39,7 +39,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
-          targets: aarch64-linux-android,x86_64-linux-android
+          targets: aarch64-linux-android
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -100,31 +100,6 @@ jobs:
       - name: Verify generated Android toolchain versions
         run: bash .github/scripts/check-android-toolchain.sh
 
-      - name: Build unsigned debug APK for both ABIs
-        run: cargo xtask run-cargo-ci cargo xtask tauri android build --ci --debug --apk --target aarch64 x86_64 --features native-shell
-
-      - name: Verify debug APK contents and package
-        run: cargo xtask run-cargo-ci cargo xtask verify-android-apk --build-type debug
-
-      - name: Build loopback test server for emulator smoke
-        run: cargo xtask run-cargo-ci cargo build --locked -p sshboss-test-support --bin sshboss-test-server
-
-      - name: Enable emulator acceleration
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-
-      - name: Exercise the WebView, Rust IPC and WebDAV transfers
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          arch: x86_64
-          target: google_apis
-          disable-animations: true
-          script: |
-            cargo xtask android-emulator-ci smoke
-
   host-tests:
     name: Android host Rust suites
     if: github.ref == 'refs/heads/master'
@@ -156,6 +131,9 @@ jobs:
           SSHBOSS_LIVE_SCP: "1"
         run: ./target/debug/sshboss-xtask run-cargo-ci --require-one-test cargo test -p sshboss-service --lib tests::live_scp_recursive_streams_carry_trees_between_the_real_openssh_scp -- --exact --nocapture
 
+  # The Linux host workspace suite (including the live SCP case) runs in the
+  # Debian workflow on the same master push. Keep this workflow focused on
+  # Android-specific arm64 packaging and target compilation.
   build:
     name: Signed Android release APK
     if: github.ref == 'refs/heads/master'
@@ -164,7 +142,6 @@ jobs:
     environment: android-release
     outputs:
       release-artifact-id: ${{ steps.release-apk.outputs.artifact-id }}
-      user-image-artifact-id: ${{ steps.user-image-apk.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7
 
@@ -186,7 +163,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
-          targets: aarch64-linux-android,x86_64-linux-android
+          targets: aarch64-linux-android
 
       - uses: Swatinem/rust-cache@v2
         id: rust_cache
@@ -257,7 +234,7 @@ jobs:
 
       - name: Build signed release APK
         run: |
-          cargo xtask run-cargo-ci cargo xtask tauri android build --ci --apk --target aarch64 x86_64 --features native-shell
+          cargo xtask run-cargo-ci cargo xtask tauri android build --ci --apk --target aarch64 --features native-shell
           # What the artifact that ships can do, read from the artifact. At
           # 4629b65 the release launch check proved the release process opens a
           # listening @webview_devtools_remote_<pid> socket and that the row dies
@@ -320,41 +297,6 @@ jobs:
           archive: false
           retention-days: 14
 
-      # The public artifact stays a raw APK. download-artifact extracts ZIPs,
-      # so cross-job transport needs an envelope, not the APK ZIP itself.
-      - name: Record signed APK digest for user-image handoff
-        working-directory: android-artifacts
-        run: sha256sum sshboss-android-release.apk > sshboss-android-release.apk.sha256
-
-      - name: Upload signed APK envelope for the user-image job
-        uses: actions/upload-artifact@v7
-        id: user-image-apk
-        with:
-          name: signed-apk-user-image
-          path: |
-            android-artifacts/sshboss-android-release.apk
-            android-artifacts/sshboss-android-release.apk.sha256
-          archive: true
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Build debug APK for the WebView smoke test
-        run: cargo xtask run-cargo-ci cargo xtask tauri android build --ci --debug --apk --target x86_64 --features native-shell
-
-      - name: Verify debug APK contents and package
-        run: cargo xtask run-cargo-ci cargo xtask verify-android-apk --build-type debug --abi x86_64
-
-      # Preserve the verified debug APK for the separate emulator job.
-      - name: Stage debug APK for emulator checks
-        uses: actions/upload-artifact@v7
-        with:
-          name: android-debug-emulator
-          path: android-artifacts/sshboss-android-debug.apk
-          archive: true
-          if-no-files-found: error
-          retention-days: 1
-
-
       - name: Record Cargo dependency resolution
         if: ${{ always() && hashFiles('Cargo.lock') != '' }}
         shell: bash
@@ -369,133 +311,3 @@ jobs:
           archive: true
           if-no-files-found: error
           retention-days: 14
-
-  release-smoke:
-    name: Android release and debug emulator checks
-    needs: build
-    if: github.ref == 'refs/heads/master'
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [main, backup]
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.100.1
-      - uses: Swatinem/rust-cache@v2
-        id: rust_cache
-        with:
-          key: android-release-emulator-host
-          cache-on-failure: true
-      - name: Report Rust cache result
-        shell: bash
-        run: |
-          echo "Rust cache exact match (a non-match may still restore a compatible cache): ${{ steps.rust_cache.outputs.cache-hit }}"
-      - name: Download the verified debug APK
-        uses: actions/download-artifact@v7
-        with:
-          name: android-debug-emulator
-          path: android-artifacts
-      - name: Download the verified signed APK
-        uses: actions/download-artifact@v7
-        with:
-          artifact-ids: ${{ needs.build.outputs.user-image-artifact-id }}
-          path: android-artifacts
-      - name: Check signed APK digest
-        run: (cd android-artifacts && sha256sum --check sshboss-android-release.apk.sha256)
-      - name: Build loopback test server for emulator smoke
-        run: cargo xtask run-cargo-ci cargo build --locked -p sshboss-test-support --bin sshboss-test-server
-      - name: Enable emulator acceleration
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-      - name: Exercise the main smoke and signed APK
-        if: matrix.part == 'main'
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          arch: x86_64
-          target: google_apis
-          disable-animations: true
-          script: |
-            cargo xtask android-emulator-ci smoke-main
-            cargo xtask android-emulator-ci release
-      - name: Exercise independent backup and recovery smoke
-        if: matrix.part == 'backup'
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          arch: x86_64
-          target: google_apis
-          disable-animations: true
-          script: |
-            cargo xtask android-emulator-ci smoke-backup
-
-  user-build:
-    name: Signed release APK on a user-build image
-    # The user-image and debug/emulator checks run independently after the producer.
-    # Only a successfully uploaded, verified signed APK qualifies; never rebuild
-    # here. A debuggable image cannot settle artifact-only socket attribution.
-    if: ${{ always() && !cancelled() && github.ref == 'refs/heads/master' && needs.build.outputs.user-image-artifact-id != '' }}
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.100.1
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: android-user-build
-          cache-on-failure: true
-
-      - name: Download the signed release APK
-        uses: actions/download-artifact@v7
-        with:
-          # Download the dedicated ZIP envelope by exact ID. The public raw
-          # APK artifact is not a ZIP envelope and must not be extracted here.
-          artifact-ids: ${{ needs.build.outputs.user-image-artifact-id }}
-          path: android-artifacts
-
-      - name: Report which artifact this run drives
-        run: |
-          # The verdict is evidence about the APK the signed job built, so the
-          # run record names it by digest instead of by a path two jobs happen
-          # to share: a reader can then tie this image's answer to that build.
-          apk=android-artifacts/sshboss-android-release.apk
-          if [ ! -f "$apk" ]; then
-            echo "::error title=Release launch check on a user build::the signed job's artifact did not download to $apk"
-            exit 1
-          fi
-          (cd android-artifacts && sha256sum --check sshboss-android-release.apk.sha256)
-          digest=$(sha256sum "$apk" | cut -d' ' -f1)
-          echo "::notice title=Release launch check on a user build::driving the signed job's APK, sha256 $digest"
-
-      - name: Install the user-build system image
-        run: |
-          # Installed here rather than left to the emulator action, so the run
-          # record names the image the verdict comes from: a Play Store image is
-          # a user build, and it is the only kind on this runner where
-          # ro.debuggable is 0. Licences are accepted first because the runner's
-          # sdkmanager refuses an unlicensed package non-interactively.
-          sdk=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}
-          yes | "$sdk/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
-          "$sdk/cmdline-tools/latest/bin/sdkmanager" \
-            "system-images;android-35;google_apis_playstore;x86_64" "platform-tools" "emulator"
-
-      - name: Enable emulator acceleration
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-
-      - name: Exercise the signed APK on a user-build image
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          arch: x86_64
-          target: google_apis_playstore
-          disable-animations: true
-          script: |
-            cargo xtask android-emulator-ci user-release

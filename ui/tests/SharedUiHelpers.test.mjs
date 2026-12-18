@@ -26,6 +26,7 @@ import {
   hostPrompt,
   hostWindow,
   installerScriptToolbarState,
+  isValidBackupPassword,
   isBrokenEntry,
   isSymlinkEntry,
   matchesWildcardMask,
@@ -709,4 +710,13 @@ test('writeClipboardText answers through the injected writer without throwing', 
     ),
     false,
   );
+});
+
+test('backup password policy shares code-point minimum and UTF-16 maximum', () => {
+  assert.equal(isValidBackupPassword('1234567'), false);
+  assert.equal(isValidBackupPassword('12345678'), true);
+  assert.equal(isValidBackupPassword('😀'.repeat(8)), true);
+  assert.equal(isValidBackupPassword('😀'.repeat(513)), false);
+  assert.equal(isValidBackupPassword('a'.repeat(1024)), true);
+  assert.equal(isValidBackupPassword('a'.repeat(1025)), false);
 });
