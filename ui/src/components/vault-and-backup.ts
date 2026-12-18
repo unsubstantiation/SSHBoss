@@ -1,3 +1,4 @@
+import { isValidBackupPassword } from '../platform/backup-password.js';
 import { createPortableBackupImport } from './portable-backup-import.js';
 import { base64ToBytes, bytesToBase64, downloadBlobBytes, readFileAsArrayBuffer } from '../platform/files.js';
 import { hostConfirm, hostDocument, type ConfirmDialog } from '../platform/host-deps.js';
@@ -155,7 +156,7 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
       if (status) status.textContent = t('The passwords do not match.');
       return;
     }
-    if (Array.from(next).length < 8 || next.length > 1024) {
+    if (!isValidBackupPassword(next)) {
       if (status) status.textContent = t('Password must be at least 8 characters and at most 1024 UTF-16 units.');
       return;
     }
@@ -298,7 +299,7 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
     fullReview?.clear();
     try {
       const password = $('fullBackupPassword')?.value ?? '';
-      if (Array.from(password).length < 8 || password.length > 1024) throw new Error(t('Password must be at least 8 characters and at most 1024 UTF-16 units.'));
+      if (!isValidBackupPassword(password)) throw new Error(t('Password must be at least 8 characters and at most 1024 UTF-16 units.'));
       const { file, base64 } = await backupFile();
       if ($('fullBackupFile')?.files?.[0] !== file) throw new Error(t('The selected backup file changed. Read the backup again.'));
       await backupReview().review(base64, password);
@@ -343,7 +344,7 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
   async function exportFullBackup(): Promise<void> {
     const password = $('fullBackupPassword')?.value ?? '';
     const status = $('fullBackupStatus');
-    if (Array.from(password).length < 8 || password.length > 1024) {
+    if (!isValidBackupPassword(password)) {
       if (status) status.textContent = t('Password must be at least 8 characters and at most 1024 UTF-16 units.');
       return;
     }

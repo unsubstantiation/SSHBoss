@@ -2,6 +2,7 @@ export * from './types/api.js';
 export * from './transport/index.js';
 export * from './i18n/catalog.js';
 export * from './platform/capabilities.js';
+export * from './platform/backup-password.js';
 export * from './platform/format.js';
 export * from './platform/errors.js';
 export * from './platform/files.js';

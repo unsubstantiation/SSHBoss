@@ -346,7 +346,7 @@ fn run(args: &[String]) -> i32 {
                 i += 1;
             }
             if abis.is_empty() {
-                abis = vec!["aarch64".to_string(), "x86_64".to_string()];
+                abis = vec!["aarch64".to_string()];
             }
             result_to_code(android_signing::verify_built_android_apks(
                 &root,

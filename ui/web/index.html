@@ -3089,7 +3089,7 @@
       state.activeTab = result.tab.id;
       await refreshStatus();
       await loadLocal(state.local.path);
-      if (['rdp', 'x2go'].includes((result.tab.session?.protocol || result.tab.protocol || '').toLowerCase())) openRemoteDesktop(result.tab.id);
+      if (['rdp', 'x2go'].includes(((result.tab.session && result.tab.session.protocol) || result.tab.protocol || '').toLowerCase())) openRemoteDesktop(result.tab.id);
       else await loadRemote(state.remote.path);
       addClientLog(t('Connection established.'), 'success');
       toast(t("Connected, with that host key pinned."));
@@ -3132,7 +3132,7 @@
     if (result.success) {
       toast(t("Reconnected."));
       await refreshStatus();
-      if (['rdp', 'x2go'].includes((result.tab.session?.protocol || result.tab.protocol || '').toLowerCase())) openRemoteDesktop(result.tab.id);
+      if (['rdp', 'x2go'].includes(((result.tab.session && result.tab.session.protocol) || result.tab.protocol || '').toLowerCase())) openRemoteDesktop(result.tab.id);
       else await loadRemote(state.remote.path);
     } else {
       toast(errorMessage(result.error, t("Cannot reconnect.")), true);
@@ -3282,10 +3282,13 @@
     return window.SSHBossCore.safLimitationReason(action, path);
   }
 
-  const canGrantFolders = () => Boolean(
-    window.SSHBossCore && typeof window.SSHBossCore.requestAndroidFolder === 'function'
-      && hostCaps()?.safTrees,
-  );
+  const canGrantFolders = () => {
+    const caps = hostCaps();
+    return Boolean(
+      window.SSHBossCore && typeof window.SSHBossCore.requestAndroidFolder === 'function'
+        && caps && caps.safTrees,
+    );
+  };
 
   function initLocalRootSwitcher() {
     const select = $('localRootSelect');
@@ -5001,8 +5004,9 @@
 
   async function shareSelectedFiles() {
     const caps = hostCaps();
-    if (!window.SSHBossCore?.isAndroidHost(caps) || !caps.nativeIpc || !caps.shareIntents ||
-        !window.SSHBossCore?.shareFiles || !window.SSHBossCore.nativeInvoker(window)) return;
+    const core = window.SSHBossCore;
+    if (!core || !core.isAndroidHost(caps) || !caps.nativeIpc || !caps.shareIntents ||
+        !core.shareFiles || !core.nativeInvoker(window)) return;
     if (sharingFiles) return;
     const pane = state.focusPane;
     const names = selectedNames(pane);
@@ -5315,7 +5319,8 @@
   Object.assign(window, window.SSHBossCore.createSessionInterchangeController({
     $, t, tn, state, activeTab, hostCaps,
     nativeInvokeLaunchUrl: () => {
-      const invoke = window.SSHBossCore?.nativeInvoker(window);
+      const core = window.SSHBossCore;
+      const invoke = core && core.nativeInvoker(window);
       return invoke ? invoke.invoke('sshboss_take_launch_url') : Promise.resolve(null);
     },
     openModal, closeModal, toast, errorMessage,
@@ -5495,7 +5500,8 @@
     // this is still the directory on screen; never navigate back to an old one.
     const pending = side === 'local' ? localListingQueue : remoteListingQueue;
     await pending;
-    if (tabId() !== tab.id || (side === 'remote' && !activeTab()?.connected) ||
+    const currentTab = activeTab();
+    if (tabId() !== tab.id || (side === 'remote' && !(currentTab && currentTab.connected)) ||
         !sameTransferDirectory(state[side].path, parent, localPaths)) return;
     if (side === 'local') await loadLocal(state.local.path, { preserveSelection: true });
     else await loadRemote(state.remote.path, { preserveSelection: true });
@@ -7303,7 +7309,7 @@
     const caps = hostCaps();
     let biometric = null;
     if (SSHBossCore.isAndroidHost(caps) && caps.biometrics &&
-        typeof window.SSHBossCore?.readBiometricStatus === 'function') {
+        window.SSHBossCore && typeof window.SSHBossCore.readBiometricStatus === 'function') {
       try { biometric = await window.SSHBossCore.readBiometricStatus(); } catch (_) { /* Password remains available. */ }
     }
     $('vaultBiometricEnrollLabel').textContent = t('Enable biometric unlock on this device');
@@ -7324,7 +7330,7 @@
         bioButton.disabled = busy;
         bioDisable.disabled = busy;
       }
-      const bindBiometricButtons = window.SSHBossCore?.bindBiometricGateButtons;
+      const bindBiometricButtons = window.SSHBossCore && window.SSHBossCore.bindBiometricGateButtons;
       if (biometric && typeof bindBiometricButtons === 'function') {
         bindBiometricButtons(
           { unlock: bioButton, disable: bioDisable },
@@ -7556,7 +7562,7 @@
       } else if (result.success) {
         await refreshStatus();
         if (result.tab && result.tab.id === state.activeTab) {
-          if (['rdp', 'x2go'].includes((result.tab.session?.protocol || result.tab.protocol || '').toLowerCase())) openRemoteDesktop(result.tab.id);
+          if (['rdp', 'x2go'].includes(((result.tab.session && result.tab.session.protocol) || result.tab.protocol || '').toLowerCase())) openRemoteDesktop(result.tab.id);
           else await loadRemote(state.remote.path);
         }
       } else {
@@ -7630,7 +7636,7 @@
     mountShell();
     bindCommanderPaneEvents();
     const caps = hostCaps();
-    if ($('androidShareMenuItem')) $('androidShareMenuItem').hidden = !(SSHBossCore.isAndroidHost(caps) && caps.nativeIpc && caps.shareIntents && window.SSHBossCore?.nativeInvoker(window));
+    if ($('androidShareMenuItem')) $('androidShareMenuItem').hidden = !(SSHBossCore.isAndroidHost(caps) && caps.nativeIpc && caps.shareIntents && (window.SSHBossCore && window.SSHBossCore.nativeInvoker(window)));
     for (const id of ['vaultChangeButton', 'vaultChangeMenuItem']) {
       if ($(id)) $(id).hidden = SSHBossCore.isAndroidHost(caps);
     }
