@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use rand::Rng;
+use rand::{Rng, TryRng};
 use sshboss_engine::{
     decode_import_text_bytes, filemask::FileMask,
     offlineotp_vault::{self, CredentialEntry, LoginRecord, SshKeyRecord},
@@ -305,10 +305,12 @@ struct PendingConflictOperation {
 /// was shown would approve overwriting a destination nobody is looking at.
 const PENDING_CONFLICT_TTL: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
-fn new_pending_operation_id() -> String {
+fn new_pending_operation_id() -> Result<String, sshboss_platform::PlatformError> {
     let mut random = [0u8; 16];
-    rand::rng().fill_bytes(&mut random);
-    format!("conflict-{}", random.iter().map(|byte| format!("{byte:02x}")).collect::<String>())
+    rand::rngs::SysRng
+        .try_fill_bytes(&mut random)
+        .map_err(|error| sshboss_platform::PlatformError::SecretVault(format!("Secure randomness unavailable: {error}")))?;
+    Ok(format!("conflict-{}", random.iter().map(|byte| format!("{byte:02x}")).collect::<String>()))
 }
 
 #[derive(Clone)]

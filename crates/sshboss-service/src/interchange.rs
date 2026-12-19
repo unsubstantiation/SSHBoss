@@ -1256,10 +1256,12 @@ pub(crate) struct OfflineOtpMaterialStage {
     tls: Vec<(String, zeroize::Zeroizing<Vec<u8>>)>,
 }
 
-pub(crate) fn random_vault_material_id() -> String {
+pub(crate) fn random_vault_material_id() -> Result<String, String> {
     let mut random = [0u8; 16];
-    rand::rng().fill_bytes(&mut random);
-    random.iter().map(|byte| format!("{byte:02x}")).collect()
+    rand::rngs::SysRng
+        .try_fill_bytes(&mut random)
+        .map_err(|error| format!("Secure randomness unavailable: {error}"))?;
+    Ok(random.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 impl OfflineOtpMaterialStage {
@@ -1307,7 +1309,7 @@ impl OfflineOtpMaterialStage {
             if let Some(existing) = self.existing_ssh.iter().chain(&self.ssh).find(|record| record.public == public) {
                 return Ok((None, Some(format!("{LOCAL_VAULT_PUBLIC_KEY_PREFIX}{}", existing.id))));
             }
-            let id = random_vault_material_id();
+            let id = random_vault_material_id()?;
             self.public.push((id.clone(), public));
             return Ok((None, Some(format!("{LOCAL_VAULT_PUBLIC_KEY_PREFIX}{id}"))));
         }
@@ -1320,7 +1322,7 @@ impl OfflineOtpMaterialStage {
             }
             return Ok((Some(format!("{LOCAL_VAULT_KEY_PREFIX}{}", existing.id)), (!existing.public.is_empty()).then(|| format!("{LOCAL_VAULT_PUBLIC_KEY_PREFIX}{}", existing.id))));
         }
-        let id = random_vault_material_id();
+        let id = random_vault_material_id()?;
         let label = derive_vault_key_label(&key.label, &public, &id);
         let public_ref = (!public.is_empty()).then(|| format!("{LOCAL_VAULT_PUBLIC_KEY_PREFIX}{id}"));
         self.ssh.push(StagedSessionKey { id: id.clone(), private: zeroize::Zeroizing::new(key.private_key.as_bytes().to_vec()), label, public });
@@ -1332,7 +1334,7 @@ impl OfflineOtpMaterialStage {
         if let Some((id, _)) = self.tls.iter().find(|(_, existing)| constant_time_bytes_eq(existing, &bytes)) {
             return Ok(format!("{LOCAL_VAULT_TLS_PREFIX}{id}"));
         }
-        let id = random_vault_material_id();
+        let id = random_vault_material_id()?;
         self.tls.push((id.clone(), bytes));
         Ok(format!("{LOCAL_VAULT_TLS_PREFIX}{id}"))
     }
@@ -1796,7 +1798,9 @@ pub(crate) fn protect_one_ssh_key(
     }
     'attempt: for _ in 0..8 {
         let mut random = [0u8; 16];
-        rand::rng().fill_bytes(&mut random);
+        rand::rngs::SysRng
+            .try_fill_bytes(&mut random)
+            .map_err(|error| format!("Secure randomness unavailable: {error}"))?;
         let id = random.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
         let encrypted_path = key_dir.join(format!("{id}.key.vault"));
         match write_exclusive_private_file(&encrypted_path, &encrypted) {
@@ -1989,7 +1993,7 @@ pub(crate) fn stage_offlineotp_tls_blob(
     }
     let encrypted = zeroize::Zeroizing::new(vault.seal_local_blob(&plaintext).map_err(|e| e.to_string())?);
     for _ in 0..8 {
-        let id = random_vault_material_id();
+        let id = random_vault_material_id()?;
         let path = key_dir.join(format!("{id}.tls.vault"));
         if import_target_exists(&path)? { continue; }
         publish_import_material(config_root, vault, lock, &[(path, encrypted)], created)?;
@@ -2039,7 +2043,7 @@ pub(crate) fn stage_offlineotp_key(
         }
     }
     for _ in 0..8 {
-        let stem = random_vault_material_id();
+        let stem = random_vault_material_id()?;
         let mut files = Vec::new();
         let private_ref = if !key.private_key.is_empty() {
             let encrypted = secret_vault.seal_local_blob(key.private_key.as_bytes()).map_err(|e| e.to_string())?;

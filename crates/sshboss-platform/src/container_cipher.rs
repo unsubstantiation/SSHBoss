@@ -1,10 +1,10 @@
-//! Authenticated encryption primitive for a future single-file application store.
+//! Authenticated encryption primitive for the active single-file application vault.
 //!
-//! This module only encodes bytes; it does not manage files, locking, storage
-//! transactions, or integrate with the active vault. Callers must not persist
+//! This module only encodes bytes; file access, locking, and storage
+//! transactions are managed by `container_file`. Callers must not persist
 //! plaintext. The format is SSHBoss-specific, not an OfflineOTP container.
 
-use rand::Rng;
+use rand::TryRng;
 use sshboss_crypto::kdf_aead::{
     aes256gcm_open, aes256gcm_seal, argon2id_key_32, Argon2idParams,
 };
@@ -40,7 +40,9 @@ pub fn seal(plaintext: &[u8], password: &str) -> Result<Vec<u8>, PlatformError> 
     }
     let mut header = [0u8; HEADER_LEN];
     header[..MAGIC.len()].copy_from_slice(MAGIC);
-    rand::rng().fill_bytes(&mut header[MAGIC.len()..]);
+    rand::rngs::SysRng
+        .try_fill_bytes(&mut header[MAGIC.len()..])
+        .map_err(|e| error(&format!("Secure randomness unavailable: {e}")))?;
     let key = derive_key(password, &header[MAGIC.len()..MAGIC.len() + SALT_LEN])?;
     let nonce: &[u8; NONCE_LEN] = (&header[HEADER_LEN - NONCE_LEN..])
         .try_into()
@@ -86,7 +88,9 @@ impl UnlockedKey {
         let mut header = [0u8; HEADER_LEN];
         header[..MAGIC.len()].copy_from_slice(MAGIC);
         header[MAGIC.len()..MAGIC.len() + SALT_LEN].copy_from_slice(&self.salt);
-        rand::rng().fill_bytes(&mut header[HEADER_LEN - NONCE_LEN..]);
+        rand::rngs::SysRng
+            .try_fill_bytes(&mut header[HEADER_LEN - NONCE_LEN..])
+            .map_err(|e| error(&format!("Secure randomness unavailable: {e}")))?;
         let nonce: &[u8; NONCE_LEN] = (&header[HEADER_LEN - NONCE_LEN..])
             .try_into()
             .expect("AES-GCM nonce length");

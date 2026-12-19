@@ -1,8 +1,6 @@
 # Windows storage inventory for the unified application file
 
-This is an inventory of the current native Rust application, not an implementation of the proposed storage change. Paths below are relative to the active configuration root unless otherwise stated. On Windows that root is normally `%APPDATA%\SSHBoss`; `SSHBOSS_CONFIG_DIR` overrides it ([platform paths](../crates/sshboss-platform/src/lib.rs), [Windows default](../crates/sshboss-platform/src/windows.rs)). This inventory focuses on Windows; Android's Keystore and app-private paths and Linux's paths must not be inadvertently changed by a Windows-specific switch.
-
-The requested end state is one persistent application data file beside the executable, with permissions applied to the file rather than the executable's parent directory. Existing installations need not be migrated. This is a proposed classification, not a claim that the new file or behavior exists today. A user-selected export or a transfer destination is not application configuration and must not be redirected into that file.
+**Historical design inventory:** This page records the filesystem layout and migration concerns that preceded the native desktop container. It is not an authoritative description of current storage. For the implemented container and backup behavior, see [application container](application-container-primitive.md) and [backup portability](backup-portability.md). Paths below describe the legacy Windows configuration root (normally `%APPDATA%\SSHBoss`, overridden by `SSHBOSS_CONFIG_DIR`); Android and Linux use different backends.
 
 ## Persistent application data
 

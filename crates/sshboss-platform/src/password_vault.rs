@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use rand::Rng;
+use rand::TryRng;
 use sshboss_crypto::kdf_aead::{
     aes256gcm_open, aes256gcm_seal, argon2id_key_32, Argon2idParams,
 };
@@ -24,6 +24,12 @@ const NONCE_LEN: usize = 12;
 const MASTER_KEY_LEN: usize = 32;
 const ARGON_MEMORY_KIB: u32 = 64 * 1024;
 const ARGON_ITERATIONS: u32 = 3;
+
+fn fill_secure_random(bytes: &mut [u8]) -> Result<(), PlatformError> {
+    rand::rngs::SysRng
+        .try_fill_bytes(bytes)
+        .map_err(|error| vault_error(&format!("Secure randomness unavailable: {error}")))
+}
 
 #[derive(Default)]
 pub struct PasswordSecretVault {
@@ -105,7 +111,7 @@ impl PasswordSecretVault {
             None => {
                 needs_save = true;
                 let mut generated = Zeroizing::new([0u8; MASTER_KEY_LEN]);
-                rand::rng().fill_bytes(&mut *generated);
+                fill_secure_random(&mut *generated)?;
                 generated
             }
         };
@@ -184,7 +190,7 @@ impl crate::ServiceSecretVault for PasswordSecretVault {
 /// Encrypt a local-vault blob with an already unlocked master key.
 pub fn seal_blob_with_master_key(plaintext: &[u8], master: &[u8; 32]) -> Result<Vec<u8>, PlatformError> {
     let mut nonce = [0u8; NONCE_LEN];
-    rand::rng().fill_bytes(&mut nonce);
+    fill_secure_random(&mut nonce)?;
     let ciphertext = aes256gcm_seal(master, &nonce, plaintext, BLOB_MAGIC)
         .map_err(|_| vault_error("Could not encrypt local vault data"))?;
     let mut output = Vec::with_capacity(BLOB_MAGIC.len() + nonce.len() + ciphertext.len());
@@ -228,8 +234,8 @@ fn derive_wrapping_key(password: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]
 fn wrap_master_key(master: &[u8; MASTER_KEY_LEN], password: &str) -> Result<Vec<u8>, PlatformError> {
     let mut salt = [0u8; SALT_LEN];
     let mut nonce = [0u8; NONCE_LEN];
-    rand::rng().fill_bytes(&mut salt);
-    rand::rng().fill_bytes(&mut nonce);
+    fill_secure_random(&mut salt)?;
+    fill_secure_random(&mut nonce)?;
     let wrapping_key = derive_wrapping_key(password, &salt)?;
     let encrypted = aes256gcm_seal(&wrapping_key, &nonce, master, WRAP_MAGIC)
         .map_err(|_| vault_error("Could not protect vault master key"))?;
@@ -340,7 +346,7 @@ mod tests {
         impl KeystoreBridge for MockKeystore {
             fn wrap_key(&self, plaintext: &[u8]) -> Result<Vec<u8>, PlatformError> {
                 let mut nonce = [0u8; NONCE_LEN];
-                rand::rng().fill_bytes(&mut nonce);
+                fill_secure_random(&mut nonce)?;
                 let cipher = Aes256Gcm::new_from_slice(&self.secret).unwrap();
                 let ct = cipher.encrypt(nonce.as_slice().try_into().expect("AES-GCM nonce length"), Payload { msg: plaintext, aad: KEYSTORE_MAGIC }).unwrap();
                 let mut out = Vec::with_capacity(NONCE_LEN + ct.len());

@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime};
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
-use rand::Rng;
+use rand::TryRng;
 use sshboss_types::{FileEntry, LocalRootEntry};
 use zeroize::Zeroizing;
 
@@ -43,15 +43,17 @@ pub const KEYSTORE_TAG_BYTES: usize = 16;
 
 const PENDING_SET_HEADER: &str = "SSHBOSS-PENDING-V1";
 
-fn random_batch_id() -> String {
+fn random_batch_id() -> Result<String, PlatformError> {
     let mut bytes = [0u8; 16];
-    rand::rng().fill_bytes(&mut bytes);
+    rand::rngs::SysRng
+        .try_fill_bytes(&mut bytes)
+        .map_err(|error| PlatformError::SecretVault(format!("Secure randomness unavailable: {error}")))?;
     let mut out = String::with_capacity(32);
     for b in bytes {
         use std::fmt::Write as _;
         let _ = write!(&mut out, "{b:02x}");
     }
-    out
+    Ok(out)
 }
 
 fn replace_private_file(temp_path: &Path, target_path: &Path) -> Result<(), PlatformError> {
@@ -188,7 +190,7 @@ impl DurableStringSet {
         if let Some(parent) = self.path.parent() {
             ensure_private_dir(parent)?;
         }
-        let temp = self.path.with_extension(format!("tmp-{}", random_batch_id()));
+        let temp = self.path.with_extension(format!("tmp-{}", random_batch_id()?));
         let mut encoded = String::from(PENDING_SET_HEADER);
         encoded.push('\n');
         for entry in entries {
@@ -423,7 +425,7 @@ impl IncomingIntentStore {
                 }
                 let reported = reader.display_name(raw)?;
                 let name = sanitize_shared_filename(reported.as_deref());
-                let batch = self.share_dir.join(random_batch_id());
+                let batch = self.share_dir.join(random_batch_id()?);
                 ensure_private_dir(&batch)?;
                 batches.push(batch.clone());
 
@@ -639,7 +641,7 @@ impl OutgoingExportStore {
     pub fn prepare_export(&self) -> Result<PathBuf, PlatformError> {
         self.cleanup_old_exports();
         ensure_private_dir(&self.export_root)?;
-        let batch = self.export_root.join(random_batch_id());
+        let batch = self.export_root.join(random_batch_id()?);
         ensure_private_dir(&batch)?;
         let canon = batch.canonicalize()?;
         self.active.lock().unwrap().insert(canon);
@@ -1230,7 +1232,7 @@ impl BiometricCredentialStore {
         }
         let temp = self
             .credential_file
-            .with_extension(format!("tmp-{}", random_batch_id()));
+            .with_extension(format!("tmp-{}", random_batch_id()?));
         let mut envelope = Vec::with_capacity(total_len);
         envelope.extend_from_slice(&iv);
         envelope.extend_from_slice(&ct);

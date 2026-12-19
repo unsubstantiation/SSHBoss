@@ -18,7 +18,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use hmac::{Hmac, KeyInit, Mac};
 use pbkdf2::pbkdf2_hmac;
-use rand::Rng;
+use rand::TryRng;
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
@@ -46,6 +46,8 @@ pub enum CryptoError {
     InvalidKeyLength,
     #[error("The nonce must be 16 bytes.")]
     InvalidNonceLength,
+    #[error("Secure randomness is unavailable.")]
+    RandomnessUnavailable,
     #[error("The password is too long to store.")]
     PasswordTooLong,
     #[error("The stored password is not encrypted with a known format.")]
@@ -78,10 +80,14 @@ impl SessionMasterKey {
         Ok(Self(array))
     }
 
-    pub fn generate() -> Self {
-        let mut raw = [0u8; KEY_BYTES];
-        rand::rng().fill_bytes(&mut raw);
-        Self(raw)
+    /// Generate a master key using the OS random source; failures are returned
+    /// so callers never continue with partially initialized key material.
+    pub fn generate() -> Result<Self, CryptoError> {
+        let mut raw = Zeroizing::new([0u8; KEY_BYTES]);
+        rand::rngs::SysRng
+            .try_fill_bytes(&mut *raw)
+            .map_err(|_| CryptoError::RandomnessUnavailable)?;
+        Ok(Self(*raw))
     }
 
     /// Parses raw 32-byte content or base64-encoded 32-byte content, matching
@@ -200,7 +206,9 @@ pub fn is_encrypted_password(value: &str) -> bool {
 /// Encrypts `plain` into a `sshboss1$...` token using fresh OS randomness.
 pub fn encrypt_password(plain: &str, master: &SessionMasterKey) -> Result<String, CryptoError> {
     let mut nonce = [0u8; NONCE_BYTES];
-    rand::rng().fill_bytes(&mut nonce);
+    rand::rngs::SysRng
+        .try_fill_bytes(&mut nonce)
+        .map_err(|_| CryptoError::RandomnessUnavailable)?;
     encrypt_password_with_nonce(plain, master, &nonce)
 }
 
@@ -267,13 +275,16 @@ pub fn decrypt_password(encoded: &str, master: &SessionMasterKey) -> Result<Stri
 }
 
 /// Hashes an account login password with PBKDF2-HMAC-SHA256 (300,000 rounds),
-/// returning `(hash_hex, salt_hex)` compatible with `accounts.ini`.
-pub fn hash_account_password(password: &str, salt: Option<&[u8; PBKDF2_SALT_BYTES]>) -> (String, String) {
+/// returning `(hash_hex, salt_hex)` compatible with `accounts.ini`. When no salt
+/// is supplied, OS randomness failure is returned instead of panicking.
+pub fn hash_account_password(password: &str, salt: Option<&[u8; PBKDF2_SALT_BYTES]>) -> Result<(String, String), CryptoError> {
     let salt_bytes = match salt {
         Some(given) => *given,
         None => {
             let mut generated = [0u8; PBKDF2_SALT_BYTES];
-            rand::rng().fill_bytes(&mut generated);
+            rand::rngs::SysRng
+                .try_fill_bytes(&mut generated)
+                .map_err(|_| CryptoError::RandomnessUnavailable)?;
             generated
         }
     };
@@ -281,7 +292,7 @@ pub fn hash_account_password(password: &str, salt: Option<&[u8; PBKDF2_SALT_BYTE
     pbkdf2_hmac::<Sha256>(password.as_bytes(), &salt_bytes, PBKDF2_ITERATIONS, &mut dk);
     let hash_hex = hex_encode(&dk);
     dk.zeroize();
-    (hash_hex, hex_encode(&salt_bytes))
+    Ok((hash_hex, hex_encode(&salt_bytes)))
 }
 
 /// Constant-time verification of an `accounts.ini` PBKDF2 password record.
@@ -349,9 +360,20 @@ mod tests {
     }
 
     #[test]
+    fn generated_master_keys_and_account_salts_use_fallible_os_randomness() {
+        let master = SessionMasterKey::generate().unwrap();
+        let encrypted = encrypt_password("fixture password", &master).unwrap();
+        assert_eq!(decrypt_password(&encrypted, &master).unwrap(), "fixture password");
+
+        let (hash, salt) = hash_account_password("fixture account password", None).unwrap();
+        assert_eq!(salt.len(), PBKDF2_SALT_BYTES * 2);
+        assert!(verify_account_password("fixture account password", &hash, &salt));
+    }
+
+    #[test]
     fn pbkdf2_matches_python_accounts_vector() {
         let salt: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
-        let (hash_hex, salt_hex) = hash_account_password("correct horse battery staple", Some(&salt));
+        let (hash_hex, salt_hex) = hash_account_password("correct horse battery staple", Some(&salt)).unwrap();
         assert_eq!(
             hash_hex,
             "48a269a707488c7db1ce99c1e4ba8d3204cd7a8020e6928a193c47e6e5d0dbaa"
