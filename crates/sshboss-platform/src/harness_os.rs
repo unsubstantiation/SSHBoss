@@ -165,7 +165,9 @@ pub fn windows_uia_select_open_dialog_file(
 
 /// Verifies on Windows that `exe` embeds PE icon resource `32512` with the
 /// terminal-and-tunnel artwork (not a missing or legacy icon) and that `hwnd`
-/// carries non-null `ICON_SMALL` and `ICON_BIG` window icons.
+/// carries non-null `ICON_SMALL` and `ICON_BIG` window icons. Window creation
+/// can become visible before `setup` applies its icons, so the live handles are
+/// polled briefly rather than sampled once.
 pub fn windows_verify_app_icon(exe: &Path, hwnd: isize) -> Result<(), String> {
     win_imp::windows_verify_app_icon(exe, hwnd)
 }
@@ -1847,8 +1849,20 @@ mod win_imp {
             }
 
             if hwnd != 0 {
-                let small = SendMessageW(hwnd, WM_GETICON, ICON_SMALL, 0);
-                let big = SendMessageW(hwnd, WM_GETICON, ICON_BIG, 0);
+                // A visible native window can precede the setup callback that
+                // applies its icons. Poll both handles instead of rejecting that
+                // transient startup state; the deadline still catches a missing
+                // or failed icon assignment.
+                let deadline = std::time::Instant::now()
+                    + std::time::Duration::from_secs(30);
+                let (small, big) = loop {
+                    let small = SendMessageW(hwnd, WM_GETICON, ICON_SMALL, 0);
+                    let big = SendMessageW(hwnd, WM_GETICON, ICON_BIG, 0);
+                    if (small != 0 && big != 0) || std::time::Instant::now() >= deadline {
+                        break (small, big);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                };
                 if small == 0 || big == 0 {
                     return Err(format!(
                         "Main window is missing Win32 icon handle(s): ICON_SMALL={small:#x} ICON_BIG={big:#x}"
