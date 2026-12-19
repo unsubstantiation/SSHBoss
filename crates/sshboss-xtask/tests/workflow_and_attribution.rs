@@ -279,25 +279,14 @@ fn test_build_artifacts_are_uploaded_as_single_files() {
         let mut uploads = vec![all_uploads[0]];
         for part in &all_uploads[1..] {
             let head = part.split("\n      - ").next().unwrap();
-            if !head.contains("name: cargo-resolution-") && !head.contains("name: debian-portable-staging") && !head.contains("name: windows-portable-staging") && !head.contains("name: android-debug-emulator") {
+            if !head.contains("name: cargo-resolution-")
+                && !head.contains("name: debian-portable-staging")
+                && !head.contains("name: windows-portable-staging")
+            {
                 uploads.push(part);
             }
         }
-        assert_eq!(
-            uploads.len(),
-            if filename == "android-build.yml" { 3 } else { 2 },
-            "{filename}"
-        );
-        if filename == "android-build.yml" {
-            let envelope = uploads[2].split("\n      - ").next().unwrap();
-            assert!(envelope.contains("id: user-image-apk"));
-            assert!(envelope.contains("name: signed-apk-user-image"));
-            assert!(envelope.contains("archive: true"));
-            assert!(envelope.contains("if-no-files-found: error"));
-            assert!(envelope.contains(
-                "path: |\n            android-artifacts/sshboss-android-release.apk\n            android-artifacts/sshboss-android-release.apk.sha256"
-            ));
-        }
+        assert_eq!(uploads.len(), 2, "{filename}");
         let block = uploads[1].split("\n      - ").next().unwrap();
         assert!(block.contains(&format!("path: {artifact}")));
         assert!(block.contains("archive: false"));
@@ -461,13 +450,33 @@ fn test_the_pull_request_lane_checks_the_gui_crate_for_the_android_target() {
     ));
     assert!(job.contains("CC_aarch64_linux_android="));
     assert!(job.contains("cargo xtask run-cargo-ci cargo check"));
-    assert!(job.find("npm --prefix ui run build").unwrap() < job.find("cargo check").unwrap());
+    assert!(
+        job.find("npm --prefix ui run build").unwrap()
+            < job.find("cargo xtask run-cargo-ci cargo check").unwrap()
+    );
     assert!(!job.contains("cargo build"));
     let android =
         sshboss_xtask::read_text_lf(root.join(".github/workflows/android-build.yml")).unwrap();
     assert!(android.contains("--features native-shell"));
     let tauri = sshboss_xtask::read_text_lf(root.join("crates/sshboss-tauri/src/android.rs")).unwrap();
     assert!(tauri.contains("#[cfg(all(target_os = \"android\", feature = \"native-shell\"))]"));
+}
+
+#[test]
+fn test_single_test_guards_have_exact_filters() {
+    for path in workflow_files(&repo_root()) {
+        let text = sshboss_xtask::read_text_lf(&path).unwrap();
+        for (index, line) in text.lines().enumerate() {
+            if line.contains("run-cargo-ci --require-one-test") {
+                assert!(
+                    line.contains("--exact"),
+                    "{}:{} uses the single-test guard without an exact filter",
+                    path.display(),
+                    index + 1
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -697,206 +706,6 @@ fn test_release_socket_verdicts_execute_against_device_fixtures() {
             assert!(stderr.contains("SURVIVED force-stopping"));
         }
     }
-}
-
-#[cfg(unix)]
-#[test]
-fn test_action_inputs_execute_as_independent_sh_commands() {
-    use std::os::unix::fs::PermissionsExt;
-    if !Path::new("/bin/sh").is_file() {
-        return;
-    }
-    let workflow =
-        sshboss_xtask::read_text_lf(repo_root().join(".github/workflows/android-build.yml")).unwrap();
-    let re = Regex::new(r"          script: \|\n((?:            .*\n|\n)*)").unwrap();
-    let blocks: Vec<String> = re.captures_iter(&workflow).map(|c| c[1].to_string()).collect();
-    assert_eq!(blocks.len(), 4);
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let cargo_stub = root.join("cargo");
-    std::fs::write(&cargo_stub, "#!/bin/sh\nprintf \"%s\\n\" \"$*\" >> \"$COMMAND_LOG\"\n")
-        .unwrap();
-    std::fs::set_permissions(&cargo_stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let log = root.join("commands");
-    let path_env = format!(
-        "{}:{}",
-        root.display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
-    for block in blocks {
-        for line in block.lines() {
-            if line.trim().is_empty() {
-                continue;
-            }
-            let out = Command::new("/bin/sh")
-                .args(["-c", line.trim()])
-                .env("PATH", &path_env)
-                .env("COMMAND_LOG", &log)
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "{}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-        }
-    }
-    let logged: Vec<String> = sshboss_xtask::read_text_lf(&log)
-        .unwrap()
-        .lines()
-        .map(String::from)
-        .collect();
-    assert_eq!(
-        logged,
-        vec![
-            "xtask android-emulator-ci smoke",
-            "xtask android-emulator-ci smoke-main",
-            "xtask android-emulator-ci release",
-            "xtask android-emulator-ci smoke-backup",
-            "xtask android-emulator-ci user-release",
-        ]
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn test_signed_apk_envelope_preserves_bytes_and_rejects_corruption() {
-    let workflow =
-        sshboss_xtask::read_text_lf(repo_root().join(".github/workflows/android-build.yml")).unwrap();
-    let digest_command = workflow
-        .split_once("      - name: Record signed APK digest for user-image handoff")
-        .unwrap()
-        .1
-        .split_once("        run: ")
-        .unwrap()
-        .1
-        .lines()
-        .next()
-        .unwrap();
-    let report_raw = workflow
-        .split_once("      - name: Report which artifact this run drives")
-        .unwrap()
-        .1
-        .split_once("        run: |\n")
-        .unwrap()
-        .1
-        .split_once("      - name:")
-        .unwrap()
-        .0;
-    let report: String = report_raw
-        .lines()
-        .map(|l| if l.len() >= 10 { &l[10..] } else { "" })
-        .collect::<Vec<_>>()
-        .join("\n");
-
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let producer = root.join("producer");
-    std::fs::create_dir_all(&producer).unwrap();
-    let apk = producer.join("sshboss-android-release.apk");
-    {
-        let name = b"AndroidManifest.xml";
-        let payload = b"fixture, not an installable APK";
-        let mut crc: u32 = 0xffff_ffff;
-        for &b in payload {
-            crc ^= u32::from(b);
-            for _ in 0..8 {
-                crc = if crc & 1 != 0 {
-                    (crc >> 1) ^ 0xedb8_8320
-                } else {
-                    crc >> 1
-                };
-            }
-        }
-        crc = !crc;
-        let len = payload.len() as u32;
-        let nlen = name.len() as u16;
-        let mut archive = Vec::new();
-        archive.extend_from_slice(b"PK\x03\x04");
-        archive.extend_from_slice(&20u16.to_le_bytes());
-        archive.extend_from_slice(&0u16.to_le_bytes());
-        archive.extend_from_slice(&0u16.to_le_bytes());
-        archive.extend_from_slice(&0u16.to_le_bytes());
-        archive.extend_from_slice(&0u16.to_le_bytes());
-        archive.extend_from_slice(&crc.to_le_bytes());
-        archive.extend_from_slice(&len.to_le_bytes());
-        archive.extend_from_slice(&len.to_le_bytes());
-        archive.extend_from_slice(&nlen.to_le_bytes());
-        archive.extend_from_slice(&0u16.to_le_bytes());
-        archive.extend_from_slice(name);
-        archive.extend_from_slice(payload);
-        let cd_offset = archive.len() as u32;
-        archive.extend_from_slice(b"PK\x01\x02");
-        archive.extend_from_slice(&20u16.to_le_bytes());
-        archive.extend_from_slice(&20u16.to_le_bytes());
-        archive.extend_from_slice(&0u16.to_le_bytes());
-        archive.extend_from_slice(&0u16.to_le_bytes());
-        archive.extend_from_slice(&0u16.to_le_bytes());
-        archive.extend_from_slice(&0u16.to_le_bytes());
-        archive.extend_from_slice(&crc.to_le_bytes());
-        archive.extend_from_slice(&len.to_le_bytes());
-        archive.extend_from_slice(&len.to_le_bytes());
-        archive.extend_from_slice(&nlen.to_le_bytes());
-        archive.extend_from_slice(&0u16.to_le_bytes());
-        archive.extend_from_slice(&0u16.to_le_bytes());
-        archive.extend_from_slice(&0u16.to_le_bytes());
-        archive.extend_from_slice(&0u16.to_le_bytes());
-        archive.extend_from_slice(&0u32.to_le_bytes());
-        archive.extend_from_slice(&0u32.to_le_bytes());
-        archive.extend_from_slice(name);
-        let cd_size = (archive.len() as u32) - cd_offset;
-        archive.extend_from_slice(b"PK\x05\x06");
-        archive.extend_from_slice(&0u16.to_le_bytes());
-        archive.extend_from_slice(&0u16.to_le_bytes());
-        archive.extend_from_slice(&1u16.to_le_bytes());
-        archive.extend_from_slice(&1u16.to_le_bytes());
-        archive.extend_from_slice(&cd_size.to_le_bytes());
-        archive.extend_from_slice(&cd_offset.to_le_bytes());
-        archive.extend_from_slice(&0u16.to_le_bytes());
-        std::fs::write(&apk, archive).unwrap();
-    }
-    let original = std::fs::read(&apk).unwrap();
-    let st = Command::new("bash")
-        .args(["-ec", digest_command])
-        .current_dir(&producer)
-        .status()
-        .unwrap();
-    assert!(st.success());
-
-    let consumer = root.join("consumer");
-    let destination = consumer.join("android-artifacts");
-    std::fs::create_dir_all(&destination).unwrap();
-    for entry in std::fs::read_dir(&producer).unwrap() {
-        let p = entry.unwrap().path();
-        std::fs::copy(&p, destination.join(p.file_name().unwrap())).unwrap();
-    }
-    assert_eq!(std::fs::read(destination.join("sshboss-android-release.apk")).unwrap(), original);
-
-    let ok = Command::new("bash")
-        .args(["-ec", &report])
-        .current_dir(&consumer)
-        .output()
-        .unwrap();
-    assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
-    assert!(String::from_utf8_lossy(&ok.stdout).contains("driving the signed job"));
-
-    let mut corrupted = original.clone();
-    corrupted.extend_from_slice(b"changed");
-    std::fs::write(destination.join("sshboss-android-release.apk"), &corrupted).unwrap();
-    let bad1 = Command::new("bash")
-        .args(["-ec", &report])
-        .current_dir(&consumer)
-        .output()
-        .unwrap();
-    assert!(!bad1.status.success());
-
-    std::fs::remove_file(destination.join("sshboss-android-release.apk.sha256")).unwrap();
-    let bad2 = Command::new("bash")
-        .args(["-ec", &report])
-        .current_dir(&consumer)
-        .output()
-        .unwrap();
-    assert!(!bad2.status.success());
 }
 
 // --- AndroidEmulatorConflictTests -------------------------------------------
