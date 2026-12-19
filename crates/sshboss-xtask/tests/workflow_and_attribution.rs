@@ -250,6 +250,23 @@ fn windows_publication_requires_the_build_and_test_jobs() {
 }
 
 #[test]
+fn test_pull_request_windows_smoke_runs_the_shared_ui_tests() {
+    let text = sshboss_xtask::read_text_lf(
+        repo_root().join(".github/workflows/pull-request-checks.yml"),
+    )
+    .unwrap();
+    let job = text
+        .split_once("  windows-smoke:\n")
+        .unwrap()
+        .1
+        .split_once("\n  windows-engine:")
+        .unwrap()
+        .0;
+    assert!(job.contains("name: Build and test the shared UI"));
+    assert!(job.contains("run-cargo-ci npm --prefix ui test"));
+}
+
+#[test]
 fn test_build_artifacts_are_uploaded_as_single_files() {
     let root = repo_root();
     let expected = [

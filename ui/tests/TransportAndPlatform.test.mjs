@@ -1387,7 +1387,9 @@ test('the page gates each Android-only bridge on the capability it needs', async
   // The page asks the bundle what this host can do instead of probing the
   // native bridge at each call site. A bridge that is not offered here is one
   // the host cannot serve, and the difference is explained rather than hidden.
-  const html = fs.readFileSync(path.join(repoRoot, 'ui', 'web', 'index.html'), 'utf8');
+  // Windows may check out the page with CRLF; structural checks use LF offsets.
+  const html = fs.readFileSync(path.join(repoRoot, 'ui', 'web', 'index.html'), 'utf8')
+    .replace(/\r\n?/g, '\n');
   const propsTs = fs.readFileSync(
     path.join(repoRoot, 'ui', 'src', 'components', 'properties-and-remote-ops.ts'),
     'utf8',
