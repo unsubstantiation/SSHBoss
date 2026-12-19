@@ -855,6 +855,16 @@ fn build_native_app_with_bridge(
     #[cfg(not(target_os = "android"))]
     let builder = builder.on_window_event(|window, event| {
         use tauri::{Emitter, WindowEvent};
+        // The setup callback can run before Windows exposes a usable HWND. The
+        // harness and single-instance activation both focus the native window,
+        // so apply the embedded small *and* large icons once that handle exists.
+        // Tauri's fallback `set_icon` only sets ICON_SMALL on Windows.
+        #[cfg(windows)]
+        if let WindowEvent::Focused(true) = &event {
+            if let Ok(hwnd) = window.hwnd() {
+                sshboss_platform::windows::apply_embedded_app_icon_to_window(hwnd.0);
+            }
+        }
         if let WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, position }) = event {
             // The webview converts the physical position to CSS pixels and
             // identifies the pane under the cursor.
