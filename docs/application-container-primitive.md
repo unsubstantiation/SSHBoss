@@ -1,6 +1,6 @@
 # Application container and desktop secret storage
 
-`sshboss_platform::container_cipher` and `container_file` provide the encrypted store. `sshboss_engine::container_credentials` supplies its credential schema and session-store bridge. The native desktop host selects the container at `sshboss.dat` next to the executable for secrets, settings and supported operational state. Android and other service hosts continue using their existing backend. Full and selected key/session backups use the shared portable format described in [backup portability](backup-portability.md), with backend-specific transactional publication. The current backup path does not use the historical OfflineOTP wire format and is not yet validated end to end.
+`sshboss_platform::container_cipher` and `container_file` provide the encrypted store; `sshboss_engine::container_credentials` provides its schema and session bridge. Native desktop stores the container as `sshboss.dat` beside the executable. Android and other service hosts retain their existing backends. Full and selected backups use the shared encrypted, review-bound portable format with backend-specific publication; details and validation limits are in [backup portability](backup-portability.md).
 
 ## Format and use
 
@@ -46,8 +46,10 @@ The parent must already exist, be writable, and be trusted against arbitrary ren
 
 ## Validation and remaining work
 
-The evidence and implementation descriptions in this section concern earlier
-paths and do not validate the new shared portable backup path.
+Unit/service tests cover container and portable-backup behavior. Historical
+platform runs are summarized in [backup portability](backup-portability.md);
+check CI for the exact revision. These tests do not establish power-loss safety
+on every filesystem or behavior on physical Android devices.
 
 Platform tests cover a standalone authenticated-encryption vector, wrong passwords and tampering, create/no-overwrite, replacement, file and parent permissions, concurrent process locking and lock release on process termination, hard-link refusal, and reopening after an abandoned encrypted stage. The Windows ACL test verifies the sole ACE is owner-rights, the file DACL is protected from inheritance, and the parent DACL is unchanged. These are targeted tests, not a full power-loss or hostile-filesystem audit.
 

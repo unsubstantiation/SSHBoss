@@ -1581,7 +1581,6 @@ pub fn import_backup_transactional(
 }
 
 const BACKUP_MAX_BYTES: usize = 64 * 1024 * 1024;
-const CONTAINER_BACKUP_LIMIT: usize = 16 * 1024 * 1024;
 
 /// Seal the complete portable bundle with an independent password.
 pub fn seal_backup(bundle: &BackupBundle, password: &str) -> Result<Vec<u8>, String> {
@@ -1594,31 +1593,85 @@ pub fn open_encrypted_backup(bytes: &[u8], password: &str) -> Result<BackupBundl
     deserialize_backup(&plaintext)
 }
 
-pub fn seal_container_backup(snapshot: &[u8], password: &str) -> Result<Vec<u8>, String> {
-    sshboss_platform::password_policy::validate_new_password(password).map_err(str::to_string)?;
-    if snapshot.len() > CONTAINER_BACKUP_LIMIT { return Err("Backup exceeds size limit".into()); }
-    crate::container_credentials::validate_container_snapshot(snapshot)?;
-    crate::portable_backup_envelope::seal(snapshot, password, CONTAINER_BACKUP_LIMIT)
-}
-
-pub fn open_container_backup(bytes: &[u8], password: &str) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
-    let plaintext = crate::portable_backup_envelope::open(bytes, password, CONTAINER_BACKUP_LIMIT)?;
-    crate::container_credentials::validate_container_snapshot(&plaintext)?;
-    Ok(plaintext)
-}
-
-pub fn export_backup_to_file(config_dir: &Path, dest_path: &Path, vault: &dyn SecretVault, password: &str) -> Result<(), String> {
-    vault.validate_container_export_destination(dest_path).map_err(|e| e.to_string())?;
-    let bytes = if vault.supports_session_material_transactions() {
-        let snapshot = vault.export_container_snapshot(config_dir).map_err(|e| e.to_string())?.ok_or("Container backup is unavailable")?;
-        seal_container_backup(&snapshot, password)?
-    } else {
-        let bundle = export_backup(config_dir, vault)?;
-        seal_backup(&bundle, password)?
+fn normalize_backup_path(path: &Path) -> Result<PathBuf, String> {
+    let absolute = if path.is_absolute() { path.to_path_buf() } else {
+        std::env::current_dir().map_err(|error| error.to_string())?.join(path)
     };
-    sshboss_platform::write_owner_only_file_atomic(dest_path, &bytes).map_err(|e| e.to_string())
+    let mut normalized = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            std::path::Component::Prefix(_) | std::path::Component::RootDir => normalized.push(component.as_os_str()),
+            std::path::Component::CurDir => {},
+            std::path::Component::ParentDir => { normalized.pop(); },
+            std::path::Component::Normal(value) => normalized.push(value),
+        }
+    }
+    Ok(normalized)
 }
 
+fn resolve_backup_export_destination(config_dir: &Path, dest_path: &Path) -> Result<PathBuf, String> {
+    let name = dest_path.file_name().ok_or("Backup destination must name a file.")?;
+    let config_root = std::fs::canonicalize(config_dir).map_err(|error| format!("Cannot resolve configuration directory: {error}"))?;
+    let parent = dest_path.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let normalized_parent = normalize_backup_path(parent)?;
+    if normalized_parent.starts_with(&config_root) {
+        return Err("Backup destination must be outside the live configuration directory.".into());
+    }
+    // Resolve the nearest existing ancestor (including symlinks) before
+    // creating anything. Otherwise an alias to the live config plus a missing
+    // nested directory could be created inside the live data before rejection.
+    let mut ancestor = parent.to_path_buf();
+    let mut missing = Vec::new();
+    let canonical_ancestor = loop {
+        match std::fs::canonicalize(&ancestor) {
+            Ok(path) => break path,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let component = ancestor.file_name().ok_or_else(|| format!("Cannot resolve backup destination directory: {error}"))?;
+                missing.push(component.to_os_string());
+                if !ancestor.pop() {
+                    return Err(format!("Cannot resolve backup destination directory: {error}"));
+                }
+            }
+            Err(error) => return Err(format!("Cannot resolve backup destination directory: {error}")),
+        }
+    };
+    let mut prospective_parent = canonical_ancestor;
+    for component in missing.iter().rev() { prospective_parent.push(component); }
+    if prospective_parent.join(name).starts_with(&config_root) {
+        return Err("Backup destination must be outside the live configuration directory.".into());
+    }
+    std::fs::create_dir_all(parent).map_err(|error| format!("Cannot create backup destination directory: {error}"))?;
+    // Resolve the parent once and use that canonical path for publication too;
+    // checking a canonical path but later writing through the original path
+    // would leave a symlink-swap window into the live configuration directory.
+    let parent = std::fs::canonicalize(parent).map_err(|error| format!("Cannot resolve backup destination directory: {error}"))?;
+    let candidate = parent.join(name);
+    if candidate.starts_with(&config_root) {
+        return Err("Backup destination must be outside the live configuration directory.".into());
+    }
+    if let Ok(existing) = std::fs::canonicalize(&candidate) {
+        if existing.starts_with(&config_root) {
+            return Err("Backup destination resolves inside the live configuration directory.".into());
+        }
+    }
+    Ok(candidate)
+}
+
+/// Export the historical legacy-backend bundle format for paired legacy import.
+/// Container-backed vaults must use the shared category export/review flow.
+pub fn export_backup_to_file(config_dir: &Path, dest_path: &Path, vault: &dyn SecretVault, password: &str) -> Result<(), String> {
+    if vault.supports_session_material_transactions() {
+        return Err("Container vaults require the shared portable export and a reviewed restore.".into());
+    }
+    let destination = resolve_backup_export_destination(config_dir, dest_path)?;
+    vault.validate_container_export_destination(&destination).map_err(|e| e.to_string())?;
+    let bundle = export_backup(config_dir, vault)?;
+    let bytes = seal_backup(&bundle, password)?;
+    sshboss_platform::write_owner_only_file_atomic(&destination, &bytes).map_err(|e| e.to_string())
+}
+
+/// Restore the historical legacy-backend bundle format. Container-backed
+/// restores require the review-bound portable category transaction instead.
 pub fn import_backup_from_file_transactional(
     config_dir: &Path,
     src_path: &Path,
@@ -1626,6 +1679,9 @@ pub fn import_backup_from_file_transactional(
     password: &str,
     lock: &sshboss_platform::ConfigDirectoryLock,
 ) -> Result<BackupBundle, String> {
+    if vault.supports_session_material_transactions() {
+        return Err("Container vaults require the shared portable review and commit flow.".into());
+    }
     let max_encrypted = BACKUP_MAX_BYTES + 64;
     let file = std::fs::File::open(src_path).map_err(|e| e.to_string())?;
     let mut bytes = zeroize::Zeroizing::new(Vec::new());
@@ -2206,6 +2262,39 @@ mod tests {
         assert!(!cfg.join("preferences.json").exists());
     }
 
+    #[test]
+    fn backup_export_refuses_live_configuration_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = temp.path().join("config");
+        let vault = PasswordSecretVault::new();
+        vault.unlock_or_setup(&config, "source vault password", &NativeSecretVault::new()).unwrap();
+        let key_path = config.join("sessions.key");
+        let original_key = std::fs::read(&key_path).unwrap();
+
+        assert!(export_backup_to_file(&config, &key_path, &vault, "independent backup password").is_err());
+        assert_eq!(std::fs::read(&key_path).unwrap(), original_key);
+        assert!(export_backup_to_file(&config, &config.join("sessions.ini"), &vault, "independent backup password").is_err());
+        assert!(export_backup_to_file(&config, &config.join("exports/backup.sshbossbak"), &vault, "independent backup password").is_err());
+        assert!(!config.join("exports").exists());
+        assert!(!config.join("exports/backup.sshbossbak").exists());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let alias = temp.path().join("outside-alias");
+            symlink(&key_path, &alias).unwrap();
+            assert!(export_backup_to_file(&config, &alias, &vault, "independent backup password").is_err());
+            assert_eq!(std::fs::read(&key_path).unwrap(), original_key);
+
+            let inside_alias = temp.path().join("inside-alias");
+            symlink(&config, &inside_alias).unwrap();
+            let nested_alias = inside_alias.join("not-created").join("sessions.key");
+            assert!(export_backup_to_file(&config, &nested_alias, &vault, "independent backup password").is_err());
+            assert!(!config.join("not-created").exists());
+            assert_eq!(std::fs::read(&key_path).unwrap(), original_key);
+        }
+    }
+
     #[cfg(any(target_os = "linux", target_os = "android", windows))]
     #[test]
     fn encrypted_backup_restores_session_to_a_different_unlocked_vault() {
@@ -2394,6 +2483,6 @@ mod tests {
     fn backup_password_policy_is_shared_for_open_and_seal() {
         assert!(crate::portable_backup_envelope::seal(b"test", "1234567", 1024).is_err());
         assert!(crate::portable_backup_envelope::seal(b"test", "12345678", 1024).is_ok());
-        assert_eq!(seal_container_backup(b"", "1234567").unwrap_err(), sshboss_platform::password_policy::NEW_PASSWORD_ERROR);
+        assert_eq!(crate::portable_backup_document::seal(&crate::backup_comparison::SecretSnapshot::from_categories(Default::default()), "1234567").unwrap_err(), sshboss_platform::password_policy::NEW_PASSWORD_ERROR);
     }
 }

@@ -46,9 +46,10 @@ Both import dialogs compare included categories against the unlocked vault.
 Choose merge, replace or skip per category, and make an explicit choice for
 each merge conflict. Replace removes destination-only items in that category;
 an absent category does not change the destination. Restore requires an
-up-to-date review and quiescent connections and queues. The shared path has not
-yet passed full workspace or cross-device tests; see
-[backup portability](backup-portability.md) before relying on it for recovery.
+up-to-date review and quiescent connections and queues. Historical validation
+and its limits are summarized in [backup portability](backup-portability.md);
+check CI for the exact revision and test a recovery copy before relying on a
+backup.
 
 Vault SSH key imports reject accidental public-key uploads, opportunistically
 derive public metadata for supported unencrypted private keys, and preserve

@@ -1747,7 +1747,7 @@ mod tests {
     async fn live_udp_loopback_handshake_keystrokes_and_clean_close() {
         let server_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let server_addr = server_sock.local_addr().unwrap();
-        let key = MoshBase64Key::generate();
+        let key = MoshBase64Key::generate().unwrap();
         let key_for_srv = key.clone();
 
         let srv_task = tokio::spawn(async move {
@@ -1870,7 +1870,7 @@ mod tests {
     async fn mosh_udp_session_survives_transient_closed_socket_and_recovers() {
         let server_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let server_addr = server_sock.local_addr().unwrap();
-        let key = MoshBase64Key::generate();
+        let key = MoshBase64Key::generate().unwrap();
         let key_srv = key.clone();
 
         let srv_task = tokio::spawn(async move {

@@ -12,7 +12,7 @@ use std::time::UNIX_EPOCH;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use sshboss_types::{FileEntry, LocalRootEntry};
-use rand::Rng;
+use rand::TryRng;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
@@ -531,10 +531,10 @@ pub trait SecretVault: Send + Sync {
     /// None means the backend does not implement container cleanup.
     fn container_cleanup_catalog(&self, _config_dir: &Path) -> Result<Option<Vec<ContainerCleanupEntry>>, PlatformError> { Ok(None) }
     fn container_cleanup(&self, _config_dir: &Path, _ids: &[String]) -> Result<Option<Vec<ContainerCleanupEntry>>, PlatformError> { Ok(None) }
-    /// Export and replace a validated container snapshot in memory. Implementations
-    /// must retain device-local recovery records and publish restore atomically.
+    /// Export a validated container snapshot in memory. Implementations must
+    /// retain device-local recovery records; callers must protect the snapshot
+    /// immediately with the portable backup envelope.
     fn export_container_snapshot(&self, _config_dir: &Path) -> Result<Option<Zeroizing<Vec<u8>>>, PlatformError> { Ok(None) }
-    fn restore_container_snapshot(&self, _config_dir: &Path, _snapshot: &[u8]) -> Result<bool, PlatformError> { Ok(false) }
     /// Atomically recheck and publish a reviewed portable-category restore.
     /// `incoming` is private decrypted document data and must never be sent to
     /// an untrusted client; `choices` is a JSON category-choice map. A false
@@ -1718,7 +1718,9 @@ impl SingleInstanceServer {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
         let addr = listener.local_addr()?;
         let mut raw_token = Zeroizing::new([0u8; 32]);
-        rand::rng().fill_bytes(&mut *raw_token);
+        rand::rngs::SysRng
+            .try_fill_bytes(&mut *raw_token)
+            .map_err(|error| PlatformError::SecretVault(format!("Secure randomness unavailable: {error}")))?;
         let token_hex = Zeroizing::new(
             raw_token
                 .iter()
@@ -2012,7 +2014,9 @@ impl SecretVault for NativeSecretVault {
             return Ok(existing);
         }
         let mut generated = Zeroizing::new([0u8; 32]);
-        rand::rng().fill_bytes(&mut *generated);
+        rand::rngs::SysRng
+            .try_fill_bytes(&mut *generated)
+            .map_err(|error| PlatformError::SecretVault(format!("Secure randomness unavailable: {error}")))?;
         let key_path = config_dir.join("sessions.key");
 
         // New legacy keys are plain base64: the hardware-backed wrappers were

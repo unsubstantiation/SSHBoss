@@ -1,7 +1,7 @@
 //! Stage SSH keys in memory for atomic session/container updates.
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use rand::Rng;
+use rand::TryRng;
 use sshboss_platform::constant_time_bytes_eq;
 use crate::session_store::StoredSite;
 use crate::vault_keys::valid_id as valid_vault_key_id;
@@ -250,7 +250,9 @@ pub fn stage_session_ssh_keys(site: &mut StoredSite, staged: &mut Vec<StagedSess
             }
         }
         let mut random = [0u8; 16];
-        rand::rng().fill_bytes(&mut random);
+        rand::rngs::SysRng
+            .try_fill_bytes(&mut random)
+            .map_err(|error| format!("Secure randomness unavailable: {error}"))?;
         let id = random.iter().map(|b| format!("{b:02x}")).collect::<String>();
         let name = source.file_name().and_then(|s| s.to_str()).unwrap_or("");
         let label = derive_vault_key_label(name, &public, &id);
@@ -296,7 +298,9 @@ pub fn stage_session_tls_material(site: &mut StoredSite, staged: &mut Vec<Staged
             continue;
         }
         let mut random = [0u8; 16];
-        rand::rng().fill_bytes(&mut random);
+        rand::rngs::SysRng
+            .try_fill_bytes(&mut random)
+            .map_err(|error| format!("Secure randomness unavailable: {error}"))?;
         let id = random.iter().map(|b| format!("{b:02x}")).collect::<String>();
         *value = format!("vaulttls://{id}");
         staged.push(StagedTlsMaterial { id, bytes });

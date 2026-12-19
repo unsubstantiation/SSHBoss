@@ -7,7 +7,7 @@ use aes::cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
 use aes::Aes128;
 use base64::engine::general_purpose::STANDARD_NO_PAD as BASE64_NO_PAD;
 use base64::Engine as _;
-use rand::Rng;
+use rand::TryRng;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
@@ -37,6 +37,8 @@ pub enum Ocb3Error {
     WrongDirection,
     #[error("Mosh sequence or block counter exhausted.")]
     CounterExhausted,
+    #[error("Secure randomness is unavailable.")]
+    RandomnessUnavailable,
 }
 
 /// Direction bit encoded in the MSB of Mosh's 64-bit wire nonce.
@@ -79,10 +81,12 @@ impl MoshBase64Key {
         Self(raw)
     }
 
-    pub fn generate() -> Self {
-        let mut raw = [0u8; OCB3_KEY_BYTES];
-        rand::rng().fill_bytes(&mut raw);
-        Self(raw)
+    pub fn generate() -> Result<Self, Ocb3Error> {
+        let mut raw = Zeroizing::new([0u8; OCB3_KEY_BYTES]);
+        rand::rngs::SysRng
+            .try_fill_bytes(&mut *raw)
+            .map_err(|_| Ocb3Error::RandomnessUnavailable)?;
+        Ok(Self(*raw))
     }
 
     pub fn from_printable(printable: &str) -> Result<Self, Ocb3Error> {
@@ -516,7 +520,7 @@ mod tests {
 
     #[test]
     fn mosh_crypto_session_enforces_direction_and_monotonic_sequence() {
-        let key = MoshBase64Key::generate();
+        let key = MoshBase64Key::generate().unwrap();
         let mut client = MoshCryptoSession::new(&key);
         let mut server = MoshCryptoSession::new(&key);
 

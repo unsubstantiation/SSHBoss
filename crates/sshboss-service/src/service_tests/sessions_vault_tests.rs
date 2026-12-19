@@ -313,6 +313,9 @@ fn desktop_container_full_backup_restores_settings_and_preserves_device_recovery
     let before = std::fs::read(target_app.path().join("sshboss.dat")).unwrap();
     assert!(sshboss_engine::backup::export_backup_to_file(target_config.path(), &target_app.path().join("sshboss.dat"), target.secret_vault.as_ref(), "independent backup password").is_err());
     assert!(sshboss_engine::backup::export_backup_to_file(target_config.path(), &target_app.path().join("sshboss.dat.lock"), target.secret_vault.as_ref(), "independent backup password").is_err());
+    let unsupported_export = target_app.path().join("unreviewed-container-backup.sshbossbak");
+    assert!(sshboss_engine::backup::export_backup_to_file(target_config.path(), &unsupported_export, target.secret_vault.as_ref(), "independent backup password").is_err());
+    assert!(!unsupported_export.exists());
     assert_eq!(std::fs::read(target_app.path().join("sshboss.dat")).unwrap(), before);
     let import = |password: &str, data: &str, confirm: bool| request("POST", "/api/backup/import", json!({"password":password,"data_base64":data,"confirm_replace":confirm}));
     assert_ne!(target.dispatch(import("wrong backup password", backup, true)).status, 200);

@@ -14,7 +14,7 @@ use hmac::{Hmac, Mac};
 use md5::Md5;
 use num_bigint::BigUint;
 use pbkdf2::pbkdf2_hmac;
-use rand::Rng;
+use rand::TryRng;
 use sha1::{Digest as _, Sha1};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
@@ -49,6 +49,8 @@ pub enum PpkError {
     OutputAlreadyExists,
     #[error("Cannot read or write key file: {0}")]
     Io(String),
+    #[error("Secure randomness is unavailable.")]
+    RandomnessUnavailable,
 }
 
 #[derive(Debug, Clone)]
@@ -846,8 +848,11 @@ pub fn ppk_to_openssh_pem(
     let encrypt_pw = output_passphrase.filter(|s| !s.is_empty());
     let block_size = if encrypt_pw.is_some() { 16usize } else { 8usize };
 
-    let mut rng = rand::rng();
-    let check_int = rng.next_u32();
+    let mut check_bytes = [0u8; 4];
+    rand::rngs::SysRng
+        .try_fill_bytes(&mut check_bytes)
+        .map_err(|_| PpkError::RandomnessUnavailable)?;
+    let check_int = u32::from_be_bytes(check_bytes);
     let mut priv_section = Zeroizing::new(Vec::with_capacity(inner_payload.len() + 24));
     put_u32(&mut priv_section, check_int);
     put_u32(&mut priv_section, check_int);
@@ -860,7 +865,9 @@ pub fn ppk_to_openssh_pem(
 
     let (cipher_name, kdf_name, kdf_opts) = if let Some(pw) = encrypt_pw {
         let mut salt = [0u8; 16];
-        rng.fill_bytes(&mut salt);
+        rand::rngs::SysRng
+            .try_fill_bytes(&mut salt)
+            .map_err(|_| PpkError::RandomnessUnavailable)?;
         let mut key_iv = Zeroizing::new([0u8; 48]);
         bcrypt_pbkdf::bcrypt_pbkdf(pw.as_bytes(), &salt, BCRYPT_ROUNDS, &mut *key_iv)
             .map_err(|_| PpkError::InvalidFormat("OpenSSH bcrypt-pbkdf failed".to_string()))?;
@@ -1124,11 +1131,12 @@ pub fn ppk_to_pkcs8_pem(
         return Ok(wrap_pem_64("PRIVATE KEY", &pkcs8_der));
     };
 
-    let mut rng = rand::rng();
     let mut salt = [0u8; 16];
     let mut iv = [0u8; 16];
-    rng.fill_bytes(&mut salt);
-    rng.fill_bytes(&mut iv);
+    rand::rngs::SysRng
+        .try_fill_bytes(&mut salt)
+        .and_then(|_| rand::rngs::SysRng.try_fill_bytes(&mut iv))
+        .map_err(|_| PpkError::RandomnessUnavailable)?;
 
     const PBES2_ITERS: u32 = 2048;
     let mut dk = Zeroizing::new([0u8; 32]);

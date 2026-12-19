@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use sshboss_crypto::SessionMasterKey;
 use sshboss_platform::container_file::{ContainerFile, UnlockedContainer};
-use rand::Rng;
+use rand::TryRng;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -95,10 +95,12 @@ const CLEANUP_CATEGORIES: &[(&str, &str)] = &[
 ];
 
 impl Document {
-    fn fresh() -> Self {
+    fn fresh() -> Result<Self, String> {
         let mut key = Zeroizing::new([0u8; 32]);
-        rand::rng().fill_bytes(&mut *key);
-        Self { version: 1, session_key_b64: BASE64.encode(&*key), sessions_ini: String::new(), keys: Vec::new(), tls: Vec::new(), public_keys: Vec::new(), protected: BTreeMap::new() }
+        rand::rngs::SysRng
+            .try_fill_bytes(&mut *key)
+            .map_err(|error| format!("Secure randomness unavailable: {error}"))?;
+        Ok(Self { version: 1, session_key_b64: BASE64.encode(&*key), sessions_ini: String::new(), keys: Vec::new(), tls: Vec::new(), public_keys: Vec::new(), protected: BTreeMap::new() })
     }
 
     fn decode(bytes: &[u8]) -> Result<Self, String> {
@@ -280,7 +282,7 @@ impl CredentialContainer {
     }
 
     pub fn create(&self, password: &str) -> Result<(), String> {
-        let document = Document::fresh();
+        let document = Document::fresh()?;
         let bytes = Zeroizing::new(serde_json::to_vec(&document).map_err(|e| e.to_string())?);
         self.file.create(password, &bytes).map_err(|e| e.to_string())
     }
@@ -1073,24 +1075,6 @@ impl sshboss_platform::SecretVault for ContainerSessionVault {
         Ok(Some(bytes))
     }
 
-    fn restore_container_snapshot(&self, root: &std::path::Path, bytes: &[u8]) -> Result<bool, sshboss_platform::PlatformError> {
-        self.check_root(root)?;
-        validate_container_snapshot(bytes).map_err(Self::error)?;
-        let mut incoming = Document::decode(bytes).map_err(Self::error)?;
-        incoming.strip_remote_local_folders().map_err(Self::error)?;
-        let mut guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
-        let session = guard.as_mut().ok_or_else(|| Self::error("Vault is locked"))?;
-        let mut current = session.read().map_err(Self::error)?;
-        // Pending uploads belong to this device and must remain recoverable;
-        // sync baselines and reconnect intentions are intentionally discarded.
-        let recovery: Vec<_> = current.protected.keys().filter(|key| valid_s3_resume_domain(key) || valid_s3_cleanup_domain(key)).cloned().collect();
-        for domain in recovery {
-            if let Some(value) = current.protected.remove(&domain) { incoming.protected.insert(domain, value); }
-        }
-        session.write(&incoming).map_err(Self::error)?;
-        Ok(true)
-    }
-
     fn publish_portable_restore(&self, root: &std::path::Path, incoming: &[u8], revision: &str, choices: &[u8]) -> Result<bool, sshboss_platform::PlatformError> {
         self.check_root(root)?;
         if choices.len() > 1024 * 1024 { return Err(Self::error("Backup choices are too large")); }
@@ -1283,7 +1267,7 @@ mod tests {
 
     #[test]
     fn resolved_core_container_preparation_preserves_device_state_and_key() {
-        let mut current = Document::fresh();
+        let mut current = Document::fresh().unwrap();
         current.protected.insert("auto-reconnect".into(), BASE64.encode(b"{}"));
         let current_key = current.session_key_b64.clone();
         let bytes = current.encoded().unwrap();
@@ -1590,13 +1574,13 @@ mod tests {
 
     #[test]
     fn unreadable_session_secrets_are_rejected() {
-        let mut document = Document::fresh();
+        let mut document = Document::fresh().unwrap();
         let mut sessions = SessionStore::new();
         let mut site = StoredSite::new("sample", ProtocolScheme::Sftp, "example.test");
         site.password = Some("secret".into());
         sessions.upsert(site);
         document.sessions_ini = sessions.serialize_ini(Some(&document.session_key().unwrap())).unwrap();
-        let other = Document::fresh();
+        let other = Document::fresh().unwrap();
         document.session_key_b64 = other.session_key_b64.clone();
         assert!(document.validate().is_err());
     }
