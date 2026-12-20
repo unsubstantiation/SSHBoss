@@ -1384,6 +1384,16 @@ pub fn spawn_proxy_command_stream(
 
 #[cfg(test)]
 mod attribute_reporting_tests {
+    /// One process-wide recorder, so one case at a time.
+    ///
+    /// Both cases here drain and count the shared refusal slot, and Rust runs
+    /// tests as parallel threads in one process: an interleaved drain empties
+    /// the other case's record mid-count, and an interleaved note lands in the
+    /// other case's total. The lock keeps every take-and-count window to one
+    /// case. Poisoning is ignored the way the recorder ignores it: a failing
+    /// assertion must not take the next case down with it.
+    static RECORDER_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// A file that is already written can still refuse the mode or the timestamp
     /// asked for, and the transfer must not be called a failure for it. So the
     /// refusal is recorded with the attribute and the operating system's reason,
@@ -1395,8 +1405,10 @@ mod attribute_reporting_tests {
     /// downloaded is not a benign case at all - something else took it.
     #[test]
     fn an_attribute_that_cannot_be_applied_is_recorded_counted_and_drained() {
-        // This case is the only recorder in this test binary, so the counts are
-        // its own; draining first keeps a leftover from an earlier case out of them.
+        // The counts are this case's own because `RECORDER_TEST_LOCK` keeps the
+        // two cases that record here out of each other's windows; draining
+        // first still keeps a leftover from an earlier case out of them.
+        let _recorder = RECORDER_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         super::take_unapplied_attributes();
         let missing = std::env::temp_dir()
             .join(format!("sshboss-unapplied-{}", std::process::id()))
@@ -1440,6 +1452,7 @@ mod attribute_reporting_tests {
     /// for write access there. Runs on every host that runs this crate.
     #[test]
     fn a_modification_time_lands_on_a_file_and_on_a_directory() {
+        let _recorder = RECORDER_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         super::take_unapplied_attributes();
         let root = std::env::temp_dir().join(format!(
             "sshboss-mtime-{}-{}",
