@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use rand::{Rng, TryRng};
+use rand::TryRng;
 use sshboss_engine::{
     decode_import_text_bytes, filemask::FileMask,
     offlineotp_vault::{self, CredentialEntry, LoginRecord, SshKeyRecord},

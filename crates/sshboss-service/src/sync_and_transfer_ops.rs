@@ -932,7 +932,10 @@ impl CommanderService {
             // refusing. Nothing is queued or overwritten until the user
             // decides for this operation; the decision revalidates every
             // destination identity before anything is enqueued.
-            let op_id = new_pending_operation_id();
+            let op_id = match new_pending_operation_id() {
+                Ok(id) => id,
+                Err(error) => return api_error(500, error.to_string()),
+            };
             let pending_jobs: Vec<PendingConflictJob> = jobs.into_iter().map(|(name, source, destination, size, job, identity, etag)| PendingConflictJob {
                 conflict: conflicts.contains(&name),
                 name, source, destination, size, job, identity, etag,
