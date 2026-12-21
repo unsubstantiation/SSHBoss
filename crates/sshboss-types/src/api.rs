@@ -263,6 +263,7 @@ pub struct ServiceStatusResponse {
     pub gssapi_available: bool,
     pub supported_encodings: Vec<String>,
     pub external_editor_supported: bool,
+    pub protocol_default_ports: std::collections::BTreeMap<String, u16>,
 }
 
 /// Capabilities reported by the native Tauri host, not inferred by the WebView.

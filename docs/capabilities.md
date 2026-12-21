@@ -1,71 +1,29 @@
-# Capabilities and Verification Overview
+# Capabilities and verification
 
-SSHBoss is a native multi-protocol Commander and remote-session client built in
-Rust and Tauri (`crates/sshboss-*` and `ui/`), shipping for Linux, Windows, and
-Android.
+SSHBoss is a Tauri application with a Rust service and shared TypeScript UI. It targets Linux, Windows, and Android. Desktop and Android share the UI and most application logic; a Kotlin bridge exposes Android framework APIs. The native GUI and some viewers remain experimental—see the platform-specific limitations below.
 
-## Supported Protocols
+## Protocols and viewers
 
-- **SFTP & SCP (`crates/sshboss-proto`, `crates/sshboss-engine`)**: SSH2
-  host-key verification, public-key and vault-key authentication (`vaultkey://`),
-  keyboard-interactive / OTP challenges, GSSAPI/Kerberos (`gssapi-with-mic` on
-  Linux/Windows), SSH jump hosts and SOCKS/HTTP CONNECT proxies, remote directory
-  browsing, permissions/symlinks, server-side copy/move, and guarded `.filepart`
-  transfers.
-- **FTP & FTPS (`crates/sshboss-proto/src/ftp.rs`)**: Explicit (`AUTH TLS`) and
-  implicit FTPS, TLS session resumption, SPKI certificate pinning, client TLS
-  certificates (`vaulttls://`), passive/MLSD listings, and ASCII/binary transfers.
-- **WebDAV & WebDAVS (`crates/sshboss-proto/src/webdav.rs`)**: `PROPFIND` /
-  `PROPPATCH`, RFC 4918 write locks (`If` tokens), `ETag` conditional writes
-  (`If-Match` / `If-None-Match`), server-side `COPY`/`MOVE`, and byte-range
-  resume.
-- **Amazon S3 (`crates/sshboss-proto/src/s3.rs`)**: AWS Signature Version 4,
-  bucket and prefix listings, object versioning (`versions`, version download,
-  restore, and delete), conditional writes, server-side copy, and journaled
-  multipart checkpoint machinery with storage-class, ACL, and SSE/KMS headers.
-  GUI upload resume is currently refused; see [resume safety](transfer-resume-safety.md).
-- **Interactive Shells, Mosh & Remote Desktop (`crates/sshboss-terminal`,
-  `crates/sshboss-service`)**: Embedded VT terminal emulator, Mosh UDP state
-  synchronization (`crates/sshboss-proto/src/mosh.rs`), an experimental
-  [in-app RDP viewer](rdp.md) with direct and SSH-routed connections, and an
-  experimental built-in X2Go KDrive viewer. NX3 is unsupported; see
-  [X2Go rendering](x2go-rendering.md).
+- **SSH, SFTP, and SCP:** host-key verification, password/public-key and keyboard-interactive authentication, jump hosts and supported proxies, file operations, terminal, and guarded transfers. GSSAPI/Kerberos is supported on Linux and Windows. See [SSH tunnels](ssh-tunnels.md) and [transfer safety](transfer-safety.md).
+- **FTP and FTPS:** explicit and implicit TLS, passive listings, and ASCII/binary transfers. See [transfer safety](transfer-safety.md) for overwrite and resume limits.
+- **WebDAV and WebDAVS:** file operations, conditional writes, and server-side copy/move where supported. Resume and editor safety depend on server validators; see [transfer safety](transfer-safety.md).
+- **Amazon S3:** Signature V4, object and version operations, conditional writes, copy, and multipart transfers. GUI upload resume is not enabled; see [transfer resume safety](transfer-resume-safety.md).
+- **Remote access:** an experimental in-app RDP viewer supports direct and SSH-routed connections. The X2Go KDrive viewer is experimental; NX3 is unsupported. See [RDP](rdp.md) and [X2Go rendering](x2go-rendering.md).
 
-## Security, Vault, and Portability
+## Storage and platform support
 
-- **Encrypted Local Container (`docs/local-credential-vault.md`,
-  `docs/application-container-primitive.md`)**: Saved sessions, workspaces,
-  known host keys, and imported SSH/TLS keys are sealed inside an Argon2id +
-  AEAD container, with Android Keystore / BiometricPrompt hardware wrapping on
-  Android and owner-only ACLs (`0700` / Windows `OW` DACL) on desktop.
-- **Portable Backups & Session Interchange (`docs/backup-portability.md`,
-  `docs/full-backup-restore-transaction.md`)**: Cross-OS encrypted full backups
-  with crash-safe transactional restore journals, plus OpenSSH config, FileZilla,
-  rclone, known_hosts, and OfflineOTP vault import/export.
-- **Transfer Safety & Synchronization (`docs/transfer-safety.md`,
-  `docs/synchronization-editing.md`)**: Conflict-checked transfer queue with
-  pause/cancel/retry/priority controls, one-way and two-way directory
-  synchronization, Keep-Up-To-Date directory watching, transfer presets, and
-  built-in conflict-checked remote text editing.
+The application stores credentials and session data in an encrypted local vault. Portable backup and restore are supported; see [local credential vault](local-credential-vault.md) and [backup portability](backup-portability.md).
 
-## Verification Suites and Repository Gates
+Android uses the system WebView, Android Keystore integration, document-provider grants, and share intents. CI compiles the Android target and builds/verifies the signed release APK on `master`, but does not run Android emulator or physical-device runtime tests. Android behavior that depends on a real device or third-party document provider therefore needs separate verification; see [Android](android.md).
 
-CI workflows (`.github/workflows/`) exercise:
+## Verification
 
-1. **Frontend Typecheck, Bundle, and UI Suites**: `npm --prefix ui test`
-   (`tsc --noEmit`, deterministic `ui-build`, and ESM `.test.mjs` suites under
-   `node --test`, including `ClientTest.test.mjs` and
-   `LocalizationTest.test.mjs`).
-2. **Rust Workspace Unit & Loopback Protocol Suites**: `cargo test --locked`
-   across all workspace crates against in-process loopback SFTP, SCP, FTP/FTPS,
-   WebDAVS, S3, and SOCKS5/HTTP proxy servers (`crates/sshboss-test-support`),
-   plus isolated MIT Kerberos + OpenSSH (`cargo xtask live-kerberos-ci`) and
-   X2Go KDrive integration.
-3. **Packaged Desktop & Android Emulator Smokes**: Debian `.deb` lifecycle,
-   Wayland (`weston`) and X11 (`xvfb` + `openbox`) window/URI/file-manager
-   smokes, Windows packaged WebView2/Explorer/URI/listener smokes, and Android
-   packaged debug/signed-release APK emulator smokes (SAF grants, Keystore
-   biometrics, share intents, and WebView debugging probes).
-4. **Repository Gates (`cargo xtask`)**: `update-translations --check`,
-   `check-shared-frontend`, `check-repo-hygiene`, `check-wayland-compatibility`,
-   and `check-xml-schema`.
+The pull-request workflow runs Rust and UI suites, repository checks, selected Windows and Linux integration smokes, and cross-target compilation. Workflows triggered on `master` additionally build/package Linux and Windows applications, build and verify the signed Android APK, and run focused integration suites such as X2Go and backup portability. Exact triggers and coverage can change; consult [`.github/workflows`](../.github/workflows/) for the current source of truth.
+
+For local checks:
+
+```sh
+npm --prefix ui test
+cargo test --locked --workspace --all-targets
+cargo xtask check-repo-hygiene
+```

@@ -80,5 +80,4 @@ Before a planned upload or download, synchronization rechecks whether each
 side still exists and compares its kind, size and available modification time.
 Native paths are also checked for newly introduced links; native downloads use
 a private stage. These checks preserve common changed-destination cases but are
-not atomic and cannot detect every same-metadata change. The current follow-up
-regressions have not yet run in CI.
+not atomic and cannot detect every same-metadata change.

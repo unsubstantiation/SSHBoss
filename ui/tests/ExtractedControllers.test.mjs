@@ -754,6 +754,7 @@ test('createRemoteDesktopController and createVaultAndBackupController validate 
     { tab: 3, kind: 'x2go', host: '', port: 8022 },
   );
 
+  const vaultPasswordRequests = [];
   const vb = createVaultAndBackupController({
     $,
     doc,
@@ -761,7 +762,10 @@ test('createRemoteDesktopController and createVaultAndBackupController validate 
     state: { local: { path: '/tmp' }, remote: { path: '/' } },
     openModal: () => {},
     closeModal: () => {},
-    apiPost: async () => ({ success: true }),
+    apiPost: async (path, body) => {
+      vaultPasswordRequests.push({ path, body });
+      return { success: false, error: 'Password policy refusal from service.' };
+    },
     requireLocalVaultUnlock: async () => {},
     loadTransferSettings: async () => {},
     loadSessions: async () => {},
@@ -773,8 +777,15 @@ test('createRemoteDesktopController and createVaultAndBackupController validate 
     refreshQueue: async () => {},
   });
   assert.equal(vb.bytesToBase64(new Uint8Array([1, 2, 3])), 'AQID');
+  doc.getElementById('vaultCurrentPassword').value = 'current-password';
+  doc.getElementById('vaultNewPassword').value = 'short';
+  doc.getElementById('vaultNewPasswordConfirm').value = 'short';
   await vb.changeVaultPassword();
-  assert.equal(doc.getElementById('vaultChangeStatus').textContent, 'Password must be at least 8 characters and at most 1024 UTF-16 units.');
+  assert.deepEqual(vaultPasswordRequests[0], {
+    path: '/api/vault/change-password',
+    body: { current_password: 'current-password', new_password: 'short' },
+  });
+  assert.equal(doc.getElementById('vaultChangeStatus').textContent, 'Password policy refusal from service.');
 });
 
 test('createSiteManagerController, createTransferAndPreferencesController, and createPropertiesAndRemoteOpsController work in isolation', async () => {
@@ -806,6 +817,7 @@ test('createSiteManagerController, createTransferAndPreferencesController, and c
   const siteState = {
     sessions: [],
     selectedSite: null,
+    protocolDefaultPorts: { sftp: 22, ftp: 21, ftps: 990, dav: 80, webdav: 443, s3: 443, rdp: 3389, x2go: 22 },
     sessionsFile: '',
     tabs: [],
     activeTab: 1,
@@ -848,6 +860,7 @@ test('createSiteManagerController, createTransferAndPreferencesController, and c
   });
 
   assert.equal(sm.defaultPort('s3'), 443);
+  assert.equal(sm.defaultPort('ftp'), 21);
   assert.equal(sm.defaultPort('rdp'), 3389);
   await sm.loadSessions();
   assert.equal(siteState.sessions.length, 2);

@@ -889,7 +889,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     const host = ($('remoteDesktopHost')?.value || selected?.session?.host || '').trim();
     const rawPort = $('remoteDesktopPort')?.value || '3389';
     const port = Number(rawPort);
-    if (!Number.isSafeInteger(tab) || tab < 1 || !selected || !host || !/^[0-9]+$/.test(rawPort) || !Number.isInteger(port) || port < 1 || port > 65535) {
+    if (!Number.isSafeInteger(tab) || tab < 1 || !selected || !host || !/^[0-9]+$/.test(rawPort) || !Number.isInteger(port)) {
       toast(t('Choose a session and a valid RDP host and port.'), true); return;
     }
     if (!getWin().SSHBossCore?.RdpServiceViewer || !getDoc().getElementById('rdpSurface')) {
@@ -983,8 +983,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     const rawHeight = $('rdpHeight')?.value || '';
     const width = Number(rawWidth), height = Number(rawHeight);
     if (!/^[0-9]+$/.test(rawWidth) || !/^[0-9]+$/.test(rawHeight) ||
-        !Number.isSafeInteger(width) || !Number.isSafeInteger(height) ||
-        width < 1 || height < 1 || width > 8192 || height > 8192 || width * height > 2_097_152) {
+        !Number.isSafeInteger(width) || !Number.isSafeInteger(height)) {
       toast(t('Invalid or excessive RDP desktop dimensions.'), true); return;
     }
     const surface = getDoc().getElementById('rdpSurface');

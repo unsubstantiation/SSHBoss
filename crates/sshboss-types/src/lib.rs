@@ -32,6 +32,32 @@ pub enum ProtocolScheme {
 }
 
 impl ProtocolScheme {
+    pub const ALL: [Self; 14] = [
+        Self::Sftp, Self::Scp, Self::Ssh, Self::Ftp, Self::Ftps, Self::Ftpes,
+        Self::Dav, Self::Davs, Self::Webdav, Self::Webdavs, Self::S3, Self::Local,
+        Self::Rdp, Self::X2Go,
+    ];
+
+    /// Canonical lowercase protocol token used on the TypeScript/API boundary.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Sftp => "sftp",
+            Self::Scp => "scp",
+            Self::Ssh => "ssh",
+            Self::Ftp => "ftp",
+            Self::Ftps => "ftps",
+            Self::Ftpes => "ftpes",
+            Self::Dav => "dav",
+            Self::Davs => "davs",
+            Self::Webdav => "webdav",
+            Self::Webdavs => "webdavs",
+            Self::S3 => "s3",
+            Self::Local => "local",
+            Self::Rdp => "rdp",
+            Self::X2Go => "x2go",
+        }
+    }
+
     /// Default TCP port for network protocols, or `0` for `local`.
     pub const fn default_port(self) -> u16 {
         match self {
@@ -505,6 +531,9 @@ mod tests {
         assert_eq!(ProtocolScheme::Ftpes.default_port(), 21);
         assert_eq!(ProtocolScheme::Ftps.default_port(), 990);
         assert_eq!(ProtocolScheme::Local.default_port(), 0);
+        for scheme in ProtocolScheme::ALL {
+            assert_eq!(ProtocolScheme::parse(scheme.as_str()), Some(scheme));
+        }
     }
 
     #[test]

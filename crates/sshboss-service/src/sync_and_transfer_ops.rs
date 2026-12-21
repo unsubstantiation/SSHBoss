@@ -2,6 +2,38 @@
 
 use super::*;
 
+pub(crate) const MAX_TRANSFER_SPEED_KIB_PER_SEC: u32 = 100_000_000;
+
+pub(crate) fn validate_transfer_speed(speed: u32) -> Result<(), String> {
+    if speed > MAX_TRANSFER_SPEED_KIB_PER_SEC {
+        Err(format!(
+            "Speed limit must be an integer between 0 and {MAX_TRANSFER_SPEED_KIB_PER_SEC} KiB/s."
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+pub(crate) fn parse_resume_support_setting(
+    raw: &str,
+) -> Result<Option<sshboss_engine::presets::ResumeSupportMode>, String> {
+    use sshboss_engine::presets::ResumeSupportMode;
+
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" => Ok(None),
+        "on" => Ok(Some(ResumeSupportMode::On)),
+        "off" => Ok(Some(ResumeSupportMode::Off)),
+        "default" => Ok(Some(ResumeSupportMode::Smart(100 * 1024))),
+        other => other
+            .parse::<u64>()
+            .map(|kb| Some(ResumeSupportMode::Smart(kb.saturating_mul(1024))))
+            .map_err(|_| {
+                "Invalid resumesupport value (expected on, off, default, or size in KiB)."
+                    .to_string()
+            }),
+    }
+}
+
 impl CommanderService {
     /// Reads the request a `sync/preview` or `sync/run` call carries into the
     /// planner's options. The page's three-way `mode` is the console's
@@ -209,10 +241,10 @@ impl CommanderService {
             None | Some(Value::Null) => None,
             Some(Value::Number(n)) => match n.as_u64() {
                 Some(0) => None,
-                Some(v) if v <= 100_000_000 => Some(v),
+                Some(v) if v <= u64::from(MAX_TRANSFER_SPEED_KIB_PER_SEC) => Some(v),
                 _ => {
                     return Err(
-                        "Speed limit must be an integer between 0 and 100000000 KiB/s.".to_string(),
+                        format!("Speed limit must be an integer between 0 and {MAX_TRANSFER_SPEED_KIB_PER_SEC} KiB/s."),
                     );
                 }
             },
@@ -222,12 +254,11 @@ impl CommanderService {
                     None
                 } else {
                     let v: u64 = t.parse().map_err(|_| {
-                        "Speed limit must be an integer between 0 and 100000000 KiB/s.".to_string()
+                        format!("Speed limit must be an integer between 0 and {MAX_TRANSFER_SPEED_KIB_PER_SEC} KiB/s.")
                     })?;
-                    if v > 100_000_000 {
+                    if v > u64::from(MAX_TRANSFER_SPEED_KIB_PER_SEC) {
                         return Err(
-                            "Speed limit must be an integer between 0 and 100000000 KiB/s."
-                                .to_string(),
+                            format!("Speed limit must be an integer between 0 and {MAX_TRANSFER_SPEED_KIB_PER_SEC} KiB/s."),
                         );
                     }
                     Some(v)
@@ -235,7 +266,7 @@ impl CommanderService {
             }
             _ => {
                 return Err(
-                    "Speed limit must be an integer between 0 and 100000000 KiB/s.".to_string(),
+                    format!("Speed limit must be an integer between 0 and {MAX_TRANSFER_SPEED_KIB_PER_SEC} KiB/s."),
                 );
             }
         };
@@ -552,8 +583,8 @@ impl CommanderService {
             let speed_kb = match body.get("speed") {
                 None => matched_preset.as_ref().and_then(|p| p.speed_kbytes_per_sec).unwrap_or(0u64),
                 Some(v) => match v.as_u64() {
-                    Some(n) if n <= 100_000_000 => n,
-                    _ => return api_error(400, "Speed limit must be an integer between 0 and 100000000 KiB/s."),
+                    Some(n) if n <= u64::from(MAX_TRANSFER_SPEED_KIB_PER_SEC) => n,
+                    _ => return api_error(400, format!("Speed limit must be an integer between 0 and {MAX_TRANSFER_SPEED_KIB_PER_SEC} KiB/s.")),
                 },
             };
             let transfer_raw = body.get("transfer").and_then(Value::as_str).unwrap_or("").trim();
@@ -587,18 +618,13 @@ impl CommanderService {
                 }
             };
             let resume_support_raw = body.get("resumesupport").and_then(Value::as_str).unwrap_or("").trim();
-            let (parsed_resume_support, explicit_resume_support) = match resume_support_raw.to_ascii_lowercase().as_str() {
-                "" => match matched_preset.as_ref().and_then(|p| p.resume_support) {
+            let (parsed_resume_support, explicit_resume_support) = match parse_resume_support_setting(resume_support_raw) {
+                Ok(Some(parsed)) => (parsed, true),
+                Ok(None) => match matched_preset.as_ref().and_then(|p| p.resume_support) {
                     Some(rs) => (rs, false),
                     None => (sshboss_engine::presets::ResumeSupportMode::On, false),
                 },
-                "on" => (sshboss_engine::presets::ResumeSupportMode::On, true),
-                "off" => (sshboss_engine::presets::ResumeSupportMode::Off, true),
-                "default" => (sshboss_engine::presets::ResumeSupportMode::Smart(100 * 1024), true),
-                other => match other.parse::<u64>() {
-                    Ok(kb) => (sshboss_engine::presets::ResumeSupportMode::Smart(kb.saturating_mul(1024)), true),
-                    Err(_) => return api_error(400, "Invalid resumesupport value (expected on, off, default, or size in KiB)."),
-                },
+                Err(error) => return api_error(400, error),
             };
             if move_item && (append || newer_only) {
                 return api_error(400, "Moves cannot be combined with append or newer-only filtering.");

@@ -33,8 +33,10 @@ upload to the Play Store. The following capabilities and limitations apply:
   binds an ephemeral `127.0.0.1` loopback forwarder over either an open SSH tab
   or the site's standalone SSH jump-tunnel settings). X2Go uses the built-in experimental KDrive viewer rather than an external Android intent.
   Debian/Windows use native desktop viewers and OS file-drop events; Android
-  uses document grants and share intents instead. Emulator tests use explicit
-  intents; real share-sheet selection and other providers remain unverified. `hostDifferenceReason()`
+  uses document grants and share intents instead. The available emulator harness
+  uses explicit intents, not real share-sheet selection; current CI does not run
+  Android runtime tests, and third-party providers remain unverified.
+  `hostDifferenceReason()`
   explains unavailable integrations. `sshboss-gui --install-shell-integration` is
   one of those differences: it writes per-user file-manager menus into an XDG
   data directory, which Android has neither of, so the command refuses by name
@@ -61,10 +63,9 @@ upload to the Play Store. The following capabilities and limitations apply:
   through the service, but some remain protocol-limited or lack Android
   end-to-end coverage; see that audit before relying on them.
 - The published APK is a **release** build: R8-minified, not debuggable, and
-  signed with the release keystore (see [Signing](#signing)). A debug build -
-  still signed with the development key - is used only by CI, where the
-  emulator smoke test needs the WebView DevTools endpoint that a release build
-  deliberately does not expose.
+  signed with the release keystore (see [Signing](#signing)). A debug build is
+  signed with the development key and can be used for local testing. Current CI
+  does not install Android APKs on an emulator or run Android runtime tests.
 
 ## Application ID and install directory
 
@@ -202,9 +203,10 @@ plugin names the output flavor `universal` even when one ABI is requested:
 The Android GitHub Actions workflow runs on every push to `master` - and by
 hand, from the Actions tab or `gh workflow run "Android build" --ref <branch>`.
 It builds, verifies and uploads the signed APK as an unarchived artifact named
-`sshboss-android-YY-MM-DD-HH.apk`; releases are managed by hand. CI no longer
-builds x86_64 debug APKs or runs Android emulator tests. It does not create an
-AAB. Android runtime behavior must be verified on physical arm64 devices.
+`sshboss-android-YY-MM-DD-HH.apk`; releases are managed manually. CI builds no
+x86_64 debug APK, runs no Android emulator tests, and creates no AAB. Runtime
+behavior still needs separate device or emulator testing; physical devices and
+third-party document providers are not covered by CI.
 
 ### What a granted folder is not
 
@@ -339,7 +341,7 @@ What no test covers: the command that drives a batch is
 `ExportBatch` is host-compiled and its lifetime rule is tested, but the one
 caller that holds a batch is not - and no fixture models the `FileProvider`
 contract, so what a provider does with the grants it was handed is untested;
-`ACTION_SEND_MULTIPLE` and the share-sheet resolver are never exercised, because
-the emulator smoke sends one explicit `SEND` intent; and no physical device with
-a third-party receiving app has been run. The `platform.android-share` row
-records the same gap.
+`ACTION_SEND_MULTIPLE` and the share-sheet resolver were not exercised by the
+historical emulator smoke, which sent one explicit `SEND` intent. Current CI does
+not run Android runtime tests, and no physical device with a third-party
+receiving app is covered. The `platform.android-share` row records this gap.

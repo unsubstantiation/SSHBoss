@@ -204,6 +204,7 @@ impl CommanderService {
             ("POST", "/api/hostkeys") => self.handle_hostkeys_post(req.body),
             ("GET", "/api/local/roots") => self.handle_local_roots(),
             ("GET", "/api/local/list") => self.handle_local_list(&query),
+            ("POST", "/api/pane/filter") => self.handle_pane_filter(req.body),
             ("GET", "/api/local/edit") => self.handle_local_edit_get(&query),
             ("GET", "/api/remote/list") => self.handle_remote_list(&query),
             ("GET", "/api/remote/edit") => self.handle_remote_edit_get(&query),

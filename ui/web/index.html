@@ -448,7 +448,7 @@
                 <option value="s3">S3</option>
               </select>
               <input type="text" id="quickHost" class="input-field" placeholder="host or sftp://user@host/path" aria-label="Host name" autocomplete="off">
-              <input type="number" id="quickPort" class="input-field" value="22" min="1" max="65535" aria-label="Port number">
+              <input type="number" id="quickPort" class="input-field" value="22" aria-label="Port number">
               <input type="text" id="quickUser" class="input-field" placeholder="Username" aria-label="User name" autocomplete="off">
               <input type="password" id="quickPass" class="input-field" placeholder="Password (optional)" aria-label="User Password" autocomplete="new-password">
               <button type="button" class="btn btn-primary" id="quickConnectBtn" data-click-action="remote-quick-connect">Connect</button>
@@ -759,7 +759,7 @@
                 </select>
               </div>
               <div class="field-stack"><label for="prefSpeed">Speed limit (KiB/s):</label>
-                <input type="number" id="prefSpeed" class="input-field" min="0" max="100000000" value="0">
+                <input type="number" id="prefSpeed" class="input-field" value="0">
               </div>
               <div class="field-stack"><label for="prefFilemask">File mask:</label>
                 <input type="text" id="prefFilemask" class="input-field" placeholder="e.g. *.txt|*.bak (empty = every file)">
@@ -776,7 +776,7 @@
             <div class="form-row" id="prefResumeSizeRow" style="display:none;">
               <label for="prefResumeSize">Resume above:</label>
               <div class="speed-row">
-                <input type="number" id="prefResumeSize" class="input-field" min="0" step="1" placeholder="0">
+                <input type="number" id="prefResumeSize" class="input-field" step="1" placeholder="0">
                 <span class="hint">KiB</span>
               </div>
             </div>
@@ -981,8 +981,8 @@
             <div class="field-stack"><label for="rdpUsername">Username:</label><input id="rdpUsername" class="input-field" type="text" autocomplete="off"></div>
             <div class="field-stack"><label for="rdpDomain">Domain (optional):</label><input id="rdpDomain" class="input-field" type="text" autocomplete="off"></div>
             <div class="field-stack"><label for="rdpPassword">Password:</label><input id="rdpPassword" class="input-field" type="password" autocomplete="off"></div>
-            <div class="field-stack"><label for="rdpWidth">Desktop width:</label><input id="rdpWidth" class="input-field" type="number" min="1" max="8192" step="1" value="1024" inputmode="numeric"></div>
-            <div class="field-stack"><label for="rdpHeight">Desktop height:</label><input id="rdpHeight" class="input-field" type="number" min="1" max="8192" step="1" value="768" inputmode="numeric"></div>
+            <div class="field-stack"><label for="rdpWidth">Desktop width:</label><input id="rdpWidth" class="input-field" type="number" step="1" value="1024" inputmode="numeric"></div>
+            <div class="field-stack"><label for="rdpHeight">Desktop height:</label><input id="rdpHeight" class="input-field" type="number" step="1" value="768" inputmode="numeric"></div>
           </div>
           <label><input id="rdpTlsOnly" type="checkbox"> Use TLS-only compatibility mode (for xrdp)</label>
           <p class="hint">TLS-only disables NLA and authenticates after the connection starts. Use it only with a server you trust. Certificate and hostname verification remain required; there is no automatic downgrade.</p>
@@ -1295,7 +1295,7 @@
               <div id="siteLastUsedHint" class="hint" style="display:none;"></div>
               <div class="form-grid-host remote-only-row">
                 <div class="field-stack form-row remote-only-row"><label for="siteHost">Host name:</label><input type="text" id="siteHost" class="input-field" value="localhost"></div>
-                <div class="field-stack form-row remote-only-row"><label for="sitePort">Port number:</label><input type="number" id="sitePort" class="input-field" min="1" max="65535" value="22"></div>
+                <div class="field-stack form-row remote-only-row"><label for="sitePort">Port number:</label><input type="number" id="sitePort" class="input-field" value="22"></div>
               </div>
               <div class="form-grid-2 remote-only-row">
                 <div class="field-stack"><label for="siteUser">User name:</label><input type="text" id="siteUser" class="input-field" value="user"></div>
@@ -1349,13 +1349,13 @@
               <summary>Connection resilience (Alt host &amp; auto-reconnect)</summary>
               <div class="form-grid-host stack-top">
                 <div class="field-stack form-row"><label for="siteAltHost">Alt Hostname:</label><input type="text" id="siteAltHost" class="input-field" autocomplete="off"></div>
-                <div class="field-stack form-row"><label for="siteAltPort">Alt Port:</label><input type="number" id="siteAltPort" class="input-field" min="1" max="65535" value="22"></div>
+                <div class="field-stack form-row"><label for="siteAltPort">Alt Port:</label><input type="number" id="siteAltPort" class="input-field" value="22"></div>
               </div>
               <label class="checkbox-row stack-top"><input type="checkbox" id="siteAltFallback"> Use as fallback</label>
               <div class="hint">The alternate uses Alt Port and the same credentials. Its SSH host key or TLS certificate is checked independently. Automatic fallback applies only to direct SSH or FTP connection failures, not authentication or security errors.</div>
               <div class="form-row auto-reconnect-row stack-top">
                 <label for="siteAutoReconnectSeconds">Auto reconnect time (seconds):</label>
-                <input type="number" id="siteAutoReconnectSeconds" class="input-field" min="1" max="3600" step="1" value="30">
+                <input type="number" id="siteAutoReconnectSeconds" class="input-field" step="1" value="30">
                 <label class="checkbox-row"><input type="checkbox" id="siteAutoReconnect"> Enable</label>
               </div>
               <div class="hint">When enabled on a saved session, retry a lost connection and restore it after restart if it was previously open. Save the session to apply changes.</div>
@@ -1369,7 +1369,7 @@
             <fieldset id="siteTunnelFields" disabled style="border:0; padding:0; margin:0;">
               <div class="form-grid-host stack-top">
                 <div class="field-stack"><label for="siteTunnelHost">Tunnel host:</label><input type="text" id="siteTunnelHost" class="input-field" autocomplete="off"></div>
-                <div class="field-stack"><label for="siteTunnelPort">Tunnel port:</label><input type="number" id="siteTunnelPort" class="input-field" min="1" max="65535" value="22"></div>
+                <div class="field-stack"><label for="siteTunnelPort">Tunnel port:</label><input type="number" id="siteTunnelPort" class="input-field" value="22"></div>
               </div>
               <div class="form-grid-2 stack-top">
                 <div class="field-stack"><label for="siteTunnelUser">Tunnel user:</label><input type="text" id="siteTunnelUser" class="input-field" autocomplete="off"></div>
@@ -1387,7 +1387,7 @@
                   </div>
                 </div>
                 <div class="field-stack"><label for="siteTunnelPassphrase">Tunnel key passphrase:</label><input type="password" id="siteTunnelPassphrase" class="input-field" autocomplete="new-password" data-site-tunnel-credential></div>
-                <div class="field-stack"><label for="siteTunnelLocalPort">Local port:</label><input type="number" id="siteTunnelLocalPort" class="input-field" min="0" max="65535" value="0"></div>
+                <div class="field-stack"><label for="siteTunnelLocalPort">Local port:</label><input type="number" id="siteTunnelLocalPort" class="input-field" value="0"></div>
                 <div class="field-stack"><label for="siteTunnelHostKey">Tunnel host key:</label><input type="text" id="siteTunnelHostKey" class="input-field" placeholder="empty = check it on the first connection"></div>
               </div>
               <div class="field-stack stack-top"><label for="siteTunnelPriorHops">Additional preceding SSH jumps (JSON):</label><textarea id="siteTunnelPriorHops" class="input-field" rows="3" spellcheck="false" autocomplete="off"></textarea></div>
@@ -1564,8 +1564,8 @@
                   <option value="8">8-bit</option>
                 </select>
               </div>
-              <div class="field-stack desktop-opt-rdp"><label for="siteRdpWidth">Desktop width:</label><input type="number" id="siteRdpWidth" class="input-field" min="0" max="16384" placeholder="1920"></div>
-              <div class="field-stack desktop-opt-rdp"><label for="siteRdpHeight">Desktop height:</label><input type="number" id="siteRdpHeight" class="input-field" min="0" max="16384" placeholder="1080"></div>
+              <div class="field-stack desktop-opt-rdp"><label for="siteRdpWidth">Desktop width:</label><input type="number" id="siteRdpWidth" class="input-field" placeholder="1920"></div>
+              <div class="field-stack desktop-opt-rdp"><label for="siteRdpHeight">Desktop height:</label><input type="number" id="siteRdpHeight" class="input-field" placeholder="1080"></div>
             </div>
             <div class="checkbox-grid stack-top desktop-opt-rdp">
               <label class="checkbox-row"><input type="checkbox" id="siteRdpFullscreen"><span>Fullscreen:</span></label>
@@ -1633,7 +1633,7 @@
         <div class="dialog-section">
           <div class="form-grid-host">
             <div class="field-stack"><label for="hostKeyAddHost">Host name:</label><input type="text" id="hostKeyAddHost" class="input-field" placeholder="prod.example.com" autocomplete="off"></div>
-            <div class="field-stack"><label for="hostKeyAddPort">Port number:</label><input type="number" id="hostKeyAddPort" class="input-field" min="1" max="65535" value="22"></div>
+            <div class="field-stack"><label for="hostKeyAddPort">Port number:</label><input type="number" id="hostKeyAddPort" class="input-field" value="22"></div>
           </div>
           <div class="form-grid-2">
             <div class="field-stack"><label for="hostKeyAddType">Key algorithm:</label>
@@ -1888,7 +1888,7 @@
             </div>
             <div class="field-stack"><label for="syncMask">File mask:</label><input type="text" id="syncMask" class="input-field" placeholder="e.g. *.txt|*.bak (empty = every file)"></div>
             <div class="field-stack"><label for="syncSpeed">Speed limit (KiB/s):</label>
-              <input type="number" id="syncSpeed" class="input-field" min="0" step="1" placeholder="0">
+              <input type="number" id="syncSpeed" class="input-field" step="1" placeholder="0">
             </div>
           </div>
           <div class="form-row"><label for="syncPermissions">Permissions:</label>
@@ -1898,7 +1898,7 @@
                 <option value="fromfile">Keep source file permissions</option>
                 <option value="mode">Custom octal mode</option>
               </select>
-              <input type="text" id="syncPermissionsOctal" class="input-field" style="display:none; max-width:96px;" placeholder="0644" maxlength="4" value="0644" aria-label="Custom octal permissions">
+              <input type="text" id="syncPermissionsOctal" class="input-field" style="display:none; max-width:96px;" placeholder="0644" value="0644" aria-label="Custom octal permissions">
             </div>
           </div>
           <div class="checkbox-grid">
@@ -2004,7 +2004,7 @@
             <div class="field-stack">
               <label for="searchMinSize">Min size:</label>
               <div class="speed-row">
-                <input type="number" id="searchMinSize" class="input-field" min="0" step="1" placeholder="Any minimum size" style="flex:1;">
+                <input type="number" id="searchMinSize" class="input-field" step="1" placeholder="Any minimum size" style="flex:1;">
                 <select id="searchMinSizeUnit" class="select-field" style="width:auto;">
                   <option value="1">Size in Bytes</option>
                   <option value="1024" selected>Size in KiB</option>
@@ -2015,7 +2015,7 @@
             <div class="field-stack">
               <label for="searchMaxSize">Max size:</label>
               <div class="speed-row">
-                <input type="number" id="searchMaxSize" class="input-field" min="0" step="1" placeholder="Any maximum size" style="flex:1;">
+                <input type="number" id="searchMaxSize" class="input-field" step="1" placeholder="Any maximum size" style="flex:1;">
                 <select id="searchMaxSizeUnit" class="select-field" style="width:auto;">
                   <option value="1">Size in Bytes</option>
                   <option value="1024" selected>Size in KiB</option>
@@ -2236,7 +2236,7 @@
             </div>
             <div class="form-row stack-top" id="transferPresetModeRow" style="display:none;">
               <label for="transferPresetModeOctal">Octal mode:</label>
-              <input type="text" id="transferPresetModeOctal" class="input-field" maxlength="4" placeholder="e.g. 0644">
+              <input type="text" id="transferPresetModeOctal" class="input-field" placeholder="e.g. 0644">
             </div>
             <div class="stack-top">
               <button type="button" class="btn tiny" data-click-action="workflow-transfer-fill-rules">Fill rules from active tab</button>
@@ -2260,7 +2260,7 @@
             </div>
             <div class="field-stack"><label for="transferSpeed">Speed limit:</label>
               <div class="speed-row">
-                <input type="number" id="transferSpeed" class="input-field" min="0" step="1" placeholder="0">
+                <input type="number" id="transferSpeed" class="input-field" step="1" placeholder="0">
                 <span class="hint">KiB/s, 0 = unlimited</span>
               </div>
             </div>
@@ -2276,7 +2276,7 @@
           <div class="form-row" id="transferResumeSizeRow" style="display:none;">
             <label for="transferResumeSize">Resume above:</label>
             <div class="speed-row">
-              <input type="number" id="transferResumeSize" class="input-field" min="0" step="1" placeholder="0">
+              <input type="number" id="transferResumeSize" class="input-field" step="1" placeholder="0">
               <span class="hint">KiB</span>
             </div>
           </div>
@@ -2374,11 +2374,11 @@
               </select>
             </div>
             <div class="field-stack"><label for="kudSpeed">Speed limit (KiB/s):</label>
-              <input type="number" id="kudSpeed" class="input-field" min="0" step="1" placeholder="0">
+              <input type="number" id="kudSpeed" class="input-field" step="1" placeholder="0">
             </div>
             <div class="field-stack"><label for="kudInterval">Also rescan every:</label>
               <div class="speed-row">
-                <input type="number" id="kudInterval" class="input-field" min="0" max="86400" step="1" placeholder="0">
+                <input type="number" id="kudInterval" class="input-field" min="0" step="1" placeholder="0">
                 <span class="hint">seconds, 0 = watch only</span>
               </div>
             </div>
@@ -2397,7 +2397,7 @@
                   <option value="default">Standard (0644 / 0755)</option>
                   <option value="mode">Custom octal mode</option>
                 </select>
-                <input type="text" id="kudPermissionsOctal" class="input-field" style="width:90px; display:none;" value="0644" maxlength="4" placeholder="0644" aria-label="Custom octal permissions">
+                <input type="text" id="kudPermissionsOctal" class="input-field" style="width:90px; display:none;" value="0644" placeholder="0644" aria-label="Custom octal permissions">
               </div>
             </div>
           </div>
@@ -2480,10 +2480,10 @@
       <p id="vaultGateDescription">Enter your separate vault password to unlock saved credentials on this device.</p>
       <div id="vaultPasswordFields">
         <label for="vaultPassword">Vault password</label>
-        <input id="vaultPassword" type="password" autocomplete="current-password" required maxlength="1024">
+        <input id="vaultPassword" type="password" autocomplete="current-password" required>
         <div id="vaultConfirmRow" style="display:none">
           <label for="vaultPasswordConfirm">Confirm vault password</label>
-          <input id="vaultPasswordConfirm" type="password" autocomplete="new-password" maxlength="1024">
+          <input id="vaultPasswordConfirm" type="password" autocomplete="new-password">
         </div>
       </div>
       <label id="vaultBiometricEnrollRow" style="display:none"><input id="vaultBiometricEnroll" type="checkbox"> <span id="vaultBiometricEnrollLabel">Enable biometric unlock on this device</span></label>

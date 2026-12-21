@@ -2,6 +2,44 @@
 
 use super::*;
 
+#[test]
+fn preferences_reject_transfer_speeds_above_service_limit() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = CommanderService::new(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let mut preferences = UserPreferences::default();
+    preferences.speed = 100_000_001;
+    let reply = service.dispatch(ApiEnvelope {
+        method: "POST".into(),
+        path: "/api/preferences".into(),
+        body: json!({"action": "save", "preferences": preferences}),
+    });
+    assert_eq!(reply.status, 400);
+    assert!(reply.payload["error"].as_str().unwrap().contains("100000000"));
+    assert_eq!(service.state.lock().unwrap().preferences.speed, 0);
+
+    let mut preferences = UserPreferences::default();
+    preferences.resumesupport = "-4096".into();
+    let reply = service.dispatch(ApiEnvelope {
+        method: "POST".into(),
+        path: "/api/preferences".into(),
+        body: json!({"action": "save", "preferences": preferences}),
+    });
+    assert_eq!(reply.status, 400);
+    assert!(reply.payload["error"].as_str().unwrap().contains("Invalid resumesupport"));
+    assert!(service.state.lock().unwrap().preferences.resumesupport.is_empty());
+
+    let mut preferences = UserPreferences::default();
+    preferences.permissions = "0899".into();
+    let reply = service.dispatch(ApiEnvelope {
+        method: "POST".into(),
+        path: "/api/preferences".into(),
+        body: json!({"action": "save", "preferences": preferences}),
+    });
+    assert_eq!(reply.status, 400);
+    assert!(reply.payload["error"].as_str().unwrap().contains("octal mode"));
+    assert!(service.state.lock().unwrap().preferences.permissions.is_empty());
+}
+
 /// Build an explicit whole-category restore from the current review. Tests
 /// that exercise individual conflict decisions should construct them directly.
 fn reviewed_replace_request(service: &CommanderService, path: &str, password: &str, data: &str) -> ApiEnvelope {
@@ -2975,6 +3013,11 @@ async fn presets_encodings_xml_logs_and_openssh_proxy_import_round_trip() {
     assert_eq!(st.status, 200);
     assert!(st.payload.get("gssapi_available").and_then(Value::as_bool).is_some());
     assert!(st.payload["supported_encodings"].as_array().unwrap().iter().any(|v| v == "windows-1252"));
+    assert_eq!(st.payload["protocol_default_ports"]["sftp"], 22);
+    assert_eq!(st.payload["protocol_default_ports"]["ftps"], 990);
+    assert_eq!(st.payload["protocol_default_ports"]["dav"], 80);
+    assert_eq!(st.payload["protocol_default_ports"]["webdav"], 443);
+    assert_eq!(st.payload["protocol_default_ports"]["rdp"], 3389);
 
     // 2. /api/presets CRUD round-trips into transfer-presets.ini.
     let save_p = svc.dispatch(ApiEnvelope {

@@ -35,6 +35,7 @@ interface PaneState {
   sortKey: string | null;
   sortDir: string;
   filter: string;
+  filterMatches: Set<number> | null;
   [key: string]: any;
 }
 
@@ -62,6 +63,7 @@ interface CommanderState {
   dragSide: string | null;
   supportedEncodings?: any[];
   externalEditorSupported?: boolean;
+  protocolDefaultPorts?: Record<string, number>;
   [key: string]: any;
 }
 
@@ -187,8 +189,8 @@ const state: CommanderState = {
   tabs: [],
   activeTab: null,
   focusPane: 'local',
-  local: { path: '', entries: [], selection: new Set(), lastClicked: null, sortKey: null, sortDir: 'asc', filter: '' },
-  remote: { path: '/', entries: [], selection: new Set(), lastClicked: null, sortKey: null, sortDir: 'asc', filter: '' },
+  local: { path: '', entries: [], selection: new Set(), lastClicked: null, sortKey: null, sortDir: 'asc', filter: '', filterMatches: null },
+  remote: { path: '/', entries: [], selection: new Set(), lastClicked: null, sortKey: null, sortDir: 'asc', filter: '', filterMatches: null },
   sessions: [],
   workspaces: [],
   selectedSite: null,
@@ -451,6 +453,9 @@ async function refreshStatus() {
     ? data.tabs.filter((tab: any) => tab && typeof tab === 'object')
     : [];
   state.activeTab = data.active_tab !== undefined ? data.active_tab : null;
+  if (data.protocol_default_ports && typeof data.protocol_default_ports === 'object') {
+    state.protocolDefaultPorts = data.protocol_default_ports;
+  }
   if (Array.isArray(data.supported_encodings) && data.supported_encodings.length) {
     state.supportedEncodings = data.supported_encodings;
     populateEncodingSelects();
@@ -785,14 +790,16 @@ async function loadLocal(path: any, options: Record<string, any> = {}): Promise<
   if (generation !== localListingGeneration || requestedTab !== tabId()) return false;
   if (!data || !data.success) {
     state.local.entries = previousEntries;
+    void refreshPaneFilter('local');
     renderPane('local');
     if (data && data.error) toast(errorMessage(data.error, t('Cannot read the directory.')), true);
     return false;
   }
   state.local.path = data.path;
   state.local.entries = listingEntries(data.entries);
-  if (preserveSelection) pruneInvisibleSelection('local');
-  else state.local.selection.clear();
+  void refreshPaneFilter('local');
+  if (preserveSelection && !state.local.filter) pruneInvisibleSelection('local');
+  else if (!preserveSelection) state.local.selection.clear();
   $('localPathInput').value = data.path;
   syncLocalRootSelect(data.path);
   renderPane('local');
@@ -909,6 +916,7 @@ function initLocalRootSwitcher() {
     onNavigate: result => {
       state.local.path = result.path;
       state.local.entries = listingEntries(result.entries);
+      void refreshPaneFilter('local');
       state.local.selection.clear();
       const tab = activeTab();
       if (tab) tab.local_dir = result.path;
@@ -1070,14 +1078,16 @@ async function loadRemote(path: any, options: Record<string, any> = {}): Promise
   if (generation !== remoteListingGeneration || requestedTab !== tabId()) return false;
   if (!data || !data.success) {
     state.remote.entries = previousEntries;
+    void refreshPaneFilter('remote');
     renderPane('remote');
     if (data && data.error) toast(errorMessage(data.error, t('Cannot read the directory.')), true);
     return false;
   }
   state.remote.path = data.path;
   state.remote.entries = listingEntries(data.entries);
-  if (preserveSelection) pruneInvisibleSelection('remote');
-  else state.remote.selection.clear();
+  void refreshPaneFilter('remote');
+  if (preserveSelection && !state.remote.filter) pruneInvisibleSelection('remote');
+  else if (!preserveSelection) state.remote.selection.clear();
   $('remotePathInput').value = data.path;
   renderPane('remote');
   return true;
@@ -1091,20 +1101,12 @@ function visiblePaneEntries(side: any) {
   const pane = state[side];
   if (!pane || !Array.isArray(pane.entries)) return [];
   const filter = String(pane.filter || '').trim();
-  const useWildcard = filter && /[*?|;,]/.test(filter);
-  const filterLower = filter.toLowerCase();
-  let list = pane.entries.filter((entry: any) => {
+  let list = pane.entries.filter((entry: any, index: number) => {
     if (!entry) return false;
     if (!state.showHidden && entry.name && entry.name.startsWith('.') && entry.name !== '..') {
       return false;
     }
-    if (filter) {
-      if (useWildcard) {
-        if (!matchesWildcardMask(filter, entry.name || '', Boolean(entry.is_dir))) return false;
-      } else if (!String(entry.name || '').toLowerCase().includes(filterLower)) {
-        return false;
-      }
-    }
+    if (filter && (!pane.filterMatches || !pane.filterMatches.has(index))) return false;
     return true;
   });
   if (pane.sortKey) {
@@ -1153,18 +1155,51 @@ function togglePaneSort(side: any, key: any) {
   renderPane(side);
 }
 
-function setPaneFilter(side: string, value: string): void {
+async function requestPaneFilterMatches(filter: string, entries: any[]): Promise<Set<number> | null> {
+  const result = await apiPost('/api/pane/filter', {
+    filter,
+    mode: 'auto',
+    entries: entries.map(entry => ({ name: String(entry?.name || ''), is_dir: Boolean(entry?.is_dir) })),
+  });
+  if (!result || !result.success || !Array.isArray(result.matches) || result.matches.length !== entries.length) {
+    toast(errorMessage(result?.error, t('Cannot apply the file filter.')), true);
+    return null;
+  }
+  const matches = new Set<number>();
+  result.matches.forEach((matched: any, index: number) => { if (matched) matches.add(index); });
+  return matches;
+}
+
+async function refreshPaneFilter(side: string): Promise<void> {
   const pane = state[side];
-  if (!pane) return;
-  pane.filter = String(value || '');
+  const filter = String(pane?.filter || '').trim();
+  if (!pane || !filter) {
+    if (pane) pane.filterMatches = null;
+    return;
+  }
+  const entries = pane.entries;
+  pane.filterMatches = new Set();
+  const matches = await requestPaneFilterMatches(filter, entries);
+  if (state[side] !== pane || pane.filter !== filter || pane.entries !== entries) return;
+  pane.filterMatches = matches || new Set();
   pruneInvisibleSelection(side);
   renderPane(side);
+}
+
+function setPaneFilter(side: string, value: string): Promise<void> {
+  const pane = state[side];
+  if (!pane) return Promise.resolve();
+  pane.filter = String(value || '');
+  pane.filterMatches = null;
+  const pending = refreshPaneFilter(side);
+  renderPane(side);
+  return pending;
 }
 
 function clearPaneFilter(side: string): void {
   const input = $(side + 'FilterInput');
   if (input) input.value = '';
-  setPaneFilter(side, '');
+  void setPaneFilter(side, '');
 }
 
 function updateHiddenFilesMenuLabel() {
@@ -1230,9 +1265,9 @@ async function quickConnectFromPane() {
   const proto = ($('quickProtocol') && $('quickProtocol').value) || 'sftp';
   $('siteProtocol').value = proto;
   siteProtocolChanged();
-  const portVal = parseInt(($('quickPort') && $('quickPort').value) || '', 10);
+  const portValue = (($('quickPort') && $('quickPort').value) || '').trim();
   $('siteHost').value = rawHost;
-  $('sitePort').value = Number.isInteger(portVal) && portVal >= 1 && portVal <= 65535 ? portVal : defaultPort(proto);
+  $('sitePort').value = portValue || String(defaultPort(proto));
   const userVal = (($('quickUser') && $('quickUser').value) || '').trim();
   if (userVal) $('siteUser').value = userVal;
   const passVal = ($('quickPass') && $('quickPass').value) || '';
@@ -2476,15 +2511,7 @@ function invertFocusedSelection() {
   renderPane(state.focusPane);
 }
 
-function globTokenToRegExp(pattern: any) {
-  return SSHBossCore.globTokenToRegExp(pattern);
-}
-
-function matchesWildcardMask(rawMask: any, entryName: any, isDir: any) {
-  return SSHBossCore.matchesWildcardMask(rawMask, entryName, isDir);
-}
-
-function selectByMaskPrompt(selectMode: any) {
+async function selectByMaskPrompt(selectMode: any) {
   const defaultMask = state.lastSelectMask || '*';
   const question = selectMode ? t('Select files matching mask:') : t('Unselect files matching mask:');
   const raw = prompt(question, defaultMask);
@@ -2493,9 +2520,13 @@ function selectByMaskPrompt(selectMode: any) {
   if (!mask) return;
   state.lastSelectMask = mask;
   const pane = state[state.focusPane];
+  const entries = pane.entries;
+  const matches = await requestPaneFilterMatches(mask, entries);
+  if (state[state.focusPane] !== pane || pane.entries !== entries || !matches) return;
   let changed = 0;
-  for (const entry of pane.entries) {
-    if (!matchesWildcardMask(mask, entry.name, !!entry.is_dir)) continue;
+  for (let index = 0; index < entries.length; index++) {
+    const entry = entries[index];
+    if (!entry || !matches.has(index)) continue;
     if (selectMode) {
       if (!pane.selection.has(entry.name)) {
         pane.selection.add(entry.name);
@@ -5027,10 +5058,6 @@ async function requireLocalVaultUnlock() {
     vaultGateSubmitHandler = async (event: any) => {
       event.preventDefault();
       const password = $('vaultPassword').value;
-      if (setup && (Array.from(password).length < 8 || password.length > 1024)) {
-        $('vaultGateError').textContent = t('Password must be at least 8 characters and at most 1024 UTF-16 units.');
-        return;
-      }
       if (setup && password !== $('vaultPasswordConfirm').value) {
         $('vaultGateError').textContent = t('The passwords do not match.');
         return;
@@ -5453,8 +5480,6 @@ Object.assign(win, {
   selectAllInFocusedPane,
   clearFocusedSelection,
   invertFocusedSelection,
-  globTokenToRegExp,
-  matchesWildcardMask,
   selectByMaskPrompt,
   openCompareDirectoriesModal,
   applyCompareDirectoriesModal,

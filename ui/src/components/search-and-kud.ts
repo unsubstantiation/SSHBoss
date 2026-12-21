@@ -224,7 +224,7 @@ export function createSearchAndKudController(deps: SearchAndKudDeps) {
     let maxBytes: number | null = null;
     if (minRaw !== '') {
       const n = Number(minRaw);
-      if (!Number.isFinite(n) || n < 0) {
+      if (!Number.isFinite(n)) {
         toast(t('Enter a valid non-negative file size.'), true);
         return;
       }
@@ -232,15 +232,11 @@ export function createSearchAndKudController(deps: SearchAndKudDeps) {
     }
     if (maxRaw !== '') {
       const n = Number(maxRaw);
-      if (!Number.isFinite(n) || n < 0) {
+      if (!Number.isFinite(n)) {
         toast(t('Enter a valid non-negative file size.'), true);
         return;
       }
       maxBytes = Math.round(n * maxMult);
-    }
-    if (minBytes !== null && maxBytes !== null && minBytes > maxBytes) {
-      toast(t('Minimum file size cannot exceed maximum file size.'), true);
-      return;
     }
     const afterEl = $('searchModifiedAfter');
     const beforeEl = $('searchModifiedBefore');
@@ -250,10 +246,6 @@ export function createSearchAndKudController(deps: SearchAndKudDeps) {
     const beforeEpoch = parseSearchDateEpoch(beforeRaw, true);
     if (Number.isNaN(afterEpoch) || Number.isNaN(beforeEpoch)) {
       toast(t('Enter a valid modification date.'), true);
-      return;
-    }
-    if (afterEpoch !== null && beforeEpoch !== null && afterEpoch > beforeEpoch) {
-      toast(t('Modified-after date cannot be later than modified-before date.'), true);
       return;
     }
     const targetEl = $('searchTarget');
@@ -529,18 +521,12 @@ export function createSearchAndKudController(deps: SearchAndKudDeps) {
     if (modeEl) payload.transfer = modeEl.value;
     const speedEl = $('kudSpeed');
     const kudSpeed = parseInt((speedEl && speedEl.value) || '0', 10) || 0;
-    if (kudSpeed > 0) payload.speed = kudSpeed;
+    if (kudSpeed !== 0) payload.speed = kudSpeed;
     const permEl = $('kudPermissions');
     const permMode = (permEl && permEl.value) || '';
-    if (permMode === 'default') {
-      payload.permissions = 'default';
-    } else if (permMode === 'mode') {
+    if (permMode === 'mode') {
       const octEl = $('kudPermissionsOctal');
       const oct = ((octEl && octEl.value) || '').trim();
-      if (!/^[0-7]{3,4}$/.test(oct)) {
-        toast(t('Enter a valid 3- or 4-digit octal permission mode (e.g. 0644).'), true);
-        return;
-      }
       payload.permissions = oct;
     }
     const preserveEl = $('kudPreserveTime');

@@ -850,7 +850,40 @@ impl CommanderService {
                 .collect(),
             external_editor_supported: self.desktop_spawn_allowed
                 && gui_os::supports_external_desktop_editor(),
+            protocol_default_ports: sshboss_types::ProtocolScheme::ALL
+                .into_iter()
+                .map(|protocol| (protocol.as_str().to_string(), protocol.default_port()))
+                .collect(),
         })
+    }
+
+    pub(crate) fn handle_pane_filter(&self, body: Value) -> ApiReply {
+        let filter = body.get("filter").and_then(Value::as_str).unwrap_or("");
+        if filter.len() > 4096 {
+            return api_error(400, "Pane filter exceeds the 4096-byte limit.");
+        }
+        let Some(entries) = body.get("entries").and_then(Value::as_array) else {
+            return api_error(400, "Pane filter entries must be a list.");
+        };
+        if entries.len() > 20_000 {
+            return api_error(413, "Pane filter contains too many entries.");
+        }
+        let explicit_mask = body.get("mode").and_then(Value::as_str) == Some("mask");
+        let use_mask = explicit_mask || filter.chars().any(|ch| matches!(ch, '*' | '?' | '|' | ';' | ','));
+        let needle = filter.to_lowercase();
+        let matches = entries.iter().map(|entry| {
+            let name = entry.get("name").and_then(Value::as_str).unwrap_or("");
+            if use_mask {
+                sshboss_engine::filemask_matches(
+                    filter,
+                    name,
+                    entry.get("is_dir").and_then(Value::as_bool).unwrap_or(false),
+                )
+            } else {
+                name.to_lowercase().contains(&needle)
+            }
+        }).collect::<Vec<_>>();
+        ApiReply::ok(json!({"success": true, "matches": matches}))
     }
 
     pub(crate) fn handle_local_roots(&self) -> ApiReply {

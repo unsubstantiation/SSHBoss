@@ -67,6 +67,20 @@ impl CommanderService {
             }
             parsed
         };
+        for validation in [
+            crate::sync_and_transfer_ops::validate_transfer_speed(parsed.speed),
+            crate::sync_and_transfer_ops::parse_resume_support_setting(&parsed.resumesupport)
+                .map(|_| ()),
+            CommanderService::parse_sync_permissions(&json!({"permissions": &parsed.permissions}))
+                .map(|_| ()),
+        ] {
+            if let Err(error) = validation {
+                return ApiReply {
+                    status: 400,
+                    payload: json!({"success": false, "error": error}),
+                };
+            }
+        }
         let cfg = self.state.lock().expect("m").config_root.clone();
         let resolved_xml = match Self::resolve_xml_log_path(&cfg, &parsed) {
             Ok(path_opt) => path_opt,

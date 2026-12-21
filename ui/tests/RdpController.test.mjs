@@ -78,19 +78,63 @@ test('RDP opens from the primary desktop action, renders a frame and closes its 
   assert.deepEqual(s.errors, []); s.dom.window.close();
 });
 
-test('RDP rejects invalid and excessive initial dimensions without consuming credentials', async () => {
+test('RDP port range validation is delegated to the service', async () => {
+  const calls = [];
+  const api = {
+    async post(path, body) {
+      calls.push([path, body]);
+      return path === '/api/rdp/open' ? {success: false, error: 'Invalid RDP port.'} : {success: true};
+    },
+    async get() { throw new Error('unexpected'); },
+  };
+  const s = setup(api);
+  s.$('remoteDesktopPort').value = '65536';
+  s.controller.openBuiltinRdp();
+  s.$('rdpUsername').value = 'alice';
+  s.$('rdpPassword').value = 'private';
+  await s.controller.connectBuiltinRdp();
+  const request = calls.find(([path]) => path === '/api/rdp/open');
+  assert.equal(request[1].port, 65536);
+  assert.ok(s.errors.some(message => message.includes('Invalid RDP port.')));
+  s.dom.window.close();
+});
+
+test('RDP rejects malformed dimensions before consuming credentials', async () => {
   const calls = [];
   const s = setup({async post(path) { calls.push(path); }, async get() { throw new Error('unexpected'); }});
   s.controller.openBuiltinRdp();
   assert.equal(s.$('rdpWidth').value, '1024'); assert.equal(s.$('rdpHeight').value, '768');
   s.$('rdpUsername').value = 'alice'; s.$('rdpPassword').value = 'private';
-  for (const [width, height] of [['0', '768'], ['8193', '1'], ['1920', '1200'], ['', '768'], ['1.5', '768']]) {
+  for (const [width, height] of [['', '768'], ['1.5', '768']]) {
     s.$('rdpWidth').value = width; s.$('rdpHeight').value = height;
     await s.controller.connectBuiltinRdp();
     assert.match(s.errors.at(-1), /dimensions/); assert.deepEqual(calls, []);
     assert.equal(s.$('rdpPassword').value, 'private');
   }
   s.controller.closeBuiltinRdp(); s.dom.window.close();
+});
+
+test('RDP dimension policy is delegated to the service', async () => {
+  const calls = [];
+  const refusal = 'Invalid or excessive RDP desktop dimensions.';
+  const api = {
+    async post(path, body) {
+      calls.push([path, body]);
+      return path === '/api/rdp/open' ? {success: false, error: refusal} : {success: true};
+    },
+    async get() { throw new Error('unexpected'); },
+  };
+  const s = setup(api);
+  for (const [width, height] of [[0, 768], [8193, 1], [1920, 1200]]) {
+    s.controller.openBuiltinRdp();
+    s.$('rdpUsername').value = 'alice'; s.$('rdpPassword').value = 'private';
+    s.$('rdpWidth').value = String(width); s.$('rdpHeight').value = String(height);
+    await s.controller.connectBuiltinRdp();
+  }
+  const opens = calls.filter(([path]) => path === '/api/rdp/open').map(([, body]) => [body.width, body.height]);
+  assert.deepEqual(opens, [[0, 768], [8193, 1], [1920, 1200]]);
+  assert.ok(s.errors.some(message => message.includes(refusal)));
+  s.dom.window.close();
 });
 
 test('saved RDP identity and bounded dimensions are used only for their own target', () => {

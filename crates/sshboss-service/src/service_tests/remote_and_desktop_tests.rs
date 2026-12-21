@@ -3,6 +3,33 @@
 use super::*;
 
 #[test]
+fn pane_filter_routes_text_and_name_masks_through_the_engine() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = CommanderService::new(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let request = |filter: &str, mode: &str| ApiEnvelope {
+        method: "POST".into(),
+        path: "/api/pane/filter".into(),
+        body: json!({
+            "filter": filter,
+            "mode": mode,
+            "entries": [
+                {"name": "app.log", "is_dir": false},
+                {"name": "debug.log", "is_dir": false},
+                {"name": "logs", "is_dir": true},
+                {"name": "notes.txt", "is_dir": false}
+            ]
+        }),
+    };
+
+    let text = service.dispatch(request("LOG", "auto"));
+    assert_eq!(text.payload["matches"], json!([true, true, false, false]));
+    let mask = service.dispatch(request("*.log|debug.log", "mask"));
+    assert_eq!(mask.payload["matches"], json!([true, false, false, false]));
+    let unsupported = service.dispatch(request("*.txt>=1K", "mask"));
+    assert_eq!(unsupported.payload["matches"], json!([false, false, false, false]));
+}
+
+#[test]
 fn desktop_application_selects_container_and_fails_closed() {
     let app = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();

@@ -62,11 +62,11 @@ MSVC build tools and the WebView2 runtime. From the repository root:
 ```sh
 npm --prefix ui ci
 npm --prefix ui run build
-cargo build --release -p sshboss-tauri --features native-shell
+cargo build --locked --release -p sshboss-tauri --features native-shell
 ```
 
-The workspace `Cargo.lock` is committed and CI runs every cargo command with
-`--locked`, so a build resolves the reviewed graph or fails; update
+The workspace `Cargo.lock` is committed and CI uses locked Cargo build and test
+commands, so dependency resolution cannot silently drift; update
 dependencies by regenerating the lockfile with cargo and committing the
 result ([resolution policy](docs/reproducible-build-policy.md)).
 
@@ -124,29 +124,22 @@ folder ([Debian notes](docs/debian.md)). The app's version is a build stamp,
 The Android target declares API 26 as its minimum and uses the system Tauri
 WebView with the same Rust backend. The WebView must support ES2025; a device
 meeting the Android API minimum can still have an outdated WebView. Pull-request
-CI now attempts the existing startup/transfer smoke on API 26 as well as API 35
-and logs the API 26 emulator's WebView provider/version; this does not replace
-checks on physical devices or WebViews without Google Play updates. See
-[docs/android.md](docs/android.md) for the signed release APK's
-build, signing and limitations, including app-private storage defaults and
-non-durable foreground-service transfers. Master CI uploads the signed APK as
-an artifact.
+CI checks the Android Rust target, but does not run Android emulator or physical
+device runtime tests. On `master`, CI builds and verifies the signed release APK
+and uploads it as an artifact. See [docs/android.md](docs/android.md) for build,
+signing, storage, and runtime limitations, including non-durable background
+transfers.
 
 ## Continuous integration
 
-The workflows in `.github/workflows/` have different triggers. The pull-request
-checks run on pull requests targeting `master`; the Debian, Windows, Android,
-backup-portability and X2Go integration workflows run on pushes to `master`.
-Workflows that declare `workflow_dispatch` can also be started from the Actions
-tab or with `gh workflow run "Android build" --ref <branch>`; GitHub offers
-manual dispatch only where the default-branch workflow declares it. On `master`,
-the Debian, Windows and Android jobs build, test, smoke-test and upload artifacts
-for the manual release process — the portable Linux bundle, the portable Windows
-bundle, and the signed Android APK. No GitHub Release is created, and the Debian
-job's `.deb` is exercised, not published. The `master` Android build runs in the
-`android-release` environment, signing, verifying and launch-checking the APK
-with the release keystore; manual runs on other branches build the unsigned
-debug APK and run the emulator smoke check without release secrets.
+The pull-request workflow runs on pull requests targeting `master`. The Debian,
+Windows, Android, backup-portability, and X2Go workflows run on pushes to
+`master`; some also declare `workflow_dispatch`. On `master`, Linux and Windows
+jobs build and upload portable bundles, while Android builds, verifies, and
+uploads the signed APK. The Debian `.deb` is tested but not published. No
+workflow creates a GitHub Release. Android CI does not install the APK on an
+emulator or run app runtime tests. See [capabilities and verification](docs/capabilities.md)
+for the current coverage summary and `.github/workflows/` for workflow details.
 
 ## Historical material
 

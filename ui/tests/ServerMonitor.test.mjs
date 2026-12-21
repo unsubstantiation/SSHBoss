@@ -188,6 +188,30 @@ test('persisted settings, outage notices, beeps and recovery use the shared comp
   s.monitor.dispose();
 });
 
+test('resource alert validation is delegated to the monitor service and its error is surfaced', async () => {
+  const requests = [];
+  const refusal = 'Resource percentage thresholds must be between 0 and 100.';
+  const s = setup({ transport: { async post(path, body) {
+    if (path === '/api/monitor/settings') {
+      requests.push(body);
+      return { success: false, error: refusal };
+    }
+    return { success: true, samples: body.tabs.map(id => sample(id)) };
+  } } });
+  await s.monitor.open();
+  s.root.querySelector('.monitor-picker-item input').click();
+  button(s.root, 'Monitor selected servers').click(); await flush(); await flush();
+  button(s.root, 'Configure').click();
+  const cpu = [...s.root.querySelectorAll('.monitor-config-panel input[type=number]')]
+    .find(input => input.closest('label').textContent.includes('CPU threshold'));
+  cpu.value = '101'; cpu.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  button(s.root, 'Apply server metrics').click(); await flush();
+  const host = Object.values(requests[0].hosts)[0];
+  assert.equal(host.resource_alerts.cpu_percent, 101);
+  assert.ok(s.errors.some(error => error.includes(refusal)));
+  s.monitor.dispose();
+});
+
 test('per-server pause and metric/custom configuration are persisted and applied', async () => {
   let saved = null; const sampleBodies = [];
   const hosts = { success: true, max_hosts: 32,

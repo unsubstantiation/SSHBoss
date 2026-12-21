@@ -978,27 +978,27 @@ export default async function runSuite(ctx) {
       fullImportBody.data_base64 === 'U1NIQkJBSzEB' && value('fullBackupPassword') === '' && text('fullBackupStatus').includes('Backup restored.'));
   window.closeFullBackup();
 
-  /* New backup passwords use the same eight-character floor as the vault. */
+  /* Password policy belongs to Rust. The page submits the password and shows
+   * the service's refusal instead of maintaining a second length check. */
   window.openFullBackup();
   await window.loadBackupSelection();
-  const exportsBeforeFloor = calls.filter(call => call.path === '/api/backup/portable-export').length;
+  responses['/api/backup/portable-export'] = {
+    success: false,
+    error: 'Password must be at least 8 characters and at most 1024 UTF-16 units.',
+  };
   doc.getElementById('fullBackupPassword').value = 'abc1234';
   doc.getElementById('fullBackupConfirm').value = 'abc1234';
   await window.exportFullBackup();
-  check('full backup refuses a password below the vault floor and says the range',
-    calls.filter(call => call.path === '/api/backup/portable-export').length === exportsBeforeFloor &&
+  const rejectedExport = calls.filter(call => call.path === '/api/backup/portable-export').pop();
+  check('full backup forwards password policy validation to the service',
+    JSON.parse(rejectedExport.options.body).password === 'abc1234' &&
       text('fullBackupStatus').includes('Password must be at least 8 characters and at most 1024 UTF-16 units.'));
-  doc.getElementById('fullBackupPassword').value = '😀😀😀😀';
-  doc.getElementById('fullBackupConfirm').value = '😀😀😀😀';
-  await window.exportFullBackup();
-  check('full backup counts Unicode characters, not encoded bytes or UTF-16 units',
-    calls.filter(call => call.path === '/api/backup/portable-export').length === exportsBeforeFloor &&
-      text('fullBackupStatus').includes('Password must be at least 8 characters'));
+  delete responses['/api/backup/portable-export'];
   doc.getElementById('fullBackupPassword').value = 'abc12345';
   doc.getElementById('fullBackupConfirm').value = 'abc12345';
   await window.exportFullBackup();
   const floorExport = calls.filter(call => call.path === '/api/backup/portable-export').pop();
-  check('full backup accepts an eight-character password',
+  check('full backup continues after the service accepts a valid password',
     JSON.parse(floorExport.options.body).password === 'abc12345' &&
       text('fullBackupStatus').includes('Encrypted backup download started.'));
   window.closeFullBackup();
@@ -1030,8 +1030,20 @@ export default async function runSuite(ctx) {
   window.openFullBackup(); await window.loadBackupSelection();
   Object.defineProperty(doc.getElementById('fullBackupFile'), 'files', { value: [sealedFile], configurable: true });
   const scanBaseline = scanCalls().length;
+  const previousReviewResponse = responses['/api/backup/review'];
+  responses['/api/backup/review'] = {
+    success: false,
+    error: 'Password must be at least 8 characters and at most 1024 UTF-16 units.',
+  };
+  doc.getElementById('fullBackupPassword').value = 'short';
   await window.reviewFullBackup();
-  check('backup review requires a valid password', scanCalls().length === scanBaseline && text('fullBackupStatus').includes('at least 8 characters'));
+  const rejectedReview = scanCalls().at(-1);
+  check('backup review forwards password policy to the service and surfaces its refusal',
+    scanCalls().length === scanBaseline + 1 &&
+      JSON.parse(rejectedReview.options.body).password === 'short' &&
+      text('fullBackupStatus').includes('Password must be at least 8 characters and at most 1024 UTF-16 units.'));
+  if (previousReviewResponse === undefined) delete responses['/api/backup/review'];
+  else responses['/api/backup/review'] = previousReviewResponse;
   doc.getElementById('fullBackupPassword').value = 'backup-password';
   await window.reviewFullBackup();
   check('review lists category differences', text('fullBackupReview').includes('gui/test') && text('fullBackupReview').includes('backup/restored'));

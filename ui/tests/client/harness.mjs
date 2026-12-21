@@ -64,7 +64,11 @@ const responses = {
     }],
     active_tab: 1, paused: false, binary: '/usr/bin/sshboss-gui',
     local_dir: '/tmp/slowlocal', remote_dir: '/tmp/slowremote',
-    sessions_file: '/tmp/cfg/sessions.ini'
+    sessions_file: '/tmp/cfg/sessions.ini',
+    protocol_default_ports: {
+      sftp: 22, scp: 22, ssh: 22, ftp: 21, ftpes: 21, ftps: 990,
+      dav: 80, davs: 443, webdav: 443, webdavs: 443, s3: 443, local: 0, rdp: 3389, x2go: 22,
+    }
   },
   '/api/local/list': { success: true, path: '/tmp/slowlocal', entries: LOCAL_ENTRIES },
   '/api/remote/list': { success: true, path: '/tmp/slowremote', entries: REMOTE_ENTRIES },
@@ -461,15 +465,19 @@ function vaultBackupBody(path, options) {
     return { success: true, sessions };
   }
   if (path === '/api/backup/portable-export') {
+    if (Object.hasOwn(responses, path)) return responses[path];
     const out = { success: true, filename: 'keys-26-11-15-00.sshboss', data_base64: 'U1NIQkJBSzE=' };
     if (request.save_dir) out.saved_path = request.save_dir.replace(/\/+$/, '') + '/keys-26-11-15-00.sshboss';
     return out;
   }
-  if (path === '/api/backup/review') return { success: true, revision: 'c'.repeat(64), categories: mockState.keyOnlyScan
+  if (path === '/api/backup/review') {
+    if (Object.hasOwn(responses, path)) return responses[path];
+    return { success: true, revision: 'c'.repeat(64), categories: mockState.keyOnlyScan
     ? [{ name: 'ssh_keys', included: true, items: [{ name: 'key1', kind: 'added' }] }]
     : [{ name: 'sessions', included: true, items: [
       { name: 'gui/test', kind: 'conflict' }, { name: 'backup/restored', kind: 'added' },
     ] }] };
+  }
   if (path === '/api/backup/commit') return { success: true };
   if (path === '/api/backup/import') return { success: true };
   if (path === '/api/vault/export') {
