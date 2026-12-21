@@ -15,7 +15,7 @@ would break all builds without improving reproducibility.
 
 At the end of both Debian jobs, the Windows build and Android signed producer,
 CI captures any generated root Cargo.lock, including after a later smoke failure.
-`tools/record_cargo_resolution.py` copies its exact bytes and writes a manifest
+`cargo xtask record-cargo-resolution` copies its exact bytes and writes a manifest
 containing SHA-256, GITHUB_SHA, run ID and cargo/rustc versions. Artifacts named
 `cargo-resolution-<job>-<OS>` are retained for 14 days. Missing locks skip capture;
 empty or unreadable locks and recorder failures fail the step. No dependency
@@ -59,7 +59,7 @@ No reproducible-build or supply-chain certification is claimed by this increment
 
 ## Chunk 3 follow-up after 5e574c1
 
-`tools/review_cargo_resolutions.py` (Python 3.11+) verifies downloaded resolution
+`cargo xtask review-cargo-resolutions` verifies downloaded resolution
 bytes against schema, SHA-256, independently supplied commit/run and tool
 identities. It compares package name/version/source identities, checksums and
 dependency edges, rejecting duplicate package identities. It never resolves,
@@ -85,7 +85,7 @@ claimed. An authorized environment with artifact access can download each into
 separate directories and run:
 
 ```sh
-python3 tools/review_cargo_resolutions.py \
+cargo xtask review-cargo-resolutions \
   --commit 5e574c103b4226d457174cfd4bbab13d634f8819 \
   --input linux /path/to/linux 47275172476 \
   --input windows /path/to/windows 47275172550 \
@@ -146,7 +146,7 @@ On an authorized machine with artifact access, download into distinct directorie
 gh run download 47295427830 -n cargo-resolution-test-Linux -D /path/to/linux
 gh run download 47295427770 -n cargo-resolution-build-Windows -D /path/to/windows
 gh run download 47295427697 -n cargo-resolution-build-Linux -D /path/to/android
-python3 tools/review_cargo_resolutions.py \
+cargo xtask review-cargo-resolutions \
   --commit acfb38cb24223a89fa5289f13f738d0315136242 \
   --input linux /path/to/linux 47295427830 \
   --input windows /path/to/windows 47295427770 \
@@ -173,7 +173,7 @@ The adoption gate above is now satisfied for the workspace root:
    cannot register from a non-default branch. No checksum was written by
    hand; the bytes are cargo's. That also retires the old "no tracked lock"
    commentary in the Android workflow's dependency probe.
-2. **Every CI cargo command runs `--locked`.** `tools/run_cargo_ci.py` injects
+2. **Every CI cargo command runs `--locked`.** `cargo xtask run-cargo-ci` injects
    the flag after the subcommand for every wrapped cargo build/test (pinned by
    its own cases, including the exemptions: `generate-lockfile`, `clean`,
    non-cargo commands, and callers that already chose `--locked`, `--frozen`

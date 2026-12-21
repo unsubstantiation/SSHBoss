@@ -164,7 +164,5 @@ Frontend: `npm --prefix ui test` includes shared component tests and the real
 page's monitor/terminal lifecycle in jsdom. Rust: `cargo test -p sshboss-service
 monitor` covers parsers, validation and route secrecy; `cargo test -p
 sshboss-proto bounded_exec` covers deadline/output-cap cleanup over the loopback
-SSH fixture. Locale and architecture checks: `python3
-tools/compile_translations.py --check`, `python3
-tools/build_unified_locales.py --check`, `python3 tools/check_repo_hygiene.py`,
-`python3 tools/check_shared_frontend.py`.
+SSH fixture. Locale and architecture checks: `cargo xtask update-translations --check`,
+`cargo xtask check-repo-hygiene`, `cargo xtask check-shared-frontend`.

@@ -1,27 +1,19 @@
 /* Smoke test for the SSHBoss Commander web client: boots the real page in
  * jsdom with a stubbed backend and checks that the UI renders and reacts. */
-const fs = require('fs');
-const path = require('path');
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { TextEncoder } from 'node:util';
+import { JSDOM } from 'jsdom';
 
-function loadJsdom() {
-  const candidates = ['jsdom', path.join(process.cwd(), 'node_modules', 'jsdom')];
-  for (const dir of (process.env.NODE_PATH || '').split(path.delimiter)) {
-    if (dir) candidates.push(path.join(dir, 'jsdom'));
-  }
-  for (const candidate of candidates) {
-    try { return require(candidate); } catch (error) { /* try the next place */ }
-  }
-  console.error('This test needs jsdom. Install it with:  npm install jsdom');
-  process.exit(2);
-}
-const { JSDOM } = loadJsdom();
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-/* Usage: node ClientTest.cjs [path/to/index.html]
+/* Usage: node --test tests/ClientTest.test.mjs
  *
  * Needs jsdom:  npm install jsdom   (in any directory on NODE_PATH or above
  * the page). The backend is stubbed, so no SSHBoss build is required. */
-function createClientHarness(pageArg) {
-const PAGE = pageArg || process.argv[2] || path.join(__dirname, '..', '..', 'dist', 'index.html');
+export function createClientHarness(pageArg) {
+const PAGE = pageArg || path.join(__dirname, '..', '..', 'dist', 'index.html');
   const html = fs.readFileSync(PAGE, 'utf8');
   const themeCss = fs.readFileSync(path.join(__dirname, '..', '..', 'web', 'theme.css'), 'utf8');
   const iconSvg = fs.readFileSync(path.join(__dirname, '..', '..', 'web', 'icon.svg'), 'utf8');
@@ -534,7 +526,7 @@ const dom = new JSDOM(html, {
       const base = known || HOST_CAPABILITY_PROFILES.linux;
       return Object.assign({}, base, { platform }, overrides);
     };
-    window.TextEncoder = require("util").TextEncoder;
+    window.TextEncoder = TextEncoder;
     // The page has one backend: the native shell's in-process IPC. A network
     // request would mean the browser host came back.
     window.fetch = () => {
@@ -714,10 +706,15 @@ const dom = new JSDOM(html, {
 
 const { window } = dom;
 
+const failures = [];
+
 function check(name, condition, extra) {
   const status = condition ? 'ok  ' : 'FAIL';
   console.log(status + ' ' + name + (condition || !extra ? '' : ' -- ' + extra));
-  if (!condition) process.exitCode = 1;
+  if (!condition) {
+    failures.push(name + (extra ? ' -- ' + extra : ''));
+    process.exitCode = 1;
+  }
 }
 
 function text(id) {
@@ -778,6 +775,7 @@ function options(id) {
     nativeCallbacks,
     nativeListeners,
     errors,
+    failures,
     confirmMessages,
     mockState,
     dom,
@@ -793,5 +791,3 @@ function options(id) {
     options,
   };
 }
-
-module.exports = { createClientHarness };

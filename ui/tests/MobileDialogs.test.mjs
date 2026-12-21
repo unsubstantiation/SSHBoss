@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 
-const page = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
+const appBundle = readFileSync(new URL('../dist/sshboss-app.iife.js', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../web/theme.css', import.meta.url), 'utf8');
-const plumbing = page.slice(page.indexOf('  function updateDialogViewport()'), page.indexOf('  const { openActionCenter'));
+const plumbing = appBundle.slice(appBundle.indexOf('  function updateDialogViewport()'), appBundle.indexOf('  var { openActionCenter'));
 
 test('dialogs follow the visual viewport and stack in opening order', () => {
   const dom = new JSDOM('<div id="child" class="modal-overlay"></div><div id="parent" class="modal-overlay"></div>', {runScripts:'outside-only', pretendToBeVisual:true});

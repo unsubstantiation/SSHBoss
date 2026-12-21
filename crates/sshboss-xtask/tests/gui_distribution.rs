@@ -138,11 +138,11 @@ fn test_the_native_application_is_the_only_thing_built_and_installed() {
     assert!(upload.contains("archive: false"));
     assert!(!upload.contains(".exe"));
 
-    // Also guard against duplicate top-level JS function declarations in index.html.
-    let page = sshboss_xtask::read_text_lf(root.join("ui/web/index.html")).unwrap();
-    let fn_re = Regex::new(r"(?m)^  (?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(").unwrap();
+    // Also guard against duplicate top-level function declarations in ui/src/app.ts.
+    let app_ts = sshboss_xtask::read_text_lf(root.join("ui/src/app.ts")).unwrap();
+    let fn_re = Regex::new(r"(?m)^(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(").unwrap();
     let mut declared: BTreeMap<String, usize> = BTreeMap::new();
-    for caps in fn_re.captures_iter(&page) {
+    for caps in fn_re.captures_iter(&app_ts) {
         *declared.entry(caps[1].to_string()).or_default() += 1;
     }
     let dups: Vec<(&String, &usize)> = declared.iter().filter(|(_, &c)| c > 1).collect();

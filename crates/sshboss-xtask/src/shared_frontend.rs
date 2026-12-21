@@ -449,7 +449,7 @@ mod tests {
             crate::read_text_lf(root.join("ui/src/platform/terminal-session.ts")).unwrap();
         let term_canvas =
             crate::read_text_lf(root.join("ui/src/platform/terminal.ts")).unwrap();
-        let index_html = crate::read_text_lf(root.join("ui/web/index.html")).unwrap();
+        let app_ts = crate::read_text_lf(root.join("ui/src/app.ts")).unwrap();
 
         let open_fn = tauri_lib
             .split("pub async fn sshboss_open_terminal_window")
@@ -468,8 +468,8 @@ mod tests {
         assert!(term_canvas.contains("this.canvas.tabIndex = -1;"));
         assert!(term_session.contains("export function isAltGraphKey("));
         assert!(term_session.contains("export function normalizeKeyName("));
-        assert!(index_html.contains("function isTerminalCapturingKeys()"));
-        assert!(index_html.contains("function focusCliInput()"));
+        assert!(app_ts.contains("function isTerminalCapturingKeys()"));
+        assert!(app_ts.contains("function focusCliInput()"));
     }
 
     #[test]
@@ -487,11 +487,15 @@ mod tests {
             "inline handlers name nothing: {}",
             missing.join(", ")
         );
-        // The page now delegates events through named action maps.
+        // The page now delegates events through named action maps in ui/src/app.ts.
         let actions = Regex::new(r#"data-(?:click|change|input)-action="([^"]+)""#).unwrap();
         let keys = Regex::new(r"'([^'\n]+)'\s*:").unwrap();
-        let registered: BTreeSet<_> = keys.captures_iter(&index_html)
-            .map(|m| m[1].to_owned()).collect();
+        let mut registered = BTreeSet::new();
+        for text in &refs {
+            for m in keys.captures_iter(text) {
+                registered.insert(m[1].to_owned());
+            }
+        }
         let used: BTreeSet<_> = actions.captures_iter(&index_html)
             .map(|m| m[1].to_owned()).collect();
         assert!(used.len() > 100, "delegated actions are no longer being found");

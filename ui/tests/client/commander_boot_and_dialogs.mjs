@@ -1,6 +1,6 @@
-'use strict';
+import { TextEncoder } from 'node:util';
 
-module.exports = async function runSuite(ctx) {
+export default async function runSuite(ctx) {
   const {
     fs, path, JSDOM, PAGE, html, themeCss, iconSvg,
     LOCAL_ENTRIES, REMOTE_ENTRIES, responses,
@@ -85,7 +85,7 @@ module.exports = async function runSuite(ctx) {
         /* Every WebView has TextEncoder and the terminal encodes its shell
          * input with it; jsdom does not, so the window would be one no real
          * host is. */
-        host.TextEncoder = require('util').TextEncoder;
+        host.TextEncoder = TextEncoder;
       }
     });
     await new Promise(resolve => setTimeout(resolve, 30));

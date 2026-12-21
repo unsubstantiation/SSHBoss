@@ -157,7 +157,7 @@ that body on a fresh configuration root and assert 200, so the harness is using
 a contract the suite already pins. What no reader can settle is whether the
 packaged window answers it in its first seconds of life - that is the run's job,
 and the second half of it is still unobserved.
-`tools/tests/test_automation_wrappers.py` holds the wiring in place: it fails if
+`crates/sshboss-xtask/tests/automation_wrappers.rs` holds the wiring in place: it fails if
 the workflow stops calling the harness, if the harness stops naming either
 client, or if the clients lose the guards (API-only paths, GET/POST, loopback,
 1 MiB cap) this document describes.
@@ -220,7 +220,7 @@ skipped, and a script is capped at 64 lines.
 | `vault-lock` | `POST` | `/api/vault/lock` | Lock now |
 | `pending-shares` | `GET` | `/api/shell/pending` | the hand-off a file manager or an Android share staged |
 
-`tools/tests/test_automation_actions.py` keeps the table and the resolver the
+`crates/sshboss-xtask/tests/automation_actions.rs` keeps the table and the resolver the
 same list in both directions: a name documented but not resolvable, a name
 resolvable but undocumented, or a route the service has stopped dispatching fails
 the check. What the vocabulary deliberately does not have is variables,

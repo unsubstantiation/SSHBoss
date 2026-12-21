@@ -1273,22 +1273,25 @@ test('shared typed click actions route nested and dynamic controls in bubble ord
 
 test('the shared page has no static inline event attributes and registers every delegated action', () => {
   const html = fs.readFileSync(path.join(repoRoot, 'ui', 'web', 'index.html'), 'utf8');
+  const appTs = fs.readFileSync(path.join(repoRoot, 'ui', 'src', 'app.ts'), 'utf8');
   const doc = new JSDOM(html).window.document;
   const inlineHandlers = [...doc.querySelectorAll('*')]
     .flatMap(element => element.getAttributeNames().filter(name => /^on[a-z]+$/i.test(name)));
   assert.equal(inlineHandlers.length, 0,
     `static inline event-handler attributes remain: ${inlineHandlers.join(', ')}`);
   assert.doesNotMatch(html, /\.on[a-z]+\s*=/i,
+    'page markup contains no DOM0 event properties');
+  assert.doesNotMatch(appTs, /\.on[a-z]+\s*=/i,
     'page-owned generated controls use addEventListener instead of DOM0 event properties');
-  assert.match(html, /vaultGateForm\.addEventListener\('submit'/,
+  assert.match(appTs, /vaultGateForm\.addEventListener\('submit'/,
     'vault password form submission uses a standard event listener');
-  assert.match(html, /bindModalCloseActions\(\)/,
+  assert.match(appTs, /bindModalCloseActions\(\)/,
     'modal close controls bind through the shared platform module');
   assert.doesNotMatch(html, /onclick="closeModal\('[^']+'\)"/,
     'direct modal close attributes have been removed');
-  assert.match(html, /bindMenuToggleActions\(\)/,
+  assert.match(appTs, /bindMenuToggleActions\(\)/,
     'menu toggles bind through the shared platform module');
-  assert.match(html, /bindMenuItemActions\(\)/,
+  assert.match(appTs, /bindMenuItemActions\(\)/,
     'menu commands bind through the shared platform module');
   assert.doesNotMatch(html, /onclick="menuAction\(/,
     'menu commands are not encoded in inline handlers');
@@ -1296,23 +1299,23 @@ test('the shared page has no static inline event attributes and registers every 
     .map(element => element.getAttribute('data-menu-action'));
   assert.equal(menuActions.length, 88, 'the menu action inventory stays complete');
   for (const action of new Set(menuActions)) {
-    assert.ok(html.includes(`'${action}':`), `menu action ${action} has a registered callback`);
+    assert.ok(appTs.includes(`'${action}':`), `menu action ${action} has a registered callback`);
   }
   assert.doesNotMatch(html, /onclick="toggleMenu\('/,
     'menu toggles are not encoded in event attributes');
-  assert.match(html, /bindCommanderPaneSortEvents\(\)/,
+  assert.match(appTs, /bindCommanderPaneSortEvents\(\)/,
     'sortable headers bind through the shared platform module');
   assert.doesNotMatch(html, /onclick="togglePaneSort\('/,
     'sortable header clicks are not encoded in event attributes');
   assert.doesNotMatch(html, /onkeydown="if\(event\.key==='Enter'\|\|event\.key===' '\)/,
     'sortable header keyboard actions are not encoded in event attributes');
-  assert.match(html, /bindCommanderEnterActions\(\)/,
+  assert.match(appTs, /bindCommanderEnterActions\(\)/,
     'path and quick-connect Enter actions bind through the shared platform module');
   assert.doesNotMatch(html, /onkeydown="if\(event\.key==='Enter'\)/,
     'path and quick-connect Enter actions are not encoded in event attributes');
-  assert.match(html, /bindCliInputEvents\(\)/,
+  assert.match(appTs, /bindCliInputEvents\(\)/,
     'the CLI input binds through its shared controller');
-  assert.match(html, /bindRemoteDesktopSelectionInputs\(\)/,
+  assert.match(appTs, /bindRemoteDesktopSelectionInputs\(\)/,
     'Remote Desktop host and port inputs bind through the typed controller');
   assert.doesNotMatch(html, /oninput="remoteDesktopSelectionChanged\(\)"/,
     'Remote Desktop host and port inputs are not encoded as inline handlers');
@@ -1320,43 +1323,43 @@ test('the shared page has no static inline event attributes and registers every 
   assert.match(remoteDesktopSource, /export function bindRemoteDesktopSelectionInputs/);
   assert.match(remoteDesktopSource, /addEventListener\('input', onInput\)/);
   assert.match(remoteDesktopSource, /export function bindRemoteDesktopChangeActions/);
-  assert.match(html, /bindRemoteDesktopChangeActions\(\)/,
+  assert.match(appTs, /bindRemoteDesktopChangeActions\(\)/,
     'Remote Desktop tab, kind, and XFCE changes use typed listeners');
   assert.doesNotMatch(html, /onchange="remoteDesktop(?:SelectionChanged|KindChanged)\(\)"/);
-  assert.match(html, /bindSiteTunnelCredentialInputs\(\)/,
+  assert.match(appTs, /bindSiteTunnelCredentialInputs\(\)/,
     'Site Manager tunnel credentials bind through the typed controller');
   assert.doesNotMatch(html, /oninput="siteTunnelError = ''"/,
     'tunnel error clearing is not encoded in inline handlers');
   const siteManagerSource = fs.readFileSync(path.join(repoRoot, 'ui', 'src', 'components', 'site-manager.ts'), 'utf8');
   assert.match(siteManagerSource, /export function bindSiteTunnelCredentialInputs/);
   assert.match(siteManagerSource, /function onSiteTunnelCredentialInput\(\): void/);
-  assert.match(html, /bindSharedInputActions\(\)/,
+  assert.match(appTs, /bindSharedInputActions\(\)/,
     'remaining shared page input actions bind through the typed event module');
   assert.equal(doc.querySelectorAll('[oninput]').length, 0,
     'no static inline input handlers remain');
   const inputActionSource = fs.readFileSync(path.join(repoRoot, 'ui', 'src', 'platform', 'input-action-events.ts'), 'utf8');
   assert.match(inputActionSource, /export function bindInputActionEvents/);
   assert.match(inputActionSource, /root\.addEventListener\('input', onInput\)/);
-  assert.match(html, /bindSharedChangeActions\(\)/,
+  assert.match(appTs, /bindSharedChangeActions\(\)/,
     'shared page change actions bind through the typed event module');
-  assert.match(html, /bindCommanderShellActions\(\)/,
+  assert.match(appTs, /bindCommanderShellActions\(\)/,
     'Commander shell and pane actions use delegated listeners');
-  assert.match(html, /bindCommonDialogActions\(\)/,
+  assert.match(appTs, /bindCommonDialogActions\(\)/,
     'common workspace, preference, and help dialog actions use delegated listeners');
-  assert.match(html, /bindConnectionSecurityDialogActions\(\)/,
+  assert.match(appTs, /bindConnectionSecurityDialogActions\(\)/,
     'Site Manager and security dialog actions use delegated listeners');
-  assert.match(html, /bindRemoteDesktopAndTerminalActions\(\)/,
+  assert.match(appTs, /bindRemoteDesktopAndTerminalActions\(\)/,
     'Remote Desktop, terminal, and viewer controls use delegated listeners');
-  assert.match(html, /bindTransferBackupAndProtocolDialogActions\(\)/,
+  assert.match(appTs, /bindTransferBackupAndProtocolDialogActions\(\)/,
     'backup, transfer, host-key, and protocol dialog actions use delegated listeners');
-  assert.match(html, /bindEditingAndSearchDialogActions\(\)/,
+  assert.match(appTs, /bindEditingAndSearchDialogActions\(\)/,
     'synchronization, editor, search, and custom-command actions use delegated listeners');
   const clickActions = [...doc.querySelectorAll('[data-click-action]')]
     .map(element => element.getAttribute('data-click-action'));
   assert.equal(clickActions.length, 267,
     'the migrated action attributes have stable delegated names');
   for (const action of new Set(clickActions)) {
-    assert.ok(html.includes(`'${action}':`), `click action ${action} has a registered callback`);
+    assert.ok(appTs.includes(`'${action}':`), `click action ${action} has a registered callback`);
   }
   const clickActionSource = fs.readFileSync(path.join(repoRoot, 'ui', 'src', 'platform', 'click-action-events.ts'), 'utf8');
   assert.match(clickActionSource, /export function bindClickActionEvents/);
@@ -1376,7 +1379,7 @@ test('the shared page has no static inline event attributes and registers every 
   const syncSource = fs.readFileSync(path.join(repoRoot, 'ui', 'src', 'components', 'synchronization.ts'), 'utf8');
   assert.doesNotMatch(syncSource, /onclick\s*=/,
     'synchronization controls must use registered listeners, not generated handler markup');
-  const queueRenderer = html.slice(html.indexOf('async function refreshQueue()'), html.indexOf('function renderPendingConflicts()'));
+  const queueRenderer = appTs.slice(appTs.indexOf('async function refreshQueue()'), appTs.indexOf('function renderPendingConflicts()'));
   assert.ok(queueRenderer.length > 0, 'queue renderer source was found');
   assert.doesNotMatch(queueRenderer, /onclick\s*=/,
     'task-specific queue controls must use DOM listeners, not interpolated handlers');
@@ -1389,6 +1392,8 @@ test('the page gates each Android-only bridge on the capability it needs', async
   // the host cannot serve, and the difference is explained rather than hidden.
   // Windows may check out the page with CRLF; structural checks use LF offsets.
   const html = fs.readFileSync(path.join(repoRoot, 'ui', 'web', 'index.html'), 'utf8')
+    .replace(/\r\n?/g, '\n');
+  const appTs = fs.readFileSync(path.join(repoRoot, 'ui', 'src', 'app.ts'), 'utf8')
     .replace(/\r\n?/g, '\n');
   const propsTs = fs.readFileSync(
     path.join(repoRoot, 'ui', 'src', 'components', 'properties-and-remote-ops.ts'),
@@ -1410,29 +1415,31 @@ test('the page gates each Android-only bridge on the capability it needs', async
     path.join(repoRoot, 'ui', 'src', 'platform', 'pane-drop-events.ts'),
     'utf8',
   );
-  const combinedUi = `${html}\n${propsTs}\n${dropListenerTs}\n${dropControllerTs}\n${paneDropEventsTs}`;
-  assert.match(html, /function hostCaps\(\)/, 'the page asks the bundle for capabilities');
-  assert.match(html, /typeof window\.SSHBossCore\.hostCapabilities !== 'function'/);
-  assert.match(html, /hostDifferenceReason/);
-  assert.match(html, /core && core\.createNativeDropController/,
+  const combinedUi = `${html}\n${appTs}\n${propsTs}\n${dropListenerTs}\n${dropControllerTs}\n${paneDropEventsTs}`;
+  assert.match(appTs, /function hostCaps\(\)/, 'the page asks the bundle for capabilities');
+  assert.match(appTs, /typeof window\.SSHBossCore\.hostCapabilities !== 'function'/);
+  assert.match(appTs, /hostDifferenceReason/);
+  assert.match(appTs, /core && core\.createNativeDropController/,
     'the page constructs the shared native-drop workflow');
   assert.match(dropControllerTs, /resolveNativeDropSide\(/,
     'native drop pane selection stays in the typed controller');
   assert.match(dropTargetTs, /export function resolveNativeDropSide/);
-  assert.match(html, /bindCommanderPaneEvents\(\)/,
+  assert.match(appTs, /bindCommanderPaneEvents\(\)/,
     'the page binds Commander drop events through the typed platform helper');
   assert.match(paneDropEventsTs, /export function bindPaneDropEvents/);
   assert.doesNotMatch(html, /ondragover=|ondragleave=|ondrop=|oncontextmenu=/,
     'pane drag/drop and file context menus do not rely on inline event attributes');
-  assert.doesNotMatch(html, /__TAURI_INTERNALS__|sshboss_biometric_/,
+  assert.doesNotMatch(appTs, /__TAURI_INTERNALS__|sshboss_biometric_/,
     'page code leaves native commands and event registration to the typed bridge');
+  assert.doesNotMatch(html, /__TAURI_INTERNALS__|sshboss_biometric_/,
+    'page markup leaves native commands and event registration to the typed bridge');
 
   // Folder grants, share hand-offs and the foreground service each read the
   // capability that names them, so a host without the bridge never calls it.
-  const canGrantStart = html.indexOf('const canGrantFolders = () =>');
-  const canGrantEnd = html.indexOf('\n\n  function initLocalRootSwitcher', canGrantStart);
+  const canGrantStart = appTs.indexOf('const canGrantFolders = () =>');
+  const canGrantEnd = appTs.indexOf('\n\nfunction initLocalRootSwitcher', canGrantStart);
   assert.ok(canGrantStart >= 0 && canGrantEnd > canGrantStart, 'the SAF control is gated');
-  const canGrant = html.slice(canGrantStart, canGrantEnd);
+  const canGrant = appTs.slice(canGrantStart, canGrantEnd);
   assert.match(canGrant, /hostCaps\(\)/);
   assert.match(canGrant, /requestAndroidFolder/);
   assert.match(canGrant, /safTrees/);
@@ -1471,12 +1478,12 @@ test('the page gates each Android-only bridge on the capability it needs', async
   assert.equal(await noShareCtrl.queueSharedFiles({ id: 'offer-1' }), false);
   assert.equal(consumed, false, 'shareIntents:false prevents /api/shell/consume');
 
-  const foreground = html.match(/function foregroundService\(\) \{[\s\S]*?\n  \}/);
+  const foreground = appTs.match(/function foregroundService\(\) \{[\s\S]*?\n\}/);
   assert.ok(foreground, 'the foreground service is started from the queue');
   assert.match(foreground[0], /foregroundTransfers/);
-  assert.match(html, /syncForegroundService\(\);/, 'the queue drives the service');
+  assert.match(appTs, /syncForegroundService\(\);/, 'the queue drives the service');
 
-  const drops = html.match(/function listenForNativeDrops\(\) \{[\s\S]*?\n  \}/);
+  const drops = appTs.match(/function listenForNativeDrops\(\) \{[\s\S]*?\n\}/);
   assert.ok(drops, 'the native drop listener exists');
   assert.match(drops[0], /subscribeNativeFileDrops/);
   assert.match(drops[0], /hostCaps\(\)/);
@@ -1569,10 +1576,10 @@ test('Built ui/dist/index.html boots inside Tauri IPC mode with zero HTTP calls'
  * module. It verifies the actual page-to-bundle boundary, not copied logic.
  */
 function loadApprovalDecision(apiPost, preferences, confirm, t) {
-  const html = fs
-    .readFileSync(path.join(repoRoot, 'ui', 'web', 'index.html'), 'utf8')
+  const appBundle = fs
+    .readFileSync(path.join(repoRoot, 'ui', 'dist', 'sshboss-app.iife.js'), 'utf8')
     .replace(/\r\n/g, '\n');
-  const adapter = html.match(/async function queueWithOverwriteDecision\(endpoint, payload\) \{[\s\S]*?\n  \}\n/);
+  const adapter = appBundle.match(/async function queueWithOverwriteDecision\([^)]*\) \{[\s\S]*?\n  \}\n/);
   assert.ok(adapter, 'a pane transfer uses the shared queue approval adapter');
   assert.match(adapter[0], /SSHBossCore\.queueWithOverwriteDecision/);
   return new Function(
@@ -1822,10 +1829,10 @@ test('WebDAV directory copy requires explicit non-snapshot confirmation', async 
 });
 
 test('reconnect surfaces host-key challenges instead of reporting success', async () => {
-  const html = fs.readFileSync(path.join(repoRoot, 'ui/web/index.html'), 'utf8').replace(/\r\n/g, '\n');
-  const match = html.match(/async function reconnectTab\(\) \{[\s\S]*?\n  \}\n\n  \/\*/);
+  const appBundle = fs.readFileSync(path.join(repoRoot, 'ui/dist/sshboss-app.iife.js'), 'utf8').replace(/\r\n/g, '\n');
+  const match = appBundle.match(/async function reconnectTab\(\) \{[\s\S]*?\n  \}\n/);
   assert.ok(match);
-  const source = match[0].replace(/\n\n  \/\*$/, '');
+  const source = match[0];
   const challenge = { tab: 8, fingerprint: 'ssh-ed25519 SHA256:test' };
   let shown, refreshes = 0, toasts = [];
   const reconnect = new Function('activeTab', 'apiPost', 'toast', 't', 'refreshStatus', 'loadRemote', 'state', 'errorMessage', 'showHostKeyChallenge', `${source}; return reconnectTab;`)(

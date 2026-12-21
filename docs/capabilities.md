@@ -53,8 +53,9 @@ Android.
 CI workflows (`.github/workflows/`) exercise:
 
 1. **Frontend Typecheck, Bundle, and UI Suites**: `npm --prefix ui test`
-   (`tsc --noEmit`, deterministic `ui-build`, controller `.test.mjs` suites,
-   `ClientTest.cjs`, and `LocalizationTest.cjs`).
+   (`tsc --noEmit`, deterministic `ui-build`, and ESM `.test.mjs` suites under
+   `node --test`, including `ClientTest.test.mjs` and
+   `LocalizationTest.test.mjs`).
 2. **Rust Workspace Unit & Loopback Protocol Suites**: `cargo test --locked`
    across all workspace crates against in-process loopback SFTP, SCP, FTP/FTPS,
    WebDAVS, S3, and SOCKS5/HTTP proxy servers (`crates/sshboss-test-support`),

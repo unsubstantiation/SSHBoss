@@ -22,6 +22,7 @@ Subcommands:
   configure-gradle-mirror [--gradle-user-home <DIR>]
   prepare-android-sdk
   prepare-android-project [--root <DIR>]
+  check-android-toolchain [<PROJECT_DIR>]
   android-release-signing [--generated <DIR>]
   probe-android-webview-debugging [--tauri-dir <DIR>]
   verify-android-apk [--build-type debug|release] [--abi <ABI> ...] [--root <DIR>]
@@ -261,6 +262,17 @@ fn run(args: &[String]) -> i32 {
                 i += 1;
             }
             result_to_code(android_project::prepare_android_project(&root))
+        }
+        "check-android-toolchain" => {
+            if rest.len() > 1 {
+                eprintln!("Usage: sshboss-xtask check-android-toolchain [<PROJECT_DIR>]");
+                return 2;
+            }
+            let project = rest
+                .first()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| repo_root().join("crates/sshboss-tauri/gen/android"));
+            result_to_code(android_project::check_android_toolchain(&project))
         }
         "android-release-signing" => {
             let root = repo_root();
