@@ -93,25 +93,6 @@ impl ProtocolScheme {
         }
     }
 
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Sftp => "sftp",
-            Self::Scp => "scp",
-            Self::Ssh => "ssh",
-            Self::Ftp => "ftp",
-            Self::Ftps => "ftps",
-            Self::Ftpes => "ftpes",
-            Self::Dav => "dav",
-            Self::Davs => "davs",
-            Self::Webdav => "webdav",
-            Self::Webdavs => "webdavs",
-            Self::S3 => "s3",
-            Self::Local => "local",
-            Self::Rdp => "rdp",
-            Self::X2Go => "x2go",
-        }
-    }
-
     /// Returns true for interactive remote-desktop protocols that open a viewer rather than a file tree.
     pub const fn is_remote_desktop(self) -> bool {
         matches!(
