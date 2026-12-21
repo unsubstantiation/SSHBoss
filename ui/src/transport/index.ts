@@ -41,7 +41,7 @@ export function createTransport(options: CreateTransportOptions = {}): Transport
  * Platform modules need to call shell commands that are not part of the
  * `CommanderService` envelope (the Android folder picker, the share hand-off
  * and the foreground service). They must not reach for the global themselves:
- * `tools/check_repo_hygiene.py` keeps the transport boundary in this directory,
+ * `cargo xtask check-repo-hygiene` keeps the transport boundary in this directory,
  * so this is the one door.
  */
 export function nativeInvoker(

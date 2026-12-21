@@ -1,6 +1,4 @@
-'use strict';
-
-module.exports = async function runSuite(ctx) {
+export default async function runSuite(ctx) {
   const {
     fs, path, JSDOM, PAGE, html, themeCss, iconSvg,
     LOCAL_ENTRIES, REMOTE_ENTRIES, responses,

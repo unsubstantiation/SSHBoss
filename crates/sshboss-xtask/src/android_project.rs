@@ -505,9 +505,126 @@ pub fn prepare_android_project(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+const GRADLE_VERSION_NEEDLE: &str = "gradle-9.9.2-bin.zip";
+const AGP_COORD: &str = "com.android.tools.build:gradle:9.5.2";
+const KOTLIN_PLUGIN_COORD: &str = "org.jetbrains.kotlin:kotlin-gradle-plugin:2.2.10";
+const ANDROID_API_LEVEL: &str = "36";
+
+/// Verify the generated Tauri Android project matches the pinned Gradle,
+/// AGP, Kotlin plugin, and Android SDK versions. Replaces the retired
+/// `.github/scripts/check-android-toolchain.sh` script.
+pub fn check_android_toolchain(project: &Path) -> Result<(), String> {
+    let wrapper = project.join("gradle/wrapper/gradle-wrapper.properties");
+    let wrapper_text = crate::read_text_lf(&wrapper)
+        .map_err(|e| format!("failed to read {}: {e}", wrapper.display()))?;
+    if !wrapper_text.contains(GRADLE_VERSION_NEEDLE) {
+        return Err(format!(
+            "{} does not pin {GRADLE_VERSION_NEEDLE}",
+            wrapper.display()
+        ));
+    }
+    let expected_sum = format!("distributionSha256Sum={GRADLE_DISTRIBUTION_SHA256}");
+    if !wrapper_text.lines().any(|line| line == expected_sum) {
+        return Err(format!(
+            "{} does not pin {expected_sum}",
+            wrapper.display()
+        ));
+    }
+
+    let root_gradle = project.join("build.gradle.kts");
+    let root_gradle_text = crate::read_text_lf(&root_gradle)
+        .map_err(|e| format!("failed to read {}: {e}", root_gradle.display()))?;
+    if !root_gradle_text.contains(AGP_COORD) {
+        return Err(format!(
+            "{} does not pin {AGP_COORD}",
+            root_gradle.display()
+        ));
+    }
+    if !root_gradle_text.contains(KOTLIN_PLUGIN_COORD) {
+        return Err(format!(
+            "{} does not pin {KOTLIN_PLUGIN_COORD}",
+            root_gradle.display()
+        ));
+    }
+
+    let build_src_gradle = project.join("buildSrc/build.gradle.kts");
+    let build_src_text = crate::read_text_lf(&build_src_gradle)
+        .map_err(|e| format!("failed to read {}: {e}", build_src_gradle.display()))?;
+    if !build_src_text.contains(AGP_COORD) {
+        return Err(format!(
+            "{} does not pin {AGP_COORD}",
+            build_src_gradle.display()
+        ));
+    }
+
+    let app_gradle = project.join("app/build.gradle.kts");
+    let app_gradle_text = crate::read_text_lf(&app_gradle)
+        .map_err(|e| format!("failed to read {}: {e}", app_gradle.display()))?;
+    for expected in [
+        format!("compileSdk = {ANDROID_API_LEVEL}"),
+        format!("targetSdk = {ANDROID_API_LEVEL}"),
+    ] {
+        if !app_gradle_text.contains(&expected) {
+            return Err(format!(
+                "{} does not pin {expected}",
+                app_gradle.display()
+            ));
+        }
+    }
+
+    println!("Verified generated Android Gradle, plugin, Kotlin, and SDK versions.");
+    Ok(())
+}
+
 #[cfg(test)]
 mod sdk_level_tests {
-    use super::{patch_android_sdk_levels, patch_gradle_wrapper_checksum};
+    use super::{check_android_toolchain, patch_android_sdk_levels, patch_gradle_wrapper_checksum};
+
+    #[test]
+    fn android_toolchain_check_accepts_pinned_versions_and_rejects_drift() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path();
+        std::fs::create_dir_all(project.join("gradle/wrapper")).unwrap();
+        std::fs::create_dir_all(project.join("buildSrc")).unwrap();
+        std::fs::create_dir_all(project.join("app")).unwrap();
+        let wrapper_path = project.join("gradle/wrapper/gradle-wrapper.properties");
+        let root_gradle = project.join("build.gradle.kts");
+        let build_src_gradle = project.join("buildSrc/build.gradle.kts");
+        let app_gradle = project.join("app/build.gradle.kts");
+
+        std::fs::write(
+            &wrapper_path,
+            format!(
+                "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.9.2-bin.zip\ndistributionSha256Sum={}\n",
+                super::GRADLE_DISTRIBUTION_SHA256
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &root_gradle,
+            "classpath(\"com.android.tools.build:gradle:9.5.2\")\nclasspath(\"org.jetbrains.kotlin:kotlin-gradle-plugin:2.2.10\")\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &build_src_gradle,
+            "implementation(\"com.android.tools.build:gradle:9.5.2\")\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &app_gradle,
+            "android {\n    compileSdk = 36\n    defaultConfig { targetSdk = 36 }\n}\n",
+        )
+        .unwrap();
+
+        check_android_toolchain(project).unwrap();
+
+        std::fs::write(
+            &app_gradle,
+            "android {\n    compileSdk = 35\n    defaultConfig { targetSdk = 36 }\n}\n",
+        )
+        .unwrap();
+        assert!(check_android_toolchain(project).is_err());
+    }
 
     #[test]
     fn wrapper_checksum_is_pinned_and_rejects_drift() {

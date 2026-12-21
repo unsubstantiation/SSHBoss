@@ -1,9 +1,13 @@
 /* Real-page English/Spanish/French localization workflows, with a fake backend. */
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-const { JSDOM, VirtualConsole } = require(require.resolve('jsdom', {paths: [process.cwd(), __dirname]}));
-const html = fs.readFileSync(process.argv[2] || path.join(__dirname, '../dist/index.html'), 'utf8');
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { JSDOM, VirtualConsole } from 'jsdom';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const html = fs.readFileSync(path.join(__dirname, '../dist/index.html'), 'utf8');
 const pause = () => new Promise(resolve => setTimeout(resolve, 30));
 let checks = 0;
 function check(message, value) { assert.ok(value, message); checks++; }
@@ -170,8 +174,11 @@ async function run() {
   console.log(`${checks} localization checks passed`);
   console.log('evidence: suite=gui-localization platform=linux ran=1 skipped=0 failed=0');
 }
-run().catch(error => {
-  console.error(error);
-  console.log('evidence: suite=gui-localization platform=linux ran=1 skipped=0 failed=1');
-  process.exitCode = 1;
+test('GUI localization workflows (es, fr, en)', async () => {
+  try {
+    await run();
+  } catch (error) {
+    console.log('evidence: suite=gui-localization platform=linux ran=1 skipped=0 failed=1');
+    throw error;
+  }
 });

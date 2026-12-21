@@ -32,6 +32,7 @@ const FORBIDDEN_FALLBACK_FONTS: &[&str] = &[
 ];
 
 const PAGE_SCRIPT_ANCHOR: &str = "  <script>\n  // Catalog data is generated";
+const APP_SCRIPT_ANCHOR: &str = "  /* END GENERATED GUI CATALOGS */\n  </script>";
 
 /// Format a positive Unix epoch timestamp as the in-app Alaska Standard Time
 /// (`UTC-9`, fixed year-round) stamp `YY-MM-DD-HH`.
@@ -228,20 +229,27 @@ fn contains_script_terminator(code: &str) -> bool {
     code.to_ascii_lowercase().contains("</script")
 }
 
-/// Inline `SSHBossBuildVersion`, `SSHBossCore`, and `SSHBossEditor` into
-/// `ui/web/index.html`.
+/// Inline `SSHBossBuildVersion`, `SSHBossCore`, `SSHBossEditor`, and
+/// `SSHBossApp` into `ui/web/index.html`.
 pub fn assemble_dist_html(
     raw_html: &str,
     build_stamp: &str,
     iife_code: &str,
     editor_iife_code: &str,
+    app_iife_code: &str,
 ) -> Result<String, String> {
     let normalized = raw_html.replace("\r\n", "\n");
-    if contains_script_terminator(iife_code) || contains_script_terminator(editor_iife_code) {
+    if contains_script_terminator(iife_code)
+        || contains_script_terminator(editor_iife_code)
+        || contains_script_terminator(app_iife_code)
+    {
         return Err("bundled frontend script cannot contain an HTML script terminator".to_string());
     }
     if normalized.matches(PAGE_SCRIPT_ANCHOR).count() != 1 {
         return Err("Expected exactly one page script anchor".to_string());
+    }
+    if normalized.matches(APP_SCRIPT_ANCHOR).count() != 1 {
+        return Err("Expected exactly one app script anchor".to_string());
     }
 
     let stamp_json = serde_json::to_string(build_stamp)
@@ -252,13 +260,19 @@ pub fn assemble_dist_html(
     // bundled module evaluates default parameters that reference globalThis.
     let global_this_compat = r#"if (typeof globalThis === "undefined") Object.defineProperty(window, "globalThis", { value: window, writable: true, configurable: true });"#;
 
-    let dist_html = normalized.replacen(
-        PAGE_SCRIPT_ANCHOR,
-        &format!(
-            "  <script>\n{global_this_compat}\n{build_version_line}\n{iife_code}\n{editor_iife_code}</script>\n<script>\n  // Catalog data is generated"
-        ),
-        1,
-    );
+    let dist_html = normalized
+        .replacen(
+            PAGE_SCRIPT_ANCHOR,
+            &format!(
+                "  <script>\n{global_this_compat}\n{build_version_line}\n{iife_code}\n{editor_iife_code}</script>\n<script>\n  // Catalog data is generated"
+            ),
+            1,
+        )
+        .replacen(
+            APP_SCRIPT_ANCHOR,
+            &format!("  /* END GENERATED GUI CATALOGS */\n  </script>\n  <script>\n{app_iife_code}</script>"),
+            1,
+        );
     Ok(dist_html)
 }
 
@@ -404,9 +418,11 @@ pub fn run_ui_build(root: &Path) -> Result<(), String> {
 
     let index_entry = ui_root.join("src/index.ts");
     let editor_entry = ui_root.join("src/editor.ts");
+    let app_entry = ui_root.join("src/app.ts");
     let core_esm_out = dist_dir.join("sshboss-core.mjs");
     let core_iife_out = dist_dir.join("sshboss-core.iife.js");
     let editor_iife_out = dist_dir.join("sshboss-editor.iife.js");
+    let app_iife_out = dist_dir.join("sshboss-app.iife.js");
 
     run_esbuild(
         &ui_root,
@@ -448,6 +464,19 @@ pub fn run_ui_build(root: &Path) -> Result<(), String> {
         ],
     )?;
 
+    run_esbuild(
+        &ui_root,
+        &[
+            app_entry.to_string_lossy().into_owned(),
+            format!("--outfile={}", app_iife_out.display()),
+            "--bundle".to_string(),
+            "--format=iife".to_string(),
+            "--global-name=SSHBossApp".to_string(),
+            "--platform=browser".to_string(),
+            format!("--target={UI_JS_TARGET}"),
+        ],
+    )?;
+
     for asset in ["theme.css", "icon.svg", "favicon.png", "InterVariable.ttf"] {
         let src = web_dir.join(asset);
         let dst = dist_dir.join(asset);
@@ -462,6 +491,8 @@ pub fn run_ui_build(root: &Path) -> Result<(), String> {
         .map_err(|e| format!("failed to read {}: {e}", core_iife_out.display()))?;
     let editor_iife_code = std::fs::read_to_string(&editor_iife_out)
         .map_err(|e| format!("failed to read {}: {e}", editor_iife_out.display()))?;
+    let app_iife_code = std::fs::read_to_string(&app_iife_out)
+        .map_err(|e| format!("failed to read {}: {e}", app_iife_out.display()))?;
     let raw_html = std::fs::read_to_string(web_dir.join("index.html"))
         .map_err(|e| format!("failed to read ui/web/index.html: {e}"))?;
     let gui_catalogs = crate::translations::load_gui_catalogs(root)?;
@@ -472,12 +503,13 @@ pub fn run_ui_build(root: &Path) -> Result<(), String> {
         &build_stamp,
         &iife_code,
         &editor_iife_code,
+        &app_iife_code,
     )?;
     std::fs::write(dist_dir.join("index.html"), dist_html)
         .map_err(|e| format!("failed to write ui/dist/index.html: {e}"))?;
 
     println!(
-        "Built ui/dist (sshboss-core.mjs, sshboss-core.iife.js, sshboss-editor.iife.js, index.html, theme.css, icon.svg, favicon.png, InterVariable.ttf). Version: {build_stamp}"
+        "Built ui/dist (sshboss-core.mjs, sshboss-core.iife.js, sshboss-editor.iife.js, sshboss-app.iife.js, index.html, theme.css, icon.svg, favicon.png, InterVariable.ttf). Version: {build_stamp}"
     );
     Ok(())
 }
@@ -585,6 +617,7 @@ mod tests {
             "26-12-06-00",
             "window.SSHBossCore = {};",
             "window.SSHBossEditor = {};",
+            "window.SSHBossApp = {};",
         )
         .expect("real source page must assemble");
 
@@ -595,6 +628,11 @@ mod tests {
         );
         assert!(assembled.contains("window.SSHBossCore = {};"));
         assert!(assembled.contains("window.SSHBossEditor = {};"));
+        assert!(assembled.contains("window.SSHBossApp = {};"));
+        assert!(
+            assembled.find("const GUI_CATALOGS = ").unwrap()
+                < assembled.find("window.SSHBossApp = {};").unwrap()
+        );
         assert!(assembled.contains("\"Site Manager\""));
 
         assert!(assemble_dist_html(
@@ -602,6 +640,15 @@ mod tests {
             "26-12-06-00",
             "const bad = '</ScRiPt>';",
             "",
+            "",
+        )
+        .is_err());
+        assert!(assemble_dist_html(
+            &raw_html,
+            "26-12-06-00",
+            "",
+            "",
+            "const bad = '</ScRiPt>';",
         )
         .is_err());
     }

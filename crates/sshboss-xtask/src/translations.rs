@@ -1008,12 +1008,9 @@ mod tests {
             &scripts
         )
         .is_err());
-        assert!(check_gui_coverage_with_scripts(
-            &catalogs,
-            &page.replacen("tn(", "tn(\"new singular\", \"new plural\", 2); tn(", 1),
-            &scripts
-        )
-        .is_err());
+        let mut extra_plural = scripts.clone();
+        extra_plural.push("tn(\"new singular\", \"new plural\", 2);".to_string());
+        assert!(check_gui_coverage_with_scripts(&catalogs, &page, &extra_plural).is_err());
 
         // Also check XSS-safe escaping of </script>, <, >, &, and U+2028.
         let mut xss_cat = BTreeMap::new();

@@ -116,7 +116,7 @@ outside the chosen directory. RDP destinations are validated before dialing,
 and viewer credentials are supplied per connection rather than put in launcher
 arguments or desktop ticket files. A hostile listing (name, symlink target,
 date, permissions) renders as inert text in the built page
-(`source/gui/tests/ClientTest.js`) and in the packaged Android WebView.
+(`ui/tests/ClientTest.test.mjs`) and in the packaged Android WebView.
 
 **Packaged WebView navigation.** A SSHBoss window may show exactly one document:
 the application's own. `crates/sshboss-tauri/src/navigation.rs` decides that from
@@ -142,7 +142,7 @@ windows by default, and an allowance would put remote content in a
 SSHBoss-labelled window that capability globs such as `main*` already cover),
 that packaged CSP `connect-src` stays limited to IPC, and that the shipped pages
 hold no `window.open`, `location.href =`, `location.assign(` or
-`location.replace(` sink; and `source/gui/tests/ClientTest.js` drives a launch answer carrying both
+`location.replace(` sink; and `ui/tests/ClientTest.test.mjs` drives a launch answer carrying both
 fields through the built page and requires text, no opened window and an unmoved
 document. The packaged Android smoke then drives a real `location.href`
 assignment and a real `window.open` through the installed APK's WebView and

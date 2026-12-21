@@ -46,7 +46,7 @@ impl Action {
 }
 
 /// The actions a script may name. `docs/automation-channel.md` documents them and
-/// `tools/tests/test_automation_actions.py` fails if the two lists disagree, in
+/// `crates/sshboss-xtask/tests/automation_actions.rs` fails if the two lists disagree, in
 /// either direction, or if a route here stops being one the service dispatches.
 pub const ACTIONS: &[Action] = &[
     Action::new("status", "GET", "/api/status"),

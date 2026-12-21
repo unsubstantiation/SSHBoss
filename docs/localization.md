@@ -125,9 +125,9 @@ cargo run --locked -p sshboss-xtask -- update-translations --check
 
 Run `npm ci --prefix ui && npm test --prefix ui` to build and test the shared
 browser page, including the key/session dialog and localization workflows.
-CI runs the read-only drift check and translation tests. The lower-level
-`compile_translations.py` and `build_unified_locales.py` commands remain
-available, but each updates only part of the generated output.
+CI runs the read-only drift check and translation tests. The retired
+`compile_translations.py` and `build_unified_locales.py` Python helpers have
+been replaced by `cargo xtask update-translations` and `cargo xtask ui-build`.
 
 The Makefile, CMake, relocatable installs and Debian packages all embed the same
 translations, so none of them needs catalog files at runtime.
