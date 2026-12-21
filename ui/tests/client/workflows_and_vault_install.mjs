@@ -953,6 +953,39 @@ export default async function runSuite(ctx) {
       !!kudPermCall &&
       JSON.parse(kudPermCall.options.body).tab === 2 &&
       JSON.parse(kudPermCall.options.body).permissions === '0640');
+    window.openKeepUpToDate();
+    doc.getElementById('kudPermissions').value = 'default';
+    await window.startKeepUpToDate();
+    const defaultKudCall = calls.filter(c => c.path === '/api/transfer/keepuptodate').pop();
+    const defaultKudBody = defaultKudCall ? JSON.parse(defaultKudCall.options.body) : {};
+    check('Keep Up to Date uses service defaults without sending an unsupported permissions token',
+      !!defaultKudCall && !Object.hasOwn(defaultKudBody, 'permissions'));
+    responses['/api/transfer/keepuptodate'] = {
+      success: false,
+      error: 'Invalid synchronization permissions (expected off, fromfile, or octal mode such as 0644).',
+    };
+    window.openKeepUpToDate();
+    doc.getElementById('kudPermissions').value = 'mode';
+    window.kudPermissionsChanged();
+    doc.getElementById('kudPermissionsOctal').value = '0899';
+    await window.startKeepUpToDate();
+    const invalidKudCall = calls.filter(c => c.path === '/api/transfer/keepuptodate').pop();
+    check('Keep Up to Date delegates octal permission validation to the service',
+      !!invalidKudCall && JSON.parse(invalidKudCall.options.body).permissions === '0899' &&
+        errorLog().includes('Invalid synchronization permissions'));
+    window.closeModal('keepUpToDateModal');
+    responses['/api/transfer/keepuptodate'] = {
+      success: false,
+      error: 'Speed limit must be an integer between 0 and 100000000 KiB/s.',
+    };
+    window.openKeepUpToDate();
+    doc.getElementById('kudSpeed').value = '-5';
+    await window.startKeepUpToDate();
+    const invalidKudSpeedCall = calls.filter(c => c.path === '/api/transfer/keepuptodate').pop();
+    check('Keep Up to Date forwards invalid speed for service validation',
+      !!invalidKudSpeedCall && JSON.parse(invalidKudSpeedCall.options.body).speed === -5 &&
+        errorLog().includes('Speed limit must be an integer between 0 and 100000000 KiB/s.'));
+    window.closeModal('keepUpToDateModal');
     delete responses['/api/transfer/keepuptodate'];
 
     // A single retry can be refused after its eligible snapshot was rendered.
@@ -1012,7 +1045,10 @@ export default async function runSuite(ctx) {
     delete responses['/api/transfer/download'];
 
     // 32. Search dialog size (`min_size`/`max_size`) & modified date (`modified_after`/`modified_before`) bounds.
-    responses['/api/remote/search'] = { success: true, matches: [] };
+    responses['/api/remote/search'] = {
+      success: false,
+      error: 'Minimum file size cannot exceed maximum file size.',
+    };
     window.openSearch('remote');
     doc.getElementById('searchMinSize').value = '4';
     doc.getElementById('searchMinSizeUnit').value = '1024';
@@ -1020,11 +1056,29 @@ export default async function runSuite(ctx) {
     doc.getElementById('searchMaxSizeUnit').value = '1024';
     const beforeInvalidSearchCount = calls.filter(c => c.path === '/api/remote/search').length;
     await window.runSearch();
-    check('runSearch rejects min_size > max_size before dispatching a search request',
-      calls.filter(c => c.path === '/api/remote/search').length === beforeInvalidSearchCount);
+    const invalidSizeSearch = calls.filter(c => c.path === '/api/remote/search').pop();
+    const invalidSizeBody = invalidSizeSearch ? JSON.parse(invalidSizeSearch.options.body) : {};
+    check('runSearch forwards reversed size bounds to the service',
+      calls.filter(c => c.path === '/api/remote/search').length === beforeInvalidSearchCount + 1 &&
+        invalidSizeBody.min_size === 4096 && invalidSizeBody.max_size === 2048);
+    check('runSearch surfaces the service refusal for reversed size bounds',
+      errorLog().includes('Minimum file size cannot exceed maximum file size.'));
+    responses['/api/remote/search'] = {
+      success: false,
+      error: 'Modified-after date cannot be later than modified-before date.',
+    };
     doc.getElementById('searchMaxSize').value = '1';
     doc.getElementById('searchMaxSizeUnit').value = '1048576';
-    doc.getElementById('searchModifiedAfter').value = '2026-02-01';
+    doc.getElementById('searchModifiedAfter').value = '2026-02-10';
+    doc.getElementById('searchModifiedBefore').value = '2026-02-01';
+    await window.runSearch();
+    const invalidDateSearch = calls.filter(c => c.path === '/api/remote/search').pop();
+    const invalidDateBody = invalidDateSearch ? JSON.parse(invalidDateSearch.options.body) : {};
+    check('runSearch forwards reversed date bounds to the service',
+      invalidDateBody.modified_after > invalidDateBody.modified_before);
+    check('runSearch surfaces the service refusal for reversed date bounds',
+      errorLog().includes('Modified-after date cannot be later than modified-before date.'));
+    responses['/api/remote/search'] = { success: true, matches: [] };
     doc.getElementById('searchModifiedBefore').value = '2026-02-10';
     await window.runSearch();
     const boundedSearchCall = calls.filter(c => c.path === '/api/remote/search').pop();
@@ -1286,12 +1340,16 @@ export default async function runSuite(ctx) {
       doc.getElementById('emptyTabHint').hidden &&
       !doc.getElementById('remoteProtoBadge').hidden);
 
+    const previousPaneFilter = responses['/api/pane/filter'];
+    responses['/api/pane/filter'] = { success: true, matches: LOCAL_ENTRIES.map(() => false) };
     doc.getElementById('localFilterInput').value = '__no_such_item_xyz__';
-    window.setPaneFilter('local', '__no_such_item_xyz__');
+    await window.setPaneFilter('local', '__no_such_item_xyz__');
     check('unmatched pane filter reveals empty-state message and Clear filter button',
       !doc.getElementById('localEmptyState').hidden &&
       !doc.getElementById('localClearFilterBtn').hidden);
     window.clearPaneFilter('local');
+    if (previousPaneFilter === undefined) delete responses['/api/pane/filter'];
+    else responses['/api/pane/filter'] = previousPaneFilter;
     check('clearPaneFilter resets filter input and hides empty-state notice',
       doc.getElementById('localFilterInput').value === '' &&
       doc.getElementById('localEmptyState').hidden);
@@ -1399,6 +1457,31 @@ export default async function runSuite(ctx) {
       check('choosing default mode clears the explicit transfer override', !('transfer' in window.transferOptions()));
       check('preferences support automatic-by-mask transfer mode',
         Array.from(doc.getElementById('prefTransfer').options).some(option => option.value === 'automatic'));
+      window.openTransferSettings();
+      doc.getElementById('transferSpeed').value = '100000001';
+      await window.saveTransferSettings();
+      const speedSave = calls.filter(c => c.path === '/api/preferences').pop();
+      check('transfer speed policy is delegated to the service',
+        !!speedSave && JSON.parse(speedSave.options.body).preferences.speed === 100000001,
+        speedSave && speedSave.options.body);
+      doc.getElementById('transferSpeed').value = '0';
+      await window.saveTransferSettings();
+      window.openTransferSettings();
+      doc.getElementById('transferResumeSupport').value = 'size';
+      doc.getElementById('transferResumeSize').value = '-4096';
+      await window.saveTransferSettings();
+      const resumeSave = calls.filter(c => c.path === '/api/preferences').pop();
+      check('resume-size policy is delegated to the service',
+        !!resumeSave && JSON.parse(resumeSave.options.body).preferences.resumesupport === '-4096',
+        resumeSave && resumeSave.options.body);
+      window.openTransferSettings();
+      doc.getElementById('transferPresetPermissions').value = 'mode';
+      doc.getElementById('transferPresetModeOctal').value = '0899';
+      await window.saveTransferSettings();
+      const permissionSave = calls.filter(c => c.path === '/api/preferences').pop();
+      check('transfer permission-mode policy is delegated to the service',
+        !!permissionSave && JSON.parse(permissionSave.options.body).preferences.permissions === '0899',
+        permissionSave && permissionSave.options.body);
     }
 
     // Completed features: string matched preset & rule persistence, CLI lcd local sync & canonical completion,

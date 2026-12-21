@@ -260,9 +260,10 @@ export default async function runSuite(ctx) {
   check('Escape closes the action center', !doc.getElementById('actionCenterModal').classList.contains('open'));
   doc.getElementById('localPathInput').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'P', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
   check('action center shortcut does not intercept typing in fields', !doc.getElementById('actionCenterModal').classList.contains('open'));
-  check('vault unlock permits legacy passwords and enforces the existing upper bound',
-    doc.getElementById('vaultPassword').minLength < 8 &&
-      doc.getElementById('vaultPassword').maxLength === 1024);
+  check('vault password fields leave length policy to the service',
+    doc.getElementById('vaultPassword').minLength < 0 &&
+      doc.getElementById('vaultPassword').maxLength < 0 &&
+      doc.getElementById('vaultPasswordConfirm').maxLength < 0);
   check('boot listed the local pane', paths.includes('/api/local/list'));
   check('boot listed the remote pane', paths.includes('/api/remote/list'));
 
@@ -296,6 +297,22 @@ export default async function runSuite(ctx) {
   window.quickConnectFromPane = originalQuickConnect;
   check('Enter in the quick-connect grid invokes one connect action and prevents default',
     quickConnectCalls === 1 && quickEnter.defaultPrevented);
+  const previousTabsOpen = responses['/api/tabs/open'];
+  const previousQuickHost = doc.getElementById('quickHost').value;
+  const previousQuickProtocol = doc.getElementById('quickProtocol').value;
+  const previousQuickPort = doc.getElementById('quickPort').value;
+  responses['/api/tabs/open'] = { success: false, error: 'Port 70000 is out of range (1..65535).' };
+  doc.getElementById('quickHost').value = 'port-validation.example';
+  doc.getElementById('quickProtocol').value = 'sftp';
+  doc.getElementById('quickPort').value = '70000';
+  await window.quickConnectFromPane();
+  const quickPortCall = calls.filter(call => call.path === '/api/tabs/open').pop();
+  check('quick connect forwards an out-of-range port for service validation',
+    !!quickPortCall && JSON.parse(quickPortCall.options.body).session.port === 70000);
+  doc.getElementById('quickHost').value = previousQuickHost;
+  doc.getElementById('quickProtocol').value = previousQuickProtocol;
+  doc.getElementById('quickPort').value = previousQuickPort;
+  responses['/api/tabs/open'] = previousTabsOpen;
 
   check('Commander opens with the dark theme',
     doc.documentElement.dataset.theme === 'dark' && themeCss.includes('--bg: #0e131a'));
@@ -720,11 +737,18 @@ export default async function runSuite(ctx) {
     JSON.parse(saved.options.body).session.auto_reconnect === true &&
     JSON.parse(saved.options.body).session.auto_reconnect_seconds === 12);
   doc.getElementById('siteAutoReconnectSeconds').value = '0';
+  const previousSaveResponse = responses['/api/sessions/save'];
+  responses['/api/sessions/save'] = {success: false,
+    error: 'Auto reconnect time must be an integer from 1 to 3600 seconds and its switch must be a boolean.'};
   const beforeInvalidReconnect = calls.filter(call => call.path === '/api/sessions/save').length;
   await window.saveSite();
-  check('invalid reconnect intervals are rejected before saving',
-    calls.filter(call => call.path === '/api/sessions/save').length === beforeInvalidReconnect &&
+  const invalidReconnectSave = calls.filter(call => call.path === '/api/sessions/save').pop();
+  check('invalid reconnect interval reaches the service and surfaces its refusal',
+    calls.filter(call => call.path === '/api/sessions/save').length === beforeInvalidReconnect + 1 &&
+    JSON.parse(invalidReconnectSave.options.body).session.auto_reconnect_seconds === 0 &&
     lastLogLine().includes('1 to 3600'));
+  if (previousSaveResponse === undefined) delete responses['/api/sessions/save'];
+  else responses['/api/sessions/save'] = previousSaveResponse;
   window.fillSiteForm({name: 'settings', protocol: 'sftp', host: 'test', auto_reconnect: true, auto_reconnect_seconds: 17});
   check('stored auto reconnect settings populate the form',
     doc.getElementById('siteAutoReconnect').checked && doc.getElementById('siteAutoReconnectSeconds').value === '17');
@@ -757,14 +781,39 @@ export default async function runSuite(ctx) {
     doc.getElementById('siteAltHost').value === 'alternate.example' &&
     doc.getElementById('siteAltPort').value === '2202' &&
     doc.getElementById('siteAltFallback').checked);
+  doc.getElementById('siteAltHost').value = '';
+  const saveResponseBeforeMissingAltHost = responses['/api/sessions/save'];
+  responses['/api/sessions/save'] = {success: false, error: 'An alternate hostname is required when fallback is enabled.'};
+  await window.saveSite();
+  const missingAltSave = calls.filter(call => call.path === '/api/sessions/save').pop();
+  check('fallback hostname requirement reaches the service',
+    JSON.parse(missingAltSave.options.body).session.alt_fallback === true &&
+      JSON.parse(missingAltSave.options.body).session.alt_hostname === '');
+  check('fallback hostname service refusal is shown', errorLog().includes('An alternate hostname is required when fallback is enabled.'));
+  if (saveResponseBeforeMissingAltHost === undefined) delete responses['/api/sessions/save'];
+  else responses['/api/sessions/save'] = saveResponseBeforeMissingAltHost;
+  doc.getElementById('siteAltHost').value = 'alternate.example';
   doc.getElementById('siteAltPort').value = '70000';
+  const saveResponseBeforeAltPort = responses['/api/sessions/save'];
+  responses['/api/sessions/save'] = {success: false, error: 'Port 70000 is out of range (1..65535).'};
   const badAltPortBefore = calls.filter(call => call.path === '/api/sessions/save').length;
   await window.saveSite();
-  check('invalid Alt Port is rejected before saving',
-    calls.filter(call => call.path === '/api/sessions/save').length === badAltPortBefore &&
-    lastLogLine().includes('1 to 65535'));
-  doc.getElementById('siteAltPort').value = '2202';
+  const invalidAltPortSave = calls.filter(call => call.path === '/api/sessions/save').pop();
+  check('invalid Alt Port reaches the service',
+    calls.filter(call => call.path === '/api/sessions/save').length === badAltPortBefore + 1 &&
+    JSON.parse(invalidAltPortSave.options.body).session.alt_port === 70000);
+  check('invalid Alt Port save surfaces the service refusal', errorLog().includes('Port 70000 is out of range'));
+  if (saveResponseBeforeAltPort === undefined) delete responses['/api/sessions/save'];
+  else responses['/api/sessions/save'] = saveResponseBeforeAltPort;
   const oldAltOpen = responses['/api/tabs/open'];
+  responses['/api/tabs/open'] = {success: false, error: 'Port 70000 is out of range (1..65535).'};
+  window.openModal('siteModal');
+  await window.connectFromSiteManager(true);
+  const invalidAltOpen = calls.filter(call => call.path === '/api/tabs/open').pop();
+  check('invalid Alt Port on connect reaches the service',
+    JSON.parse(invalidAltOpen.options.body).session.alt_port === 70000);
+  check('invalid Alt Port on connect surfaces the service refusal', errorLog().includes('Port 70000 is out of range'));
+  doc.getElementById('siteAltPort').value = '2202';
   responses['/api/tabs/open'] = {success: false, error: 'Test alternate failure'};
   window.openModal('siteModal');
   await window.connectFromSiteManager(true);
@@ -778,11 +827,17 @@ export default async function runSuite(ctx) {
   responses['/api/tabs/open'] = oldAltOpen;
   window.newSite();
   const missingAltBefore = calls.filter(call => call.path === '/api/tabs/open').length;
+  responses['/api/tabs/open'] = {success: false, error: 'An alternate hostname is required.'};
   doc.getElementById('siteHost').value = 'primary.example';
+  window.openModal('siteModal');
   await window.connectFromSiteManager(true);
-  check('Alt Connect requires an alternate hostname',
-    calls.filter(call => call.path === '/api/tabs/open').length === missingAltBefore &&
-    lastLogLine().includes('An alternate hostname is required.'));
+  const missingAltOpen = calls.filter(call => call.path === '/api/tabs/open').pop();
+  check('Alt Connect sends an empty alternate host to the service',
+    calls.filter(call => call.path === '/api/tabs/open').length === missingAltBefore + 1 &&
+      JSON.parse(missingAltOpen.options.body).use_alt_host === true &&
+      JSON.parse(missingAltOpen.options.body).session.alt_hostname === '');
+  check('Alt Connect surfaces the service refusal', errorLog().includes('An alternate hostname is required.'));
+  responses['/api/tabs/open'] = oldAltOpen;
   window.newSite();
   check('new SSH sessions default to storing their password',
     doc.getElementById('siteRemember').checked);

@@ -37,11 +37,10 @@ characters, duplicates collapsed); the android-gated `sshboss_take_launch_url`
 command hands the page the first URL the review accepts, acknowledges that one
 and every URL that can never be reviewed, and leaves a second well-formed URL
 staged for the next take. The page opens the same review-before-connect dialog
-it opens on the desktop and never connects by itself. What is pinned here: the
-manifest text (`android-manifest`), the Rust split (`gui-cli`) and the page's
-take (`gui`). What is not: a device's resolver offering SSHBoss for a tapped
-link, delivery to a cold and to a running app, and the Android job that
-compiles the Kotlin.
+it opens on the desktop and never connects by itself. Host tests cover the
+manifest text (`android-manifest`), Rust state handling (`gui-cli`) and page
+integration (`gui`). On-device resolver selection and delivery to cold or
+running apps still need runtime testing.
 
 ## Android shares
 
@@ -70,11 +69,11 @@ with the source URIs. Automatic share uploads use `/api/shell/consume`, not the
 native-drop conflict dialog: per-item queue refusals are reported, and a
 consumed refusal is not automatically retried.
 
-The Android emulator suite uses the external-storage DocumentsProvider and a
-DocumentsUI grant. Other providers, two independently granted trees, real share
-sheet senders and physical devices remain unverified. In particular the test's
-explicit SEND intent does not prove Android's share-sheet resolver selected the
-app, nor does it exercise SEND_MULTIPLE or an upload conflict.
+A previous Android emulator suite covered the external-storage
+DocumentsProvider and a DocumentsUI grant. It did not cover third-party
+providers, real share-sheet selection, SEND_MULTIPLE, upload conflicts, or
+physical devices. Current Android CI builds and verifies the signed APK but does
+not run that emulator suite or other Android runtime tests.
 
 ## Evidence
 

@@ -879,6 +879,8 @@ export default async function runSuite(ctx) {
     window.closeBuiltinRdp();
 
     // 5. Commander Mark menu: select/unselect by mask & compareDirectories.
+    const previousPaneFilter = responses['/api/pane/filter'];
+    responses['/api/pane/filter'] = { success: true, matches: [true, false, false] };
     window.eval(`
       state.focusPane = 'local';
       state.local.entries = [
@@ -895,11 +897,11 @@ export default async function runSuite(ctx) {
       state.remote.selection.clear();
     `);
     window.prompt = () => '*.log|debug.log';
-    window.selectByMaskPrompt(true);
+    await window.selectByMaskPrompt(true);
     check('selectByMaskPrompt honors include and |exclude wildcard masks',
       window.eval('state.local.selection.has("app.log") && !state.local.selection.has("debug.log") && !state.local.selection.has("same.txt")'));
     window.prompt = () => '*.log';
-    window.selectByMaskPrompt(false);
+    await window.selectByMaskPrompt(false);
     check('selectByMaskPrompt(false) unselects matching entries',
       window.eval('state.local.selection.size === 0'));
     await window.compareDirectories();
@@ -907,6 +909,8 @@ export default async function runSuite(ctx) {
       window.eval('state.local.selection.has("app.log") && state.local.selection.has("debug.log") && !state.local.selection.has("same.txt")') &&
       window.eval('state.remote.selection.has("remote-only.conf") && !state.remote.selection.has("same.txt") && !state.remote.selection.has("app.log")'));
     window.prompt = prevPrompt;
+    if (previousPaneFilter === undefined) delete responses['/api/pane/filter'];
+    else responses['/api/pane/filter'] = previousPaneFilter;
 
     // 6. Unreadable stored secret warning in Site Manager & session import directory preview.
     const brokenSite = {
@@ -991,12 +995,16 @@ export default async function runSuite(ctx) {
 
     const localFilterInput = doc.getElementById('localFilterInput');
     localFilterInput.value = '*.rs';
+    responses['/api/pane/filter'] = { success: true, matches: [false, true, false, true] };
     localFilterInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+    await window.setPaneFilter('local', '*.rs');
     const filteredWildcard = Array.from(doc.querySelectorAll('#localFileList tr')).map(r => r.dataset.name);
     check('typed input events set the local pane wildcard filter',
       JSON.stringify(filteredWildcard) === JSON.stringify(['docs', 'zeta.rs']));
     localFilterInput.value = '';
     localFilterInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+    if (previousPaneFilter === undefined) delete responses['/api/pane/filter'];
+    else responses['/api/pane/filter'] = previousPaneFilter;
     window.eval('state.local.sortKey = null; state.local.sortDir = "asc"; renderPane("local");');
 
     // 2. Right-click file pane context menu.

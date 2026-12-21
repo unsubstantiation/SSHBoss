@@ -88,7 +88,7 @@ export class ServerMonitor {
   private historyMinutes = 5;
   private sites: MonitorSiteCandidate[] = [];
   private tabs: MonitorTabCandidate[] = [];
-  private maxHosts = 32;
+  private maxHosts = 0;
   private interval = 5;
   private timeout = 10;
   private connectTimeout = 10;
@@ -373,10 +373,10 @@ export class ServerMonitor {
     this.root.append(controls, this.settingsPanel, this.statusElement, this.backgroundNotice, this.overviewTools, this.content);
   }
 
-  private numericInput(label: string, value: number, min: number, max: number, step: number): { wrapper: HTMLElement; input: HTMLInputElement } {
+  private numericInput(label: string, value: number, step: number): { wrapper: HTMLElement; input: HTMLInputElement } {
     const wrapper = this.element('label', 'monitor-number');
     const input = this.element('input', 'input-field');
-    input.type = 'number'; input.min = String(min); input.max = String(max); input.step = String(step); input.value = String(value);
+    input.type = 'number'; input.step = String(step); input.value = String(value);
     wrapper.append(this.element('span', '', this.t(label)), input);
     return { wrapper, input };
   }
@@ -412,7 +412,9 @@ export class ServerMonitor {
     try {
       if (!this.settingsLoaded) throw new Error(this.t('The monitoring request failed.'));
       const reply = await this.options.transport.post<MonitorSettingsResponse>('/api/monitor/settings', next);
-      if (!reply?.success || !reply.document) throw new Error(this.t('The monitoring request failed.'));
+      if (!reply?.success || !reply.document) {
+        throw new Error(typeof reply?.error === 'string' ? reply.error : this.t('The monitoring request failed.'));
+      }
       this.document = reply.document;
       this.interval = this.document.settings.interval_secs;
       this.timeout = this.document.settings.poll_timeout_secs;
@@ -430,11 +432,11 @@ export class ServerMonitor {
     this.settingsPanel.replaceChildren();
     if (!this.settingsOpen) return;
     const settings = this.document.settings;
-    const interval = this.numericInput('Refresh every', settings.interval_secs, 0.1, 60, 0.1);
-    const poll = this.numericInput('Sample timeout', settings.poll_timeout_secs, 0.1, 30, 0.1);
-    const connect = this.numericInput('Connection timeout', settings.connect_timeout_secs, 1, 60, 1);
-    const threshold = this.numericInput('Outage threshold', settings.outage_threshold, 1, 100, 1);
-    const cooldown = this.numericInput('Beep cooldown', settings.beep_cooldown_secs, 0, 600, 1);
+    const interval = this.numericInput('Refresh every', settings.interval_secs, 0.1);
+    const poll = this.numericInput('Sample timeout', settings.poll_timeout_secs, 0.1);
+    const connect = this.numericInput('Connection timeout', settings.connect_timeout_secs, 1);
+    const threshold = this.numericInput('Outage threshold', settings.outage_threshold, 1);
+    const cooldown = this.numericInput('Beep cooldown', settings.beep_cooldown_secs, 1);
     const notify = this.checkbox('Notify on outage and recovery', settings.notify_on_outage);
     const beep = this.checkbox('Beep on outage', settings.beep_on_outage);
     const grid = this.element('div', 'monitor-settings-grid');
@@ -485,7 +487,7 @@ export class ServerMonitor {
         if (endpoints.has(key)) return false;
         endpoints.add(key); return true;
       });
-      this.maxHosts = Math.max(1, Math.min(32, reply.max_hosts || 32));
+      this.maxHosts = reply.max_hosts;
       const live = new Set(this.tabs.map(tab => tab.tab));
       for (const id of this.selected) if (!live.has(id)) { this.selected.delete(id); this.samples.delete(id); this.keys.delete(id); this.history.delete(id); this.alertStates.delete(id); }
       if (this.picking) this.renderPicker(); else this.renderContent();
@@ -1016,18 +1018,18 @@ export class ServerMonitor {
     const alerts = draft.resource_alerts ?? defaultResourceAlerts();
     draft.resource_alerts = alerts;
     const alertFields = this.element('div', 'monitor-settings-grid');
-    for (const [key, label, min, max] of [
-      ['cpu_percent', 'CPU threshold %', 0, 100], ['memory_percent', 'RAM threshold %', 0, 100],
-      ['disk_percent', 'Disk threshold %', 0, 100], ['gpu_temperature_c', 'GPU temperature threshold °C', -50, 200],
+    for (const [key, label] of [
+      ['cpu_percent', 'CPU threshold %'], ['memory_percent', 'RAM threshold %'],
+      ['disk_percent', 'Disk threshold %'], ['gpu_temperature_c', 'GPU temperature threshold °C'],
     ] as const) {
-      const field = this.numericInput(label, alerts[key] ?? 0, min, max, 1);
+      const field = this.numericInput(label, alerts[key] ?? 0, 1);
       field.input.value = alerts[key] === null ? '' : String(alerts[key]);
       field.input.placeholder = this.t('Off');
       field.input.addEventListener('input', () => { alerts[key] = field.input.value === '' ? null : field.input.valueAsNumber; });
       alertFields.append(field.wrapper);
     }
-    const duration = this.numericInput('Sustained seconds', alerts.sustained_seconds, 0, 3600, 1);
-    const cooldown = this.numericInput('Alert cooldown seconds', alerts.cooldown_seconds, 0, 86400, 1);
+    const duration = this.numericInput('Sustained seconds', alerts.sustained_seconds, 1);
+    const cooldown = this.numericInput('Alert cooldown seconds', alerts.cooldown_seconds, 1);
     duration.input.addEventListener('input', () => { alerts.sustained_seconds = duration.input.valueAsNumber; });
     cooldown.input.addEventListener('input', () => { alerts.cooldown_seconds = cooldown.input.valueAsNumber; });
     alertFields.append(duration.wrapper, cooldown.wrapper); panel.append(alertFields);
@@ -1038,7 +1040,6 @@ export class ServerMonitor {
     if (!draft.custom_metrics.length) list.append(this.element('p', 'hint', this.t('No custom metrics.')));
     panel.append(list);
     const add = this.button('Add custom metric', () => {
-      if (draft.custom_metrics.length >= 8) { this.options.onError?.(this.t('At most {count} custom metrics are allowed per server.', { count: 8 })); return; }
       this.configApproved = false;
       draft.custom_metrics.push({ id: `m-${Date.now().toString(36)}-${this.customCounter++}`, name: '', command: '', parse: 'number', display: 'sparkline', unit: '' });
       this.renderContent();
@@ -1128,21 +1129,6 @@ export class ServerMonitor {
     if (draft.custom_metrics.length && !this.configApproved) {
       this.options.onError?.(this.t('Approve the custom commands before applying them.'));
       return;
-    }
-    const alerts = draft.resource_alerts ?? defaultResourceAlerts();
-    for (const [value, min, max] of [[alerts.cpu_percent, 0, 100], [alerts.memory_percent, 0, 100],
-      [alerts.disk_percent, 0, 100], [alerts.gpu_temperature_c, -50, 200]] as const) {
-      if (value !== null && (!Number.isFinite(value) || value < min || value > max)) {
-        this.options.onError?.(this.t('Resource alert threshold is out of range.')); return;
-      }
-    }
-    if (!Number.isInteger(alerts.sustained_seconds) || alerts.sustained_seconds < 0 || alerts.sustained_seconds > 3600 ||
-        !Number.isInteger(alerts.cooldown_seconds) || alerts.cooldown_seconds < 0 || alerts.cooldown_seconds > 86400) {
-      this.options.onError?.(this.t('Resource alert duration or cooldown is out of range.')); return;
-    }
-    for (const metric of draft.custom_metrics) {
-      if (!metric.name.trim() || !metric.command.trim()) { this.options.onError?.(this.t('A custom metric name and command are required.')); return; }
-      if (metric.parse === 'regex' && !(metric.regex ?? '').trim()) { this.options.onError?.(this.t('A regex custom metric needs a pattern.')); return; }
     }
     const next = { ...this.document, hosts: { ...this.document.hosts, [this.configKey]: draft } };
     if (await this.saveDocument(next)) {

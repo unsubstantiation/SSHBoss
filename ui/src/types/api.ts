@@ -309,6 +309,7 @@ export interface StatusResponse {
   gssapi_available: boolean;
   supported_encodings: string[];
   external_editor_supported: boolean;
+  protocol_default_ports: Record<string, number>;
 }
 
 export interface ApiEnvelope {
@@ -516,4 +517,4 @@ export interface MonitorSettingsDocument {
   settings: MonitorSettings;
   hosts: Record<string, MonitorHostConfig>;
 }
-export interface MonitorSettingsResponse { success: boolean; document: MonitorSettingsDocument }
+export interface MonitorSettingsResponse { success: boolean; document: MonitorSettingsDocument; error?: string }

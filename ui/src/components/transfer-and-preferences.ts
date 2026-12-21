@@ -543,17 +543,12 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
 
   async function saveCurrentTransferPreset(): Promise<void> {
     const name = (($('transferPresetName') && $('transferPresetName')!.value) || '').trim();
-    if (!name) { toast(t('A preset name is required.'), true); return; }
     const support = $('transferResumeSupport')!.value;
     const resumeSize = parseInt($('transferResumeSize')!.value, 10) || 0;
     const permChoice = ($('transferPresetPermissions') && $('transferPresetPermissions')!.value) || '';
     let permissions = '';
     if (permChoice === 'mode') {
       const octal = (($('transferPresetModeOctal') && $('transferPresetModeOctal')!.value) || '').trim();
-      if (!/^[0-7]{1,4}$/.test(octal)) {
-        toast(t('Enter an octal permission mode such as 0644.'), true);
-        return;
-      }
       permissions = octal;
     } else if (permChoice === 'off' || permChoice === 'fromfile') {
       permissions = permChoice;
@@ -660,24 +655,12 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
   async function saveTransferSettings(): Promise<void> {
     const speed = parseInt($('transferSpeed')!.value, 10) || 0;
     const resumeSize = parseInt($('transferResumeSize')!.value, 10) || 0;
-    if (speed < 0 || speed > 100000000) {
-      toast(t('The speed limit must be between 0 and 100000000 KiB/s.'), true);
-      return;
-    }
-    if (resumeSize < 0) {
-      toast(t('The resume size cannot be negative.'), true);
-      return;
-    }
     const permChoice = ($('transferPresetPermissions') && $('transferPresetPermissions')!.value) || '';
     let permissions = '';
     if ($('transferNoPermissions')!.checked) {
       permissions = 'off';
     } else if (permChoice === 'mode') {
       const octal = (($('transferPresetModeOctal') && $('transferPresetModeOctal')!.value) || '').trim();
-      if (!/^[0-7]{1,4}$/.test(octal)) {
-        toast(t('Enter an octal permission mode such as 0644.'), true);
-        return;
-      }
       permissions = octal;
     } else if (permChoice === 'fromfile') {
       permissions = 'fromfile';

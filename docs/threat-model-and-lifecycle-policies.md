@@ -19,7 +19,7 @@ because they survive edits.
 | --- | --- |
 | Source control | The behaviour is visible in the named Rust module and is the only path that can produce it. |
 | Host test | A Rust or JavaScript test in this repository exercises the behaviour without a network peer (loopback fixtures allowed only where stated). |
-| Fixture | An isolated CI fixture (Linux MIT KDC/OpenSSH, loopback WebDAV/FTP/S3 servers, Android emulator) exercises it; several are not part of the default local run. |
+| Fixture | An isolated CI fixture (Linux MIT KDC/OpenSSH or loopback WebDAV/FTP/S3 server) exercises it; several are not part of the default local run. Android emulator runs cited in older evidence are not part of current CI. |
 | Not established | No evidence of this kind exists in the repository. Treated as an open item, not as a mitigation. |
 
 Threats use the following actors: **A1** a process running as the same OS user
@@ -80,7 +80,7 @@ who can impersonate one.
 | Asset | Location | Protection |
 | --- | --- | --- |
 | Master key (32 bytes) | Memory only while unlocked (`Zeroizing`), sealed in `sessions.key` | Argon2id (m=64 MiB, t=3, p=1, 16-byte salt, v=0x13) wrapping key, AES-256-GCM envelope, `SSHBVLT1` magic. Source control in `crates/sshboss-platform/src/password_vault.rs`. |
-| Android master-key envelope | `sessions.key` (`SSHBKST1`) | The Argon2id envelope is double-wrapped by an `AndroidKeyStore` AES-256-GCM key; hardware backing depends on device and configuration. Fixture: emulator tests. |
+| Android master-key envelope | `sessions.key` (`SSHBKST1`) | The Argon2id envelope is double-wrapped by an `AndroidKeyStore` AES-256-GCM key; hardware backing depends on device and configuration. Current CI does not exercise this on an emulator or device. |
 | Vault password | Never stored | At least 8 Unicode characters and at most 1024 UTF-16 units on setup and change; existing shorter passwords remain usable for unlock. |
 | Stored session passwords, passphrases, proxy/tunnel passwords | Session store, encrypted per field with the session master key (`sshboss_crypto::encrypt_password`) | On Android the whole INI can live in an authenticated container instead (`SecretVault::read_session_ini`/`write_session_ini`). |
 | Vault SSH/TLS key material (`vaultkey://`, `vaulttls://`) | Encrypted blobs in the config directory | Decrypted only into private temporary files for the duration of one connection (`crates/sshboss-engine/src/vault_material.rs`). |

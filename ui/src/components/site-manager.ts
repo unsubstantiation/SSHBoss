@@ -173,6 +173,7 @@ export interface SiteManagerDeps {
     activeTab: number | string | null;
     local: { path: string };
     remote: { path: string };
+    protocolDefaultPorts?: Record<string, number>;
   };
   activeTab(): SiteManagerTabInfo | null | undefined;
   canInstallVaultKey(tab: SiteManagerTabInfo | null | undefined): boolean;
@@ -194,20 +195,6 @@ export interface SiteManagerDeps {
   apiPost<T = Record<string, unknown>>(path: string, body?: Record<string, unknown>): Promise<T>;
   doc?: Document;
 }
-
-const DEFAULT_PORTS: Record<string, number> = {
-  sftp: 22,
-  scp: 22,
-  ssh: 22,
-  ftp: 21,
-  ftpes: 21,
-  ftps: 990,
-  dav: 80,
-  webdav: 443,
-  s3: 443,
-  rdp: 3389,
-  x2go: 22,
-};
 
 const INSTALL_VAULT_KEY_TARGET = 'installVaultKeyOnServer';
 
@@ -573,7 +560,8 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
   }
 
   function defaultPort(protocol: string): number {
-    return DEFAULT_PORTS[protocol] || 22;
+    const port = state.protocolDefaultPorts?.[protocol.toLowerCase()];
+    return typeof port === 'number' && Number.isInteger(port) && port >= 0 ? port : 22;
   }
 
   function siteTunnelChanged(): void {
@@ -840,12 +828,20 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
     $('siteRemember')!.checked = true;
   }
 
+  function portFieldValue(raw: string, fallback: number): number | string {
+    const text = raw.trim();
+    if (!text) return fallback;
+    if (!/^-?\d+$/.test(text)) return text;
+    const parsed = Number(text);
+    return Number.isSafeInteger(parsed) ? parsed : text;
+  }
+
   function currentSiteForm(): Record<string, unknown> & {
     protocol: string;
     host: string;
-    port: number;
+    port: number | string;
     alt_hostname: string;
-    alt_port: number;
+    alt_port: number | string;
     alt_fallback: boolean;
     auto_reconnect_seconds: number;
     local_dir: string;
@@ -860,9 +856,10 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
     tunnel_password: string;
     tunnel_passphrase: string;
   } {
-    const primaryPort = parseInt($('sitePort')!.value, 10) || defaultPort($('siteProtocol')!.value);
-    const rawAltPort = $('siteAltPort')!.value.trim();
-    const altPort = rawAltPort === '' ? primaryPort : Number(rawAltPort);
+    const primaryPort = portFieldValue($('sitePort')!.value, defaultPort($('siteProtocol')!.value));
+    const rawAltPort = $('siteAltPort')!.value;
+    const altPort = rawAltPort.trim() === ''
+      ? primaryPort : portFieldValue(rawAltPort, defaultPort($('siteProtocol')!.value));
     const sessionToken = valOf('siteS3SessionToken');
     return {
       protocol: $('siteProtocol')!.value,
@@ -955,15 +952,6 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
     const name = $('siteName')!.value.trim();
     if (!name) { toast(t('A site name is required.'), true); return; }
     const session = currentSiteForm();
-    if (!Number.isInteger(session.auto_reconnect_seconds) || session.auto_reconnect_seconds < 1 || session.auto_reconnect_seconds > 3600) {
-      toast(t('Auto reconnect time must be an integer from 1 to 3600 seconds.'), true); return;
-    }
-    if (session.protocol !== 'local' && (!Number.isInteger(session.alt_port) || session.alt_port < 1 || session.alt_port > 65535)) {
-      toast(t('Enter a valid alternate port from 1 to 65535.'), true); return;
-    }
-    if (session.protocol !== 'local' && session.alt_fallback && !session.alt_hostname) {
-      toast(t('An alternate hostname is required when fallback is enabled.'), true); return;
-    }
     if (session.protocol === 'local') {
       if (!session.local_dir || !session.other_local_dir) {
         toast(t('Both local directories are required.'), true);
@@ -1072,10 +1060,7 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
       toast(t('A host name is required.'), true);
       return;
     }
-    if (!local && (!Number.isInteger(session.alt_port) || session.alt_port < 1 || session.alt_port > 65535)) {
-      toast(t('Enter a valid alternate port from 1 to 65535.'), true); return;
-    }
-    if (useAlt && (local || !session.alt_hostname)) {
+    if (useAlt && local) {
       toast(t('An alternate hostname is required.'), true); return;
     }
     const name = $('siteName')!.value.trim() ||
