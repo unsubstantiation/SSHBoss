@@ -18,7 +18,7 @@ Android uses the system WebView, Android Keystore integration, document-provider
 
 ## Verification
 
-The pull-request workflow runs Rust and UI suites, repository checks, selected Windows and Linux integration smokes, and cross-target compilation. Workflows triggered on `master` additionally build/package Linux and Windows applications, build and verify the signed Android APK, and run focused integration suites such as X2Go and backup portability. Exact triggers and coverage can change; consult [`.github/workflows`](../.github/workflows/) for the current source of truth.
+The pull-request workflow runs the Rust and UI suites, which include the repository checks, the engine and platform tests on Windows, and compile checks of the GUI crate for Windows and Android. Workflows triggered on `master` additionally build, smoke-test and package the Linux and Windows applications, build and verify the signed Android APK, and run focused integration suites such as X2Go, xrdp and backup portability. Exact triggers and coverage can change; consult [`.github/workflows`](../.github/workflows/) for the current source of truth.
 
 For local checks:
 

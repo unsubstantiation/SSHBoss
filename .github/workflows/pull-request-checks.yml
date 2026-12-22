@@ -2,7 +2,10 @@ name: Pull request checks
 
 # The only workflow allowed to run on a pull request, and deliberately the
 # smallest one that can still catch what master kept catching: a branch that had
-# never been compiled. Every other workflow is pinned to pushes to master by
+# never been compiled, or that fails a test. Release builds, the GUI smoke
+# tests, the Debian 12 bundle and the KDrive and xrdp sessions run on master
+# after every merge; repeating them here kept a pull request waiting for about
+# twenty minutes. Every other workflow is pinned to pushes to master by
 # crates/sshboss-xtask/tests/workflow_and_attribution.rs, and that pin exists
 # because those workflows carry signing keys, artifact publication and protected
 # environments.
@@ -37,18 +40,17 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@1.100.1
 
+      # The backup portability workflow builds the same libraries on master and
+      # writes this cache. A pull request only reads it: what it saved itself
+      # helped no other pull request and pushed master's caches out of the quota.
       - uses: Swatinem/rust-cache@v2
         with:
-          key: pr-workspace
-          cache-on-failure: true
+          shared-key: workspace-tests
+          save-if: false
 
-      # The build workflows run only on master, so a file GitHub cannot load is
-      # otherwise found by the product build failing to start - twice now
-      # (audit f4bf01d E1, and again at 80f5367, where the repair's own comment
-      # held an empty expression). `cargo xtask check-workflow-load` carries the
-      # loader's YAML structure and dollar-brace expression grammar in Rust and
-      # reads every workflow before system packages or workspace compilation run.
-      - name: Parse every workflow with xtask check-workflow-load
+      # The later steps report their failures through this tool, so its own
+      # compile errors are turned into annotations here.
+      - name: Build workflow tools
         run: |
           set -euo pipefail
           if ! out=$(cargo build -q --locked --message-format=short --color=never -p sshboss-xtask 2>&1); then
@@ -58,9 +60,11 @@ jobs:
             done
             exit 1
           fi
-          cargo xtask check-workflow-load
 
-      - name: Install build dependencies
+      # Only the `native-shell` feature needs GTK and WebKit, and nothing here
+      # turns it on. Two tests use GIO and xmllint for part of what they check,
+      # and leave that part out without a word when those are missing.
+      - name: Install test dependencies
         timeout-minutes: 10
         run: |
           set -euo pipefail
@@ -72,21 +76,23 @@ jobs:
             APT_FLAGS=(-o Acquire::ForceIPv4=true -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o DPkg::Lock::Timeout=60)
             timeout 120 sudo apt-get "${APT_FLAGS[@]}" update
             timeout 360 sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get "${APT_FLAGS[@]}" install -y --no-install-recommends \
-              pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxml2-utils
+              pkg-config libglib2.0-dev libxml2-utils
           '
 
-      # The two commands the Debian job runs, for the same reason: a branch that
-      # fails one of them should fail here, before it is merged, rather than in
-      # the master run that follows the merge. `cargo xtask run-cargo-ci` turns a
-      # failure into annotations a reader can act on.
+      # The tests the Debian job runs on master: a branch that fails one of them
+      # should fail here, before it is merged, rather than in the run that
+      # follows the merge. The repository checks (translations, page routes,
+      # hygiene, workflow files) are tests of the xtask crate and run with them.
+      # One run reports every failing suite, and the short output keeps them all
+      # in the part of the log `run-cargo-ci` turns into annotations.
       # The service crate's live cases run against in-process Rust loopback
       # fixtures in `sshboss-test-support` (`SftpTestServer`, `DavTestServer`,
       # `S3TestServer`, `FtpTestServer`, and `ProxyTestServer`).
       # They all used to be skipped here and run only in the Debian job, and
       # one of them - gated on SSHBOSS_LIVE_SFTP_BACKUP - was set by nothing
       # at all and had never run
-      # (audit 8d1cbc6, G3). The families whose fixtures need the Debian job's
-      # servers are still skipped by name.
+      # (audit 8d1cbc6, G3). Cases that need a real server (Kerberos, X2Go,
+      # xrdp) stay off here: only the master workflows start one.
       # RUST_MIN_STACK is the Debian live step's own setting: the live SFTP
       # cases recurse deeper than a test thread's default stack, and this
       # step's first run of them (47626116475) overflowed and aborted the
@@ -105,193 +111,57 @@ jobs:
           RUST_MIN_STACK: "16777216"
         run: |
           set -euo pipefail
-          ./target/debug/sshboss-xtask run-cargo-ci cargo test -p sshboss-platform -p sshboss-types -p sshboss-i18n -p sshboss-crypto -p sshboss-terminal -p sshboss-tauri -p sshboss-test-support -p sshboss-xtask -p sshboss-proto -p sshboss-engine -p sshboss-service -- --nocapture
-
-      - name: Stress concurrency-sensitive engine tests repeatedly
-        timeout-minutes: 15
-        run: |
-          set -euo pipefail
-          # The complete engine suite already ran above. Repeat only tests that
-          # explicitly exercise concurrent writers, lease churn, lock
-          # contention, or parallel lock cycles; rerunning every deterministic
-          # engine unit test ten times added time without increasing race coverage.
-          # These substring filters each select multiple tests, so the wrapper's
-          # single-exact-test guard must not be used here.
-          for attempt in {1..10}; do
-            echo "Engine concurrency stress run $attempt of 10"
-            ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked -p sshboss-engine --lib concurrent -- --nocapture
-            ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked -p sshboss-engine --lib contention -- --nocapture
-            ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked -p sshboss-engine --lib many_parallel_cycles -- --nocapture
-          done
-
-      - name: Check repository gates
-        run: |
-          set -euo pipefail
-          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-repo-hygiene
-          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-wayland-compatibility
-          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-shared-frontend
-          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask update-translations --check
-          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-xml-schema --require-xmllint
-
-  windows-smoke:
-    name: Build and smoke-test the Windows portable GUI
-    runs-on: windows-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: dtolnay/rust-toolchain@1.100.1
-
-      - uses: Swatinem/rust-cache@v2
-        id: rust_cache
-        with:
-          # Keep incomplete failed builds from replacing a useful release cache.
-          key: pr-windows-smoke-v2
-      - name: Report Rust cache result
-        shell: bash
-        run: |
-          echo "Rust cache exact match (a non-match may still restore a compatible cache): ${{ steps.rust_cache.outputs.cache-hit }}"
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "26"
-          cache: "npm"
-          cache-dependency-path: "ui/package-lock.json"
-
-      - name: Install pinned npm
-        run: npm install --global npm@12.2.3 --no-audit --no-fund
-
-      - name: Build and test the shared UI
-        shell: bash
-        run: |
-          set -euo pipefail
-          npm ci --prefix ui --no-audit --no-fund
-          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct)"
-          [[ "${SOURCE_DATE_EPOCH}" =~ ^[1-9][0-9]*$ ]] || {
-            echo "::error::git show did not name the commit epoch (got '${SOURCE_DATE_EPOCH}')"
-            exit 1
-          }
-          cargo build -q --locked -p sshboss-xtask
-          # The test script also builds the assets needed by the native smoke test.
-          ./target/debug/sshboss-xtask run-cargo-ci npm --prefix ui test
-
-      - name: Build the portable Tauri application
-        shell: bash
-        run: cargo xtask run-cargo-ci cargo build --release -p sshboss-tauri --features native-shell
-
-      - name: Smoke test native vault placement, permissions and unlock
-        shell: bash
-        run: cargo xtask run-cargo-ci cargo xtask windows-container-gui-smoke --binary target/release/sshboss-gui.exe
-
-      - name: Run both automation clients against the running window
-        shell: bash
-        run: cargo xtask run-cargo-ci cargo xtask windows-automation-smoke --binary target/release/sshboss-gui.exe
-
-      - name: Smoke test the Explorer action
-        shell: bash
-        run: cargo xtask run-cargo-ci cargo xtask windows-explorer-smoke --binary target/release/sshboss-gui.exe
-
-      - name: Smoke test Windows URL registration
-        shell: bash
-        run: cargo xtask run-cargo-ci cargo xtask windows-url-smoke --binary target/release/sshboss-gui.exe
+          ./target/debug/sshboss-xtask run-cargo-ci cargo test --quiet --no-fail-fast -p sshboss-platform -p sshboss-types -p sshboss-i18n -p sshboss-crypto -p sshboss-terminal -p sshboss-tauri -p sshboss-test-support -p sshboss-xtask -p sshboss-proto -p sshboss-engine -p sshboss-service -- --nocapture
 
   windows-engine:
-    name: Test Windows engine
+    name: Test the engine and platform crates on Windows
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.100.1
       - uses: Swatinem/rust-cache@v2
-        id: rust_cache
         with:
-          key: pr-windows-engine
-          cache-on-failure: true
-      - name: Report Rust cache result
-        shell: bash
+          shared-key: workspace-tests
+          save-if: false
+      - name: Exercise Windows engine and platform unit tests
         run: |
-          echo "Rust cache exact match (a non-match may still restore a compatible cache): ${{ steps.rust_cache.outputs.cache-hit }}"
-      - name: Exercise Windows engine unit tests
-        shell: bash
-        run: |
+          set -euo pipefail
           cargo build -q --locked -p sshboss-xtask
-          ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked -p sshboss-engine --lib -- --nocapture
+          ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked --quiet --no-fail-fast -p sshboss-platform -p sshboss-engine --lib -- --nocapture
+      # Code left unused only on Windows is an error there, and nothing else
+      # compiles all the tests of these two crates on Windows before the merge.
+      - name: Check the platform and xtask crates with their tests
+        run: ./target/debug/sshboss-xtask run-cargo-ci cargo check --locked -p sshboss-platform -p sshboss-xtask --all-targets
 
-  kdrive-smoke:
-    name: Ubuntu KDrive over SSH
-    runs-on: ubuntu-24.04
+  # No other job here compiles the desktop window, or the Windows-only code of
+  # the service. `generate_context!` embeds `ui/dist`, and a compile check does
+  # not care which page it finds there. This job starts without a cache on every
+  # new pull request, so it reports its errors itself instead of building xtask
+  # for that.
+  windows-gui:
+    name: Check the GUI crate on Windows
+    runs-on: windows-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-
-      - uses: dtolnay/rust-toolchain@1.100.1
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: pr-x2go-kdrive
-          cache-on-failure: true
-
-      - name: Update the apt index for the KDrive fixture
-        timeout-minutes: 4
-        run: bash .github/scripts/kdrive/update-apt.sh
-
-      - name: Install the X2Go server and KDrive packages
-        timeout-minutes: 6
-        run: bash .github/scripts/kdrive/install-server.sh
-
-      - name: Install the desktop session packages
-        timeout-minutes: 8
-        run: bash .github/scripts/kdrive/install-desktop.sh
-
-      - name: Provision the KDrive fixture account and sshd
-        timeout-minutes: 2
-        run: bash .github/scripts/kdrive/provision.sh
-
-      - name: Exercise KDrive startup, frames, input and recovery
-        env:
-          SSHBOSS_LIVE_X2GO: "1"
-        run: |
-          cargo build -q --locked -p sshboss-xtask
-          ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked -p sshboss-proto --test live_x2go -- --nocapture
-
-  rdp-smoke:
-    name: Ubuntu xrdp verified TLS interoperability
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.100.1
       - uses: Swatinem/rust-cache@v2
         with:
-          key: pr-xrdp-interop
+          key: pr-windows-gui
           cache-on-failure: true
-      - name: Update the apt index
-        timeout-minutes: 4
-        run: bash .github/scripts/kdrive/update-apt.sh
-      - name: Install xrdp and a minimal desktop
-        timeout-minutes: 8
+      - name: Check the GUI crate on Windows
         run: |
-          sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a timeout -k 10 360 apt-get install -y -q --no-install-recommends \
-            -o Dpkg::Use-Pty=0 -o Acquire::ForceIPv4=true -o DPkg::Lock::Timeout=60 \
-            -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 \
-            xrdp xorgxrdp xserver-xorg-core openbox xterm xdotool openssl openssh-server
-      - name: Provision disposable local xrdp
-        timeout-minutes: 3
-        run: bash .github/scripts/rdp/provision.sh
-      - name: Verify direct and SSH-routed xrdp frames and keyboard input
-        timeout-minutes: 10
-        env:
-          SSHBOSS_LIVE_RDP: "1"
-          SSHBOSS_RDP_CA: ${{ runner.temp }}/sshboss-rdp-fixture/ca.pem
-        run: |
-          cargo build -q --locked -p sshboss-xtask
-          ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked -p sshboss-proto --test live_rdp -- --nocapture
-          ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked -p sshboss-service live_xrdp_service_viewer -- --nocapture
-      - name: Report fixture logs on failure
-        if: failure()
-        run: |
-          sudo tail -n 100 /var/log/xrdp.log /var/log/xrdp-sesman.log || true
-          cat /tmp/sshboss-live-rdp/window-manager.log /tmp/sshboss-live-rdp/xterm.log || true
+          set -euo pipefail
+          mkdir -p ui/dist
+          echo '<!doctype html>' > ui/dist/index.html
+          if ! out=$(cargo check -q --locked --message-format=short --color=never -p sshboss-tauri --features native-shell 2>&1); then
+            printf '%s\n' "$out"
+            printf '%s\n' "$out" | tail -n 9 | while IFS= read -r line; do
+              [ -n "$line" ] && printf '::error::%s\n' "$line"
+            done
+            exit 1
+          fi
 
   # The Android job compiles the Android target only on master, and nothing
   # from PR #206 had reached a compiler when that merged (audit 80f5367, F2).
@@ -301,9 +171,9 @@ jobs:
   # anything. The Kotlin's only compiler stays master's Android job. The UI is
   # built first, as the Android job builds it: `generate_context!` embeds
   # `ui/dist`, and this lane did not build the UI before - its first run said so
-  # (run 47614687986) - so the page is typechecked and built here too.
+  # (run 47614687986). Its tests run here because they need that same build.
   android-target:
-    name: Check the GUI crate for the Android target
+    name: Test the UI and check the GUI crate for Android
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -327,13 +197,11 @@ jobs:
           key: pr-android-target
           cache-on-failure: true
 
-      - name: Build the shared UI
+      - name: Build and test the shared UI
         run: |
           set -euo pipefail
           npm ci --prefix ui --no-audit --no-fund
-          # Other build lanes run the UI tests; this lane only needs the
-          # generated dist files embedded by the Android target.
-          cargo xtask run-cargo-ci npm --prefix ui run build
+          cargo xtask run-cargo-ci npm --prefix ui test
 
       - name: Check the GUI crate for the Android target
         run: |
@@ -350,42 +218,24 @@ jobs:
           export NDK_HOME="$ndk"
           cargo xtask run-cargo-ci cargo check --locked --target aarch64-linux-android -p sshboss-tauri --features native-shell
 
-  windows-target:
-    name: Check platform and xtask crates for the Windows target
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: dtolnay/rust-toolchain@1.100.1
-        with:
-          targets: x86_64-pc-windows-gnu
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: pr-windows-target
-          cache-on-failure: true
-
-      - name: Check Windows-gated modules in platform and xtask
-        run: |
-          set -euo pipefail
-          cargo xtask run-cargo-ci cargo check --locked --target x86_64-pc-windows-gnu -p sshboss-platform -p sshboss-xtask --all-targets
-
   cargo-advisories:
     name: Audit Rust dependency advisories
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.100.1
-      - uses: actions/cache@v6
-        id: cargo_audit_cache
-        with:
-          path: ~/.cargo/bin/cargo-audit
-          key: cargo-audit-${{ runner.os }}-0.23.0
+      # The published program, held to its digest. Compiling it took more than
+      # two minutes, for an audit of three seconds.
       - name: Install cargo-audit
-        if: steps.cargo_audit_cache.outputs.cache-hit != 'true'
-        run: cargo install cargo-audit --version 0.23.0 --locked
+        run: |
+          set -euo pipefail
+          name=cargo-audit-x86_64-unknown-linux-gnu-v0.23.0
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$name.tgz" \
+            "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/$name.tgz"
+          echo "b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59  $RUNNER_TEMP/$name.tgz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/$name.tgz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
       - name: Audit the committed lockfile
         run: |
           set -o pipefail
@@ -402,26 +252,3 @@ jobs:
             done
             exit 1
           fi
-
-  debian-portable:
-    name: Build and launch the portable GUI on Debian 12
-    runs-on: ubuntu-24.04
-    container: debian:bookworm
-    timeout-minutes: 60
-    steps:
-      - name: Install Debian build and GUI test dependencies
-        run: |
-          apt-get update -qq
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-            build-essential ca-certificates curl git pkg-config xz-utils zip unzip \
-            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
-            xvfb xdotool xauth openbox x11-utils dbus-x11 at-spi2-core libatk-adaptor
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "26"
-      - name: Install pinned npm
-        run: npm install --global npm@12.2.3 --no-audit --no-fund
-      - uses: dtolnay/rust-toolchain@1.100.1
-      - name: Build and test the portable executable on Debian
-        run: cargo xtask run-cargo-ci bash .github/scripts/debian-portable-build.sh

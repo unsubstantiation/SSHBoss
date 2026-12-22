@@ -250,23 +250,6 @@ fn windows_publication_requires_the_build_and_test_jobs() {
 }
 
 #[test]
-fn test_pull_request_windows_smoke_runs_the_shared_ui_tests() {
-    let text = sshboss_xtask::read_text_lf(
-        repo_root().join(".github/workflows/pull-request-checks.yml"),
-    )
-    .unwrap();
-    let job = text
-        .split_once("  windows-smoke:\n")
-        .unwrap()
-        .1
-        .split_once("\n  windows-engine:")
-        .unwrap()
-        .0;
-    assert!(job.contains("name: Build and test the shared UI"));
-    assert!(job.contains("run-cargo-ci npm --prefix ui test"));
-}
-
-#[test]
 fn test_build_artifacts_are_uploaded_as_single_files() {
     let root = repo_root();
     let expected = [
@@ -403,80 +386,6 @@ fn test_the_pull_request_workflow_carries_nothing_a_fork_could_take() {
     assert!(!text.contains("environment:"));
     assert!(!text.to_lowercase().replace("signing", "").contains("sign"));
     assert!(text.contains("pull_request:\n    branches: [master]"));
-}
-
-#[test]
-fn test_the_pull_request_lane_parses_every_workflow_with_actionlint() {
-    let root = repo_root();
-    let text = sshboss_xtask::read_text_lf(
-        root.join(".github/workflows").join(PULL_REQUEST_WORKFLOW),
-    )
-    .unwrap();
-    assert!(text.contains("cargo xtask check-workflow-load\n"));
-    assert!(
-        text.find("cargo xtask check-workflow-load").unwrap()
-            < text.find("- name: Install build dependencies").unwrap()
-    );
-    assert!(
-        !root.join("tools").exists(),
-        "tools/check_workflow_load.js and tools/workflow-lint must remain retired in favor of Rust workflow_load"
-    );
-
-    let out = Command::new(env!("CARGO_BIN_EXE_sshboss-xtask"))
-        .arg("check-workflow-load")
-        .current_dir(&root)
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "{stdout}{stderr}");
-    assert!(stdout.contains("none has a finding that keeps it from loading"));
-
-    let tmp = tempfile::tempdir().unwrap();
-    let wf_dir = tmp.path().join(".github/workflows");
-    std::fs::create_dir_all(&wf_dir).unwrap();
-    std::fs::write(
-        wf_dir.join("broken.yml"),
-        "name: Broken\non:\n  push:\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: |\n          # a ${{ }} in a comment\n          echo hi\n",
-    )
-    .unwrap();
-    let bad = Command::new(env!("CARGO_BIN_EXE_sshboss-xtask"))
-        .arg("check-workflow-load")
-        .arg(tmp.path())
-        .current_dir(&root)
-        .output()
-        .unwrap();
-    let bad_out = String::from_utf8_lossy(&bad.stdout);
-    assert_eq!(bad.status.code(), Some(1));
-    assert!(bad_out.contains("FAIL broken.yml:9:"), "{bad_out}");
-    assert!(bad_out.contains("[expression]"), "{bad_out}");
-    assert!(bad_out.contains("expecting \"IDENT\""), "{bad_out}");
-}
-
-#[test]
-fn test_the_pull_request_lane_checks_the_gui_crate_for_the_android_target() {
-    let root = repo_root();
-    let text = sshboss_xtask::read_text_lf(
-        root.join(".github/workflows").join(PULL_REQUEST_WORKFLOW),
-    )
-    .unwrap();
-    let job = &text[text.find("  android-target:").unwrap()..];
-    assert!(job.contains("targets: aarch64-linux-android"));
-    assert!(job.contains(
-        "cargo check --locked --target aarch64-linux-android -p sshboss-tauri --features native-shell"
-    ));
-    assert!(job.contains("CC_aarch64_linux_android="));
-    assert!(job.contains("cargo xtask run-cargo-ci cargo check"));
-    assert!(
-        job.find("npm --prefix ui run build").unwrap()
-            < job.find("cargo xtask run-cargo-ci cargo check").unwrap()
-    );
-    assert!(!job.contains("cargo build"));
-    let android =
-        sshboss_xtask::read_text_lf(root.join(".github/workflows/android-build.yml")).unwrap();
-    assert!(android.contains("--features native-shell"));
-    let tauri = sshboss_xtask::read_text_lf(root.join("crates/sshboss-tauri/src/android.rs")).unwrap();
-    assert!(tauri.contains("#[cfg(all(target_os = \"android\", feature = \"native-shell\"))]"));
 }
 
 #[test]
@@ -840,21 +749,8 @@ fn test_no_python_files_or_pyatspi_remain_in_the_repository() {
 
 
 #[test]
-fn kdrive_workflows_use_the_same_fixture_scripts() {
-    let root = repo_root();
-    for script in ["update-apt", "install-server", "install-desktop", "provision"] {
-        let path = format!(".github/scripts/kdrive/{script}.sh");
-        assert!(root.join(&path).is_file(), "missing {path}");
-        for workflow in ["pull-request-checks.yml", "x2go-integration.yml"] {
-            let text = std::fs::read_to_string(root.join(".github/workflows").join(workflow)).unwrap();
-            assert!(text.contains(&format!("run: bash {path}")), "{workflow} must use {path}");
-        }
-    }
-}
-
-#[test]
 fn artifact_version_matches_the_frontend_stamp() {
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_sshboss-xtask"))
+    let output = Command::new(env!("CARGO_BIN_EXE_sshboss-xtask"))
         .arg("artifact-version")
         .env("SOURCE_DATE_EPOCH", "1794768300")
         .output().expect("run artifact-version");

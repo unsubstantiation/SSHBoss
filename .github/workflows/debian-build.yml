@@ -123,6 +123,23 @@ jobs:
             --skip tests::captured_upload_queue_reports_publication_and_refuses_unknown_retry \
             --skip tests::queue_and_gui_xml_records_share_a_lock_and_preserve_existing_log
 
+      - name: Stress concurrency-sensitive engine tests repeatedly
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          # The complete engine suite already ran above. Repeat only tests that
+          # explicitly exercise concurrent writers, lease churn, lock
+          # contention, or parallel lock cycles; rerunning every deterministic
+          # engine unit test ten times added time without increasing race coverage.
+          # These substring filters each select multiple tests, so the wrapper's
+          # single-exact-test guard must not be used here.
+          for attempt in {1..10}; do
+            echo "Engine concurrency stress run $attempt of 10"
+            ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked -p sshboss-engine --lib concurrent -- --nocapture
+            ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked -p sshboss-engine --lib contention -- --nocapture
+            ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked -p sshboss-engine --lib many_parallel_cycles -- --nocapture
+          done
+
       - name: Exercise isolated Kerberos and SSH delegation
         run: cargo xtask run-cargo-ci cargo xtask live-kerberos-ci
 
