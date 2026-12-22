@@ -95,6 +95,10 @@ async function run() {
       check('translated title', doc.querySelector('title').textContent.includes('Transferencia segura'));
       check('translated ARIA', doc.querySelector('#localPane').getAttribute('aria-label') === 'Panel local');
       check('translated toolbar', doc.querySelector('[data-click-action="shell-new-session"] .tool-label').textContent === 'Nueva sesión');
+      check('vault gate static text is translated after parsing',
+        doc.querySelector('#vaultGateTitle').textContent === 'Desbloquear el almacén de SSHBoss' &&
+        doc.querySelector('label[for="vaultPassword"]').textContent === 'Contraseña del almacén' &&
+        doc.querySelector('label[for="vaultPasswordConfirm"]').textContent === 'Confirmar contraseña del almacén');
       w.openFullBackup(); await pause();
       check('backup session selection is translated', doc.querySelector('#backupSessionList').textContent.includes('No hay sesiones guardadas para exportar.'));
       w.closeFullBackup();
@@ -141,6 +145,9 @@ async function run() {
       check('French title', doc.querySelector('title').textContent.includes('Transfert de fichiers sécurisé'));
       check('French ARIA', doc.querySelector('#localPane').getAttribute('aria-label') === 'Panneau local');
       check('French toolbar', doc.querySelector('[data-click-action="shell-new-session"] .tool-label').textContent === 'Nouvelle session');
+      check('French vault gate labels',
+        doc.querySelector('#vaultGateTitle').textContent === 'Déverrouiller le coffre SSHBoss' &&
+        doc.querySelector('label[for="vaultPassword"]').textContent === 'Mot de passe du coffre');
       check('French no-break space before a colon',
         doc.querySelector('#statusBadge').textContent === 'Connecté\u00a0: Delete');
       check('French transfer type and status', doc.querySelector('#queueList').textContent.includes('Envoyer') &&

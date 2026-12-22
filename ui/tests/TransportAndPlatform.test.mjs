@@ -351,6 +351,11 @@ test('I18nCatalog consumes unified locales/*.json with CLDR plurals and single-p
     catalog.t('Line {line}: {snippet}', { line: 4, snippet: '{line} $&' }),
     'Línea 4: {line} $&',
   );
+
+  assert.deepEqual([...catalog.supportedLocales], ['de', 'en', 'es', 'fr']);
+  assert.equal(catalog.resolve('it-IT'), null, 'an unshipped locale resolves to null');
+  assert.equal(catalog.setLocale('it-IT'), 'en', 'an unshipped locale falls back to English');
+  assert.equal(catalog.tn('{count} match', '{count} matches', 1), '1 match');
 });
 
 test('LocalRootSwitcher consumes the shared cross-platform local-files response fixture', async () => {
@@ -389,6 +394,41 @@ test('LocalRootSwitcher consumes the shared cross-platform local-files response 
     '/api/local/roots',
     `/api/local/list?path=${encodeURIComponent(localPath)}&tab=7`,
   ]);
+  dom.window.close();
+});
+
+test('LocalRootSwitcher translates its own labels through the supplied translator', async () => {
+  const dom = new JSDOM('<!doctype html><select id="roots"></select>');
+  const selectEl = dom.window.document.getElementById('roots');
+  let roots = [];
+  const labels = {
+    'No local roots': 'Sin raíces locales',
+    '+ Grant Folder Access…': '+ Conceder acceso a la carpeta…',
+    ' · read-only': ' · solo lectura',
+  };
+  const transport = new TauriTransport({
+    invoke: async (_cmd, { envelope }) => {
+      if (envelope.path === '/api/local/roots') return { status: 200, payload: { roots } };
+      return { status: 404, payload: { error: 'not found' } };
+    },
+  });
+  const switcher = new LocalRootSwitcher({
+    transport,
+    selectElement: selectEl,
+    translate: message => labels[message] ?? message,
+    onRequestAndroidSafTree: async () => null,
+  });
+
+  await switcher.refreshRoots('/');
+  assert.deepEqual(
+    [...selectEl.options].map(option => option.textContent),
+    ['Sin raíces locales', '+ Conceder acceso a la carpeta…'],
+  );
+
+  roots = [{ path: '/media/usb', label: 'USB', kind: 'drive', read_only: true }];
+  await switcher.refreshRoots('/media/usb');
+  assert.equal(selectEl.options[0].textContent, 'USB · solo lectura');
+  assert.equal(selectEl.options[1].textContent, '+ Conceder acceso a la carpeta…');
   dom.window.close();
 });
 
