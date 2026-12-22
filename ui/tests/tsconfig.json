@@ -1,0 +1,12 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"],
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    // Reading past the end of an array already fails the test that does it.
+    "noUncheckedIndexedAccess": false
+  },
+  "include": ["**/*.ts"]
+}
