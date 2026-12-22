@@ -1,8 +1,6 @@
-# Resume capability contract (chunk 4a)
+# Resume capability contract
 
-Status: implementation-facing design, 2026-12-02, baseline `57a45d3`.
-This document does not enable a capability. Existing safety refusals remain.
-See [current safety guarantees](transfer-resume-safety.md) for shipped behavior.
+Implementation-facing design. This document does not enable a capability. Existing safety refusals remain. See [current safety guarantees](transfer-resume-safety.md) for shipped behavior.
 
 ## Current matrix
 

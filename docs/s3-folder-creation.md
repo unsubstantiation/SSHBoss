@@ -39,16 +39,11 @@ errors. These checks are advisory; they do not replace the write precondition.
 - `s3_mkdir_denials_and_conditional_conflicts_fail_closed`: denied HEAD, listing,
   PUT and bucket HEAD; 409; malformed listing and HTTP-200 error document.
 
-These tests use the existing loopback HTTPS fixture infrastructure. They have
-**not been compiled or executed in this workspace**, where Cargo is unavailable.
-Static parity, repository hygiene, CI-test inventory and whitespace checks pass;
-that does not establish runtime correctness or real-provider interoperability.
-Run the regression tests in a Rust-enabled environment with:
+These tests use the loopback HTTPS fixture infrastructure; no real S3
+provider is involved. Run them with:
 
 ```sh
 cargo test -p sshboss-proto --test webdav_and_s3 s3_mkdir_ -- --nocapture
 ```
 
-The deterministic race test should fail against the former unconditional PUT
-implementation; that red/green execution still needs CI. No AWS or third-party
-S3 acceptance result is claimed.
+No AWS or third-party S3 acceptance result is claimed.

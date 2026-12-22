@@ -58,8 +58,7 @@ reaches configuration and refuses a session route with the route's own answer
 ("Remote listing requires connected session") even when a session is connected.
 `dispatch_automation_async` is the other half: the same envelope, the same
 guards, dispatched where the page's own requests go. The desktop host waits on it
-from the channel's thread, so the packaged window's channel carries a session;
-run 47524417743 was still on the synchronous half.
+from the channel's thread, so the packaged window's channel carries a session.
 
 So the channel adds reach, not privilege. Every guard a route already carries —
 vault lock, scope binding, overwrite confirmation, granted-folder refusals —
@@ -85,82 +84,16 @@ and cannot tell whether it is there.
   - `sshboss-gui --automation-request POST /api/vault/unlock '{"password":"..."}'`
   - `sshboss-gui --automation-run "status"`
 
-The former `automation/SSHBoss.Automation.psm1` (PowerShell) and
-`automation/SshbossAutomationClient.cs` (C#) wrappers have been retired in favor
-of the native Rust client and the shipped `sshboss-gui` binary, which any shell,
-PowerShell script, or .NET process can invoke directly without compiling C# or
-maintaining parallel protocol implementations. The transport is covered by cases
-in `crates/sshboss-platform`
-(`automation_requests_round_trip_and_refuse_a_wrong_token`,
-`a_server_without_a_handler_reports_unsupported_instead_of_dropping`,
-`an_unreadable_envelope_never_reaches_the_handler`,
-`automation_send_raw_enforces_method_path_and_size_guards_before_opening_a_socket`),
-CLI dispatch by `automation_cli_actions_validate_arguments_and_round_trip_against_a_live_server`
-in `crates/sshboss-service`, and the reachability rules by
-`automation_envelopes_reach_the_local_api_and_nothing_else` in
-`crates/sshboss-service`.
+There are no PowerShell or C# wrappers: the native Rust client and the shipped `sshboss-gui` binary are the two entry points, and any shell or script can invoke the binary directly. The transport is covered by cases in `crates/sshboss-platform` (`automation_requests_round_trip_and_refuse_a_wrong_token`, `a_server_without_a_handler_reports_unsupported_instead_of_dropping`, `an_unreadable_envelope_never_reaches_the_handler`, `automation_send_raw_enforces_method_path_and_size_guards_before_opening_a_socket`), CLI dispatch by `automation_cli_actions_validate_arguments_and_round_trip_against_a_live_server` in `crates/sshboss-service`, and the reachability rules by `automation_envelopes_reach_the_local_api_and_nothing_else` in `crates/sshboss-service`.
 
 ## How it is exercised
 
-`cargo xtask windows-automation-smoke` runs in the Windows workflow after the
-packaged executable is built. It launches that executable into a disposable
-configuration directory, waits for `.instance-ipc`, and then:
+`cargo xtask windows-automation-smoke` runs in the Windows workflow after the packaged executable is built. It launches that executable into a disposable configuration directory, waits for `.instance-ipc`, and then:
 
-- drives `sshboss_platform::automation_send_raw` against `/api/status`, verifies
-  that a path outside `/api/` (`/etc/passwd`) is refused before opening a socket,
-  unlocks the vault via `POST /api/vault/unlock`, and opens/lists/closes a live
-  WebDAV session;
-- invokes `sshboss-gui.exe --automation-request` and `sshboss-gui.exe --automation-run`
-  against the same live window, verifying `/etc/passwd` refusal, `/api/vault/status`
-  (`unlocked`), `/api/automation/run`, and a full WebDAV session round-trip.
+- drives `sshboss_platform::automation_send_raw` against `/api/status`, verifies that a path outside `/api/` (`/etc/passwd`) is refused before opening a socket, unlocks the vault via `POST /api/vault/unlock`, and opens/lists/closes a live WebDAV session;
+- invokes `sshboss-gui.exe --automation-request` and `sshboss-gui.exe --automation-run` against the same live window, verifying `/etc/passwd` refusal, `/api/vault/status` (`unlocked`), `/api/automation/run`, and a full WebDAV session round-trip.
 
-Both files are copied unmodified; the harness adds only the caller. A failing
-step fails the Windows job, so the run is the evidence the ledger rows cite.
-
-It first ran on master `5aadf51` (Windows run 47466723414): both clients read
-`/api/status`, the module refused a path outside `/api/`, and the .NET file
-compiled with warnings as errors.
-
-The harness now also proves the envelope rather than only the connection: it sets
-the vault up through the module with a `POST` (`/api/vault/unlock`, which is why
-the window is started with an empty configuration directory) and the .NET client
-reads `/api/vault/status` and has to see `unlocked`.
-
-That revision failed twice, and the second failure named its cause. Windows run
-`47480044437` at `add6ce9` got as far as the module's `/api/status` read and then
-exited 1 with nothing more in the annotation; the harness was taught to format
-every refusal as the service's own status and payload, to retry only a
-`busy`/`try again` answer against a deadline, and to say which line of the .NET
-program to read when it exits non-zero.
-
-Run `47524417743` at `233d77d` then failed one step later, after the `/api/status`
-notice, and the answer was in the harness rather than in the service: the write
-asserted `$setup.Payload.success`. The channel's payload is the `{status,
-payload}` object the page receives - the shape this document describes two
-sections above - so `success` is one level down, and the assertion read a `$null`
-that it reported as a refusal of a `200`. `Get-ServicePayload` now unwraps the
-envelope in one named place, refuses a reply that has no payload member, and the
-`POST` and the status read go through it. The .NET half had been tolerant of either
-shape, which is why only one of the two clients failed; it now requires the
-documented member and prints the envelope verbatim when it is absent, so a
-protocol change is reported as one instead of as a vault in an unexpected state.
-
-Either way it is one platform and no session, so the ledger rows stay partial
-until a session-backed route has gone through both clients.
-
-The contract that revision depends on was read rather than run, because there is
-no PowerShell here: `handle_vault_unlock` takes `password`, zeroizes it, and
-answers `{success: true}`; `handle_vault_status` answers `{success: true, vault:
-"setup_required" | "locked" | "unlocked"}` flat rather than nested, and the .NET
-program accepts either shape. The service's own cases dispatch that route with
-that body on a fresh configuration root and assert 200, so the harness is using
-a contract the suite already pins. What no reader can settle is whether the
-packaged window answers it in its first seconds of life - that is the run's job,
-and the second half of it is still unobserved.
-`crates/sshboss-xtask/tests/automation_wrappers.rs` holds the wiring in place: it fails if
-the workflow stops calling the harness, if the harness stops naming either
-client, or if the clients lose the guards (API-only paths, GET/POST, loopback,
-1 MiB cap) this document describes.
+`crates/sshboss-xtask/tests/automation_wrappers.rs` holds the wiring in place: it fails if the workflow stops calling the harness, if the harness stops naming either entry point, or if the guards (API-only paths, GET/POST, loopback, 1 MiB cap) described above are lost.
 
 ## Named actions
 

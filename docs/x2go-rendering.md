@@ -270,9 +270,7 @@ test account, and runs the opt-in `live_x2go` Rust integration test. Run it
 only on a disposable machine: it creates an account and starts services. The
 test starts XFCE, parses a main KDrive frame, sends A and Return to an X11
 terminal, checks the observed input, suspends, lists and resumes the same
-session, parses another main frame, and requests termination. Run
-[46139232341](https://github.com/unsubstantiation/SSHBoss/actions/runs/46139232341)
-passed this fixture. It does not decode or display frame pixels, exercise the
+session, parses another main frame, and requests termination. It does not decode or display frame pixels, exercise the
 service/browser pipeline, validate clipboard, prove that XFCE remains healthy,
 or cover remote networks, other distributions, Windows clients or physical
 devices. Other existing session tests remain synthetic.

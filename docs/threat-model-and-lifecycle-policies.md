@@ -1,17 +1,6 @@
 # Threat models and lifecycle policies: viewers, tunnels, credentials, Kerberos and S3 tokens
 
-**Status: analysis only.** This document
-records assets, actors, trust boundaries, threats, the controls that exist in the
-source, the residual risks that are accepted on purpose, and the lifecycle
-policy for each class of secret. It is **not** an independent security review, a
-production acceptance record or a capability promotion: no ledger entry moves
-because of it, and every "verified" line below names bounded source, fixture or
-host evidence, never a live deployment.
-
-This analysis originated at `1f0351c`; the viewer section below reflects the
-in-app RDP implementation. Other sections retain their original scope.
-Line-level anchors are deliberately avoided; file and function names are used
-because they survive edits.
+**Status: analysis only.** This document records assets, actors, trust boundaries, threats, the controls in the source, accepted residual risks, and the lifecycle policy for each class of secret. It is not an independent security review or a production acceptance record; every claim names bounded source, fixture or host evidence, never a live deployment.
 
 ## Method and evidence classes
 
@@ -231,8 +220,7 @@ Remaining open items, none of which this document claims to close:
 - Independent security review of credential handling, GSSAPI delegation and log
   redaction.
 - Production-KDC, Active Directory, cross-realm and encryption-type acceptance.
-- Real Android viewer applications, share-sheet providers and physical devices
-  (emulator evidence only).
+- Real Android share-sheet providers and physical devices (current CI does not run Android runtime tests).
 - Production servers, proxies and non-library file managers for the tunnel and
   viewer combinations above.
 - A master-key rotation path (re-encrypt every stored field) for the case where

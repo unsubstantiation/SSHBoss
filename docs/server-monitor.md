@@ -141,8 +141,7 @@ probe does not know the device's maximum link.
 This is Linux server telemetry. Non-SSH protocols and disconnected tabs are
 reported as unsupported/disconnected. GPU coverage depends on the vendor CLI
 being installed and permitted for the logged-in user; permissions failures are
-shown as missing telemetry. The monitor reuses SSHBoss's existing saved-site
-proxy/tunnel support; OpenSSH import still does not resolve `ProxyJump` chains.
+shown as missing telemetry. The monitor reuses SSHBoss's existing saved-site proxy/tunnel support; OpenSSH import resolves declared `ProxyJump` aliases (see [SSH tunnels](ssh-tunnels.md)).
 Optional polling after the display is closed runs only in the existing app page,
 not as an operating-system background service. There is no separate credential store.
 

@@ -15,36 +15,30 @@ This is not an open source licence: commercial use is not granted.
 
 Third-party components
 
-The pure-Rust workspace replaces the former C++ dependencies:
+The pure-Rust workspace uses:
 
 - SSH, SFTP and SCP transport, jump tunnels and host-key handling via `russh`
-  and `russh-sftp` (Apache-2.0), key parsing via `ssh-key`/`ssh-encoding` (MIT/Apache-2.0),
-  zlib payload compression for clean-room Mosh v2 UDP state sync via `flate2` (MIT/Apache-2.0).
-- Cryptography: `argon2` (MIT), `aes`/`cbc` (MIT/Apache-2.0), `hmac`/`sha1`/`sha2`/`pbkdf2`
-  (MIT/Apache-2.0), `base64` (MIT/Apache-2.0), `zeroize` (MIT/Apache-2.0),
-  `bcrypt-pbkdf` (MIT/Apache-2.0), `ed25519-dalek`/`p256`/`p384`/`p521` (BSD/Apache-2.0),
-  `crc32fast`/`md-5` (MIT/Apache-2.0). PPK v2/v3, RFC 7253 AES-128-OCB3 and `sshboss1$`
-  session encryption live in `crates/sshboss-crypto`.
-- TLS: `rustls` (Apache-2.0/MIT/ISC) with `ring` (ISC) and `webpki-roots`
-  (MPL-2.0), `tokio-rustls` (MIT/Apache-2.0), `rustls-pki-types` (MIT/Apache-2.0),
-  custom `ServerCertVerifier` wrapping `WebPkiServerVerifier` for SPKI pinning and
-  Min/MaxTlsVersion enforcement.
-- HTTP/WebDAV/S3: `reqwest` (MIT/Apache-2.0), `hyper` (MIT), `http` (MIT/Apache-2.0),
-  `quick-xml` (MIT), `bytes` (MIT), `http-body` (MIT).
-- FTP/FTPS: `suppaftp` (Apache-2.0/MIT) with native Unix/DOS/VMS LIST + MLSD parser
+  (Apache-2.0); zlib payload compression for Mosh v2 UDP state sync via `flate2`
+  (MIT/Apache-2.0).
+- Cryptography: `argon2`, `aes`/`aes-gcm`, `hmac`, `sha1`, `sha2`, `pbkdf2`,
+  `base64`, `zeroize`, `bcrypt-pbkdf`, `ed25519-dalek`, `p256`, `p384`, `p521`,
+  `crc32fast`, `md-5`. PPK v2/v3, RFC 7253 AES-128-OCB3 and `sshboss1$` session
+  encryption live in `crates/sshboss-crypto`.
+- TLS: `rustls` with `webpki-roots`, `tokio-rustls`, `rustls-pki-types`, and a
+  custom `ServerCertVerifier` wrapping `WebPkiServerVerifier` for SPKI pinning
+  and Min/MaxTlsVersion enforcement.
+- HTTP/WebDAV/S3: `reqwest`, `http`, `bytes`, `roxmltree`. FTP/FTPS and the
+  Unix/DOS/VMS LIST + MLSD parser are implemented in `sshboss-proto`
   (`crates/sshboss-proto/src/listing.rs`).
-- Experimental RDP: IronRDP and its web-client keyboard scan-code mapping,
-  by Devolutions Inc. and IronRDP contributors (MIT OR Apache-2.0), from
+- Experimental RDP: IronRDP (`ironrdp-*` crates) by Devolutions Inc. and
+  IronRDP contributors (MIT OR Apache-2.0), from
   https://github.com/Devolutions/IronRDP. The MIT permission notice follows.
-- Async runtime: `tokio` (MIT).
-- Local filesystem & platform: `crossterm` (MIT), `portable-pty` (MIT), `notify`
-  (CC0/MIT), `encoding_rs` (BSD-3-Clause), `filetime` (MIT/Apache-2.0).
-- HTTP and WebSocket dependencies: `axum` (MIT), `tower` (MIT), `tokio-tungstenite` (MIT/Apache-2.0),
-  `serde`/`serde_json` (MIT/Apache-2.0).
-- Tauri v2 desktop/mobile shell (`crates/sshboss-tauri`) and plugins: `tauri`
-  (MIT/Apache-2.0), `tauri-plugin-dialog`/`fs`/`shell` (MIT/Apache-2.0).
-- UI: TypeScript + `esbuild` (MIT), bundled via `ui/scripts/build.mjs`.
-- Typography: `InterVariable.ttf` 4.1 (`source/gui/web/InterVariable.ttf`),
+- Async runtime: `tokio`. Platform: `notify`, `encoding_rs`, and OS APIs via
+  `windows-sys`/`libc`. Data: `serde`/`serde_json`. Test fixtures use `axum`.
+- Tauri v2 desktop/mobile shell (`crates/sshboss-tauri`): `tauri` and
+  `tauri-build`.
+- UI: TypeScript + `esbuild`, bundled by `cargo xtask ui-build`.
+- Typography: `InterVariable.ttf` 4.1 (`ui/web/InterVariable.ttf`),
   Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter),
   licensed under the SIL Open Font License, Version 1.1 (reproduced below).
 - Terminal emulation: `alacritty_terminal` 0.26 (Apache-2.0), the VT parser and
@@ -52,8 +46,7 @@ The pure-Rust workspace replaces the former C++ dependencies:
   window or GPU code; the cells it produces are painted by this project's own
   canvas renderer in `ui/src/platform/terminal.ts`.
 
-Rust dependency versions are recorded in `Cargo.lock`;
-a `cargo-about`/`cargo-deny` report can be generated with `cargo about generate`.
+Rust dependency versions are recorded in `Cargo.lock`.
 
 The embedded terminal parses the VT stream with `alacritty_terminal` 0.26
 (crates/sshboss-terminal). That crate is Apache-2.0, and its notice follows;
@@ -74,9 +67,8 @@ SSHBoss began as a fork of WinSCP. The inherited code has been removed
 from this source tree; it survives only in the git history, where those old
 commits stay under the GNU General Public License version 3. The files in the
 current tree are SSHBoss's own work, apart from the components named
-above, and are licensed as described in LICENSE. The C++ implementation
-(source/linux/*.cpp, source/gui/*.py) was retired in Phase 6; the pure-Rust
-crates (crates/*) and TypeScript UI (ui/*) are now authoritative.
+above, and are licensed as described in LICENSE. The former C++ implementation is gone; the pure-Rust
+crates (crates/*) and TypeScript UI (ui/*) are authoritative.
 
 This section is the repository's acknowledgement of that history, and it is the
 only place in the tree where the upstream project is named. Everything else -
@@ -105,21 +97,9 @@ start yourself.
   Licensed under the Apache License, Version 2.0 (the "License");
   you may not use this file except in compliance with the License.
   You may obtain a copy of the License at
-  
-     http://www.apache.org/licenses/LICENSE-2.0
-  
-  Unless required by applicable law or agreed to in writing, software
-  distributed under the License is distributed on an "AS IS" BASIS,
-  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-  See the License for the specific language governing permissions and
-  limitations under the License.
 
-  Licensed under the Apache License, Version 2.0 (the "License");
-  you may not use this file except in compliance with the License.
-  You may obtain a copy of the License at
- 
      http://www.apache.org/licenses/LICENSE-2.0
- 
+
   Unless required by applicable law or agreed to in writing, software
   distributed under the License is distributed on an "AS IS" BASIS,
   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
@@ -127,7 +107,7 @@ start yourself.
   limitations under the License.
 
 
-Inter Variable 4.1 (source/gui/web/InterVariable.ttf)
+Inter Variable 4.1 (ui/web/InterVariable.ttf)
 
 Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)
 

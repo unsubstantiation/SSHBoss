@@ -1,22 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! `sshboss-gui` — the native window, plus the one-shot actions its own
-//! documentation and file-manager actions invoke.
+//! `sshboss-gui` — the native window, plus one-shot CLI actions.
 //!
-//! The window is the default: a bare double-click, a desktop `Exec=` line or any
-//! argument Tauri adds still opens it. Two documented features are *not* the
-//! window, though, and both are started by another process:
-//!
-//! * `--install-shell-integration` / `--uninstall-shell-integration` write or
-//!   remove the per-user "Upload with SSHBoss" actions.
-//! * `--shell-upload FILES…` is what those actions run; it records the selection
-//!   and exits so the file manager's request finishes immediately.
-//!
-//! Both were unreachable until this file looked at its arguments at all (audit item
-//! A3): the definitions were written by code no shipped entry point called. The
-//! parsing lives in `sshboss_platform::cli_args` and the work in
-//! `sshboss_service::cli_actions`, so both are unit tested on hosts that can run
-//! them; this file only connects the two and speaks.
+//! The window is the default. `--install-shell-integration` /
+//! `--uninstall-shell-integration` manage the per-user "Upload with SSHBoss"
+//! actions, and `--shell-upload FILES…` records a selection and exits.
+//! Parsing lives in `sshboss_platform::cli_args`; the work lives in
+//! `sshboss_service::cli_actions`.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -43,15 +33,8 @@ fn main() {
     }
 }
 
-/// Where an action's words go.
-///
-/// On every platform but Windows this is standard output and standard error, which
-/// a file manager or a script has already connected. Windows needs more than that:
-/// the release binary is built with `windows_subsystem = "windows"`, so it is
-/// started without a console and its standard handles point at nothing. Attaching to
-/// the parent's console gives it one, and writing to the console itself — not to the
-/// `stdout` nobody is reading — is what makes the answer visible in the terminal that
-/// ran it.
+/// Where an action's words go: stdout/stderr, except on Windows, where the
+/// GUI-subsystem binary has no console, so attach to the parent's console.
 struct Output {
     #[cfg(windows)]
     console: Option<std::fs::File>,

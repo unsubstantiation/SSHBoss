@@ -75,13 +75,7 @@ opened from a stored session has nothing to change, so the second half is an off
 to save one naming the key - built from the same redacted session, so a password
 typed into a quick-connect bar for one connection does not become a stored secret.
 
-Console `backup export <file>`, `backup review <file>`, and
-`backup import <file> <decisions.json>` use `SSHBOSS_BACKUP_PASSWORD` from the
-application environment. Do not put passwords in command arguments or shell
-history; environment variables may be visible to privileged or child
-processes. Keep the backup password separately: without it, the backup cannot
-be opened. See [backup portability](backup-portability.md) for the decisions
-file, journal and recovery boundaries.
+Keep the backup password separately: without it, the backup cannot be opened. See [backup portability](backup-portability.md) for the review, journal and recovery boundaries.
 
 Choose a strong, unique vault password and keep a separate encrypted backup.
 There is no password-reset mechanism: losing the password means the wrapped

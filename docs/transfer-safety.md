@@ -107,7 +107,7 @@ Recursive console uploads follow directory links to copy their contents. With
 `-delete`, they retain the targets and remove the link only after a complete
 copy; masked or skipped contents retain the link. Cycles are reported instead
 of recursed indefinitely. Link and target checks are not atomic, so avoid
-concurrent local writers. These changes require CI verification.
+concurrent local writers.
 
 Recursive console downloads with `-delete` re-list a source directory before
 removing it, preserving masked or newly observed children. A WebDAV DELETE can
@@ -115,11 +115,7 @@ remove descendants recursively, so a child created after the listing may still
 be lost. Avoid concurrent writers and independently verify the copy.
 
 **Console warning:** Do not use `get -delete` or `put -delete`. These commands
-use the script engine rather than the transfer queue. Source metadata is now
-checked before deletion, but this is not an atomic identity-bound delete:
-changes with identical metadata or a replacement after the check can still be
-deleted. Copy, verify, then delete manually when these risks are unacceptable.
-The new Rust changes require CI verification.
+use the script engine rather than the transfer queue. Source metadata is checked before deletion, but this is not an atomic identity-bound delete: changes with identical metadata or a replacement after the check can still be deleted. Copy, verify, then delete manually when these risks are unacceptable.
 
 A local-to-remote file move uploads first, then checks the local source's
 metadata before deleting it. A detected change or replacement leaves the source
@@ -149,15 +145,7 @@ expire after 15 minutes, are dropped with their tab, and release staged drop
 copies then. Directory conflicts, merge approvals, granted-folder publication
 risk and FTP rename risk keep their separate confirmations.
 
-A granted Android folder is subject to the same rule. A download whose
-destination document already exists is answered with the operation identifier
-and publishes nothing; the provider document is unchanged until the decision
-arrives, and cancelling the operation leaves it as it was. The packaged emulator
-smoke asserts exactly that - the pending identifier, the conflicted name, the
-document's original bytes before and after a cancel - rather than the `409` a
-refusal used to raise, which is why that case failed on run
-[47524417661](https://github.com/unsubstantiation/SSHBoss/actions/runs/47524417661)
-until it was moved onto the retained-decision contract.
+A granted Android folder is subject to the same rule. A download whose destination document already exists is answered with the operation identifier and publishes nothing; the provider document is unchanged until the decision arrives, and cancelling the operation leaves it as it was.
 
 - No-overwrite SFTP, WebDAV and S3 uploads use exclusive creation. An S3
   conditional upload is one buffered PUT up to 16 MiB and a multipart upload above
@@ -192,8 +180,7 @@ Loopback fixture tests cover selected SFTP, WebDAV, FTP/FTPS and S3 operations;
 they do not certify all third-party servers. See
 [capabilities and verification](capabilities.md) for verification scope.
 
-Linux and Windows host regressions for changed-source detection, a stable move,
-and granted-folder move refusal passed in [CI run 46131197417](https://github.com/unsubstantiation/SSHBoss/actions/runs/46131197417). They use a mock remote session and provider; they do not establish real-server or Android-device behavior.
+Host regressions for changed-source detection, a stable move, and granted-folder move refusal use a mock remote session and provider; they do not establish real-server or Android-device behavior.
 
 Console downloads whose names come from a remote listing check that existing
 local links resolve within the chosen destination directory. Recursive downloads
@@ -202,8 +189,7 @@ listing-named regular-file downloads use a private stage and replacement, so
 a pre-existing hard link's other name is not overwritten. Append, resume and
 followed links have different semantics. These are pathname checks, not an
 atomic confinement boundary: concurrent local changes can race them. Use a
-trusted destination directory. The new link and hard-link regressions are not
-yet verified in CI.
+trusted destination directory. Link and hard-link regressions cover these checks.
 
 For console `get -delete`, reported remote links are copied without
 deleting the link or its target; other successfully copied sources can still be

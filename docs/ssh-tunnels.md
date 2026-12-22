@@ -1,8 +1,8 @@
 # SSH jump hosts
 
 SSHBoss supports an SSH jump host for SSH, SFTP and SCP sessions, and for
-FTP/FTPS, WebDAV and S3 through a loopback SOCKS relay. Up to seven preceding
-hops can be configured as described below. Configure **Use SSH
+FTP/FTPS, WebDAV and S3 through a loopback SOCKS relay. Preceding hops can be
+configured as described below. Configure **Use SSH
 tunnel** and the jump host's connection details in the Site Manager. Verify
 both jump and destination host keys through an independent trusted source;
 they are checked and remembered separately. A configured parent proxy is used
@@ -53,7 +53,7 @@ required MIT Kerberos, OpenSSH and sudo dependencies. See
 
 The importer resolves declared jump aliases even if they occur later in the file
 or an included file. It can preserve an explicit comma-separated `ProxyJump`
-chain of up to eight hosts. Imported preceding hops have **empty host-key
+chain. Imported preceding hops have **empty host-key
 pins**: the site cannot connect until the user independently verifies each key
 and enters its SHA-256 fingerprint in the Site Manager's preceding-jumps field.
 The import preview flags these sites. Earlier hops use the agent unless their

@@ -28,14 +28,7 @@ upload to the Play Store. The following capabilities and limitations apply:
 - One `hostCapabilities()` description drives host-dependent controls. SAF,
   incoming share intents, foreground transfers, and external viewer intents are
   reported for the registered native Android build; a browser running on Android
-  does not inherit those native capabilities. Android can hand direct or
-  SSH-tunneled RDP targets to installed viewer apps (tunneling
-  binds an ephemeral `127.0.0.1` loopback forwarder over either an open SSH tab
-  or the site's standalone SSH jump-tunnel settings). X2Go uses the built-in experimental KDrive viewer rather than an external Android intent.
-  Debian/Windows use native desktop viewers and OS file-drop events; Android
-  uses document grants and share intents instead. The available emulator harness
-  uses explicit intents, not real share-sheet selection; current CI does not run
-  Android runtime tests, and third-party providers remain unverified.
+  does not inherit those native capabilities. RDP and X2Go both use built-in viewers; an SSH-routed RDP connection binds an ephemeral `127.0.0.1` loopback forwarder over either an open SSH tab or the site's standalone SSH jump-tunnel settings. Debian/Windows use native desktop viewers and OS file-drop events; Android uses document grants and share intents instead. The available emulator harness uses explicit intents, not real share-sheet selection; current CI does not run Android runtime tests, and third-party providers remain unverified.
   `hostDifferenceReason()`
   explains unavailable integrations. `sshboss-gui --install-shell-integration` is
   one of those differences: it writes per-user file-manager menus into an XDG
@@ -92,7 +85,7 @@ Tauri's `app_data_dir()` on Android is `Activity.dataDir` itself, not a
 both inside the folder named after the application ID, with no `app >
 appDirectoriesOverride` in the configuration pointing anywhere else.
 
-The emulator harness proves this on the device rather than assuming it. After
+The emulator harness checks this on the device rather than assuming it. After
 the WebView smoke test writes a marker file through the Rust service,
 `cargo xtask android-emulator-smoke` asks the system package manager for the
 installed package, enters that package's sandbox (`adb shell run-as`), checks

@@ -43,18 +43,17 @@ still fail closed.
 
 ## Browser selection
 
-Use the **Language** selector on the toolbar to choose a shipped language
+Use the **Language** selector to choose a shipped language
 (English, Español, Deutsch, Français) or the system default. The preference is saved in browser local
 storage. A change reloads only the page: backend sessions and queued transfers
 continue. Unsaved editor changes require confirmation before reloading.
 
-Without a saved preference, the served page uses the backend's locale selection
-(the backend environment precedence, resolved against the catalogs the
-page ships, so `de_DE.UTF-8` selects German). A standalone page without backend
-configuration chooses the first supported browser language, then English.
-Browser region tags such as `es-MX`, `de-AT` and `fr-CA` are supported. When storage is unavailable,
-the default still works; a preference change reports the storage failure rather
-than silently losing it.
+Without a saved preference, the page chooses the first supported browser
+language, then English. Browser region tags such as `es-MX`, `de-AT` and
+`fr-CA` are supported. The backend environment precedence described above
+applies to the CLI/script engine, not to the page's initial language. When
+storage is unavailable, the default still works; a preference change reports
+the storage failure rather than silently losing it.
 
 The native GUI communicates with the in-process service. Locale selection must
 not alter protocol data, paths or API enumerations.
@@ -129,7 +128,7 @@ CI runs the read-only drift check and translation tests. The retired
 `compile_translations.py` and `build_unified_locales.py` Python helpers have
 been replaced by `cargo xtask update-translations` and `cargo xtask ui-build`.
 
-The Makefile, CMake, relocatable installs and Debian packages all embed the same
-translations, so none of them needs catalog files at runtime.
+The Cargo/Tauri build embeds the same translations, so no install needs
+catalog files at runtime.
 
 For overall feature and verification scope, see [capabilities and verification](capabilities.md).

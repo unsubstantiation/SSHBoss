@@ -1,8 +1,6 @@
-# Safe move capability contract (chunk 4b)
+# Safe move capability contract
 
-Status: implementation-facing design, 2026-12-02, baseline `57a45d3`.
-No additional move combinations are enabled by this document. See
-[transfer safety](transfer-safety.md) for current limitations.
+Implementation-facing design. No additional move combinations are enabled by this document. See [transfer safety](transfer-safety.md) for current limitations.
 
 ## Current route matrix
 
@@ -114,9 +112,7 @@ still defaults to Unsupported: Android DocumentsContract.deleteDocument cannot
 atomically compare an immutable version and delete. No provider capability is
 enabled, and no stat/hash-then-delete substitute is accepted.
 
-New Rust retention regressions are authored but not executed locally (no Rust
-toolchain); changed emulator scenarios also require a new device run. Historical
-successful copy-then-delete scenarios are not evidence for the restricted routes.
+Historical successful copy-then-delete scenarios are not evidence for the restricted routes.
 
 ## Audit f4bf01d, E2: the first extension this contract gained
 
