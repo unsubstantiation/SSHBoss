@@ -7,7 +7,7 @@
 | Class | Meaning here |
 | --- | --- |
 | Source control | The behaviour is visible in the named Rust module and is the only path that can produce it. |
-| Host test | A Rust or JavaScript test in this repository exercises the behaviour without a network peer (loopback fixtures allowed only where stated). |
+| Host test | A Rust or TypeScript test in this repository exercises the behaviour without a network peer (loopback fixtures allowed only where stated). |
 | Fixture | An isolated CI fixture (Linux MIT KDC/OpenSSH or loopback WebDAV/FTP/S3 server) exercises it; several are not part of the default local run. Android emulator runs cited in older evidence are not part of current CI. |
 | Not established | No evidence of this kind exists in the repository. Treated as an open item, not as a mitigation. |
 

@@ -4,10 +4,16 @@
   "private": true,
   "type": "module",
   "description": "Shared TypeScript frontend for the SSHBoss Tauri v2 application (desktop and Android)",
+  "imports": {
+    "#core": {
+      "types": "./src/index.ts",
+      "default": "./dist/sshboss-core.mjs"
+    }
+  },
   "scripts": {
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --project tests",
     "build": "cargo run --locked --quiet --manifest-path ../Cargo.toml -p sshboss-xtask -- ui-build",
-    "test": "npm run typecheck && npm run build && node --test tests/*.test.mjs"
+    "test": "npm run typecheck && npm run build && node --test tests/*.test.ts"
   },
   "devDependencies": {
     "@codemirror/autocomplete": "^6.20.4",
@@ -30,6 +36,8 @@
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "6.44.3",
     "@tauri-apps/cli": "2.13.0",
+    "@types/jsdom": "30.0.0",
+    "@types/node": "26.6.12",
     "esbuild": "0.28.2",
     "jsdom": "31.2.0",
     "typescript": "7.0.2"
