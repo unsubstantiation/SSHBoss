@@ -688,6 +688,7 @@
     "Cancelling file staging…": "Cancelling file staging…",
     "Canned ACL:": "Canned ACL:",
     "Cannot access the clipboard.": "Cannot access the clipboard.",
+    "Cannot apply the file filter.": "Cannot apply the file filter.",
     "Cannot apply the overwrite decision.": "Cannot apply the overwrite decision.",
     "Cannot build desktop connection ticket.": "Cannot build desktop connection ticket.",
     "Cannot calculate directory size.": "Cannot calculate directory size.",

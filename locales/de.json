@@ -688,6 +688,7 @@
     "Cancelling file staging…": "Dateibereitstellung wird abgebrochen…",
     "Canned ACL:": "Vordefinierte ACL:",
     "Cannot access the clipboard.": "Kein Zugriff auf die Zwischenablage.",
+    "Cannot apply the file filter.": "Der Dateifilter kann nicht angewendet werden.",
     "Cannot apply the overwrite decision.": "Die Überschreibungsentscheidung kann nicht angewendet werden.",
     "Cannot build desktop connection ticket.": "Das Desktop-Verbindungsticket kann nicht erstellt werden.",
     "Cannot calculate directory size.": "Die Verzeichnisgröße kann nicht berechnet werden.",

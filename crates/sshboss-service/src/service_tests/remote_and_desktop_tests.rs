@@ -21,10 +21,12 @@ fn pane_filter_routes_text_and_name_masks_through_the_engine() {
         }),
     };
 
+    // Text matches any part of a name, folder names included.
     let text = service.dispatch(request("LOG", "auto"));
-    assert_eq!(text.payload["matches"], json!([true, true, false, false]));
+    assert_eq!(text.payload["matches"], json!([true, true, true, false]));
+    // A file mask keeps folders, as fixtures/masks/conformance.json requires.
     let mask = service.dispatch(request("*.log|debug.log", "mask"));
-    assert_eq!(mask.payload["matches"], json!([true, false, false, false]));
+    assert_eq!(mask.payload["matches"], json!([true, false, true, false]));
     let unsupported = service.dispatch(request("*.txt>=1K", "mask"));
     assert_eq!(unsupported.payload["matches"], json!([false, false, false, false]));
 }

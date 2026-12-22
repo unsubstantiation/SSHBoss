@@ -688,6 +688,7 @@
     "Cancelling file staging…": "Cancelando la preparación de archivos…",
     "Canned ACL:": "ACL predefinida:",
     "Cannot access the clipboard.": "No se puede acceder al portapapeles.",
+    "Cannot apply the file filter.": "No se puede aplicar el filtro de archivos.",
     "Cannot apply the overwrite decision.": "No se puede aplicar la decisión de sobrescritura.",
     "Cannot build desktop connection ticket.": "No se puede generar el archivo de conexión de escritorio.",
     "Cannot calculate directory size.": "No se puede calcular el tamaño del directorio.",
