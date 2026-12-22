@@ -70,6 +70,12 @@ not alter protocol data, paths or API enumerations.
    for dynamic GUI messages. Use `tn(one, other, count, values)` for the GUI's
    current singular/other forms. Static page text and relevant attributes are
    translated before startup; runtime file/session data is not translated.
+   The page and the core bundle share one `I18nCatalog`
+   (`ui/src/i18n/catalog.ts`): it derives the supported codes from the catalogs
+   the build embeds and selects plural forms with the browser's CLDR rules.
+   Static markup must precede the page script in `ui/web/index.html`, because
+   the page translates the text that exists when the script runs; the vault
+   gate is kept before the script for that reason.
    Command names, protocol values and placeholders must remain literal. The
    catalog tests check known literals and placeholders, but they do not discover
    every possible runtime string or establish translation quality.
