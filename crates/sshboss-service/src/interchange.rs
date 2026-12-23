@@ -196,7 +196,6 @@ pub(crate) const UNSUPPORTED_TRANSFER_MODE: &str =
 pub(crate) const VAULT_LOCATION: &str = "Encrypted application container";
 
 pub(crate) const LOCAL_VAULT_KEY_PREFIX: &str = "vaultkey://";
-pub(crate) const LOCAL_VAULT_TLS_PREFIX: &str = "vaulttls://";
 
 pub(crate) use sshboss_engine::portable_session_validation::validate_imported_site;
 

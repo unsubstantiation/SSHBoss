@@ -1022,7 +1022,7 @@ fn populate_snapshot_derived_metrics(snapshot: &mut MonitorSnapshot) {
 
 #[cfg(test)]
 mod tests {
-    use super::*; use sshboss_types::MonitorHostConfig;
+    use super::*; use sshboss_platform::SecretVault; use sshboss_types::MonitorHostConfig;
     use serde_json::json;
 
     const STAT: &str = "cpu 100 0 100 800 0 0 0 0\n\ncpu0 50 0 50 400 0 0 0 0\n\ncpu1 50 0 50 400 0 0 0 0\nintr 1\n";
