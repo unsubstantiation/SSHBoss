@@ -517,12 +517,10 @@ fn run_smoke_inner(binary: &Path) -> Result<(), String> {
     for unexpected in [
         working_dir.join("sshboss.dat"),
         config_dir.join("sshboss.dat"),
-        config_dir.join("sessions.key"),
-        config_dir.join("sessions.ini"),
     ] {
         if unexpected.exists() {
             return Err(format!(
-                "Unexpected legacy or working-directory vault: {}",
+                "Unexpected vault outside the application directory: {}",
                 unexpected.display()
             ));
         }

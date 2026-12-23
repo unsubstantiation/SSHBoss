@@ -1,5 +1,5 @@
 //! Pure-Rust cryptography shared across CLI, HTTP server, and Tauri apps:
-//! - Byte-compatible `sshboss1$` encrypted passwords for `sessions.ini` / `sessions.key`
+//! - `sshboss1$` encrypted passwords of the stored sessions
 //! - `SHA-256`, `SHA-384`, `SHA-512`, `SHA-1`, `MD5`, and `CRC32` digests (`digests`)
 //! - AWS Signature Version 4 signing (`sigv4`)
 //! - PuTTY `.ppk` v2 & v3 + Argon2 parser and OpenSSH converter (`ppk`)
@@ -52,7 +52,7 @@ pub enum CryptoError {
     InvalidUtf8,
 }
 
-/// 32-byte master key from `sessions.key`, zeroized automatically on drop.
+/// 32-byte master key of the stored sessions, zeroized automatically on drop.
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct SessionMasterKey([u8; KEY_BYTES]);
 

@@ -23,20 +23,15 @@ use crate::android_signing::write_private;
 pub const DECLARED_PHASES: &[&str] = &[
     "initial",
     "backup-setup",
-    "interruption-export",
-    "interruption-import",
-    "full-interruption-import",
-    "interruption-recover",
     "reopen-vault",
-    "tampered-key",
-    "tampered-sessions",
+    "tampered-binding",
+    "tampered-contents",
     "backup-restore",
     "backup-roundtrip",
     "portable-export",
     "portable-setup",
     "portable-import",
     "portable-reopen",
-    "damaged-journal",
     "saf-pick-start",
     "saf-pick-finish",
     "saf-reopen",
@@ -58,23 +53,13 @@ const LONG_TIMEOUT_PHASES: &[&str] = &[
     "portable-setup",
     "portable-import",
     "portable-reopen",
-    "interruption-export",
-    "interruption-import",
-    "full-interruption-import",
-    "interruption-recover",
 ];
 
-/// Host-side portable/interruption bundle persisted across app clears/restarts.
+/// Host-side portable bundle persisted across app clears/restarts.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PortableBackupBundle {
     #[serde(rename = "backupBase64", default)]
     pub backup_base64: String,
-    #[serde(
-        rename = "fullBackupBase64",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub full_backup_base64: Option<String>,
     #[serde(
         rename = "selectiveBase64",
         default,
@@ -243,7 +228,7 @@ pub fn extract_saf_tree_grant_id(tree_uri: &str) -> Result<String, String> {
 }
 
 // ---------------------------------------------------------------------------
-// Fixture phases (prepare or interrupt state for cited verifyAndroid* cases)
+// Fixture phases (prepare state for cited verifyAndroid* cases)
 // ---------------------------------------------------------------------------
 
 
@@ -258,11 +243,7 @@ pub use vault_and_backup::*;
 fn dispatch_emulator_phase(cdp: &mut CdpSession, ctx: &PhaseContext<'_>) -> Result<Value, String> {
     match ctx.phase {
         "backup-setup" => run_fixture_backup_setup(cdp, ctx),
-        "interruption-export" => run_fixture_interruption_export(cdp),
-        "interruption-import" => run_fixture_interruption_import(cdp, ctx),
-        "full-interruption-import" => run_fixture_full_interruption_import(cdp, ctx),
         phase if phase.starts_with("bio-") => verifyAndroidBiometrics(cdp, ctx),
-        "damaged-journal" => verifyAndroidDamagedRestoreJournal(cdp),
         "saf-pick-start" | "saf-pick-finish" | "saf-reopen" => {
             verifyAndroidGrantedSafEditing(cdp, ctx)
         }
@@ -271,11 +252,10 @@ fn dispatch_emulator_phase(cdp: &mut CdpSession, ctx: &PhaseContext<'_>) -> Resu
         }
         "backup-restore" => verifyAndroidFullBackupRestore(cdp),
         "backup-roundtrip" => verifyAndroidKeySessionRoundTrip(cdp),
-        "interruption-recover" => verifyAndroidInterruptedImportRecovered(cdp),
         "share-fail" => verifyAndroidFailedShareRetained(cdp),
         "share-intent" => verifyAndroidIncomingShareIntent(cdp),
         "reopen-vault" => verifyAndroidVaultRestart(cdp),
-        "tampered-key" | "tampered-sessions" => verifyAndroidVaultTampering(cdp, ctx),
+        "tampered-binding" | "tampered-contents" => verifyAndroidVaultTampering(cdp, ctx),
         "initial" => run_fixture_initial(cdp, ctx),
         other => Err(format!("unknown smoke phase: {other}")),
     }
@@ -302,19 +282,11 @@ pub fn run_emulator_phase(cfg: &EmulatorPhaseConfig<'_>) -> Result<String, Strin
         return Err("the harness must pass the application ID".to_string());
     }
 
-    let needs_portable_file = cfg.phase.starts_with("portable-")
-        || matches!(
-            cfg.phase,
-            "interruption-export" | "interruption-import" | "full-interruption-import"
-        );
-    if needs_portable_file && cfg.portable_file.is_none() {
+    if cfg.phase.starts_with("portable-") && cfg.portable_file.is_none() {
         return Err("portable backup phase requires a private host file".to_string());
     }
 
-    let portable_backup = if matches!(
-        cfg.phase,
-        "portable-import" | "portable-reopen" | "interruption-import" | "full-interruption-import"
-    ) {
+    let portable_backup = if matches!(cfg.phase, "portable-import" | "portable-reopen") {
         let path = cfg
             .portable_file
             .ok_or_else(|| "missing portable backup file path".to_string())?;
@@ -354,7 +326,7 @@ pub fn run_emulator_phase(cfg: &EmulatorPhaseConfig<'_>) -> Result<String, Strin
     cdp.close();
     let mut value = res?;
 
-    if matches!(cfg.phase, "portable-export" | "interruption-export") {
+    if cfg.phase == "portable-export" {
         let portable_val = value
             .get("portableData")
             .cloned()
@@ -379,7 +351,7 @@ pub fn run_emulator_phase(cfg: &EmulatorPhaseConfig<'_>) -> Result<String, Strin
     }
 
     if let Some(root_path) = cfg.root_file {
-        if !matches!(cfg.phase, "damaged-journal" | "saf-pick-start") {
+        if cfg.phase != "saf-pick-start" {
             let root_str = value
                 .get("root")
                 .and_then(Value::as_str)

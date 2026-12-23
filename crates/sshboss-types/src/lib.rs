@@ -303,7 +303,7 @@ pub enum TransferMode {
     Automatic,
 }
 
-/// Persisted Commander user preferences (`preferences.json` shape).
+/// Persisted Commander user preferences.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserPreferences {
     /// Empty selects site/rule matching; "off" disables presets.

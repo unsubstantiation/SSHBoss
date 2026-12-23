@@ -1323,9 +1323,9 @@ mod tests {
         assert_eq!(saved.hosts["site:test"].enabled_metrics, vec!["cpu", "net"]);
         assert_eq!(load_settings(&root, &vault).unwrap(), saved);
         let original = b"{broken json";
-        std::fs::write(root.join("monitor.json"), original).unwrap();
+        vault.write_protected(&root, "monitor", original).unwrap();
         assert!(load_settings(&root, &vault).is_err());
-        assert_eq!(std::fs::read(root.join("monitor.json")).unwrap(), original);
+        assert_eq!(vault.read_protected(&root, "monitor").unwrap().unwrap().as_slice(), original);
         let mut bad_threshold = saved.clone();
         bad_threshold.hosts.get_mut("site:test").unwrap().resource_alerts.cpu_percent = Some(101.0);
         assert!(validate_settings(bad_threshold).is_err());

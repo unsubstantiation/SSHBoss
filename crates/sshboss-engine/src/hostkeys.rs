@@ -1,4 +1,4 @@
-//! Persistent `<config_dir>/sshhostkeys` host-key cache compatible with
+//! Host-key cache in the vault, in the line format of
 //! `source/linux/SshKeys.cpp` (`<lower_host>@<port> <key_type> <fingerprint>`).
 
 use std::path::Path;

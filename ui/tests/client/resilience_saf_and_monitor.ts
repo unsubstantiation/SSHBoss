@@ -616,8 +616,7 @@ export default async function runSuite(ctx: ClientHarness) {
     tabs: [{ id: 1, name: 'local tab', connected: true, is_local: true,
       local_dir: SAF_DIR, remote_dir: '/tmp/slowlocal', error: '' }],
     active_tab: 1, paused: false, binary: '/usr/bin/sshboss-gui',
-    local_dir: SAF_DIR, remote_dir: '/tmp/slowlocal',
-    sessions_file: '/tmp/cfg/sessions.ini'
+    local_dir: SAF_DIR, remote_dir: '/tmp/slowlocal'
   };
   await window.refreshStatus();
   await window.loadLocal(SAF_DIR);

@@ -145,7 +145,6 @@ impl CommanderService {
         self.report_unwiped_secret_material();
         self.report_unapplied_attributes();
         self.report_unrecorded_key_metadata();
-        self.report_lost_records();
         Ok(())
     }
 

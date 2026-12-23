@@ -230,7 +230,6 @@ pub struct ServiceStatusResponse {
     pub paused: bool,
     pub vault: String,
     pub preferences: UserPreferences,
-    pub sessions_file: String,
     pub gssapi_available: bool,
     pub supported_encodings: Vec<String>,
     pub external_editor_supported: bool,

@@ -85,7 +85,7 @@ impl UploadSnapshot {
         plaintext.extend_from_slice(&self.len().to_be_bytes());
         plaintext.extend_from_slice(self.sha256.as_bytes());
         plaintext.extend_from_slice(&self.bytes);
-        let sealed = vault.seal_session_store(&plaintext).map_err(|e| e.to_string())?;
+        let sealed = vault.seal_local_blob(&plaintext).map_err(|e| e.to_string())?;
         if sealed.is_empty() || sealed.len() as u64 > MAX_SEALED_CAPTURE_BYTES {
             return Err("Invalid encrypted upload capture size.".into());
         }
@@ -105,7 +105,7 @@ impl UploadSnapshot {
         if sealed.is_empty() || sealed.len() as u64 > MAX_SEALED_CAPTURE_BYTES {
             return Err("Invalid encrypted upload capture size.".into());
         }
-        let plaintext = vault.open_session_store(sealed).map_err(|e| e.to_string())?;
+        let plaintext = vault.open_local_blob(sealed).map_err(|e| e.to_string())?;
         let header_len = CAPTURE_DOMAIN.len() + 64 + 8 + 64;
         if plaintext.len() < header_len || plaintext.len() as u64 > header_len as u64 + MAX_UPLOAD_CAPTURE_BYTES {
             return Err("Invalid upload capture record size.".into());
@@ -203,14 +203,14 @@ mod tests {
         let binding = sha256_hex(b"fixture operation identity");
         let snapshot = UploadSnapshot::capture(&mut &b"abc"[..], 3, || false).unwrap();
         let sealed = snapshot.seal(&binding, &UnlockedVault).unwrap();
-        let original = UnlockedVault.open_session_store(&sealed).unwrap();
+        let original = UnlockedVault.open_local_blob(&sealed).unwrap();
         for offset in [0, CAPTURE_DOMAIN.len() + 64, original.len() - 1] {
             let mut malformed = original.clone();
             malformed[offset] ^= 1;
-            let sealed = UnlockedVault.seal_session_store(&malformed).unwrap();
+            let sealed = UnlockedVault.seal_local_blob(&malformed).unwrap();
             assert!(UploadSnapshot::restore(&sealed, &binding, &UnlockedVault).is_err());
         }
-        let sealed = UnlockedVault.seal_session_store(b"short authenticated record").unwrap();
+        let sealed = UnlockedVault.seal_local_blob(b"short authenticated record").unwrap();
         assert!(UploadSnapshot::restore(&sealed, &binding, &UnlockedVault).is_err());
         assert!(UploadSnapshot::restore(&[], &binding, &UnlockedVault).is_err());
         assert!(UploadSnapshot::restore(&vec![0; MAX_SEALED_CAPTURE_BYTES as usize + 1], &binding, &UnlockedVault).is_err());
@@ -220,8 +220,7 @@ mod tests {
     fn plaintext_and_locked_vault_paths_have_no_fallback() {
         struct RefusingVault;
         impl sshboss_platform::SecretVault for RefusingVault {
-            fn load_master_key(&self, _: &std::path::Path) -> Result<Option<Zeroizing<[u8; 32]>>, sshboss_platform::PlatformError> { Ok(None) }
-            fn load_or_create_master_key(&self, _: &std::path::Path) -> Result<Zeroizing<[u8; 32]>, sshboss_platform::PlatformError> { Err(sshboss_platform::PlatformError::SecretVault("locked fixture".into())) }
+            fn master_key(&self, _: &std::path::Path) -> Result<Zeroizing<[u8; 32]>, sshboss_platform::PlatformError> { Err(sshboss_platform::PlatformError::SecretVault("locked fixture".into())) }
             // Default seal/open methods refuse: never substitute plaintext.
         }
         let snapshot = UploadSnapshot::capture(&mut &b"abc"[..], 3, || false).unwrap();

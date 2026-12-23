@@ -1,4 +1,4 @@
-//! Saved custom commands (`custom-commands.json`) and the shipped defaults.
+//! Saved custom commands and the shipped defaults.
 use std::path::Path;
 
 use serde_json::Value;

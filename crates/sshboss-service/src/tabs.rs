@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use sshboss_crypto::SessionMasterKey;
 use sshboss_engine::session_store::{SessionStore, StoredSite};
 use sshboss_engine::url_and_raw::{
     apply_env_credential_fallbacks, connect_site_spec, site_spec_from_stored,
@@ -146,18 +145,6 @@ pub fn session_is_local(session: &Value) -> bool {
             .get("is_local")
             .and_then(Value::as_bool)
             .unwrap_or(false)
-}
-
-pub fn load_or_create_master_key(
-    config_root: &Path,
-    vault: &dyn SecretVault,
-) -> Result<SessionMasterKey, String> {
-    let bytes = vault
-        .load_or_create_master_key(config_root)
-        .map_err(|e| e.to_string())?;
-    let mut arr = [0u8; 32];
-    arr.copy_from_slice(&*bytes);
-    Ok(SessionMasterKey::from_array(arr))
 }
 
 pub fn stored_site_to_gui_json(site: &StoredSite) -> Value {
@@ -1271,7 +1258,7 @@ pub fn select_alternate(spec: &mut ParsedSiteSpec) -> Result<(), String> {
     Ok(())
 }
 
-/// Converts a `ParsedSiteSpec` into a `StoredSite` ready to write into `sessions.ini`.
+/// Converts a `ParsedSiteSpec` into a `StoredSite` ready to store.
 pub fn build_stored_site_for_save(name: &str, spec: &ParsedSiteSpec) -> StoredSite {
     stored_site_from_spec(name, spec)
 }

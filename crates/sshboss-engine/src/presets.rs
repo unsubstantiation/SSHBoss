@@ -1,7 +1,7 @@
-//! Named transfer presets (`<config_dir>/transfer-presets.ini`) and automatic
+//! Named transfer presets and automatic
 //! session/file-mask preset matching (`presets`, `savepreset`, `rmspreset`).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use sshboss_platform::SecretVault;
 use sshboss_types::TransferMode;
@@ -227,10 +227,6 @@ pub struct TransferPresetStore {
 }
 
 impl TransferPresetStore {
-    pub fn presets_path(config_dir: &Path) -> PathBuf {
-        config_dir.join("transfer-presets.ini")
-    }
-
     pub fn presets(&self) -> &[TransferPreset] {
         &self.presets
     }
@@ -239,7 +235,7 @@ impl TransferPresetStore {
         match crate::protected_file::read_store(config_dir, "transfer-presets", vault)? {
             Some(bytes) => {
                 let text = std::str::from_utf8(&bytes).map_err(|e| format!("Invalid transfer presets: {e}"))?;
-                Self::parse_ini(text, &Self::presets_path(config_dir).display().to_string())
+                Self::parse_ini(text, "the vault")
             }
             None => Ok(Self::default()),
         }
@@ -250,7 +246,7 @@ impl TransferPresetStore {
         crate::protected_file::write_store(config_dir, "transfer-presets", vault, text.as_bytes())
     }
 
-    pub fn parse_ini(text: &str, path_label: &str) -> Result<Self, String> {
+    pub fn parse_ini(text: &str, source: &str) -> Result<Self, String> {
         let mut store = Self::default();
         let mut current: Option<TransferPreset> = None;
 
@@ -267,18 +263,18 @@ impl TransferPresetStore {
                 }
                 let Some(close) = trimmed.find(']') else {
                     return Err(format!(
-                        "The preset file '{path_label}' has a section header without a closing ']': {trimmed}"
+                        "The preset list in {source} has a section header without a closing ']': {trimmed}"
                     ));
                 };
                 let name = trimmed[1..close].trim().to_string();
                 if !is_valid_preset_name(&name) {
-                    return Err(format!("The preset file '{path_label}' has an unusable section name '{name}'."));
+                    return Err(format!("The preset list in {source} has an unusable section name '{name}'."));
                 }
                 if store.presets.iter().any(|p| p.name.eq_ignore_ascii_case(&name)) {
-                    return Err(format!("The preset file '{path_label}' contains duplicate preset '{name}'."));
+                    return Err(format!("The preset list in {source} contains duplicate preset '{name}'."));
                 }
                 if !trimmed[close + 1..].trim().is_empty() {
-                    return Err(format!("The preset file '{path_label}' has trailing text after section '{name}'."));
+                    return Err(format!("The preset list in {source} has trailing text after section '{name}'."));
                 }
                 current = Some(TransferPreset {
                     name,
@@ -288,16 +284,16 @@ impl TransferPresetStore {
             }
             let Some(ref mut p) = current else {
                 return Err(format!(
-                    "The preset file '{path_label}' has a setting before any section: {trimmed}"
+                    "The preset list in {source} has a setting before any section: {trimmed}"
                 ));
             };
             let Some((k, v)) = trimmed.split_once('=') else {
                 return Err(format!(
-                    "The preset file '{path_label}' has a line that is not 'key = value': {trimmed}"
+                    "The preset list in {source} has a line that is not 'key = value': {trimmed}"
                 ));
             };
             p.parse_setting(k, v)
-                .map_err(|e| format!("The preset '{}' in '{path_label}': {e}", p.name))?;
+                .map_err(|e| format!("The preset '{}' in {source}: {e}", p.name))?;
         }
         if let Some(prev) = current {
             if !prev.name.is_empty() {

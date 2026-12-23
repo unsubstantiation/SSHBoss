@@ -1,19 +1,13 @@
-//! Full `sessions.ini` codec and persistent `SessionStore`, byte-compatible
-//! with `source/linux/SessionStore.cpp`.
+//! Session records as INI text, and the `SessionStore` kept in the vault.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use base64::engine::general_purpose::STANDARD as BASE64;
-use base64::Engine as _;
-use zeroize::Zeroizing;
-
-const VAULT_STORE_PREFIX: &str = "SSHBOSS-SESSION-VAULT-1$";
-const VAULT_STORE_CONTEXT: &str = "SSHBoss session store v1\n";
 
 use serde::{Deserialize, Serialize};
 use sshboss_crypto::{decrypt_password, encrypt_password, is_encrypted_password, SessionMasterKey};
-use sshboss_platform::{write_private_file_atomic, SecretVault};
+use sshboss_platform::SecretVault;
 use sshboss_types::{ProtocolScheme, SessionConfig, StoredSessionSummary, TunnelConfig};
+use zeroize::Zeroizing;
 
 /// Escapes `\\`, `\n`, `\r`, and `\t` identically to `EscapeValue` in `SessionStore.cpp`.
 pub fn escape_ini_value(raw: &str) -> String {
@@ -62,14 +56,14 @@ pub struct StoredSite {
     pub port: u16,
     pub username: String,
     pub password: Option<String>,
-    /// Preserved raw `sshboss1$` ciphertext when `sessions.key` was unavailable or
+    /// Preserved raw `sshboss1$` ciphertext when the data key was unavailable or
     /// mismatched, preventing unrelated edits from wiping another site's secret.
     pub password_raw: Option<String>,
     pub password_error: Option<String>,
     /// Passphrase for the encrypted OpenSSH private key, stored encrypted
-    /// under the same `sessions.key` data key as the password.
+    /// under the same data key as the password.
     pub key_passphrase: Option<String>,
-    /// Preserved raw `sshboss1$` ciphertext when `sessions.key` was unavailable or
+    /// Preserved raw `sshboss1$` ciphertext when the data key was unavailable or
     /// mismatched, preventing unrelated edits from wiping the key password.
     pub key_passphrase_raw: Option<String>,
     pub key_passphrase_error: Option<String>,
@@ -100,7 +94,7 @@ pub struct StoredSite {
     pub tunnel_passphrase_raw: Option<String>,
     pub tunnel_error: Option<String>,
 
-    /// First invalid stored raw setting encountered while parsing `sessions.ini`.
+    /// First invalid stored raw setting encountered while parsing the store.
     pub setting_error: Option<String>,
 
     // Preserved protocol-specific & future INI keys (`s3_*`, `ftp_*`, `tls_*`, etc.)
@@ -206,16 +200,6 @@ impl StoredSite {
             local_dir: self.local_directory.clone(),
         }
     }
-
-    pub fn needs_encryption_key(&self) -> bool {
-        // Any secret written into sessions.ini - including a tunnel passphrase
-        // left in the form after the tunnel box was unticked - needs the data key.
-        self.password.as_deref().is_some_and(|s| !s.is_empty())
-            || self.key_passphrase.as_deref().is_some_and(|s| !s.is_empty())
-            || self.proxy_password.as_deref().is_some_and(|s| !s.is_empty())
-            || self.tunnel.password.as_deref().is_some_and(|s| !s.is_empty())
-            || self.tunnel_passphrase.as_deref().is_some_and(|s| !s.is_empty())
-    }
 }
 
 fn decode_secret_field(
@@ -230,7 +214,7 @@ fn decode_secret_field(
             return (
                 None,
                 Some(raw_value.to_string()),
-                Some("Missing sessions.key needed to decrypt saved password".to_string()),
+                Some("The vault key is needed to decrypt the saved password".to_string()),
             );
         };
         match decrypt_password(raw_value, key) {
@@ -703,71 +687,29 @@ impl SessionStore {
         Ok(out)
     }
 
-    /// Read the on-disk store as INI, decrypting a password-vault envelope.
-    /// Never interpret a locked or corrupt encrypted store as an empty store.
-    pub fn read_ini_text(config_dir: &Path, vault: &dyn SecretVault) -> Result<Option<Zeroizing<String>>, String> {
-        match vault.read_session_ini(config_dir).map_err(|e| e.to_string())? {
-            sshboss_platform::SessionIniRead::Unhandled => {},
-            sshboss_platform::SessionIniRead::Missing => return Ok(None),
-            sshboss_platform::SessionIniRead::Plaintext(value) => return Ok(Some(value)),
-        }
-        let path = config_dir.join("sessions.ini");
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => Zeroizing::new(text),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(err) => return Err(format!("Cannot read {}: {err}", path.display())),
-        };
-        let encoded = text.strip_prefix(VAULT_STORE_PREFIX).ok_or("The session store is not encrypted by the local vault.")?;
-        let encrypted = BASE64.decode(encoded.trim()).map_err(|_| "Encrypted session store has invalid encoding.".to_string())?;
-        let plain = vault.open_session_store(&encrypted).map_err(|e| e.to_string())?;
-        let decoded = std::str::from_utf8(&plain).map_err(|_| "Encrypted session store is not UTF-8.".to_string())?;
-        let ini = decoded.strip_prefix(VAULT_STORE_CONTEXT).ok_or_else(|| "Invalid encrypted session store context.".to_string())?;
-        Ok(Some(Zeroizing::new(ini.to_owned())))
-    }
-
-    /// Atomically write INI, always encrypted by the vault.
-    pub fn write_ini_text(config_dir: &Path, vault: &dyn SecretVault, text: &str) -> Result<(), String> {
-        if vault.write_session_ini(config_dir, text).map_err(|e| e.to_string())? { return Ok(()); }
-        let mut payload = Zeroizing::new(String::from(VAULT_STORE_CONTEXT));
-        payload.push_str(text);
-        let encrypted = vault.seal_session_store(payload.as_bytes()).map_err(|e| e.to_string())?;
-        let envelope = format!("{VAULT_STORE_PREFIX}{}\n", BASE64.encode(encrypted));
-        write_private_file_atomic(&config_dir.join("sessions.ini"), envelope.as_bytes()).map_err(|e| e.to_string())
-    }
-
     pub fn load_from_dir(config_dir: &Path, vault: &dyn SecretVault) -> Result<Self, String> {
-        let text = match Self::read_ini_text(config_dir, vault)? { Some(text) => text, None => return Ok(Self::new()) };
-        let master = vault.load_master_key(config_dir).ok().flatten().map(|z| SessionMasterKey::from_array(*z));
-        Self::parse_ini(&text, master.as_ref())
+        let text = vault.read_session_ini(config_dir).map_err(|e| e.to_string())?;
+        Self::parse_ini(&text, Some(&Self::vault_key(config_dir, vault)?))
     }
 
-    /// Commit sessions and new material together. Unsupported backends fail
-    /// without writing either; callers must not retry piecemeal on an error.
+    fn vault_key(config_dir: &Path, vault: &dyn SecretVault) -> Result<SessionMasterKey, String> {
+        vault.master_key(config_dir).map(|key| SessionMasterKey::from_array(*key)).map_err(|e| e.to_string())
+    }
+
+    /// Commit sessions and new material together. Callers must not retry
+    /// piecemeal on an error.
     pub fn save_with_materials(&self, config_dir: &Path, vault: &dyn SecretVault, materials: &[sshboss_platform::VaultMaterialImport<'_>]) -> Result<(), String> {
         self.save_with_materials_and_protected(config_dir, vault, materials, &[])
     }
 
     pub fn save_with_materials_and_protected(&self, config_dir: &Path, vault: &dyn SecretVault, materials: &[sshboss_platform::VaultMaterialImport<'_>], protected: &[sshboss_platform::VaultProtectedChange<'_>]) -> Result<(), String> {
-        let master = vault.load_or_create_master_key(config_dir).map_err(|e| e.to_string())?;
-        let key = SessionMasterKey::from_array(*master);
-        let rendered = Zeroizing::new(self.serialize_ini(Some(&key))?);
-        if vault.write_session_ini_with_materials(config_dir, &rendered, materials, protected).map_err(|e| e.to_string())? {
-            Ok(())
-        } else {
-            Err("Vault does not support atomic session material updates".into())
-        }
+        let rendered = Zeroizing::new(self.serialize_ini(Some(&Self::vault_key(config_dir, vault)?))?);
+        vault.write_session_ini_with_materials(config_dir, &rendered, materials, protected).map_err(|e| e.to_string())
     }
 
     pub fn save_to_dir(&self, config_dir: &Path, vault: &dyn SecretVault) -> Result<(), String> {
-        let needs_key = self.sites.iter().any(StoredSite::needs_encryption_key);
-        let master = if needs_key {
-            let z = vault.load_or_create_master_key(config_dir).map_err(|e| e.to_string())?;
-            Some(SessionMasterKey::from_array(*z))
-        } else {
-            vault.load_master_key(config_dir).map_err(|e| e.to_string())?.map(|z| SessionMasterKey::from_array(*z))
-        };
-        let rendered = Zeroizing::new(self.serialize_ini(master.as_ref())?);
-        Self::write_ini_text(config_dir, vault, &rendered)
+        let rendered = Zeroizing::new(self.serialize_ini(Some(&Self::vault_key(config_dir, vault)?))?);
+        vault.write_session_ini(config_dir, &rendered).map_err(|e| e.to_string())
     }
 
     pub fn find(&self, name: &str) -> Option<&StoredSite> {
@@ -970,7 +912,6 @@ mod tests {
         assert_eq!(site.password.as_deref(), Some("user-secret"));
         assert_eq!(site.key_passphrase.as_deref(), Some("key-secret"));
         assert!(site.key_passphrase_raw.is_none());
-        assert!(site.needs_encryption_key());
         assert!(site.summary().has_key_passphrase);
         assert!(site.summary().has_password);
         assert!(!site.summary().has_unreadable_secret);

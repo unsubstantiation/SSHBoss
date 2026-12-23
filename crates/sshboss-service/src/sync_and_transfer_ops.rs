@@ -322,19 +322,17 @@ impl CommanderService {
         Ok((session, id, host_key, false))
     }
 
-    fn sync_state_path(config_root: &Path, host_key: &str, local: &Path, remote: &str) -> PathBuf {
+    fn load_sync_state(&self, host_key: &str, local: &Path, remote: &str) -> Result<sshboss_engine::sync_planner::SyncState, String> {
         use sshboss_engine::sync_planner::SyncState;
-        SyncState::state_path(config_root, &SyncState::make_key(host_key, &local.to_string_lossy(), remote))
+        SyncState::load(&self.config_root(), &SyncState::make_key(host_key, &local.to_string_lossy(), remote), self.secret_vault.as_ref())
     }
 
     pub(crate) async fn sync_preview_async(&self, body: Value) -> ApiReply {
-        use sshboss_engine::sync_planner::{plan_synchronization, SyncState};
+        use sshboss_engine::sync_planner::plan_synchronization;
         let (session, _id, host_key, is_local_tab) = match self.sync_target(&body) { Ok(t) => t, Err(reply) => return reply };
         let (local_root, remote_root_raw, opts) = match Self::sync_options_for_tab(&body, is_local_tab) { Ok(t) => t, Err(error) => return api_error(400, error) };
         let planner_remote_root = if is_local_tab { "/".to_string() } else { remote_root_raw };
-        let config_root = self.state.lock().expect("state mutex").config_root.clone();
-        let state_file = Self::sync_state_path(&config_root, &host_key, &local_root, &planner_remote_root);
-        let state = match SyncState::load(&state_file, self.secret_vault.as_ref()) { Ok(state) => state, Err(error) => return api_error(500, error) };
+        let state = match self.load_sync_state(&host_key, &local_root, &planner_remote_root) { Ok(state) => state, Err(error) => return api_error(500, error) };
         let saf_fs = if is_saf_path(&local_root.to_string_lossy()) { Some(self.local_fs.as_ref()) } else { None };
         match plan_synchronization(session.as_ref(), &local_root, &planner_remote_root, &opts, &state, saf_fs).await {
             Ok(items) => ApiReply { status: 200, payload: json!({"success": true, "plan": sync_plan_json(&items)}) },
@@ -415,10 +413,8 @@ impl CommanderService {
             }
         }
         let _guard = self.session_key_lock.lock().expect("session key lock");
-        if self.secret_vault.supports_session_material_transactions() {
-            if let Err(error) = sshboss_engine::sync_planner::SyncState::load(&Self::sync_state_path(&config_root, &host_key, &local_root, &planner_remote_root), self.secret_vault.as_ref()) {
-                return api_error(500, error);
-            }
+        if let Err(error) = self.load_sync_state(&host_key, &local_root, &planner_remote_root) {
+            return api_error(500, error);
         }
         let job = crate::queue::QueueJob::SyncRun {
             session,

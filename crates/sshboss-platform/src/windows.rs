@@ -140,7 +140,7 @@ pub fn set_mode(path: &Path, mode: u32) -> Result<(), PlatformError> {
 /// their own owner-only ACE. The inherit flags are the point on Windows:
 /// `SeChangeNotifyPrivilege` ("bypass traverse checking") is held by everyone,
 /// so a file reached by direct path is governed by *its* DACL, not the
-/// directory's — a directory-only ACE would leave `sessions.ini` readable.
+/// directory's — a directory-only ACE would leave them readable.
 const OWNER_ONLY_DACL_SDDL: &str = "D:P(A;OICI;FA;;;OW)";
 
 /// SDDL for a private *file*: protected (`P`, nothing inherited) with one ACE
@@ -1347,7 +1347,7 @@ mod tests {
         // The child is what actually holds secrets, and bypass-traverse
         // checking means the directory's own ACE is not what protects it: the
         // file must carry the inherited owner-only ACE itself.
-        let child = dir.join("sessions.ini");
+        let child = dir.join("secret");
         std::fs::write(&child, b"pretend secret").expect("child writes");
         let (child_count, _, _, child_mask) =
             dacl_summary(&child).expect("the child DACL reads back");

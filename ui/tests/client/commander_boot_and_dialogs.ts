@@ -1279,7 +1279,7 @@ export default async function runSuite(ctx: ClientHarness) {
     }
     if (path === '/api/bookmarks') {
       const stored = responses['/api/bookmarks'].bookmarks;
-      const body = { success: true, file: '/tmp/cfg/bookmarks.json',
+      const body = { success: true,
         bookmarks: params.has('side') ? stored[params.get('side')!] : stored };
       return Promise.resolve({ status: 200, payload: body });
     }
@@ -1306,8 +1306,7 @@ export default async function runSuite(ctx: ClientHarness) {
       try { request = JSON.parse(options.body || '{}'); } catch (error) {}
       const body = { success: true, source: request.source,
         path: '/home/user/.ssh/config', imported: request.names || [],
-        skipped: [], sessions: (responses['/api/sessions'] || {}).sessions || [],
-        file: '/tmp/cfg/sessions.ini' };
+        skipped: [], sessions: (responses['/api/sessions'] || {}).sessions || [] };
       return Promise.resolve({ status: 200, payload: body });
     }
     const vaultBody = vaultBackupBody(path, options);

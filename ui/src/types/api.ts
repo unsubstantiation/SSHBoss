@@ -305,7 +305,6 @@ export interface StatusResponse {
   paused: boolean;
   vault: string;
   preferences: UserPreferences;
-  sessions_file: string;
   gssapi_available: boolean;
   supported_encodings: string[];
   external_editor_supported: boolean;

@@ -660,7 +660,6 @@ export default async function runSuite(ctx: ClientHarness) {
     // 20. Workspaces Rename (`renameWorkspace`) & `close_existing` (`#workspaceCloseExisting`).
     responses['/api/workspaces'] = {
       success: true,
-      file: '/tmp/workspaces.json',
       workspaces: [{ name: 'ops', tab_count: 2, updated: 1700000500, tabs: [{ name: 'web1', site: 'Prod/web1' }] }]
     };
     responses['/api/workspaces/rename'] = { success: true, workspace: { name: 'ops-renamed', updated: 1700000600 } };

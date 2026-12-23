@@ -117,6 +117,7 @@ pub fn shell_upload_from(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::unlocked_service;
 
     /// Both streams as a person would see them.
     fn text_of(outcome: &ActionOutcome) -> String {
@@ -276,7 +277,7 @@ mod tests {
 
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
         let rt_handle = rt.handle().clone();
-        let svc = crate::CommanderService::new(
+        let svc = unlocked_service(
             config.clone(),
             std::sync::Arc::new(sshboss_platform::NativeLocalFs::new()),
         );

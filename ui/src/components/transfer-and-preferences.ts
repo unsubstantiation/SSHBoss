@@ -104,7 +104,6 @@ export interface RemoteTransferTarget {
 export interface CleanupLocation {
   id: string;
   label?: string;
-  caption?: string;
   bytes?: number;
   path: string;
   exists?: boolean;
@@ -991,7 +990,7 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
       box.checked = !!location.exists;
       box.disabled = !location.exists;
       const text = d.createElement('span');
-      const caption = location.label || location.caption || location.id;
+      const caption = location.label || location.id;
       const size = typeof location.bytes === 'number' && location.bytes > 0
         ? ' (' + formatBytes(location.bytes) + ')'
         : '';

@@ -171,15 +171,12 @@ mod transfer_safety_tests {
     fn sync_failure_reports_partial_work_and_baseline_save_errors() {
         let dir = tempfile::tempdir().unwrap();
         let state = SyncState::default();
-        let saved = sync_apply_failure("transfer interrupted", state.save(&SyncState::state_path(dir.path(), "saved"), &sshboss_test_support::UnlockedVault));
+        let saved = sync_apply_failure("transfer interrupted", state.save(dir.path(), "saved", &sshboss_test_support::UnlockedVault));
         assert!(saved.contains("transfer interrupted"));
         assert!(saved.contains("some file operations may have already completed"));
         assert!(!saved.contains("baseline save failed"));
-        // A directory at the state path makes atomic replacement fail even
-        // under a privileged test runner, without relying on chmod.
-        let blocked = SyncState::state_path(dir.path(), "blocked");
-        std::fs::create_dir_all(&blocked).unwrap();
-        let failed = sync_apply_failure("Synchronization cancelled.", state.save(&blocked, &sshboss_test_support::UnlockedVault));
+        let locked = sshboss_test_support::RecordVault { locked: true.into(), ..Default::default() };
+        let failed = sync_apply_failure("Synchronization cancelled.", state.save(dir.path(), "blocked", &locked));
         assert!(failed.starts_with("Synchronization baseline save failed"), "{failed}");
         assert!(failed.contains("Synchronization cancelled."));
         assert!(failed.contains("Baseline error:"));

@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn pane_filter_routes_text_and_name_masks_through_the_engine() {
     let temp = tempfile::tempdir().unwrap();
-    let service = CommanderService::new(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let service = unlocked_service(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     let request = |filter: &str, mode: &str| ApiEnvelope {
         method: "POST".into(),
         path: "/api/pane/filter".into(),
@@ -32,22 +32,20 @@ fn pane_filter_routes_text_and_name_masks_through_the_engine() {
 }
 
 #[test]
-fn desktop_application_selects_container_and_fails_closed() {
+fn application_selects_container_and_fails_closed() {
     let app = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
-    let service = CommanderService::desktop_application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()));
+    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()), None);
     let request = |method: &str, path: &str, body: Value| ApiEnvelope { method: method.into(), path: path.into(), body };
     assert_eq!(service.dispatch(request("GET", "/api/vault/status", json!({}))).payload["vault"], "setup_required");
     assert!(!app.path().join("sshboss.dat").exists());
     assert_eq!(service.dispatch(request("POST", "/api/vault/unlock", json!({"password":"test password"}))).status, 200);
     assert!(app.path().join("sshboss.dat").is_file());
-    assert!(!config.path().join("sessions.key").exists());
     drop(service);
     let bad_config = tempfile::tempdir().unwrap();
-    let failed = CommanderService::desktop_application(bad_config.path().into(), Arc::new(NativeLocalFs::new()), Err("no executable directory".into()));
+    let failed = CommanderService::application(bad_config.path().into(), Arc::new(NativeLocalFs::new()), Err("no executable directory".into()), None);
     assert_ne!(failed.dispatch(request("POST", "/api/vault/unlock", json!({"password":"test password"}))).status, 200);
-    assert!(!bad_config.path().join("sessions.key").exists());
-    let overlap = CommanderService::desktop_application(app.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()));
+    let overlap = CommanderService::application(app.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()), None);
     assert!(!overlap.has_config_lock());
     assert!(overlap.retry_config_lock().is_err());
 }
@@ -104,7 +102,7 @@ fn x2go_clipboard_opt_in_uses_the_gui_field_and_defaults_off() {
 #[tokio::test]
 async fn x2go_open_rejects_invalid_requests_without_starting_an_agent() {
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     for body in [
         json!({"tab": 7, "desktop": "XFCE; echo bad", "width": 800, "height": 600}),
         json!({"tab": 7, "desktop": "MATE", "width": 0, "height": 600}),
@@ -123,7 +121,7 @@ async fn x2go_open_rejects_invalid_requests_without_starting_an_agent() {
 async fn x2go_bridge_endpoints_poll_write_and_close_the_right_tab() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     let (client, mut server) = tokio::io::duplex(1024);
     let (signal, cleanup) = tokio::sync::oneshot::channel();
     svc.state.lock().expect("state mutex").x2go.insert(7, X2GoRegistered { generation: "1".into(), bridge: x2go_bridge::test_bridge(client, signal) });
@@ -169,7 +167,7 @@ async fn x2go_bridge_endpoints_poll_write_and_close_the_right_tab() {
 #[tokio::test]
 async fn x2go_reopen_reaps_finished_abandoned_bridge() {
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     let (client, server) = tokio::io::duplex(1024);
     let (signal, cleanup) = tokio::sync::oneshot::channel();
     svc.state.lock().unwrap().x2go.insert(7, X2GoRegistered {
@@ -191,7 +189,7 @@ async fn x2go_reopen_reaps_finished_abandoned_bridge() {
 #[tokio::test]
 async fn x2go_reopen_waits_for_cancelled_suspend_cleanup() {
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     let (client, _server) = tokio::io::duplex(1024);
     let (started, observed) = tokio::sync::oneshot::channel();
     let (release, wait) = tokio::sync::oneshot::channel();
@@ -221,7 +219,7 @@ async fn x2go_reopen_waits_for_cancelled_suspend_cleanup() {
 #[tokio::test]
 async fn closing_a_tab_releases_its_x2go_bridge() {
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     let (client, _server) = tokio::io::duplex(1024);
     let (signal, cleanup) = tokio::sync::oneshot::channel();
     svc.state.lock().expect("state mutex").x2go.insert(7, X2GoRegistered { generation: "1".into(), bridge: x2go_bridge::test_bridge(client, signal) });
@@ -243,7 +241,7 @@ fn desktop_kind_recognizes_supported_protocols_and_rdp_aliases() {
 #[tokio::test]
 async fn desktop_requested_tunnels_do_not_fall_back_to_direct_connections() {
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     for path in ["/api/desktop/check"] {
         let reply = svc.dispatch_async(request(path, json!({"kind":"rdp", "host":"192.0.2.1", "tunnel_via_ssh":true}))).await;
@@ -260,7 +258,7 @@ async fn desktop_requested_tunnels_do_not_fall_back_to_direct_connections() {
 #[tokio::test]
 async fn x2go_does_not_assume_ssh_port_means_server_installed() {
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     let check = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/desktop/check".into(),
         body: json!({"kind": "x2go", "host": "server.example", "port": 22}) }).await;
     assert_eq!(check.status, 400, "{}", check.payload);
@@ -282,7 +280,7 @@ async fn x2go_does_not_assume_ssh_port_means_server_installed() {
 #[tokio::test]
 async fn explicit_x2go_check_on_an_rdp_tab_stays_x2go() {
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     let rdp_session = Arc::new(MockSession::new());
     let rdp_id = insert_remote_tab(&svc, rdp_session, &tmp.path().to_string_lossy());
     let (rdp_spec, _) = tabs::parse_gui_session_spec(
@@ -329,7 +327,7 @@ fn alternate_fallback_only_accepts_direct_transport_failures() {
 #[tokio::test]
 async fn auto_reconnect_restores_only_enabled_previously_connected_identity() {
     let temp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let svc = container_service(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
     let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     let save = svc.dispatch(request("/api/sessions/save", json!({"name": "saved", "session": {
@@ -364,7 +362,7 @@ async fn auto_reconnect_restores_only_enabled_previously_connected_identity() {
 #[test]
 fn auto_reconnect_intent_survives_one_duplicate_but_not_last_close() {
     let temp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let svc = container_service(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
     let mut site = sshboss_engine::session_store::StoredSite::new("saved", sshboss_types::ProtocolScheme::Sftp, "host");
     site.username = "user".into();
@@ -372,7 +370,7 @@ fn auto_reconnect_intent_survives_one_duplicate_but_not_last_close() {
     let mut intentions = auto_reconnect::Intentions::new();
     intentions.insert(site.name.clone(), auto_reconnect::Identity::of(&site));
     auto_reconnect::save(temp.path(), svc.secret_vault.as_ref(), &intentions).unwrap();
-    let stored = std::fs::read(temp.path().join("auto-reconnect.json")).unwrap();
+    let stored = svc.secret_vault.read_protected(temp.path(), "auto-reconnect").unwrap().unwrap();
     let secret = b"secret-never-persisted-in-intent";
     assert!(!stored.windows(secret.len()).any(|window| window == secret));
     for id in [1, 2] {
@@ -385,7 +383,7 @@ fn auto_reconnect_intent_survives_one_duplicate_but_not_last_close() {
     }
     assert_eq!(svc.handle_tabs_close(json!({"tab": 1})).status, 200);
     assert!(auto_reconnect::load(temp.path(), svc.secret_vault.as_ref()).unwrap().contains_key("saved"));
-    std::fs::write(temp.path().join("auto-reconnect.json"), b"broken").unwrap();
+    svc.secret_vault.write_protected(temp.path(), "auto-reconnect", b"broken").unwrap();
     assert_eq!(svc.handle_tabs_close(json!({"tab": 2})).status, 500);
     assert!(svc.state.lock().unwrap().tabs.contains_key(&2));
     auto_reconnect::save(temp.path(), svc.secret_vault.as_ref(), &intentions).unwrap();
@@ -400,7 +398,7 @@ fn auto_reconnect_intent_survives_one_duplicate_but_not_last_close() {
 #[test]
 fn routes_for_a_terminal_nobody_opened_say_so() {
     let temp = tempfile::tempdir().unwrap();
-    let service = CommanderService::new(temp.path().to_path_buf(), std::sync::Arc::new(NativeLocalFs::new()));
+    let service = unlocked_service(temp.path().to_path_buf(), std::sync::Arc::new(NativeLocalFs::new()));
     for (method, path) in [
         ("GET", "/api/terminal/frame?terminal=term-404"),
         ("POST", "/api/terminal/scroll"),
@@ -430,7 +428,7 @@ fn routes_for_a_terminal_nobody_opened_say_so() {
 #[test]
 fn restore_quiescence_refuses_queued_work_even_when_paused() {
     let temp = tempfile::tempdir().unwrap();
-    let service = CommanderService::new(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let service = unlocked_service(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     let _writer = service.config_activity.try_write().unwrap();
     assert!(service.ensure_full_restore_quiescent().is_ok());
     service.queue.pause();
@@ -445,8 +443,8 @@ fn restore_quiescence_refuses_queued_work_even_when_paused() {
 async fn full_restore_waits_for_an_inflight_configuration_operation() {
     let source = tempfile::tempdir().unwrap();
     let temp = tempfile::tempdir().unwrap();
-    let src = CommanderService::new(source.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
-    let service = CommanderService::new(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let src = container_service(source.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let service = container_service(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     src.secret_vault.unlock_or_setup(source.path(), "source vault password").unwrap();
     service.secret_vault.unlock_or_setup(temp.path(), "destination vault password").unwrap();
     let exported = src.dispatch(ApiEnvelope {
@@ -508,7 +506,7 @@ fn console_backup_export_review_and_import_restore_the_stored_sites() {
     use sshboss_engine::backup_comparison::CategoryChoice;
     let temp = tempfile::tempdir().unwrap();
     let config = temp.path().join("config");
-    let service = CommanderService::new(config.clone(), Arc::new(NativeLocalFs::new()));
+    let service = container_service(config.clone(), Arc::new(NativeLocalFs::new()));
     assert_eq!(service.dispatch(ApiEnvelope { method: "POST".into(), path: "/api/vault/unlock".into(), body: json!({"password": "local vault password"}) }).status, 200);
     let run = |command: &str, password: Option<&str>| {
         let words = CommanderService::console_backup_command(command).expect("a backup command");
@@ -549,7 +547,7 @@ fn console_backup_export_review_and_import_restore_the_stored_sites() {
 #[test]
 fn portable_backup_snapshot_operations_exclude_configuration_writers() {
     let temp = tempfile::tempdir().unwrap();
-    let service = CommanderService::new(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let service = unlocked_service(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     let reader = service.begin_config_activity().unwrap();
     for path in ["/api/backup/portable-export", "/api/backup/review", "/api/backup/commit"] {
         let req = ApiEnvelope { method: "POST".into(), path: path.into(), body: json!({}) };
@@ -562,7 +560,7 @@ fn portable_backup_snapshot_operations_exclude_configuration_writers() {
 #[test]
 fn exclusive_configuration_operation_blocks_sync_dispatch_and_host_access() {
     let temp = tempfile::tempdir().unwrap();
-    let service = CommanderService::new(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let service = unlocked_service(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     let writer = service.config_activity.try_write().unwrap();
     let request = || ApiEnvelope { method: "GET".into(), path: "/api/vault/status".into(), body: json!({}) };
     assert_eq!(service.dispatch(request()).status, 503);
@@ -575,15 +573,15 @@ fn exclusive_configuration_operation_blocks_sync_dispatch_and_host_access() {
 #[test]
 fn configuration_lock_blocks_second_service_until_first_is_dropped() {
     let temp = tempfile::tempdir().unwrap();
-    let first = CommanderService::new(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
-    let second = CommanderService::new(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let first = unlocked_service(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let second = unlocked_service(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     let request = || ApiEnvelope { method: "GET".into(), path: "/api/vault/status".into(), body: json!({}) };
     assert_eq!(first.dispatch(request()).status, 200);
     assert_eq!(second.dispatch(request()).status, 503);
     drop(first);
     // A failed constructor never silently starts accessing the directory.
     assert_eq!(second.dispatch(request()).status, 503);
-    let third = CommanderService::new(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let third = unlocked_service(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     assert_eq!(third.dispatch(request()).status, 200);
     // While `third` holds the lock, explicit retry on `second` still fails closed.
     let retry_req = || ApiEnvelope { method: "POST".into(), path: "/api/vault/retry-lock".into(), body: json!({}) };
@@ -596,28 +594,9 @@ fn configuration_lock_blocks_second_service_until_first_is_dropped() {
 }
 
 #[tokio::test]
-async fn corrupt_recovery_journal_blocks_sync_and_async_routes() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path();
-    let vault = sshboss_platform::password_vault::PasswordSecretVault::new();
-    vault.unlock_or_setup(root, "destination vault password").unwrap();
-    std::fs::write(root.join(".full-restore-journal"), b"damaged ciphertext").unwrap();
-    drop(vault);
-    let service = CommanderService::new(root.to_path_buf(), Arc::new(NativeLocalFs::new()));
-    let request = |method: &str, path: &str, body: Value| ApiEnvelope { method: method.into(), path: path.into(), body };
-    assert_eq!(service.dispatch(request("GET", "/api/preferences", json!({}))).status, 503);
-    assert_eq!(service.dispatch_async(request("POST", "/api/tabs/open", json!({}))).await.status, 503);
-    let unlock = service.dispatch(request("POST", "/api/vault/unlock", json!({"password":"destination vault password"})));
-    assert_eq!(unlock.status, 503);
-    assert!(root.join(".full-restore-journal").exists());
-    assert_eq!(service.dispatch(request("GET", "/api/vault/status", json!({}))).payload["vault"], "locked");
-    assert_eq!(service.dispatch(request("GET", "/api/preferences", json!({}))).status, 503);
-}
-
-#[tokio::test]
 async fn unsupported_operations_never_report_success_or_write_files() {
     let temp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     // Every endpoint the page offers is implemented now. With no
     // connected tab each must still refuse instead of pretending.
     for path in [
@@ -640,7 +619,7 @@ async fn unsupported_operations_never_report_success_or_write_files() {
 fn desktop_spawn_permission_is_off_until_the_host_grants_it() {
     let root = std::env::temp_dir().join(format!("sshboss-desktop-spawn-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    let svc = CommanderService::new(root.clone(), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(root.clone(), Arc::new(NativeLocalFs::new()));
     assert!(!svc.desktop_spawn_allowed(), "default must not spawn editors");
     let svc = svc.with_desktop_spawn(true);
     assert!(svc.desktop_spawn_allowed());
@@ -654,7 +633,7 @@ async fn workspace_round_trip_and_unavailable_actions_fail_closed() {
     let left = tmp.join("left"); let right = tmp.join("right");
     std::fs::create_dir_all(&left).unwrap(); std::fs::create_dir_all(&right).unwrap();
     let root = tmp.join("config");
-    let svc = CommanderService::new(root.clone(), Arc::new(NativeLocalFs::new()));
+    let svc = container_service(root.clone(), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
     let request = |method: &str, path: &str, body: Value| ApiEnvelope { method: method.into(), path: path.into(), body };
     let first = svc.dispatch_async(request("POST", "/api/tabs/local", json!({"local_dir": left, "other_local_dir": right}))).await;
@@ -725,7 +704,7 @@ async fn the_custom_command_run_button_answers_for_each_selected_file() {
     // Both selections run in the local pane, so both names have to exist
     // there for their runs to succeed.
     std::fs::write(left.join("b.txt"), b"two").unwrap();
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
 
     let run = |tab: u64, name: &str, files: Value, pane: &str| ApiEnvelope {
         method: "POST".into(),
@@ -833,10 +812,10 @@ async fn transfer_presets_fail_closed_on_corrupt_store_and_missing_site_preset()
     let right = tmp.path().join("right");
     for dir in [&cfg, &left, &right] { std::fs::create_dir_all(dir).unwrap(); }
     std::fs::write(left.join("data.txt"), b"content").unwrap();
-    let preset_path = cfg.join("transfer-presets.ini");
     let bad = b"[broken\nmask = *.txt\n";
-    std::fs::write(&preset_path, bad).unwrap();
-    let svc = CommanderService::new(cfg.clone(), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(cfg.clone(), Arc::new(NativeLocalFs::new()));
+    let stored = || svc.secret_vault.read_protected(&cfg, "transfer-presets").unwrap().unwrap();
+    svc.secret_vault.write_protected(&cfg, "transfer-presets", bad).unwrap();
     let id = svc.create_local_tab(left.to_string_lossy().into_owned(), right.to_string_lossy().into_owned()).payload["tab"]["id"].as_u64().unwrap();
     let request = |preset: &str| ApiEnvelope { method: "POST".into(), path: "/api/transfer/upload".into(), body: json!({"tab": id, "local_dir": left, "remote_dir": right, "names": ["data.txt"], "preset": preset}) };
     for preset in ["", "auto", "missing"] {
@@ -845,9 +824,9 @@ async fn transfer_presets_fail_closed_on_corrupt_store_and_missing_site_preset()
         assert!(result.payload["error"].as_str().unwrap().contains("Cannot load transfer presets"));
         assert!(svc.queue.snapshot().0.is_empty());
         assert!(!right.join("data.txt").exists());
-        assert_eq!(std::fs::read(&preset_path).unwrap(), bad);
+        assert_eq!(*stored(), bad);
     }
-    std::fs::remove_file(&preset_path).unwrap();
+    svc.secret_vault.write_protected(&cfg, "transfer-presets", b"").unwrap();
     {
         let mut state = svc.state.lock().unwrap();
         let mut spec = sshboss_engine::url_and_raw::ParsedSiteSpec::default();
@@ -860,12 +839,12 @@ async fn transfer_presets_fail_closed_on_corrupt_store_and_missing_site_preset()
     assert!(svc.queue.snapshot().0.is_empty());
     assert!(!right.join("data.txt").exists());
     // Explicit per-transfer opt-out is honored even with a damaged store.
-    std::fs::write(&preset_path, bad).unwrap();
+    svc.secret_vault.write_protected(&cfg, "transfer-presets", bad).unwrap();
     let approved = svc.dispatch_async(request("off")).await;
     assert_eq!(approved.status, 200, "{}", approved.payload);
     wait_for_task(&svc, "Completed").await;
     assert_eq!(std::fs::read(right.join("data.txt")).unwrap(), b"content");
-    assert_eq!(std::fs::read(&preset_path).unwrap(), bad);
+    assert_eq!(*stored(), bad);
 }
 
 #[tokio::test]
@@ -877,7 +856,7 @@ async fn selected_transfer_preset_filters_queued_files() {
     for dir in [&cfg, &left, &right] { std::fs::create_dir_all(dir).unwrap(); }
     std::fs::write(left.join("allowed.txt"), b"allowed").unwrap();
     std::fs::write(left.join("excluded.bin"), b"excluded").unwrap();
-    let svc = CommanderService::new(cfg, Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(cfg, Arc::new(NativeLocalFs::new()));
     let saved = svc.dispatch(ApiEnvelope { method: "POST".into(), path: "/api/presets/save".into(), body: json!({"name": "text-only", "mask": "*.txt"}) });
     assert_eq!(saved.status, 200, "{}", saved.payload);
     let id = svc.create_local_tab(left.to_string_lossy().into_owned(), right.to_string_lossy().into_owned()).payload["tab"]["id"].as_u64().unwrap();
@@ -926,7 +905,7 @@ async fn automatic_transfer_presets_match_each_file_and_session() {
     std::fs::create_dir_all(&dst).unwrap();
     std::fs::write(src.join("a.txt"), b"text").unwrap();
     std::fs::write(src.join("b.bin"), b"binary").unwrap();
-    let svc = CommanderService::new(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
     for preset in [
         json!({"name":"wrong-host", "host":"other.example", "mask":"*.txt", "permissions":"0700"}),
         json!({"name":"text", "host":"prod.example", "mask":"*.txt", "permissions":"0600"}),
@@ -998,7 +977,7 @@ async fn pending_conflict_decisions_are_operation_scoped() {
     std::fs::write(left.join("a.txt"), b"new a").unwrap();
     std::fs::write(left.join("b.txt"), b"new b").unwrap();
     std::fs::write(right.join("a.txt"), b"old a").unwrap();
-    let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     let open = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/tabs/open".into(), body: json!({"session": {"protocol": "local", "local_dir": left, "other_local_dir": right}}) }).await;
     assert_eq!(open.status, 200, "{}", open.payload);
     let id = open.payload["tab"]["id"].as_u64().unwrap();
@@ -1080,7 +1059,7 @@ async fn approved_overwrite_revalidates_destination_at_execution() {
     std::fs::create_dir_all(&right).unwrap();
     std::fs::write(left.join("a.txt"), b"new a").unwrap();
     std::fs::write(right.join("a.txt"), b"old a").unwrap();
-    let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     let open = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/tabs/open".into(), body: json!({"session": {"protocol": "local", "local_dir": left, "other_local_dir": right}}) }).await;
     assert_eq!(open.status, 200, "{}", open.payload);
     let id = open.payload["tab"]["id"].as_u64().unwrap();
@@ -1108,7 +1087,7 @@ async fn approved_overwrite_revalidates_destination_at_execution() {
 #[tokio::test]
 async fn an_automation_envelope_reaches_a_route_that_needs_a_session() {
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = container_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
     let session = Arc::new(MockSession::new());
     session.add_file("/session.txt", b"read through the channel");
@@ -1145,7 +1124,7 @@ async fn the_channel_carries_a_session_round_trip() {
     let tmp = tempfile::tempdir().unwrap();
     let local = tmp.path().join("local");
     std::fs::create_dir_all(&local).unwrap();
-    let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = container_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
     let session = Arc::new(MockSession::new());
     session.add_file("/channel.txt", b"carried by the channel");
@@ -1215,7 +1194,7 @@ async fn queue_priority_reorders_queued_tasks_and_refuses_the_rest() {
     for name in ["one.txt", "two.txt", "three.txt"] {
         std::fs::write(left.join(name), b"queued").unwrap();
     }
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let open = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/tabs/open".into(), body: json!({"session": {"protocol": "local", "local_dir": left, "other_local_dir": right}}) }).await;
     assert_eq!(open.status, 200, "{}", open.payload);
     let id = open.payload["tab"]["id"].as_u64().unwrap();
@@ -1308,7 +1287,7 @@ async fn tabs_close_does_not_wait_for_a_parked_dial() {
     let _ = std::fs::remove_dir_all(&tmp);
     let local = tmp.join("local");
     std::fs::create_dir_all(&local).unwrap();
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     let dialing = svc.clone();
     // Long enough that a close which queues behind this dial cannot pass for
@@ -1388,7 +1367,7 @@ async fn a_refused_close_leaves_the_dial_running() {
     std::fs::create_dir_all(&local).unwrap();
     let staged = tmp.join("staged");
     std::fs::create_dir_all(&staged).unwrap();
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let dialing = svc.clone();
     // Three seconds, because this case judges what the dial reports at the end
     // of its own wait: the point is that it reports its timeout rather than a
@@ -1506,7 +1485,7 @@ async fn a_close_refused_for_the_configuration_still_cancels_the_dial() {
     let _ = std::fs::remove_dir_all(&tmp);
     let local = tmp.join("local");
     std::fs::create_dir_all(&local).unwrap();
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let dialing = svc.clone();
     let opened = tokio::spawn(async move {
         dialing.dispatch_async(ApiEnvelope {
@@ -1524,9 +1503,10 @@ async fn a_close_refused_for_the_configuration_still_cancels_the_dial() {
         tokio::time::sleep(std::time::Duration::from_millis(1)).await;
     }
     let id = reserved.expect("the dial never reserved its tab");
-    // Set after the dial is parked, because the gate refuses dispatches rather
-    // than dials, and it is the close that has to meet it.
-    svc.recovery_gate.store(true, std::sync::atomic::Ordering::Release);
+    // Taken after the dial is parked, because a missing configuration lock
+    // refuses dispatches rather than dials, and it is the close that has to
+    // meet it.
+    let config_lock = std::mem::replace(&mut *svc.config_lock.lock().unwrap(), Err("not available".into()));
     let started = std::time::Instant::now();
     let refused = svc.dispatch_async(ApiEnvelope {
         method: "POST".into(),
@@ -1539,7 +1519,7 @@ async fn a_close_refused_for_the_configuration_still_cancels_the_dial() {
     // prompt even though the dial it cancelled had fifteen seconds left to run.
     assert!(waited < std::time::Duration::from_secs(5),
         "the close waited {waited:?} for a dial whose own timeout is 15 seconds");
-    svc.recovery_gate.store(false, std::sync::atomic::Ordering::Release);
+    *svc.config_lock.lock().unwrap() = config_lock;
     // The close never ran, but the dial it signalled on the way in did stop,
     // and says so rather than reporting its timeout.
     let response = opened.await.unwrap();
@@ -1556,7 +1536,7 @@ async fn a_close_refused_for_the_configuration_still_cancels_the_dial() {
 #[test]
 fn copied_session_preserves_secrets_and_blocks_tunnel_key_deletion() {
     let tmp = tempfile::tempdir().unwrap();
-    let service = CommanderService::new(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let service = container_service(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&service);
     let imported = service.dispatch(ApiEnvelope { method: "POST".into(), path: "/api/vault/keys/import".into(), body: json!({"private_key":"fixture"}) });
     let reference = imported.payload["reference"].as_str().unwrap();
@@ -1584,22 +1564,20 @@ fn copied_session_preserves_secrets_and_blocks_tunnel_key_deletion() {
 fn sessions_save_round_trip_stores_and_reports_the_key_password() {
     let tmp = std::env::temp_dir().join(format!("sshboss-svc-keypass-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
-    let svc = CommanderService::new(tmp.clone(), Arc::new(NativeLocalFs::new()));
+    let svc = container_service(tmp.clone(), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
     let request = |method: &str, path: &str, body: Value| ApiEnvelope { method: method.into(), path: path.into(), body };
     let key_file = tmp.join("id_ed25519");
     std::fs::write(&key_file, b"-----BEGIN OPENSSH PRIVATE KEY-----\nnot-a-real-key\n-----END OPENSSH PRIVATE KEY-----\n").unwrap();
     let key_path = key_file.to_string_lossy().to_string();
 
-    // Saving a site with both passwords: both land in sessions.ini encrypted,
+    // Saving a site with both passwords: both are stored encrypted,
     // never in the list payload, and both are reported as stored.
     let save = svc.dispatch(request("POST", "/api/sessions/save", json!({"name": "keypass/test", "session": {"protocol": "sftp", "host": "10.0.0.9", "username": "deploy", "password": "user-secret-pw", "keyfile": key_path, "key_passphrase": "key-secret-pass"}})));
     assert_eq!(save.status, 200, "{}", save.payload);
-    let ini = std::fs::read_to_string(tmp.join("sessions.ini")).unwrap();
-    assert!(ini.starts_with("SSHBOSS-SESSION-VAULT-1$"));
-    let decrypted = SessionStore::read_ini_text(&tmp, svc.secret_vault.as_ref()).unwrap().unwrap();
-    assert!(decrypted.contains("password=sshboss1$"));
-    assert!(decrypted.contains("key_passphrase=sshboss1$"));
+    let ini = svc.secret_vault.read_session_ini(&tmp).unwrap();
+    assert!(ini.contains("password=sshboss1$"));
+    assert!(ini.contains("key_passphrase=sshboss1$"));
     assert!(!ini.contains("user-secret-pw"));
     assert!(!ini.contains("key-secret-pass"));
     let list = svc.dispatch(request("GET", "/api/sessions", json!({})));
@@ -1646,7 +1624,7 @@ fn a_native_window_drop_names_paths_and_the_backend_reads_them() {
     let outside = tmp.join("outside");
     std::fs::create_dir_all(&local).unwrap();
     std::fs::create_dir_all(&outside).unwrap();
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let drop_local = |body: Value| {
         svc.dispatch(ApiEnvelope {
             method: "POST".to_string(),
@@ -1777,7 +1755,7 @@ async fn desktop_drops_are_saved_by_the_same_endpoint_in_every_app() {
     let _ = std::fs::remove_dir_all(&tmp);
     let local = tmp.join("local");
     std::fs::create_dir_all(&local).unwrap();
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
 
     let saved = svc.dispatch(ApiEnvelope {
         method: "POST".to_string(),
@@ -1840,7 +1818,7 @@ async fn desktop_drops_are_saved_by_the_same_endpoint_in_every_app() {
 #[tokio::test]
 async fn the_console_refuses_an_empty_or_multi_line_command() {
     let temp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     let request = |body: Value| ApiEnvelope {
         method: "POST".into(), path: "/api/command/exec".into(), body,
     };
@@ -1863,7 +1841,7 @@ async fn the_console_refuses_an_empty_or_multi_line_command() {
 #[tokio::test]
 async fn a_console_command_without_a_session_refuses_the_remote_side() {
     let temp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     let reply = svc.dispatch_async(ApiEnvelope {
         method: "POST".into(), path: "/api/command/exec".into(),
         body: json!({"command": "ls", "tab": 0}),
@@ -1896,7 +1874,7 @@ async fn queue_transfer_honors_explicit_permissions_and_preserve_time_dirs() {
     )
     .unwrap();
 
-    let svc = CommanderService::new(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     let opened = svc.dispatch(ApiEnvelope {
         method: "POST".into(),
         path: "/api/tabs/local".into(),
@@ -1974,7 +1952,7 @@ async fn queue_transfer_honors_explicit_permissions_and_preserve_time_dirs() {
 #[test]
 fn preferences_keep_the_permission_mode_and_the_directory_timestamps() {
     let temp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(temp.path().join("cfg"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(temp.path().join("cfg"), Arc::new(NativeLocalFs::new()));
     let mut prefs = svc
         .dispatch(ApiEnvelope {
             method: "GET".into(),
@@ -2003,7 +1981,7 @@ fn preferences_keep_the_permission_mode_and_the_directory_timestamps() {
     assert_eq!(read.payload["preferences"]["preset"], "off");
     assert_eq!(read.payload["preferences"]["preserve_time_dirs"], true);
     drop(svc);
-    let reopened = CommanderService::new(temp.path().join("cfg"), Arc::new(NativeLocalFs::new()));
+    let reopened = unlocked_service(temp.path().join("cfg"), Arc::new(NativeLocalFs::new()));
     assert_eq!(reopened.handle_get_preferences().payload["preferences"]["preset"], "off");
     assert_eq!(reopened.handle_get_preferences().payload["preferences"]["preset_overrides"], json!(["transfer", "preserve_time"]));
     let mut old_client = reopened.handle_get_preferences().payload["preferences"].clone();
@@ -2017,7 +1995,7 @@ fn preferences_keep_the_permission_mode_and_the_directory_timestamps() {
 #[tokio::test]
 async fn copyid_and_keep_up_to_date_refuse_without_a_connection() {
     let temp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     for (path, body) in [
         ("/api/session/copyid", json!({"tab": 0, "keyfile": ""})),
         ("/api/session/copyid", json!({"tab": 99, "keyfile": "id_ed25519.pub"})),
@@ -2130,7 +2108,7 @@ fn a_keep_up_to_date_interval_is_seconds_clamped_to_milliseconds() {
 #[tokio::test]
 async fn a_rename_whose_destination_cannot_be_checked_is_refused_rather_than_replacing() {
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     let session = Arc::new(MockSession::new());
     // SFTP rather than the mock's default WebDAV: WebDAV renames go through a
     // conditional move with a strong ETag, and this is the path that has only
@@ -2171,7 +2149,7 @@ async fn a_rename_whose_destination_cannot_be_checked_is_refused_rather_than_rep
 #[tokio::test]
 async fn editor_conditional_versions_refuse_stale_recreated_weak_and_unsupported_replacements() {
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     let session = Arc::new(MockSession::new());
     session.add_file("/edit.txt", b"original");
     let id = insert_remote_tab(&svc, session.clone(), &tmp.path().to_string_lossy());
@@ -2230,7 +2208,7 @@ async fn editor_conditional_versions_refuse_stale_recreated_weak_and_unsupported
 #[tokio::test]
 async fn editor_create_only_refuses_racing_destination_and_deleted_original() {
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     let session = Arc::new(MockSession::new());
     session.set_scheme(ProtocolScheme::Sftp);
     let id = insert_remote_tab(&svc, session.clone(), &tmp.path().to_string_lossy());
@@ -2266,7 +2244,7 @@ fn unqueued_drop_cleanup_failure_suppresses_retry_prompts_and_preserves_original
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_queue_cancel_retry_and_clear_do_not_requeue_cleaned_staging() {
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     svc.queue.pause();
     for n in 0..40 {
         let batch = tmp.path().join(format!("drop-race-{n}"));
@@ -2298,7 +2276,7 @@ async fn concurrent_queue_cancel_retry_and_clear_do_not_requeue_cleaned_staging(
 #[tokio::test]
 async fn queue_completed_upload_cleanup_failure_is_not_transfer_failure_or_retryable() {
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     let session = Arc::new(MockSession::new());
     let batch = tmp.path().join("drop-completed");
     let saved = tmp.path().join("saved-batch");
@@ -2327,7 +2305,7 @@ async fn queue_completed_upload_cleanup_failure_is_not_transfer_failure_or_retry
 #[tokio::test]
 async fn queue_failed_upload_keeps_staging_until_explicit_retry_or_clear() {
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     let session = Arc::new(MockSession::new());
     session.add_file("/item", b"other owner");
     let batch = tmp.path().join("drop-failed");
@@ -2372,7 +2350,7 @@ async fn queue_failed_upload_keeps_staging_until_explicit_retry_or_clear() {
 #[tokio::test]
 async fn queue_cancel_cleanup_failure_remains_visible_and_cannot_retry_partial_stage() {
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     let session = Arc::new(MockSession::new());
     svc.queue.pause();
     let blocker = tmp.path().join("blocker");
@@ -2408,7 +2386,7 @@ async fn queue_cancel_cleanup_failure_remains_visible_and_cannot_retry_partial_s
 #[test]
 fn a_tab_is_disconnected_when_its_connection_ends() {
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     let session = Arc::new(MockSession::new());
     let id = insert_remote_tab(&svc, session.clone(), "/");
     let get = |path: &str| {
@@ -2458,7 +2436,7 @@ fn a_tab_is_disconnected_when_its_connection_ends() {
 #[tokio::test]
 async fn any_request_reports_a_connection_that_ended() {
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     let session = Arc::new(MockSession::new());
     session.add_file("/one.txt", b"one");
     let id = insert_remote_tab(&svc, session.clone(), "/");
@@ -2494,7 +2472,7 @@ async fn any_request_reports_a_connection_that_ended() {
 #[tokio::test]
 async fn remote_share_stages_the_selected_tab_and_rejects_unsafe_sources() {
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     let session = Arc::new(MockSession::new());
     session.add_file("/one.txt", b"one");
     session.add_file("/two.txt", b"two");
@@ -2522,7 +2500,7 @@ async fn remote_share_stages_the_selected_tab_and_rejects_unsafe_sources() {
 #[tokio::test]
 async fn mosh_install_script_check_and_session_settings_round_trip() {
     let temp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let svc = container_service(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
 
     let script_reply = svc.dispatch(ApiEnvelope {
@@ -2604,7 +2582,7 @@ async fn mosh_install_script_check_and_session_settings_round_trip() {
 async fn customizable_install_scripts_persist_reset_and_execute_edited_script() {
     let temp = tempfile::tempdir().unwrap();
     let cfg_dir = temp.path().to_path_buf();
-    let svc = CommanderService::new(cfg_dir.clone(), Arc::new(NativeLocalFs::new()));
+    let svc = container_service(cfg_dir.clone(), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
 
     // 1. Default Mosh & Desktop install scripts report is_custom = false.
@@ -2761,7 +2739,7 @@ async fn customizable_install_scripts_persist_reset_and_execute_edited_script() 
 
     // 6. Reset restores the shipped built-in script and reloads cleanly across restarts.
     drop(svc);
-    let svc2 = CommanderService::new(cfg_dir, Arc::new(NativeLocalFs::new()));
+    let svc2 = container_service(cfg_dir, Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc2);
     let persisted_mosh = svc2.dispatch(ApiEnvelope {
         method: "GET".into(),
@@ -2793,7 +2771,7 @@ async fn customizable_install_scripts_persist_reset_and_execute_edited_script() 
 #[test]
 fn a_queue_record_that_cannot_be_written_reaches_the_same_user_log() {
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     let request = |method: &str, path: &str| ApiEnvelope { method: method.into(), path: path.into(), body: json!({}) };
     std::fs::write(tmp.path().join("blocker"), b"not a directory").unwrap();
     let broken = tmp.path().join("blocker").join("actions.xml");
@@ -2825,7 +2803,7 @@ fn a_queue_record_that_cannot_be_written_reaches_the_same_user_log() {
 fn attributes_that_could_not_be_applied_are_reported_once_with_a_count() {
     let _global_report_scope = GlobalReportTestScope::acquire();
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     let request = |method: &str, path: &str, body: Value| ApiEnvelope { method: method.into(), path: path.into(), body };
     let marker = "sshboss-attribute-report-marker";
     let reports = || {
@@ -2872,67 +2850,11 @@ fn attributes_that_could_not_be_applied_are_reported_once_with_a_count() {
     assert_eq!(reports().len(), 1, "{:?}", reports());
 }
 
-/// A record kept for a later resume is not the transfer it belongs to, so the
-/// report says the transfer arrived, names what the record was for, and counts
-/// what it bounded - one line per batch, not one per checkpoint.
-#[test]
-fn a_resume_record_that_could_not_be_kept_is_reported_once_with_a_count() {
-    let _global_report_scope = GlobalReportTestScope::acquire();
-    let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
-    let request = |method: &str, path: &str, body: Value| ApiEnvelope { method: method.into(), path: path.into(), body };
-    let marker = "sshboss-lost-record-marker";
-    let reports = || {
-        svc.dispatch(request("GET", "/api/logs", json!({}))).payload["logs"]
-            .as_array().cloned().unwrap_or_default()
-            .into_iter()
-            .filter(|entry| entry["text"].as_str().is_some_and(|text| text.contains(marker)))
-            .collect::<Vec<Value>>()
-    };
-    // Drained first so this case's own batch is what the report names: the slot
-    // is process-wide and the service's cases run in parallel.
-    let _ = sshboss_platform::terminal::take_lost_records();
-    let sidecar = tmp.path().join(marker).join("s3_multipart_resume.json");
-    sshboss_platform::terminal::note_lost_record(
-        &sidecar,
-        "S3 multipart resume",
-        "Read-only file system (os error 30)",
-    );
-    for index in 0..6 {
-        sshboss_platform::terminal::note_lost_record(
-            &tmp.path().join(marker).join(format!("part-{index}.json")),
-            "S3 multipart resume",
-            "No space left on device (os error 28)",
-        );
-    }
-    // Any call at all drains it, so a page that is polling anything says it.
-    assert_eq!(svc.dispatch(request("GET", "/api/status", json!({}))).status, 200);
-    let reported = reports();
-    assert_eq!(reported.len(), 1, "{reported:?}");
-    assert!(reported[0]["level"] == json!("error"), "{reported:?}");
-    let text = reported[0]["text"].as_str().unwrap_or_default();
-    assert!(text.contains("s3_multipart_resume.json"), "{text}");
-    assert!(text.contains("S3 multipart resume"), "{text}");
-    assert!(text.contains("Read-only file system"), "{text}");
-    // Named examples are bounded and the rest are counted.
-    assert!(text.contains("more"), "{text}");
-    assert!(!text.contains("part-5"), "{text}");
-    // The transfer is not called a failure: its bytes arrived, and saying
-    // otherwise would send the user to fetch an object that is there.
-    assert!(text.contains("not being reported as failures"), "{text}");
-    // What the loss costs is the reason to say anything at all.
-    assert!(text.contains("resumed or aborted"), "{text}");
-    // One line per batch, not one per call the page makes.
-    assert_eq!(svc.dispatch(request("GET", "/api/status", json!({}))).status, 200);
-    assert_eq!(svc.dispatch(request("GET", "/api/transfers", json!({}))).status, 200);
-    assert_eq!(reports().len(), 1, "{:?}", reports());
-}
-
 #[test]
 fn a_leftover_decrypted_key_is_reported_once_in_the_user_log() {
     let _global_report_scope = GlobalReportTestScope::acquire();
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     let request = |method: &str, path: &str, body: Value| ApiEnvelope { method: method.into(), path: path.into(), body };
     let leftover = tmp.path().join("credential-stage").join("stage-0f").join("savedkey-9a.key");
     let named = leftover.display().to_string();
@@ -2970,7 +2892,7 @@ fn a_leftover_decrypted_key_is_reported_once_in_the_user_log() {
 fn key_metadata_that_could_not_be_recorded_is_reported_once_by_the_next_call() {
     let _global_report_scope = GlobalReportTestScope::acquire();
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     let request = |method: &str, path: &str, body: Value| ApiEnvelope { method: method.into(), path: path.into(), body };
     let marker = "sshboss-key-metadata-marker";
     let reports = || {
@@ -3011,7 +2933,7 @@ fn key_metadata_that_could_not_be_recorded_is_reported_once_by_the_next_call() {
 #[test]
 fn a_gui_record_that_cannot_be_written_is_reported_once_to_the_user_log() {
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     let request = |method: &str, path: &str, body: Value| ApiEnvelope { method: method.into(), path: path.into(), body };
     // A log path under a regular file cannot be created, so every record is
     // dropped. The operation still succeeds; the dropping must not be quiet.
@@ -3041,7 +2963,7 @@ fn a_gui_record_that_cannot_be_written_is_reported_once_to_the_user_log() {
 #[test]
 fn xml_log_preview_reads_only_bounded_tail() {
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     let path = tmp.path().join("session-actions.xml");
     let bytes = vec![b'x'; 600_000];
     std::fs::write(path, &bytes).unwrap();
@@ -3059,7 +2981,7 @@ async fn upload_resume_contract_refuses_all_protocol_families_without_mutation()
     std::fs::create_dir(&local).unwrap();
     let source = local.join("source.txt");
     std::fs::write(&source, b"unchanged source").unwrap();
-    let svc = CommanderService::new(tmp.path().join("cfg"), Arc::new(NativeLocalFs::new()));
+    let svc = container_service(tmp.path().join("cfg"), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
     let session = Arc::new(MockSession::new());
     let partial = sshboss_engine::transfer::remote_stage_path("/source.txt", None).unwrap();
@@ -3101,7 +3023,7 @@ async fn resume_contract_requires_binary_mode_before_queueing_downloads() {
     std::fs::create_dir(&local).unwrap();
     let checkpoint = local.join("source.txt");
     std::fs::write(&checkpoint, b"saved prefix").unwrap();
-    let svc = CommanderService::new(tmp.path().join("cfg"), Arc::new(NativeLocalFs::new()));
+    let svc = container_service(tmp.path().join("cfg"), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
     let session = Arc::new(MockSession::new());
     session.add_file("/source.txt", b"saved prefix and remainder");
@@ -3145,7 +3067,7 @@ async fn granted_folder_move_upload_api_refuses_before_queueing() {
         assert_eq!(bridge.bytes_of("source.txt").unwrap(), b"source");
     }
 
-    let svc = CommanderService::new(tmp.path().join("cfg"), Arc::new(NativeLocalFs::with_saf(bridge.clone())));
+    let svc = unlocked_service(tmp.path().join("cfg"), Arc::new(NativeLocalFs::with_saf(bridge.clone())));
     let session = Arc::new(MockSession::new());
     let tab = insert_remote_tab(&svc, session.clone(), SAF_GRANTED_DIR);
     for scheme in [ProtocolScheme::Dav, ProtocolScheme::S3, ProtocolScheme::Sftp,
@@ -3174,7 +3096,7 @@ async fn provider_move_worker_guards_refuse_direct_jobs_without_deletion() {
     let native = tmp.path().join("native.txt");
     std::fs::write(&native, b"native source").unwrap();
     let bridge = Arc::new(MockBridge::with_file("source.txt", b"provider source"));
-    let svc = CommanderService::new(tmp.path().join("cfg"), Arc::new(NativeLocalFs::with_saf(bridge.clone())));
+    let svc = unlocked_service(tmp.path().join("cfg"), Arc::new(NativeLocalFs::with_saf(bridge.clone())));
     let session = Arc::new(MockSession::new());
     session.add_file("/remote.txt", b"remote source");
     let grant_source = PathBuf::from(MockBridge::doc_uri("source.txt"));
@@ -3209,7 +3131,7 @@ async fn provider_move_worker_guards_refuse_direct_jobs_without_deletion() {
 #[tokio::test]
 async fn granted_folder_move_upload_refuses_before_remote_publication() {
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().join("cfg"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().join("cfg"), Arc::new(NativeLocalFs::new()));
     let session = Arc::new(MockSession::new());
     let id = svc.queue.enqueue(None, "upload", "move".into(),
         "content://fixture/tree/file".into(), "/file".into(), 1, false,
@@ -3234,7 +3156,7 @@ async fn move_upload_keeps_a_source_changed_during_publication() {
     let tmp = tempfile::tempdir().unwrap();
     let source = tmp.path().join("source.txt");
     std::fs::write(&source, b"original").unwrap();
-    let svc = CommanderService::new(tmp.path().join("cfg"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().join("cfg"), Arc::new(NativeLocalFs::new()));
     let session = Arc::new(MockSession::new());
     *session.mutate_local_after_upload.lock().unwrap() = Some(source.clone());
     let id = svc.queue.enqueue(None, "upload", "move".into(),
@@ -3279,7 +3201,7 @@ async fn remote_copy_link_checksum_xml_and_save_permission_preservation() {
     std::fs::create_dir_all(&local_dir).unwrap();
     std::fs::create_dir_all(&cfg_dir).unwrap();
 
-    let svc = CommanderService::new(cfg_dir.clone(), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(cfg_dir.clone(), Arc::new(NativeLocalFs::new()));
     let mut prefs = svc
         .dispatch(ApiEnvelope { method: "GET".into(), path: "/api/preferences".into(), body: json!({}) })
         .payload["preferences"]
@@ -3416,7 +3338,7 @@ async fn recursive_chmod_dir_size_selective_sync_and_keepuptodate_options_work()
     std::fs::write(local_root.join("tree/a.txt"), b"hello").unwrap();
     std::fs::write(local_root.join("tree/sub/b.txt"), b"world!!").unwrap();
 
-    let svc = CommanderService::new(cfg_dir, Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(cfg_dir, Arc::new(NativeLocalFs::new()));
     let session = Arc::new(MockSession::new());
     session.add_dir("/remote_tree");
     session.add_dir("/remote_tree/nested");
@@ -3552,7 +3474,7 @@ async fn recursive_chmod_dir_size_selective_sync_and_keepuptodate_options_work()
 #[tokio::test]
 async fn commander_logic_endpoints_round_trip() {
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().join("cfg"), Arc::new(NativeLocalFs::new()));
+    let svc = container_service(tmp.path().join("cfg"), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
 
     let cmp = svc.dispatch(ApiEnvelope {

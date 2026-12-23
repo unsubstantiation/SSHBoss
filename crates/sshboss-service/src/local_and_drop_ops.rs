@@ -1165,7 +1165,6 @@ impl CommanderService {
                 "success": true,
                 "presets": presets,
                 "matched": matched,
-                "file": sshboss_engine::presets::TransferPresetStore::presets_path(&cfg).to_string_lossy(),
             }),
         }
     }
@@ -1757,35 +1756,24 @@ impl CommanderService {
         ApiReply { status: 200, payload: json!({"success": true}) }
     }
     pub(crate) fn cleanup_locations(&self, cfg: &Path) -> Result<Vec<Value>, String> {
-        let mut locations = ops::list_cleanup_locations(cfg);
-        if self.secret_vault.supports_session_material_transactions() {
-            let entries = self.secret_vault.container_cleanup_catalog(cfg).map_err(|e| e.to_string())?
-                .ok_or("Container cleanup is unavailable")?;
-            // Deleting the underlying encryption key is not a category of
-            // this container: it would render every remaining record unreadable.
-            locations.retain(|entry| entry["id"].as_str() != Some("passwords"));
-            for location in &mut locations {
-                if let Some(entry) = entries.iter().find(|entry| location["id"].as_str() == Some(entry.id.as_str())) {
-                    location["exists"] = json!(entry.exists);
-                    location["bytes"] = json!(entry.bytes);
-                    location["path"] = json!("Encrypted application container");
-                    let label = match entry.id.as_str() {
-                        "sessions" => "Saved site profiles (managed keys are retained)",
-                        "hostkeys" => "Cached SSH server host keys",
-                        "workspaces" => "Named Commander workspaces",
-                        "bookmarks" => "Directory bookmarks",
-                        "commands" => "Custom Explorer commands",
-                        "preferences" => "Commander preferences",
-                        "presets" => "Transfer settings presets",
-                        "sync_state" => "Two-way synchronization baselines",
-                        "monitor" => "Server monitor settings",
-                        "auto_reconnect" => "Auto-reconnect session state",
-                        _ => return Err("Unexpected container cleanup category".into()),
-                    };
-                    location["label"] = json!(label);
-                }
-            }
+        let mut locations = Vec::new();
+        for entry in self.secret_vault.cleanup_catalog(cfg).map_err(|e| e.to_string())? {
+            let label = match entry.id.as_str() {
+                "sessions" => "Saved site profiles (managed keys are retained)",
+                "hostkeys" => "Cached SSH server host keys",
+                "workspaces" => "Named Commander workspaces",
+                "bookmarks" => "Directory bookmarks",
+                "commands" => "Custom Explorer commands",
+                "preferences" => "Commander preferences",
+                "presets" => "Transfer settings presets",
+                "sync_state" => "Two-way synchronization baselines",
+                "monitor" => "Server monitor settings",
+                "auto_reconnect" => "Auto-reconnect session state",
+                _ => return Err("Unexpected container cleanup category".into()),
+            };
+            locations.push(json!({"id": entry.id, "label": label, "path": VAULT_LOCATION, "exists": entry.exists, "bytes": entry.bytes}));
         }
+        locations.extend(ops::list_cleanup_locations(cfg));
         Ok(locations)
     }
 
@@ -1804,58 +1792,51 @@ impl CommanderService {
         let Some(ids) = raw_ids.iter().map(|value| value.as_str().map(str::to_string)).collect::<Option<Vec<_>>>() else { return api_error(400, "Invalid cleanup selection."); };
         if ids.is_empty() { return api_error(400, "Select at least one item to remove."); }
         let cfg = self.config_root();
-        if self.secret_vault.supports_session_material_transactions() {
-            let _guard = self.session_key_lock.lock().expect("session key lock");
-            let locations = match self.cleanup_locations(&cfg) { Ok(value) => value, Err(error) => return api_error(500, error) };
-            if ids.iter().any(|id| !locations.iter().any(|item| item["id"].as_str() == Some(id))) {
-                return api_error(400, "Unknown or unsupported cleanup target; no items were removed.");
-            }
-            let protected = ids.iter().any(|id| is_container_cleanup_target(id));
-            if protected && ids.iter().any(|id| !is_container_cleanup_target(id)) {
-                return api_error(400, "Clean encrypted settings and temporary files in separate requests; no items were removed.");
-            }
-            if protected {
-                if let Err(error) = self.ensure_full_restore_quiescent() { return api_error(409, error); }
-                let removed = match self.secret_vault.container_cleanup(&cfg, &ids) {
-                    Ok(Some(value)) => value,
-                    Ok(None) => return api_error(500, "Container cleanup is unavailable."),
-                    Err(error) => {
-                        // Publication can have succeeded before a durability error.
-                        // Do not retain cached settings that may now be stale.
-                        let _ = self.secret_vault.lock();
-                        self.queue.set_xml_log_path(None);
-                        let mut state = self.state.lock().expect("state mutex");
-                        state.preferences = UserPreferences::default();
-                        state.auto_retry_at.clear();
-                        state.auto_suspended.clear();
-                        return api_error(500, format!("Container cleanup could not be confirmed: {error}. The vault was locked; unlock it and inspect the settings before retrying."));
-                    },
-                };
-                if ids.iter().any(|id| id == "preferences") {
+        let _guard = self.session_key_lock.lock().expect("session key lock");
+        let locations = match self.cleanup_locations(&cfg) { Ok(value) => value, Err(error) => return api_error(500, error) };
+        if ids.iter().any(|id| !locations.iter().any(|item| item["id"].as_str() == Some(id))) {
+            return api_error(400, "Unknown or unsupported cleanup target; no items were removed.");
+        }
+        let in_vault = |id: &String| locations.iter().any(|item| item["id"].as_str() == Some(id) && item["path"].as_str() == Some(VAULT_LOCATION));
+        let protected = ids.iter().any(in_vault);
+        if protected && !ids.iter().all(in_vault) {
+            return api_error(400, "Clean encrypted settings and temporary files in separate requests; no items were removed.");
+        }
+        if protected {
+            if let Err(error) = self.ensure_full_restore_quiescent() { return api_error(409, error); }
+            let removed = match self.secret_vault.cleanup(&cfg, &ids) {
+                Ok(value) => value,
+                Err(error) => {
+                    // Publication can have succeeded before a durability error.
+                    // Do not retain cached settings that may now be stale.
+                    let _ = self.secret_vault.lock();
                     self.queue.set_xml_log_path(None);
-                    self.state.lock().expect("state mutex").preferences = UserPreferences::default();
-                }
-                if ids.iter().any(|id| id == "auto_reconnect") {
                     let mut state = self.state.lock().expect("state mutex");
+                    state.preferences = UserPreferences::default();
                     state.auto_retry_at.clear();
                     state.auto_suspended.clear();
-                }
-                let removed: Vec<Value> = removed.into_iter().map(|item| {
-                    let label = locations.iter().find(|entry| entry["id"].as_str() == Some(item.id.as_str())).map(|entry| entry["label"].clone()).unwrap_or(Value::Null);
-                    json!({"id": item.id, "label": label, "path": "Encrypted application container", "removed": item.exists, "error": ""})
-                }).collect();
-                let locations = match self.cleanup_locations(&cfg) { Ok(value) => value, Err(error) => return api_error(500, format!("Cleanup completed but its updated catalog could not be read: {error}")) };
-                return ApiReply { status: 200, payload: json!({"success": true, "removed": removed, "locations": locations}) };
+                    return api_error(500, format!("Container cleanup could not be confirmed: {error}. The vault was locked; unlock it and inspect the settings before retrying."));
+                },
+            };
+            if ids.iter().any(|id| id == "preferences") {
+                self.queue.set_xml_log_path(None);
+                self.state.lock().expect("state mutex").preferences = UserPreferences::default();
             }
+            if ids.iter().any(|id| id == "auto_reconnect") {
+                let mut state = self.state.lock().expect("state mutex");
+                state.auto_retry_at.clear();
+                state.auto_suspended.clear();
+            }
+            let removed: Vec<Value> = removed.into_iter().map(|item| {
+                let label = locations.iter().find(|entry| entry["id"].as_str() == Some(item.id.as_str())).map(|entry| entry["label"].clone()).unwrap_or(Value::Null);
+                json!({"id": item.id, "label": label, "path": VAULT_LOCATION, "removed": item.exists, "error": ""})
+            }).collect();
+            let locations = match self.cleanup_locations(&cfg) { Ok(value) => value, Err(error) => return api_error(500, format!("Cleanup completed but its updated catalog could not be read: {error}")) };
+            return ApiReply { status: 200, payload: json!({"success": true, "removed": removed, "locations": locations}) };
         }
         if ids.iter().any(|id| id == "external_edit") {
             let drained: Vec<ExternalEditSession> = self.state.lock().expect("m").external_edits.drain().map(|(_, e)| e).collect();
             for entry in drained { entry.closed.store(true, std::sync::atomic::Ordering::Release); }
-        }
-        if ids.iter().any(|id| id == "auto_reconnect") {
-            let mut g = self.state.lock().expect("m");
-            g.auto_retry_at.clear();
-            g.auto_suspended.clear();
         }
         match ops::execute_cleanup(&cfg, &ids) {
             Ok(removed) => match self.cleanup_locations(&cfg) {
@@ -3239,12 +3220,10 @@ impl CommanderService {
     }
     pub(crate) fn handle_queue_retry(&self, body: Value) -> ApiReply {
         let _guard = self.session_key_lock.lock().expect("session key lock");
-        if self.secret_vault.supports_session_material_transactions() {
-            match self.secret_vault.status(&self.config_root()) {
-                Ok("unlocked") => {},
-                Ok(_) => return api_error(409, "Unlock the vault before retrying queued work."),
-                Err(error) => return api_error(500, error.to_string()),
-            }
+        match self.secret_vault.status(&self.config_root()) {
+            Ok("unlocked") => {},
+            Ok(_) => return api_error(409, "Unlock the vault before retrying queued work."),
+            Err(error) => return api_error(500, error.to_string()),
         }
         let req = parse_api_request::<QueueRetryRequest>(body);
         if req.all {

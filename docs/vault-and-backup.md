@@ -11,11 +11,14 @@ the backup password somewhere else.
 | Platform | Location |
 | --- | --- |
 | Linux, Windows | `sshboss.dat` beside the executable, with a lock file `sshboss.dat.lock` |
-| Android | `sessions.key`, `sessions.ini` and `keys/` in the application's private directory |
+| Android | `sshboss.dat` in the application's private directory, with the same lock file |
 
 The vault holds sites, passwords, private keys, host keys, workspaces, bookmarks,
-presets, custom commands and settings, all encrypted. On Android the labels and
-public halves of stored keys are separate plain files in `keys/`.
+presets, custom commands and settings, all encrypted.
+
+On Android the file also needs a key held by the device's `AndroidKeyStore`. A
+copy does not open on another device, or after the application is uninstalled:
+use a [backup](#backups) to move your data.
 
 - Keep the executable in a writable directory that untrusted users cannot
   change. SSHBoss never changes that directory's permissions; do not run it as
@@ -41,8 +44,8 @@ public halves of stored keys are separate plain files in `keys/`.
 Close every window, then move the executable and `sshboss.dat` together to
 another trusted, writable directory. Check the permissions of the copy.
 
-A copy of `sshboss.dat` is a complete, encrypted backup of the vault. Changing
-the vault password does not change the password of existing copies.
+On Linux and Windows a copy of `sshboss.dat` is a complete, encrypted backup of
+the vault. Changing the vault password does not change the password of existing copies.
 
 ## After a crash or failed save
 
@@ -87,8 +90,10 @@ For developers; `crates/sshboss-platform` is the reference.
   16-byte salt. **Encryption:** AES-256-GCM with a new nonce for each save.
 - **`sshboss.dat`:** a 36-byte header (`SSHBDAT1`, salt, 12-byte nonce), then the
   ciphertext. The header is authenticated and the plaintext limit is 16 MiB.
-- **`sessions.key`:** `SSHBVLT1`, or `SSHBKST1` when also wrapped by
-  `AndroidKeyStore`.
+- **`sshboss.dat` on Android:** `SSHBDEV1`, salt, 2-byte length, a random 32-byte
+  secret wrapped by `AndroidKeyStore`, 12-byte nonce, then the ciphertext. The
+  secret is Argon2id's secret input, and the whole header is authenticated. Each
+  platform refuses the other's format.
 - **Changing parameters** needs a new format version, never an unauthenticated
   fallback.
 - **Writes:** temporary file, flush, atomic replace, directory flush. Files are

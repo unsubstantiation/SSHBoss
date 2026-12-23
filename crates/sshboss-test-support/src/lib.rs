@@ -21,7 +21,7 @@ pub use ftp_server::{FtpServerConfig, FtpTestServer};
 pub use proxy_server::{ProxyKind, ProxyServerConfig, ProxyTestServer};
 pub use s3_server::{S3ServerConfig, S3TestServer};
 pub use sftp_server::{SftpServerConfig, SftpTestServer};
-pub use vault::UnlockedVault;
+pub use vault::{RecordVault, UnlockedVault};
 
 /// Stops a loopback test server: signals its accept loop to end and shuts down
 /// its runtime without waiting. Every in-process test server's `Drop` ends

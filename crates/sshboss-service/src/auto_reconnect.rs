@@ -73,9 +73,9 @@ pub fn save(root: &Path, vault: &dyn SecretVault, intentions: &Intentions) -> Re
 mod tests {
     use super::*;
     #[test]
-    fn container_backend_persists_reconnect_state_without_a_sidecar() {
+    fn the_vault_persists_reconnect_state() {
         use sshboss_engine::container_credentials::ContainerSessionVault;
-        use sshboss_platform::ServiceSecretVault;
+        use sshboss_platform::ServiceSecretVault as _;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("vault.dat");
         let bridge = ContainerSessionVault::new_locked(dir.path(), &path).unwrap();
@@ -87,7 +87,6 @@ mod tests {
         expected.insert("saved".into(), Identity::of(&site));
         save(dir.path(), &bridge, &expected).unwrap();
         assert_eq!(load(dir.path(), &bridge).unwrap(), expected);
-        assert!(!dir.path().join("auto-reconnect.json").exists());
         let disk = std::fs::read(&path).unwrap();
         assert!(!disk.windows(b"private.example".len()).any(|part| part == b"private.example"));
         let wrong_root = tempfile::tempdir().unwrap();
@@ -95,11 +94,10 @@ mod tests {
         bridge.lock().unwrap();
         assert!(load(dir.path(), &bridge).is_err());
         assert!(save(dir.path(), &bridge, &expected).is_err());
-        assert!(!dir.path().join("auto-reconnect.json").exists());
         bridge.unlock_or_setup(dir.path(), "test password").unwrap();
         assert_eq!(load(dir.path(), &bridge).unwrap(), expected);
         // A corrupted record is not silently interpreted as an empty state.
-        bridge.write_protected_file(&dir.path().join("auto-reconnect.json"), "auto-reconnect", b"not-json").unwrap();
+        bridge.write_protected(dir.path(), "auto-reconnect", b"not-json").unwrap();
         assert!(load(dir.path(), &bridge).is_err());
     }
 

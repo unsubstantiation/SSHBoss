@@ -1,4 +1,4 @@
-//! Directory tree comparison, persistent two-way state (`<config_dir>/sync/<hash>.state`),
+//! Directory tree comparison, persistent two-way state in the vault,
 //! conflict resolution (`-conflict=skip|local|remote|newer`), and execution of
 //! `synchronize local|remote|both`.
 
@@ -272,7 +272,7 @@ pub struct SyncStateEntry {
     pub size: u64,
 }
 
-/// Persistent baseline for `synchronize both`, kept at `<config_dir>/sync/<hash>.state`.
+/// Persistent baseline for `synchronize both`, a vault record per target.
 #[derive(Debug, Clone, Default)]
 pub struct SyncState {
     entries: BTreeMap<String, SyncStateEntry>,
@@ -293,11 +293,7 @@ impl SyncState {
         format!("{hash:016x}")
     }
 
-    pub fn state_path(config_dir: &Path, key: &str) -> PathBuf {
-        config_dir
-            .join("sync")
-            .join(format!("{}.state", Self::hash_key(key)))
-    }
+    fn domain(key: &str) -> String { format!("sync:{}", Self::hash_key(key)) }
 
     pub fn lookup(&self, rel_path: &str) -> Option<SyncStateEntry> {
         self.entries.get(rel_path).copied()
@@ -311,20 +307,20 @@ impl SyncState {
         self.entries.remove(rel_path);
     }
 
-    pub fn load(path: &Path, vault: &dyn SecretVault) -> Result<Self, String> {
-        match crate::protected_file::read_private(path, &Self::protected_domain(path)?, vault)? {
+    pub fn load(config_dir: &Path, key: &str, vault: &dyn SecretVault) -> Result<Self, String> {
+        match crate::protected_file::read_store(config_dir, &Self::domain(key), vault)? {
             None => Ok(Self::default()),
-            Some(bytes) => Self::parse(std::str::from_utf8(&bytes).map_err(|e| format!("Invalid synchronization state '{}': {e}", path.display()))?, path),
+            Some(bytes) => Self::parse(std::str::from_utf8(&bytes).map_err(|e| format!("Invalid synchronization state: {e}"))?),
         }
     }
 
-    pub fn save(&self, path: &Path, vault: &dyn SecretVault) -> Result<(), String> {
+    pub fn save(&self, config_dir: &Path, key: &str, vault: &dyn SecretVault) -> Result<(), String> {
         let out = zeroize::Zeroizing::new(self.render());
-        crate::protected_file::write_private(path, &Self::protected_domain(path)?, vault, out.as_bytes())
-            .map_err(|e| format!("Cannot write the synchronization state '{}': {e}", path.display()))
+        crate::protected_file::write_store(config_dir, &Self::domain(key), vault, out.as_bytes())
+            .map_err(|e| format!("Cannot write the synchronization state: {e}"))
     }
 
-    fn parse(text: &str, path: &Path) -> Result<Self, String> {
+    fn parse(text: &str) -> Result<Self, String> {
         let mut state = Self::default();
         for raw in text.lines() {
             let line = raw.trim_end_matches('\r');
@@ -333,10 +329,10 @@ impl SyncState {
             }
             let fields: Vec<&str> = line.split('\t').collect();
             if fields.len() != 4 || fields[0].is_empty() {
-                return Err(format!("Invalid synchronization state '{}': malformed record", path.display()));
+                return Err("Invalid synchronization state: malformed record".into());
             }
             let rel = unescape_state_value(fields[0]);
-            let invalid = || format!("Invalid synchronization state '{}': malformed number", path.display());
+            let invalid = || "Invalid synchronization state: malformed number".to_string();
             let local_time = fields[1].parse::<u64>().map_err(|_| invalid())?;
             let remote_time = fields[2].parse::<u64>().map_err(|_| invalid())?;
             let size = fields[3].parse::<u64>().map_err(|_| invalid())?;
@@ -350,13 +346,6 @@ impl SyncState {
             );
         }
         Ok(state)
-    }
-
-    fn protected_domain(path: &Path) -> Result<String, String> {
-        let hash = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".state"))
-            .filter(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
-            .ok_or("Invalid synchronization state filename")?;
-        Ok(format!("sync:{hash}"))
     }
 
     fn render(&self) -> String {
@@ -1970,13 +1959,11 @@ mod tests {
     fn corrupt_sync_state_is_not_an_empty_baseline() {
         let dir = tempfile::tempdir().unwrap();
         let vault = sshboss_test_support::UnlockedVault;
-        let file = SyncState::state_path(dir.path(), "history");
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        assert!(SyncState::load(&file, &vault).is_ok());
-        std::fs::write(&file, "file\tbad\t10\t20\n").unwrap();
-        assert!(SyncState::load(&file, &vault).is_err());
-        std::fs::write(&file, "truncated\n").unwrap();
-        assert!(SyncState::load(&file, &vault).is_err());
+        assert!(SyncState::load(dir.path(), "history", &vault).is_ok());
+        for corrupt in ["file\tbad\t10\t20\n", "truncated\n"] {
+            crate::protected_file::write_store(dir.path(), &SyncState::domain("history"), &vault, corrupt.as_bytes()).unwrap();
+            assert!(SyncState::load(dir.path(), "history", &vault).is_err());
+        }
     }
 
     #[test]
@@ -1985,7 +1972,6 @@ mod tests {
         assert_eq!(SyncState::hash_key(&key).len(), 16);
         let dir = tempfile::tempdir().unwrap();
         let vault = sshboss_test_support::UnlockedVault;
-        let file = SyncState::state_path(dir.path(), "history");
         let mut st = SyncState::default();
         st.update(
             "dir/a\tb.txt".to_string(),
@@ -1995,8 +1981,8 @@ mod tests {
                 size: 42,
             },
         );
-        st.save(&file, &vault).unwrap();
-        let loaded = SyncState::load(&file, &vault).unwrap();
+        st.save(dir.path(), "history", &vault).unwrap();
+        let loaded = SyncState::load(dir.path(), "history", &vault).unwrap();
         assert_eq!(loaded.lookup("dir/a\tb.txt").unwrap().size, 42);
     }
 }

@@ -21,10 +21,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use sshboss_engine::filemask::mode_from_permissions_str;
-use sshboss_engine::session_store::SessionStore;
 use sshboss_engine::text_mode::EolStyle;
 use sshboss_engine::script::ScriptInterpreter;
 use sshboss_engine::url_and_raw::ParsedSiteSpec;
+use sshboss_platform::SecretVault;
 use sshboss_proto::proxy::{ProxyConfig, ProxyKind};
 use sshboss_proto::sftp::SftpClientSession;
 use sshboss_proto::ssh::SshConnectConfig;
@@ -1606,7 +1606,7 @@ async fn test_open_by_name_resolves_a_stored_site_to_the_mock_server() {
     )
     .await;
     assert!(ok, "the site is stored: {out}");
-    let text = SessionStore::read_ini_text(&config_dir, &UnlockedVault).expect("the store is readable").expect("the store exists").to_string();
+    let text = UnlockedVault.read_session_ini(&config_dir).expect("the store is readable").to_string();
     assert!(!text.contains("correct-horse-battery"), "the password is not stored in the clear: {text}");
 
     let (ok, out) = run_line(&mut interp, &format!("open mock -hostkey={host_sha256}")).await;

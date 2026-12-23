@@ -40,7 +40,7 @@ impl CommanderService {
         let result = (|| -> Result<Value, String> {
             if let Err(error) = self.config_lock.lock().expect("config lock mutex").as_ref() { return Err(error.to_string()); }
             let root = self.config_root();
-            if self.secret_vault.load_master_key(&root).map_err(|e| e.to_string())?.is_none() { return Err("Unlock the local vault before exporting a backup.".into()); }
+            if self.secret_vault.status(&root).map_err(|e| e.to_string())? != "unlocked" { return Err("Unlock the local vault before exporting a backup.".into()); }
             let password = body.get("password").and_then(Value::as_str).unwrap_or("");
             if let Some(value) = body.get("categories") {
                 let categories: std::collections::BTreeSet<String> = value.as_array().ok_or("Backup categories must be a list.")?.iter()
@@ -130,10 +130,6 @@ impl CommanderService {
                 Err(RestoreError::Stale(error)) => return Err(api_error(409, error)),
                 Err(RestoreError::Unconfirmed(error)) => {
                     let _ = self.secret_vault.lock();
-                    if !matches!(sshboss_engine::backup::restore_recovery_required(&root), Ok(false)) {
-                        self.recovery_gate.store(true, std::sync::atomic::Ordering::Release);
-                        return Err(api_error(503, error));
-                    }
                     self.queue.set_xml_log_path(None);
                     self.state.lock().expect("state mutex").preferences = UserPreferences::default();
                     return Err(api_error(500, format!("Restore could not be confirmed: {error}. The vault was locked; unlock and inspect it before retrying.")));
@@ -204,7 +200,7 @@ impl CommanderService {
             let _guard = self.session_key_lock.lock().expect("session key lock");
             if let Err(error) = self.config_lock.lock().expect("config lock mutex").as_ref() { return Err(error.to_string()); }
             let path = PathBuf::from(sshboss_platform::terminal::expand_tilde(file));
-            self.secret_vault.validate_container_export_destination(&path).map_err(|e| e.to_string())?;
+            self.secret_vault.validate_export_destination(&path).map_err(|e| e.to_string())?;
             let bytes = sshboss_engine::backup::export_portable_document(&self.config_root(), self.secret_vault.as_ref(), password, None)?;
             write_exclusive_private_file(&path, &bytes).map_err(|e| format!("Cannot export backup: {e}"))?;
             return Ok(format!("Backup exported to '{file}'."));
@@ -245,7 +241,7 @@ impl CommanderService {
             }
             self.local_fs.write_bytes_atomic(&dest, bytes).map_err(|e| e.to_string())?;
         } else {
-            self.secret_vault.validate_container_export_destination(Path::new(&dest)).map_err(|e| e.to_string())?;
+            self.secret_vault.validate_export_destination(Path::new(&dest)).map_err(|e| e.to_string())?;
             write_exclusive_private_file(Path::new(&dest), bytes).map_err(|e| e.to_string())?;
         }
         Ok(dest)

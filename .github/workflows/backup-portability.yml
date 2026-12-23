@@ -18,8 +18,7 @@ defaults:
 jobs:
   # Each system builds the service's tests once, writes a backup with them, and
   # passes the built tests on, so reading the other system's backup needs no
-  # compiler. The rest of the suite, the journaled key publication case
-  # included, runs in the Debian and Windows workflows.
+  # compiler. The rest of the suite runs in the Debian and Windows workflows.
   export:
     strategy:
       fail-fast: false

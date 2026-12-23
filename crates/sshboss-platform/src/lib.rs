@@ -18,8 +18,8 @@ use zeroize::Zeroizing;
 
 pub mod cli_args;
 pub mod url_registration;
-pub mod password_vault;
 pub mod password_policy;
+pub mod local_blob;
 pub mod container_cipher;
 pub mod container_file;
 pub mod gssapi_sys;
@@ -280,30 +280,9 @@ pub trait LocalFs: Send + Sync {
     }
 }
 
-/// Optional storage override for the decoded session INI. `Unhandled` keeps
-/// the file-based implementation; handled backends must fail closed.
-pub enum SessionIniRead {
-    Unhandled,
-    Missing,
-    Plaintext(Zeroizing<String>),
-}
-
-/// Optional virtual storage for a domain-separated protected file.
-pub enum ProtectedFileRead {
-    Unhandled,
-    Missing,
-    Plaintext(Zeroizing<Vec<u8>>),
-}
-
 /// Material referenced by a saved session and resolved by its vault backend.
 #[derive(Clone, Copy)]
 pub enum VaultMaterialKind { SshPrivate, SshPublic, Tls }
-
-pub enum VaultMaterialRead {
-    Unhandled,
-    Missing,
-    Plaintext(Zeroizing<Vec<u8>>),
-}
 
 /// Public SSH key metadata returned by a vault backend.
 pub struct VaultSshKeyInfo {
@@ -340,107 +319,66 @@ pub struct ContainerCleanupEntry {
     pub bytes: usize,
 }
 
-/// Platform-neutral `sessions.key` master-key vault. The key file itself is an
-/// owner-only private file; secrecy comes from the password wrap (`SSHBVLT1`),
-/// which is the only wrapping on every build.
+fn unavailable<T>() -> Result<T, PlatformError> {
+    Err(PlatformError::SecretVault("This vault does not provide the requested data".into()))
+}
+
+/// Encrypted storage behind the vault password. Everything an implementation
+/// does not provide is refused: there is no second place to look for it.
+///
+/// Every call must authenticate its data, validate the requested location and
+/// fail while the vault is locked; every change is one atomic replacement.
 pub trait SecretVault: Send + Sync {
-    fn load_master_key(&self, config_dir: &Path) -> Result<Option<Zeroizing<[u8; 32]>>, PlatformError>;
-    fn load_or_create_master_key(&self, config_dir: &Path) -> Result<Zeroizing<[u8; 32]>, PlatformError>;
-    /// Backends may store session INI in an authenticated container instead of
-    /// `sessions.ini`. A handled write must be atomic and refuse locked access.
-    fn read_session_ini(&self, _config_dir: &Path) -> Result<SessionIniRead, PlatformError> {
-        Ok(SessionIniRead::Unhandled)
-    }
-    fn write_session_ini(&self, _config_dir: &Path, _text: &str) -> Result<bool, PlatformError> {
-        Ok(false)
-    }
-    /// True only if session/material updates can be published as one transaction.
-    fn supports_session_material_transactions(&self) -> bool { false }
-    /// The old full-backup codec operates on separate files. Virtual storage
-    /// backends must opt out until a compatible backup/restore exists.
-    /// Atomically publish sessions and new referenced material, or return false
-    /// without side effects when unsupported. Errors must not trigger fallback.
-    fn write_session_ini_with_materials(&self, _config_dir: &Path, _text: &str, _materials: &[VaultMaterialImport<'_>], _protected: &[VaultProtectedChange<'_>]) -> Result<bool, PlatformError> {
-        Ok(false)
-    }
-    /// A handled backend must authenticate data, preserve domain separation,
-    /// validate the requested location and fail closed when locked.
-    fn read_protected_file(&self, _path: &Path, _domain: &str) -> Result<ProtectedFileRead, PlatformError> {
-        Ok(ProtectedFileRead::Unhandled)
-    }
-    fn write_protected_file(&self, _path: &Path, _domain: &str, _value: &[u8]) -> Result<bool, PlatformError> {
-        Ok(false)
-    }
-    /// Remove a virtual protected record. A backend returning false has not
-    /// handled the request; errors must never trigger a filesystem fallback.
-    fn remove_protected_file(&self, _path: &Path, _domain: &str) -> Result<bool, PlatformError> { Ok(false) }
-    /// Enumerate a supported class of protected records, without exposing data.
-    /// None means this backend does not handle the class.
-    fn list_protected_domains(&self, _config_dir: &Path, _prefix: &str) -> Result<Option<Vec<String>>, PlatformError> { Ok(None) }
-    /// List and atomically remove supported logical cleanup categories.
-    /// None means the backend does not implement container cleanup.
-    fn container_cleanup_catalog(&self, _config_dir: &Path) -> Result<Option<Vec<ContainerCleanupEntry>>, PlatformError> { Ok(None) }
-    fn container_cleanup(&self, _config_dir: &Path, _ids: &[String]) -> Result<Option<Vec<ContainerCleanupEntry>>, PlatformError> { Ok(None) }
-    /// Export a validated container snapshot in memory. Implementations must
-    /// retain device-local recovery records; callers must protect the snapshot
-    /// immediately with the portable backup envelope.
-    fn export_container_snapshot(&self, _config_dir: &Path) -> Result<Option<Zeroizing<Vec<u8>>>, PlatformError> { Ok(None) }
+    /// The key for secrets inside the session store and for local blobs.
+    fn master_key(&self, config_dir: &Path) -> Result<Zeroizing<[u8; 32]>, PlatformError>;
+    fn read_session_ini(&self, _config_dir: &Path) -> Result<Zeroizing<String>, PlatformError> { unavailable() }
+    fn write_session_ini(&self, _config_dir: &Path, _text: &str) -> Result<(), PlatformError> { unavailable() }
+    /// Publish sessions, new referenced material and changed records together.
+    fn write_session_ini_with_materials(&self, _config_dir: &Path, _text: &str, _materials: &[VaultMaterialImport<'_>], _protected: &[VaultProtectedChange<'_>]) -> Result<(), PlatformError> { unavailable() }
+    fn read_protected(&self, _config_dir: &Path, _domain: &str) -> Result<Option<Zeroizing<Vec<u8>>>, PlatformError> { unavailable() }
+    fn write_protected(&self, _config_dir: &Path, _domain: &str, _value: &[u8]) -> Result<(), PlatformError> { unavailable() }
+    fn remove_protected(&self, _config_dir: &Path, _domain: &str) -> Result<(), PlatformError> { unavailable() }
+    /// Domains that start with `prefix`, without exposing their data.
+    fn list_protected_domains(&self, _config_dir: &Path, _prefix: &str) -> Result<Vec<String>, PlatformError> { unavailable() }
+    fn cleanup_catalog(&self, _config_dir: &Path) -> Result<Vec<ContainerCleanupEntry>, PlatformError> { unavailable() }
+    fn cleanup(&self, _config_dir: &Path, _ids: &[String]) -> Result<Vec<ContainerCleanupEntry>, PlatformError> { unavailable() }
+    /// A validated snapshot of the whole vault, in memory. Callers must protect
+    /// it immediately with the portable backup envelope.
+    fn export_snapshot(&self, _config_dir: &Path) -> Result<Zeroizing<Vec<u8>>, PlatformError> { unavailable() }
     /// Atomically recheck and publish a reviewed portable-category restore.
     /// `incoming` is private decrypted document data and must never be sent to
-    /// an untrusted client; `choices` is a JSON category-choice map. A false
-    /// return means unsupported, not permission for an unsafe fallback. The
-    /// caller excludes configuration activity. A backend must invalidate its
+    /// an untrusted client; `choices` is a JSON category-choice map. The caller
+    /// excludes configuration activity. An implementation must invalidate its
     /// unlocked session if publication may have occurred but durability could
     /// not be confirmed; callers must inspect after an error before retrying.
-    fn publish_portable_restore(&self, _config_dir: &Path, _incoming: &[u8], _revision: &str, _choices: &[u8]) -> Result<bool, PlatformError> { Ok(false) }
-    /// Reject export destinations that would overwrite live container state or its lock.
-    fn validate_container_export_destination(&self, _path: &Path) -> Result<(), PlatformError> { Ok(()) }
-    /// Optional virtual key-material lookup; handled backends must not fall
-    /// back to unrelated filesystem material for missing or locked entries.
-    fn read_vault_material(&self, _config_dir: &Path, _kind: VaultMaterialKind, _id: &str) -> Result<VaultMaterialRead, PlatformError> {
-        Ok(VaultMaterialRead::Unhandled)
-    }
-    /// None means the file-based implementation must handle the call.
-    fn list_vault_ssh_keys(&self, _config_dir: &Path) -> Result<Option<Vec<VaultSshKeyInfo>>, PlatformError> { Ok(None) }
+    fn publish_portable_restore(&self, _config_dir: &Path, _incoming: &[u8], _revision: &str, _choices: &[u8]) -> Result<(), PlatformError> { unavailable() }
+    /// Reject export destinations that would overwrite the vault or its lock.
+    fn validate_export_destination(&self, _path: &Path) -> Result<(), PlatformError> { unavailable() }
+    fn read_material(&self, _config_dir: &Path, _kind: VaultMaterialKind, _id: &str) -> Result<Option<Zeroizing<Vec<u8>>>, PlatformError> { unavailable() }
+    fn list_ssh_keys(&self, _config_dir: &Path) -> Result<Vec<VaultSshKeyInfo>, PlatformError> { unavailable() }
     /// IDs of public-only keys, excluding public halves of private keys.
-    fn list_vault_public_keys(&self, _config_dir: &Path) -> Result<Option<Vec<String>>, PlatformError> { Ok(None) }
-    fn import_vault_ssh_key(&self, _config_dir: &Path, _id: &str, _private: &[u8], _label: &str, _public: &str) -> Result<Option<VaultSshKeyImport>, PlatformError> { Ok(None) }
-    /// Some(false) indicates a handled request whose key was not found.
-    fn delete_vault_ssh_key(&self, _config_dir: &Path, _id: &str) -> Result<Option<bool>, PlatformError> { Ok(None) }
-    /// Every vault encrypts the entire session store, not just secrets.
-    fn seal_session_store(&self, _plaintext: &[u8]) -> Result<Vec<u8>, PlatformError> {
-        Err(PlatformError::SecretVault("This vault cannot encrypt session metadata".into()))
-    }
-    fn open_session_store(&self, _encrypted: &[u8]) -> Result<Zeroizing<Vec<u8>>, PlatformError> {
-        Err(PlatformError::SecretVault("Unlock the local vault to read encrypted sessions".into()))
-    }
+    fn list_public_keys(&self, _config_dir: &Path) -> Result<Vec<String>, PlatformError> { unavailable() }
+    fn import_ssh_key(&self, _config_dir: &Path, _id: &str, _private: &[u8], _label: &str, _public: &str) -> Result<VaultSshKeyImport, PlatformError> { unavailable() }
+    /// Whether the key existed.
+    fn delete_ssh_key(&self, _config_dir: &Path, _id: &str) -> Result<bool, PlatformError> { unavailable() }
+    /// Seal a small device-local file with the vault's key.
+    fn seal_local_blob(&self, _plaintext: &[u8]) -> Result<Vec<u8>, PlatformError> { unavailable() }
+    fn open_local_blob(&self, _encrypted: &[u8]) -> Result<Zeroizing<Vec<u8>>, PlatformError> { unavailable() }
 }
 
 /// Vault lifecycle used by the Commander service. Implementations may keep a
 /// derived key while unlocked but must never retain the supplied password.
 pub trait ServiceSecretVault: SecretVault {
+    /// `setup_required`, `locked`, or `unlocked`.
     fn status(&self, config_dir: &Path) -> Result<&'static str, PlatformError>;
     fn unlock_or_setup(&self, config_dir: &Path, password: &str) -> Result<(), PlatformError>;
     fn lock(&self) -> Result<(), PlatformError>;
-    /// Inspect only under an authenticated, exclusively locked container session.
-    fn inspect_container_stages(&self, _config_dir: &Path) -> Result<Vec<container_file::ContainerStageCandidate>, PlatformError> {
-        Err(PlatformError::Unsupported("Vault stage recovery is not supported by this vault".into()))
-    }
+    /// Atomically re-encrypt the unlocked vault under a new password.
+    fn change_password(&self, config_dir: &Path, current: &str, new: &str) -> Result<(), PlatformError>;
+    /// Inspect only under an authenticated, exclusively locked session.
+    fn inspect_stages(&self, config_dir: &Path) -> Result<Vec<container_file::ContainerStageCandidate>, PlatformError>;
     /// Remove only a specifically named, freshly verified duplicate stage.
-    fn remove_container_duplicate_stage(&self, _config_dir: &Path, _name: &str) -> Result<(), PlatformError> {
-        Err(PlatformError::Unsupported("Vault stage recovery is not supported by this vault".into()))
-    }
-    /// Atomically re-encrypt a supported unlocked vault. Unsupported backends
-    /// must not fall back to another storage format.
-    fn change_password(&self, _config_dir: &Path, _current: &str, _new: &str) -> Result<(), PlatformError> {
-        Err(PlatformError::Unsupported("Changing this vault password is not supported".into()))
-    }
-    fn seal_local_blob(&self, plaintext: &[u8]) -> Result<Vec<u8>, PlatformError> {
-        self.seal_session_store(plaintext)
-    }
-    fn open_local_blob(&self, encrypted: &[u8]) -> Result<Zeroizing<Vec<u8>>, PlatformError> {
-        self.open_session_store(encrypted)
-    }
+    fn remove_duplicate_stage(&self, config_dir: &Path, name: &str) -> Result<(), PlatformError>;
 }
 
 #[derive(Default)]
@@ -1254,8 +1192,7 @@ pub fn process_is_running(pid: u32) -> bool {
     { let _ = pid; true }
 }
 
-/// Atomically writes sensitive configuration files (`sessions.ini`,
-/// `sessions.key`, `sshhostkeys`) with owner-only permissions.
+/// Atomically writes a sensitive file with owner-only permissions.
 pub fn write_private_file_atomic(target: &Path, content: &[u8]) -> Result<(), PlatformError> {
     let parent = target
         .parent()
@@ -1428,21 +1365,9 @@ impl ConfigDirectoryLock {
     /// Try to acquire the lock without waiting. Dropping the returned guard,
     /// including on normal process termination, releases the OS lock. The OS
     /// also releases it if the process is killed.
+    /// The permissions of an existing directory are not changed.
     pub fn try_acquire(config_dir: &Path) -> Result<Self, PlatformError> {
-        Self::acquire(config_dir, false)
-    }
-
-    /// Do not alter permissions of an existing configuration directory.
-    pub fn try_acquire_preserving_directory(config_dir: &Path) -> Result<Self, PlatformError> {
-        Self::acquire(config_dir, true)
-    }
-
-    fn acquire(config_dir: &Path, preserve_directory: bool) -> Result<Self, PlatformError> {
-        if preserve_directory && config_dir.is_dir() {
-            // In particular this may be the application directory.
-        } else {
-            create_private_dir(config_dir)?;
-        }
+        if !config_dir.is_dir() { create_private_dir(config_dir)?; }
         let path = config_dir.join(".configuration.lock");
         let file = match std::fs::symlink_metadata(&path) {
             Ok(_) => open_private_file_no_follow(&path)?,

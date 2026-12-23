@@ -1520,61 +1520,6 @@ fn path_byte_size_no_create(path: &Path) -> (bool, u64) {
 fn cleanup_catalog(config_root: &Path) -> Vec<(&'static str, &'static str, PathBuf)> {
     vec![
         (
-            "sessions",
-            "Saved site profiles (sessions.ini)",
-            config_root.join("sessions.ini"),
-        ),
-        (
-            "passwords",
-            "Master encryption key (sessions.key)",
-            config_root.join("sessions.key"),
-        ),
-        (
-            "hostkeys",
-            "Cached SSH server host keys (sshhostkeys)",
-            config_root.join("sshhostkeys"),
-        ),
-        (
-            "workspaces",
-            "Named Commander workspaces (workspaces.json)",
-            config_root.join("workspaces.json"),
-        ),
-        (
-            "bookmarks",
-            "Directory bookmarks (bookmarks.json)",
-            config_root.join("bookmarks.json"),
-        ),
-        (
-            "commands",
-            "Custom Explorer commands (custom-commands.json)",
-            config_root.join("custom-commands.json"),
-        ),
-        (
-            "preferences",
-            "Commander preferences (preferences.json)",
-            config_root.join("preferences.json"),
-        ),
-        (
-            "presets",
-            "Transfer settings presets (transfer-presets.ini)",
-            config_root.join("transfer-presets.ini"),
-        ),
-        (
-            "sync_state",
-            "Two-way synchronization baselines (sync)",
-            config_root.join("sync"),
-        ),
-        (
-            "monitor",
-            "Server monitor settings (monitor.json)",
-            config_root.join("monitor.json"),
-        ),
-        (
-            "auto_reconnect",
-            "Auto-reconnect session state (auto-reconnect.json)",
-            config_root.join("auto-reconnect.json"),
-        ),
-        (
             "shell",
             "Pending shell-upload manifests",
             config_root.join("shell-manifests"),
@@ -2399,9 +2344,9 @@ mod tests {
         // Unknown id still fails fast before touching anything.
         assert!(execute_cleanup(&dir, &["nope".to_string()]).is_err());
         // Known ids return per-item results with an error field.
-        let removed = execute_cleanup(&dir, &["sessions".to_string()]).expect("known id must succeed");
+        let removed = execute_cleanup(&dir, &["shell".to_string()]).expect("known id must succeed");
         assert_eq!(removed.len(), 1);
-        assert_eq!(removed[0]["id"], "sessions");
+        assert_eq!(removed[0]["id"], "shell");
         assert!(removed[0].get("error").is_some());
         assert!(removed[0].get("label").is_some());
         let _ = std::fs::remove_dir_all(dir);

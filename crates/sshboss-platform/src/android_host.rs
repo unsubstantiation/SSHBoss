@@ -1289,7 +1289,7 @@ impl BiometricCredentialStore {
 }
 
 // ---------------------------------------------------------------------------
-// 7. Keystore AES-GCM envelope framing (`SSHBKST1`)
+// 7. Keystore AES-GCM envelope framing
 // ---------------------------------------------------------------------------
 
 pub trait RawKeystoreCipher: Send + Sync {

@@ -1150,8 +1150,8 @@ export default async function runSuite(ctx: ClientHarness) {
   check('the cleanup dialog lists every stored location',
     doc.getElementById('cleanupModal').classList.contains('open') &&
       cleanupBoxes().length === 2 &&
-      text('cleanupList').includes('/tmp/cfg/sessions.ini') &&
-      text('cleanupList').includes('Stored sessions') &&
+      text('cleanupList').includes('Encrypted application container') &&
+      text('cleanupList').includes('Saved site profiles') &&
       !text('cleanupList').includes('undefined'),
     text('cleanupList'));
   check('a location that is not there cannot be ticked',

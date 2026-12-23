@@ -73,7 +73,7 @@ fn read_target(root: &Path, identity: &str, vault: &dyn SecretVault) -> Result<U
     let mut sealed = Vec::new();
     file.take(MAX_TARGET_BYTES + 1).read_to_end(&mut sealed).map_err(|e| e.to_string())?;
     if sealed.is_empty() || sealed.len() as u64 > MAX_TARGET_BYTES { return Err("Upload target record exceeds its bound.".into()); }
-    let plain = vault.open_session_store(&sealed).map_err(|e| e.to_string())?;
+    let plain = vault.open_local_blob(&sealed).map_err(|e| e.to_string())?;
     if plain.len() as u64 > MAX_TARGET_BYTES || !plain.starts_with(DOMAIN) {
         return Err("Invalid upload recovery target domain or size.".into());
     }
@@ -105,7 +105,7 @@ pub fn create(root: &Path, target: &UploadTarget, snapshot: UploadSnapshot, vaul
         let mut plain = Zeroizing::new(Vec::with_capacity(DOMAIN.len() + json.len()));
         plain.extend_from_slice(DOMAIN);
         plain.extend_from_slice(&json);
-        let sealed = vault.seal_session_store(&plain).map_err(|e| e.to_string())?;
+        let sealed = vault.seal_local_blob(&plain).map_err(|e| e.to_string())?;
         if sealed.is_empty() || sealed.len() as u64 > MAX_TARGET_BYTES { return Err("Invalid encrypted target size.".into()); }
         sshboss_platform::write_private_file_atomic(&path, &sealed).map_err(|e| e.to_string())?;
         sshboss_platform::sync_directory(root).map_err(|e| e.to_string())?;
@@ -142,13 +142,11 @@ pub fn open_for_session(root: &Path, identity: &str, session: &dyn RemoteSession
 mod tests {
     use super::*;
     use sshboss_crypto::digests::sha256_hex;
-    use sshboss_platform::{password_vault::PasswordSecretVault};
+    use sshboss_test_support::UnlockedVault;
     fn fixture() -> (tempfile::TempDir, Arc<dyn SecretVault>, UploadTarget) {
         let root = tempfile::tempdir().unwrap();
-        let vault = PasswordSecretVault::new();
-        vault.unlock_or_setup(root.path(), "recovery index fixture").unwrap();
         let target = UploadTarget { session_scope: sha256_hex(b"fixture scope"), remote_path: "/bucket/file".into(), nonce: sha256_hex(b"fixture nonce") };
-        (root, Arc::new(vault), target)
+        (root, Arc::new(UnlockedVault), target)
     }
     fn snapshot() -> UploadSnapshot { UploadSnapshot::capture(&mut &b"captured"[..], 10, || false).unwrap() }
 
@@ -235,7 +233,7 @@ pub fn remove_retired_target(root: &Path, identity: &str, vault: &dyn SecretVaul
     let mut sealed = Vec::new();
     marker.take(64 * 1024 + 1).read_to_end(&mut sealed).map_err(|e| e.to_string())?;
     if sealed.is_empty() || sealed.len() > 64 * 1024 { return Err("Invalid retirement marker.".into()); }
-    let plain = vault.open_session_store(&sealed).map_err(|e| e.to_string())?;
+    let plain = vault.open_local_blob(&sealed).map_err(|e| e.to_string())?;
     if plain.as_slice() != format!("SSHBoss retired upload v1\n{identity}").as_bytes() {
         return Err("Retirement marker identity mismatch.".into());
     }

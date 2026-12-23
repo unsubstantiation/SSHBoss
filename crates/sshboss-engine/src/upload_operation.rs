@@ -174,7 +174,7 @@ impl UploadOperation {
         let mut sealed = Vec::new();
         input.take(MAX_RECORD_BYTES + 1).read_to_end(&mut sealed).map_err(|e| e.to_string())?;
         if sealed.is_empty() || sealed.len() as u64 > MAX_RECORD_BYTES { return Err("Invalid upload operation size.".into()); }
-        let plaintext = vault.open_session_store(&sealed).map_err(|e| e.to_string())?;
+        let plaintext = vault.open_local_blob(&sealed).map_err(|e| e.to_string())?;
         let header = DOMAIN.len() + 64 + 1;
         if plaintext.len() <= header || plaintext.len() as u64 > MAX_RECORD_BYTES
             || !plaintext.starts_with(DOMAIN)
@@ -274,7 +274,7 @@ impl UploadOperation {
         // Persist a compact authenticated tombstone before deleting the bulky
         // capture, so stale queue records cannot recreate a Prepared operation.
         let marker = Zeroizing::new(format!("SSHBoss retired upload v1\n{}", self.identity).into_bytes());
-        let sealed = self.vault.seal_session_store(&marker).map_err(|e| e.to_string())?;
+        let sealed = self.vault.seal_local_blob(&marker).map_err(|e| e.to_string())?;
         if sealed.is_empty() || sealed.len() > 64 * 1024 { return Err("Invalid retirement record size.".into()); }
         sshboss_platform::write_private_file_atomic(&self.path.with_extension("retired"), &sealed).map_err(|e| e.to_string())?;
         sshboss_platform::sync_directory(root).map_err(|e| e.to_string())?;
@@ -300,7 +300,7 @@ impl UploadOperation {
         plaintext.push(match state { PublicationState::Prepared => 0, PublicationState::Publishing => 1,
             PublicationState::Published => 2, PublicationState::Unknown => 3, PublicationState::DestinationVerified => 4 });
         plaintext.extend_from_slice(&self.sealed_capture);
-        let sealed = self.vault.seal_session_store(&plaintext).map_err(|e| e.to_string())?;
+        let sealed = self.vault.seal_local_blob(&plaintext).map_err(|e| e.to_string())?;
         if sealed.is_empty() || sealed.len() as u64 > MAX_RECORD_BYTES { return Err("Invalid upload operation size.".into()); }
         let root = self.path.parent().ok_or("Missing upload operation directory.")?;
         let _quota = quota_lease(root)?;
@@ -316,14 +316,12 @@ impl UploadOperation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sshboss_platform::{password_vault::PasswordSecretVault};
+    use sshboss_test_support::UnlockedVault;
 
     fn fixture() -> (tempfile::TempDir, Arc<dyn SecretVault>, String) {
         let root = tempfile::tempdir().unwrap();
         sshboss_platform::create_private_dir(root.path()).unwrap();
-        let vault = PasswordSecretVault::new();
-        vault.unlock_or_setup(root.path(), "operation fixture password").unwrap();
-        (root, Arc::new(vault), sha256_hex(b"canonical fixture operation"))
+        (root, Arc::new(UnlockedVault), sha256_hex(b"canonical fixture operation"))
     }
     fn capture() -> UploadSnapshot {
         UploadSnapshot::capture(&mut &b"retained source bytes"[..], 100, || false).unwrap()
@@ -487,10 +485,8 @@ mod tests {
         if let Some(root) = std::env::var_os("SSHBOSS_UPLOAD_OPERATION_CHILD_ROOT") {
             let root = PathBuf::from(root);
             let mode = std::env::var("SSHBOSS_UPLOAD_OPERATION_CHILD_MODE").unwrap();
-            let vault = PasswordSecretVault::new();
-            vault.unlock_or_setup(&root, "operation fixture password").unwrap();
             let id = sha256_hex(b"canonical fixture operation");
-            let mut operation = UploadOperation::open(&root, &id, Arc::new(vault)).unwrap();
+            let mut operation = UploadOperation::open(&root, &id, Arc::new(UnlockedVault)).unwrap();
             match mode.as_str() {
                 "prepared" => {},
                 "publishing" => operation.begin_publication().unwrap(),

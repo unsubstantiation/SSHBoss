@@ -39,11 +39,9 @@ impl ScriptInterpreter {
             )?;
             if let Some(ref explicit_name) = self.active_preset_name {
                 let Some(p) = store.find(explicit_name) else {
-                    let p = TransferPresetStore::presets_path(&self.cfg.config_dir);
-                    let p_str = p.display().to_string();
                     return Err(self.trp(
-                        "There is no transfer preset named '{name}' in '{path}'.",
-                        &[("name", explicit_name), ("path", &p_str)],
+                        "There is no transfer preset named '{name}'.",
+                        &[("name", explicit_name)],
                     ));
                 };
                 flags.apply_preset(p);
@@ -801,8 +799,7 @@ impl ScriptInterpreter {
 
         let state_key =
             SyncState::make_key(&hostport, &local_root.display().to_string(), &remote_root);
-        let state_file = SyncState::state_path(&self.cfg.config_dir, &state_key);
-        let mut state = SyncState::load(&state_file, self.vault.as_ref())?;
+        let mut state = SyncState::load(&self.cfg.config_dir, &state_key, self.vault.as_ref())?;
 
         let plan = plan_synchronization(
             self.slots[self.active_slot].session.as_ref(),
@@ -878,7 +875,7 @@ impl ScriptInterpreter {
         // File operations may already have succeeded when a later operation
         // fails. Preserve that partial baseline before reporting the failure.
         let save_result = if !opts.preview_only && opts.mode == SyncMode::Both {
-            state.save(&state_file, self.vault.as_ref())
+            state.save(&self.cfg.config_dir, &state_key, self.vault.as_ref())
         } else { Ok(()) };
         let (applied, conflicts) = match (applied_result, save_result) {
             (Ok(result), Ok(())) => result,

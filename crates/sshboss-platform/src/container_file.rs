@@ -7,9 +7,11 @@
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use rand::TryRng;
 use zeroize::Zeroizing;
 
+use crate::android::KeystoreBridge;
 use crate::{container_cipher, PlatformError};
 
 #[cfg(unix)]
@@ -22,11 +24,6 @@ fn create_owner_file(path: &Path) -> Result<File, PlatformError> {
 #[cfg(windows)]
 fn create_owner_file(path: &Path) -> Result<File, PlatformError> {
     crate::windows::create_container_private_file(path)
-}
-
-#[cfg(not(any(unix, windows)))]
-fn create_owner_file(_path: &Path) -> Result<File, PlatformError> {
-    Err(PlatformError::Unsupported("Secure container files are not supported on this platform".into()))
 }
 
 // Add actionable context only for actual permission failures. Do not turn
@@ -65,6 +62,7 @@ pub struct ContainerFile {
     path: PathBuf,
     parent: PathBuf,
     lock: File,
+    keystore: Option<Arc<dyn KeystoreBridge>>,
 }
 
 impl Drop for ContainerFile {
@@ -96,12 +94,21 @@ impl ContainerFile {
             std::fs::TryLockError::WouldBlock => invalid("The application vault is in use by another window or process. Close it there and try again."),
             std::fs::TryLockError::Error(error) => invalid(&format!("Cannot acquire container lock: {error}")),
         })?;
-        Ok(Self { path, parent, lock })
+        Ok(Self { path, parent, lock, keystore: None })
     }
+
+    /// Bind the container to this device's keystore: one created through it
+    /// opens only here, and an unbound one is refused.
+    pub fn bound_to(mut self, keystore: Option<Arc<dyn KeystoreBridge>>) -> Self {
+        self.keystore = keystore;
+        self
+    }
+
+    fn device(&self) -> container_cipher::Device<'_> { self.keystore.as_deref() }
 
     fn read_envelope(&self) -> Result<Vec<u8>, PlatformError> {
         let file = crate::open_private_file_no_follow(&self.path)?;
-        let max = container_cipher::MAX_PLAINTEXT + 8 + 16 + 12 + 16;
+        let max = container_cipher::MAX_ENVELOPE;
         let mut bytes = Vec::new();
         file.take(max as u64 + 1).read_to_end(&mut bytes)?;
         if bytes.len() > max { return Err(invalid("Application vault exceeds size limit")); }
@@ -111,13 +118,13 @@ impl ContainerFile {
     /// Authenticate once, retaining only the derived key and file lock.
     /// Consuming the guard on error releases the lock; no password is retained.
     pub fn unlock(self, password: &str) -> Result<(UnlockedContainer, Zeroizing<Vec<u8>>), PlatformError> {
-        let (key, plaintext) = container_cipher::unlock(&self.read_envelope()?, password)?;
+        let (key, plaintext) = container_cipher::unlock(&self.read_envelope()?, password, self.device())?;
         Ok((UnlockedContainer { file: self, key }, plaintext))
     }
 
     /// Create a new container without replacing an existing file.
     pub fn create(&self, password: &str, value: &[u8]) -> Result<(), PlatformError> {
-        let encrypted = container_cipher::seal(value, password)?;
+        let encrypted = container_cipher::seal(value, password, self.device())?;
         self.publish(&encrypted, false)
     }
 
@@ -181,7 +188,7 @@ impl UnlockedContainer {
     pub fn verify_password(&self, password: &str) -> Result<(), PlatformError> {
         let envelope = self.file.read_envelope()?;
         self.key.open(&envelope)?;
-        container_cipher::open(&envelope, password)?;
+        container_cipher::open(&envelope, password, self.file.device())?;
         Ok(())
     }
 
@@ -206,7 +213,7 @@ impl UnlockedContainer {
             names.push(name);
         }
         names.sort();
-        let max = container_cipher::MAX_PLAINTEXT + 8 + 16 + 12 + 16;
+        let max = container_cipher::MAX_ENVELOPE;
         Ok(names.into_iter().map(|name| {
             let status = (|| -> Result<ContainerStageStatus, PlatformError> {
                 let input = crate::open_private_file_no_follow(&self.file.parent.join(&name))?;
@@ -234,7 +241,7 @@ impl UnlockedContainer {
         let current = self.open()?;
         let path = self.file.parent.join(stage_name);
         let input = crate::open_private_file_no_follow(&path)?;
-        let max = container_cipher::MAX_PLAINTEXT + 8 + 16 + 12 + 16;
+        let max = container_cipher::MAX_ENVELOPE;
         let mut ciphertext = Vec::new();
         input.take(max as u64 + 1).read_to_end(&mut ciphertext)?;
         if ciphertext.len() > max { return Err(invalid("Container stage exceeds size limit")); }
@@ -271,9 +278,9 @@ impl UnlockedContainer {
     fn change_password_with(&mut self, current: &str, new: &str, publish: impl FnOnce(&ContainerFile, &[u8]) -> Result<(), PlatformError>) -> Result<(), (PlatformError, bool)> {
         let existing = self.file.read_envelope().map_err(|e| (e, false))?;
         let plaintext = self.key.open(&existing).map_err(|e| (e, false))?;
-        container_cipher::open(&existing, current).map_err(|e| (e, false))?;
-        let encrypted = container_cipher::seal(&plaintext, new).map_err(|e| (e, false))?;
-        let (key, _) = container_cipher::unlock(&encrypted, new).map_err(|e| (e, false))?;
+        container_cipher::open(&existing, current, self.file.device()).map_err(|e| (e, false))?;
+        let encrypted = container_cipher::seal(&plaintext, new, self.file.device()).map_err(|e| (e, false))?;
+        let (key, _) = container_cipher::unlock(&encrypted, new, self.file.device()).map_err(|e| (e, false))?;
         publish(&self.file, &encrypted).map_err(|e| (e, true))?;
         self.key = key;
         Ok(())
@@ -386,7 +393,7 @@ mod tests {
         assert_ne!(second, third, "each save has a new nonce");
         assert_eq!(session.open().unwrap().as_slice(), b"second");
         // A replacement from a different password derivation cannot be overwritten.
-        let swapped = container_cipher::seal(b"foreign", "test password").unwrap();
+        let swapped = container_cipher::seal(b"foreign", "test password", None).unwrap();
         std::fs::write(&path, &swapped).unwrap();
         assert!(session.open().is_err());
         assert!(session.save(b"must not replace").is_err());
@@ -578,7 +585,7 @@ mod tests {
         container.create("test password", b"original").unwrap();
         let stage = dir.join(".interrupted.tmp");
         let mut file = create_owner_file(&stage).unwrap();
-        file.write_all(&container_cipher::seal(b"new content", "test password").unwrap()).unwrap();
+        file.write_all(&container_cipher::seal(b"new content", "test password", None).unwrap()).unwrap();
         file.sync_all().unwrap();
         drop(file); // Simulate termination before atomic publication.
         drop(container);
@@ -598,6 +605,27 @@ mod tests {
         std::fs::write(&path, &damaged).unwrap();
         assert!(container.unlock("test password").is_err());
         assert_eq!(std::fs::read(&path).unwrap(), damaged);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_bound_container_survives_saves_and_a_password_change_but_not_a_move() {
+        use crate::container_cipher::TestKeystore;
+        let dir = std::env::temp_dir().join(format!("sshboss-container-bound-{}-{}", std::process::id(), rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("sshboss.dat");
+        let on = |device: u8| ContainerFile::try_acquire(&path).unwrap().bound_to(Some(Arc::new(TestKeystore(device))));
+        let file = on(0);
+        file.create("old password", b"first").unwrap();
+        let (mut session, _) = file.unlock("old password").ok().unwrap();
+        session.verify_password("old password").unwrap();
+        session.save(b"second").unwrap();
+        session.change_password("old password", "new password").unwrap();
+        drop(session);
+        assert!(on(1).unlock("new password").is_err());
+        assert!(contents(&path, "new password").is_err());
+        assert!(on(0).unlock("old password").is_err());
+        assert_eq!(on(0).unlock("new password").ok().unwrap().1.as_slice(), b"second");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

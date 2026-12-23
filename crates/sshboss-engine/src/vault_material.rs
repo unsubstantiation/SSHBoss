@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use sshboss_platform::{SecretVault, write_exclusive_private_file};
+use sshboss_platform::{SecretVault, VaultMaterialKind, write_exclusive_private_file};
 use rand::TryRng;
 use crate::vault_keys::valid_id as valid_vault_key_id;
 
@@ -67,11 +67,6 @@ fn remove_secret_material(path: &Path) {
 /// records a path once, and taking it removes the record.
 pub fn take_unwiped_secret_material() -> Vec<(PathBuf, String)> {
     std::mem::take(&mut *UNWIPED_MATERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
-}
-
-fn read_public_optional(path: &Path) -> Result<String, String> {
-    let Some(bytes) = crate::vault_keys::read_file(path, 32 * 1024)? else { return Ok(String::new()); };
-    String::from_utf8(bytes).map_err(|_| "Saved SSH public key is not UTF-8".into())
 }
 
 // Every stage has an owner lock beside its directory. A persistent coordinator
@@ -266,21 +261,8 @@ fn materialize_one_vault_tls_blob(
     if !valid_vault_key_id(id) {
         return Err(format!("Saved vault TLS reference in '{field}' is invalid."));
     }
-    let plaintext = match vault.read_vault_material(config_root, sshboss_platform::VaultMaterialKind::Tls, id).map_err(|e| e.to_string())? {
-        sshboss_platform::VaultMaterialRead::Plaintext(bytes) => bytes,
-        sshboss_platform::VaultMaterialRead::Missing => return Err("Saved TLS material is no longer in the vault.".into()),
-        sshboss_platform::VaultMaterialRead::Unhandled => {
-            let encrypted_path = config_root.join("keys").join(format!("{id}.tls.vault"));
-            let metadata = std::fs::metadata(&encrypted_path)
-                .map_err(|error| format!("Cannot read saved TLS material: {error}"))?;
-            if metadata.len() > TLS_VAULT_BLOB_LIMIT + 64 {
-                return Err("Encrypted TLS material file is unexpectedly large.".to_string());
-            }
-            let encrypted = std::fs::read(&encrypted_path)
-                .map_err(|error| format!("Cannot read saved TLS material: {error}"))?;
-            vault.open_session_store(&encrypted).map_err(|error| error.to_string())?
-        }
-    };
+    let plaintext = vault.read_material(config_root, VaultMaterialKind::Tls, id).map_err(|e| e.to_string())?
+        .ok_or("Saved TLS material is no longer in the vault.")?;
     if plaintext.is_empty() || plaintext.len() as u64 > TLS_VAULT_BLOB_LIMIT {
         return Err("Invalid saved TLS material size.".into());
     }
@@ -322,33 +304,11 @@ fn materialize_one_vault_key(
     if !valid_vault_key_id(id) {
         return Err("Saved encrypted SSH key reference is invalid.".to_string());
     }
-    let plaintext = match vault.read_vault_material(config_root, sshboss_platform::VaultMaterialKind::SshPrivate, id).map_err(|e| e.to_string())? {
-        sshboss_platform::VaultMaterialRead::Plaintext(bytes) => bytes,
-        sshboss_platform::VaultMaterialRead::Missing => return Err("Saved encrypted SSH key is no longer in the vault.".into()),
-        sshboss_platform::VaultMaterialRead::Unhandled => {
-            let encrypted_path = config_root.join("keys").join(format!("{id}.key.vault"));
-            let metadata = std::fs::metadata(&encrypted_path)
-                .map_err(|error| format!("Cannot read encrypted SSH key: {error}"))?;
-            if metadata.len() > 1024 * 1024 {
-                return Err("Encrypted SSH key file is unexpectedly large.".to_string());
-            }
-            let encrypted = std::fs::read(&encrypted_path)
-                .map_err(|error| format!("Cannot read encrypted SSH key: {error}"))?;
-            vault.open_session_store(&encrypted).map_err(|error| error.to_string())?
-        }
-    };
+    let plaintext = vault.read_material(config_root, VaultMaterialKind::SshPrivate, id).map_err(|e| e.to_string())?
+        .ok_or("Saved encrypted SSH key is no longer in the vault.")?;
     if plaintext.is_empty() || plaintext.len() > 1024 * 1024 { return Err("Invalid saved SSH key size.".into()); }
-    let public = match vault.read_vault_material(config_root, sshboss_platform::VaultMaterialKind::SshPublic, id).map_err(|e| e.to_string())? {
-        sshboss_platform::VaultMaterialRead::Plaintext(bytes) => {
-            if bytes.len() > 32 * 1024 { return Err("Saved SSH public key is unexpectedly large.".into()); }
-            std::str::from_utf8(&bytes).map_err(|_| "Saved SSH public key is not UTF-8")?.to_owned()
-        }
-        sshboss_platform::VaultMaterialRead::Missing => String::new(),
-        sshboss_platform::VaultMaterialRead::Unhandled => {
-            let source = config_root.join("keys").join(format!("{id}.pub"));
-            read_public_optional(&source)?
-        }
-    };
+    let public = vault.read_material(config_root, VaultMaterialKind::SshPublic, id).map_err(|e| e.to_string())?.unwrap_or_default();
+    if public.len() > 32 * 1024 { return Err("Saved SSH public key is unexpectedly large.".into()); }
     for _ in 0..8 {
         let mut random = [0u8; 8];
         rand::rngs::SysRng
@@ -366,7 +326,7 @@ fn materialize_one_vault_key(
         }
         if !public.is_empty() {
             let public_path = PathBuf::from(format!("{}.pub", path.display()));
-            match write_exclusive_private_file(&public_path, public.as_bytes()) {
+            match write_exclusive_private_file(&public_path, &public) {
                 Ok(()) => created.push(public_path),
                 Err(sshboss_platform::PlatformError::AlreadyExists(_)) => {
                     // Taken out of `created` below, so the `TemporaryVaultKeys`

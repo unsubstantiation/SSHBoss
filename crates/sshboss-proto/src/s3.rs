@@ -10,7 +10,6 @@
 //!   `?versionId=` stat, download, and delete)
 
 use std::collections::{BTreeMap, HashMap};
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -148,12 +147,11 @@ impl MultipartCheckpoint {
     }
 }
 
-/// Thread-safe store of active multipart checkpoints (in-memory and optionally
-/// mirrored to a private JSON sidecar file so interrupted uploads resume cleanly).
+/// Thread-safe store of active multipart checkpoints: vault records in the
+/// application, so interrupted uploads resume, or memory without a vault.
 #[derive(Default)]
 pub struct MultipartResumeStore {
     entries: Mutex<HashMap<String, MultipartCheckpoint>>,
-    sidecar_path: Option<PathBuf>,
     vault: Option<(PathBuf, Arc<dyn sshboss_platform::SecretVault>)>,
     // Serialize attempts sharing this store. This is process-local only;
     // separately constructed stores and other processes are not coordinated.
@@ -165,198 +163,64 @@ impl MultipartResumeStore {
         Arc::new(Self::default())
     }
 
-    pub fn with_sidecar_file(path: PathBuf) -> Arc<Self> {
-        // A sidecar that is not there yet is the ordinary first run. One that is
-        // there and cannot be read or parsed is a loss the user has to hear
-        // about: every upload it recorded is now orphaned, and this client can
-        // neither resume nor abort any of them.
-        let initial = match std::fs::read_to_string(&path) {
-            Ok(text) => match serde_json::from_str::<HashMap<String, MultipartCheckpoint>>(&text) {
-                Ok(entries) => entries,
-                Err(error) => {
-                    sshboss_platform::terminal::note_lost_record(
-                        &path,
-                        "S3 multipart resume, reading it back",
-                        &error.to_string(),
-                    );
-                    HashMap::new()
-                }
-            },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
-            Err(error) => {
-                sshboss_platform::terminal::note_lost_record(
-                    &path,
-                    "S3 multipart resume, reading it back",
-                    &error.to_string(),
-                );
-                HashMap::new()
-            }
-        };
-        Arc::new(Self {
-            entries: Mutex::new(initial),
-            sidecar_path: Some(path),
-            vault: None,
-            upload_lock: Mutex::new(()),
-        })
-    }
-
-    /// The vault backend stores each target independently; it never writes a
-    /// JSON sidecar and all reads/writes fail closed while locked.
+    /// The vault stores each target independently; all reads and writes fail
+    /// closed while it is locked.
     pub fn with_vault(root: PathBuf, vault: Arc<dyn sshboss_platform::SecretVault>) -> Arc<Self> {
-        Arc::new(Self { entries: Mutex::new(HashMap::new()), sidecar_path: None, vault: Some((root, vault)), upload_lock: Mutex::new(()) })
+        Arc::new(Self { vault: Some((root, vault)), ..Self::default() })
     }
 
-    /// Writes the in-memory map to the sidecar, recording a refusal instead of
-    /// returning one.
-    ///
-    /// The upload this checkpoint belongs to is not made wrong by a sidecar that
-    /// could not be written - the object still lands - so returning the failure
-    /// would fail a transfer that succeeded. The vault-backed branch above does
-    /// return it, and that is not an inconsistency: a vault that refuses a write
-    /// is locked or gone, so nothing else about that upload can be trusted
-    /// either, while a sidecar that refuses one is a file this process could not
-    /// write. What the loss costs is the resume - an upload interrupted after
-    /// this point starts again from the beginning, and the upload id this one
-    /// initiated can no longer be aborted from here - which is worth a line in
-    /// the application log and not worth a failed transfer. The service drains
-    /// the slot on the next call the page makes.
-    fn mirror_sidecar(path: &Path, entries: &HashMap<String, MultipartCheckpoint>) {
-        let mirrored = serde_json::to_vec_pretty(entries)
-            .map_err(|error| error.to_string())
-            .and_then(|json| {
-                sshboss_platform::write_private_file_atomic(path, &json).map_err(|error| error.to_string())
-            });
-        if let Err(reason) = mirrored {
-            sshboss_platform::terminal::note_lost_record(path, "S3 multipart resume", &reason);
-        }
-    }
-
-    fn vault_path(root: &Path, target_id: &str) -> (PathBuf, String) {
-        let hash = compute_digest_hex(DigestAlgorithm::Sha256, target_id.as_bytes());
-        (root.join(format!("s3-resume-{hash}.record")), format!("s3-resume:{hash}"))
-    }
-
-    // Lock a stable sibling inode, never the atomically replaced JSON file.
-    // All cooperating stores serialize the whole sidecar map, not one target.
-    // Never unlink the lock: doing so would permit two locked inodes at once.
-    async fn acquire_sidecar_attempt(&self) -> Result<Option<std::fs::File>, ProtoError> {
-        let Some(path) = &self.sidecar_path else { return Ok(None); };
-        let mut lock_name = path.as_os_str().to_os_string();
-        lock_name.push(".lock");
-        let lock_path = PathBuf::from(lock_name);
-        let file = match sshboss_platform::create_private_file(&lock_path) {
-            Ok(file) => file,
-            Err(sshboss_platform::PlatformError::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                sshboss_platform::open_private_file_no_follow(&lock_path)
-                    .map_err(|_| ProtoError::Transport("Cannot open S3 checkpoint ownership lock.".into()))?
-            }
-            Err(_) => return Err(ProtoError::Transport("Cannot create S3 checkpoint ownership lock.".into())),
-        };
-        file.try_lock().map_err(|e| ProtoError::Transport(match e {
-            std::fs::TryLockError::WouldBlock => "S3 checkpoint is in use by another upload attempt; wait for it to finish and try again.".into(),
-            std::fs::TryLockError::Error(error) => format!("Cannot acquire S3 checkpoint lock: {error}"),
-        }))?;
-        // A separately constructed store may have cached a previous upload ID.
-        // Refresh only under the ownership lock, before any remote mutation.
-        let entries = match std::fs::symlink_metadata(path) {
-            // The no-follow opener deliberately erases OS error kinds, so
-            // inspect absence separately while holding the ownership lease.
-            // A dangling link is present here and must still be refused.
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
-            Err(_) => return Err(ProtoError::Transport("Cannot inspect S3 checkpoint under ownership lock.".into())),
-            Ok(_) => {
-                let input = sshboss_platform::open_private_file_no_follow(path)
-                    .map_err(|_| ProtoError::Transport("Cannot open S3 checkpoint under ownership lock.".into()))?;
-                const LIMIT: u64 = 16 * 1024 * 1024;
-                let mut bytes = Zeroizing::new(Vec::new());
-                std::io::Read::take(input, LIMIT + 1).read_to_end(&mut bytes)
-                    .map_err(|_| ProtoError::Transport("Cannot read S3 checkpoint under ownership lock.".into()))?;
-                if bytes.len() as u64 > LIMIT {
-                    return Err(ProtoError::Transport("S3 checkpoint exceeds the ownership read limit.".into()));
-                }
-                serde_json::from_slice(&bytes)
-                    .map_err(|_| ProtoError::Transport("Invalid S3 checkpoint under ownership lock.".into()))?
-            }
-        };
-        *self.entries.lock().await = entries;
-        Ok(Some(file))
+    fn domain(target_id: &str) -> String {
+        format!("s3-resume:{}", compute_digest_hex(DigestAlgorithm::Sha256, target_id.as_bytes()))
     }
 
     async fn get(&self, target_id: &str) -> Result<Option<MultipartCheckpoint>, ProtoError> {
-        if let Some((root, vault)) = &self.vault {
-            let (path, domain) = Self::vault_path(root, target_id);
-            return match vault.read_protected_file(&path, &domain).map_err(|e| ProtoError::Transport(format!("Cannot read S3 checkpoint: {e}")))? {
-                sshboss_platform::ProtectedFileRead::Missing => Ok(None),
-                sshboss_platform::ProtectedFileRead::Plaintext(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|e| ProtoError::Transport(format!("Invalid S3 checkpoint: {e}"))),
-                sshboss_platform::ProtectedFileRead::Unhandled => Err(ProtoError::Transport("S3 checkpoint vault is unavailable".into())),
-            };
-        }
-        Ok(self.entries.lock().await.get(target_id).cloned())
+        let Some((root, vault)) = &self.vault else { return Ok(self.entries.lock().await.get(target_id).cloned()); };
+        vault.read_protected(root, &Self::domain(target_id)).map_err(|e| ProtoError::Transport(format!("Cannot read S3 checkpoint: {e}")))?
+            .map(|bytes| serde_json::from_slice(&bytes).map_err(|e| ProtoError::Transport(format!("Invalid S3 checkpoint: {e}")))).transpose()
     }
 
     async fn upsert(&self, target_id: String, cp: MultipartCheckpoint) -> Result<(), ProtoError> {
-        if let Some((root, vault)) = &self.vault {
-            let (path, domain) = Self::vault_path(root, &target_id);
-            let bytes = Zeroizing::new(serde_json::to_vec(&cp).map_err(|e| ProtoError::Transport(format!("Cannot encode S3 checkpoint: {e}")))?);
-            if !vault.write_protected_file(&path, &domain, &bytes).map_err(|e| ProtoError::Transport(format!("Cannot persist S3 checkpoint: {e}")))? {
-                return Err(ProtoError::Transport("S3 checkpoint vault is unavailable".into()));
-            }
-            return Ok(());
-        }
-        let mut guard = self.entries.lock().await;
-        guard.insert(target_id, cp);
-        if let Some(path) = &self.sidecar_path {
-            Self::mirror_sidecar(path, &*guard);
-        }
-        Ok(())
-    }
-
-    fn persist_sidecar_intent(
-        path: &Path, bytes: &[u8], sync: impl FnOnce(&Path) -> Result<(), ProtoError>,
-    ) -> Result<(), ProtoError> {
-        sshboss_platform::write_private_file_atomic(path, bytes)
-            .map_err(|_| ProtoError::Transport("Cannot persist S3 completion intent; completion was not sent.".into()))?;
-        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
-        // Atomic replacement alone does not confirm persistence of the new
-        // directory entry. Do not send completion unless this barrier passes.
-        sync(parent)
+        let Some((root, vault)) = &self.vault else { self.entries.lock().await.insert(target_id, cp); return Ok(()); };
+        let bytes = Zeroizing::new(serde_json::to_vec(&cp).map_err(|e| ProtoError::Transport(format!("Cannot encode S3 checkpoint: {e}")))?);
+        vault.write_protected(root, &Self::domain(&target_id), &bytes).map_err(|e| ProtoError::Transport(format!("Cannot persist S3 checkpoint: {e}")))
     }
 
     async fn persist_completion_intent(&self, target_id: &str, cp: &mut MultipartCheckpoint) -> Result<(), ProtoError> {
         cp.completion_started = true;
-        if let Some(path) = &self.sidecar_path {
-            let mut entries = self.entries.lock().await;
-            entries.insert(target_id.to_string(), cp.clone());
-            let bytes = Zeroizing::new(serde_json::to_vec(&*entries)
-                .map_err(|_| ProtoError::Transport("Cannot encode S3 completion intent.".into()))?);
-            Self::persist_sidecar_intent(path, &bytes, |parent| {
-                sshboss_platform::sync_directory(parent)
-                    .map_err(|_| ProtoError::Transport("Cannot sync S3 completion intent; completion was not sent.".into()))
-            })?;
-            return Ok(());
-        }
         self.upsert(target_id.to_string(), cp.clone()).await
     }
 
     async fn remove(&self, target_id: &str) -> Result<(), ProtoError> {
-        if let Some((root, vault)) = &self.vault {
-            let (path, domain) = Self::vault_path(root, target_id);
-            if !vault.remove_protected_file(&path, &domain).map_err(|e| ProtoError::Transport(format!("Cannot remove S3 checkpoint: {e}")))? {
-                return Err(ProtoError::Transport("S3 checkpoint vault is unavailable".into()));
-            }
-            return Ok(());
-        }
-        let mut guard = self.entries.lock().await;
-        guard.remove(target_id);
-        if let Some(path) = &self.sidecar_path {
-            Self::mirror_sidecar(path, &*guard);
-        }
-        Ok(())
+        let Some((root, vault)) = &self.vault else { self.entries.lock().await.remove(target_id); return Ok(()); };
+        vault.remove_protected(root, &Self::domain(target_id)).map_err(|e| ProtoError::Transport(format!("Cannot remove S3 checkpoint: {e}")))
     }
 }
 
-// One private file per owned multipart upload. The exclusive OS lock stays
-// held for the full transfer, so another running app instance cannot abort it.
+/// Where conditional upload IDs that need crash recovery are kept: records in
+/// the vault of a configuration directory, each owned through an empty lock
+/// file in that directory.
+#[derive(Clone)]
+pub struct ConditionalCleanup {
+    pub config_dir: PathBuf,
+    pub vault: Arc<dyn sshboss_platform::SecretVault>,
+}
+
+const CLEANUP_DOMAIN: &str = "s3-cleanup:";
+
+fn valid_cleanup_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+impl ConditionalCleanup {
+    fn lock_dir(&self) -> PathBuf { self.config_dir.join("s3-conditional-cleanup") }
+
+    fn lock_path(&self, id: &str) -> PathBuf { self.lock_dir().join(format!("upload-{id}.lock")) }
+
+    fn read(&self, domain: &str) -> Result<Option<Zeroizing<Vec<u8>>>, ProtoError> {
+        self.vault.read_protected(&self.config_dir, domain).map_err(|e| ProtoError::Transport(format!("Cannot read S3 cleanup record: {e}")))
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct ConditionalUploadRecord {
     endpoint: String,
@@ -365,9 +229,12 @@ struct ConditionalUploadRecord {
     upload_id: String,
 }
 
+/// One owned multipart upload. The exclusive OS lock stays held for the full
+/// transfer, so another running app instance cannot abort it.
 struct ConditionalUploadJournal {
-    file: std::fs::File,
-    vault_record: Option<(Arc<dyn sshboss_platform::SecretVault>, PathBuf, String)>,
+    _owner: std::fs::File,
+    cleanup: ConditionalCleanup,
+    domain: String,
 }
 
 // Open only ordinary, singly-linked journal files, never symlinks or other
@@ -392,80 +259,42 @@ fn sample_cleanup_record<T>(sample: &mut Vec<T>, item: T, seen: usize, rng: &mut
 }
 
 impl ConditionalUploadJournal {
-    fn create(directory: &Path, record: &ConditionalUploadRecord, vault: Option<&Arc<dyn sshboss_platform::SecretVault>>) -> Result<Self, ProtoError> {
-        sshboss_platform::create_private_dir(directory).map_err(|e| ProtoError::Transport(format!("Cannot create S3 cleanup journal: {e}")))?;
-        if let Some(vault) = vault {
-            // Reuse an empty ownership lock only after acquiring it and
-            // confirming that no encrypted record still refers to it.
-            if let Ok(entries) = std::fs::read_dir(directory) {
-                for entry in entries.flatten() {
-                    let name = entry.file_name().to_string_lossy().into_owned();
-                    let Some(id) = name.strip_prefix("upload-").and_then(|s| s.strip_suffix(".lock")) else { continue; };
-                    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) { continue; }
-                    let path = entry.path();
-                    let Some(file) = try_open_journal(&path) else { continue; };
-                    let domain = format!("s3-cleanup:{id}");
-                    match vault.read_protected_file(&path, &domain).map_err(|e| ProtoError::Transport(format!("Cannot inspect S3 cleanup record: {e}")))? {
-                        sshboss_platform::ProtectedFileRead::Missing => {
-                            let bytes = Zeroizing::new(serde_json::to_vec(record).map_err(|e| ProtoError::Transport(format!("Cannot encode S3 cleanup record: {e}")))?);
-                            if !vault.write_protected_file(&path, &domain, &bytes).map_err(|e| ProtoError::Transport(format!("Cannot persist S3 cleanup record: {e}")))? {
-                                return Err(ProtoError::Transport("S3 cleanup vault is unavailable".into()));
-                            }
-                            return Ok(Self { file, vault_record: Some((vault.clone(), path, domain)) });
-                        }
-                        sshboss_platform::ProtectedFileRead::Plaintext(_) => continue,
-                        sshboss_platform::ProtectedFileRead::Unhandled => return Err(ProtoError::Transport("S3 cleanup vault is unavailable".into())),
-                    }
-                }
+    fn create(cleanup: &ConditionalCleanup, record: &ConditionalUploadRecord) -> Result<Self, ProtoError> {
+        let directory = cleanup.lock_dir();
+        sshboss_platform::create_private_dir(&directory).map_err(|e| ProtoError::Transport(format!("Cannot create S3 cleanup directory: {e}")))?;
+        let bytes = Zeroizing::new(serde_json::to_vec(record).map_err(|e| ProtoError::Transport(format!("Cannot encode S3 cleanup record: {e}")))?);
+        let (owner, id) = match Self::reuse_owner(cleanup, &directory)? {
+            Some(reused) => reused,
+            None => {
+                let mut random = [0u8; 16];
+                rand::rng().fill_bytes(&mut random);
+                let id = random.iter().map(|b| format!("{b:02x}")).collect::<String>();
+                let file = sshboss_platform::create_private_file(&cleanup.lock_path(&id)).map_err(|e| ProtoError::Transport(format!("Cannot create S3 cleanup lock: {e}")))?;
+                file.lock().map_err(|e| ProtoError::Transport(format!("Cannot lock S3 cleanup record: {e}")))?;
+                (file, id)
             }
-            let mut random = [0u8; 16];
-            rand::rng().fill_bytes(&mut random);
-            let id = random.iter().map(|b| format!("{b:02x}")).collect::<String>();
-            let path = directory.join(format!("upload-{id}.lock"));
-            let file = sshboss_platform::create_private_file(&path).map_err(|e| ProtoError::Transport(format!("Cannot create S3 cleanup lock: {e}")))?;
-            file.lock().map_err(|e| ProtoError::Transport(format!("Cannot lock S3 cleanup record: {e}")))?;
-            let domain = format!("s3-cleanup:{id}");
-            let bytes = Zeroizing::new(serde_json::to_vec(record).map_err(|e| ProtoError::Transport(format!("Cannot encode S3 cleanup record: {e}")))?);
-            if !vault.write_protected_file(&path, &domain, &bytes).map_err(|e| ProtoError::Transport(format!("Cannot persist S3 cleanup record: {e}")))? {
-                return Err(ProtoError::Transport("S3 cleanup vault is unavailable".into()));
-            }
-            return Ok(Self { file, vault_record: Some((vault.clone(), path, domain)) });
-        }
-        // Reuse a resolved tombstone if available; never unlink an arbitrary
-        // pathname, and keep the lock while writing the next upload record.
-        let reusable = std::fs::read_dir(directory).ok().and_then(|entries| entries.flatten().find_map(|entry| {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if !name.starts_with("upload-") || !name.ends_with(".json") { return None; }
-            let file = try_open_journal(&entry.path())?;
-            if file.metadata().ok()?.len() == 0 { Some(file) } else { None }
-        }));
-        let mut file = if let Some(file) = reusable { file } else {
-            let mut random = [0u8; 16];
-            rand::rng().fill_bytes(&mut random);
-            let path = directory.join(format!("upload-{}.json", random.iter().map(|b| format!("{b:02x}")).collect::<String>()));
-            // Owner-only, brand new, and never through a link; the platform
-            // crate owns the OS flags for each target.
-            let file = sshboss_platform::create_private_file(&path)
-                .map_err(|e| ProtoError::Transport(format!("Cannot create S3 cleanup journal: {e}")))?;
-            file.lock().map_err(|e| ProtoError::Transport(format!("Cannot lock S3 cleanup journal: {e}")))?;
-            file
         };
-        let json = serde_json::to_vec(record).map_err(|e| ProtoError::Transport(format!("Cannot encode S3 cleanup journal: {e}")))?;
-        file.write_all(&json).and_then(|_| file.sync_all()).map_err(|e| ProtoError::Transport(format!("Cannot persist S3 cleanup journal: {e}")))?;
-        Ok(Self { file, vault_record: None })
+        let domain = format!("{CLEANUP_DOMAIN}{id}");
+        cleanup.vault.write_protected(&cleanup.config_dir, &domain, &bytes).map_err(|e| ProtoError::Transport(format!("Cannot persist S3 cleanup record: {e}")))?;
+        Ok(Self { _owner: owner, cleanup: cleanup.clone(), domain })
     }
 
-    fn mark_resolved(&mut self) -> Result<(), ProtoError> {
-        if let Some((vault, path, domain)) = &self.vault_record {
-            if !vault.remove_protected_file(path, domain).map_err(|e| ProtoError::Transport(format!("Cannot remove S3 cleanup record: {e}")))? {
-                return Err(ProtoError::Transport("S3 cleanup vault is unavailable".into()));
-            }
-        } else {
-            // Never unlink a lock pathname another process might have opened.
-            self.file.set_len(0).and_then(|_| self.file.sync_all()).map_err(|e| ProtoError::Transport(format!("Cannot clear S3 cleanup journal: {e}")))?;
+    /// Reuse an empty ownership lock only after acquiring it and confirming
+    /// that no encrypted record still refers to it.
+    fn reuse_owner(cleanup: &ConditionalCleanup, directory: &Path) -> Result<Option<(std::fs::File, String)>, ProtoError> {
+        let Ok(entries) = std::fs::read_dir(directory) else { return Ok(None); };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(id) = name.strip_prefix("upload-").and_then(|s| s.strip_suffix(".lock")).filter(|id| valid_cleanup_id(id)) else { continue; };
+            let Some(file) = try_open_journal(&entry.path()) else { continue; };
+            if cleanup.read(&format!("{CLEANUP_DOMAIN}{id}"))?.is_none() { return Ok(Some((file, id.to_string()))); }
         }
-        Ok(())
+        Ok(None)
+    }
+
+    // The lock file stays: another process might have opened its pathname.
+    fn mark_resolved(&self) -> Result<(), ProtoError> {
+        self.cleanup.vault.remove_protected(&self.cleanup.config_dir, &self.domain).map_err(|e| ProtoError::Transport(format!("Cannot remove S3 cleanup record: {e}")))
     }
 }
 
@@ -489,10 +318,7 @@ pub struct S3ConnectConfig {
     /// the caller can retry and resume from the last completed part.
     pub abort_multipart_on_error: bool,
     pub resume_store: Arc<MultipartResumeStore>,
-    /// Private directory for conditional upload IDs that need crash recovery.
-    pub conditional_cleanup_dir: Option<PathBuf>,
-    /// When set, upload records are in the vault; the directory contains only empty ownership locks.
-    pub conditional_cleanup_vault: Option<Arc<dyn sshboss_platform::SecretVault>>,
+    pub conditional_cleanup: Option<ConditionalCleanup>,
     pub extra_signed_headers: BTreeMap<String, String>,
     /// Headers signed and sent exclusively on object write operations (`PUT`, `CreateMultipartUpload`, `CopyObject`).
     pub object_write_headers: BTreeMap<String, String>,
@@ -517,8 +343,7 @@ impl Default for S3ConnectConfig {
             min_part_size: DEFAULT_MIN_PART_SIZE,
             abort_multipart_on_error: true,
             resume_store: MultipartResumeStore::new_in_memory(),
-            conditional_cleanup_dir: None,
-            conditional_cleanup_vault: None,
+            conditional_cleanup: None,
             extra_signed_headers: BTreeMap::new(),
             object_write_headers: BTreeMap::new(),
             tls: TlsSettings::default(),
@@ -649,55 +474,31 @@ impl S3Session {
     }
 
     async fn retry_abandoned_conditional_uploads(&self) -> Result<(), ProtoError> {
-        let Some(directory) = self.cfg.conditional_cleanup_dir.as_ref() else { return Ok(()); };
+        let Some(cleanup) = self.cfg.conditional_cleanup.as_ref() else { return Ok(()); };
         let endpoint = self.cleanup_endpoint_id();
         let candidates = {
             let mut selected = Vec::new();
             let mut seen = 0usize;
             let mut rng = rand::rng();
-            if let Some(vault) = self.cfg.conditional_cleanup_vault.as_ref() {
-                let root = directory.parent().ok_or_else(|| ProtoError::Transport("Invalid S3 cleanup root".into()))?;
-                let domains = vault.list_protected_domains(root, "s3-cleanup:").map_err(|e| ProtoError::Transport(format!("Cannot list S3 cleanup records: {e}")))?
-                    .ok_or_else(|| ProtoError::Transport("S3 cleanup vault is unavailable".into()))?;
-                for domain in domains {
-                    let id = domain.strip_prefix("s3-cleanup:").filter(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
-                        .ok_or_else(|| ProtoError::Transport("Invalid S3 cleanup record ID".into()))?;
-                    let path = directory.join(format!("upload-{id}.lock"));
-                    // A missing lock cannot safely be interpreted as abandonment.
-                    if !path.try_exists().map_err(|e| ProtoError::Transport(format!("Cannot inspect S3 cleanup lock: {e}")))? {
-                        return Err(ProtoError::Transport("S3 cleanup ownership lock is missing; recovery requires review".into()));
-                    }
-                    let Some(file) = try_open_journal(&path) else { continue; };
-                    let bytes = match vault.read_protected_file(&path, &domain).map_err(|e| ProtoError::Transport(format!("Cannot read S3 cleanup record: {e}")))? {
-                        sshboss_platform::ProtectedFileRead::Missing => continue,
-                        sshboss_platform::ProtectedFileRead::Plaintext(bytes) => bytes,
-                        sshboss_platform::ProtectedFileRead::Unhandled => return Err(ProtoError::Transport("S3 cleanup vault is unavailable".into())),
-                    };
-                    let record: ConditionalUploadRecord = serde_json::from_slice(&bytes).map_err(|e| ProtoError::Transport(format!("Invalid S3 cleanup record: {e}")))?;
-                    if record.bucket.is_empty() || record.key.is_empty() || record.upload_id.is_empty() { return Err(ProtoError::Transport("Invalid S3 cleanup record fields".into())); }
-                    if record.endpoint != endpoint { continue; }
-                    seen += 1;
-                    sample_cleanup_record(&mut selected, (ConditionalUploadJournal { file, vault_record: Some((vault.clone(), path, domain)) }, record), seen, &mut rng);
+            for domain in cleanup.vault.list_protected_domains(&cleanup.config_dir, CLEANUP_DOMAIN).map_err(|e| ProtoError::Transport(format!("Cannot list S3 cleanup records: {e}")))? {
+                let id = domain.strip_prefix(CLEANUP_DOMAIN).filter(|id| valid_cleanup_id(id))
+                    .ok_or_else(|| ProtoError::Transport("Invalid S3 cleanup record ID".into()))?;
+                let path = cleanup.lock_path(id);
+                // A missing lock cannot safely be interpreted as abandonment.
+                if !path.try_exists().map_err(|e| ProtoError::Transport(format!("Cannot inspect S3 cleanup lock: {e}")))? {
+                    return Err(ProtoError::Transport("S3 cleanup ownership lock is missing; recovery requires review".into()));
                 }
-            } else if let Ok(entries) = std::fs::read_dir(directory) {
-            for entry in entries.flatten() {
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                if !name.starts_with("upload-") || !name.ends_with(".json") { continue; }
-                let Ok(meta) = entry.file_type() else { continue; };
-                if !meta.is_file() || meta.is_symlink() { continue; }
-                let Some(mut file) = try_open_journal(&entry.path()) else { continue; };
-                let mut bytes = Vec::new();
-                if (&mut file).take(64 * 1024).read_to_end(&mut bytes).is_err() || bytes.is_empty() { continue; }
-                let Ok(record) = serde_json::from_slice::<ConditionalUploadRecord>(&bytes) else { continue; };
-                if record.endpoint != endpoint || record.bucket.is_empty() || record.key.is_empty() || record.upload_id.is_empty() { continue; }
+                let Some(owner) = try_open_journal(&path) else { continue; };
+                let Some(bytes) = cleanup.read(&domain)? else { continue; };
+                let record: ConditionalUploadRecord = serde_json::from_slice(&bytes).map_err(|e| ProtoError::Transport(format!("Invalid S3 cleanup record: {e}")))?;
+                if record.bucket.is_empty() || record.key.is_empty() || record.upload_id.is_empty() { return Err(ProtoError::Transport("Invalid S3 cleanup record fields".into())); }
+                if record.endpoint != endpoint { continue; }
                 seen += 1;
-                sample_cleanup_record(&mut selected, (ConditionalUploadJournal { file, vault_record: None }, record), seen, &mut rng);
-            }
+                sample_cleanup_record(&mut selected, (ConditionalUploadJournal { _owner: owner, cleanup: cleanup.clone(), domain }, record), seen, &mut rng);
             }
             selected
         };
-        for (mut journal, record) in candidates {
+        for (journal, record) in candidates {
             let query = vec![("uploadId".to_string(), record.upload_id)];
             // Bound both request and body consumption; a stalled or oversized
             // error response must not hang reconnect or exhaust memory.
@@ -1100,9 +901,9 @@ impl S3Session {
         let checkpoint = self.initiate_multipart(&bucket, &key, expected, part_size as u64).await
             .map_err(|e| ProtoError::Transport(format!("S3 multipart initiation was not confirmed; an unfinished upload may remain: {e}")))?;
         let upload_id = checkpoint.upload_id;
-        let mut journal = if let Some(directory) = self.cfg.conditional_cleanup_dir.as_ref() {
+        let journal = if let Some(cleanup) = self.cfg.conditional_cleanup.as_ref() {
             let record = ConditionalUploadRecord { endpoint: self.cleanup_endpoint_id(), bucket: bucket.clone(), key: key.clone(), upload_id: upload_id.clone() };
-            match ConditionalUploadJournal::create(directory, &record, self.cfg.conditional_cleanup_vault.as_ref()) {
+            match ConditionalUploadJournal::create(cleanup, &record) {
                 Ok(journal) => Some(journal),
                 Err(error) => {
                     let query = vec![("uploadId".to_string(), upload_id.clone())];
@@ -1155,7 +956,7 @@ impl S3Session {
         }.await;
         match result {
             Ok(bytes) => {
-                if let Some(journal) = journal.as_mut() { journal.mark_resolved().map_err(|e| ProtoError::Transport(format!("S3 object was uploaded, but its cleanup record could not be removed: {e}")))?; }
+                if let Some(journal) = &journal { journal.mark_resolved().map_err(|e| ProtoError::Transport(format!("S3 object was uploaded, but its cleanup record could not be removed: {e}")))?; }
                 Ok(bytes)
             }
             Err(error) => {
@@ -1165,7 +966,7 @@ impl S3Session {
                 let aborted = tokio::time::timeout(Duration::from_secs(3), self.send_signed(Method::DELETE, Some(&bucket), &key, &query, &[], Vec::new())).await;
                 let cleanup = match aborted {
                     Ok(Ok(response)) if response.status().as_u16() == 204 => {
-                        let cleanup_result = journal.as_mut().map(|journal| journal.mark_resolved()).transpose();
+                        let cleanup_result = journal.as_ref().map(|journal| journal.mark_resolved()).transpose();
                         match cleanup_result { Ok(_) => "Multipart upload was aborted; in-flight parts may still require lifecycle cleanup.".to_string(), Err(e) => format!("Multipart upload was aborted, but its cleanup record could not be removed: {e}") }
                     },
                     Ok(Ok(response)) => format!("Multipart abort was not confirmed (HTTP {}); upload ID '{}' may remain.", response.status(), upload_id),
@@ -2456,13 +2257,12 @@ impl RemoteSession for S3Session {
         }
 
         // Checkpoints are named by endpoint and account as well as by object.
-        // All container-backed stores in this process serialize attempts, not
+        // All vault-backed stores in this process serialize attempts, not
         // just attempts from one connection. The container file lock excludes
         // another application process from opening the same vault.
         static VAULT_UPLOAD_LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
         let _vault_attempt = if self.cfg.resume_store.vault.is_some() { Some(VAULT_UPLOAD_LOCK.get_or_init(|| Mutex::new(())).lock().await) } else { None };
         let _attempt = self.cfg.resume_store.upload_lock.lock().await;
-        let _sidecar_attempt = self.cfg.resume_store.acquire_sidecar_attempt().await?;
         // A changed source may now fall below the multipart threshold. Do
         // not let dispatch to ordinary PUT bypass unresolved completion intent.
         let store_id = format!("{}:{bucket}/{key}", self.cleanup_endpoint_id());
@@ -2610,32 +2410,7 @@ impl RemoteSession for S3Session {
 
 #[cfg(test)]
 mod cleanup_sampling_tests {
-    #[derive(Default)]
-    struct TestVault {
-        records: std::sync::Mutex<std::collections::BTreeMap<String, Vec<u8>>>,
-        locked: std::sync::atomic::AtomicBool,
-    }
-    impl sshboss_platform::SecretVault for TestVault {
-        fn load_master_key(&self, _: &std::path::Path) -> Result<Option<zeroize::Zeroizing<[u8; 32]>>, sshboss_platform::PlatformError> { Ok(None) }
-        fn load_or_create_master_key(&self, _: &std::path::Path) -> Result<zeroize::Zeroizing<[u8; 32]>, sshboss_platform::PlatformError> { Ok(zeroize::Zeroizing::new([0; 32])) }
-        fn supports_session_material_transactions(&self) -> bool { true }
-        fn read_protected_file(&self, _: &std::path::Path, domain: &str) -> Result<sshboss_platform::ProtectedFileRead, sshboss_platform::PlatformError> {
-            if self.locked.load(std::sync::atomic::Ordering::SeqCst) { return Err(sshboss_platform::PlatformError::SecretVault("locked".into())); }
-            Ok(match self.records.lock().unwrap().get(domain) { Some(v) => sshboss_platform::ProtectedFileRead::Plaintext(zeroize::Zeroizing::new(v.clone())), None => sshboss_platform::ProtectedFileRead::Missing })
-        }
-        fn write_protected_file(&self, _: &std::path::Path, domain: &str, bytes: &[u8]) -> Result<bool, sshboss_platform::PlatformError> {
-            if self.locked.load(std::sync::atomic::Ordering::SeqCst) { return Err(sshboss_platform::PlatformError::SecretVault("locked".into())); }
-            self.records.lock().unwrap().insert(domain.to_string(), bytes.to_vec()); Ok(true)
-        }
-        fn remove_protected_file(&self, _: &std::path::Path, domain: &str) -> Result<bool, sshboss_platform::PlatformError> {
-            if self.locked.load(std::sync::atomic::Ordering::SeqCst) { return Err(sshboss_platform::PlatformError::SecretVault("locked".into())); }
-            self.records.lock().unwrap().remove(domain); Ok(true)
-        }
-        fn list_protected_domains(&self, _: &std::path::Path, prefix: &str) -> Result<Option<Vec<String>>, sshboss_platform::PlatformError> {
-            if self.locked.load(std::sync::atomic::Ordering::SeqCst) { return Err(sshboss_platform::PlatformError::SecretVault("locked".into())); }
-            Ok(Some(self.records.lock().unwrap().keys().filter(|key| key.starts_with(prefix)).cloned().collect()))
-        }
-    }
+    use sshboss_test_support::RecordVault;
 
     #[test]
     fn captured_upload_scope_binds_endpoint_account_and_addressing_configuration() {
@@ -2665,17 +2440,8 @@ mod cleanup_sampling_tests {
 
     #[tokio::test]
     async fn vault_checkpoint_roundtrip_and_lock_failure() {
-        #[cfg(any(target_os = "linux", windows))]
-        if let Some(path) = std::env::var_os("SSHBOSS_S3_LEASE_CHILD") {
-            use std::io::Write as _;
-            let store = super::MultipartResumeStore::with_sidecar_file(path.into());
-            let _lease = store.acquire_sidecar_attempt().await.unwrap();
-            println!("SSHBOSS_S3_LEASE_READY");
-            std::io::stdout().flush().unwrap();
-            loop { std::thread::park(); }
-        }
         let root = tempfile::tempdir().unwrap();
-        let vault = std::sync::Arc::new(TestVault::default());
+        let vault = std::sync::Arc::new(RecordVault::default());
         let first = super::MultipartResumeStore::with_vault(root.path().into(), vault.clone());
         let checkpoint = super::MultipartCheckpoint { bucket: "private-bucket".into(), key: "private-key".into(), upload_id: "upload-secret".into(), total_size: 42, part_size: 8, completed_parts: Default::default(), completed_part_sha256: Default::default(), completion_started: false };
         let initiation = "<InitiateMultipartUploadResult><Bucket>b</Bucket><Key>k&amp;x</Key><UploadId>owned-id</UploadId></InitiateMultipartUploadResult>";
@@ -2714,34 +2480,6 @@ mod cleanup_sampling_tests {
         first.persist_completion_intent("pending", &mut pending).await.unwrap();
         let persisted = first.get("pending").await.unwrap().unwrap();
         assert!(persisted.ensure_resumable().is_err());
-        let barrier_path = root.path().join("barrier.json");
-        let intent_bytes = serde_json::to_vec(&persisted).unwrap();
-        let result = super::MultipartResumeStore::persist_sidecar_intent(&barrier_path, &intent_bytes, |parent| {
-            assert_eq!(parent, root.path());
-            Err(crate::ProtoError::Transport("injected directory sync failure".into()))
-        });
-        assert!(result.is_err(), "failed directory barrier must forbid completion");
-        let retained: super::MultipartCheckpoint = serde_json::from_slice(&std::fs::read(&barrier_path).unwrap()).unwrap();
-        assert!(retained.ensure_resumable().is_err());
-        let intent_path = root.path().join("completion.json");
-        let intent_store = super::MultipartResumeStore::with_sidecar_file(intent_path.clone());
-        let intent_lease = intent_store.acquire_sidecar_attempt().await.unwrap();
-        let mut intent = checkpoint.clone();
-        intent_store.persist_completion_intent("target", &mut intent).await.unwrap();
-        drop(intent_lease);
-        let reopened = super::MultipartResumeStore::with_sidecar_file(intent_path.clone());
-        let intent_lease = reopened.acquire_sidecar_attempt().await.unwrap();
-        assert!(reopened.get("target").await.unwrap().unwrap().ensure_resumable().is_err());
-        drop(intent_lease);
-        // Failure to persist must be an error, unlike best-effort ordinary
-        // progress mirroring. No completion request may follow this failure.
-        let blocker = root.path().join("not-a-directory");
-        std::fs::write(&blocker, b"blocker").unwrap();
-        let unavailable = super::MultipartResumeStore {
-            sidecar_path: Some(blocker.join("resume.json")), ..Default::default()
-        };
-        let mut intent = checkpoint.clone();
-        assert!(unavailable.persist_completion_intent("target", &mut intent).await.is_err());
         let mut manifest = checkpoint.clone();
         assert!(manifest.completion_xml(0).is_err());
         assert!(manifest.completion_xml(10_001).is_err());
@@ -2771,183 +2509,36 @@ mod cleanup_sampling_tests {
         manifest.completed_parts.insert(10_001, "overflow".into());
         assert!(manifest.completion_xml(10_000).is_err());
 
-        let sidecar_path = root.path().join("resume.json");
-        let writer = super::MultipartResumeStore::with_sidecar_file(sidecar_path.clone());
-        let stale_reader = super::MultipartResumeStore::with_sidecar_file(sidecar_path.clone());
-        let lease = writer.acquire_sidecar_attempt().await.unwrap();
-        writer.upsert("target".into(), checkpoint.clone()).await.unwrap();
-        assert!(stale_reader.acquire_sidecar_attempt().await.is_err());
-        drop(lease);
-        let lease = stale_reader.acquire_sidecar_attempt().await.unwrap();
-        assert_eq!(stale_reader.get("target").await.unwrap(), Some(checkpoint.clone()));
-        stale_reader.remove("target").await.unwrap();
-        drop(lease);
-        let lease = writer.acquire_sidecar_attempt().await.unwrap();
-        assert!(writer.get("target").await.unwrap().is_none());
-        drop(lease);
-        #[cfg(any(target_os = "linux", windows))]
-        {
-            use std::io::BufRead as _;
-            // Kill a real process that holds the sidecar lease, then require
-            // reacquisition of that same stable lock inode and persisted ID.
-            let lease = writer.acquire_sidecar_attempt().await.unwrap();
-            writer.upsert("target".into(), checkpoint.clone()).await.unwrap();
-            drop(lease);
-            let before = std::fs::read(&sidecar_path).unwrap();
-            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "s3::cleanup_sampling_tests::vault_checkpoint_roundtrip_and_lock_failure", "--nocapture"])
-                .env("SSHBOSS_S3_LEASE_CHILD", &sidecar_path)
-                .stdout(std::process::Stdio::piped()).spawn().unwrap();
-            let stdout = child.stdout.take().unwrap();
-            let (send, receive) = std::sync::mpsc::channel();
-            let reader = std::thread::spawn(move || {
-                for line in std::io::BufReader::new(stdout).lines() {
-                    match line {
-                        Ok(line) if line.contains("SSHBOSS_S3_LEASE_READY") => { let _ = send.send(true); return; },
-                        Ok(_) => {},
-                        Err(_) => break,
-                    }
-                }
-                let _ = send.send(false);
-            });
-            let ready = receive.recv_timeout(std::time::Duration::from_secs(60)).unwrap_or(false);
-            let refused = if ready { writer.acquire_sidecar_attempt().await.is_err() } else { false };
-            // Reap even on timeout or assertion failure; never leave a holder.
-            let _ = child.kill();
-            let status = child.wait().unwrap();
-            reader.join().unwrap();
-            assert!(ready, "S3 lease child did not become ready: {status}");
-            assert!(refused, "a competing process must not acquire the lease");
-            assert_eq!(std::fs::read(&sidecar_path).unwrap(), before);
-            let lease = stale_reader.acquire_sidecar_attempt().await.unwrap();
-            assert_eq!(stale_reader.get("target").await.unwrap(), Some(checkpoint.clone()));
-            drop(lease);
-        }
-        // Invalid persistence is refused before adoption, never silently
-        // replaced with an empty map and a new remote upload.
-        std::fs::write(&sidecar_path, b"invalid checkpoint").unwrap();
-        assert!(writer.acquire_sidecar_attempt().await.is_err());
-        assert_eq!(std::fs::read(&sidecar_path).unwrap(), b"invalid checkpoint");
-        std::fs::remove_file(&sidecar_path).unwrap();
-        let lease = writer.acquire_sidecar_attempt().await.unwrap();
-        assert!(writer.get("target").await.unwrap().is_none());
-        assert!(!sidecar_path.exists(), "lease acquisition must not create checkpoint data");
-        drop(lease);
-        #[cfg(unix)]
-        {
-            let absent = root.path().join("absent-target.json");
-            std::os::unix::fs::symlink(&absent, &sidecar_path).unwrap();
-            assert!(writer.acquire_sidecar_attempt().await.is_err(), "dangling sidecar is not missing");
-            assert!(std::fs::symlink_metadata(&sidecar_path).unwrap().file_type().is_symlink());
-            assert!(!absent.exists());
-            std::fs::remove_file(&sidecar_path).unwrap();
-        }
-        std::fs::create_dir(&sidecar_path).unwrap();
-        assert!(writer.acquire_sidecar_attempt().await.is_err(), "directory sidecar must be refused");
-        std::fs::remove_dir(&sidecar_path).unwrap();
-
         first.upsert("target".into(), checkpoint.clone()).await.unwrap();
         let second = super::MultipartResumeStore::with_vault(root.path().into(), vault.clone());
         assert_eq!(second.get("target").await.unwrap(), Some(checkpoint.clone()));
-        assert!(!root.path().join("s3_multipart_resume.json").exists());
         vault.locked.store(true, std::sync::atomic::Ordering::SeqCst);
         assert!(second.get("target").await.is_err());
         assert!(second.remove("target").await.is_err());
+        // No completion request may follow an intent that was not persisted.
+        assert!(second.persist_completion_intent("target", &mut checkpoint.clone()).await.is_err());
         vault.locked.store(false, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(second.get("target").await.unwrap(), Some(checkpoint));
         second.remove("target").await.unwrap();
         assert_eq!(first.get("target").await.unwrap(), None);
     }
 
-    /// A resume sidecar this process cannot keep is recorded for the host to say,
-    /// and never returned: the upload it belongs to is not made wrong by it, and
-    /// failing the transfer would cost the user an object that arrived.
-    ///
-    /// One case covers both directions and the benign one, because the slot is
-    /// process-wide and two cases recording into it would drain each other.
-    #[tokio::test]
-    async fn a_resume_sidecar_that_cannot_be_kept_is_recorded_and_never_fails_the_upload() {
-        let root = tempfile::tempdir().unwrap();
-        // A sidecar that is not there yet is the ordinary first run, not a loss.
-        let missing = root.path().join("config").join("s3_multipart_resume.json");
-        let _ = sshboss_platform::terminal::take_lost_records();
-        let _ = super::MultipartResumeStore::with_sidecar_file(missing.clone());
-        assert!(
-            !sshboss_platform::terminal::take_lost_records().0.iter().any(|item| item.path == missing),
-            "a first run with no sidecar yet was reported as a loss"
-        );
-
-        // A sidecar that cannot be written. The path is under a regular file
-        // because a runner cannot make a directory read-only, and `ENOTDIR` is
-        // not `NotFound`.
-        let blocker = root.path().join("blocker");
-        std::fs::write(&blocker, b"not a directory").unwrap();
-        let unwritable = blocker.join("s3_multipart_resume.json");
-        let store = super::MultipartResumeStore::with_sidecar_file(unwritable.clone());
-        let checkpoint = super::MultipartCheckpoint {
-            bucket: "private-bucket".into(),
-            key: "private-key".into(),
-            upload_id: "upload-secret".into(),
-            total_size: 42,
-            part_size: 8,
-            completed_parts: Default::default(),
-            completed_part_sha256: Default::default(),
-            completion_started: false,
-        };
-        store
-            .upsert("target".into(), checkpoint.clone())
-            .await
-            .expect("an unwritable sidecar failed the upload it was checkpointing");
-        // The in-memory map is still the authority for this attempt, so the
-        // upload in front of it can still resume within this process.
-        assert_eq!(store.get("target").await.unwrap(), Some(checkpoint.clone()));
-        let (examples, total) = sshboss_platform::terminal::take_lost_records();
-        assert!(total >= 1, "{examples:?}");
-        assert!(
-            examples.iter().any(|item| item.path == unwritable
-                && item.kind == "S3 multipart resume"
-                && !item.reason.is_empty()),
-            "{examples:?}"
-        );
-        // Clearing the record after a completed upload loses it the same way.
-        store.remove("target").await.expect("an unwritable sidecar failed the cleanup");
-        let (examples, total) = sshboss_platform::terminal::take_lost_records();
-        assert!(total >= 1, "{examples:?}");
-        assert!(examples.iter().any(|item| item.path == unwritable), "{examples:?}");
-
-        // A sidecar that is there and cannot be read back orphans every upload it
-        // recorded, which is the same loss from the other direction. A directory
-        // is the one thing `read_to_string` refuses on every host without needing
-        // another user's permissions, and it is not `NotFound`.
-        let stuck = root.path().join("stuck.json");
-        std::fs::create_dir(&stuck).unwrap();
-        let _ = super::MultipartResumeStore::with_sidecar_file(stuck.clone());
-        let (examples, _) = sshboss_platform::terminal::take_lost_records();
-        assert!(
-            examples.iter().any(|item| item.path == stuck
-                && item.kind.contains("reading it back")
-                && !item.reason.is_empty()),
-            "{examples:?}"
-        );
-    }
-
     #[test]
     fn vault_cleanup_record_keeps_ownership_lock_and_reuses_tombstone() {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("s3-conditional-cleanup");
-        let vault = std::sync::Arc::new(TestVault::default());
-        let object: std::sync::Arc<dyn sshboss_platform::SecretVault> = vault.clone();
+        let vault = std::sync::Arc::new(RecordVault::default());
+        let cleanup = super::ConditionalCleanup { config_dir: root.path().into(), vault: vault.clone() };
         let record = super::ConditionalUploadRecord { endpoint: "endpoint".into(), bucket: "private-bucket".into(), key: "private-key".into(), upload_id: "private-id".into() };
-        let mut journal = super::ConditionalUploadJournal::create(&dir, &record, Some(&object)).unwrap();
-        let path = journal.vault_record.as_ref().unwrap().1.clone();
-        assert_eq!(journal.file.metadata().unwrap().len(), 0);
+        let journal = super::ConditionalUploadJournal::create(&cleanup, &record).unwrap();
+        let path = cleanup.lock_path(journal.domain.strip_prefix(super::CLEANUP_DOMAIN).unwrap());
+        assert_eq!(journal._owner.metadata().unwrap().len(), 0);
         assert!(super::try_open_journal(&path).is_none());
         assert_eq!(vault.records.lock().unwrap().len(), 1);
         journal.mark_resolved().unwrap();
         drop(journal);
         assert!(vault.records.lock().unwrap().is_empty());
-        let other = super::ConditionalUploadJournal::create(&dir, &record, Some(&object)).unwrap();
-        assert_eq!(other.vault_record.as_ref().unwrap().1, path);
+        let other = super::ConditionalUploadJournal::create(&cleanup, &record).unwrap();
+        assert_eq!(cleanup.lock_path(other.domain.strip_prefix(super::CLEANUP_DOMAIN).unwrap()), path);
         drop(other);
         // Parallel tests calling `Command::spawn` briefly hold inherited `FD_CLOEXEC`
         // descriptors between `fork()` and `execve()`, so allow a brief window.
@@ -2974,7 +2565,7 @@ mod cleanup_sampling_tests {
             loop { std::thread::sleep(std::time::Duration::from_secs(1)); }
         }
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("upload-test.json");
+        let path = dir.path().join("upload-test.lock");
         std::fs::write(&path, b"record").unwrap();
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .arg("--exact").arg("s3::cleanup_sampling_tests::journal_lock_released_after_process_termination")
@@ -2997,7 +2588,7 @@ mod cleanup_sampling_tests {
     fn journal_rejects_hardlinks() {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("target");
-        let path = dir.path().join("upload-hardlink.json");
+        let path = dir.path().join("upload-hardlink.lock");
         std::fs::write(&target, b"unrelated").unwrap();
         // FAT, exFAT and some network shares cannot hard-link; the journal is
         // then still refused for not being a regular file elsewhere, so the
@@ -3016,7 +2607,7 @@ mod cleanup_sampling_tests {
         // crate. If the platform cannot make one, the behaviour it guards
         // cannot exist there and the test has nothing to assert.
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("upload-fifo.json");
+        let path = dir.path().join("upload-fifo.lock");
         match sshboss_platform::create_fifo_fixture(&path) {
             Ok(()) => assert!(super::try_open_journal(&path).is_none()),
             Err(sshboss_platform::PlatformError::Unsupported(_)) => {}

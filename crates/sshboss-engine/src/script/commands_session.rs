@@ -339,11 +339,9 @@ impl ScriptInterpreter {
                 } else {
                     let store = TransferPresetStore::load(&self.cfg.config_dir, self.vault.as_ref())?;
                     let Some(found) = store.find(val) else {
-                        let p = TransferPresetStore::presets_path(&self.cfg.config_dir);
-                        let p_str = p.display().to_string();
                         let h = self.trp(
-                            "There is no transfer preset named '{name}' in '{path}'; create it with 'savepreset'.",
-                            &[("name", val), ("path", &p_str)],
+                            "There is no transfer preset named '{name}'; create it with 'savepreset'.",
+                            &[("name", val)],
                         );
                         return Err(self.wrong_args("option", &h));
                     };
@@ -745,12 +743,10 @@ impl ScriptInterpreter {
         }
         let store = TransferPresetStore::load(&self.cfg.config_dir, self.vault.as_ref())?;
         if store.presets().is_empty() {
-            let p = TransferPresetStore::presets_path(&self.cfg.config_dir);
-            let p_str = p.display().to_string();
             self.out(&format!("{}",
                 self.trp(
-                    "There are no transfer presets in '{path}' (create one with 'savepreset').",
-                    &[("path", &p_str)],
+                    "There are no transfer presets (create one with 'savepreset').",
+                    &[],
                 )));
             return Ok(());
         }
@@ -798,11 +794,9 @@ impl ScriptInterpreter {
         }
         let mut store = TransferPresetStore::load(&self.cfg.config_dir, self.vault.as_ref())?;
         store.remove(&args[0]).map_err(|_| {
-            let p = TransferPresetStore::presets_path(&self.cfg.config_dir);
-            let p_str = p.display().to_string();
             self.trp(
-                "There is no transfer preset named '{name}' in '{path}'.",
-                &[("name", &args[0]), ("path", &p_str)],
+                "There is no transfer preset named '{name}'.",
+                &[("name", &args[0])],
             )
         })?;
         store.save(&self.cfg.config_dir, self.vault.as_ref())?;
@@ -1170,11 +1164,9 @@ impl ScriptInterpreter {
             let preset_store = TransferPresetStore::load(&self.cfg.config_dir, self.vault.as_ref())
                 .map_err(|e| self.wrong_args("savesession", &e))?;
             if preset_store.find(&spec.preset_name).is_none() {
-                let p = TransferPresetStore::presets_path(&self.cfg.config_dir);
-                let p_str = p.display().to_string();
                 let h = self.trp(
-                    "There is no transfer preset named '{name}' in '{path}'.",
-                    &[("name", &spec.preset_name), ("path", &p_str)],
+                    "There is no transfer preset named '{name}'.",
+                    &[("name", &spec.preset_name)],
                 );
                 return Err(self.wrong_args("savesession", &h));
             }
@@ -1191,35 +1183,25 @@ impl ScriptInterpreter {
         let site_host = site.host.clone();
         let mut staged_keys = Vec::new();
         let mut staged_tls = Vec::new();
-        let transactional = vault.supports_session_material_transactions();
-        if transactional {
-            crate::vault_staging::stage_session_ssh_keys(&mut site, &mut staged_keys)?;
-            crate::vault_staging::stage_session_tls_material(&mut site, &mut staged_tls)?;
-        }
+        crate::vault_staging::stage_session_ssh_keys(&mut site, &mut staged_keys)?;
+        crate::vault_staging::stage_session_tls_material(&mut site, &mut staged_tls)?;
         store.upsert(site);
-        if transactional {
-            let mut imports: Vec<_> = staged_keys.iter().map(crate::vault_staging::StagedSessionKey::as_import).collect();
-            imports.extend(staged_tls.iter().map(crate::vault_staging::StagedTlsMaterial::as_import));
-            store.save_with_materials(&self.cfg.config_dir, vault, &imports)?;
-        } else { store.save_to_dir(&self.cfg.config_dir, vault)?; }
-        let sessions_path = self.cfg.config_dir.join("sessions.ini");
-        let sessions_loc = format!(" in {}", sessions_path.display());
+        let mut imports: Vec<_> = staged_keys.iter().map(crate::vault_staging::StagedSessionKey::as_import).collect();
+        imports.extend(staged_tls.iter().map(crate::vault_staging::StagedTlsMaterial::as_import));
+        store.save_with_materials(&self.cfg.config_dir, vault, &imports)?;
         self.emit_status(&self.trp(
-            "Stored session '{name}' for {protocol}://{user}@{host}{location}.",
+            "Stored session '{name}' for {protocol}://{user}@{host}.",
             &[
                 ("name", name),
                 ("protocol", &site_proto),
                 ("user", &site_user),
                 ("host", &site_host),
-                ("location", &sessions_loc),
             ],
         ));
         if stored_non_empty_pw {
-            let key_path = self.cfg.config_dir.join("sessions.key");
-            let loc = format!(" under '{}'", key_path.display());
             self.emit_status(&self.trp(
-                "Warning: the password was stored encrypted in the session file{location}. It is readable by this account only; remove it with 'savesession {name}' after connecting with a key or an agent.",
-                &[("location", &loc), ("name", name)],
+                "Warning: the password was stored encrypted in the vault; remove it with 'savesession {name}' after connecting with a key or an agent.",
+                &[("name", name)],
             ));
         }
         Ok(())

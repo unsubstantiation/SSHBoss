@@ -306,7 +306,7 @@ mod tests {
     use super::*;
     use crate::container_credentials::ContainerSessionVault;
     use crate::session_store::SessionStore;
-    use sshboss_platform::{SecretVault, ServiceSecretVault, VaultMaterialKind, VaultMaterialRead};
+    use sshboss_platform::{SecretVault, ServiceSecretVault, VaultMaterialKind};
     use sshboss_types::ProtocolScheme;
 
     #[test]
@@ -350,11 +350,11 @@ mod tests {
             &format!("{marker}-one"),
             "reading the public half without a passphrase failed (PPK integrity check failed)",
         );
-        // The same key losing both sidecars is two refusals, which is why the
+        // The same key failing in two ways is two refusals, which is why the
         // report counts refusals rather than keys.
         note_unrecorded_key_metadata(
             &format!("{marker}-one"),
-            "writing the label file '/cfg/keys/ab.label': Read-only file system (os error 30)",
+            "reading the label failed",
         );
         for index in 0..5 {
             note_unrecorded_key_metadata(
@@ -378,7 +378,7 @@ mod tests {
         );
         assert!(
             examples.iter().any(|(subject, reason)| {
-                subject == &format!("{marker}-one") && reason.contains("writing the label file")
+                subject == &format!("{marker}-one") && reason.contains("reading the label failed")
             }),
             "{examples:?}"
         );
@@ -414,10 +414,9 @@ mod tests {
         let mut store = SessionStore::new();
         store.upsert(site);
         store.save_with_materials(root.path(), &vault, &[staged[0].as_import()]).unwrap();
-        let VaultMaterialRead::Plaintext(stored) = vault.read_vault_material(root.path(), VaultMaterialKind::Tls, id).unwrap() else { panic!("missing TLS material") };
+        let stored = vault.read_material(root.path(), VaultMaterialKind::Tls, id).unwrap().expect("missing TLS material");
         assert_eq!(stored.as_slice(), b"private certificate material");
         assert_eq!(SessionStore::load_from_dir(root.path(), &vault).unwrap().find("tls").unwrap().extra_fields["tls_certificate_file"], reference);
-        assert!(!root.path().join("keys").exists());
         let before = std::fs::read(&path).unwrap();
         let mut invalid = StoredSite::new("bad", ProtocolScheme::Ftps, "example.test");
         invalid.extra_fields.insert("tls_certificate_key_file".into(), source.path().join("missing").to_string_lossy().into_owned());

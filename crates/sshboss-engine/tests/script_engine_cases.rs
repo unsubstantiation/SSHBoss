@@ -19,6 +19,7 @@ use sshboss_engine::url_and_raw::{
     validate_session_settings,
 };
 use sshboss_engine::xml_log::SessionLogger;
+use sshboss_platform::SecretVault;
 use sshboss_test_support::UnlockedVault;
 use sshboss_types::{ProtocolScheme, TransferMode};
 
@@ -290,8 +291,8 @@ async fn test_stored_sessions() {
         "the listing shows the URL the site reads back: {out}"
     );
 
-    // The file the graphical client reads is the one written here.
-    let text = SessionStore::read_ini_text(&config_dir, &UnlockedVault).expect("the store is readable").expect("the store exists").to_string();
+    // The store the graphical client reads is the one written here.
+    let text = UnlockedVault.read_session_ini(&config_dir).expect("the store is readable").to_string();
     assert!(text.contains("[demo]"), "the site has its own section: {text}");
     assert!(
         text.contains("host=demo.example.com"),
@@ -376,7 +377,7 @@ async fn test_a_stored_session_keeps_its_gssapi_and_tunnel_local_port() {
     .await;
     assert!(ok, "the site with its jump settings is stored: {out}");
 
-    let text = SessionStore::read_ini_text(&config_dir, &UnlockedVault).expect("the store is readable").expect("the store exists").to_string();
+    let text = UnlockedVault.read_session_ini(&config_dir).expect("the store is readable").to_string();
     assert!(text.contains("auth_gssapi=1"), "the Kerberos setting is stored: {text}");
     assert!(text.contains("tunnel=1"), "the jump is stored: {text}");
     assert!(
@@ -426,7 +427,7 @@ async fn test_a_stored_session_keeps_its_proxy() {
     .await;
     assert!(ok, "the site with its proxy is stored: {out}");
 
-    let text = SessionStore::read_ini_text(&config_dir, &UnlockedVault).expect("the store is readable").expect("the store exists").to_string();
+    let text = UnlockedVault.read_session_ini(&config_dir).expect("the store is readable").to_string();
     assert!(
         text.contains("proxy_method=SOCKS5"),
         "the proxy method is stored: {text}"
@@ -963,7 +964,7 @@ async fn test_raw_settings_survive_a_stored_session() {
 
     // The stored file holds the settings under the keys a saved site reads
     // back, so opening the site later restores them.
-    let text = SessionStore::read_ini_text(&config_dir, &UnlockedVault).expect("the store is readable").expect("the store exists").to_string();
+    let text = UnlockedVault.read_session_ini(&config_dir).expect("the store is readable").to_string();
     assert!(
         text.contains("ftp_pasv_mode=0"),
         "the passive mode is stored: {text}"
@@ -1479,9 +1480,6 @@ async fn test_preset_store_round_trips() {
     store.add_or_update(preset).expect("the preset is stored");
     store.save(&config_dir, &UnlockedVault).expect("the store is written");
 
-    let path = TransferPresetStore::presets_path(&config_dir);
-    assert!(path.is_file(), "the preset file is where it is documented");
-
     let reread = TransferPresetStore::load(&config_dir, &UnlockedVault).expect("the store loads");
     let found = reread.find("stored").expect("the preset is found");
     assert_eq!(
@@ -1651,16 +1649,15 @@ async fn test_the_help_exit_and_delsession_aliases_and_the_show_answer() {
     }
     let (ok, out) = run_line(&mut interp, "savesession demo -host=demo.example.com -username=alice -port=2222").await;
     assert!(ok, "the session is stored: {out}");
-    // A password given to savesession is the store's to keep: the file
-    // does not hold it in the clear, and the store hands it back under
-    // sessions.key.
+    // A password given to savesession is the store's to keep: it is not held
+    // in the clear, and the store hands it back.
     let (ok, out) = run_line(&mut interp, "savesession secret -host=elsewhere.example.org -username=alice -password=hush-hush").await;
     assert!(ok, "the site with its password is stored: {out}");
-    let text = SessionStore::read_ini_text(&config_dir, &UnlockedVault).expect("the store is readable").expect("the store exists").to_string();
+    let text = UnlockedVault.read_session_ini(&config_dir).expect("the store is readable").to_string();
     assert!(!text.contains("hush-hush"), "the password is not stored in the clear: {text}");
     let store = SessionStore::load_from_dir(&config_dir, &UnlockedVault).expect("the store loads");
     let site = store.find("secret").expect("the stored site is found").clone();
-    assert_eq!(site.password.as_ref().map(|p| p.as_str()), Some("hush-hush"), "the password comes back under sessions.key");
+    assert_eq!(site.password.as_ref().map(|p| p.as_str()), Some("hush-hush"), "the password comes back");
     assert!(site.password_error.is_none(), "{:?}", site.password_error);
     let (ok, out) = run_line(&mut interp, "sessions").await;
     assert!(ok && out.contains("demo") && out.contains("secret"), "the listing names the sessions: {out}");
@@ -2112,13 +2109,7 @@ async fn test_transfer_preset_drives_ascii_and_loads_with_the_site_over_webdav()
     let tmp = tempfile::tempdir().expect("temp dir");
     let config_dir = tmp.path().join("config");
     std::fs::create_dir_all(&config_dir).unwrap();
-    let vault = Arc::new(sshboss_platform::password_vault::PasswordSecretVault::new());
-    vault
-        .unlock_or_setup(
-            &config_dir,
-            "the console vault passphrase",
-        )
-        .expect("the password vault unlocks in the configuration directory");
+    let vault = Arc::new(UnlockedVault);
 
     let _server = DavTestServer::start(DavServerConfig::default()).await;
     let port = _server.port();
@@ -2239,7 +2230,7 @@ async fn test_transfer_preset_drives_ascii_and_loads_with_the_site_over_webdav()
 }
 
 /// A corrupt `tunnel=`, `tunnel_port=` or `tunnel_local_port=` field in
-/// `sessions.ini` must fail closed on `open` rather than silently defaulting
+/// the session store must fail closed on `open` rather than silently defaulting
 /// `tunnel.enabled` to `false` and connecting directly to the destination.
 #[tokio::test]
 async fn test_corrupt_stored_tunnel_toggle_cannot_become_a_direct_connection() {
@@ -2266,7 +2257,7 @@ async fn test_corrupt_stored_tunnel_toggle_cannot_become_a_direct_connection() {
         let ini = format!(
             "[{section}]\nprotocol=sftp\nhost=127.0.0.1\nport={dest_port}\nusername=tester\npassword=correct-horse-battery\nhostkey={host_sha256}\n{extra}"
         );
-        SessionStore::write_ini_text(&config_dir, &UnlockedVault, &ini).unwrap();
+        UnlockedVault.write_session_ini(&config_dir, &ini).unwrap();
         let store = SessionStore::load_from_dir(&config_dir, &UnlockedVault)
             .expect("store loads site with recorded setting_error");
         let site = store.find(section).expect("stored site exists");

@@ -19,7 +19,6 @@ pub mod keepuptodate;
 pub mod monitor_settings;
 pub mod presets;
 pub mod protected_file;
-pub(crate) mod restore_journal;
 pub mod script;
 pub mod script_params;
 pub mod session_store;

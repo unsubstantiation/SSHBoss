@@ -17,7 +17,7 @@ use sshboss_proto::proxy::{ProxyConfig, ProxyKind};
 use sshboss_proto::remote_desktop::{
     DesktopOptions, RemoteDesktopConnectConfig, RemoteDesktopKind, RemoteDesktopSession,
 };
-use sshboss_proto::s3::{MultipartResumeStore, S3ConnectConfig, S3Session};
+use sshboss_proto::s3::{ConditionalCleanup, MultipartResumeStore, S3ConnectConfig, S3Session};
 use sshboss_proto::scp::ScpSession;
 use sshboss_proto::sftp::SftpClientSession;
 use sshboss_proto::ssh::{
@@ -734,11 +734,6 @@ async fn connect_site_spec_inner(
                     .insert("x-amz-request-payer".to_string(), "requester".to_string());
             }
             let object_write_headers = collect_s3_object_write_headers(&spec.raw_fields);
-            let resume_store = if vault.supports_session_material_transactions() {
-                MultipartResumeStore::with_vault(config_dir.to_path_buf(), vault.clone())
-            } else {
-                MultipartResumeStore::with_sidecar_file(config_dir.join("s3_multipart_resume.json"))
-            };
 
             let mut s3_cfg = S3ConnectConfig {
                 use_https,
@@ -760,9 +755,8 @@ async fn connect_site_spec_inner(
                     .map(str::to_string),
                 path_style,
                 abort_multipart_on_error: false,
-                resume_store,
-                conditional_cleanup_dir: Some(config_dir.join("s3-conditional-cleanup")),
-                conditional_cleanup_vault: Some(vault.clone()).filter(|v| v.supports_session_material_transactions()),
+                resume_store: MultipartResumeStore::with_vault(config_dir.to_path_buf(), vault.clone()),
+                conditional_cleanup: Some(ConditionalCleanup { config_dir: config_dir.to_path_buf(), vault: vault.clone() }),
                 extra_signed_headers,
                 object_write_headers,
                 tls,

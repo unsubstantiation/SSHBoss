@@ -141,7 +141,7 @@ pub struct SshConnectConfig {
     pub key_passphrase: Option<Zeroizing<String>>,
     /// Explicit `-hostkey` pin (`SHA256:...`, `MD5:...`, or `<alg> [bits] <fp>`).
     pub pinned_host_key: Option<String>,
-    /// Existing cached `sshhostkeys` fingerprint for `(host, port, key_type)`.
+    /// Existing cached fingerprint for `(host, port, key_type)`.
     pub known_host_key: Option<String>,
     /// Explicit CLI `-hostkey=*` override (never cached, keeps `evaluate_host_key_extended` fail-closed).
     pub danger_accept_any_host_key: bool,

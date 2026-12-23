@@ -645,11 +645,9 @@ impl ScriptInterpreter {
                     self.vault.as_ref(),
                 )?;
                 let Some(found) = preset_store.find(&spec.preset_name) else {
-                    let p = TransferPresetStore::presets_path(&self.cfg.config_dir);
-                    let p_str = p.display().to_string();
                     return Err(self.trp(
-                        "There is no transfer preset named '{name}' in '{path}'.",
-                        &[("name", &spec.preset_name), ("path", &p_str)],
+                        "There is no transfer preset named '{name}'.",
+                        &[("name", &spec.preset_name)],
                     ));
                 };
                 self.active_preset_name = Some(found.name.clone());
@@ -931,7 +929,7 @@ mod console_sink_tests {
     #[test]
     fn container_script_savesession_imports_key_atomically() {
         use crate::container_credentials::ContainerSessionVault;
-        use sshboss_platform::{ServiceSecretVault, VaultMaterialKind, VaultMaterialRead};
+        use sshboss_platform::{ServiceSecretVault as _, VaultMaterialKind};
         let dir = tempfile::tempdir().unwrap();
         let source = tempfile::tempdir().unwrap();
         let key = source.path().join("id_test");
@@ -946,10 +944,8 @@ mod console_sink_tests {
         let store = SessionStore::load_from_dir(dir.path(), vault.as_ref()).unwrap();
         let reference = store.find("site").unwrap().private_key.as_deref().unwrap();
         let id = reference.strip_prefix("vaultkey://").unwrap();
-        let VaultMaterialRead::Plaintext(stored) = vault.read_vault_material(dir.path(), VaultMaterialKind::SshPrivate, id).unwrap() else { panic!("missing key") };
+        let stored = vault.read_material(dir.path(), VaultMaterialKind::SshPrivate, id).unwrap().expect("missing key");
         assert_eq!(stored.as_slice(), b"script private key");
-        assert!(!dir.path().join("sessions.ini").exists());
-        assert!(!dir.path().join("keys").exists());
         let before = std::fs::read(&path).unwrap();
         assert!(interpreter.cmd_savesession(&["bad".into(), "sftp://example.test".into(), format!("-privatekey={}", source.path().join("missing").display())]).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);

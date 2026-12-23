@@ -1,7 +1,6 @@
 //! Session import scanning, SSH key material normalization, and shared refusal messages.
 
 use super::*;
-use sshboss_platform::constant_time_bytes_eq;
 
 /// Read and parse a local import file with a strict cap. Fingerprint the bytes
 /// so a changed source cannot silently replace a different selection after scan.
@@ -19,7 +18,7 @@ pub(crate) fn read_session_import(source: &str, raw_path: &str) -> Result<(PathB
         match source {
             "openssh" => home.as_ref().ok_or(HOME_DIRECTORY_UNDETERMINED)?.join(".ssh").join("config"),
             "filezilla" => config_base()?.join("filezilla").join("sitemanager.xml"),
-            "ini" => config_base()?.join("sshboss").join("sessions.ini"),
+            "ini" => return Err("An INI session export has no default location. Choose a file.".to_string()),
             "putty" => home.as_ref().ok_or(HOME_DIRECTORY_UNDETERMINED)?.join(".putty").join("sessions"),
             "rclone" => config_base()?.join("rclone").join("rclone.conf"),
             _ => return Err("Unknown session import source.".to_string()),
@@ -135,135 +134,7 @@ pub(crate) fn looks_like_public_ssh_key(raw_key_text: &str) -> bool {
     false
 }
 
-pub(crate) use sshboss_engine::vault_staging::{
-    derive_vault_key_label, read_bounded_key_optional,
-    sanitize_vault_key_label,
-};
-
-pub(crate) fn read_vault_key_label(key_dir: &Path, id: &str) -> String {
-    let label_path = key_dir.join(format!("{id}.label"));
-    std::fs::read_to_string(&label_path)
-        .ok()
-        .filter(|label| label.len() <= 512)
-        .map(|label| sanitize_vault_key_label(&label))
-        .filter(|label| !label.is_empty())
-        .or_else(|| {
-            let public_path = key_dir.join(format!("{id}.pub"));
-            let public = read_bounded_key_optional(&public_path, 32 * 1024).ok()?;
-            if public.trim().is_empty() {
-                return None;
-            }
-            Some(derive_vault_key_label("", &public, id))
-        })
-        .unwrap_or_else(|| format!("SSH key {}", &id[..id.len().min(8)]))
-}
-
-pub(crate) fn find_existing_vault_key_id(
-    key_dir: &Path,
-    plaintext_private: &[u8],
-    vault: &dyn sshboss_platform::ServiceSecretVault,
-) -> Option<String> {
-    if plaintext_private.is_empty() {
-        return None;
-    }
-    let entries = std::fs::read_dir(key_dir).ok()?;
-    let mut candidate_ids = Vec::new();
-    for entry in entries.flatten() {
-        if !entry.file_type().map(|kind| kind.is_file()).unwrap_or(false) {
-            continue;
-        }
-        let path = entry.path();
-        let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else { continue };
-        let Some(id) = file_name.strip_suffix(".key.vault") else { continue };
-        if valid_vault_key_id(id) {
-            candidate_ids.push(id.to_string());
-        }
-    }
-    candidate_ids.sort();
-    for id in candidate_ids {
-        let encrypted_path = key_dir.join(format!("{id}.key.vault"));
-        let Ok(metadata) = std::fs::symlink_metadata(&encrypted_path) else { continue };
-        if !metadata.file_type().is_file() || metadata.len() > 1024 * 1024 + 64 {
-            continue;
-        }
-        let Ok(encrypted) = std::fs::read(&encrypted_path) else { continue };
-        let Ok(opened) = vault.open_local_blob(&encrypted) else { continue };
-        if constant_time_bytes_eq(opened.as_slice(), plaintext_private) {
-            return Some(id);
-        }
-    }
-    None
-}
-
-pub(crate) fn backfill_vault_key_metadata(
-    key_dir: &Path,
-    id: &str,
-    explicit_label: Option<&str>,
-    public_key: &str,
-    overwrite_existing: bool,
-) {
-    // These sidecar writes are the last step of an import that has already
-    // stored the key itself and already answered the caller, so a refusal here
-    // has nowhere to go but the record the service drains. Without it a full or
-    // read-only configuration directory leaves an entry with no public key and
-    // no label, indistinguishable from one whose key simply has no comment.
-    let subject = explicit_label
-        .map(sanitize_vault_key_label)
-        .filter(|clean| !clean.is_empty())
-        // `chars` rather than a byte slice: an id is hex in every path that
-        // reaches here, but a panic inside a report about a failed write would
-        // replace the report with a crash.
-        .unwrap_or_else(|| format!("vault key {}", id.chars().take(8).collect::<String>()));
-    if !public_key.is_empty() {
-        let public_path = key_dir.join(format!("{id}.pub"));
-        if overwrite_existing {
-            if std::fs::symlink_metadata(&public_path)
-                .map(|meta| meta.file_type().is_file())
-                .unwrap_or(true)
-            {
-                if let Err(error) = write_private_file_atomic(&public_path, public_key.as_bytes()) {
-                    note_unrecorded_key_metadata(
-                        &subject,
-                        &format!("writing the public key file '{}': {error}", public_path.display()),
-                    );
-                }
-            }
-        } else if std::fs::symlink_metadata(&public_path).is_err() {
-            if let Err(error) = write_exclusive_private_file(&public_path, public_key.as_bytes()) {
-                note_unrecorded_key_metadata(
-                    &subject,
-                    &format!("writing the public key file '{}': {error}", public_path.display()),
-                );
-            }
-        }
-    }
-    if let Some(raw_label) = explicit_label {
-        let clean = sanitize_vault_key_label(raw_label);
-        if !clean.is_empty() {
-            let label_path = key_dir.join(format!("{id}.label"));
-            if overwrite_existing {
-                if std::fs::symlink_metadata(&label_path)
-                    .map(|meta| meta.file_type().is_file())
-                    .unwrap_or(true)
-                {
-                    if let Err(error) = write_private_file_atomic(&label_path, clean.as_bytes()) {
-                        note_unrecorded_key_metadata(
-                            &subject,
-                            &format!("writing the label file '{}': {error}", label_path.display()),
-                        );
-                    }
-                }
-            } else if std::fs::symlink_metadata(&label_path).is_err() {
-                if let Err(error) = write_exclusive_private_file(&label_path, clean.as_bytes()) {
-                    note_unrecorded_key_metadata(
-                        &subject,
-                        &format!("writing the label file '{}': {error}", label_path.display()),
-                    );
-                }
-            }
-        }
-    }
-}
+pub(crate) use sshboss_engine::vault_staging::derive_vault_key_label;
 
 // One wording per refusal. Each of these answers existed as two spellings, or as
 // one spelling written out in two modules, so a test or a translation that matched
@@ -312,12 +183,8 @@ pub(crate) const OVERWRITE_A_DIRECTORY_UNSUPPORTED: &str =
     "Cannot overwrite a directory.";
 pub(crate) const REMOTE_SYMLINK_TRANSFER_REFUSED: &str =
     "Refusing to transfer a remote symlink.";
-pub(crate) const RESTORE_WITHOUT_THE_WRAPPED_VAULT_KEY_UNRECOVERABLE: &str =
-    "Cannot recover restore: the existing password-wrapped vault key is missing or unavailable.";
 pub(crate) const SYMLINK_OR_NON_FILE_OVERWRITE_REFUSED: &str =
     "Refusing to overwrite a symlink or non-file.";
-pub(crate) const UNIQUE_ENCRYPTED_SSH_KEY_FILE_UNAVAILABLE: &str =
-    "Cannot allocate a unique encrypted SSH key file.";
 pub(crate) const UNSAFE_REMOTE_REPLACE_UNSUPPORTED: &str =
     "This protocol cannot safely replace an existing remote file. Save to a new name instead.";
 pub(crate) const UNSUPPORTED_CHECKSUM_ALGORITHM: &str =
@@ -325,171 +192,12 @@ pub(crate) const UNSUPPORTED_CHECKSUM_ALGORITHM: &str =
 pub(crate) const UNSUPPORTED_TRANSFER_MODE: &str =
     "Unsupported transfer mode (expected binary, ascii, or automatic).";
 
+/// Where the cleanup list says that vault records are.
+pub(crate) const VAULT_LOCATION: &str = "Encrypted application container";
+
 pub(crate) const LOCAL_VAULT_KEY_PREFIX: &str = "vaultkey://";
 pub(crate) const LOCAL_VAULT_TLS_PREFIX: &str = "vaulttls://";
 
 pub(crate) use sshboss_engine::portable_session_validation::validate_imported_site;
 
-pub(crate) fn cleanup_stale_temporary_keys(config_root: &Path) {
-    let root = config_root.join("tmp").join("unlocked-keys");
-    let Ok(entries) = std::fs::read_dir(root) else { return; };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<u32>().ok()) else { continue; };
-        if pid != std::process::id() && !sshboss_platform::process_is_running(pid) {
-            let _ = std::fs::remove_dir_all(path);
-        }
-    }
-}
 
-
-pub(crate) fn protect_stored_ssh_keys(
-    site: &mut StoredSite,
-    config_root: &Path,
-    vault: &dyn sshboss_platform::ServiceSecretVault,
-    created: &mut Vec<PathBuf>,
-) -> Result<(), String> {
-    if let Some(raw) = site.extra_fields.get("tunnel_prior_hops").cloned() {
-        let mapped = sshboss_engine::jump_keys::map_jump_keyfiles(&raw, |path| {
-            protect_one_ssh_key(path, config_root, vault, created)
-        })?;
-        site.extra_fields.insert("tunnel_prior_hops".into(), mapped);
-    }
-    site.extra_fields.retain(|key, _| {
-        let key = key.to_ascii_lowercase();
-        !key.contains("keyfile") && !key.ends_with("private_key_file")
-    });
-    for field in ["ca_certificate_file", "tls_certificate_file", "tls_certificate_key_file"] {
-        if let Some(id) = site.extra_fields.get(field).and_then(|v| v.strip_prefix(LOCAL_VAULT_TLS_PREFIX)) {
-            if !valid_vault_key_id(id) {
-                return Err(format!("Saved vault TLS reference in '{field}' is invalid."));
-            }
-            let blob = config_root.join("keys").join(format!("{id}.tls.vault"));
-            if !std::fs::symlink_metadata(&blob).is_ok_and(|meta| meta.file_type().is_file()) {
-                return Err(format!("Saved vault TLS material referenced by '{field}' is no longer in the vault."));
-            }
-        }
-    }
-    if let Some(path) = site.private_key.clone() {
-        site.private_key = Some(protect_one_ssh_key(&path, config_root, vault, created)?);
-    }
-    if let Some(path) = site.tunnel.keyfile.clone() {
-        site.tunnel.keyfile = Some(protect_one_ssh_key(&path, config_root, vault, created)?);
-    }
-    Ok(())
-}
-
-pub(crate) fn protect_one_ssh_key(
-    path: &str,
-    config_root: &Path,
-    vault: &dyn sshboss_platform::ServiceSecretVault,
-    created: &mut Vec<PathBuf>,
-) -> Result<String, String> {
-    if let Some(id) = path.strip_prefix(LOCAL_VAULT_KEY_PREFIX) {
-        if !valid_vault_key_id(id) {
-            return Err("Saved encrypted SSH key reference is invalid.".to_string());
-        }
-        let key = config_root.join("keys").join(format!("{id}.key.vault"));
-        if !std::fs::symlink_metadata(&key).is_ok_and(|metadata| metadata.file_type().is_file()) {
-            return Err("Saved encrypted SSH key is no longer in the vault.".to_string());
-        }
-        return Ok(path.to_string());
-    }
-    let expanded = sshboss_platform::terminal::expand_tilde(path);
-    let source = PathBuf::from(expanded);
-    if source.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("pub")) {
-        return Ok(path.to_string()); // Public keys are not confidential.
-    }
-    let metadata = std::fs::metadata(&source)
-        .map_err(|error| format!("Cannot read private SSH key '{}': {error}", source.display()))?;
-    if !metadata.is_file() || metadata.len() > 1024 * 1024 {
-        return Err(format!("Private SSH key '{}' is not a regular file under 1 MiB.", source.display()));
-    }
-    use std::io::Read as _;
-    let file = std::fs::File::open(&source)
-        .map_err(|error| format!("Cannot read private SSH key '{}': {error}", source.display()))?;
-    let mut plaintext = zeroize::Zeroizing::new(Vec::with_capacity(1024 * 1024 + 1));
-    file.take(1024 * 1024 + 1).read_to_end(&mut plaintext)
-        .map_err(|error| format!("Cannot read private SSH key '{}': {error}", source.display()))?;
-    if plaintext.len() > 1024 * 1024 {
-        return Err(format!("Private SSH key '{}' is not a regular file under 1 MiB.", source.display()));
-    }
-    let encrypted = vault.seal_local_blob(&plaintext).map_err(|error| error.to_string())?;
-    let mut public_source = source.as_os_str().to_os_string();
-    public_source.push(".pub");
-    let mut public_text = read_bounded_key_optional(&PathBuf::from(public_source), 32 * 1024)?;
-    if public_text.is_empty() {
-        if let Ok(private_utf8) = std::str::from_utf8(&plaintext) {
-            public_text = derive_public_ssh_key_or_note(&source.display().to_string(), private_utf8);
-        }
-    }
-    let source_name = source
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("");
-    let key_dir = config_root.join("keys");
-    sshboss_platform::create_private_dir(&key_dir).map_err(|error| error.to_string())?;
-    if let Some(existing_id) = find_existing_vault_key_id(&key_dir, &plaintext, vault) {
-        backfill_vault_key_metadata(
-            &key_dir,
-            &existing_id,
-            (!source_name.is_empty()).then_some(source_name),
-            &public_text,
-            false,
-        );
-        return Ok(format!("{LOCAL_VAULT_KEY_PREFIX}{existing_id}"));
-    }
-    'attempt: for _ in 0..8 {
-        let mut random = [0u8; 16];
-        rand::rngs::SysRng
-            .try_fill_bytes(&mut random)
-            .map_err(|error| format!("Secure randomness unavailable: {error}"))?;
-        let id = random.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-        let encrypted_path = key_dir.join(format!("{id}.key.vault"));
-        match write_exclusive_private_file(&encrypted_path, &encrypted) {
-            Ok(()) => created.push(encrypted_path.clone()),
-            Err(sshboss_platform::PlatformError::AlreadyExists(_)) => continue 'attempt,
-            Err(error) => {
-                let _ = std::fs::remove_file(&encrypted_path);
-                return Err(error.to_string());
-            }
-        }
-        let label = derive_vault_key_label(source_name, &public_text, &id);
-        let label_path = key_dir.join(format!("{id}.label"));
-        match write_exclusive_private_file(&label_path, label.as_bytes()) {
-            Ok(()) => created.push(label_path.clone()),
-            Err(sshboss_platform::PlatformError::AlreadyExists(_)) => {
-                let _ = std::fs::remove_file(&encrypted_path);
-                created.retain(|created_path| created_path != &encrypted_path);
-                continue 'attempt;
-            }
-            Err(error) => {
-                let _ = std::fs::remove_file(&label_path);
-                let _ = std::fs::remove_file(&encrypted_path);
-                created.retain(|created_path| created_path != &encrypted_path);
-                return Err(error.to_string());
-            }
-        }
-        if !public_text.is_empty() {
-            let public_path = key_dir.join(format!("{id}.pub"));
-            match write_exclusive_private_file(&public_path, public_text.as_bytes()) {
-                Ok(()) => created.push(public_path),
-                Err(sshboss_platform::PlatformError::AlreadyExists(_)) => {
-                    let _ = std::fs::remove_file(&label_path);
-                    let _ = std::fs::remove_file(&encrypted_path);
-                    created.retain(|created_path| created_path != &label_path && created_path != &encrypted_path);
-                    continue 'attempt;
-                }
-                Err(error) => {
-                    let _ = std::fs::remove_file(&public_path);
-                    let _ = std::fs::remove_file(&label_path);
-                    let _ = std::fs::remove_file(&encrypted_path);
-                    created.retain(|created_path| created_path != &label_path && created_path != &encrypted_path);
-                    return Err(error.to_string());
-                }
-            }
-        }
-        return Ok(format!("{LOCAL_VAULT_KEY_PREFIX}{id}"));
-    }
-    Err(UNIQUE_ENCRYPTED_SSH_KEY_FILE_UNAVAILABLE.to_string())
-}

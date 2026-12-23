@@ -196,9 +196,9 @@ pub trait ForegroundServiceBridge: Send + Sync {
     fn is_running(&self) -> bool;
 }
 
-/// Hardware-backed `AndroidKeyStore` AES-256-GCM key wrapper for binding the
-/// local vault envelope (`SSHBKST1`) to the device keystore so offline copies
-/// of `sessions.key` cannot be attacked outside AndroidKeyStore.
+/// Hardware-backed AES-256-GCM key wrapper (`AndroidKeyStore`) that binds the
+/// application container to this device, so a copy of `sshboss.dat` cannot be
+/// attacked anywhere else.
 pub trait KeystoreBridge: Send + Sync {
     fn wrap_key(&self, plaintext: &[u8]) -> Result<Vec<u8>, PlatformError>;
     fn unwrap_key(&self, wrapped: &[u8]) -> Result<zeroize::Zeroizing<Vec<u8>>, PlatformError>;

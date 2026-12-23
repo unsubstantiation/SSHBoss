@@ -5461,8 +5461,6 @@ dependencies = [
 name = "sshboss-platform"
 version = "2026.11.15"
 dependencies = [
- "aes-gcm",
- "argon2",
  "base64 0.23.1",
  "libc",
 "notify",

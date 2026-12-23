@@ -80,7 +80,6 @@ export interface WorkspacesBookmarksDeps {
 
 interface WorkspacesListResponse {
   workspaces?: WorkspaceEntry[];
-  file?: string;
 }
 
 interface WorkspaceMutationResponse {
@@ -185,9 +184,7 @@ export function createWorkspacesBookmarksController(deps: WorkspacesBookmarksDep
     state.workspaces = (data && data.workspaces) || [];
     renderWorkspaces();
     const statusEl = $('workspaceStatus');
-    if (data && data.file && statusEl) {
-      statusEl.textContent = data.file;
-    }
+    if (statusEl) statusEl.textContent = '';
     return data;
   }
 

@@ -347,7 +347,7 @@ fn atomic_private_write_and_local_fs_operations_round_trip() {
     let fs = NativeLocalFs::new();
     fs.mkdir_all(&dir.to_string_lossy()).unwrap();
 
-    let target = dir.join("sessions.ini");
+    let target = dir.join("private.ini");
     write_private_file_atomic(&target, b"[demo]\nhost=example.com\n").expect("write v1");
     write_private_file_atomic(&target, b"[demo]\nhost=updated.example.com\n")
         .expect("replace v2");

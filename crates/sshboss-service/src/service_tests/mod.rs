@@ -4,7 +4,7 @@ use super::*;
 #[allow(unused_imports)]
 use async_trait::async_trait;
 #[allow(unused_imports)]
-use sshboss_platform::PlatformError;
+use sshboss_platform::{NativeLocalFs, PlatformError};
 #[allow(unused_imports)]
 use sshboss_proto::{ProgressCallback, ProtoError, RemoteSession, TransferRequest};
 #[allow(unused_imports)]
@@ -19,26 +19,45 @@ mod automation_and_webdav_tests;
 mod saf_and_sync_tests;
 mod sessions_vault_tests;
 
+/// A service whose vault is always unlocked, for cases that are not about it.
+pub(crate) fn unlocked_service(config_root: PathBuf, local_fs: Arc<dyn LocalFs>) -> CommanderService {
+    CommanderService::new(config_root, local_fs, Arc::new(sshboss_test_support::UnlockedVault))
+}
+
+/// The service the application runs, with its vault below `config_root`.
+fn container_service(config_root: PathBuf, local_fs: Arc<dyn LocalFs>) -> CommanderService {
+    let application = config_root.join("application");
+    std::fs::create_dir_all(&application).unwrap();
+    CommanderService::application(config_root, local_fs, Ok(application), None)
+}
+
+/// The vault file of a `container_service`.
+fn container_path(service: &CommanderService) -> PathBuf {
+    service.config_root().join("application").join("sshboss.dat")
+}
+
+fn container_bytes(service: &CommanderService) -> Vec<u8> {
+    std::fs::read(container_path(service)).unwrap()
+}
+
 #[test]
-fn desktop_container_monitor_and_commands_are_encrypted_and_locked() {
+fn container_monitor_and_commands_are_encrypted_and_locked() {
     let app = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
     let request = |method: &str, path: &str, body: Value| ApiEnvelope { method: method.into(), path: path.into(), body };
-    let service = CommanderService::desktop_application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()));
+    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()), None);
     assert_eq!(service.dispatch(request("POST", "/api/vault/unlock", json!({"password":"local password"}))).status, 200);
     let commands = vec![json!({"name":"secret-command", "command":"echo secret-command"})];
     sshboss_engine::custom_commands::save(config.path(), service.secret_vault.as_ref(), &commands).unwrap();
     let monitor = sshboss_types::MonitorSettingsDocument::default();
     monitor::save_settings(config.path(), service.secret_vault.as_ref(), monitor.clone()).unwrap();
-    assert!(!config.path().join("custom-commands.json").exists());
-    assert!(!config.path().join("monitor.json").exists());
     let bytes = std::fs::read(app.path().join("sshboss.dat")).unwrap();
     assert!(!bytes.windows(b"secret-command".len()).any(|w| w == b"secret-command"));
     assert_eq!(service.dispatch(request("POST", "/api/vault/lock", json!({}))).status, 200);
     assert!(sshboss_engine::custom_commands::load(config.path(), service.secret_vault.as_ref()).is_err());
     assert!(monitor::load_settings(config.path(), service.secret_vault.as_ref()).is_err());
     drop(service);
-    let service = CommanderService::desktop_application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()));
+    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()), None);
     assert_eq!(service.dispatch(request("POST", "/api/vault/unlock", json!({"password":"local password"}))).status, 200);
     assert_eq!(sshboss_engine::custom_commands::load(config.path(), service.secret_vault.as_ref()).unwrap(), commands);
     assert_eq!(monitor::load_settings(config.path(), service.secret_vault.as_ref()).unwrap(), monitor);
@@ -426,7 +445,7 @@ async fn exercise_ftp_upload_cancellation(svc: &CommanderService, id: u64, local
 #[cfg(target_os = "linux")]
 async fn exercise_saved_remote_workspace(root: &Path, port: u16) {
     let config = root.join("workspace-config");
-    let svc = CommanderService::new(config.clone(), Arc::new(NativeLocalFs::new()));
+    let svc = container_service(config.clone(), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
     let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     let save = svc.dispatch_async(request("/api/sessions/save", json!({"name": "Saved FTP", "session": {"protocol": "ftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": root, "initial_dir": "/"}}))).await;
@@ -436,10 +455,8 @@ async fn exercise_saved_remote_workspace(root: &Path, port: u16) {
     let original = open.payload["tab"]["id"].as_u64().unwrap();
     let saved = svc.dispatch_async(request("/api/workspaces/save", json!({"name": "FTP workspace"}))).await;
     assert_eq!(saved.status, 200, "{}", saved.payload);
-    let serialized = std::fs::read(config.join("workspaces.json")).unwrap();
-    for secret in ["testpass", "FTP workspace", "Saved FTP"] {
-        assert!(!serialized.windows(secret.len()).any(|part| part == secret.as_bytes()));
-    }
+    let serialized = svc.secret_vault.read_protected(&config, "workspaces").unwrap().unwrap();
+    assert!(!serialized.windows(8).any(|part| part == b"testpass"));
     let reopened = svc.dispatch_async(request("/api/workspaces/open", json!({"name": "FTP workspace"}))).await;
     assert_eq!(reopened.status, 200, "{}", reopened.payload);
     assert!(reopened.payload["failed"].as_array().unwrap().is_empty(), "{}", reopened.payload);
@@ -508,7 +525,7 @@ async fn live_scp_recursive_streams_carry_trees_between_the_real_openssh_scp() {
     })
     .await;
     let port = server.port();
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     let root = remote.to_string_lossy().into_owned();
     let open = svc.dispatch_async(request("/api/tabs/open", json!({"name": "live-scp", "session": {
@@ -1624,7 +1641,7 @@ fn logs(svc: &CommanderService) -> Vec<String> {
 #[test]
 fn queue_and_gui_xml_records_share_a_lock_and_preserve_existing_log() {
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     let request = |method: &str, path: &str, body: Value| ApiEnvelope { method: method.into(), path: path.into(), body };
     let mut prefs = svc.dispatch(request("GET", "/api/preferences", json!({}))).payload["preferences"].clone();
     prefs["xml_log_enabled"] = json!(true);
@@ -1664,7 +1681,7 @@ async fn retained_upload_routes_filter_scope_require_confirmation_and_preserve_u
     use sshboss_engine::upload_snapshot::UploadSnapshot;
     use sshboss_crypto::digests::sha256_hex;
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().join("cfg"), Arc::new(NativeLocalFs::new()));
+    let svc = container_service(tmp.path().join("cfg"), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
     let session = Arc::new(MockSession::new());
     session.set_scheme(ProtocolScheme::S3);
@@ -1715,7 +1732,7 @@ async fn retained_upload_retirement_keeps_tombstone_but_frees_capture_and_index(
     use sshboss_engine::upload_snapshot::UploadSnapshot;
     use sshboss_crypto::digests::sha256_hex;
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().join("cfg"), Arc::new(NativeLocalFs::new()));
+    let svc = container_service(tmp.path().join("cfg"), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
     let session = Arc::new(MockSession::new());
     session.set_scheme(ProtocolScheme::S3);
@@ -1746,13 +1763,11 @@ async fn captured_upload_queue_reports_publication_and_refuses_unknown_retry() {
     use sshboss_crypto::digests::sha256_hex;
     for competitor in [false, true] {
         let root = tempfile::tempdir().unwrap();
-        let vault = sshboss_platform::password_vault::PasswordSecretVault::new();
-        vault.unlock_or_setup(root.path(), "captured queue fixture").unwrap();
         let target = UploadTarget { session_scope: sha256_hex(b"fixture session scope"),
             remote_path: "/bucket/captured.bin".into(), nonce: sha256_hex(b"fixture nonce") };
         let identity = target.identity().unwrap();
         let snapshot = UploadSnapshot::capture(&mut &b"captured queue bytes"[..], 100, || false).unwrap();
-        let operation = Arc::new(tokio::sync::Mutex::new(UploadOperation::create(root.path(), &identity, snapshot, Arc::new(vault)).unwrap()));
+        let operation = Arc::new(tokio::sync::Mutex::new(UploadOperation::create(root.path(), &identity, snapshot, Arc::new(sshboss_test_support::UnlockedVault)).unwrap()));
         let session = Arc::new(MockSession::new());
         session.set_scheme(ProtocolScheme::S3);
         // Publication checks the live scope as well, so the session has to

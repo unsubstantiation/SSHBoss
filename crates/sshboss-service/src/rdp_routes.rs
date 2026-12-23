@@ -236,6 +236,8 @@ impl CommanderService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::unlocked_service;
+    use sshboss_platform::NativeLocalFs;
     use tokio::io::AsyncReadExt;
 
     fn test_tab(id: u64) -> tabs::TabRuntime {
@@ -256,7 +258,7 @@ mod tests {
         if std::env::var_os("SSHBOSS_LIVE_RDP").is_none() { return; }
         let ca = std::fs::read_to_string(std::env::var_os("SSHBOSS_RDP_CA").expect("xrdp CA path")).expect("read xrdp CA");
         let temp = tempfile::tempdir().unwrap();
-        let service = CommanderService::new(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
+        let service = unlocked_service(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
         service.state.lock().unwrap().tabs.insert(7, test_tab(7));
         for via_ssh in [false, true] {
             if via_ssh {
@@ -344,7 +346,7 @@ mod tests {
     #[tokio::test]
     async fn chunks_are_ordered_generation_bound_and_closeable() {
         let temp = tempfile::tempdir().unwrap();
-        let service = CommanderService::new(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
+        let service = unlocked_service(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
         let bytes = vec![0x5a; 512 * 257 * 4];
         let frame = sshboss_proto::rdp_session::RdpFrame { sequence: 5, width: 512, height: 257, pixels: bytes.clone() };
         service.state.lock().unwrap().rdp.insert(7, RdpRegistered { generation: "9".into(), bridge: rdp_bridge::test_bridge(frame), frame: None });
@@ -375,7 +377,7 @@ mod tests {
     #[tokio::test]
     async fn open_bounds_initial_desktop_dimensions_before_connecting() {
         let temp = tempfile::tempdir().unwrap();
-        let service = CommanderService::new(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
+        let service = unlocked_service(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
         for (width, height) in [(0, 768), (8193, 1), (1920, 1200)] {
             let reply = service.dispatch_async(req("POST", "/api/rdp/open", json!({
                 "tab":7, "host":"example.invalid", "username":"u", "password":"secret", "width":width, "height":height
@@ -396,7 +398,7 @@ mod tests {
     #[tokio::test]
     async fn closing_tab_cancels_a_pending_handshake() {
         let temp = tempfile::tempdir().unwrap();
-        let service = CommanderService::new(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
+        let service = unlocked_service(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
         service.state.lock().unwrap().tabs.insert(7, test_tab(7));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -421,7 +423,7 @@ mod tests {
     #[tokio::test]
     async fn cancel_only_stops_the_matching_rdp_handshake() {
         let temp = tempfile::tempdir().unwrap();
-        let service = CommanderService::new(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
+        let service = unlocked_service(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
         service.state.lock().unwrap().tabs.insert(7, test_tab(7));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -455,7 +457,7 @@ mod tests {
         use sshboss_test_support::{generate_ed25519_ssh_key, start_mock_ssh_server};
 
         let temp = tempfile::tempdir().unwrap();
-        let service = CommanderService::new(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
+        let service = unlocked_service(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
         let key = generate_ed25519_ssh_key(41, "test");
         let (jump_port, fingerprint, _, fs) = start_mock_ssh_server(42, key.private_key.public_key().clone(), true).await;
         fs.lock().await.forward_target_override = Some("127.0.0.1".into());
@@ -507,7 +509,7 @@ mod tests {
     #[tokio::test]
     async fn direct_rdp_refuses_to_bypass_the_tab_proxy() {
         let temp = tempfile::tempdir().unwrap();
-        let service = CommanderService::new(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
+        let service = unlocked_service(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let (spec, _) = tabs::parse_gui_session_spec(&json!({
@@ -534,7 +536,7 @@ mod tests {
     #[tokio::test]
     async fn ssh_route_never_falls_back_to_direct_tcp() {
         let temp = tempfile::tempdir().unwrap();
-        let service = CommanderService::new(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
+        let service = unlocked_service(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
         service.state.lock().unwrap().tabs.insert(7, test_tab(7));
         let reply = service.dispatch_async(req("POST", "/api/rdp/open", json!({"tab":7,"host":"127.0.0.1","username":"u","password":"secret","width":800,"height":600,"via_ssh":true}))).await;
         assert_eq!(reply.status, 400);

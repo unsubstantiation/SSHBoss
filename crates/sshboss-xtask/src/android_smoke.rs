@@ -1,6 +1,5 @@
 //! Android emulator, SAF, and signed-release launch smoke harnesses
-//! (`android-emulator-smoke`, `android-saf-smoke`, `android-release-launch-check`)
-//! plus the embedded device-side toybox restore-interruption watcher.
+//! (`android-emulator-smoke`, `android-saf-smoke`, `android-release-launch-check`).
 
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
@@ -13,127 +12,12 @@ use std::time::{Duration, Instant};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use regex::Regex;
-use serde_json::Value;
 
 use crate::smoke_support::{create_temp_dir, run_checked_captured};
 use crate::{android_listeners, android_project, android_ui_driver, repo_root};
 
 /// Maximum poll iterations (1 second each) waiting for a restarted Android process.
 pub const RESTART_WAIT_SECONDS: u32 = 90;
-
-/// POSIX toybox script executed inside the app sandbox on the Android device via
-/// `adb shell run-as <package> sh -s -- <package> [budget]`.
-pub const PAUSE_DURING_RESTORE_SH: &str = r#"#!/bin/sh
-package=$1
-budget=${2:-300}
-wait_poll=0.02
-open_poll=0.005
-started=$(date +%s)
-polls=0
-seen=0
-seen_at=0
-app_pid=
-keys_at_start=
-refused=0
-refused_pid=
-
-journal_open() {
-  test -f config/.full-restore-journal
-}
-
-key_published() {
-  for candidate in config/keys/*.key.vault; do
-    test -e "$candidate" && return 0
-    break
-  done
-  return 1
-}
-
-final_state() {
-  keys=0
-  for candidate in config/keys/*.key.vault; do
-    test -e "$candidate" || break
-    keys=$((keys + 1))
-  done
-  ini=no
-  test -f config/sessions.ini && ini=yes
-  echo "config/keys held $keys published keys, sessions.ini present=$ini, app pid ${app_pid:-never appeared}"
-}
-
-if key_published; then keys_at_start=yes; else keys_at_start=no; fi
-
-while :; do
-  polls=$((polls + 1))
-  if [ $((polls % 20)) -eq 0 ] && [ $(( $(date +%s) - started )) -ge "$budget" ]; then
-    break
-  fi
-  p=$(pidof "$package")
-  if [ -z "$p" ]; then
-    sleep "$wait_poll"
-    continue
-  fi
-  app_pid=$p
-  if ! kill -STOP $p; then
-    if [ "$p" = "$refused_pid" ]; then
-      refused=$((refused + 1))
-    else
-      refused=1
-      refused_pid=$p
-    fi
-    sleep "$wait_poll"
-    continue
-  fi
-  refused=0
-  open=no
-  published=no
-  journal_open && open=yes
-  key_published && published=yes
-  if [ "$open" = yes ] && [ "$seen" = 0 ]; then seen=1; seen_at=$polls; fi
-  if [ "$open" = yes ] && [ "$published" = yes ]; then
-    frozen=no
-    for _ in 1 2 3 4 5 6 7 8 9 10; do
-      stat_line=
-      [ -r "/proc/$p/stat" ] && read -r stat_line < "/proc/$p/stat"
-      rest=${stat_line##*) }
-      if [ "${rest%% *}" = T ]; then frozen=yes; break; fi
-      sleep 0.05
-    done
-    if journal_open && key_published; then
-      echo "WATCHER_PAUSED with the journal and a published key on disk, journal first seen at poll $seen_at, stopped at poll $polls after $(( $(date +%s) - started ))s, frozen=$frozen"
-      exit 0
-    fi
-  fi
-  kill -CONT $p
-  if [ "$open" = yes ]; then
-    if [ $((polls - seen_at)) -le 100 ]; then sleep "$open_poll"; else sleep "$wait_poll"; fi
-    continue
-  fi
-  if [ "$seen" = 1 ]; then
-    if [ "$published" = yes ]; then
-      echo "WATCHER_COMMITTED the restore published keys and removed its journal before an attempt could hold it, journal seen at poll $seen_at, given up at poll $polls after $(( $(date +%s) - started ))s, $(final_state)"
-    else
-      echo "WATCHER_CLOSED the journal came and went without ever publishing a key beside it, journal seen at poll $seen_at, given up at poll $polls after $(( $(date +%s) - started ))s, $(final_state)"
-    fi
-    exit 1
-  fi
-  if [ "$published" = yes ] && [ "$keys_at_start" = no ]; then
-    echo "WATCHER_COMMITTED the restore published keys and removed its journal before it was ever seen open, given up at poll $polls after $(( $(date +%s) - started ))s, $(final_state)"
-    exit 1
-  fi
-  sleep "$wait_poll"
-done
-
-if [ "$seen" = 0 ] && [ "$refused" -ge 10 ]; then
-  echo "WATCHER_UNSTOPPABLE the application refused $refused consecutive stop signals from this shell and was never held still, so nothing on disk could be trusted: $polls attempts over ${budget}s, $(final_state)"
-elif [ "$seen" = 1 ]; then
-  echo "WATCHER_NO_KEY the journal opened at poll $seen_at but no vault key was ever published beside it, $polls attempts over ${budget}s, $(final_state)"
-elif [ "$keys_at_start" = yes ]; then
-  echo "WATCHER_STALE the data directory already held a published key before the first look, so a commit cannot be told from state left behind, $polls attempts over ${budget}s, $(final_state)"
-else
-  echo "WATCHER_NOTHING no restore journal appeared in $polls attempts over ${budget}s, $(final_state)"
-fi
-exit 1
-"#;
 
 fn resolve_application_id(override_id: Option<&str>) -> Result<String, String> {
     if let Some(id) = override_id {
@@ -240,61 +124,34 @@ fn adb_pipe_stdin(args: &[&str], input: &[u8]) -> Result<(bool, String), String>
 }
 
 // ---------------------------------------------------------------------------
-// Pure-Rust vault & portable export inspection helpers (formerly inline Python)
+// Vault file helpers
 // ---------------------------------------------------------------------------
 
-pub fn verify_sealed_android_vault_files(key: &[u8], sessions: &[u8]) -> Result<(), String> {
-    if !key.starts_with(b"SSHBKST1") {
-        return Err("vault key was not Android Keystore wrapped".to_string());
+/// Everything the vault stores, relative to the application's sandbox.
+const VAULT_FILE: &str = "sshboss.dat";
+
+/// The start of the vault that names this device: the format, the salt and the
+/// secret wrapped by the Android Keystore. Saving never changes it.
+fn vault_binding(vault: &[u8]) -> Result<&[u8], String> {
+    const FIXED: usize = 8 + 16 + 2;
+    if !vault.starts_with(b"SSHBDEV1") || vault.len() < FIXED {
+        return Err("the vault is not bound to the Android Keystore".to_string());
     }
-    if !sessions.starts_with(b"SSHBOSS-SESSION-VAULT-1$") {
-        return Err("saved sites were not sealed".to_string());
-    }
-    for secret in [
-        b"android-smoke-vault-site".as_slice(),
-        b"testuser".as_slice(),
-        b"testpass".as_slice(),
-        b"127.0.0.1".as_slice(),
-    ] {
-        if sessions.windows(secret.len()).any(|w| w == secret) {
+    let wrapped = usize::from(u16::from_be_bytes([vault[FIXED - 2], vault[FIXED - 1]]));
+    vault
+        .get(..FIXED + wrapped)
+        .filter(|_| wrapped > 0)
+        .ok_or_else(|| "the vault header is incomplete".to_string())
+}
+
+fn verify_sealed_android_vault(vault: &[u8]) -> Result<(), String> {
+    vault_binding(vault)?;
+    for secret in ["android-smoke-vault-site", "testuser", "testpass", "127.0.0.1"] {
+        if vault.windows(secret.len()).any(|w| w == secret.as_bytes()) {
             return Err("saved site metadata appeared in plaintext".to_string());
         }
     }
     Ok(())
-}
-
-pub fn tamper_android_vault_bytes(target: &str, src: &[u8]) -> Result<Vec<u8>, String> {
-    let mut out = src.to_vec();
-    if target == "key" {
-        if !out.starts_with(b"SSHBKST1") || out.len() <= 36 {
-            return Err("unexpected sessions.key envelope before tamper".to_string());
-        }
-        if let Some(last) = out.last_mut() {
-            *last ^= 1;
-        }
-    } else {
-        let marker = b"SSHBOSS-SESSION-VAULT-1$";
-        if !out.starts_with(marker) || out.len() <= marker.len() + 8 {
-            return Err("unexpected sessions.ini envelope before tamper".to_string());
-        }
-        let idx = marker.len() + 4;
-        out[idx] = if out[idx] != b'A' { b'A' } else { b'B' };
-    }
-    Ok(out)
-}
-
-pub fn extract_portable_vault_key_id(json_text: &str) -> Result<String, String> {
-    let parsed: Value =
-        serde_json::from_str(json_text).map_err(|e| format!("parse portable export JSON: {e}"))?;
-    let key_ref = parsed
-        .get("keyReference")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "portable export JSON missing keyReference string".to_string())?;
-    let re = Regex::new(r"^vaultkey://([a-f0-9]{32})$").unwrap();
-    let caps = re
-        .captures(key_ref)
-        .ok_or_else(|| format!("unexpected keyReference format: {key_ref}"))?;
-    Ok(caps[1].to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -1028,139 +885,27 @@ impl SmokeRunner {
         self.restart_and_run("bio-invalidated", None)
     }
 
-    fn interrupt_and_recover(&self, phase: &str, portable_file: &Path) -> Result<(), String> {
+    fn read_vault(&self) -> Result<Vec<u8>, String> {
+        adb_exec_out_bytes(&["exec-out", "run-as", &self.application, "cat", VAULT_FILE])
+    }
+
+    fn write_vault(&self, bytes: &[u8]) -> Result<(), String> {
         adb_checked(&["shell", "am", "force-stop", &self.application])?;
-        if adb_stdout_trimmed(&["shell", "pm", "clear", &self.application]) != "Success" {
-            return Err(format!("pm clear {} did not answer Success", self.application));
-        }
-        let _ = adb_status_ok(&[
-            "shell",
-            "pm",
-            "grant",
-            &self.application,
-            "android.permission.POST_NOTIFICATIONS",
-        ]);
-        self.restart_and_run("backup-setup", None)?;
-
-        let orig_sessions = adb_exec_out_bytes(&[
-            "exec-out",
-            "run-as",
-            &self.application,
-            "cat",
-            "config/sessions.ini",
-        ])?;
-        let orig_key = adb_exec_out_bytes(&[
-            "exec-out",
-            "run-as",
-            &self.application,
-            "cat",
-            "config/sessions.key",
-        ])?;
-
-        let (watch_result, import_res) = thread::scope(|s| {
-            let import_handle = s.spawn(|| self.restart_and_run_quiet(phase, Some(portable_file)));
-            let (_, watch_out) = adb_pipe_stdin(
-                &[
-                    "shell",
-                    "run-as",
-                    &self.application,
-                    "sh",
-                    "-s",
-                    "--",
-                    &self.application,
-                ],
-                PAUSE_DURING_RESTORE_SH.as_bytes(),
-            )
-            .unwrap_or_else(|e| (false, e));
-
-            let trimmed_watch = watch_out.trim().to_string();
-            println!("{trimmed_watch}");
-            println!(
-                "::notice title=Android interruption watcher::{phase} {}",
-                trimmed_watch.replace('\n', " ")
-            );
-
-            if trimmed_watch.contains("WATCHER_PAUSED") {
-                let _ = adb_checked(&["shell", "am", "force-stop", &self.application]);
-            }
-            let imp = import_handle
-                .join()
-                .unwrap_or_else(|_| Err("import thread panicked".to_string()));
-            (trimmed_watch, imp)
-        });
-
-        if !watch_result.contains("WATCHER_PAUSED") {
-            let detail = if watch_result.is_empty() {
-                "the watcher reported nothing"
-            } else {
-                watch_result.as_str()
-            };
-            if let Err(imp_err) = import_res {
-                eprintln!("{imp_err}");
-            } else if let Ok(imp_ok) = import_res {
-                eprintln!("{imp_ok}");
-            }
-            return Err(format!(
-                "Did not pause an active {phase} after journal and key publication: {detail}"
-            ));
-        }
-
-        self.restart_and_run("interruption-recover", None)?;
-        if adb_status_ok(&[
-            "shell",
-            "run-as",
-            &self.application,
-            "test",
-            "-e",
-            "config/.full-restore-journal",
-        ]) {
-            return Err(format!("Interrupted {phase} left a recovery journal"));
-        }
-
-        let obs_sessions = adb_exec_out_bytes(&[
-            "exec-out",
-            "run-as",
-            &self.application,
-            "cat",
-            "config/sessions.ini",
-        ])?;
-        if obs_sessions != orig_sessions {
-            return Err(format!("Interrupted {phase} changed original sessions"));
-        }
-        let obs_key = adb_exec_out_bytes(&[
-            "exec-out",
-            "run-as",
-            &self.application,
-            "cat",
-            "config/sessions.key",
-        ])?;
-        if obs_key != orig_key {
-            return Err(format!("Interrupted {phase} changed the vault key"));
-        }
-
-        if adb_status_ok(&[
-            "shell",
-            "run-as",
-            &self.application,
-            "test",
-            "-d",
-            "config/keys",
-        ]) {
-            let files = adb_stdout_trimmed(&[
-                "exec-out",
+        let (written, output) = adb_pipe_stdin(
+            &[
+                "shell",
                 "run-as",
                 &self.application,
-                "find",
-                "config/keys",
-                "-type",
-                "f",
-            ]);
-            if !files.is_empty() {
-                return Err(format!("Interrupted {phase} left newly created key files: {files}"));
-            }
+                "sh",
+                "-c",
+                &format!("'cat > {VAULT_FILE}'"),
+            ],
+            bytes,
+        )?;
+        if !written {
+            return Err(format!("writing {VAULT_FILE} failed: {output}"));
         }
-
-        self.restart_and_run("reopen-vault", None)
+        Ok(())
     }
 }
 
@@ -1329,10 +1074,6 @@ pub fn run_android_emulator_smoke(args: &[String]) -> Result<(), String> {
         runner.restart_and_run("portable-setup", Some(&portable_file))?;
         runner.restart_and_run("portable-import", Some(&portable_file))?;
         runner.restart_and_run("portable-reopen", Some(&portable_file))?;
-        let interruption_file = work_dir.join("interruption-backup.json");
-        runner.restart_and_run("interruption-export", Some(&interruption_file))?;
-        runner.interrupt_and_recover("interruption-import", &interruption_file)?;
-        runner.interrupt_and_recover("full-interruption-import", &interruption_file)?;
         return Ok(());
     }
 
@@ -1402,163 +1143,35 @@ pub fn run_android_emulator_smoke(args: &[String]) -> Result<(), String> {
         return Err(format!("{application} did not write its storage to {sandbox}"));
     }
 
-    let initial_key = adb_exec_out_bytes(&[
-        "exec-out",
-        "run-as",
-        &application,
-        "cat",
-        &format!("{sandbox}/config/sessions.key"),
-    ])?;
-    let initial_sessions = adb_exec_out_bytes(&[
-        "exec-out",
-        "run-as",
-        &application,
-        "cat",
-        &format!("{sandbox}/config/sessions.ini"),
-    ])?;
-    verify_sealed_android_vault_files(&initial_key, &initial_sessions)?;
+    verify_sealed_android_vault(&runner.read_vault()?)?;
 
     runner.restart_and_run("reopen-vault", None)?;
 
-    let snap_key = adb_exec_out_bytes(&[
-        "exec-out",
-        "run-as",
-        &application,
-        "cat",
-        &format!("{sandbox}/config/sessions.key"),
-    ])?;
-    let snap_sessions = adb_exec_out_bytes(&[
-        "exec-out",
-        "run-as",
-        &application,
-        "cat",
-        &format!("{sandbox}/config/sessions.ini"),
-    ])?;
-
-    for (target, original, dest, other_dest, other_orig) in [
-        (
-            "key",
-            &snap_key,
-            "sessions.key",
-            "sessions.ini",
-            &snap_sessions,
-        ),
-        (
-            "sessions",
-            &snap_sessions,
-            "sessions.ini",
-            "sessions.key",
-            &snap_key,
-        ),
+    let original = runner.read_vault()?;
+    let binding_end = vault_binding(&original)?.len();
+    for (phase, damaged) in [
+        ("tampered-binding", binding_end - 1),
+        ("tampered-contents", original.len() - 1),
     ] {
-        adb_checked(&["shell", "am", "force-stop", &application])?;
-        let tampered = tamper_android_vault_bytes(target, original)?;
-        let (ok_write, write_err) = adb_pipe_stdin(
-            &[
-                "shell",
-                "run-as",
-                &application,
-                "sh",
-                "-c",
-                &format!("'cat > config/{dest}'"),
-            ],
-            &tampered,
-        )?;
-        if !ok_write {
-            return Err(format!("failed to stage tampered {dest}: {write_err}"));
-        }
-        runner.restart_and_run(&format!("tampered-{target}"), None)?;
-
-        let observed = adb_exec_out_bytes(&[
-            "exec-out",
-            "run-as",
-            &application,
-            "cat",
-            &format!("{sandbox}/config/{dest}"),
-        ])?;
-        if observed != tampered {
-            return Err(format!("Damaged {dest} was modified after refusal"));
-        }
-        let observed_other = adb_exec_out_bytes(&[
-            "exec-out",
-            "run-as",
-            &application,
-            "cat",
-            &format!("{sandbox}/config/{other_dest}"),
-        ])?;
-        if &observed_other != other_orig {
-            return Err(format!("Unmodified {other_dest} changed after refusal"));
-        }
-
-        adb_checked(&["shell", "am", "force-stop", &application])?;
-        let (ok_restore, rest_err) = adb_pipe_stdin(
-            &[
-                "shell",
-                "run-as",
-                &application,
-                "sh",
-                "-c",
-                &format!("'cat > config/{dest}'"),
-            ],
-            original,
-        )?;
-        if !ok_restore {
-            return Err(format!("failed to restore {dest}: {rest_err}"));
+        let mut tampered = original.clone();
+        tampered[damaged] ^= 1;
+        runner.write_vault(&tampered)?;
+        runner.restart_and_run(phase, None)?;
+        if runner.read_vault()? != tampered {
+            return Err(format!("The damaged vault was modified after its refusal ({phase})"));
         }
     }
+    runner.write_vault(&original)?;
 
     runner.restart_and_run("reopen-vault", None)?;
-
-    let pre_restore_key = adb_exec_out_bytes(&[
-        "exec-out",
-        "run-as",
-        &application,
-        "cat",
-        &format!("{sandbox}/config/sessions.key"),
-    ])?;
     runner.restart_and_run("backup-restore", None)?;
-    let post_restore_key = adb_exec_out_bytes(&[
-        "exec-out",
-        "run-as",
-        &application,
-        "cat",
-        &format!("{sandbox}/config/sessions.key"),
-    ])?;
-    if post_restore_key != pre_restore_key {
-        return Err("Full restore changed the destination Keystore-wrapped key".to_string());
-    }
-    if adb_status_ok(&[
-        "shell",
-        "run-as",
-        &application,
-        "test",
-        "-e",
-        &format!("{sandbox}/config/.full-restore-journal"),
-    ]) {
-        return Err("Full restore left a pending journal".to_string());
+    if vault_binding(&runner.read_vault()?)? != &original[..binding_end] {
+        return Err("Full restore changed the vault's device binding".to_string());
     }
     runner.restart_and_run("reopen-vault", None)?;
 
     let portable_file = work_dir.join("portable.json");
     runner.restart_and_run("portable-export", Some(&portable_file))?;
-    let portable_json = fs::read_to_string(&portable_file)
-        .map_err(|e| format!("read {}: {e}", portable_file.display()))?;
-    let key_id = extract_portable_vault_key_id(&portable_json)?;
-
-    let source_ssh_key = adb_exec_out_bytes(&[
-        "exec-out",
-        "run-as",
-        &application,
-        "cat",
-        &format!("{sandbox}/config/keys/{key_id}.key.vault"),
-    ])?;
-    let source_key = adb_exec_out_bytes(&[
-        "exec-out",
-        "run-as",
-        &application,
-        "cat",
-        &format!("{sandbox}/config/sessions.key"),
-    ])?;
 
     adb_checked(&["shell", "am", "force-stop", &application])?;
     if adb_stdout_trimmed(&["shell", "pm", "clear", &application]) != "Success" {
@@ -1573,115 +1186,17 @@ pub fn run_android_emulator_smoke(args: &[String]) -> Result<(), String> {
     ]);
 
     runner.restart_and_run("portable-setup", Some(&portable_file))?;
-    let dest_key = adb_exec_out_bytes(&[
-        "exec-out",
-        "run-as",
-        &application,
-        "cat",
-        &format!("{sandbox}/config/sessions.key"),
-    ])?;
-    if dest_key == source_key {
-        return Err("Fresh destination unexpectedly reused the source vault envelope".to_string());
+    let destination = runner.read_vault()?;
+    let destination_binding = vault_binding(&destination)?;
+    if destination_binding == &original[..binding_end] {
+        return Err("Fresh destination unexpectedly reused the source vault's binding".to_string());
     }
-
-    runner.restart_and_run("portable-import", Some(&portable_file))?;
-    let dest_ssh_key = adb_exec_out_bytes(&[
-        "exec-out",
-        "run-as",
-        &application,
-        "cat",
-        &format!("{sandbox}/config/keys/{key_id}.key.vault"),
-    ])?;
-    if dest_ssh_key == source_ssh_key {
-        return Err("Destination SSH key ciphertext was not rewrapped".to_string());
+    for phase in ["portable-import", "portable-reopen"] {
+        runner.restart_and_run(phase, Some(&portable_file))?;
+        if vault_binding(&runner.read_vault()?)? != destination_binding {
+            return Err(format!("{phase} changed the destination vault's binding"));
+        }
     }
-    let after_import_key = adb_exec_out_bytes(&[
-        "exec-out",
-        "run-as",
-        &application,
-        "cat",
-        &format!("{sandbox}/config/sessions.key"),
-    ])?;
-    if after_import_key != dest_key {
-        return Err("Portable restore changed the destination vault key".to_string());
-    }
-
-    runner.restart_and_run("portable-reopen", Some(&portable_file))?;
-    let after_reopen_key = adb_exec_out_bytes(&[
-        "exec-out",
-        "run-as",
-        &application,
-        "cat",
-        &format!("{sandbox}/config/sessions.key"),
-    ])?;
-    if after_reopen_key != dest_key {
-        return Err("Destination vault key changed after restart".to_string());
-    }
-
-    let before_journal_sessions = adb_exec_out_bytes(&[
-        "exec-out",
-        "run-as",
-        &application,
-        "cat",
-        &format!("{sandbox}/config/sessions.ini"),
-    ])?;
-    adb_checked(&["shell", "am", "force-stop", &application])?;
-    let invalid_journal = b"invalid journal fixture";
-    let (ok_j, err_j) = adb_pipe_stdin(
-        &[
-            "shell",
-            "run-as",
-            &application,
-            "sh",
-            "-c",
-            "'cat > config/.full-restore-journal'",
-        ],
-        invalid_journal,
-    )?;
-    if !ok_j {
-        return Err(format!("write damaged journal failed: {err_j}"));
-    }
-
-    runner.restart_and_run("damaged-journal", Some(&portable_file))?;
-    let obs_journal = adb_exec_out_bytes(&[
-        "exec-out",
-        "run-as",
-        &application,
-        "cat",
-        &format!("{sandbox}/config/.full-restore-journal"),
-    ])?;
-    if obs_journal != invalid_journal {
-        return Err("Failed recovery changed the journal".to_string());
-    }
-    let obs_sessions = adb_exec_out_bytes(&[
-        "exec-out",
-        "run-as",
-        &application,
-        "cat",
-        &format!("{sandbox}/config/sessions.ini"),
-    ])?;
-    if obs_sessions != before_journal_sessions {
-        return Err("Failed recovery changed saved sites".to_string());
-    }
-    let obs_key = adb_exec_out_bytes(&[
-        "exec-out",
-        "run-as",
-        &application,
-        "cat",
-        &format!("{sandbox}/config/sessions.key"),
-    ])?;
-    if obs_key != dest_key {
-        return Err("Failed recovery changed the vault key".to_string());
-    }
-    adb_checked(&["shell", "am", "force-stop", &application])?;
-    adb_checked(&[
-        "shell",
-        "run-as",
-        &application,
-        "rm",
-        "config/.full-restore-journal",
-    ])?;
-    runner.restart_and_run("portable-reopen", Some(&portable_file))?;
 
     runner.run_phase(Some("saf-pick-start"), None, false)?;
     let saf_rc = android_ui_driver::run_select_saf_folder();
@@ -1802,4 +1317,24 @@ pub fn run_android_emulator_smoke(args: &[String]) -> Result<(), String> {
     runner.exercise_biometrics()?;
     println!("Installed application ID and its install directory verified: {application} ({sandbox})");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vault_binding_ends_with_the_wrapped_secret() {
+        let mut vault = b"SSHBDEV1".to_vec();
+        vault.extend([7; 16]);
+        vault.extend([0, 3, 1, 2, 3]);
+        assert!(vault_binding(&vault[..28]).is_err());
+        let binding = vault.clone();
+        vault.extend(b"nonce and ciphertext");
+        assert_eq!(vault_binding(&vault).unwrap(), binding);
+        assert!(verify_sealed_android_vault(&vault).is_ok());
+        vault.extend(b"testpass");
+        assert!(verify_sealed_android_vault(&vault).is_err());
+        assert!(vault_binding(b"SSHBDAT1 with no binding at all").is_err());
+    }
 }

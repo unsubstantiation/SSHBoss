@@ -386,7 +386,7 @@ fn parse_strict_port(port_str: &str) -> Result<u16, String> {
     Ok(p)
 }
 
-/// Converts a `StoredSite` loaded from `sessions.ini` into a `ParsedSiteSpec`,
+/// Converts a `StoredSite` from the store into a `ParsedSiteSpec`,
 /// failing immediately if any stored secret or toggle was corrupt/unreadable.
 pub fn site_spec_from_stored(site: &StoredSite) -> Result<ParsedSiteSpec, String> {
     if let Some(ref err) = site.setting_error {
@@ -419,7 +419,7 @@ pub fn site_spec_from_stored(site: &StoredSite) -> Result<ParsedSiteSpec, String
 }
 
 /// Converts an existing `StoredSite` into a baseline `ParsedSiteSpec` for `savesession`
-/// updates without failing on unreadable encrypted secrets (`sessions.key` missing),
+/// updates without failing on unreadable encrypted secrets,
 /// so unrelated `savesession` edits preserve opaque ciphertexts via `SessionStore::upsert`.
 pub fn site_spec_from_stored_for_resave(site: &StoredSite) -> ParsedSiteSpec {
     let mut spec = ParsedSiteSpec {
@@ -541,7 +541,6 @@ mod tests {
         assert!(callback(&observed).is_ok());
         observed.sha256_fingerprint = "SHA256:changed".into();
         assert!(callback(&observed).is_err());
-        assert!(!dir.path().join("sshhostkeys").exists());
         vault.lock().unwrap();
         assert!(callback(&observed).is_err());
     }
