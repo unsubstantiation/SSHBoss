@@ -6,7 +6,6 @@ use ironrdp_pdu::input::fast_path::{FastPathInputEvent, KeyboardFlags};
 use ironrdp_pdu::input::mouse::PointerFlags;
 use ironrdp_pdu::input::mouse_x::PointerXFlags;
 use ironrdp_pdu::input::{MousePdu, MouseXPdu};
-use serde_json::Value;
 
 use crate::kdrive_input::DesktopInputEvent;
 use crate::ProtoError;
@@ -298,12 +297,12 @@ fn invalid() -> ProtoError { ProtoError::Transport("Invalid RDP input event.".to
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{json, Value};
 
     /// Translate the JSON contract emitted by DesktopInput.
     fn translate(input: &mut RdpInputTranslator, value: &Value, width: u16, height: u16) -> Result<Vec<FastPathInputEvent>, ProtoError> {
         input.translate(&DesktopInputEvent::from_json(value).map_err(|_| invalid())?, width, height)
     }
-    use serde_json::json;
 
     #[test]
     fn committed_text_uses_bounded_unicode_press_release_events() {
