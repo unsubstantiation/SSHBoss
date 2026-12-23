@@ -47,11 +47,6 @@ fn domain_table(
     }
 }
 
-/// Available shipped locale codes in sorted order.
-pub fn supported_locales() -> Vec<&'static str> {
-    catalogs().keys().copied().collect()
-}
-
 /// Normalizes BCP-47 or POSIX locale strings (`"es-MX"`, `"fr_CA.UTF-8"`) to
 /// a shipped catalog code, falling back to `"en"`.
 pub fn normalize_locale(raw: &str) -> &'static str {
@@ -90,82 +85,6 @@ pub fn translate<'a>(domain: CatalogDomain, locale: &str, message: &'a str) -> &
         .get(message)
         .map(String::as_str)
         .unwrap_or(message)
-}
-
-/// Extracts sorted unique `{placeholder}` tokens from a template string.
-pub fn extract_placeholders(template: &str) -> Vec<&str> {
-    let mut found = Vec::new();
-    let bytes = template.as_bytes();
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'{' {
-            if let Some(rel_end) = bytes[index + 1..].iter().position(|&b| b == b'}') {
-                let end = index + 1 + rel_end;
-                let key = &template[index + 1..end];
-                if !key.is_empty() && key.bytes().all(|b| b.is_ascii_lowercase()) {
-                    found.push(key);
-                    index = end + 1;
-                    continue;
-                }
-            }
-        }
-        let ch = template[index..].chars().next().expect("valid UTF-8");
-        index += ch.len_utf8();
-    }
-    found.sort_unstable();
-    found.dedup();
-    found
-}
-
-/// Walks every shipped locale and domain to verify that all `{placeholder}`
-/// tokens in the English source survive intact in every translation, and that
-/// every English key is present in every locale catalog.
-pub fn verify_catalog_parity() -> Vec<String> {
-    let map = catalogs();
-    let Some(en_bundle) = map.get("en") else {
-        return vec!["Missing English reference catalog".to_string()];
-    };
-    let mut issues = Vec::new();
-    for (domain_name, domain) in [("cli", CatalogDomain::Cli), ("gui", CatalogDomain::Gui)] {
-        let en_table = domain_table(en_bundle, domain);
-        for (&locale, bundle) in map {
-            if locale == "en" {
-                continue;
-            }
-            let target_table = domain_table(bundle, domain);
-            for (en_key, en_val) in en_table {
-                let Some(translated) = target_table.get(en_key) else {
-                    issues.push(format!("{locale}/{domain_name}: missing key {en_key:?}"));
-                    continue;
-                };
-                let expected_ph = extract_placeholders(en_val);
-                let actual_ph = extract_placeholders(translated);
-                if expected_ph != actual_ph {
-                    issues.push(format!(
-                        "{locale}/{domain_name}: placeholder mismatch for {en_key:?}: expected {expected_ph:?}, got {actual_ph:?}"
-                    ));
-                }
-            }
-        }
-    }
-    issues
-}
-
-/// Reports keys in `domain` whose translation in `locale` is missing or still
-/// identical to English (used by the localization completeness walker).
-pub fn identical_to_english_keys(domain: CatalogDomain, locale: &str) -> Vec<&'static str> {
-    let normalized = normalize_locale(locale);
-    let map = catalogs();
-    let (Some(en_bundle), Some(loc_bundle)) = (map.get("en"), map.get(normalized)) else {
-        return Vec::new();
-    };
-    let en_table = domain_table(en_bundle, domain);
-    let loc_table = domain_table(loc_bundle, domain);
-    en_table
-        .keys()
-        .filter(|key| loc_table.get(*key).map(String::as_str) == Some(key.as_str()))
-        .map(String::as_str)
-        .collect()
 }
 
 /// Extracts `(yes_char, no_char)` (lowercased) from a translated `" [y/N]: "`
@@ -250,36 +169,6 @@ pub fn translate_with(
     interpolate(translate(domain, locale, message), values)
 }
 
-/// Singular-form selection for the four shipped locales (`fr` counts `0` and
-/// `1` as singular; `en`, `es`, and `de` count only `1`).
-pub fn is_singular(locale: &str, count: u64) -> bool {
-    match normalize_locale(locale) {
-        "fr" => count <= 1,
-        _ => count == 1,
-    }
-}
-
-/// Translates a singular/plural pair and substitutes `{count}` alongside `values`.
-pub fn translate_plural(
-    domain: CatalogDomain,
-    locale: &str,
-    singular: &str,
-    plural: &str,
-    count: u64,
-    extra_values: &[(&str, &str)],
-) -> String {
-    let chosen = if is_singular(locale, count) {
-        singular
-    } else {
-        plural
-    };
-    let count_str = count.to_string();
-    let mut combined = Vec::with_capacity(extra_values.len() + 1);
-    combined.push(("count", count_str.as_str()));
-    combined.extend_from_slice(extra_values);
-    translate_with(domain, locale, chosen, &combined)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -299,28 +188,6 @@ mod tests {
     }
 
     #[test]
-    fn french_zero_uses_singular_plural_rule() {
-        let fr_zero = translate_plural(
-            CatalogDomain::Gui,
-            "fr",
-            "{count} match",
-            "{count} matches",
-            0,
-            &[],
-        );
-        let es_zero = translate_plural(
-            CatalogDomain::Gui,
-            "es",
-            "{count} match",
-            "{count} matches",
-            0,
-            &[],
-        );
-        assert_eq!(fr_zero, "0 r\u{00e9}sultat");
-        assert_eq!(es_zero, "0 coincidencias");
-    }
-
-    #[test]
     fn single_pass_interpolation_never_reexpands_user_data() {
         let rendered = translate_with(
             CatalogDomain::Gui,
@@ -329,11 +196,6 @@ mod tests {
             &[("line", "1"), ("snippet", "{line} $& %n <img>")],
         );
         assert_eq!(rendered, "L\u{00ed}nea 1: {line} $& %n <img>");
-    }
-
-    #[test]
-    fn all_shipped_catalogs_pass_placeholder_and_key_parity() {
-        assert_eq!(verify_catalog_parity(), Vec::<String>::new());
     }
 
     #[test]

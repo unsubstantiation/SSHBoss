@@ -9,14 +9,12 @@
 //! - `listing`, `ftp`: hardened `MLSD`/`MLST` + Unix/DOS/VMS `LIST` parser and
 //!   async FTP / Explicit FTPS (`ftpes://`) / Implicit FTPS (`ftps://`) engine
 
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use sshboss_types::{FileEntry, HostKeyChallenge, ProtocolScheme, SessionConfig};
+use sshboss_types::{FileEntry, HostKeyChallenge, ProtocolScheme};
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncWrite};
-use zeroize::Zeroizing;
 
 pub mod desktop_frame_cache;
 pub mod ftp;
@@ -95,88 +93,6 @@ async fn download_read<T, E: std::fmt::Display>(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProtocolCapabilities {
-    pub pty_shell: bool,
-    pub remote_exec: bool,
-    pub symlinks: bool,
-    pub posix_permissions: bool,
-    pub server_checksum: bool,
-    pub object_versioning: bool,
-    pub remote_desktop: bool,
-}
-
-pub const fn capabilities_for(scheme: ProtocolScheme) -> ProtocolCapabilities {
-    match scheme {
-        ProtocolScheme::Sftp | ProtocolScheme::Ssh => ProtocolCapabilities {
-            pty_shell: true,
-            remote_exec: true,
-            symlinks: true,
-            posix_permissions: true,
-            server_checksum: true,
-            object_versioning: false,
-            remote_desktop: false,
-        },
-        ProtocolScheme::Scp => ProtocolCapabilities {
-            pty_shell: true,
-            remote_exec: true,
-            symlinks: true,
-            posix_permissions: true,
-            server_checksum: true,
-            object_versioning: false,
-            remote_desktop: false,
-        },
-        ProtocolScheme::Ftp | ProtocolScheme::Ftps | ProtocolScheme::Ftpes => ProtocolCapabilities {
-            pty_shell: false,
-            remote_exec: false,
-            symlinks: false,
-            posix_permissions: true,
-            server_checksum: true,
-            object_versioning: false,
-            remote_desktop: false,
-        },
-        ProtocolScheme::Dav
-        | ProtocolScheme::Davs
-        | ProtocolScheme::Webdav
-        | ProtocolScheme::Webdavs => ProtocolCapabilities {
-            pty_shell: false,
-            remote_exec: false,
-            symlinks: false,
-            posix_permissions: false,
-            server_checksum: false,
-            object_versioning: false,
-            remote_desktop: false,
-        },
-        ProtocolScheme::S3 => ProtocolCapabilities {
-            pty_shell: false,
-            remote_exec: false,
-            symlinks: false,
-            posix_permissions: false,
-            server_checksum: true,
-            object_versioning: true,
-            remote_desktop: false,
-        },
-        ProtocolScheme::Local => ProtocolCapabilities {
-            pty_shell: false,
-            remote_exec: false,
-            symlinks: true,
-            posix_permissions: true,
-            server_checksum: true,
-            object_versioning: false,
-            remote_desktop: false,
-        },
-        ProtocolScheme::Rdp | ProtocolScheme::X2Go => ProtocolCapabilities {
-            pty_shell: false,
-            remote_exec: false,
-            symlinks: false,
-            posix_permissions: false,
-            server_checksum: false,
-            object_versioning: false,
-            remote_desktop: true,
-        },
-    }
-}
-
 fn matches_ssh_pin(
     pin_spec: &str,
     observed_key_type: &str,
@@ -230,31 +146,6 @@ fn matches_ssh_pin(
         }
     }
     false
-}
-
-/// Evaluates an observed server host-key fingerprint against a pinned policy
-/// (`-hostkey` or `known_hosts` entry). Wildcard `"*"` and `"acceptnew"` are
-/// unconditionally rejected so connections always fail closed.
-pub fn evaluate_host_key(
-    tab_id: u64,
-    role: &str,
-    host: &str,
-    port: u16,
-    pinned: Option<&str>,
-    known_hosts_match: Option<&str>,
-    observed_fingerprint: &str,
-) -> Result<(), Result<HostKeyChallenge, ProtoError>> {
-    evaluate_host_key_extended(
-        tab_id,
-        role,
-        host,
-        port,
-        pinned,
-        known_hosts_match,
-        "",
-        observed_fingerprint,
-        "",
-    )
 }
 
 /// Extended SSH host-key evaluator supporting SHA-256, legacy MD5, and
@@ -674,208 +565,6 @@ pub async fn upload_bytes(
         .await
 }
 
-/// Connects any supported remote `SessionConfig` (including optional SSH jump
-/// host tunneling across SFTP, SCP, FTP/FTPS, WebDAV, and S3).
-pub async fn connect_session(
-    tab_id: u64,
-    session: &SessionConfig,
-    known_dest_hostkey: Option<String>,
-    known_tunnel_hostkey: Option<String>,
-    tls: tls::TlsSettings,
-    proxy: Option<proxy::ProxyConfig>,
-) -> Result<Box<dyn RemoteSession>, ProtoError> {
-    let port = if session.port == 0 {
-        session.protocol.default_port()
-    } else {
-        session.port
-    };
-
-    let (tunnel_ssh_cfg, tunnel_local_port) = match session.tunnel.as_ref().filter(|t| t.enabled) {
-        Some(t) => {
-            let tport = if t.port == 0 { 22 } else { t.port };
-            (
-                Some(ssh::SshConnectConfig {
-                    tab_id,
-                    role: "tunnel".to_string(),
-                    host: t.host.clone(),
-                    port: tport,
-                    username: t.username.clone(),
-                    password: t.password.clone().map(Zeroizing::new),
-                    private_key_path: t.keyfile.clone(),
-                    pinned_host_key: if t.hostkey.is_empty() {
-                        None
-                    } else {
-                        Some(t.hostkey.clone())
-                    },
-                    known_host_key: known_tunnel_hostkey,
-                    try_agent: t.keyfile.is_none() && t.password.is_none(),
-                    proxy: proxy.clone(),
-                    ..Default::default()
-                }),
-                t.local_port,
-            )
-        }
-        None => (None, 0),
-    };
-
-    match session.protocol {
-        ProtocolScheme::Sftp => {
-            let dest_cfg = ssh::SshConnectConfig {
-                tab_id,
-                role: "destination".to_string(),
-                host: session.host.clone(),
-                port,
-                username: session.username.clone(),
-                password: session.password.clone().map(Zeroizing::new),
-                private_key_path: session.keyfile.clone(),
-                pinned_host_key: if session.hostkey.is_empty() {
-                    None
-                } else {
-                    Some(session.hostkey.clone())
-                },
-                known_host_key: known_dest_hostkey,
-                try_agent: session.keyfile.is_none() && session.password.is_none(),
-                proxy,
-                ..Default::default()
-            };
-            let sftp = sftp::SftpClientSession::connect(
-                session.protocol,
-                &dest_cfg,
-                tunnel_ssh_cfg.as_ref(),
-                tunnel_local_port,
-            )
-            .await?;
-            Ok(Box::new(sftp))
-        }
-        ProtocolScheme::Scp | ProtocolScheme::Ssh => {
-            let dest_cfg = ssh::SshConnectConfig {
-                tab_id,
-                role: "destination".to_string(),
-                host: session.host.clone(),
-                port,
-                username: session.username.clone(),
-                password: session.password.clone().map(Zeroizing::new),
-                private_key_path: session.keyfile.clone(),
-                pinned_host_key: if session.hostkey.is_empty() {
-                    None
-                } else {
-                    Some(session.hostkey.clone())
-                },
-                known_host_key: known_dest_hostkey,
-                try_agent: session.keyfile.is_none() && session.password.is_none(),
-                proxy,
-                ..Default::default()
-            };
-            let scp = scp::ScpSession::connect(
-                &dest_cfg,
-                tunnel_ssh_cfg.as_ref(),
-                tunnel_local_port,
-            )
-            .await?;
-            Ok(Box::new(scp))
-        }
-        ProtocolScheme::Ftp | ProtocolScheme::Ftps | ProtocolScheme::Ftpes => {
-            let ftp_cfg = ftp::FtpConnectConfig {
-                scheme: session.protocol,
-                host: session.host.clone(),
-                port,
-                username: if session.username.is_empty() {
-                    "anonymous".to_string()
-                } else {
-                    session.username.clone()
-                },
-                password: session.password.clone().map(Zeroizing::new),
-                tls,
-                proxy,
-                ..Default::default()
-            };
-            let client =
-                ftp::FtpSession::connect(ftp_cfg, tunnel_ssh_cfg.as_ref(), tunnel_local_port)
-                    .await?;
-            Ok(Box::new(client))
-        }
-        ProtocolScheme::Dav
-        | ProtocolScheme::Davs
-        | ProtocolScheme::Webdav
-        | ProtocolScheme::Webdavs => {
-            let dav_cfg = webdav::WebDavConnectConfig {
-                scheme: session.protocol,
-                host: session.host.clone(),
-                port,
-                base_path: if session.initial_dir.is_empty() {
-                    "/".to_string()
-                } else {
-                    session.initial_dir.clone()
-                },
-                username: if session.username.is_empty() {
-                    None
-                } else {
-                    Some(session.username.clone())
-                },
-                password: session.password.clone().map(Zeroizing::new),
-                tls,
-                proxy,
-                ..Default::default()
-            };
-            let client =
-                webdav::WebDavSession::connect(dav_cfg, tunnel_ssh_cfg.as_ref(), tunnel_local_port)
-                    .await?;
-            Ok(Box::new(client))
-        }
-        ProtocolScheme::S3 => {
-            let s3_cfg = s3::S3ConnectConfig {
-                use_https: true,
-                host: session.host.clone(),
-                port,
-                access_key_id: session.username.clone(),
-                secret_access_key: Zeroizing::new(session.password.clone().unwrap_or_default()),
-                default_bucket: session
-                    .initial_dir
-                    .trim_matches('/')
-                    .split('/')
-                    .next()
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string),
-                tls,
-                proxy,
-                ..Default::default()
-            };
-            let client =
-                s3::S3Session::connect(s3_cfg, tunnel_ssh_cfg.as_ref(), tunnel_local_port).await?;
-            Ok(Box::new(client))
-        }
-        ProtocolScheme::Local => Err(ProtoError::UnsupportedCapability(
-            "network_session",
-            ProtocolScheme::Local,
-        )),
-        ProtocolScheme::Rdp
-        | ProtocolScheme::X2Go => {
-            let kind = remote_desktop::RemoteDesktopKind::from_scheme(session.protocol)
-                .ok_or(ProtoError::UnsupportedCapability("remote_desktop", session.protocol))?;
-            let cfg = remote_desktop::RemoteDesktopConnectConfig {
-                scheme: session.protocol,
-                kind,
-                host: session.host.clone(),
-                port,
-                username: if session.username.is_empty() { None } else { Some(session.username.clone()) },
-                password: session.password.clone().map(Zeroizing::new),
-                domain: None,
-                desktop_opts: remote_desktop::DesktopOptions::default(),
-                tls: tls.clone(),
-                proxy: proxy.clone(),
-                timeout: Duration::from_secs(15),
-            };
-            let sess = remote_desktop::RemoteDesktopSession::connect(
-                cfg,
-                tunnel_ssh_cfg.as_ref(),
-                tunnel_local_port,
-            )
-            .await?;
-            Ok(Box::new(sess))
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
 
@@ -894,6 +583,17 @@ mod tests {
     }
     use super::*;
 
+    fn evaluate_host_key(
+        tab_id: u64,
+        role: &str,
+        host: &str,
+        port: u16,
+        pinned: Option<&str>,
+        observed_fingerprint: &str,
+    ) -> Result<(), Result<HostKeyChallenge, ProtoError>> {
+        evaluate_host_key_extended(tab_id, role, host, port, pinned, None, "", observed_fingerprint, "")
+    }
+
     #[tokio::test]
     async fn speed_limit_paces_a_single_chunk() {
         let start = Instant::now();
@@ -911,7 +611,6 @@ mod tests {
                 "example.com",
                 22,
                 Some(forbidden),
-                None,
                 "SHA256:abc",
             );
             assert_eq!(
@@ -929,7 +628,6 @@ mod tests {
             "bastion.example.com",
             2222,
             None,
-            None,
             "SHA256:bastionKey",
         )
         .expect_err("untrusted bastion must challenge")
@@ -944,7 +642,6 @@ mod tests {
             "app.internal",
             22,
             Some("SHA256:old"),
-            None,
             "SHA256:new",
         )
         .expect_err("changed host key must challenge")

@@ -98,16 +98,6 @@ impl MoshPortSpec {
     }
 }
 
-/// Probes whether `mosh-server` is installed on an authenticated SSH session.
-pub async fn check_mosh_via_ssh(session: &dyn RemoteSession) -> Result<bool, ProtoError> {
-    let ssh = session.ssh_connection().ok_or_else(|| {
-        ProtoError::Transport(
-            "Mosh server check requires an active SSH-backed session (SFTP or SCP).".to_string(),
-        )
-    })?;
-    check_mosh_on_ssh_connection(&ssh).await
-}
-
 /// Probes whether `mosh-server` is installed using an `SshConnection` directly.
 pub async fn check_mosh_on_ssh_connection(ssh: &SshConnection) -> Result<bool, ProtoError> {
     let out = ssh

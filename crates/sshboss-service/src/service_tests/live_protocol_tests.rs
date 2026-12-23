@@ -959,7 +959,6 @@ async fn live_ftp_reconnect_close_race() {
     assert!(!state.pending_connections.contains(&id), "the close left a pending connection behind");
     assert!(!state.pending_sites.contains_key(&id), "the close left a pending site behind");
     assert!(!state.challenges.contains_key(&id), "the close left a host-key challenge behind");
-    assert!(!state.desktop_tunnels.values().any(|tunnel| tunnel.owner == Some(id)), "the close left a tunnel behind");
     assert!(!state.x2go.contains_key(&id), "the close left a remote-desktop viewer behind");
     assert!(!state.auto_pending.contains(&id), "the close left an automatic reconnect pending");
     assert!(!state.x2go_pending.contains(&id), "the close left a remote-desktop start pending");
@@ -2085,78 +2084,10 @@ async fn saf_s3_version_download_requires_publication_risk_consent() {
 }
 
 #[tokio::test]
-async fn s3_dav_x2go_and_desktop_tunnel_routes_validate_and_track_state() {
+async fn s3_dav_and_x2go_routes_validate_and_track_state() {
     let temp = tempfile::tempdir().unwrap();
     let svc = CommanderService::new(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
-
-    // Active desktop tunnels start empty and tunnel-close is idempotent.
-    let tunnels = svc
-        .dispatch_async(ApiEnvelope {
-            method: "GET".into(),
-            path: "/api/desktop/tunnels".into(),
-            body: json!({}),
-        })
-        .await;
-    assert_eq!(tunnels.status, 200);
-    assert_eq!(tunnels.payload["tunnels"], json!([]));
-
-    let close_none = svc
-        .dispatch_async(ApiEnvelope {
-            method: "POST".into(),
-            path: "/api/desktop/tunnel-close".into(),
-            body: json!({"tab": 1, "kind": "rdp"}),
-        })
-        .await;
-    assert_eq!(close_none.status, 200);
-    assert_eq!(close_none.payload["closed"], false);
-
-    // Register a live loopback forwarder under tunnel_id 1 (tab 1) and verify listing + close.
-    let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let upstream_addr = upstream.local_addr().unwrap();
-    let relay = sshboss_proto::tunnel::start_local_forward_relay_with_connector(
-        std::time::Duration::from_secs(60),
-        move || async move {
-            let stream = tokio::net::TcpStream::connect(upstream_addr)
-                .await
-                .map_err(|e| sshboss_proto::ProtoError::Transport(e.to_string()))?;
-            let boxed: Box<dyn sshboss_platform::AsyncStream> = Box::new(stream);
-            Ok(boxed)
-        },
-    )
-    .await
-    .unwrap();
-    let bound_port = relay.local_port();
-    svc.state
-        .lock()
-        .unwrap()
-        .desktop_tunnels
-        .insert(1, DesktopTunnelState { owner: Some(1), relays: vec![relay] });
-
-    let listed = svc
-        .dispatch_async(ApiEnvelope {
-            method: "GET".into(),
-            path: "/api/desktop/tunnels".into(),
-            body: json!({}),
-        })
-        .await;
-    assert_eq!(listed.status, 200);
-    assert_eq!(listed.payload["tunnels"].as_array().unwrap().len(), 1);
-    assert_eq!(
-        listed.payload["tunnels"][0]["local_endpoint"],
-        format!("127.0.0.1:{bound_port}")
-    );
-    let closed = svc
-        .dispatch_async(ApiEnvelope {
-            method: "POST".into(),
-            path: "/api/desktop/tunnel-close".into(),
-            body: json!({"tab": 1, "kind": "rdp"}),
-        })
-        .await;
-    assert_eq!(closed.status, 200);
-    assert_eq!(closed.payload["closed"], true);
-    assert!(svc.state.lock().unwrap().desktop_tunnels.is_empty(),
-            "closing the tunnel left a relay behind");
 
     // S3 versioning, WebDAV lock/property, and X2Go session/suspend/clipboard routes
     // fail closed when disconnected or on a local tab.

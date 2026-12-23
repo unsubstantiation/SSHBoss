@@ -11,11 +11,10 @@ use std::time::Duration;
 
 use crate::ssh::SshConnection;
 use crate::ProtoError;
+use crate::kdrive_wire::valid_size;
 use zeroize::{Zeroize, Zeroizing};
 
 const MAX_REPLY_BYTES: usize = 8192;
-const MAX_DIMENSION: u16 = 8192;
-const MAX_PIXELS: u32 = 16_777_216;
 
 /// Known desktop sessions, chosen only after probing or explicit configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,8 +69,7 @@ pub fn start_command(width: u16, height: u16, desktop: X2GoDesktop, link: X2GoLi
 
 /// Clipboard is enabled server-side only after an explicit per-viewer opt-in.
 pub fn start_command_with_clipboard(width: u16, height: u16, desktop: X2GoDesktop, link: X2GoLink, allow_clipboard: bool) -> Result<String, &'static str> {
-    if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION ||
-        u32::from(width) * u32::from(height) > MAX_PIXELS {
+    if !valid_size(u32::from(width), u32::from(height)) {
         return Err("Invalid X2Go desktop dimensions.");
     }
     Ok(format!(
@@ -155,8 +153,7 @@ pub fn resume_command(session_id: &str, width: u16, height: u16, link: X2GoLink)
 
 pub fn resume_command_with_clipboard(session_id: &str, width: u16, height: u16, link: X2GoLink, allow_clipboard: bool) -> Result<String, &'static str> {
     let id = validate_session_id(session_id)?;
-    if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION ||
-        u32::from(width) * u32::from(height) > MAX_PIXELS {
+    if !valid_size(u32::from(width), u32::from(height)) {
         return Err("Invalid X2Go desktop dimensions.");
     }
     Ok(format!("x2goresume-session {id} {width}x{height} {} 16m-jpeg-9 us pc105/us 0 {}", link.argument(), if allow_clipboard { "both" } else { "none" }))

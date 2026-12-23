@@ -112,12 +112,6 @@ struct ExternalEditSession {
     operation_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
-/// Local forwards owned by a desktop tunnel and its associated tab.
-struct DesktopTunnelState {
-    owner: Option<u64>,
-    relays: Vec<sshboss_proto::tunnel::LocalForwardRelay>,
-}
-
 struct InnerState {
     config_root: PathBuf,
     current_local_dir: Option<String>,
@@ -146,7 +140,6 @@ struct InnerState {
     x2go_next_generation: u64,
     x2go_pending: std::collections::HashSet<u64>,
     x2go_stopping: std::collections::HashSet<u64>,
-    desktop_tunnels: HashMap<u64, DesktopTunnelState>,
     monitors: monitor::Monitors,
     external_edits: HashMap<String, ExternalEditSession>,
 }
@@ -430,7 +423,6 @@ impl CommanderService {
                 x2go_pending: std::collections::HashSet::new(),
                 x2go_stopping: std::collections::HashSet::new(),
                 x2go_next_generation: 0,
-                desktop_tunnels: HashMap::new(),
                 monitors: monitor::Monitors::default(),
                 external_edits: HashMap::new(),
             })),

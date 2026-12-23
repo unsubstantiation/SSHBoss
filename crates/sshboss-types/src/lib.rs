@@ -101,11 +101,6 @@ impl ProtocolScheme {
         )
     }
 
-    /// True for desktop sessions that are transported over SSH (X2Go) vs direct TCP (RDP).
-    pub const fn desktop_over_ssh(self) -> bool {
-        matches!(self, Self::X2Go)
-    }
-
     /// True for the SSH-family file protocols (SFTP, SCP, SSH shell).
     pub const fn is_ssh(self) -> bool {
         matches!(self, Self::Sftp | Self::Scp | Self::Ssh)
@@ -260,36 +255,6 @@ pub struct SkippedImportEntry {
 pub struct ImportReport {
     pub imported: Vec<ImportedSite>,
     pub skipped: Vec<SkippedImportEntry>,
-}
-
-/// Saved directory bookmark pair (`bookmarks.json`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BookmarkEntry {
-    pub name: String,
-    #[serde(default)]
-    pub session_name: String,
-    #[serde(default)]
-    pub remote_dir: String,
-    #[serde(default)]
-    pub local_dir: String,
-}
-
-/// Saved tab inside a multi-session workspace (`workspaces.json`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkspaceTabSnapshot {
-    pub session_name: String,
-    #[serde(default)]
-    pub remote_dir: String,
-    #[serde(default)]
-    pub local_dir: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkspaceSnapshot {
-    pub name: String,
-    pub tabs: Vec<WorkspaceTabSnapshot>,
-    #[serde(default)]
-    pub active_index: usize,
 }
 
 /// File or directory entry returned to either Commander panel.

@@ -364,7 +364,6 @@ impl CommanderService {
             if let Some(name) = tab.site_name.as_ref() { state.pending_sites.insert(id, name.clone()); }
             if body.get("automatic").and_then(Value::as_bool) == Some(true) { state.auto_pending.insert(id); }
             if let Some(current) = state.tabs.get_mut(&id) { current.connected = false; current.remote = None; current.error.clear(); }
-            state.desktop_tunnels.retain(|_, tunnel| tunnel.owner != Some(id));
             let ended_viewer = state.x2go.remove(&id);
             state.close_rdp_for_tab(id);
             (tab, ended_viewer)
@@ -809,7 +808,6 @@ impl CommanderService {
             // request waits on this mutex.
             let ended = tab.remote.take();
             state.auto_retry_at.insert(format!("tab:{tab_id}"), std::time::Instant::now());
-            state.desktop_tunnels.retain(|_, tunnel| tunnel.owner != Some(tab_id));
             let ended_viewer = state.x2go.remove(&tab_id);
             state.close_rdp_for_tab(tab_id);
             (format!("[Session] {name}: {}", REASON.to_lowercase()), ended, ended_viewer)
@@ -1137,7 +1135,6 @@ impl CommanderService {
         // A terminal lives in a tab's connection; closing the tab must not
         // leave the shell running with no window to show it.
         g.terminals.close_for_tab(tab_id);
-        g.desktop_tunnels.retain(|_, tunnel| tunnel.owner != Some(tab_id));
         let ended_viewer = g.x2go.remove(&tab_id);
         g.close_rdp_for_tab(tab_id);
         g.x2go_pending.remove(&tab_id);

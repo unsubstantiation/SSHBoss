@@ -172,10 +172,6 @@ fn split_long_listing_into(line: &str, limit: usize) -> Option<Vec<&str>> {
     Some(fields)
 }
 
-pub fn split_long_listing(line: &str) -> Option<Vec<String>> {
-    split_long_listing_into(line, 9).map(|v| v.into_iter().map(str::to_string).collect())
-}
-
 pub fn looks_like_permissions(text: &str) -> bool {
     let b = text.as_bytes();
     if b.len() != 10 && !(b.len() == 11 && matches!(b[10], b'.' | b'+' | b'@')) {

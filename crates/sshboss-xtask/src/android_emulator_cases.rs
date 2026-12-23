@@ -51,15 +51,6 @@ pub const DECLARED_PHASES: &[&str] = &[
     "bio-invalidated",
 ];
 
-/// Phases that prepare or interrupt state for a subsequent cited `verifyAndroid*` case.
-pub const FIXTURE_PHASES: &[&str] = &[
-    "initial",
-    "backup-setup",
-    "interruption-export",
-    "interruption-import",
-    "full-interruption-import",
-];
-
 const LONG_TIMEOUT_PHASES: &[&str] = &[
     "backup-restore",
     "backup-roundtrip",

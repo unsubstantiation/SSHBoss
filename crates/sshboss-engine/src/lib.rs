@@ -35,8 +35,6 @@ pub mod vault_keys;
 pub mod vault_material;
 pub mod vault_staging;
 
-use sshboss_crypto::SessionMasterKey;
-use sshboss_types::SessionConfig;
 
 pub use config_stores::{
     canonical_install_script_target, default_install_script_for_target,
@@ -51,11 +49,6 @@ pub use importers::{
     read_putty_sessions_dir,
 };
 pub use session_store::{escape_ini_value, unescape_ini_value, SessionStore, StoredSite};
-
-/// Standard partial-upload suffix used before atomic rename to destination.
-pub fn filepart_name(target_name: &str) -> String {
-    format!("{target_name}.filepart")
-}
 
 /// Evaluates the name-only form of the authoritative
 /// [`filemask::FileMask`] syntax. Both comma and semicolon separate tokens;
@@ -83,45 +76,9 @@ pub fn filemask_matches(mask_spec: &str, name: &str, is_directory: bool) -> bool
     mask.accepts_name(name, is_directory)
 }
 
-/// Parses an octal (`0644`, `755`) or symbolic (`u+x,go-w`) permission mode
-/// against `current_mode`, matching `chmod` semantics in `Commands.cpp`.
-///
-/// The parsing itself lives in [`filemask::parse_permissions_expr`], which the
-/// script interpreter, the service handlers and this wrapper all share, so a
-/// mode means the same thing everywhere.
-pub fn parse_chmod_spec(spec: &str, current_mode: u32) -> Result<u32, String> {
-    filemask::parse_permissions_expr(spec, current_mode, false)
-}
-
-/// Convenience wrapper parsing `sessions.ini` into `SessionConfig` profiles.
-pub fn parse_sessions_ini(
-    ini_text: &str,
-    master_key: Option<&SessionMasterKey>,
-) -> Result<Vec<SessionConfig>, String> {
-    let store = SessionStore::parse_ini(ini_text, master_key)?;
-    Ok(store
-        .sites()
-        .iter()
-        .map(StoredSite::to_session_config)
-        .collect())
-}
-
-/// Convenience wrapper serializing `SessionConfig` profiles into `sessions.ini`.
-pub fn serialize_sessions_ini(
-    sessions: &[SessionConfig],
-    master_key: Option<&SessionMasterKey>,
-) -> Result<String, String> {
-    let mut store = SessionStore::new();
-    for cfg in sessions {
-        store.upsert(StoredSite::from_session_config(cfg));
-    }
-    store.serialize_ini(master_key)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sshboss_types::ProtocolScheme;
 
     #[test]
     fn filemask_supports_include_and_exclude_lists() {
@@ -174,33 +131,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn chmod_supports_octal_and_symbolic_modes() {
-        assert_eq!(parse_chmod_spec("0640", 0o777).unwrap(), 0o640);
-        assert_eq!(parse_chmod_spec("u+x,go-w", 0o664).unwrap(), 0o744);
-        assert_eq!(parse_chmod_spec("a=r", 0o755).unwrap(), 0o444);
-    }
-
-    #[test]
-    fn sessions_ini_round_trips_encrypted_passwords() {
-        let key = SessionMasterKey::from_array([9u8; 32]);
-        let sample = vec![SessionConfig {
-            name: "prod-sftp".to_string(),
-            protocol: ProtocolScheme::Sftp,
-            host: "10.0.0.12".to_string(),
-            port: 2222,
-            username: "deploy".to_string(),
-            password: Some("hunter2!".to_string()),
-            keyfile: None,
-            hostkey: "SHA256:abc123".to_string(),
-            initial_dir: "/var/www".to_string(),
-            local_dir: String::new(),
-            tunnel: None,
-        }];
-        let rendered = serialize_sessions_ini(&sample, Some(&key)).expect("serialize");
-        assert!(rendered.contains("password=sshboss1$"));
-        assert!(!rendered.contains("hunter2!"));
-        let parsed = parse_sessions_ini(&rendered, Some(&key)).expect("parse");
-        assert_eq!(parsed, sample);
-    }
 }

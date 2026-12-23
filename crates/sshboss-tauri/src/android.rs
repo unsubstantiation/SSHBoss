@@ -1266,15 +1266,6 @@ mod mobile_plugin {
 #[cfg(all(target_os = "android", feature = "native-shell"))]
 pub use mobile_plugin::plugin as mobile_plugin;
 
-/// Local filesystem for the running app: the native one, plus the SAF bridge
-/// once the Android shell has registered it.
-pub fn local_filesystem(state: &AndroidState) -> sshboss_platform::NativeLocalFs {
-    match state.saf_bridge() {
-        Some(bridge) => sshboss_platform::NativeLocalFs::with_saf(bridge),
-        None => sshboss_platform::NativeLocalFs::new(),
-    }
-}
-
 /// Validates that a SAF tree URI looks like `content://<authority>/tree/<id>...`
 /// without dot-segment traversal.
 pub fn validate_saf_tree_uri(uri: &str) -> Result<(), String> {

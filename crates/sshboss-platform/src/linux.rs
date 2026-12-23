@@ -17,19 +17,6 @@ pub enum DesktopSessionKind {
     Headless,
 }
 
-/// Returns the Linux distribution ID for display-only metadata when available.
-pub fn distribution_id() -> Option<String> {
-    let os_release = std::fs::read_to_string("/etc/os-release").ok()?;
-    parse_os_release_id(&os_release)
-}
-
-fn parse_os_release_id(os_release: &str) -> Option<String> {
-    os_release.lines().find_map(|line| {
-        let value = line.strip_prefix("ID=")?.trim_matches('"').trim().to_string();
-        (!value.is_empty()).then_some(value)
-    })
-}
-
 /// Detects the active Linux display session without hardcoding X11 assumptions.
 pub fn detect_desktop_session() -> DesktopSessionKind {
     classify_desktop_session(
@@ -63,13 +50,6 @@ mod desktop_session_tests {
         assert_eq!(classify_desktop_session(None, val("WaYlAnD"), None), DesktopSessionKind::Wayland);
     }
 
-    #[test]
-    fn distribution_id_comes_from_the_os_release_id_and_falls_back_when_absent() {
-        assert_eq!(parse_os_release_id("NAME=Ubuntu\nID=ubuntu\n"), Some("ubuntu".to_string()));
-        assert_eq!(parse_os_release_id("NAME=Fedora\nID=\"fedora\"\n"), Some("fedora".to_string()));
-        assert_eq!(parse_os_release_id("NAME=Unknown\nID=\n"), None);
-        assert_eq!(parse_os_release_id("NAME=Unknown\n"), None);
-    }
 }
 
 pub fn default_config_dir() -> PathBuf {
@@ -408,9 +388,9 @@ mod gtk_clipboard {
     // SAFETY: All fields are plain C function pointers resolved from the
     // process's already-loaded GTK3/GDK3/GLib libraries; callers enforce GTK
     // main-thread affinity via `is_main_thread()`.
-    unsafe impl Send for GtkClipboardSymbols {}
+    unsafe 
     // SAFETY: See above.
-    unsafe impl Sync for GtkClipboardSymbols {}
+    unsafe 
 
     static GTK_CLIPBOARD: OnceLock<Option<GtkClipboardSymbols>> = OnceLock::new();
 

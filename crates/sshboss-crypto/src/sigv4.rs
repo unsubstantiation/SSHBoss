@@ -11,9 +11,6 @@ type HmacSha256 = Hmac<Sha256>;
 pub const EMPTY_PAYLOAD_SHA256: &str =
     "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
-/// S3 streaming payload marker permitted over HTTPS.
-pub const UNSIGNED_PAYLOAD: &str = "UNSIGNED-PAYLOAD";
-
 /// Maximum representable UTC timestamp (`9999-12-31T23:59:59Z`).
 const MAX_UTC_EPOCH_SECS: u64 = 253_402_300_799;
 

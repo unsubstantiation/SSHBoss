@@ -1,6 +1,5 @@
 //! Pure-Rust cryptography shared across CLI, HTTP server, and Tauri apps:
 //! - Byte-compatible `sshboss1$` encrypted passwords for `sessions.ini` / `sessions.key`
-//! - 300,000-iteration PBKDF2-HMAC-SHA256 account password hashing
 //! - `SHA-256`, `SHA-384`, `SHA-512`, `SHA-1`, `MD5`, and `CRC32` digests (`digests`)
 //! - AWS Signature Version 4 signing (`sigv4`)
 //! - PuTTY `.ppk` v2 & v3 + Argon2 parser and OpenSSH converter (`ppk`)
@@ -12,19 +11,14 @@ pub mod ocb3;
 pub mod ppk;
 pub mod sigv4;
 
-use std::path::Path;
-
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use hmac::{Hmac, KeyInit, Mac};
-use pbkdf2::pbkdf2_hmac;
 use rand::TryRng;
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
-
-use crate::digests::{hex_decode, hex_encode};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -33,8 +27,6 @@ pub const KEY_BYTES: usize = 32;
 pub const NONCE_BYTES: usize = 16;
 pub const TAG_BYTES: usize = 32;
 pub const MAX_PASSWORD_BYTES: usize = 4096;
-pub const PBKDF2_ITERATIONS: u32 = 300_000;
-pub const PBKDF2_SALT_BYTES: usize = 16;
 
 const TAG_LABEL: &[u8] = b"sshboss1";
 const ENC_KEY_LABEL: &[u8] = b"SSHBoss sessions file v1 encryption key";
@@ -58,12 +50,6 @@ pub enum CryptoError {
     AuthenticationFailed,
     #[error("The stored password decrypted to bytes that are not text.")]
     InvalidUtf8,
-    #[error("The encryption key file '{path}' does not exist (it is created when the first password is stored); restore it from a copy or store the password again")]
-    MissingKeyFile { path: String },
-    #[error("The encryption key file '{path}' cannot be read ({reason}).")]
-    UnreadableKeyFile { path: String, reason: String },
-    #[error("The encryption key file '{path}' does not contain a 32-byte key (base64 or raw); remove it to have a new one created, or restore it from a copy.")]
-    MalformedKeyFile { path: String },
 }
 
 /// 32-byte master key from `sessions.key`, zeroized automatically on drop.
@@ -90,77 +76,9 @@ impl SessionMasterKey {
         Ok(Self(*raw))
     }
 
-    /// Parses raw 32-byte content or base64-encoded 32-byte content (the
-    /// on-disk `sessions.key` format).
-    pub fn parse_file_bytes(content: &[u8], display_path: &str) -> Result<Self, CryptoError> {
-        if content.len() == KEY_BYTES {
-            return Self::from_bytes(content);
-        }
-        let trimmed = trim_ascii_whitespace(content);
-        if trimmed.len() == KEY_BYTES {
-            return Self::from_bytes(trimmed);
-        }
-        if let Ok(decoded) = BASE64.decode(trimmed) {
-            if decoded.len() == KEY_BYTES {
-                return Self::from_bytes(&decoded);
-            }
-        }
-        Err(CryptoError::MalformedKeyFile {
-            path: display_path.to_string(),
-        })
-    }
-
-    pub fn load_from_path(path: &Path) -> Result<Self, CryptoError> {
-        let display = path.display().to_string();
-        match std::fs::read(path) {
-            Ok(bytes) => Self::parse_file_bytes(&bytes, &display),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                Err(CryptoError::MissingKeyFile { path: display })
-            }
-            Err(err) => Err(CryptoError::UnreadableKeyFile {
-                path: display,
-                reason: err.to_string(),
-            }),
-        }
-    }
-
-    pub fn to_base64_line(&self) -> String {
-        format!("{}\n", BASE64.encode(self.0))
-    }
-
     pub fn as_bytes(&self) -> &[u8; KEY_BYTES] {
         &self.0
     }
-}
-
-/// Companion `.key` path for a `sessions.ini` path.
-pub fn key_path_for(ini_path: &str) -> String {
-    if ini_path.is_empty() {
-        return String::new();
-    }
-    if let Some(stem) = ini_path.strip_suffix(".ini") {
-        format!("{stem}.key")
-    } else {
-        format!("{ini_path}.key")
-    }
-}
-
-fn trim_ascii_whitespace(mut bytes: &[u8]) -> &[u8] {
-    while let Some((first, rest)) = bytes.split_first() {
-        if first.is_ascii_whitespace() {
-            bytes = rest;
-        } else {
-            break;
-        }
-    }
-    while let Some((last, rest)) = bytes.split_last() {
-        if last.is_ascii_whitespace() {
-            bytes = rest;
-        } else {
-            break;
-        }
-    }
-    bytes
 }
 
 fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
@@ -274,48 +192,6 @@ pub fn decrypt_password(encoded: &str, master: &SessionMasterKey) -> Result<Stri
     String::from_utf8(plain_bytes).map_err(|_| CryptoError::InvalidUtf8)
 }
 
-/// Hashes an account login password with PBKDF2-HMAC-SHA256 (300,000 rounds),
-/// returning `(hash_hex, salt_hex)` compatible with `accounts.ini`. When no salt
-/// is supplied, OS randomness failure is returned instead of panicking.
-pub fn hash_account_password(password: &str, salt: Option<&[u8; PBKDF2_SALT_BYTES]>) -> Result<(String, String), CryptoError> {
-    let salt_bytes = match salt {
-        Some(given) => *given,
-        None => {
-            let mut generated = [0u8; PBKDF2_SALT_BYTES];
-            rand::rngs::SysRng
-                .try_fill_bytes(&mut generated)
-                .map_err(|_| CryptoError::RandomnessUnavailable)?;
-            generated
-        }
-    };
-    let mut dk = [0u8; 32];
-    pbkdf2_hmac::<Sha256>(password.as_bytes(), &salt_bytes, PBKDF2_ITERATIONS, &mut dk);
-    let hash_hex = hex_encode(&dk);
-    dk.zeroize();
-    Ok((hash_hex, hex_encode(&salt_bytes)))
-}
-
-/// Constant-time verification of an `accounts.ini` PBKDF2 password record.
-pub fn verify_account_password(password: &str, stored_hash_hex: &str, stored_salt_hex: &str) -> bool {
-    let Some(salt_vec) = hex_decode(stored_salt_hex) else {
-        return false;
-    };
-    let Ok(salt): Result<[u8; PBKDF2_SALT_BYTES], _> = salt_vec.try_into() else {
-        return false;
-    };
-    let Some(expected_dk) = hex_decode(stored_hash_hex) else {
-        return false;
-    };
-    if expected_dk.len() != 32 {
-        return false;
-    }
-    let mut actual_dk = [0u8; 32];
-    pbkdf2_hmac::<Sha256>(password.as_bytes(), &salt, PBKDF2_ITERATIONS, &mut actual_dk);
-    let matches = bool::from(actual_dk.ct_eq(&expected_dk));
-    actual_dk.zeroize();
-    matches
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,29 +236,10 @@ mod tests {
     }
 
     #[test]
-    fn generated_master_keys_and_account_salts_use_fallible_os_randomness() {
+    fn a_generated_master_key_round_trips_a_password() {
         let master = SessionMasterKey::generate().unwrap();
         let encrypted = encrypt_password("fixture password", &master).unwrap();
         assert_eq!(decrypt_password(&encrypted, &master).unwrap(), "fixture password");
-
-        let (hash, salt) = hash_account_password("fixture account password", None).unwrap();
-        assert_eq!(salt.len(), PBKDF2_SALT_BYTES * 2);
-        assert!(verify_account_password("fixture account password", &hash, &salt));
     }
 
-    #[test]
-    fn pbkdf2_matches_python_accounts_vector() {
-        let salt: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
-        let (hash_hex, salt_hex) = hash_account_password("correct horse battery staple", Some(&salt)).unwrap();
-        assert_eq!(
-            hash_hex,
-            "48a269a707488c7db1ce99c1e4ba8d3204cd7a8020e6928a193c47e6e5d0dbaa"
-        );
-        assert!(verify_account_password(
-            "correct horse battery staple",
-            &hash_hex,
-            &salt_hex
-        ));
-        assert!(!verify_account_password("wrong", &hash_hex, &salt_hex));
-    }
 }

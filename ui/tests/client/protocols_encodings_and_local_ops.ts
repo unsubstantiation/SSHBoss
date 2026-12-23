@@ -744,7 +744,7 @@ export default async function runSuite(ctx: ClientHarness) {
     responses['/api/terminal/close'] = prevTermClose;
   }
 
-  // ---- Completed features: WebDAV ETag preconditions, external editor live sync, local tabs, desktop tunnels/tickets, Mark menu & site warnings ----
+  // ---- Completed features: WebDAV ETag preconditions, external editor live sync, local tabs, Mark menu & site warnings ----
   {
     // Ensure a connected active remote tab is present for these checks.
     responses['/api/status'] = {

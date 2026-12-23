@@ -190,7 +190,6 @@ impl CommanderService {
             state.monitors.forget(tab_id);
         }
         self.queue.clear_finished();
-        let drained_tunnels: Vec<_> = state.desktop_tunnels.drain().collect();
         let drained_x2go: Vec<_> = state.x2go.drain().collect();
         for (_, pending) in state.rdp_pending.drain() { pending.cancel.send_replace(true); }
         let drained_rdp: Vec<_> = state.rdp.drain().collect();
@@ -207,7 +206,6 @@ impl CommanderService {
         state.active_tab_id = None;
         wipe_logs(&mut state.logs);
         drop(state);
-        drop(drained_tunnels);
         drop(drained_x2go);
         drop(drained_rdp);
         for edit in drained_edits {

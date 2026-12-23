@@ -154,7 +154,7 @@ pub struct SshConnectConfig {
     pub pinned_host_key: Option<String>,
     /// Existing cached `sshhostkeys` fingerprint for `(host, port, key_type)`.
     pub known_host_key: Option<String>,
-    /// Explicit CLI `-hostkey=*` override (never cached, keeps `evaluate_host_key` fail-closed).
+    /// Explicit CLI `-hostkey=*` override (never cached, keeps `evaluate_host_key_extended` fail-closed).
     pub danger_accept_any_host_key: bool,
     /// Optional custom host-key verifier invoked during `check_server_key` before userauth.
     pub host_key_decision: Option<HostKeyDecisionCallback>,

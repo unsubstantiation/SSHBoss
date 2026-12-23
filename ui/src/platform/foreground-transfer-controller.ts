@@ -26,7 +26,6 @@ export interface ForegroundTransferControllerOptions {
   getBridge: () => ForegroundServiceBridge | null;
   transferTitle: (count: number) => string;
   terminalTitle: (kind: Exclude<ForegroundTerminalKind, null>) => string;
-  tunnelKeepaliveRunning: () => boolean;
 }
 
 /** Synchronizes Android's ongoing notification with work that must stay alive. */
@@ -66,9 +65,7 @@ export class ForegroundTransferController {
     }
 
     this.mode = 'none';
-    // An Android SSH desktop tunnel may still need the process while no
-    // foreground queue task or embedded terminal is visible.
-    if (bridge.isRunning && !this.options.tunnelKeepaliveRunning()) {
+    if (bridge.isRunning) {
       void bridge.stop();
     }
   }

@@ -1,8 +1,7 @@
-//! Full SSHBoss script interpreter, interactive REPL, `-server` automation loop
-//! (`SSHBOSS-SERVER 1 ready` / `SSHBOSS-RESULT 0|1`), and interactive SSH PTY `-shell`
-//! runner (`xterm-256color`, `SIGWINCH`, strict `EOF` + `exit-status` check).
+//! SSHBoss script interpreter and interactive SSH PTY `-shell` runner
+//! (`xterm-256color`, `SIGWINCH`, strict `EOF` + `exit-status` check).
 
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use zeroize::Zeroizing;
@@ -942,122 +941,6 @@ impl ScriptInterpreter {
             }
         }
         if self.errors == 0 { 0 } else { 1 }
-    }
-
-    /// Streams and executes a script line-by-line from any `BufRead` (`-script=FILE`
-    /// including `/dev/stdin` / `-`).
-    pub async fn run_reader<R: BufRead>(&mut self, mut reader: R) -> i32 {
-        let mut raw = String::new();
-        loop {
-            raw.clear();
-            let n = match reader.read_line(&mut raw) {
-                Ok(n) => n,
-                Err(_) => break,
-            };
-            if n == 0 {
-                break;
-            }
-            let trimmed = raw.trim_end_matches(['\r', '\n']).trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
-                continue;
-            }
-            let ok = self.execute_line_with_mode(trimmed, false).await;
-            if self.should_exit {
-                return if self.errors == 0 { 0 } else { 1 };
-            }
-            if !ok && self.cfg.batch_mode.aborts_script() {
-                return if self.errors == 0 { 0 } else { 1 };
-            }
-        }
-        if self.errors == 0 { 0 } else { 1 }
-    }
-
-    /// Executes a script file's lines (`-script=...`).
-    pub async fn run_lines(&mut self, lines: &[String]) -> i32 {
-        for raw in lines {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
-                continue;
-            }
-            let ok = self.execute_line_with_mode(trimmed, false).await;
-            if self.should_exit {
-                return if self.errors == 0 { 0 } else { 1 };
-            }
-            if !ok && self.cfg.batch_mode.aborts_script() {
-                return if self.errors == 0 { 0 } else { 1 };
-            }
-        }
-        if self.errors == 0 { 0 } else { 1 }
-    }
-
-    /// Runs the interactive `sftp> ` prompt loop on stdin.
-    pub async fn run_interactive_repl(&mut self) -> i32 {
-        let stdin = std::io::stdin();
-        let mut reader = stdin.lock();
-        let mut line = String::new();
-        loop {
-            if stdin_is_terminal() {
-                print!("sftp> ");
-                let _ = std::io::stdout().flush();
-            }
-            line.clear();
-            match reader.read_line(&mut line) {
-                Ok(0) => break,
-                Ok(_) => {}
-                Err(_) => break,
-            }
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
-                continue;
-            }
-            let ok = self.execute_line_with_mode(trimmed, false).await;
-            if self.should_exit {
-                break;
-            }
-            if !ok && self.cfg.batch_mode.aborts_script() {
-                break;
-            }
-        }
-        if self.errors == 0 { 0 } else { 1 }
-    }
-
-    /// Runs the `-server` automation protocol (`SSHBOSS-SERVER 1 ready` -> `SSHBOSS-RESULT 0|1`).
-    pub async fn run_server_loop(&mut self) -> i32 {
-        println!("SSHBOSS-SERVER 1 ready");
-        let _ = std::io::stdout().flush();
-
-        let stdin = std::io::stdin();
-        let mut reader = stdin.lock();
-        let mut line = String::new();
-        let mut any_failed = self.errors > 0;
-
-        loop {
-            line.clear();
-            match reader.read_line(&mut line) {
-                Ok(0) => break,
-                Ok(_) => {}
-                Err(_) => break,
-            }
-            let trimmed = line.trim_end_matches(['\r', '\n']).trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                println!("SSHBOSS-RESULT 0");
-                let _ = std::io::stdout().flush();
-                continue;
-            }
-            let errs_before = self.errors;
-            let ok = self.execute_line_with_mode(trimmed, true).await;
-            let cmd_failed = !ok || self.errors > errs_before;
-            if cmd_failed {
-                any_failed = true;
-            }
-            let _ = std::io::stderr().flush();
-            println!("SSHBOSS-RESULT {}", if cmd_failed { 1 } else { 0 });
-            let _ = std::io::stdout().flush();
-            if self.should_exit {
-                break;
-            }
-        }
-        if any_failed { 1 } else { 0 }
     }
 
     pub async fn execute_line(&mut self, raw_line: &str) -> bool {

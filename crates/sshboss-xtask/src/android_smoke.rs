@@ -18,8 +18,6 @@ use serde_json::Value;
 use crate::smoke_support::{create_temp_dir, run_checked_captured};
 use crate::{android_listeners, android_project, android_ui_driver, repo_root};
 
-/// Default wall-clock budget (seconds) for the device-side restore watcher.
-pub const WATCHER_DEFAULT_BUDGET_SECONDS: u32 = 300;
 /// Maximum poll iterations (1 second each) waiting for a restarted Android process.
 pub const RESTART_WAIT_SECONDS: u32 = 90;
 

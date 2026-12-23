@@ -1,16 +1,12 @@
 //! Signal dispositions are process-wide. The parent launches this test binary
 //! again so the signal test cannot alter the rest of the test runner.
-//!
-//! `ensure_default_sigint` has no shipped caller. The function documentation in
-//! `src/terminal.rs` explains why the window does not use it. This test covers
-//! the helper, not signal handling in the running application.
 #![cfg(unix)]
 
 use std::os::unix::process::ExitStatusExt;
 use std::process::Command;
 
 use sshboss_platform::terminal::{
-    clear_interrupted, ensure_default_sigint, install_cli_signal_handlers,
+    clear_interrupted, install_cli_signal_handlers,
     is_interrupted, restore_default_signal_handlers, take_window_resized,
 };
 
@@ -37,9 +33,6 @@ fn posix_watch_signal_handlers_are_isolated_and_restore_defaults() {
             assert_eq!(libc::sigaction(libc::SIGINT, &ignored, std::ptr::null_mut()), 0);
             assert_eq!(libc::sigaction(libc::SIGTERM, &ignored, std::ptr::null_mut()), 0);
         }
-        assert_eq!(ensure_default_sigint(), Vec::<String>::new(), "an ignored signal was left ignored");
-        assert_eq!(signal_disposition(libc::SIGINT), libc::SIG_DFL);
-        assert_eq!(signal_disposition(libc::SIGTERM), libc::SIG_DFL);
         // An empty report is what a caller depends on: anything in it means a
         // watch loop would run without interrupt handling and has to say so.
         assert_eq!(install_cli_signal_handlers(), Vec::<String>::new(), "a handler was refused");

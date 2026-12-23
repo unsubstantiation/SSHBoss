@@ -42,64 +42,6 @@ unsafe extern "system" fn windows_ctrl_handler(ctrl_type: u32) -> i32 {
     0
 }
 
-/// Restores `SIG_DFL` on `SIGINT` / `SIGTERM` if a parent supervisor process
-/// spawned `sshboss` with `SIG_IGN`, while keeping fatal default termination
-/// active for ordinary commands and transfers.
-///
-/// Returns one sentence per disposition that could not be restored. They cannot
-/// be reported from here - this runs before any output channel exists - so the
-/// caller decides where they belong.
-///
-/// No shipped entry point calls this, and that is a decision rather than an
-/// oversight. The distribution is `sshboss-gui`: a window plus the one-shot actions
-/// a file manager or desktop definition runs (see `crates/sshboss-tauri/src/main.rs`),
-/// and none of those runs ordinary commands and transfers in a terminal.
-/// Wiring it into the window would also be the wrong call on its own
-/// terms: `SIG_DFL` for `SIGTERM` means dying at once when the session logs out,
-/// which beats ignoring the signal but loses state, and saving state first belongs
-/// to the window's own lifecycle, not to a platform helper. So it stays, with the
-/// case in `tests/signal_handling.rs` that pins the helper's behavior for a
-/// process spawned by a supervisor with `SIG_IGN`.
-pub fn ensure_default_sigint() -> Vec<String> {
-    INTERRUPTED.store(false, Ordering::SeqCst);
-    // Windows inherits no ignored disposition to reset, so this stays empty there.
-    #[allow(unused_mut)]
-    let mut problems: Vec<String> = Vec::new();
-    #[cfg(unix)]
-    // SAFETY: Queries current signal dispositions with `sigaction` and resets
-    // `SIG_IGN` to `SIG_DFL` using valid zeroed `sigaction` structs.
-    unsafe {
-        for (sig, name) in [(libc::SIGINT, "SIGINT"), (libc::SIGTERM, "SIGTERM")] {
-            let mut old: libc::sigaction = std::mem::zeroed();
-            if libc::sigaction(sig, std::ptr::null(), &mut old) == 0
-                && old.sa_sigaction == libc::SIG_IGN
-            {
-                let mut dfl: libc::sigaction = std::mem::zeroed();
-                dfl.sa_sigaction = libc::SIG_DFL;
-                libc::sigemptyset(&mut dfl.sa_mask);
-                if libc::sigaction(sig, &dfl, std::ptr::null_mut()) != 0 {
-                    problems.push(format!(
-                        "{name} is ignored by this process and could not be reset to its \
-                         default action ({}), so it will not terminate sshboss.",
-                        last_os_problem()
-                    ));
-                }
-            }
-        }
-        let mut sa_winch: libc::sigaction = std::mem::zeroed();
-        sa_winch.sa_sigaction = handle_winch_signal as *const () as libc::sighandler_t;
-        libc::sigemptyset(&mut sa_winch.sa_mask);
-        sa_winch.sa_flags = libc::SA_RESTART;
-        if libc::sigaction(libc::SIGWINCH, &sa_winch, std::ptr::null_mut()) != 0 {
-            problems.push(format!(
-                "Terminal size changes will not be noticed ({}).",
-                last_os_problem()
-            ));
-        }
-    }
-    problems
-}
-
 /// Installs process-wide `SIGINT` / `SIGTERM` (and `SIGWINCH` on Unix,
 /// `SetConsoleCtrlHandler` on Windows) handlers for long-running watch loops
 /// (`keepuptodate`, `edit -monitor`), explicitly overriding any inherited `SIG_IGN`.
@@ -263,10 +205,6 @@ pub fn take_window_resized() -> bool {
 
 pub fn stdin_is_terminal() -> bool {
     std::io::stdin().is_terminal()
-}
-
-pub fn stdout_is_terminal() -> bool {
-    std::io::stdout().is_terminal()
 }
 
 /// Returns `(columns, rows)` of the attached terminal, or `(80, 24)` when unavailable.

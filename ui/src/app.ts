@@ -3057,8 +3057,6 @@ function syncForegroundService() {
       getBridge: foregroundService,
       transferTitle: count => t("Transfer Queue ({count})", {count}),
       terminalTitle: kind => kind === 'mosh' ? t('Mosh Terminal') : t('Terminal'),
-      tunnelKeepaliveRunning: () => typeof isAndroidDesktopTunnelKeepaliveRunning === 'function' &&
-        isAndroidDesktopTunnelKeepaliveRunning(),
     });
   }
   const terminal = embeddedTerminal && embeddedTerminal.view
@@ -4838,7 +4836,6 @@ const {
   saveCustomRemoteDesktopScript, resetCustomRemoteDesktopScript,
   copyRemoteDesktopScript, connectBuiltinRdp, closeBuiltinRdp,
   showRdpKeyboard, toggleRdpRightClickMode, toggleRdpScrollMode,
-  isAndroidDesktopTunnelKeepaliveRunning,
   refreshX2GoSessions, closeX2GoViewer, suspendX2GoViewer,
   fitX2GoViewer, sendX2GoClipboard, terminateSelectedX2GoSession,
 } = Object.assign(window, window.SSHBossCore.createRemoteDesktopController({

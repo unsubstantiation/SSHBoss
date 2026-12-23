@@ -148,29 +148,6 @@ impl StoredSite {
         }
     }
 
-    pub fn from_session_config(cfg: &SessionConfig) -> Self {
-        let mut site = Self::new(&cfg.name, cfg.protocol, &cfg.host);
-        site.port = if cfg.port == 0 {
-            cfg.protocol.default_port()
-        } else {
-            cfg.port
-        };
-        site.username.clone_from(&cfg.username);
-        site.password.clone_from(&cfg.password);
-        site.private_key.clone_from(&cfg.keyfile);
-        site.hostkey = if cfg.hostkey.is_empty() {
-            None
-        } else {
-            Some(cfg.hostkey.clone())
-        };
-        site.remote_directory.clone_from(&cfg.initial_dir);
-        site.local_directory.clone_from(&cfg.local_dir);
-        if let Some(tunnel) = &cfg.tunnel {
-            site.tunnel = tunnel.clone();
-        }
-        site
-    }
-
     pub fn to_session_config(&self) -> SessionConfig {
         SessionConfig {
             name: self.name.clone(),

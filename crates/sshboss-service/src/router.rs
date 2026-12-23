@@ -431,8 +431,6 @@ impl CommanderService {
             ("POST", "/api/remote/transfer") => self.remote_transfer_async(req.body).await,
             ("POST", "/api/desktop/check") => self.handle_desktop_check_async(req.body).await,
             ("POST", "/api/desktop/install") => self.handle_desktop_install_async(req.body).await,
-            ("POST", "/api/desktop/tunnel-close") => self.handle_desktop_tunnel_close_async(req.body).await,
-            ("GET", "/api/desktop/tunnels") => self.handle_desktop_tunnels_list(),
             ("POST", "/api/mosh/check") => self.handle_mosh_check_async(req.body).await,
             ("POST", "/api/s3/versions") => self.s3_list_versions_async(req.body).await,
             ("POST", "/api/s3/version-download") => self.s3_version_download_async(req.body).await,

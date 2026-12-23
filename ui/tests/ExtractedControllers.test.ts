@@ -665,7 +665,6 @@ test('createRemoteDesktopController and createVaultAndBackupController validate 
   });
   rd.openRemoteDesktop(4);
   assert.equal(doc.getElementById('remoteDesktopPort').value, '3389');
-  assert.equal(rd.isAndroidDesktopTunnelKeepaliveRunning(), false);
 
   // Regression: Android X2Go port & session synchronization when activeTab is
   // non-SSH/local, when switching sessions, or when switching from RDP to X2Go.

@@ -52,7 +52,6 @@ num-bigint = "0.5"
 p256 = "0.14"
 p384 = "0.14"
 p521 = "0.14.1"
-pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
 rand = "0.10"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "stream", "socks"] }

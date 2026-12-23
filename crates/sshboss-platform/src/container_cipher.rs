@@ -119,8 +119,6 @@ pub fn open(bytes: &[u8], password: &str) -> Result<Zeroizing<Vec<u8>>, Platform
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aes_gcm::aead::{Aead, KeyInit, Payload};
-    use aes_gcm::Aes256Gcm;
 
     #[test]
     fn round_trip_randomizes_and_rejects_wrong_password_or_damage() {

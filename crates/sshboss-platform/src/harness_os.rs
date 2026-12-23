@@ -33,11 +33,6 @@ pub fn file_unix_mode(path: &Path) -> Result<u32, String> {
     imp::file_unix_mode(path)
 }
 
-/// Returns `(file_owner_uid, current_effective_uid)` on Unix hosts.
-pub fn file_owner_uid_and_current_euid(path: &Path) -> Result<(u32, u32), String> {
-    imp::file_owner_uid_and_current_euid(path)
-}
-
 /// Sends a POSIX signal (`"0"`, `"TERM"`, `"KILL"`, `"STOP"`, `"CONT"`) to
 /// `pid`. Returns `Ok(true)` when delivered (or alive for `"0"`), `Ok(false)`
 /// when no such process exists (`ESRCH`), and `Err` on permission or platform
@@ -49,17 +44,6 @@ pub fn send_unix_signal(pid: u32, signal_name: &str) -> Result<bool, String> {
 /// Reads the DACL and SDDL string of `path` on Windows.
 pub fn windows_file_dacl_report(path: &Path) -> Result<WindowsDaclReport, String> {
     win_imp::windows_file_dacl_report(path)
-}
-
-/// Writes a test `.instance-ipc` file on Windows, either inheriting its
-/// parent's DACL (`inherited == true`) or carrying the protected owner-only
-/// `D:P(A;;FA;;;OW)` DACL (`inherited == false`).
-pub fn write_windows_owner_only_test_record(
-    path: &Path,
-    text: &[u8],
-    inherited: bool,
-) -> Result<(), String> {
-    win_imp::write_windows_owner_only_test_record(path, text, inherited)
 }
 
 /// Walks the Windows process tree rooted at `root_pid` (inclusive) through
@@ -183,14 +167,6 @@ mod imp {
         Ok(meta.mode() & 0o777)
     }
 
-    pub(super) fn file_owner_uid_and_current_euid(path: &Path) -> Result<(u32, u32), String> {
-        let meta = std::fs::metadata(path)
-            .map_err(|e| format!("stat {}: {e}", path.display()))?;
-        // SAFETY: `geteuid` takes no arguments and always succeeds.
-        let euid = unsafe { libc::geteuid() };
-        Ok((meta.uid(), euid))
-    }
-
     pub(super) fn send_unix_signal(pid: u32, signal_name: &str) -> Result<bool, String> {
         let sig = match signal_name {
             "0" => 0,
@@ -225,10 +201,6 @@ mod imp {
         Err("POSIX file modes are only available on Unix".to_string())
     }
 
-    pub(super) fn file_owner_uid_and_current_euid(_path: &Path) -> Result<(u32, u32), String> {
-        Err("POSIX UIDs are only available on Unix".to_string())
-    }
-
     pub(super) fn send_unix_signal(_pid: u32, _signal_name: &str) -> Result<bool, String> {
         Err("POSIX signals are only available on Unix".to_string())
     }
@@ -245,12 +217,9 @@ mod win_imp {
     use std::time::Duration;
 
     use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL};
-    use windows_sys::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW,
-        SetNamedSecurityInfoW,
-    };
+    use windows_sys::Win32::Security::Authorization::GetNamedSecurityInfoW;
     use windows_sys::Win32::Security::{
-        GetAce, GetSecurityDescriptorControl, GetSecurityDescriptorDacl, ACCESS_ALLOWED_ACE, ACL,
+        GetAce, GetSecurityDescriptorControl, ACCESS_ALLOWED_ACE, ACL,
     };
     use windows_sys::Win32::System::Threading::OpenProcess;
 
@@ -258,13 +227,11 @@ mod win_imp {
 
     const SE_FILE_OBJECT: i32 = 1;
     const DACL_SECURITY_INFORMATION: u32 = 0x0000_0004;
-    const PROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x8000_0000;
     const SDDL_REVISION_1: u32 = 1;
     const SE_DACL_PROTECTED: u16 = 0x1000;
     const ACCESS_ALLOWED_ACE_TYPE: u8 = 0x0;
     const INHERITED_ACE: u8 = 0x10;
     const FILE_ALL_ACCESS: u32 = 0x001F_01FF;
-    const OWNER_ONLY_FILE_DACL_SDDL: &str = "D:P(A;;FA;;;OW)";
 
     const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
     const PROCESS_TERMINATE: u32 = 0x0001;
@@ -526,10 +493,6 @@ mod win_imp {
             .collect()
     }
 
-    fn str_to_wide_null(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(std::iter::once(0)).collect()
-    }
-
     fn wide_ptr_to_string(ptr: *const u16) -> String {
         if ptr.is_null() {
             return String::new();
@@ -630,67 +593,6 @@ mod win_imp {
                 first_has_full_control,
                 sddl,
             })
-        }
-    }
-
-    pub(super) fn write_windows_owner_only_test_record(
-        path: &Path,
-        text: &[u8],
-        inherited: bool,
-    ) -> Result<(), String> {
-        std::fs::write(path, text)
-            .map_err(|e| format!("write {}: {e}", path.display()))?;
-        if inherited {
-            return Ok(());
-        }
-        let wide = path_to_wide_null(path);
-        let sddl = str_to_wide_null(OWNER_ONLY_FILE_DACL_SDDL);
-        // SAFETY: Converts constant SDDL, applies protected owner-only DACL to
-        // `path`, and frees `sd` before returning.
-        unsafe {
-            let mut sd: *mut c_void = std::ptr::null_mut();
-            if ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                sddl.as_ptr(),
-                SDDL_REVISION_1,
-                &mut sd,
-                std::ptr::null_mut(),
-            ) == 0
-                || sd.is_null()
-            {
-                return Err(format!(
-                    "ConvertStringSecurityDescriptorToSecurityDescriptorW: {}",
-                    std::io::Error::last_os_error()
-                ));
-            }
-            let mut present: i32 = 0;
-            let mut dacl: *mut ACL = std::ptr::null_mut();
-            let mut defaulted: i32 = 0;
-            if GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) == 0
-                || present == 0
-                || dacl.is_null()
-            {
-                let err = std::io::Error::last_os_error();
-                LocalFree(sd as HLOCAL);
-                return Err(format!("GetSecurityDescriptorDacl: {err}"));
-            }
-            let status = SetNamedSecurityInfoW(
-                wide.as_ptr(),
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                dacl,
-                std::ptr::null(),
-            );
-            LocalFree(sd as HLOCAL);
-            if status != 0 {
-                return Err(format!(
-                    "SetNamedSecurityInfoW({}): {}",
-                    path.display(),
-                    std::io::Error::from_raw_os_error(status as i32)
-                ));
-            }
-            Ok(())
         }
     }
 
@@ -1892,14 +1794,6 @@ mod win_imp {
     }
 
     pub(super) fn windows_file_dacl_report(_path: &Path) -> Result<WindowsDaclReport, String> {
-        Err(unsupported())
-    }
-
-    pub(super) fn write_windows_owner_only_test_record(
-        _path: &Path,
-        _text: &[u8],
-        _inherited: bool,
-    ) -> Result<(), String> {
         Err(unsupported())
     }
 

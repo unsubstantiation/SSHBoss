@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use sshboss_crypto::digests::{crc32_hex, md5_hex, sha1_hex, sha256_hex};
-use sshboss_engine::filemask::{join_remote_path, mode_from_permissions_str, FileMask};
+use sshboss_crypto::digests::sha256_hex;
+use sshboss_engine::filemask::{join_remote_path, FileMask};
 use sshboss_platform::gui_os::{format_listing_date, stat_extended};
 use sshboss_platform::terminal::apply_local_permissions;
 use sshboss_platform::{create_private_dir, write_private_file_atomic, LocalFs};
@@ -181,12 +181,6 @@ pub(crate) fn is_remote_listing_component(name: &str) -> bool {
         && !name.chars().any(char::is_control)
 }
 
-/// Reads a text file locally for the Commander editor, enforcing `MAX_GUI_EDIT_BYTES`
-/// and rejecting binary files containing NUL bytes.
-pub fn read_local_text_file(path: &Path, max_bytes: u64) -> Result<(String, Value), String> {
-    read_local_text_file_encoded(path, max_bytes, None)
-}
-
 pub fn read_local_text_file_encoded(
     path: &Path,
     max_bytes: u64,
@@ -219,15 +213,6 @@ pub fn read_local_text_file_encoded(
         "bom": had_bom,
     });
     Ok((content, meta_json))
-}
-
-/// Atomically saves edited UTF-8 text to `path`, refusing symlinks and stale `expected_mtime_ns`.
-pub fn write_local_text_file(
-    path: &Path,
-    content: &str,
-    expected_mtime_ns: Option<i128>,
-) -> Result<Value, String> {
-    write_local_text_file_encoded(path, content, expected_mtime_ns, None, None, None)
 }
 
 pub fn write_local_text_file_encoded(
@@ -1061,15 +1046,6 @@ fn search_saf_walk(
         }
     }
     Ok(())
-}
-
-pub fn compute_bytes_digest(canonical_alg: &str, bytes: &[u8]) -> String {
-    match canonical_alg {
-        "sha-1" | "sha1" => sha1_hex(bytes),
-        "md5" => md5_hex(bytes),
-        "crc32" => crc32_hex(bytes),
-        _ => sha256_hex(bytes),
-    }
 }
 
 // ---------------------------------------------------------------------------

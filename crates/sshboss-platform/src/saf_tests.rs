@@ -28,17 +28,17 @@ fn single_instance_server_activates_callback_and_cleans_up_on_drop() {
         std::process::id(),
         rand::random::<u64>()
     ));
-    assert!(!try_signal_running_instance(&root));
+    assert!(!try_signal_running_instance_with_url(&root, None));
     let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let hits_cb = hits.clone();
     let server = SingleInstanceServer::start(&root, move || {
         hits_cb.fetch_add(1, Ordering::SeqCst);
     })
     .unwrap();
-    assert!(try_signal_running_instance(&root));
+    assert!(try_signal_running_instance_with_url(&root, None));
     assert_eq!(hits.load(Ordering::SeqCst), 1);
     drop(server);
-    assert!(!try_signal_running_instance(&root));
+    assert!(!try_signal_running_instance_with_url(&root, None));
     let _ = std::fs::remove_dir_all(root);
 }
 

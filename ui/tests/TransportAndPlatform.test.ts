@@ -867,7 +867,6 @@ test('the foreground bridge drops duplicate percentages and stops cleanly', asyn
 test('foreground transfer controller prioritizes queue work, terminal sessions and tunnel keepalives', () => {
   const calls: unknown[][] = [];
   let running = false;
-  let tunnelKeepalive = false;
   const bridge = {
     available: true,
     get isRunning() { return running; },
@@ -890,7 +889,6 @@ test('foreground transfer controller prioritizes queue work, terminal sessions a
     getBridge: () => bridge,
     transferTitle: count => `Transfer Queue (${count})`,
     terminalTitle: kind => kind === 'mosh' ? 'Mosh Terminal' : 'Terminal',
-    tunnelKeepaliveRunning: () => tunnelKeepalive,
   });
 
   controller.sync([
@@ -902,20 +900,11 @@ test('foreground transfer controller prioritizes queue work, terminal sessions a
   controller.sync([], 'mosh');
   controller.sync([]);
 
-  // A desktop tunnel can outlive visible queue/terminal work; don't stop its
-  // service until that independent keepalive also ends.
-  running = true;
-  tunnelKeepalive = true;
-  controller.sync([]);
-  tunnelKeepalive = false;
-  controller.sync([]);
-
   assert.deepEqual(calls, [
     ['start', 'Transfer Queue (2)', 2],
     ['update', 256, 1024],
     ['update', 512, 1024],
     ['start', 'Mosh Terminal', 1],
-    ['stop'],
     ['stop'],
   ]);
 });
@@ -925,7 +914,6 @@ test('foreground transfer controller stays inert without the registered capabili
     getBridge: () => null,
     transferTitle: count => `Transfer Queue (${count})`,
     terminalTitle: kind => kind === 'mosh' ? 'Mosh Terminal' : 'Terminal',
-    tunnelKeepaliveRunning: () => false,
   });
   assert.doesNotThrow(() => controller.sync([{ status: 'Running', bytes_done: 1, bytes_total: 2 }], 'terminal'));
 });

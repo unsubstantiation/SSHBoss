@@ -8,7 +8,7 @@ use std::sync::Arc;
 use sshboss_crypto::SessionMasterKey;
 use sshboss_engine::session_store::{SessionStore, StoredSite};
 use sshboss_engine::url_and_raw::{
-    apply_env_credential_fallbacks, connect_gui_site_spec, parse_site_url, site_spec_from_stored,
+    apply_env_credential_fallbacks, connect_gui_site_spec, site_spec_from_stored,
     stored_site_from_spec, validate_session_settings, validate_ssh_gssapi_policy, GuiConnectError,
     GuiHostKeyChallenge, ParsedSiteSpec,
 };
@@ -1216,10 +1216,6 @@ pub fn effective_site_alt_port(site: &StoredSite) -> u16 {
     })
 }
 
-pub fn site_matches_host(site: &StoredSite, host: &str) -> bool {
-    site.host == host || site.extra_fields.get("alt_hostname").is_some_and(|alt| alt == host && valid_alternate_hostname(alt))
-}
-
 pub fn site_matches_endpoint(site: &StoredSite, host: &str, port: u16) -> bool {
     let primary_port = if site.port == 0 {
         site.protocol.default_port()
@@ -1279,47 +1275,6 @@ pub fn select_alternate(spec: &mut ParsedSiteSpec) -> Result<(), String> {
 /// Converts a `ParsedSiteSpec` into a `StoredSite` ready to write into `sessions.ini`.
 pub fn build_stored_site_for_save(name: &str, spec: &ParsedSiteSpec) -> StoredSite {
     stored_site_from_spec(name, spec)
-}
-
-/// Parses a desktop URI (`sftp://user@host:2222/path`, `ftps://...`, `s3://...`, `davs://...`),
-/// rejecting embedded passwords in desktop URIs with a clear security message when requested.
-pub fn parse_desktop_uri(raw_url: &str, forbid_embedded_secrets: bool) -> Result<(ParsedSiteSpec, Value), String> {
-    let trimmed = raw_url.trim();
-    if trimmed.is_empty() {
-        return Err("Empty session URL.".to_string());
-    }
-    if forbid_embedded_secrets {
-        if let Some((scheme_split, rest)) = trimmed.split_once("://") {
-            let authority = rest.split('/').next().unwrap_or(rest);
-            if let Some((userinfo, _)) = authority.rsplit_once('@') {
-                if userinfo.contains(':') || userinfo.contains(';') {
-                    return Err(format!(
-                        "Refusing {scheme_split}:// desktop URI with embedded credentials or options in authority."
-                    ));
-                }
-            }
-        }
-    }
-    let mut spec = parse_site_url(trimmed)?;
-    if matches!(
-        spec.session.protocol,
-        ProtocolScheme::Sftp | ProtocolScheme::Scp | ProtocolScheme::Ssh
-    ) && spec.session.username.is_empty()
-    {
-        spec.session.username = default_os_username();
-    }
-    let view = json!({
-        "protocol": spec.session.protocol.as_str(),
-        "host": spec.session.host,
-        "port": if spec.session.port == 0 { spec.session.protocol.default_port() } else { spec.session.port },
-        "username": spec.session.username,
-        "user": spec.session.username,
-        "has_password": spec.session.password.as_ref().is_some_and(|p| !p.is_empty()),
-        "remote_dir": spec.session.initial_dir,
-        "local_dir": spec.session.local_dir,
-        "hostkey": spec.session.hostkey,
-    });
-    Ok((spec, view))
 }
 
 /// Formats a clean shareable session URL without passwords (`sftp://user@host:2222/dir`).
@@ -1490,11 +1445,10 @@ mod tests {
         assert!(spec.session.hostkey.is_empty());
         assert_eq!(spec.raw_fields["sshboss_primary_port"], "22");
         assert_eq!(spec.raw_fields["sshboss_primary_hostkey"], "ssh-ed25519 SHA256:primary");
-        assert!(site_matches_host(&saved, &spec.session.host));
         assert!(site_matches_endpoint(&saved, "backup.example", 2222));
         assert!(!site_matches_endpoint(&saved, "backup.example", 22));
         assert!(site_matches_endpoint(&saved, "primary.example", 22));
-        assert!(!site_matches_host(&saved, "other.example"));
+        assert!(!site_matches_endpoint(&saved, "other.example", 22));
         assert!(!valid_alternate_hostname("https://host/"));
         assert!(!valid_alternate_hostname("host:22"));
         assert!(!valid_alternate_hostname("user@host"));

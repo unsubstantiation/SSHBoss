@@ -53,10 +53,6 @@ impl PasswordSecretVault {
         }
     }
 
-    pub fn has_keystore(&self) -> bool {
-        self.keystore.lock().map(|g| g.is_some()).unwrap_or(false)
-    }
-
     /// `setup_required`, `locked`, or `unlocked`.
     pub fn status(&self, config_dir: &Path) -> Result<&'static str, PlatformError> {
         if self.master_key.lock().map_err(lock_error)?.is_some() { return Ok("unlocked"); }
