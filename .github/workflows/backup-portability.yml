@@ -28,10 +28,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.100.1
+      # The pull request checks start from this cache, so only a run that has
+      # built everything may write it.
       - uses: Swatinem/rust-cache@v2
         with:
-          key: cross-backup-${{ runner.os }}
-          cache-on-failure: true
+          shared-key: workspace-tests
       - if: runner.os == 'Linux'
         timeout-minutes: 8
         shell: bash
@@ -77,8 +78,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.100.1
       - uses: Swatinem/rust-cache@v2
         with:
-          key: cross-backup-${{ runner.os }}
-          cache-on-failure: true
+          shared-key: workspace-tests
+          save-if: false
       - if: runner.os == 'Linux'
         timeout-minutes: 8
         shell: bash

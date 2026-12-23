@@ -132,9 +132,11 @@ transfers.
 
 ## Continuous integration
 
-The pull-request workflow runs on pull requests targeting `master`. The Debian,
-Windows, Android, backup-portability, and X2Go workflows run on pushes to
-`master`; some also declare `workflow_dispatch`. On `master`, Linux and Windows
+The pull-request workflow runs on pull requests targeting `master` and is kept
+to test suites and compile checks. Release builds, GUI smoke tests, and the live
+KDrive and xrdp sessions wait for the merge. The Debian, Windows, Android,
+backup-portability, X2Go, and xrdp workflows run on pushes to `master`; some
+also declare `workflow_dispatch`. On `master`, Linux and Windows
 jobs build and upload portable bundles, while Android builds, verifies, and
 uploads the signed APK. The Debian `.deb` is tested but not published. No
 workflow creates a GitHub Release. Android CI does not install the APK on an

@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use regex::Regex;
 use serde::de::{MapAccess, Visitor};
@@ -72,7 +73,9 @@ struct RawUnifiedCatalog {
 }
 
 pub fn placeholders(text: &str) -> Result<Vec<String>, String> {
-    let valid_re = Regex::new(r"\{[a-z]+\}").unwrap();
+    // Called twice for every message of every language.
+    static VALID_RE: OnceLock<Regex> = OnceLock::new();
+    let valid_re = VALID_RE.get_or_init(|| Regex::new(r"\{[a-z]+\}").unwrap());
     let stripped = valid_re.replace_all(text, "");
     if stripped.contains('{') || stripped.contains('}') {
         return Err(format!("Invalid placeholder: {text}"));
