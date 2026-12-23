@@ -223,8 +223,10 @@ impl SmokeSession {
             child,
             hwnd: found_hwnd,
         });
-        // Native window creation precedes WebView2 boot and vault input focus.
-        thread::sleep(Duration::from_secs(10));
+        // The native window appears before WebView2 has loaded the page. Every
+        // start ends at the vault prompt, so its input shows that it has.
+        self.wait_control("Vault password", "Edit")?;
+        thread::sleep(Duration::from_secs(1));
         Ok(())
     }
 

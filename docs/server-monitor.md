@@ -1,159 +1,61 @@
 # Server monitor
 
-The monitor polls Linux servers over their already-authenticated SSH
-sessions. It is read-only except for explicitly approved custom metric
-commands (see [Telemetry and safety](#telemetry-and-safety)).
+The monitor polls Linux servers over SSH sessions that are already open. It only
+reads, unless you add [custom metrics](#custom-metrics).
 
 ## Use
 
-1. Open a server with an SSH session, then open **Monitor**.
-2. Select servers to monitor. Network rates need a second sample on the
-   same connection; an interface that is new, reset, or missing has an
-   unknown rate.
-3. Open **Monitor settings** to set **Refresh every** (0.1–60 seconds,
-   default 5), **Sample timeout** (0.1–30 seconds, default 10),
-   **Connection timeout** (1–60 seconds, default 10, applied when the
-   monitor opens a saved site), **Outage threshold** (1–100 consecutive
-   failed polls, default 3), outage/recovery notices, and an optional
-   outage beep with a 0–600 second cooldown. Settings are validated by
-   the service and saved on the device running the backend, in the
-   credential container or legacy `monitor.json`.
-4. Use **Pause** to stop all polling without disconnecting SSH. Each
-   card also has **Pause/Resume**, **Configure** and **Remove**.
-   Configure toggles built-in metrics and edits up to eight custom
-   metrics for that server, plus optional CPU, RAM, fullest-disk and
-   maximum GPU temperature thresholds, a sustained duration and
-   cooldown. Leave a threshold blank to disable it. Alerts and recovery
-   notices are evaluated by the current app page only while it polls;
-   they are not an OS background service. Missing readings, failed
-   samples, pauses and long gaps reset the sustained period. Cooldowns
-   and active alert state are in memory and reset when the page
-   reloads. **SSH shell** opens the existing embedded terminal on the
-   current server and pauses the monitor; closing that terminal resumes
-   the same selection. Closing the monitor normally stops polling but
-   leaves sessions and transfers alone. To continue polling while the
-   display is closed, toggle **Continue monitoring when closed**; this
-   opt-in lasts only for the current page session and is off after a
-   reload. Approved custom metric commands also continue running;
-   pause monitoring first to stop them. The app must remain running and
-   timers may be suspended by the operating system.
+Open a server over SSH, open **Monitor**, then select the servers to watch.
 
-Shortcuts while the monitor has focus: `t` overview/detail, `n` next
-server, `m` compact GPU cards, `c` choose servers, `s` shell, `q` or
-Escape close. Shortcuts do not run while typing in a field or while the
-terminal, editor or host-key dialog is open. Selection persists while
-the display is closed during the page lifetime. Settings, per-server
-metric choices, custom commands and paused state persist in
-`monitor.json`; sparkline history is an in-memory ring of the last 60
-successful samples per metric (about five minutes at the default
-interval) and is not written to disk. Detail view also keeps
-timestamped CPU, RAM and disk readings for the current page session,
-bounded to 15 minutes and 900 samples per selected server. Select 1, 5
-or 15 minutes; missing samples and long polling gaps break the lines.
-This history is not saved to disk and is removed when the server is
-removed from the selection or the page closes.
+| Setting | Range | Default |
+| --- | --- | --- |
+| Refresh every | 0.1–60 s | 5 s |
+| Sample timeout | 0.1–30 s | 10 s |
+| Connection timeout, for saved sites it opens | 1–60 s | 10 s |
+| Outage threshold, in failed polls | 1–100 | 3 |
+| Outage beep cooldown | 0–600 s | 10 s |
 
-## Telemetry and safety
+- **Configure** on a card chooses its metrics and sets alert thresholds for CPU,
+  memory, disk and GPU temperature. A blank threshold is off.
+- **Pause** stops polling without disconnecting. **SSH shell** opens a terminal
+  and pauses the monitor until you close it.
+- Closing the monitor stops polling. **Continue monitoring when closed** keeps it
+  going until the page reloads.
+- Polling and alerts run in the application, not as a background service.
 
-The service runs one fixed, read-only Linux probe over the tab's
-already-authenticated SSH connection. It reads `/proc/stat`,
-`/proc/meminfo` (including swap), `/proc/net/dev`, uptime, load
-average, `lscpu` topology, POSIX `df -Pk`, hostname/IP and optional
-vendor tools. No user-supplied text is interpolated into the built-in
-probe. Combined exec output is capped at 2 MiB and the channel has a
-total deadline; expired channels are closed best-effort while the SSH
-session remains usable. A server must still stop its child process
-when its exec channel closes.
+Shortcuts: `t` detail, `n` next server, `m` compact GPU cards, `c` choose
+servers, `s` shell, `q` or Escape close.
 
-Custom metrics are the explicit exception to the read-only built-in
-probe: they are user-approved remote shell commands saved per server
-and run every poll. The UI requires an approval checkbox before
-applying them. The editor also has a separately approved **Test
-command once** action: it executes only that unsaved draft custom
-command (alongside the fixed read-only probe) on the existing selected
-SSH session; it does not save or schedule it. A command may change the
-remote system even when tested, so review it first. Each command runs
-in its own subshell with stderr discarded; stdout is capped at 64 KiB
-with `dd`. Per-poll nonce markers delimit each custom block, and
-built-in sections are parsed only before the first custom block, so
-custom output cannot spoof a built-in reading. Number mode extracts
-the first finite numeric token; regex mode captures the first group
-(or whole match) as a finite number; text mode shows trimmed stdout.
-Invalid definitions are refused by the service.
+Settings and custom metrics are saved. History is not: the small charts keep 60
+samples, and the detail view keeps 15 minutes.
 
-CPU percentages and network rates are deltas between successful
-samples on the same SSH connection. The first sample, a reconnect, or
-a counter reset reports unknown rather than a fabricated zero.
-Network totals skip loopback and are shown as bits/s. RAM used is
-total minus available (with the older free+buffers+cached fallback);
-swap without a configured swap area reports 0%. Disk parsing handles
-wrapped `df -P` lines and escaped spaces, filters common pseudo
-filesystems, and caps parsed devices. CPU topology, disks and GPUs
-are capped to bound memory use.
+## Reading the values
 
-Outage state is tracked per tab. The first failed poll starts an
-outage streak; crossing the configured threshold marks the server
-offline, logs an error, and can show a notice and beep. The next
-successful sample clears the streak, logs recovery and can show a
-recovery notice. Pausing a server suppresses its display as an outage;
-closing the monitor stops polling unless the session-only continuation
-is enabled.
+- **Unknown** means no reading, never zero. CPU and network rates need two
+  samples on one connection.
+- A failed server keeps its last values, marked stale.
+- Memory used is total minus available. Network totals leave out loopback.
+- Without a reported limit, the GPU temperature bar uses 100 °C as its top. That
+  is not the device's limit.
 
-GPU support:
+GPU readings need the vendor's tool on the server: `nvidia-smi`, `amd-smi` or
+`rocm-smi`. If the tool is missing or not permitted, you get a warning and the
+other metrics still work.
 
-- NVIDIA: `nvidia-smi` CSV, including the newer thermal-limit field
-  with an older-driver fallback; CUDA version comes from the normal
-  `nvidia-smi` header.
-- AMD modern: `amd-smi static --json` and
-  `amd-smi metric --usage --power --temperature --mem-usage --pcie
-  --json`. Records are joined by GPU ID, not array position. Power
-  and thermal limits come from reported limit fields; VRAM values are
-  converted from the CLI's MiB-sized values. PCIe generation is
-  derived only from recognized current GT/s rates.
-- AMD legacy: `rocm-smi` JSON for product, VRAM bytes, usage,
-  temperature, average/current package power, maximum package power
-  and driver version.
+## Custom metrics
 
-Missing optional tools or sensors remain unknown and produce a
-warning; they do not fail the Linux sample or invent a zero. A failed
-host keeps its last successful values visibly marked stale while
-healthy hosts continue updating. The thermal bar uses a non-linear
-risk scale (the last quarter of the reported limit fills quickly);
-without a reported limit it uses a 100 °C visual ceiling, not a
-claimed device limit. PCIe color is a current-link heuristic because
-the probe does not know the device's maximum link.
+**A custom metric is a shell command that runs on the server at every poll.**
+Even **Test command once** can change the server, so review the command first.
+Saving and testing each need your approval.
 
-## Scope and limitations
+Each server can have eight. The output, up to 64 KiB, is read as the first
+number, a regular-expression match or plain text. A command cannot alter the
+built-in readings. To stop custom commands, pause the monitor.
 
-This is Linux server telemetry. Non-SSH protocols and disconnected
-tabs are reported as unsupported/disconnected. GPU coverage depends
-on the vendor CLI being installed and permitted for the logged-in
-user; permissions failures are shown as missing telemetry. The
-monitor reuses SSHBoss's existing saved-site proxy/tunnel support;
-OpenSSH import resolves declared `ProxyJump` aliases (see
-[SSH tunnels](ssh-tunnels.md)). Optional polling after the display is
-closed runs only in the existing app page, not as an operating-system
-background service. There is no separate credential store.
+## Tests
 
-## Submarine parity
-
-The shared monitor now covers the monitoring features that prompted
-comparison with [SinaXhpm/Submarine](https://github.com/SinaXhpm/Submarine):
-network in/out sparklines, swap and load history, per-server metric
-selection, custom number/regex/text metrics, persisted monitor
-settings, per-server pause, and outage/recovery notices with optional
-beep cooldown. SSHBoss deliberately keeps its own safety model: it
-reuses already authenticated SSHBoss tabs and the normal host-key
-dialog instead of opening a second known-hosts-only SSH client, and
-it uses an opt-in, session-only continuation rather than persistent
-background per-node services.
-
-## Validation
-
-Frontend: `npm --prefix ui test` includes shared component tests and
-the real page's monitor/terminal lifecycle in jsdom. Rust:
-`cargo test -p sshboss-service monitor` covers parsers, validation
-and route secrecy; `cargo test -p sshboss-proto bounded_exec` covers
-deadline/output-cap cleanup over the loopback SSH fixture. Locale and
-architecture checks: `cargo xtask update-translations --check`,
-`cargo xtask check-repo-hygiene`, `cargo xtask check-shared-frontend`.
+```sh
+cargo test -p sshboss-service monitor
+cargo test -p sshboss-proto bounded_exec
+npm --prefix ui test
+```

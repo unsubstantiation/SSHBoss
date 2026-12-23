@@ -30,6 +30,11 @@ defaults:
   run:
     shell: bash
 
+# The master workflows set this too: a cache is found only by a job with the
+# same Cargo settings as the one that wrote it.
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
 jobs:
   workspace:
     name: Compile and test the workspace
@@ -40,9 +45,9 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@1.100.1
 
-      # The backup portability workflow builds the same libraries on master and
-      # writes this cache. A pull request only reads it: what it saved itself
-      # helped no other pull request and pushed master's caches out of the quota.
+      # The Debian workflow runs the same suite on master and writes this cache. A
+      # pull request only reads it: what it saved itself helped no other pull
+      # request and pushed master's caches out of the quota.
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: workspace-tests
@@ -111,7 +116,7 @@ jobs:
           RUST_MIN_STACK: "16777216"
         run: |
           set -euo pipefail
-          ./target/debug/sshboss-xtask run-cargo-ci cargo test --quiet --no-fail-fast -p sshboss-platform -p sshboss-types -p sshboss-i18n -p sshboss-crypto -p sshboss-terminal -p sshboss-tauri -p sshboss-test-support -p sshboss-xtask -p sshboss-proto -p sshboss-engine -p sshboss-service -- --nocapture
+          ./target/debug/sshboss-xtask run-cargo-ci cargo test --quiet --no-fail-fast --workspace -- --nocapture
 
   windows-engine:
     name: Test the engine and platform crates on Windows
@@ -120,9 +125,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.100.1
+      # Written by the backup portability workflow, which compiles these crates.
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: workspace-tests
+          shared-key: service-tests
           save-if: false
       - name: Exercise Windows engine and platform unit tests
         run: |

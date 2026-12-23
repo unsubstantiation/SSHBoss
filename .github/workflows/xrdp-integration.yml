@@ -24,9 +24,13 @@ jobs:
         with:
           key: xrdp-interop
           cache-on-failure: true
+      # Compiled in a step of its own so the fixture steps' short bounds measure
+      # only the fixture.
+      - name: Build the CI tooling
+        run: cargo build -q --locked -p sshboss-xtask
       - name: Update the apt index
         timeout-minutes: 4
-        run: bash .github/scripts/kdrive/update-apt.sh
+        run: ./target/debug/sshboss-xtask live-fixture-update-apt
       - name: Install xrdp and a minimal desktop
         timeout-minutes: 8
         run: |
@@ -36,14 +40,13 @@ jobs:
             xrdp xorgxrdp xserver-xorg-core openbox xterm xdotool openssl openssh-server
       - name: Provision disposable local xrdp
         timeout-minutes: 3
-        run: bash .github/scripts/rdp/provision.sh
+        run: ./target/debug/sshboss-xtask live-rdp-provision
       - name: Verify direct and SSH-routed xrdp frames and keyboard input
         timeout-minutes: 10
         env:
           SSHBOSS_LIVE_RDP: "1"
           SSHBOSS_RDP_CA: ${{ runner.temp }}/sshboss-rdp-fixture/ca.pem
         run: |
-          cargo build -q --locked -p sshboss-xtask
           ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked -p sshboss-proto --test live_rdp -- --nocapture
           ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked -p sshboss-service live_xrdp_service_viewer -- --nocapture
       - name: Report fixture logs on failure

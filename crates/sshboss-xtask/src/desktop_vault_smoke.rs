@@ -247,6 +247,62 @@ mod smoke_impl {
         println!("::notice title={label}::{}", suffix_chars(&joined, 10000));
     }
 
+    /// What the node names alone cannot say after a failure: which processes are
+    /// alive and visible to AT-SPI, which window has the keyboard, and whether
+    /// the vault prompt received the typed password.
+    fn report_smoke_state(procs: &mut SmokeProcesses, appdir: &Path, log_path: &Path) {
+        let mut facts = Vec::new();
+        for (label, child) in [("first", &mut procs.app), ("second", &mut procs.second)] {
+            if let Some(child) = child {
+                let state = match child.try_wait() {
+                    Ok(None) => "running".to_string(),
+                    Ok(Some(status)) => format!("exited with {status}"),
+                    Err(error) => format!("unknown: {error}"),
+                };
+                facts.push(format!("{label} pid {} {state}", child.id()));
+            }
+        }
+        facts.push(format!(
+            "vault locked: {:?}",
+            is_container_locked(&appdir.join("sshboss.dat.lock"))
+        ));
+        for query in ["getwindowpid", "getwindowname"] {
+            let answer = Command::new("xdotool")
+                .args(["getwindowfocus", query])
+                .output()
+                .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+                .unwrap_or_default();
+            facts.push(format!("focus {query}: {answer}"));
+        }
+        if let Ok(mut client) = AtspiClient::connect() {
+            let desktop = client.desktop();
+            for app in client.children(&desktop).unwrap_or_default() {
+                let name = client.name(&app).unwrap_or_else(|error| error);
+                let nodes = client.showing_nodes(&app);
+                facts.push(format!("AT-SPI {} {name}: {} nodes", app.bus_name, nodes.len()));
+                for node in nodes {
+                    let label = client.name(&node).unwrap_or_default();
+                    if label == "Vault password" || label == "Unlock vault" {
+                        // Only the length: this is a password field.
+                        let typed = client
+                            .get_text(&node, 0, -1)
+                            .map_or(0, |text| text.chars().count());
+                        facts.push(format!(
+                            "{label}: {typed} characters, focused {:?}, sensitive {:?}",
+                            client.has_state(&node, STATE_FOCUSED),
+                            client.has_state(&node, STATE_SENSITIVE)
+                        ));
+                    }
+                }
+            }
+        }
+        facts.push(format!("log: {}", read_log_tail(log_path)));
+        println!(
+            "::notice title=Native smoke state::{}",
+            facts.join(" | ").replace('\n', "%0A")
+        );
+    }
+
     fn wait_for<T>(
         client: &mut AtspiClient,
         desktop: &AtspiRef,
@@ -320,6 +376,13 @@ mod smoke_impl {
         run_checked("xdotool", &["key", "ctrl+a"])?;
         run_checked("xdotool", &["type", "--clearmodifiers", value])?;
         Ok(())
+    }
+
+    /// Lets a new window finish loading and joining the accessibility bus. This
+    /// is a plain wait on purpose: AT-SPI queries made while WebKit builds its
+    /// tree can leave the vault prompt's error text out of it for good.
+    fn settle_new_window() {
+        thread::sleep(Duration::from_secs(8));
     }
 
     // Find review controls even when they are below the scrollable viewport.
@@ -396,6 +459,7 @@ mod smoke_impl {
         );
 
         if let Err(ref err) = outcome {
+            report_smoke_state(&mut procs, &appdir, &root.join("gui.log"));
             let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
             println!(
                 "::notice title=Native paths::root={} exists={}; home={} exists={}; cwd={}",
@@ -460,7 +524,7 @@ mod smoke_impl {
             "window not found: ",
         )?;
         run_checked("xdotool", &["windowactivate", "--sync", &win])?;
-        thread::sleep(Duration::from_secs(8));
+        settle_new_window();
         run_checked("xdotool", &["type", "correct vault password"])?;
         run_checked("xdotool", &["key", "Tab"])?;
         run_checked("xdotool", &["type", "correct vault password"])?;
@@ -489,16 +553,24 @@ mod smoke_impl {
             "second process window not found",
         )?;
         run_checked("xdotool", &["windowactivate", "--sync", &win2])?;
-        thread::sleep(Duration::from_secs(8));
+        settle_new_window();
         run_checked("xdotool", &["type", "correct vault password"])?;
         run_checked("xdotool", &["key", "Return"])?;
 
+        let mut polls = 0;
         wait_for(
             &mut client,
             &desktop,
             "second instance vault lock refusal",
             90,
             |c| {
+                // Submitting again is harmless: only the visible refusal counts,
+                // and the prompt still holds the same password.
+                polls += 1;
+                if polls % 25 == 0 {
+                    println!("::notice title=Concurrent native vault::No refusal yet; submitting again");
+                    let _ = run_checked("xdotool", &["key", "Return"]);
+                }
                 for obj in c.showing_nodes(&desktop) {
                     if let Ok(name) = c.name(&obj) {
                         if name.contains("The application vault is in use by another window or process") {
@@ -853,7 +925,7 @@ mod smoke_impl {
             "window did not restart",
         )?;
         run_checked("xdotool", &["windowactivate", "--sync", &win_restart])?;
-        thread::sleep(Duration::from_secs(8));
+        settle_new_window();
         run_checked("xdotool", &["type", "correct vault password"])?;
         run_checked("xdotool", &["key", "Return"])?;
         thread::sleep(Duration::from_secs(5));
@@ -899,7 +971,7 @@ mod smoke_impl {
             "moved application window not found",
         )?;
         run_checked("xdotool", &["windowactivate", "--sync", &win_moved])?;
-        thread::sleep(Duration::from_secs(8));
+        settle_new_window();
         run_checked("xdotool", &["type", "new vault password"])?;
         run_checked("xdotool", &["key", "Return"])?;
         wait_for(

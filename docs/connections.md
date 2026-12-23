@@ -1,0 +1,86 @@
+# Connections
+
+## SSH jump hosts
+
+SSH, SFTP, SCP, FTP/FTPS, WebDAV, S3 and RDP can go through an SSH jump host.
+Turn on **Use SSH tunnel** in the Site Manager and enter the jump host's
+details.
+
+- The jump and the destination have separate host keys. Verify both through a
+  trusted source.
+- If forwarding fails, the connection fails. It is never retried directly.
+- The jump host resolves the destination's name. A configured proxy is used to
+  reach the jump.
+- FTP, WebDAV and S3 use a relay on `127.0.0.1` with a new password each time.
+  TLS and S3 signing still use the real hostname. RDP uses an in-memory channel.
+
+[Security](security.md) covers what this does and does not protect against.
+
+### More than one jump
+
+The tunnel settings accept a JSON list of earlier hops, in connection order:
+
+```json
+[{"host": "first.example", "port": 22, "username": "alice", "hostkey": "SHA256:..."}]
+```
+
+| Field | Meaning |
+| --- | --- |
+| `hostkey` | Required. The hop's SHA-256 fingerprint, obtained independently |
+| `keyfile` | Private key for this hop. Without it, the SSH agent is used |
+| `use_tunnel_passphrase` | Unlock `keyfile` with the final tunnel's key passphrase |
+| `auth_gssapi`, `logical_host` | Try Kerberos for this hop, then the agent |
+| `gssapi_fwd_tgt` | Delegate Kerberos credentials to this hop. Off by default; its operator can use them |
+
+Earlier hops cannot use passwords or their own passphrases. Full backups include
+their vault keys; the session interchange format cannot, so it refuses to export
+such a site.
+
+## Kerberos
+
+Supported on Linux (GSSAPI) and Windows (SSPI), not on Android. GSSAPI key
+exchange is not supported either. Delegation is off by default: enable it only
+for a server you operate. The jump host has its own Kerberos settings and never
+inherits the destination's. See
+[security](security.md#kerberos) for the limits of what has been tested.
+
+## Importing OpenSSH configuration
+
+The importer follows `ProxyJump` aliases, chains and included files. Review the
+host, user, key and proxy settings before connecting.
+
+- Imported hops have no host key. The site cannot connect until you enter a
+  verified fingerprint for each.
+- Wildcard and `Match` settings are not applied. If one of them sets a proxy,
+  the whole import is refused.
+- Cycles, ambiguous aliases and proxy commands on a jump host are rejected.
+- An uploaded configuration whose hops name key files is refused. Import it on
+  the computer that has the keys.
+
+## Alternate address
+
+A saved site can have an **Alt Hostname** and **Alt Port** (the primary port if
+blank). **Alt Connect** uses them immediately. **Use as fallback** also tries
+them, on Connect and on automatic reconnect, after a direct TCP connection to
+the primary address fails.
+
+- Fallback works for direct SSH, SFTP, SCP and FTP/FTPS. For WebDAV, S3, proxies
+  and tunnels, use **Alt Connect**.
+- It does not happen after a host-key, TLS, authentication or proxy error, or an
+  ambiguous timeout.
+- The alternate address has its own SSH host key, and TLS checks its own name.
+- It receives the same credentials, so it must be trusted equally.
+
+## Automatic reconnect
+
+Off by default. Each saved site can turn it on with an interval of 1 to 3600
+seconds (30 by default).
+
+- Open sites are also restored at the next start, once the vault is unlocked.
+  Closing a site's last tab, deleting it or locking the vault cancels that. So
+  does changing its protocol, host, port or user name.
+- An authentication or key error stops retries until you save the site or
+  connect yourself. A new or changed host key still needs your decision.
+- WebDAV and S3 hold no connection, so there is no loss to detect.
+- It works only while the application is running. A suspended Android WebView
+  can delay it.
