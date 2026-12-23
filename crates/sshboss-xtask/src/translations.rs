@@ -729,7 +729,7 @@ pub fn rust_cli_paths(root: &Path) -> Result<Vec<PathBuf>, String> {
         if name == "sshboss-i18n" || name == "sshboss-xtask" {
             continue;
         }
-        crate::shared_frontend::collect_rs_files(&crate_dir.join("src"), &mut candidates)?;
+        crate::shared_frontend::collect_sources(&crate_dir.join("src"), "rs", &mut candidates)?;
     }
     candidates.sort();
     let mut paths = Vec::new();

@@ -90,11 +90,16 @@ impl TauriBridge {
 
     /// Direct IPC entrypoint invoked by `TauriTransport` in `ui/src/transport/tauri.ts`.
     pub fn invoke(&self, envelope: ApiEnvelope) -> ApiReply {
-        if is_host_capabilities_request(&envelope) {
-            return ApiReply::ok(self.host_capabilities());
+        self.answer_from_host(&envelope).unwrap_or_else(|| self.service.dispatch(envelope))
+    }
+
+    /// The reply to a request the shell answers itself. `None` leaves it to
+    /// the shared service.
+    fn answer_from_host(&self, envelope: &ApiEnvelope) -> Option<ApiReply> {
+        if is_host_capabilities_request(envelope) {
+            return Some(ApiReply::ok(self.host_capabilities()));
         }
-        if let Some(error) = self.stage_incoming_android_shares(&envelope) { return error; }
-        self.service.dispatch(envelope)
+        self.stage_incoming_android_shares(envelope)
     }
 
     /// One host-authored capability profile for the shared WebView. The
@@ -135,11 +140,10 @@ impl TauriBridge {
     }
 
     pub async fn invoke_async(&self, envelope: ApiEnvelope) -> ApiReply {
-        if is_host_capabilities_request(&envelope) {
-            return ApiReply::ok(self.host_capabilities());
+        match self.answer_from_host(&envelope) {
+            Some(reply) => reply,
+            None => self.service.dispatch_async(envelope).await,
         }
-        if let Some(error) = self.stage_incoming_android_shares(&envelope) { return error; }
-        self.service.dispatch_async(envelope).await
     }
 
     pub fn android_state(&self) -> &std::sync::Arc<android::AndroidState> {
@@ -262,16 +266,27 @@ pub mod commands {
     }
 
     #[cfg(target_os = "android")]
+    fn vault_is(app: &TauriBridge, state: &str) -> bool {
+        let reply = app.invoke(ApiEnvelope { method: "GET".into(), path: "/api/vault/status".into(), body: json!({}) });
+        reply.status == 200 && reply.payload["vault"] == state
+    }
+
+    /// Whether the shared service accepts `password` for the vault.
+    #[cfg(target_os = "android")]
+    fn unlock_vault(app: &TauriBridge, password: &str) -> bool {
+        let reply = app.invoke(ApiEnvelope { method: "POST".into(), path: "/api/vault/unlock".into(), body: json!({"password": password}) });
+        reply.status == 200 && reply.payload["success"] == true
+    }
+
+    #[cfg(target_os = "android")]
     #[tauri::command]
     pub async fn sshboss_biometric_enroll(state: tauri::State<'_, TauriBridge>, password: String) -> Result<serde_json::Value, String> {
         let app = state.inner().clone();
         let biometric = app.android_state().biometric_bridge().ok_or("Biometrics are unavailable")?;
         let password = zeroize::Zeroizing::new(password);
         tauri::async_runtime::spawn_blocking(move || {
-            let status = app.invoke(ApiEnvelope { method: "GET".into(), path: "/api/vault/status".into(), body: json!({}) });
-            if status.status != 200 || status.payload["vault"] != "unlocked" { return Err("Unlock the vault with its password first".to_string()); }
-            let verified = app.invoke(ApiEnvelope { method: "POST".into(), path: "/api/vault/unlock".into(), body: json!({"password": &*password}) });
-            if verified.status != 200 { return Err("Vault password verification failed".to_string()); }
+            if !vault_is(&app, "unlocked") { return Err("Unlock the vault with its password first".to_string()); }
+            if !unlock_vault(&app, &password) { return Err("Vault password verification failed".to_string()); }
             biometric.enroll(&password).map_err(|e| e.to_string())?;
             Ok(json!({"success": true}))
         }).await.map_err(|e| e.to_string())?
@@ -283,11 +298,9 @@ pub mod commands {
         let app = state.inner().clone();
         let biometric = app.android_state().biometric_bridge().ok_or("Biometrics are unavailable")?;
         tauri::async_runtime::spawn_blocking(move || {
-            let status = app.invoke(ApiEnvelope { method: "GET".into(), path: "/api/vault/status".into(), body: json!({}) });
-            if status.status != 200 || status.payload["vault"] != "locked" { return Err("The vault is not locked; use your password".to_string()); }
+            if !vault_is(&app, "locked") { return Err("The vault is not locked; use your password".to_string()); }
             let password = biometric.unlock().map_err(|e| e.to_string())?;
-            let reply = app.invoke(ApiEnvelope { method: "POST".into(), path: "/api/vault/unlock".into(), body: json!({"password": &*password}) });
-            if reply.status != 200 || reply.payload["success"] != true { return Err("Biometric unlock failed; use your vault password".to_string()); }
+            if !unlock_vault(&app, &password) { return Err("Biometric unlock failed; use your vault password".to_string()); }
             Ok(json!({"success": true}))
         }).await.map_err(|e| e.to_string())?
     }
@@ -415,6 +428,26 @@ pub mod commands {
         Ok(json!({ "label": label, "existing": false }))
     }
 
+    /// Runs `work` on the thread GTK allows clipboard access from.
+    #[cfg(target_os = "linux")]
+    fn on_gtk_main_thread<T: Send + 'static>(
+        app: &tauri::AppHandle,
+        timed_out: &str,
+        work: impl FnOnce() -> Result<T, sshboss_platform::PlatformError> + Send + 'static,
+    ) -> Result<T, String> {
+        if sshboss_platform::linux::is_gtk_main_thread() {
+            return work().map_err(|e| e.to_string());
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        app.run_on_main_thread(move || {
+            let _ = tx.send(work());
+        })
+        .map_err(|e| e.to_string())?;
+        rx.recv_timeout(std::time::Duration::from_millis(1500))
+            .map_err(|_| timed_out.to_string())?
+            .map_err(|e| e.to_string())
+    }
+
     /// Reads UTF-8 text from the native OS clipboard so terminal right-click
     /// paste works reliably across Linux (Wayland/X11 WebKitGTK), Windows
     /// (unfocused WebView2), and Android (`ClipboardManager`).
@@ -425,45 +458,19 @@ pub mod commands {
     ) -> Result<serde_json::Value, String> {
         let _ = (&app, &state);
         #[cfg(target_os = "linux")]
-        {
-            let result = if sshboss_platform::linux::is_gtk_main_thread() {
-                sshboss_platform::linux::read_clipboard_text_on_main_thread()
-                    .map_err(|e| e.to_string())
-            } else {
-                let (tx, rx) = std::sync::mpsc::sync_channel(1);
-                app.run_on_main_thread(move || {
-                    let _ = tx.send(
-                        sshboss_platform::linux::read_clipboard_text_on_main_thread()
-                            .map_err(|e| e.to_string()),
-                    );
-                })
-                .map_err(|e| e.to_string())?;
-                rx.recv_timeout(std::time::Duration::from_millis(1500))
-                    .map_err(|_| "Timed out reading GTK clipboard.".to_string())?
-            };
-            match result {
-                Ok(text) => Ok(json!({ "success": true, "text": text })),
-                Err(error) => Ok(json!({ "success": false, "error": error })),
-            }
-        }
+        let result = on_gtk_main_thread(
+            &app,
+            "Timed out reading GTK clipboard.",
+            sshboss_platform::linux::read_clipboard_text_on_main_thread,
+        );
         #[cfg(target_os = "windows")]
-        {
-            match sshboss_platform::windows::read_clipboard_text() {
-                Ok(text) => Ok(json!({ "success": true, "text": text })),
-                Err(error) => Ok(json!({ "success": false, "error": error.to_string() })),
-            }
-        }
+        let result = sshboss_platform::windows::read_clipboard_text();
         #[cfg(target_os = "android")]
-        {
-            match state.android_state().read_clipboard_text() {
-                Ok(text) => Ok(json!({ "success": true, "text": text })),
-                Err(error) => Ok(json!({ "success": false, "error": error.to_string() })),
-            }
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "android")))]
-        {
-            Ok(json!({ "success": false, "error": "Native clipboard bridge is unavailable on this host." }))
-        }
+        let result = state.android_state().read_clipboard_text();
+        Ok(match result {
+            Ok(text) => json!({ "success": true, "text": text }),
+            Err(error) => json!({ "success": false, "error": error.to_string() }),
+        })
     }
 
     /// Writes UTF-8 text to the native OS clipboard across Linux, Windows, and Android.
@@ -473,48 +480,19 @@ pub mod commands {
         state: tauri::State<'_, TauriBridge>,
         text: String,
     ) -> Result<serde_json::Value, String> {
-        let _ = (&app, &state, &text);
+        let _ = (&app, &state);
         #[cfg(target_os = "linux")]
-        {
-            let result = if sshboss_platform::linux::is_gtk_main_thread() {
-                sshboss_platform::linux::write_clipboard_text_on_main_thread(&text)
-                    .map_err(|e| e.to_string())
-            } else {
-                let (tx, rx) = std::sync::mpsc::sync_channel(1);
-                let owned = text.clone();
-                app.run_on_main_thread(move || {
-                    let _ = tx.send(
-                        sshboss_platform::linux::write_clipboard_text_on_main_thread(&owned)
-                            .map_err(|e| e.to_string()),
-                    );
-                })
-                .map_err(|e| e.to_string())?;
-                rx.recv_timeout(std::time::Duration::from_millis(1500))
-                    .map_err(|_| "Timed out writing GTK clipboard.".to_string())?
-            };
-            match result {
-                Ok(()) => Ok(json!({ "success": true })),
-                Err(error) => Ok(json!({ "success": false, "error": error })),
-            }
-        }
+        let result = on_gtk_main_thread(&app, "Timed out writing GTK clipboard.", move || {
+            sshboss_platform::linux::write_clipboard_text_on_main_thread(&text)
+        });
         #[cfg(target_os = "windows")]
-        {
-            match sshboss_platform::windows::write_clipboard_text(&text) {
-                Ok(()) => Ok(json!({ "success": true })),
-                Err(error) => Ok(json!({ "success": false, "error": error.to_string() })),
-            }
-        }
+        let result = sshboss_platform::windows::write_clipboard_text(&text);
         #[cfg(target_os = "android")]
-        {
-            match state.android_state().write_clipboard_text(&text) {
-                Ok(()) => Ok(json!({ "success": true })),
-                Err(error) => Ok(json!({ "success": false, "error": error.to_string() })),
-            }
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "android")))]
-        {
-            Ok(json!({ "success": false, "error": "Native clipboard bridge is unavailable on this host." }))
-        }
+        let result = state.android_state().write_clipboard_text(&text);
+        Ok(match result {
+            Ok(()) => json!({ "success": true }),
+            Err(error) => json!({ "success": false, "error": error.to_string() }),
+        })
     }
 
     #[tauri::command]

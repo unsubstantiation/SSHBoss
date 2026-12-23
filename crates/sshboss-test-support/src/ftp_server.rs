@@ -249,23 +249,6 @@ fn map_to_fs(root: &Path, vpath: &str) -> PathBuf {
     crate::http1::map_virtual_to_fs(root, vpath)
 }
 
-fn parse_compact_utc(s: &str) -> Option<i64> {
-    let digits = s.split('.').next().unwrap_or(s);
-    if digits.len() != 14 || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let y: i32 = digits[0..4].parse().ok()?;
-    let mo: u32 = digits[4..6].parse().ok()?;
-    let d: u32 = digits[6..8].parse().ok()?;
-    let h: i64 = digits[8..10].parse().ok()?;
-    let mi: i64 = digits[10..12].parse().ok()?;
-    let se: i64 = digits[12..14].parse().ok()?;
-    if h > 23 || mi > 59 || se > 60 {
-        return None;
-    }
-    Some(sshboss_types::date::days_from_civil(y, mo, d)? * 86_400 + h * 3600 + mi * 60 + se)
-}
-
 fn metadata_mtime_secs(meta: &std::fs::Metadata) -> i64 {
     meta.modified()
         .ok()
@@ -692,7 +675,7 @@ async fn serve_ftp_conn(tcp: TcpStream, shared: Arc<FtpShared>) -> std::io::Resu
                     ctrl.write_reply(b"501 Syntax error in MFMT.\r\n").await?;
                     continue;
                 };
-                let Some(epoch) = parse_compact_utc(stamp.trim()) else {
+                let Some(epoch) = sshboss_proto::listing::parse_ftp_compact_utc(stamp) else {
                     ctrl.write_reply(b"501 Invalid timestamp.\r\n").await?;
                     continue;
                 };
@@ -733,7 +716,7 @@ async fn serve_ftp_conn(tcp: TcpStream, shared: Arc<FtpShared>) -> std::io::Resu
                         ctrl.write_reply(b"501 SITE UTIME syntax error.\r\n").await?;
                         continue;
                     };
-                    if let Some(epoch) = parse_compact_utc(stamp.trim()) {
+                    if let Some(epoch) = sshboss_proto::listing::parse_ftp_compact_utc(stamp) {
                         let target_v = normalize_virtual(&cwd, path_part.trim());
                         let target_fs = map_to_fs(&shared.cfg.root, &target_v);
                         if sshboss_platform::terminal::set_local_file_mtime(&target_fs, epoch)

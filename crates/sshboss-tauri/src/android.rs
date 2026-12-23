@@ -520,7 +520,7 @@ mod mobile_plugin {
 
     #[derive(Clone)]
     struct MobileBridge {
-        handle: PluginHandle<Wry>,
+        channel: RawKotlinChannel,
         stores: Arc<SharedHostStores>,
         saf_adapter: Arc<dyn SafBridge>,
         foreground_running: Arc<AtomicBool>,
@@ -1004,26 +1004,9 @@ mod mobile_plugin {
     }
 
     impl MobileBridge {
-        fn call<T: serde::de::DeserializeOwned, P: Serialize>(
-            &self,
-            command: &str,
-            payload: P,
-        ) -> Result<T, PlatformError> {
-            self.handle
-                .run_mobile_plugin(command, payload)
-                .map_err(|error| PlatformError::Unsupported(error.to_string()))
-        }
-
-        fn raw_channel(&self) -> RawKotlinChannel {
-            RawKotlinChannel {
-                handle: self.handle.clone(),
-            }
-        }
-
         fn drain_intents(&self) -> Result<(), PlatformError> {
-            let drained: DrainedIntentsReply = self.call("drainIntents", ())?;
+            let drained: DrainedIntentsReply = self.channel.call("drainIntents", ())?;
             self.stores.incoming.record_view_uris(&drained.view_uris)?;
-            let channel = self.raw_channel();
             for send_uris in drained.send_batches {
                 if send_uris.is_empty() {
                     continue;
@@ -1031,14 +1014,14 @@ mod mobile_plugin {
                 if self
                     .stores
                     .incoming
-                    .stage_and_record_share_intent(&send_uris, &channel)
+                    .stage_and_record_share_intent(&send_uris, &self.channel)
                     .is_err()
                 {
                     #[derive(Serialize)]
                     struct ToastArgs<'a> {
                         message: &'a str,
                     }
-                    let _: Result<serde_json::Value, _> = self.call(
+                    let _: Result<serde_json::Value, _> = self.channel.call(
                         "showToast",
                         ToastArgs {
                             message: "Cannot import shared files",
@@ -1064,8 +1047,7 @@ mod mobile_plugin {
             self.stores.incoming.acknowledge_share_paths(paths)
         }
         fn stage_uris(&self, uris: &[String]) -> Result<Vec<PathBuf>, PlatformError> {
-            let channel = self.raw_channel();
-            self.stores.incoming.stage_uris(uris, &channel)
+            self.stores.incoming.stage_uris(uris, &self.channel)
         }
         fn prepare_export(&self) -> Result<PathBuf, PlatformError> {
             self.stores.outgoing.prepare_export()
@@ -1092,7 +1074,7 @@ mod mobile_plugin {
                         paths: &'a [PathBuf],
                         mime: &'a str,
                     }
-                    let _: serde_json::Value = self.call("openExport", Args { paths: files, mime })?;
+                    let _: serde_json::Value = self.channel.call("openExport", Args { paths: files, mime })?;
                     Ok(())
                 })
         }
@@ -1103,7 +1085,7 @@ mod mobile_plugin {
 
     impl ExternalUriBridge for MobileBridge {
         fn open_external_uri(&self, uri: &str) -> Result<(), PlatformError> {
-            let _: serde_json::Value = self.call("openExternalUri", UriArg { uri })?;
+            let _: serde_json::Value = self.channel.call("openExternalUri", UriArg { uri })?;
             Ok(())
         }
     }
@@ -1122,7 +1104,7 @@ mod mobile_plugin {
         fn start(&self, title: &str, ongoing_transfers: usize) -> Result<(), PlatformError> {
             let spec = format_foreground_notification(title, ongoing_transfers, 0, 0);
             *self.foreground_title.lock().unwrap() = spec.title.clone();
-            let _: serde_json::Value = self.call(
+            let _: serde_json::Value = self.channel.call(
                 "foregroundStart",
                 ForegroundArgs {
                     title: &spec.title,
@@ -1142,7 +1124,7 @@ mod mobile_plugin {
             }
             let title = self.foreground_title.lock().unwrap().clone();
             let spec = format_foreground_notification(&title, 1, bytes_done, bytes_total);
-            let _: serde_json::Value = self.call(
+            let _: serde_json::Value = self.channel.call(
                 "foregroundUpdate",
                 ForegroundArgs {
                     title: &spec.title,
@@ -1157,7 +1139,7 @@ mod mobile_plugin {
         }
         fn stop(&self) -> Result<(), PlatformError> {
             self.foreground_running.store(false, Ordering::SeqCst);
-            let _: serde_json::Value = self.call("foregroundStop", ())?;
+            let _: serde_json::Value = self.channel.call("foregroundStop", ())?;
             Ok(())
         }
         fn is_running(&self) -> bool {
@@ -1167,21 +1149,17 @@ mod mobile_plugin {
 
     impl super::BiometricBridge for MobileBridge {
         fn status(&self) -> Result<serde_json::Value, PlatformError> {
-            let channel = self.raw_channel();
-            let (available, enabled) = self.stores.biometric.status(&channel);
+            let (available, enabled) = self.stores.biometric.status(&self.channel);
             Ok(serde_json::json!({ "available": available, "enabled": enabled }))
         }
         fn enroll(&self, password: &str) -> Result<(), PlatformError> {
-            let channel = self.raw_channel();
-            self.stores.biometric.enroll(password, &channel)
+            self.stores.biometric.enroll(password, &self.channel)
         }
         fn unlock(&self) -> Result<Zeroizing<String>, PlatformError> {
-            let channel = self.raw_channel();
-            self.stores.biometric.unlock(&channel)
+            self.stores.biometric.unlock(&self.channel)
         }
         fn disable(&self) -> Result<(), PlatformError> {
-            let channel = self.raw_channel();
-            self.stores.biometric.disable(&channel)
+            self.stores.biometric.disable(&self.channel)
         }
     }
 
@@ -1192,6 +1170,7 @@ mod mobile_plugin {
                 text: Option<String>,
             }
             Ok(self
+                .channel
                 .call::<Reply, _>("readClipboard", ())?
                 .text
                 .unwrap_or_default())
@@ -1201,7 +1180,7 @@ mod mobile_plugin {
             struct Args<'a> {
                 text: &'a str,
             }
-            let _: serde_json::Value = self.call("writeClipboard", Args { text })?;
+            let _: serde_json::Value = self.channel.call("writeClipboard", Args { text })?;
             Ok(())
         }
     }
@@ -1209,11 +1188,13 @@ mod mobile_plugin {
     pub fn plugin() -> TauriPlugin<Wry> {
         Builder::new("sshboss-android")
             .setup(|app, api| {
-                let handle = api
-                    .register_android_plugin("com.fairuniversal.sshboss", "SSHBossAndroidPlugin")?;
-                let raw = Arc::new(RawKotlinChannel {
-                    handle: handle.clone(),
-                });
+                let channel = RawKotlinChannel {
+                    handle: api.register_android_plugin(
+                        "com.fairuniversal.sshboss",
+                        "SSHBossAndroidPlugin",
+                    )?,
+                };
+                let raw = Arc::new(channel.clone());
                 let paths: HostPathsReply = raw.call("hostPaths", ())?;
                 let state = AndroidState::shared();
                 let stores =
@@ -1222,7 +1203,7 @@ mod mobile_plugin {
                     Arc::new(SafProviderAdapter::new(raw.clone()));
                 let keystore_adapter = Arc::new(KeystoreEnvelopeAdapter::new(raw));
                 let bridge = Arc::new(MobileBridge {
-                    handle,
+                    channel,
                     stores: stores.clone(),
                     saf_adapter: saf_adapter.clone(),
                     foreground_running: Arc::new(AtomicBool::new(false)),

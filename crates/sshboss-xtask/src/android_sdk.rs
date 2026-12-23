@@ -11,6 +11,7 @@ use regex::Regex;
 use sshboss_crypto::digests::sha256_hex;
 
 use crate::android_signing::read_zip_entries;
+use crate::repo_hygiene::rel_posix;
 
 const WEBVIEW_DEBUG_CALL: &[u8] = b"setWebContentsDebuggingEnabled";
 
@@ -195,13 +196,6 @@ fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
 }
 
-fn display_rel(base: &Path, path: &Path) -> String {
-    path.strip_prefix(base)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/")
-}
-
 pub fn probe_webview_debugging_with<W: Write>(
     tauri_dir: &Path,
     cargo_target_override: Option<&Path>,
@@ -239,7 +233,7 @@ pub fn probe_webview_debugging_with<W: Write>(
         }) {
             let data = std::fs::read(&lib).map_err(|e| format!("{}: {e}", lib.display()))?;
             report(
-                format!("packaged {}", display_rel(tauri_dir, &lib)),
+                format!("packaged {}", rel_posix(&lib, tauri_dir)),
                 &data,
                 &lib,
                 out,
@@ -279,7 +273,7 @@ pub fn probe_webview_debugging_with<W: Write>(
             }
             let data = std::fs::read(&lib).map_err(|e| format!("{}: {e}", lib.display()))?;
             report(
-                format!("built {}", display_rel(tauri_dir, &lib)),
+                format!("built {}", rel_posix(&lib, tauri_dir)),
                 &data,
                 &lib,
                 out,
