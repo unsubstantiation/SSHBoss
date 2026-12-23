@@ -112,6 +112,21 @@ pub fn compute_digest(algorithm: DigestAlgorithm, data: &[u8]) -> Vec<u8> {
     hasher.finalize()
 }
 
+/// The lowercase hex digest of everything `source` holds.
+pub fn digest_reader_hex(
+    algorithm: DigestAlgorithm,
+    mut source: impl std::io::Read,
+) -> std::io::Result<String> {
+    let mut hasher = StreamingHasher::new(algorithm);
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        match source.read(&mut buf)? {
+            0 => return Ok(hasher.finalize_hex()),
+            n => hasher.update(&buf[..n]),
+        }
+    }
+}
+
 pub fn hex_encode(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -198,6 +213,7 @@ mod tests {
             let streamed = stream.finalize_hex();
             let parsed = DigestAlgorithm::parse(alg.canonical_name()).unwrap();
             assert_eq!(streamed, hex_encode(&compute_digest(parsed, b"hello world")));
+            assert_eq!(streamed, digest_reader_hex(alg, &b"hello world"[..]).unwrap());
         }
     }
 }

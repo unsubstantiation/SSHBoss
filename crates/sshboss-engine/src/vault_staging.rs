@@ -1,10 +1,9 @@
 //! Stage SSH keys in memory for atomic session/container updates.
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 use sshboss_platform::constant_time_bytes_eq;
 use crate::session_store::StoredSite;
-use crate::vault_keys::valid_id as valid_vault_key_id;
-const LOCAL_VAULT_KEY_PREFIX: &str = "vaultkey://";
+use crate::vault_keys::{self, valid_id as valid_vault_key_id, SSH_KEY_SCHEME, TLS_SCHEME};
 
 /// How many examples of unrecorded key metadata are kept for the report. Every
 /// refusal is counted, so "and N more" is honest, while the log line stays short
@@ -153,36 +152,7 @@ pub fn derive_vault_key_label(explicit_label: &str, public_key: &str, id: &str) 
             }
         }
     }
-    format!("SSH key {}", &id[..id.len().min(8)])
-}
-/// Reads bounded UTF-8 SSH key text from disk, rejecting a file that grows past the limit.
-pub fn read_bounded_key(path: &Path, limit: u64) -> Result<String, String> {
-    let metadata = std::fs::metadata(path)
-        .map_err(|error| format!("Cannot read SSH key '{}': {error}", path.display()))?;
-    if metadata.len() > limit {
-        return Err(format!("SSH key '{}' exceeds OfflineOTP's 32 KiB per-key limit.", path.display()));
-    }
-    use std::io::Read as _;
-    let file = std::fs::File::open(path)
-        .map_err(|error| format!("Cannot read SSH key '{}': {error}", path.display()))?;
-    let mut bytes = Vec::with_capacity((limit + 1) as usize);
-    file.take(limit + 1).read_to_end(&mut bytes)
-        .map_err(|error| format!("Cannot read SSH key '{}': {error}", path.display()))?;
-    if bytes.len() as u64 > limit {
-        return Err(format!("SSH key '{}' exceeds OfflineOTP's 32 KiB per-key limit.", path.display()));
-    }
-    String::from_utf8(bytes).map_err(|_| format!("SSH key '{}' is not UTF-8 text.", path.display()))
-}
-
-/// Reads an optional public-key sidecar; a missing file is an empty value.
-pub fn read_bounded_key_optional(path: &Path, limit: u64) -> Result<String, String> {
-    match std::fs::metadata(path) {
-        Ok(metadata) if metadata.len() <= limit => read_bounded_key(path, limit)
-            .map_err(|error| error.replace("SSH key", "SSH public key")),
-        Ok(_) => Err(format!("SSH key '{}' exceeds OfflineOTP's 32 KiB per-key limit.", path.display())),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(error) => Err(format!("Cannot read SSH public key '{}': {error}", path.display())),
-    }
+    vault_keys::default_label(id)
 }
 
 pub struct StagedSessionKey {
@@ -216,26 +186,18 @@ pub fn stage_session_ssh_keys(site: &mut StoredSite, staged: &mut Vec<StagedSess
     });
     for reference in [&mut site.private_key, &mut site.tunnel.keyfile] {
         let Some(path) = reference.as_deref() else { continue };
-        if let Some(id) = path.strip_prefix(LOCAL_VAULT_KEY_PREFIX) {
+        if let Some(id) = path.strip_prefix(SSH_KEY_SCHEME) {
             if !valid_vault_key_id(id) { return Err("Saved encrypted SSH key reference is invalid.".into()); }
             continue;
         }
-        let source = PathBuf::from(sshboss_platform::terminal::expand_tilde(path));
+        let source = Path::new(path);
         if source.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("pub")) { continue; }
-        let metadata = std::fs::metadata(&source).map_err(|e| format!("Cannot read private SSH key '{}': {e}", source.display()))?;
-        if !metadata.is_file() || metadata.len() > 1024 * 1024 { return Err(format!("Private SSH key '{}' is not a regular file under 1 MiB.", source.display())); }
-        use std::io::Read as _;
-        let file = std::fs::File::open(&source).map_err(|e| format!("Cannot read private SSH key '{}': {e}", source.display()))?;
-        let mut private = zeroize::Zeroizing::new(Vec::new());
-        file.take(1024 * 1024 + 1).read_to_end(&mut private).map_err(|e| e.to_string())?;
-        if private.is_empty() || private.len() > 1024 * 1024 { return Err("Invalid private SSH key size.".into()); }
+        let private = vault_keys::read_material(path, "private SSH key", vault_keys::MAX_PRIVATE_KEY_BYTES)?;
         if let Some(existing) = staged.iter().find(|key| constant_time_bytes_eq(&key.private, &private)) {
-            *reference = Some(format!("{LOCAL_VAULT_KEY_PREFIX}{}", existing.id));
+            *reference = Some(format!("{SSH_KEY_SCHEME}{}", existing.id));
             continue;
         }
-        let mut public_path = source.as_os_str().to_os_string();
-        public_path.push(".pub");
-        let mut public = read_bounded_key_optional(&PathBuf::from(public_path), 32 * 1024)?;
+        let mut public = vault_keys::read_public_sidecar(path)?;
         if public.is_empty() {
             if let Ok(text) = std::str::from_utf8(&private) {
                 public = derive_public_ssh_key_or_note(&source.display().to_string(), text);
@@ -244,7 +206,7 @@ pub fn stage_session_ssh_keys(site: &mut StoredSite, staged: &mut Vec<StagedSess
         let id = sshboss_crypto::random::secure_hex(16).map_err(|error| error.to_string())?;
         let name = source.file_name().and_then(|s| s.to_str()).unwrap_or("");
         let label = derive_vault_key_label(name, &public, &id);
-        *reference = Some(format!("{LOCAL_VAULT_KEY_PREFIX}{id}"));
+        *reference = Some(format!("{SSH_KEY_SCHEME}{id}"));
         staged.push(StagedSessionKey { id, private, label, public });
     }
     Ok(())
@@ -265,28 +227,20 @@ impl StagedTlsMaterial {
 }
 
 pub fn stage_session_tls_material(site: &mut StoredSite, staged: &mut Vec<StagedTlsMaterial>) -> Result<(), String> {
-    const LIMIT: u64 = 384 * 1024;
-    for field in ["ca_certificate_file", "tls_certificate_file", "certificate", "tls_certificate_key_file"] {
+    for field in vault_keys::TLS_FIELDS {
         let Some(value) = site.extra_fields.get_mut(field) else { continue };
         if value.is_empty() { continue; }
-        if let Some(id) = value.strip_prefix("vaulttls://") {
+        if let Some(id) = value.strip_prefix(TLS_SCHEME) {
             if !valid_vault_key_id(id) { return Err(format!("Invalid saved TLS reference in '{field}'")); }
             continue;
         }
-        let path = PathBuf::from(sshboss_platform::terminal::expand_tilde(value));
-        let metadata = std::fs::metadata(&path).map_err(|e| format!("Cannot read TLS material '{}': {e}", path.display()))?;
-        if !metadata.is_file() || metadata.len() > LIMIT { return Err(format!("TLS material '{}' is not a regular file under 384 KiB", path.display())); }
-        use std::io::Read as _;
-        let file = std::fs::File::open(&path).map_err(|e| format!("Cannot read TLS material '{}': {e}", path.display()))?;
-        let mut bytes = zeroize::Zeroizing::new(Vec::new());
-        file.take(LIMIT + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-        if bytes.is_empty() || bytes.len() as u64 > LIMIT { return Err("Invalid TLS material size".into()); }
+        let bytes = vault_keys::read_material(value, "TLS material", vault_keys::MAX_TLS_BYTES)?;
         if let Some(existing) = staged.iter().find(|entry| constant_time_bytes_eq(&entry.bytes, &bytes)) {
-            *value = format!("vaulttls://{}", existing.id);
+            *value = format!("{TLS_SCHEME}{}", existing.id);
             continue;
         }
         let id = sshboss_crypto::random::secure_hex(16).map_err(|error| error.to_string())?;
-        *value = format!("vaulttls://{id}");
+        *value = format!("{TLS_SCHEME}{id}");
         staged.push(StagedTlsMaterial { id, bytes });
     }
     Ok(())
@@ -299,19 +253,6 @@ mod tests {
     use crate::session_store::SessionStore;
     use sshboss_platform::{SecretVault, ServiceSecretVault, VaultMaterialKind};
     use sshboss_types::ProtocolScheme;
-
-    #[test]
-    fn bounded_key_reader_handles_limit_utf8_and_missing_sidecars() {
-        let dir = tempfile::tempdir().unwrap();
-        let key = dir.path().join("key.pub");
-        std::fs::write(&key, b"ssh-ed25519 key").unwrap();
-        assert_eq!(read_bounded_key(&key, 15).unwrap(), "ssh-ed25519 key");
-        assert!(read_bounded_key(&key, 14).unwrap_err().contains("32 KiB per-key limit"));
-
-        std::fs::write(&key, &[0xffu8, 0xfe]).unwrap();
-        assert!(read_bounded_key(&key, 15).unwrap_err().contains("not UTF-8 text"));
-        assert_eq!(read_bounded_key_optional(&dir.path().join("missing.pub"), 15).unwrap(), "");
-    }
 
     #[test]
     fn a_public_key_that_cannot_be_read_is_recorded_with_its_reason_and_drained() {

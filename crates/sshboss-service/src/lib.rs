@@ -16,7 +16,7 @@ use sshboss_engine::{
 use sshboss_engine::container_credentials::ContainerSessionVault;
 use sshboss_engine::vault_material::materialize_vault_key_paths;
 use sshboss_engine::vault_staging::{derive_public_ssh_key_or_note, stage_session_ssh_keys, stage_session_tls_material, StagedSessionKey, StagedTlsMaterial};
-use sshboss_engine::vault_keys::valid_id as valid_vault_key_id;
+use sshboss_engine::vault_keys::{SSH_KEY_SCHEME, valid_id as valid_vault_key_id};
 use sshboss_platform::{
     gui_os, is_saf_path, write_exclusive_private_file, LocalFs, SecretVault,
 };

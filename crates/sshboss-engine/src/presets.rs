@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use sshboss_platform::SecretVault;
-use sshboss_types::TransferMode;
+use sshboss_types::{TransferMode, parse_strict_bool_token};
 
 use crate::filemask::{FileMask, matches_wildcard_icase};
 
@@ -150,7 +150,7 @@ impl TransferPreset {
                     self.preserve_time_dirs = Some(true);
                 }
                 _ => {
-                    let b = parse_on_off(val)
+                    let b = parse_strict_bool_token(val)
                         .ok_or_else(|| "The value of 'preservetime' must be on, off or all.".to_string())?;
                     self.preserve_time = Some(b);
                     self.preserve_time_dirs = Some(false);
@@ -160,7 +160,7 @@ impl TransferPreset {
                 let b = if val.is_empty() {
                     true
                 } else {
-                    parse_on_off(val)
+                    parse_strict_bool_token(val)
                         .ok_or_else(|| "The value of 'neweronly' must be on or off.".to_string())?
                 };
                 self.newer_only = Some(b);
@@ -466,14 +466,6 @@ fn trim_quotes(s: &str) -> &str {
         &s[1..s.len() - 1]
     } else {
         s
-    }
-}
-
-fn parse_on_off(s: &str) -> Option<bool> {
-    match s.trim().to_ascii_lowercase().as_str() {
-        "on" | "1" | "true" | "yes" => Some(true),
-        "off" | "0" | "false" | "no" => Some(false),
-        _ => None,
     }
 }
 

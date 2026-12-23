@@ -3,7 +3,6 @@
 //! Root must already be trusted/private/durable. Same-account rollback of valid
 //! old records is outside this cooperative ownership design.
 use std::collections::BTreeSet;
-use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 use sshboss_platform::SecretVault;
@@ -14,7 +13,7 @@ use crate::upload_operation::{UploadLease, UploadOperation, UploadTarget};
 use crate::upload_snapshot::UploadSnapshot;
 
 const DOMAIN: &[u8] = b"SSHBoss upload recovery target v1\n";
-const MAX_TARGET_BYTES: u64 = 16 * 1024;
+const MAX_TARGET_BYTES: usize = 16 * 1024;
 const MAX_TARGETS: usize = 64;
 const MAX_DIRECTORY_ENTRIES: usize = 1024;
 
@@ -23,12 +22,7 @@ fn index_lease(root: &Path) -> Result<UploadLease, String> {
         return Err("Upload recovery root must be a trusted private directory.".into());
     }
     let path = root.join(".upload-index.lock");
-    let file = match sshboss_platform::create_private_file(&path) {
-        Ok(file) => file,
-        Err(sshboss_platform::PlatformError::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists =>
-            sshboss_platform::open_private_file_no_follow(&path).map_err(|e| e.to_string())?,
-        Err(error) => return Err(error.to_string()),
-    };
+    let file = sshboss_platform::open_or_create_private_file(&path).map_err(|e| e.to_string())?;
     file.try_lock().map_err(|e| match e {
         std::fs::TryLockError::WouldBlock => "Upload recovery is in use by another attempt; wait and try again.".to_string(),
         std::fs::TryLockError::Error(error) => format!("Cannot acquire upload recovery lock: {error}"),
@@ -66,11 +60,10 @@ fn read_target(root: &Path, identity: &str, vault: &dyn SecretVault) -> Result<U
     }
     let file = sshboss_platform::open_private_file_no_follow(&root.join(format!("{identity}.target")))
         .map_err(|e| e.to_string())?;
-    let mut sealed = Vec::new();
-    file.take(MAX_TARGET_BYTES + 1).read_to_end(&mut sealed).map_err(|e| e.to_string())?;
-    if sealed.is_empty() || sealed.len() as u64 > MAX_TARGET_BYTES { return Err("Upload target record exceeds its bound.".into()); }
+    let sealed = sshboss_platform::read_capped(file, MAX_TARGET_BYTES).map_err(|e| e.to_string())?
+        .filter(|sealed| !sealed.is_empty()).ok_or("Upload target record exceeds its bound.")?;
     let plain = vault.open_local_blob(&sealed).map_err(|e| e.to_string())?;
-    if plain.len() as u64 > MAX_TARGET_BYTES || !plain.starts_with(DOMAIN) {
+    if plain.len() > MAX_TARGET_BYTES || !plain.starts_with(DOMAIN) {
         return Err("Invalid upload recovery target domain or size.".into());
     }
     let target: UploadTarget = serde_json::from_slice(&plain[DOMAIN.len()..]).map_err(|_| "Invalid upload recovery target.".to_string())?;
@@ -226,9 +219,8 @@ pub fn remove_retired_target(root: &Path, identity: &str, vault: &dyn SecretVaul
     let _index = index_lease(root)?;
     let retired = root.join(format!("{identity}.retired"));
     let marker = sshboss_platform::open_private_file_no_follow(&retired).map_err(|e| e.to_string())?;
-    let mut sealed = Vec::new();
-    marker.take(64 * 1024 + 1).read_to_end(&mut sealed).map_err(|e| e.to_string())?;
-    if sealed.is_empty() || sealed.len() > 64 * 1024 { return Err("Invalid retirement marker.".into()); }
+    let sealed = sshboss_platform::read_capped(marker, 64 * 1024).map_err(|e| e.to_string())?
+        .filter(|sealed| !sealed.is_empty()).ok_or("Invalid retirement marker.")?;
     let plain = vault.open_local_blob(&sealed).map_err(|e| e.to_string())?;
     if plain.as_slice() != format!("SSHBoss retired upload v1\n{identity}").as_bytes() {
         return Err("Retirement marker identity mismatch.".into());

@@ -14,7 +14,7 @@ use crate::text_mode::{EolStyle, parse_transfer_mode};
 use crate::transfer::{TransferFlags, download_directory_recursive, download_single_file, safe_tree_name, upload_directory_recursive, upload_single_file};
 use crate::url_and_raw::{is_ssh_scheme, is_webdav_scheme};
 use super::ScriptInterpreter;
-use super::switches_and_format::{apply_raw_transfer_pair, is_slash_switch, normalize_switch_prefix, resolve_local_against};
+use super::switches_and_format::{apply_raw_transfer_pair, is_slash_switch, normalize_switch_prefix, parse_timeout_secs, resolve_local_against};
 
 impl ScriptInterpreter {
     pub(super) fn base_transfer_flags(&self, sample_filename: Option<&str>) -> Result<TransferFlags, String> {
@@ -1124,8 +1124,7 @@ impl ScriptInterpreter {
                 }
                 nomatch_etag = Some(dav_entity_tag(v));
             } else if a.starts_with('-') {
-                let h = self.trp("Unknown switch '{switch}'.", &[("switch", a)]);
-                return Err(self.wrong_args("etag", &h));
+                return Err(self.unknown_switch("etag", a));
             } else {
                 paths.push(a.clone());
             }
@@ -1229,22 +1228,24 @@ impl ScriptInterpreter {
         Ok(())
     }
 
+    /// The absolute remote path a WebDAV-only command names.
+    fn webdav_path(&self, command: &str, path: &str) -> Result<String, String> {
+        let slot = self.active_slot()?;
+        if !is_webdav_scheme(slot.session.scheme()) {
+            return Err(format!("'{command}' is supported only for WebDAV sessions."));
+        }
+        Ok(resolve_remote_path(&slot.remote_cwd, path))
+    }
+
     pub(super) async fn cmd_lock(&mut self, args: &[String]) -> Result<(), String> {
         let mut timeout_secs = 3600u32;
         let mut paths = Vec::new();
         for a in args {
             let low = a.to_ascii_lowercase();
             if low.starts_with("-timeout=") {
-                timeout_secs = a["-timeout=".len()..]
-                    .parse::<u32>()
-                    .ok()
-                    .filter(|&t| t > 0)
-                    .ok_or_else(|| {
-                        "'-timeout=' must be a positive number of seconds.".to_string()
-                    })?;
+                timeout_secs = parse_timeout_secs(&a["-timeout=".len()..])?;
             } else if a.starts_with('-') {
-                let h = self.trp("Unknown switch '{switch}'.", &[("switch", a)]);
-                return Err(self.wrong_args("lock", &h));
+                return Err(self.unknown_switch("lock", a));
             } else {
                 paths.push(a.clone());
             }
@@ -1252,11 +1253,7 @@ impl ScriptInterpreter {
         if paths.len() != 1 {
             return Err("Syntax: lock <file> [-timeout=SECONDS]".to_string());
         }
-        let slot = self.active_slot()?;
-        if !is_webdav_scheme(slot.session.scheme()) {
-            return Err("'lock' is supported only for WebDAV sessions.".to_string());
-        }
-        let path = resolve_remote_path(&slot.remote_cwd, &paths[0]);
+        let path = self.webdav_path("lock", &paths[0])?;
         let token = self.slots[self.active_slot]
             .session
             .dav_lock(&path, timeout_secs)
@@ -1278,8 +1275,7 @@ impl ScriptInterpreter {
             if low.starts_with("-token=") {
                 token_opt = Some(a["-token=".len()..].to_string());
             } else if a.starts_with('-') {
-                let h = self.trp("Unknown switch '{switch}'.", &[("switch", a)]);
-                return Err(self.wrong_args("unlock", &h));
+                return Err(self.unknown_switch("unlock", a));
             } else {
                 paths.push(a.clone());
             }
@@ -1287,11 +1283,7 @@ impl ScriptInterpreter {
         if paths.len() != 1 {
             return Err("Syntax: unlock <file>".to_string());
         }
-        let slot = self.active_slot()?;
-        if !is_webdav_scheme(slot.session.scheme()) {
-            return Err("'unlock' is supported only for WebDAV sessions.".to_string());
-        }
-        let path = resolve_remote_path(&slot.remote_cwd, &paths[0]);
+        let path = self.webdav_path("unlock", &paths[0])?;
         self.slots[self.active_slot]
             .session
             .dav_unlock(&path, token_opt.as_deref())
@@ -1318,8 +1310,7 @@ impl ScriptInterpreter {
                 };
                 set_pair = Some((k.to_string(), v.to_string()));
             } else if a.starts_with('-') {
-                let h = self.trp("Unknown switch '{switch}'.", &[("switch", a)]);
-                return Err(self.wrong_args("property", &h));
+                return Err(self.unknown_switch("property", a));
             } else {
                 paths.push(a.clone());
             }
@@ -1334,11 +1325,7 @@ impl ScriptInterpreter {
             ));
         }
 
-        let slot = self.active_slot()?;
-        if !is_webdav_scheme(slot.session.scheme()) {
-            return Err("'property' is supported only for WebDAV sessions.".to_string());
-        }
-        let path = resolve_remote_path(&slot.remote_cwd, &paths[0]);
+        let path = self.webdav_path("property", &paths[0])?;
 
         if let Some((k, v)) = set_pair {
             self.slots[self.active_slot]

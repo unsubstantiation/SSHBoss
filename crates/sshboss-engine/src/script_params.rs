@@ -368,7 +368,7 @@ pub fn expand_script_parameters(line: &str, parameters: &[String]) -> Result<Str
 }
 
 /// Returns `true` when `token` begins with a Windows drive prefix (`C:\...`, `D:/...`)
-/// or a CLI/script switch whose value starts with a Windows drive prefix (`-keyfile=D:\...`).
+/// or a CLI/script switch whose value starts with a Windows drive prefix (`-privatekey=D:\...`).
 fn looks_like_windows_drive_token(token: &str) -> bool {
     let val = match token.split_once('=') {
         Some((lhs, rhs)) if lhs.starts_with('-') || lhs.starts_with('/') => rhs,

@@ -2,6 +2,28 @@
 
 use super::*;
 
+const MAX_KNOWN_HOSTS_BYTES: usize = 2 * 1024 * 1024;
+
+/// The text of a `known_hosts` file, or `None` when there is none.
+fn read_known_hosts(path: &Path) -> Result<Option<String>, String> {
+    let failed = |error: std::io::Error| format!("Cannot read ~/.ssh/known_hosts: {error}");
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(failed(error)),
+    };
+    if !meta.is_file() {
+        return Err("~/.ssh/known_hosts must be a regular file.".to_string());
+    }
+    let bytes = std::fs::File::open(path)
+        .and_then(|file| sshboss_platform::read_capped(file, MAX_KNOWN_HOSTS_BYTES))
+        .map_err(failed)?
+        .ok_or("~/.ssh/known_hosts is too large (limit 2 MiB).")?;
+    std::str::from_utf8(&bytes)
+        .map(|text| Some(text.to_owned()))
+        .map_err(|_| "~/.ssh/known_hosts is not UTF-8 text.".to_string())
+}
+
 impl CommanderService {
     pub(crate) async fn open_tab_async(&self, body: Value) -> ApiReply {
         if let Some(value) = body.get("connect_timeout") {
@@ -724,22 +746,10 @@ impl CommanderService {
                         return api_error(400, HOME_DIRECTORY_UNDETERMINED);
                     };
                     let kh_path = home.join(".ssh").join("known_hosts");
-                    let meta = match std::fs::symlink_metadata(&kh_path) {
-                        Ok(m) => m,
-                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                            return api_error(404, "No ~/.ssh/known_hosts file was found.");
-                        }
-                        Err(err) => return api_error(400, format!("Cannot read ~/.ssh/known_hosts: {err}")),
-                    };
-                    if meta.file_type().is_symlink() || !meta.is_file() {
-                        return api_error(400, "~/.ssh/known_hosts must be a regular file.");
-                    }
-                    if meta.len() > 2 * 1024 * 1024 {
-                        return api_error(400, "~/.ssh/known_hosts is too large (limit 2 MiB).");
-                    }
-                    match std::fs::read_to_string(&kh_path) {
-                        Ok(s) => s,
-                        Err(err) => return api_error(400, format!("Cannot read ~/.ssh/known_hosts: {err}")),
+                    match read_known_hosts(&kh_path) {
+                        Ok(Some(text)) => text,
+                        Ok(None) => return api_error(404, "No ~/.ssh/known_hosts file was found."),
+                        Err(error) => return api_error(400, error),
                     }
                 };
                 let (imported, skipped) = match cache.import_openssh_known_hosts(&text) {

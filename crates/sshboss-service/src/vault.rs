@@ -187,7 +187,7 @@ impl CommanderService {
         match self.secret_vault.list_ssh_keys(&config_root) {
             Ok(entries) => {
                 let mut keys: Vec<Value> = entries.into_iter().map(|entry| json!({
-                    "reference": format!("{LOCAL_VAULT_KEY_PREFIX}{}", entry.id), "label": entry.label,
+                    "reference": format!("{SSH_KEY_SCHEME}{}", entry.id), "label": entry.label,
                 })).collect();
                 keys.sort_by(|left, right| left["label"].as_str().cmp(&right["label"].as_str()));
                 ApiReply { status: 200, payload: json!({"success": true, "keys": keys}) }
@@ -210,11 +210,11 @@ impl CommanderService {
             return api_error(400, "Confirm SSH key deletion first.");
         }
         let Some(id) = body.get("reference").and_then(Value::as_str)
-            .and_then(|reference| reference.strip_prefix(LOCAL_VAULT_KEY_PREFIX))
+            .and_then(|reference| reference.strip_prefix(SSH_KEY_SCHEME))
             .filter(|id| valid_vault_key_id(id)) else {
             return api_error(400, "Invalid encrypted SSH key reference.");
         };
-        let reference = format!("{LOCAL_VAULT_KEY_PREFIX}{id}");
+        let reference = format!("{SSH_KEY_SCHEME}{id}");
         let store = match SessionStore::load_from_dir(&config_root, self.secret_vault.as_ref()) {
             Ok(store) => store,
             Err(error) => return api_error(500, format!("Cannot check stored sessions: {error}")),
@@ -263,11 +263,11 @@ impl CommanderService {
         let _guard = self.session_key_lock.lock().expect("session key lock");
         let config_root = self.config_root();
         let Some(id) = body.get("reference").and_then(Value::as_str)
-            .and_then(|reference| reference.strip_prefix(LOCAL_VAULT_KEY_PREFIX))
+            .and_then(|reference| reference.strip_prefix(SSH_KEY_SCHEME))
             .filter(|id| valid_vault_key_id(id)) else {
             return api_error(400, "Invalid encrypted SSH key reference.");
         };
-        let reference = format!("{LOCAL_VAULT_KEY_PREFIX}{id}");
+        let reference = format!("{SSH_KEY_SCHEME}{id}");
         let site_name = match Self::validate_site_or_folder_path(
             body.get("site").and_then(Value::as_str).unwrap_or(""), "The stored session name") {
             Ok(name) => name,
@@ -350,7 +350,7 @@ impl CommanderService {
         let label = derive_vault_key_label(&name, &derived_public, &candidate);
         match self.secret_vault.import_ssh_key(&config_root, &candidate, &plaintext, &label, &derived_public) {
             Ok(result) => ApiReply { status: 200, payload: json!({
-                "success": true, "reference": format!("{LOCAL_VAULT_KEY_PREFIX}{}", result.id),
+                "success": true, "reference": format!("{SSH_KEY_SCHEME}{}", result.id),
                 "label": result.label, "deduplicated": result.deduplicated,
             }) },
             Err(error) => api_error(400, error.to_string()),

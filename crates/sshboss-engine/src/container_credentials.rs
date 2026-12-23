@@ -10,14 +10,13 @@ use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::{backup_comparison::SecretSnapshot, session_store::SessionStore, vault_keys};
+use crate::vault_keys::{
+    MAX_PRIVATE_KEY_BYTES, MAX_PUBLIC_KEY_BYTES, MAX_TLS_BYTES, PUBLIC_KEY_FIELDS,
+    PUBLIC_KEY_SCHEME, SSH_KEY_SCHEME, TLS_FIELDS, TLS_SCHEME,
+};
 
 const MAX_KEYS: usize = 2000;
-const MAX_KEY_BYTES: usize = 1024 * 1024;
-const MAX_METADATA_BYTES: usize = 32 * 1024;
-const MAX_TLS_BYTES: usize = 384 * 1024;
 const MAX_PROTECTED_BYTES: usize = 8 * 1024 * 1024;
-const PUBLIC_KEY_FIELDS: &[&str] = &["sshboss_public_key_file", "sshboss_tunnel_public_key_file"];
-const TLS_FIELDS: &[&str] = &["ca_certificate_file", "tls_certificate_file", "certificate", "tls_certificate_key_file"];
 
 /// A private key and its public metadata. The key bytes are base64 inside the
 /// already encrypted container; they must never be saved as plaintext files.
@@ -113,6 +112,23 @@ impl Document {
         Ok(Zeroizing::new(serde_json::to_vec(self).map_err(|e| e.to_string())?))
     }
 
+    fn set_protected(&mut self, domain: &str, value: &[u8]) {
+        if let Some(mut previous) = self.protected.insert(domain.to_string(), BASE64.encode(value)) {
+            previous.zeroize();
+        }
+    }
+
+    /// Whether there was a value to remove.
+    fn remove_protected(&mut self, domain: &str) -> bool {
+        match self.protected.remove(domain) {
+            Some(mut value) => {
+                value.zeroize();
+                true
+            }
+            None => false,
+        }
+    }
+
     fn cleanup_catalog(&self) -> Result<Vec<sshboss_platform::ContainerCleanupEntry>, String> {
         let sessions = SessionStore::parse_ini(&self.sessions_ini, Some(&self.session_key()?))?;
         let present = !sessions.sites().is_empty();
@@ -163,15 +179,15 @@ impl Document {
             if !vault_keys::valid_id(&record.id) || !ids.insert(record.id.to_ascii_lowercase()) {
                 return Err("Invalid or duplicate container key ID".into());
             }
-            if record.label.len() > 512 || record.public_key.len() > MAX_METADATA_BYTES {
+            if record.label.len() > 512 || record.public_key.len() > MAX_PUBLIC_KEY_BYTES {
                 return Err("Container key metadata exceeds size limit".into());
             }
             // Reject oversized encoded values before decoding.
-            if record.private_b64.len() > (MAX_KEY_BYTES + 2) / 3 * 4 {
+            if record.private_b64.len() > (MAX_PRIVATE_KEY_BYTES + 2) / 3 * 4 {
                 return Err("Container key exceeds size limit".into());
             }
             let private = Zeroizing::new(BASE64.decode(&record.private_b64).map_err(|_| "Invalid container key encoding")?);
-            if private.is_empty() || private.len() > MAX_KEY_BYTES { return Err("Invalid container key size".into()); }
+            if private.is_empty() || private.len() > MAX_PRIVATE_KEY_BYTES { return Err("Invalid container key size".into()); }
         }
         if self.tls.len() > MAX_KEYS || self.public_keys.len() > MAX_KEYS { return Err("Too many container materials".into()); }
         let mut tls_ids = BTreeSet::new();
@@ -188,12 +204,12 @@ impl Document {
             if !vault_keys::valid_id(&record.id) || ids.contains(&record.id.to_ascii_lowercase()) || !public_ids.insert(record.id.to_ascii_lowercase()) {
                 return Err("Invalid or duplicate public key ID".into());
             }
-            if record.public_key.is_empty() || record.public_key.len() > MAX_METADATA_BYTES { return Err("Invalid public key size".into()); }
+            if record.public_key.is_empty() || record.public_key.len() > MAX_PUBLIC_KEY_BYTES { return Err("Invalid public key size".into()); }
         }
         for site in sessions.sites() {
             if let Some(raw) = site.extra_fields.get("tunnel_prior_hops") {
                 for path in crate::jump_keys::jump_keyfiles(raw)? {
-                    if let Some(id) = path.strip_prefix("vaultkey://") {
+                    if let Some(id) = path.strip_prefix(SSH_KEY_SCHEME) {
                         if !vault_keys::valid_id(id) || !ids.contains(&id.to_ascii_lowercase()) {
                             return Err(format!("Session '{}' references a missing preceding-jump SSH key", site.name));
                         }
@@ -201,21 +217,21 @@ impl Document {
                 }
             }
             for value in [site.private_key.as_deref(), site.tunnel.keyfile.as_deref()].into_iter().flatten() {
-                if let Some(id) = value.strip_prefix("vaultkey://") {
+                if let Some(id) = value.strip_prefix(SSH_KEY_SCHEME) {
                     if !vault_keys::valid_id(id) || !ids.contains(&id.to_ascii_lowercase()) {
                         return Err(format!("Session '{}' references a missing container SSH key", site.name));
                     }
                 }
             }
             for field in PUBLIC_KEY_FIELDS {
-                if let Some(id) = site.extra_fields.get(*field).and_then(|v| v.strip_prefix("vaultpub://")) {
+                if let Some(id) = site.extra_fields.get(field).and_then(|v| v.strip_prefix(PUBLIC_KEY_SCHEME)) {
                     if !vault_keys::valid_id(id) || !public_ids.contains(&id.to_ascii_lowercase()) {
                         return Err(format!("Session '{}' references a missing container public key", site.name));
                     }
                 }
             }
             for field in TLS_FIELDS {
-                if let Some(id) = site.extra_fields.get(*field).and_then(|v| v.strip_prefix("vaulttls://")) {
+                if let Some(id) = site.extra_fields.get(field).and_then(|v| v.strip_prefix(TLS_SCHEME)) {
                     if !vault_keys::valid_id(id) || !tls_ids.contains(&id.to_ascii_lowercase()) {
                         return Err(format!("Session '{}' references missing container TLS material", site.name));
                     }
@@ -266,7 +282,7 @@ impl UnlockedCredentialContainer {
                 let value: serde_json::Value = serde_json::from_slice(change.value).map_err(|_| "Invalid reconnect data")?;
                 if !value.is_object() { return Err("Invalid reconnect data".into()); }
             }
-            if let Some(mut old) = document.protected.insert(change.domain.into(), BASE64.encode(change.value)) { old.zeroize(); }
+            document.set_protected(change.domain, change.value);
         }
         for material in materials { document.add_material(material)?; }
         let updated = sessions.serialize_ini(Some(&document.session_key()?))?;
@@ -308,9 +324,9 @@ impl Document {
     /// Add one imported record; an ID already in use is never overwritten.
     fn add_material(&mut self, material: &VaultMaterialImport<'_>) -> Result<(), String> {
         let (id, count, size, limit) = match material {
-            VaultMaterialImport::Ssh { id, private, .. } => (*id, self.keys.len(), private.len(), MAX_KEY_BYTES),
+            VaultMaterialImport::Ssh { id, private, .. } => (*id, self.keys.len(), private.len(), MAX_PRIVATE_KEY_BYTES),
             VaultMaterialImport::Tls { id, data } => (*id, self.tls.len(), data.len(), MAX_TLS_BYTES),
-            VaultMaterialImport::PublicKey { id, public_key } => (*id, self.public_keys.len(), public_key.len(), MAX_METADATA_BYTES),
+            VaultMaterialImport::PublicKey { id, public_key } => (*id, self.public_keys.len(), public_key.len(), MAX_PUBLIC_KEY_BYTES),
         };
         let taken = |existing: &str| existing.eq_ignore_ascii_case(id);
         let duplicate = if matches!(material, VaultMaterialImport::Tls { .. }) {
@@ -359,9 +375,44 @@ impl Document {
             self.tls.push(TlsRecord { id: id.clone(), data_b64: value.as_str().ok_or("Invalid resolved TLS material")?.to_owned() });
         }
         for (domain, value) in settings {
-            if let Some(mut old) = self.protected.insert(domain.into(), BASE64.encode(&*value)) { old.zeroize(); }
+            self.set_protected(domain, &value);
         }
         self.validate()
+    }
+}
+
+/// The name shown for a saved key: its label, or the start of its ID.
+fn shown_key_label(label: &str, id: &str) -> String {
+    if label.is_empty() { crate::vault_keys::default_label(id) } else { label.to_owned() }
+}
+
+fn check_domain(domain: &str) -> Result<(), sshboss_platform::PlatformError> {
+    if valid_domain(domain) { Ok(()) } else { Err(ContainerSessionVault::error("Unknown protected container domain")) }
+}
+
+/// The unlocked container, held for one operation.
+struct OpenContainer<'a>(std::sync::MutexGuard<'a, Option<UnlockedCredentialContainer>>);
+
+impl OpenContainer<'_> {
+    fn container(&self) -> &UnlockedCredentialContainer {
+        self.0.as_ref().expect("an open container is unlocked")
+    }
+
+    fn container_mut(&mut self) -> &mut UnlockedCredentialContainer {
+        self.0.as_mut().expect("an open container is unlocked")
+    }
+
+    fn read(&self) -> Result<Document, sshboss_platform::PlatformError> {
+        self.container().read().map_err(ContainerSessionVault::error)
+    }
+
+    fn write(&mut self, document: &Document) -> Result<(), sshboss_platform::PlatformError> {
+        self.container_mut().write(document).map_err(ContainerSessionVault::error)
+    }
+
+    /// Drops the derived encryption key and releases the file lock.
+    fn lock(mut self) {
+        *self.0 = None;
     }
 }
 
@@ -408,9 +459,16 @@ impl ContainerSessionVault {
         Ok(())
     }
 
-    fn check_domain(&self, root: &std::path::Path, domain: &str) -> Result<(), sshboss_platform::PlatformError> {
+    fn unlocked(&self) -> Result<std::sync::MutexGuard<'_, Option<UnlockedCredentialContainer>>, sshboss_platform::PlatformError> {
+        self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))
+    }
+
+    /// The container of the configuration at `root`, if it is unlocked.
+    fn open(&self, root: &std::path::Path) -> Result<OpenContainer<'_>, sshboss_platform::PlatformError> {
         self.check_root(root)?;
-        if valid_domain(domain) { Ok(()) } else { Err(Self::error("Unknown protected container domain")) }
+        let guard = self.unlocked()?;
+        if guard.is_none() { return Err(Self::error("Vault is locked")); }
+        Ok(OpenContainer(guard))
     }
 
     fn error(message: impl ToString) -> sshboss_platform::PlatformError {
@@ -420,20 +478,14 @@ impl ContainerSessionVault {
 
 impl sshboss_platform::SecretVault for ContainerSessionVault {
     fn write_session_ini_with_materials(&self, config_dir: &std::path::Path, text: &str, materials: &[VaultMaterialImport<'_>], protected: &[sshboss_platform::VaultProtectedChange<'_>]) -> Result<(), sshboss_platform::PlatformError> {
-        self.check_root(config_dir)?;
-        let mut guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
-        let session = guard.as_mut().ok_or_else(|| Self::error("Vault is locked"))?;
-        let document = session.read().map_err(Self::error)?;
+        let mut session = self.open(config_dir)?;
+        let document = session.read()?;
         let sessions = SessionStore::parse_ini(text, Some(&document.session_key().map_err(Self::error)?)).map_err(Self::error)?;
-        session.save_transaction(&sessions, materials, protected).map_err(Self::error)
+        session.container_mut().save_transaction(&sessions, materials, protected).map_err(Self::error)
     }
 
     fn master_key(&self, config_dir: &std::path::Path) -> Result<Zeroizing<[u8; 32]>, sshboss_platform::PlatformError> {
-        self.check_root(config_dir)?;
-        let guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
-        let session = guard.as_ref().ok_or_else(|| Self::error("Vault is locked"))?;
-        let document = session.read().map_err(Self::error)?;
-        document.master_bytes().map_err(Self::error)
+        self.open(config_dir)?.read()?.master_bytes().map_err(Self::error)
     }
 
     fn seal_local_blob(&self, plaintext: &[u8]) -> Result<Vec<u8>, sshboss_platform::PlatformError> {
@@ -445,24 +497,19 @@ impl sshboss_platform::SecretVault for ContainerSessionVault {
     }
 
     fn list_ssh_keys(&self, config_dir: &std::path::Path) -> Result<Vec<sshboss_platform::VaultSshKeyInfo>, sshboss_platform::PlatformError> {
-        self.check_root(config_dir)?;
-        let guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
-        let session = guard.as_ref().ok_or_else(|| Self::error("Vault is locked"))?;
-        let document = session.read().map_err(Self::error)?;
+        let document = self.open(config_dir)?.read()?;
         Ok(document.keys.iter().map(|key| sshboss_platform::VaultSshKeyInfo {
             id: key.id.clone(),
-            label: if key.label.is_empty() { format!("SSH key {}", &key.id[..8]) } else { key.label.clone() },
+            label: shown_key_label(&key.label, &key.id),
         }).collect())
     }
 
     fn import_ssh_key(&self, config_dir: &std::path::Path, id: &str, private: &[u8], label: &str, public: &str) -> Result<sshboss_platform::VaultSshKeyImport, sshboss_platform::PlatformError> {
-        self.check_root(config_dir)?;
-        if !vault_keys::valid_id(id) || private.is_empty() || private.len() > MAX_KEY_BYTES || label.len() > 512 || public.len() > MAX_METADATA_BYTES {
+        if !vault_keys::valid_id(id) || private.is_empty() || private.len() > MAX_PRIVATE_KEY_BYTES || label.len() > 512 || public.len() > MAX_PUBLIC_KEY_BYTES {
             return Err(Self::error("Invalid SSH key or metadata"));
         }
-        let mut guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
-        let session = guard.as_mut().ok_or_else(|| Self::error("Vault is locked"))?;
-        let mut document = session.read().map_err(Self::error)?;
+        let mut session = self.open(config_dir)?;
+        let mut document = session.read()?;
         for record in &mut document.keys {
             let existing = Zeroizing::new(BASE64.decode(&record.private_b64).map_err(Self::error)?);
             let equal = existing.len() == private.len() && existing.iter().zip(private).fold(0u8, |diff, (a, b)| diff | (a ^ b)) == 0;
@@ -471,40 +518,35 @@ impl sshboss_platform::SecretVault for ContainerSessionVault {
                 if record.label.is_empty() && !label.is_empty() { record.label = label.to_owned(); changed = true; }
                 if record.public_key.is_empty() && !public.is_empty() { record.public_key = public.to_owned(); changed = true; }
                 let existing_id = record.id.clone();
-                let existing_label = if record.label.is_empty() { format!("SSH key {}", &existing_id[..8]) } else { record.label.clone() };
-                if changed { session.write(&document).map_err(Self::error)?; }
+                let existing_label = shown_key_label(&record.label, &record.id);
+                if changed { session.write(&document)?; }
                 return Ok(sshboss_platform::VaultSshKeyImport { id: existing_id, label: existing_label, deduplicated: true });
             }
         }
         if document.keys.len() >= MAX_KEYS || document.keys.iter().any(|record| record.id.eq_ignore_ascii_case(id)) || document.public_keys.iter().any(|record| record.id.eq_ignore_ascii_case(id)) {
             return Err(Self::error("Duplicate SSH key ID or too many keys"));
         }
-        let label = if label.is_empty() { format!("SSH key {}", &id[..8]) } else { label.to_owned() };
+        let label = shown_key_label(label, id);
         document.keys.push(KeyRecord { id: id.to_ascii_lowercase(), private_b64: BASE64.encode(private), label: label.clone(), public_key: public.to_owned() });
-        session.write(&document).map_err(Self::error)?;
+        session.write(&document)?;
         Ok(sshboss_platform::VaultSshKeyImport { id: id.to_ascii_lowercase(), label, deduplicated: false })
     }
 
     fn delete_ssh_key(&self, config_dir: &std::path::Path, id: &str) -> Result<bool, sshboss_platform::PlatformError> {
-        self.check_root(config_dir)?;
         if !vault_keys::valid_id(id) { return Err(Self::error("Invalid SSH key ID")); }
-        let mut guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
-        let session = guard.as_mut().ok_or_else(|| Self::error("Vault is locked"))?;
-        let mut document = session.read().map_err(Self::error)?;
+        let mut session = self.open(config_dir)?;
+        let mut document = session.read()?;
         let Some(index) = document.keys.iter().position(|key| key.id.eq_ignore_ascii_case(id)) else { return Ok(false); };
         document.keys.remove(index);
         // Validation refuses deletion if any saved private or public reference
         // would become dangling, before publishing the modified container.
-        session.write(&document).map_err(Self::error)?;
+        session.write(&document)?;
         Ok(true)
     }
 
     fn read_material(&self, config_dir: &std::path::Path, kind: sshboss_platform::VaultMaterialKind, id: &str) -> Result<Option<Zeroizing<Vec<u8>>>, sshboss_platform::PlatformError> {
-        self.check_root(config_dir)?;
         if !vault_keys::valid_id(id) { return Err(Self::error("Invalid vault material ID")); }
-        let guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
-        let session = guard.as_ref().ok_or_else(|| Self::error("Vault is locked"))?;
-        let document = session.read().map_err(Self::error)?;
+        let document = self.open(config_dir)?.read()?;
         let result = match kind {
             sshboss_platform::VaultMaterialKind::SshPrivate => document.keys.iter()
                 .find(|key| key.id.eq_ignore_ascii_case(id))
@@ -521,56 +563,43 @@ impl sshboss_platform::SecretVault for ContainerSessionVault {
     }
 
     fn read_protected(&self, root: &std::path::Path, domain: &str) -> Result<Option<Zeroizing<Vec<u8>>>, sshboss_platform::PlatformError> {
-        self.check_domain(root, domain)?;
-        let guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
-        let session = guard.as_ref().ok_or_else(|| Self::error("Vault is locked"))?;
-        let document = session.read().map_err(Self::error)?;
+        check_domain(domain)?;
+        let document = self.open(root)?.read()?;
         document.protected.get(domain).map(|value| BASE64.decode(value).map(Zeroizing::new).map_err(Self::error)).transpose()
     }
 
     fn write_protected(&self, root: &std::path::Path, domain: &str, value: &[u8]) -> Result<(), sshboss_platform::PlatformError> {
-        self.check_domain(root, domain)?;
+        check_domain(domain)?;
         if value.len() > MAX_PROTECTED_BYTES { return Err(Self::error("Protected container data is too large")); }
-        let mut guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
-        let session = guard.as_mut().ok_or_else(|| Self::error("Vault is locked"))?;
-        let mut document = session.read().map_err(Self::error)?;
-        if let Some(mut previous) = document.protected.insert(domain.to_string(), BASE64.encode(value)) { previous.zeroize(); }
-        session.write(&document).map_err(Self::error)
+        let mut session = self.open(root)?;
+        let mut document = session.read()?;
+        document.set_protected(domain, value);
+        session.write(&document)
     }
 
     fn remove_protected(&self, root: &std::path::Path, domain: &str) -> Result<(), sshboss_platform::PlatformError> {
-        self.check_domain(root, domain)?;
-        let mut guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
-        let session = guard.as_mut().ok_or_else(|| Self::error("Vault is locked"))?;
-        let mut document = session.read().map_err(Self::error)?;
-        if let Some(mut value) = document.protected.remove(domain) {
-            value.zeroize();
-            session.write(&document).map_err(Self::error)?;
+        check_domain(domain)?;
+        let mut session = self.open(root)?;
+        let mut document = session.read()?;
+        if document.remove_protected(domain) {
+            session.write(&document)?;
         }
         Ok(())
     }
 
     fn list_protected_domains(&self, root: &std::path::Path, prefix: &str) -> Result<Vec<String>, sshboss_platform::PlatformError> {
-        self.check_root(root)?;
         if prefix != "s3-cleanup:" { return Err(Self::error("Unsupported protected domain listing")); }
-        let guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
-        let session = guard.as_ref().ok_or_else(|| Self::error("Vault is locked"))?;
-        let document = session.read().map_err(Self::error)?;
+        let document = self.open(root)?.read()?;
         Ok(document.protected.keys().filter(|key| valid_s3_cleanup_domain(key)).cloned().collect())
     }
 
     fn cleanup_catalog(&self, root: &std::path::Path) -> Result<Vec<sshboss_platform::ContainerCleanupEntry>, sshboss_platform::PlatformError> {
-        self.check_root(root)?;
-        let guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
-        let document = guard.as_ref().ok_or_else(|| Self::error("Vault is locked"))?.read().map_err(Self::error)?;
-        document.cleanup_catalog().map_err(Self::error)
+        self.open(root)?.read()?.cleanup_catalog().map_err(Self::error)
     }
 
     fn cleanup(&self, root: &std::path::Path, ids: &[String]) -> Result<Vec<sshboss_platform::ContainerCleanupEntry>, sshboss_platform::PlatformError> {
-        self.check_root(root)?;
-        let mut guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
-        let session = guard.as_mut().ok_or_else(|| Self::error("Vault is locked"))?;
-        let mut document = session.read().map_err(Self::error)?;
+        let mut session = self.open(root)?;
+        let mut document = session.read()?;
         let catalog = document.cleanup_catalog().map_err(Self::error)?;
         // Validate the entire selection before changing anything.
         for id in ids {
@@ -584,39 +613,34 @@ impl sshboss_platform::SecretVault for ContainerSessionVault {
             if id == "sessions" { document.sessions_ini.zeroize(); }
             else if id == "sync_state" {
                 let domains: Vec<_> = document.protected.keys().filter(|key| valid_sync_domain(key)).cloned().collect();
-                for domain in domains { if let Some(mut value) = document.protected.remove(&domain) { value.zeroize(); } }
+                for domain in domains { document.remove_protected(&domain); }
             } else if let Some((_, domain)) = CLEANUP_CATEGORIES.iter().find(|(name, _)| *name == id.as_str()) {
-                if let Some(mut value) = document.protected.remove(*domain) { value.zeroize(); }
+                document.remove_protected(domain);
             }
         }
-        if removed.iter().any(|entry| entry.exists) { session.write(&document).map_err(Self::error)?; }
+        if removed.iter().any(|entry| entry.exists) { session.write(&document)?; }
         Ok(removed)
     }
 
     fn export_snapshot(&self, root: &std::path::Path) -> Result<Zeroizing<Vec<u8>>, sshboss_platform::PlatformError> {
-        self.check_root(root)?;
-        let guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
-        let document = guard.as_ref().ok_or_else(|| Self::error("Vault is locked"))?.read().map_err(Self::error)?;
-        document.encoded().map_err(Self::error)
+        self.open(root)?.read()?.encoded().map_err(Self::error)
     }
 
     fn publish_portable_restore(&self, root: &std::path::Path, incoming: &[u8], revision: &str, choices: &[u8]) -> Result<(), sshboss_platform::PlatformError> {
-        self.check_root(root)?;
         if choices.len() > 1024 * 1024 { return Err(Self::error("Backup choices are too large")); }
         let incoming = crate::portable_backup_document::decode(incoming).map_err(Self::error)?;
         let choices: BTreeMap<String, crate::backup_comparison::CategoryChoice> = serde_json::from_slice(choices).map_err(|_| Self::error("Invalid backup choices"))?;
-        let mut guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
-        let session = guard.as_mut().ok_or_else(|| Self::error("Vault is locked"))?;
-        let mut document = session.read().map_err(Self::error)?;
+        let mut session = self.open(root)?;
+        let mut document = session.read()?;
         let master = document.session_key().map_err(Self::error)?;
         let baseline = document.normalized_backup().map_err(Self::error)?;
         let resolved = crate::backup_comparison::resolve_reviewed(&baseline, &incoming, &master, revision, &choices).map_err(Self::error)?;
         document.apply_resolved(&resolved, &baseline).map_err(Self::error)?;
-        if let Err(error) = session.write(&document) {
+        if let Err(error) = session.container_mut().write(&document) {
             // A failed durability barrier can follow publication. Drop the
             // derived key and force the caller to unlock and inspect the
             // actual container before attempting any further operations.
-            *guard = None;
+            session.lock();
             return Err(Self::error(format!("{error}. The vault was locked; unlock and inspect it before retrying")));
         }
         Ok(())
@@ -637,42 +661,31 @@ impl sshboss_platform::SecretVault for ContainerSessionVault {
     }
 
     fn read_session_ini(&self, config_dir: &std::path::Path) -> Result<Zeroizing<String>, sshboss_platform::PlatformError> {
-        self.check_root(config_dir)?;
-        let guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
-        let session = guard.as_ref().ok_or_else(|| Self::error("Vault is locked"))?;
-        let document = session.read().map_err(Self::error)?;
+        let document = self.open(config_dir)?.read()?;
         Ok(Zeroizing::new(document.sessions_ini.clone()))
     }
 
     fn write_session_ini(&self, config_dir: &std::path::Path, text: &str) -> Result<(), sshboss_platform::PlatformError> {
-        self.check_root(config_dir)?;
-        let mut guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
-        let session = guard.as_mut().ok_or_else(|| Self::error("Vault is locked"))?;
-        let mut document = session.read().map_err(Self::error)?;
+        let mut session = self.open(config_dir)?;
+        let mut document = session.read()?;
         document.sessions_ini.zeroize();
         document.sessions_ini.push_str(text);
-        session.write(&document).map_err(Self::error)
+        session.write(&document)
     }
 }
 
 impl sshboss_platform::ServiceSecretVault for ContainerSessionVault {
     fn inspect_stages(&self, config_dir: &std::path::Path) -> Result<Vec<sshboss_platform::container_file::ContainerStageCandidate>, sshboss_platform::PlatformError> {
-        self.check_root(config_dir)?;
-        let guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
-        let session = guard.as_ref().ok_or_else(|| Self::error("Unlock the vault before inspecting recovery stages"))?;
-        session.file.inspect_recovery_stages()
+        self.open(config_dir)?.container().file.inspect_recovery_stages()
     }
 
     fn remove_duplicate_stage(&self, config_dir: &std::path::Path, name: &str) -> Result<(), sshboss_platform::PlatformError> {
-        self.check_root(config_dir)?;
-        let guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
-        let session = guard.as_ref().ok_or_else(|| Self::error("Unlock the vault before removing a duplicate stage"))?;
-        session.file.remove_verified_duplicate_stage(std::ffi::OsStr::new(name))
+        self.open(config_dir)?.container().file.remove_verified_duplicate_stage(std::ffi::OsStr::new(name))
     }
 
     fn status(&self, config_dir: &std::path::Path) -> Result<&'static str, sshboss_platform::PlatformError> {
         self.check_root(config_dir)?;
-        let guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
+        let guard = self.unlocked()?;
         if guard.is_some() { return Ok("unlocked"); }
         match std::fs::symlink_metadata(&self.path) {
             Ok(meta) if meta.file_type().is_file() => Ok("locked"),
@@ -684,7 +697,7 @@ impl sshboss_platform::ServiceSecretVault for ContainerSessionVault {
 
     fn unlock_or_setup(&self, config_dir: &std::path::Path, password: &str) -> Result<(), sshboss_platform::PlatformError> {
         self.check_root(config_dir)?;
-        let mut guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
+        let mut guard = self.unlocked()?;
         if let Some(session) = guard.as_ref() {
             session.file.verify_password(password)?;
             session.read().map_err(Self::error)?;
@@ -708,16 +721,14 @@ impl sshboss_platform::ServiceSecretVault for ContainerSessionVault {
     }
 
     fn change_password(&self, config_dir: &std::path::Path, current: &str, new: &str) -> Result<(), sshboss_platform::PlatformError> {
-        self.check_root(config_dir)?;
-        let mut guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
-        let session = guard.as_mut().ok_or_else(|| Self::error("Vault is locked"))?;
+        let mut session = self.open(config_dir)?;
         // Validate the authenticated document before publishing it unchanged.
-        session.read().map_err(Self::error)?;
-        match session.file.change_password(current, new) {
+        session.read()?;
+        match session.container_mut().file.change_password(current, new) {
             Ok(()) => Ok(()),
             Err((error, uncertain)) => {
                 if uncertain {
-                    *guard = None;
+                    session.lock();
                     Err(Self::error(format!("Password change could not be confirmed: {error}. The vault is locked; unlock and inspect it using the new or previous password.")))
                 } else { Err(error) }
             }

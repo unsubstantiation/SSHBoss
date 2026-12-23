@@ -1368,8 +1368,8 @@ impl CommanderService {
         let keyfile = if reference.is_empty() {
             body.get("keyfile").and_then(Value::as_str).unwrap_or("").trim().to_string()
         } else {
-            match reference.strip_prefix(LOCAL_VAULT_KEY_PREFIX).filter(|id| valid_vault_key_id(id)) {
-                Some(id) => format!("{LOCAL_VAULT_KEY_PREFIX}{id}"),
+            match reference.strip_prefix(SSH_KEY_SCHEME).filter(|id| valid_vault_key_id(id)) {
+                Some(id) => format!("{SSH_KEY_SCHEME}{id}"),
                 None => return api_error(400, "Invalid encrypted SSH key reference."),
             }
         };

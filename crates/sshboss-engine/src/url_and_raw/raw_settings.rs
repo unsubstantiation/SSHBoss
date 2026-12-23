@@ -86,7 +86,10 @@ fn store_byte_size(
     val: &str,
     name: &str,
 ) -> Result<(), String> {
-    let n = parse_byte_size_setting(val, name)?;
+    let n = crate::byte_size::parse_byte_size(val, name)?;
+    if n == 0 {
+        return Err(format!("{name} '{val}' must be positive."));
+    }
     store_field(spec, field, n.to_string());
     Ok(())
 }
@@ -663,40 +666,6 @@ pub fn mosh_direct_udp_incompatibility(spec: &ParsedSiteSpec) -> Option<String> 
     None
 }
 
-fn parse_byte_size_setting(val: &str, name: &str) -> Result<u64, String> {
-    const SUFFIXES: &[(&str, u32)] = &[
-        ("", 0),
-        ("B", 0),
-        ("K", 10),
-        ("KB", 10),
-        ("M", 20),
-        ("MB", 20),
-        ("G", 30),
-        ("GB", 30),
-    ];
-    let parsed = crate::byte_size::parse_byte_size(
-        val,
-        crate::byte_size::ByteSizeSyntax {
-            suffixes: SUFFIXES,
-            trim_suffix_whitespace: false,
-        },
-    );
-    match parsed {
-        Ok(bytes) if bytes > 0 => Ok(bytes),
-        Ok(_) | Err(crate::byte_size::ByteSizeParseError::Overflow) => {
-            Err(format!("{name} '{val}' must be positive."))
-        }
-        Err(crate::byte_size::ByteSizeParseError::MissingDigits) => {
-            Err(format!("Invalid {name} '{val}'."))
-        }
-        Err(crate::byte_size::ByteSizeParseError::NumberOutOfRange) => {
-            Err(format!("{name} '{val}' is out of range."))
-        }
-        Err(crate::byte_size::ByteSizeParseError::InvalidSuffix) => {
-            Err(format!("Invalid unit suffix in {name} '{val}'."))
-        }
-    }
-}
 
 pub(super) fn parse_tls_version_bound(val: &str) -> Result<TlsVersion, String> {
     if let Some(v) = TlsVersion::parse(val) {

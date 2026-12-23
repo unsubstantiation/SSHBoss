@@ -12,7 +12,7 @@ const MAX_IMPORT_ENTRIES: usize = 500;
 const MAX_XML_BYTES: usize = 2 * 1024 * 1024;
 const MAX_INCLUDE_DEPTH: usize = 3;
 const MAX_INCLUDE_FILES: usize = 64;
-const MAX_INCLUDE_FILE_BYTES: u64 = 256 * 1024;
+const MAX_INCLUDE_FILE_BYTES: usize = 256 * 1024;
 
 fn has_control_char(s: &str) -> bool {
     s.bytes().any(|b| b < 0x20 || b == 0x7f)
@@ -170,7 +170,7 @@ fn resolve_ssh_include_files(
             let Ok(meta) = std::fs::symlink_metadata(&candidate) else {
                 continue;
             };
-            if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > MAX_INCLUDE_FILE_BYTES {
+            if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > MAX_INCLUDE_FILE_BYTES as u64 {
                 continue;
             }
             let Ok(canon_file) = std::fs::canonicalize(&candidate) else {
@@ -1179,7 +1179,6 @@ pub fn parse_putty_sessions(text: &str, fallback_name: Option<&str>) -> Result<I
 /// Reads all Unix PuTTY session files from `~/.putty/sessions` in deterministic
 /// order, returning the combined report and a SHA-256 hex digest over file names and contents.
 pub fn read_putty_sessions_dir(dir: &Path) -> Result<(ImportReport, String), String> {
-    use std::io::Read as _;
     let entries = std::fs::read_dir(dir)
         .map_err(|e| format!("Cannot open PuTTY sessions directory: {e}"))?;
     let mut files: Vec<(String, std::path::PathBuf)> = Vec::new();
@@ -1208,19 +1207,13 @@ pub fn read_putty_sessions_dir(dir: &Path) -> Result<(ImportReport, String), Str
         let Ok(file) = std::fs::File::open(&path) else {
             continue;
         };
-        let mut raw = Vec::new();
-        if file
-            .take(MAX_INCLUDE_FILE_BYTES + 1)
-            .read_to_end(&mut raw)
-            .is_err()
-            || raw.len() as u64 > MAX_INCLUDE_FILE_BYTES
-        {
+        let Ok(Some(raw)) = sshboss_platform::read_capped(file, MAX_INCLUDE_FILE_BYTES) else {
             report.skipped.push(SkippedImportEntry {
                 label: decoded_name,
                 reason: "Session file could not be read or exceeds 256 KiB".to_string(),
             });
             continue;
-        }
+        };
         total_bytes = total_bytes.saturating_add(raw.len());
         if total_bytes > MAX_XML_BYTES {
             return Err("PuTTY sessions directory exceeds the 2 MiB limit.".to_string());

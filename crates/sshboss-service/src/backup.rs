@@ -180,12 +180,9 @@ impl CommanderService {
         use sshboss_engine::{portable_backup_document::MAX_DOCUMENT_BYTES, portable_backup_envelope::{HEADER_LEN, TAG_LEN}};
         const SYNTAX: &str = "Syntax: backup export <file> | review <file> | import <file> <decisions.json>.";
         let read = |name: &str, limit: usize| -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
-            use std::io::Read;
             let file = std::fs::File::open(sshboss_platform::terminal::expand_tilde(name)).map_err(|e| e.to_string())?;
-            let mut bytes = zeroize::Zeroizing::new(Vec::new());
-            file.take(limit as u64 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-            if bytes.len() > limit { return Err("File exceeds size limit.".into()); }
-            Ok(bytes)
+            sshboss_platform::read_capped(file, limit).map_err(|e| e.to_string())?
+                .ok_or_else(|| "File exceeds size limit.".to_string())
         };
         let completed = |reply: ApiReply| if reply.status == 200 { Ok(reply.payload) } else {
             Err(reply.payload.get("error").and_then(Value::as_str).unwrap_or("The backup command failed.").to_owned())

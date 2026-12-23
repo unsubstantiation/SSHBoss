@@ -183,6 +183,44 @@ pub fn should_use_filepart(
     }
 }
 
+/// A new directory beside `local_dest` that only its owner can read, for the
+/// file a resumed download is put together in.
+fn private_resume_dir(local_dest: &Path) -> Result<tempfile::TempDir, String> {
+    let dir = tempfile::Builder::new()
+        .prefix(".sshboss-resume-")
+        .rand_bytes(16)
+        .tempdir_in(sshboss_platform::parent_dir(local_dest))
+        .map_err(|e| format!("Cannot create private resume directory: {e}"))?;
+    sshboss_platform::create_private_dir(dir.path())
+        .map_err(|e| format!("Cannot secure resume directory: {e}"))?;
+    Ok(dir)
+}
+
+/// A new temporary file beside `local_dest`, so publishing it is a rename.
+fn private_download_file(local_dest: &Path) -> Result<tempfile::NamedTempFile, String> {
+    let parent = sshboss_platform::parent_dir(local_dest);
+    tempfile::Builder::new()
+        .prefix(".sshboss-download-")
+        .rand_bytes(16)
+        .tempfile_in(parent)
+        .map_err(|e| format!("Cannot create temporary download in '{}': {e}", parent.display()))
+}
+
+/// Refuses to go on once the transfer was cancelled or the process was
+/// interrupted.
+fn check_not_stopped(cancel_flag: Option<&AtomicBool>) -> std::io::Result<()> {
+    if cancel_flag.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+        return Err(std::io::Error::other("Transfer cancelled."));
+    }
+    if is_interrupted() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Interrupted,
+            "Transfer interrupted by signal.",
+        ));
+    }
+    Ok(())
+}
+
 /// AsyncRead adapter that checks `sshboss_platform::terminal::is_interrupted()` on every read,
 /// returning `ErrorKind::Interrupted` immediately on Ctrl+C / SIGTERM so `.filepart` stays intact.
 struct InterruptibleReader<R> {
@@ -196,15 +234,7 @@ impl<R: AsyncRead + Unpin> AsyncRead for InterruptibleReader<R> {
         cx: &mut std::task::Context<'_>,
         buf: &mut tokio::io::ReadBuf<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
-        if self.cancel_flag.as_ref().is_some_and(|flag| flag.load(Ordering::SeqCst)) {
-            return std::task::Poll::Ready(Err(std::io::Error::new(std::io::ErrorKind::Other, "Transfer cancelled.")));
-        }
-        if is_interrupted() {
-            return std::task::Poll::Ready(Err(std::io::Error::new(
-                std::io::ErrorKind::Interrupted,
-                "Transfer interrupted by signal.",
-            )));
-        }
+        check_not_stopped(self.cancel_flag.as_deref())?;
         std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
     }
 }
@@ -221,15 +251,7 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for InterruptibleWriter<W> {
         cx: &mut std::task::Context<'_>,
         buf: &[u8],
     ) -> std::task::Poll<std::io::Result<usize>> {
-        if self.cancel_flag.as_ref().is_some_and(|flag| flag.load(Ordering::SeqCst)) {
-            return std::task::Poll::Ready(Err(std::io::Error::new(std::io::ErrorKind::Other, "Transfer cancelled.")));
-        }
-        if is_interrupted() {
-            return std::task::Poll::Ready(Err(std::io::Error::new(
-                std::io::ErrorKind::Interrupted,
-                "Transfer interrupted by signal.",
-            )));
-        }
+        check_not_stopped(self.cancel_flag.as_deref())?;
         std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
     }
 
@@ -383,10 +405,7 @@ pub async fn download_verified_resume(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         Err(error) => return Err(format!("Cannot inspect resume partial: {error}")),
     };
-    let parent = sshboss_platform::parent_dir(local_dest);
-    let stage_dir = tempfile::Builder::new().prefix(".sshboss-resume-").rand_bytes(16).tempdir_in(parent)
-        .map_err(|e| format!("Cannot create private resume directory: {e}"))?;
-    sshboss_platform::create_private_dir(stage_dir.path()).map_err(|e| format!("Cannot secure resume directory: {e}"))?;
+    let stage_dir = private_resume_dir(local_dest)?;
     let temp = tempfile::Builder::new().prefix("download-").rand_bytes(16).tempfile_in(stage_dir.path())
         .map_err(|e| format!("Cannot create temporary download: {e}"))?;
     let (std_file, mut stage) = temp.into_parts();
@@ -432,7 +451,7 @@ pub async fn download_verified_resume(
     };
     flush.map_err(|e| format!("Cannot flush resume staging file: {e}"))?;
     if offset.checked_add(received) != Some(info.size) { return Err("Remote file length changed during verified resume.".to_string()); }
-    if flags.cancel_flag.as_ref().is_some_and(|f| f.load(Ordering::SeqCst)) { return Err("Transfer cancelled before publication.".to_string()); }
+    check_not_cancelled_before_publication(flags.cancel_flag.as_deref())?;
     apply_downloaded_attrs(stage.as_ref(), info, flags);
     publish_owned_stage_no_replace(&mut stage, local_dest).map_err(|e| format!("Cannot publish resumed file '{}': {e}", local_dest.display()))?;
     logger.record_transfer(false, remote_path, &local_dest.display().to_string(), Some(info.size), Ok(()));
@@ -517,10 +536,7 @@ async fn download_ordinary_resume(
         Some((local_dest, dest_info.size))
     } else { None };
 
-    let parent = sshboss_platform::parent_dir(local_dest);
-    let dir = tempfile::Builder::new().prefix(".sshboss-resume-").rand_bytes(16).tempdir_in(parent)
-        .map_err(|e| format!("Cannot create private resume directory: {e}"))?;
-    sshboss_platform::create_private_dir(dir.path()).map_err(|e| format!("Cannot secure resume directory: {e}"))?;
+    let dir = private_resume_dir(local_dest)?;
     let stage = dir.path().join("download");
     let std_file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&stage)
         .map_err(|e| format!("Cannot create resume stage: {e}"))?;
@@ -608,9 +624,7 @@ async fn download_ordinary_resume(
     if offset.checked_add(received) != Some(info.size) {
         return Err("Resumed download length does not match the source metadata; the source was not deleted.".to_string());
     }
-    if flags.cancel_flag.as_ref().is_some_and(|flag| flag.load(Ordering::SeqCst)) {
-        return Err("Transfer cancelled before publication.".to_string());
-    }
+    check_not_cancelled_before_publication(flags.cancel_flag.as_deref())?;
     apply_downloaded_attrs(&stage, info, flags);
     std::fs::rename(&stage, local_dest)
         .map_err(|e| format!("Cannot publish resumed file '{}': {e}", local_dest.display()))?;
@@ -814,14 +828,10 @@ pub async fn download_single_file(
             f.write_all(&converted)
                 .map_err(|e| format!("Cannot write '{dest_label}': {e}"))?;
         } else if flags.cleanup_download_stage {
-            let parent = sshboss_platform::parent_dir(local_dest);
-            let mut temp = tempfile::Builder::new().prefix(".sshboss-download-").rand_bytes(16)
-                .tempfile_in(parent).map_err(|e| format!("Cannot create temporary download in '{}': {e}", parent.display()))?;
+            let mut temp = private_download_file(local_dest)?;
             temp.write_all(&converted).map_err(|e| format!("Cannot write temporary download: {e}"))?;
             temp.flush().map_err(|e| format!("Cannot flush temporary download: {e}"))?;
-            if flags.cancel_flag.as_ref().is_some_and(|flag| flag.load(Ordering::SeqCst)) {
-                return Err("Transfer cancelled before publication.".to_string());
-            }
+            check_not_cancelled_before_publication(flags.cancel_flag.as_deref())?;
             temp.persist(local_dest).map_err(|e| format!("Cannot publish downloaded file '{dest_label}': {}", e.error))?;
         } else {
             std::fs::write(local_dest, &converted)
@@ -860,10 +870,7 @@ pub async fn download_single_file(
     let mut private_file = None;
     let mut _cleanup_stage = None;
     let stage_opt = if flags.cleanup_download_stage {
-        let parent = sshboss_platform::parent_dir(local_dest);
-        let temp = tempfile::Builder::new().prefix(".sshboss-download-").rand_bytes(16)
-            .tempfile_in(parent).map_err(|e| format!("Cannot create temporary download in '{}': {e}", parent.display()))?;
-        let (file, path) = temp.into_parts();
+        let (file, path) = private_download_file(local_dest)?.into_parts();
         let stage = path.to_path_buf();
         private_file = Some(tokio::fs::File::from_std(file));
         _cleanup_stage = Some(path);
@@ -936,9 +943,7 @@ pub async fn download_single_file(
     if (flags.source_etag.is_some() || flags.delete_source) && bytes != info.size {
         return Err(format!("Download received {bytes} of {} expected bytes; the remote source was retained.", info.size));
     }
-    if flags.cancel_flag.as_ref().is_some_and(|flag| flag.load(Ordering::SeqCst)) {
-        return Err("Transfer cancelled before publication.".to_string());
-    }
+    check_not_cancelled_before_publication(flags.cancel_flag.as_deref())?;
     if let Some(ref sp) = stage_opt {
         // A hard link is atomic create-if-absent; overwrite publication uses
         // atomic replacement and never unlinks the old destination first.
@@ -1459,9 +1464,7 @@ pub async fn upload_single_file(
         return Err(msg);
     }
 
-    if flags.cancel_flag.as_ref().is_some_and(|flag| flag.load(Ordering::SeqCst)) {
-        return Err("Transfer cancelled before publication.".to_string());
-    }
+    check_not_cancelled_before_publication(flags.cancel_flag.as_deref())?;
     if let Some(ref sp) = stage_opt {
         if upload_path == *sp {
             // S3 CopyObject and WebDAV MOVE(Overwrite: T) replace atomically; POSIX/FTP servers may refuse rename over existing file
@@ -2035,6 +2038,27 @@ fn stage_saf_tree(
     Ok(())
 }
 
+/// The length of a staged download that one document can take. A link in its
+/// place, or anything else that is not a file, is refused.
+fn staged_document_len(staged: &Path, dest_uri: &str) -> Result<u64, String> {
+    let meta = std::fs::symlink_metadata(staged)
+        .map_err(|e| format!("Cannot inspect staged download '{}': {e}", staged.display()))?;
+    if meta.file_type().is_symlink() { return Err("Refusing a staged symlink.".to_string()); }
+    if !meta.is_file() { return Err("Refusing a staged non-file.".to_string()); }
+    if meta.len() > MAX_SAF_DOCUMENT_BYTES {
+        return Err(saf_document_too_large(&saf_leaf(dest_uri), meta.len()));
+    }
+    Ok(meta.len())
+}
+
+/// Refuses to publish a staged file once the transfer was cancelled.
+pub fn check_not_cancelled_before_publication(cancel: Option<&AtomicBool>) -> Result<(), String> {
+    if cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+        return Err("Transfer cancelled before publication.".to_string());
+    }
+    Ok(())
+}
+
 /// Publishes one staged download across the bridge: the staged length is
 /// judged against the document cap before its bytes are read. No-replace
 /// checks for an existing destination, but the provider bridge cannot make
@@ -2043,17 +2067,12 @@ pub fn publish_staged_file_to_saf(
     fs: &dyn LocalFs, staged: &Path, dest_uri: &str, no_replace: bool,
     cancel: &AtomicBool,
 ) -> Result<u64, String> {
-    if cancel.load(Ordering::SeqCst) { return Err("Transfer cancelled before publication.".to_string()); }
-    let meta = std::fs::symlink_metadata(staged).map_err(|e| format!("Cannot inspect staged download '{}': {e}", staged.display()))?;
-    if meta.file_type().is_symlink() { return Err("Refusing a staged symlink.".to_string()); }
-    if !meta.is_file() { return Err("Refusing a staged non-file.".to_string()); }
+    check_not_cancelled_before_publication(Some(cancel))?;
+    staged_document_len(staged, dest_uri)?;
     if no_replace && fs.stat(dest_uri).is_ok() {
         return Err(format!("Destination '{dest_uri}' already exists."));
     }
-    if meta.len() > MAX_SAF_DOCUMENT_BYTES {
-        return Err(saf_document_too_large(&saf_leaf(dest_uri), meta.len()));
-    }
-    if cancel.load(Ordering::SeqCst) { return Err("Transfer cancelled before publication.".to_string()); }
+    check_not_cancelled_before_publication(Some(cancel))?;
     fs.publish_from_file(staged, dest_uri).map_err(|e| e.to_string())
 }
 
@@ -2066,33 +2085,19 @@ pub fn append_staged_file_to_saf(
     dest_uri: &str,
     cancel: &AtomicBool,
 ) -> Result<u64, String> {
-    if cancel.load(Ordering::SeqCst) {
-        return Err("Transfer cancelled before publication.".to_string());
-    }
-    let meta = std::fs::symlink_metadata(staged)
-        .map_err(|e| format!("Cannot inspect staged download '{}': {e}", staged.display()))?;
-    if meta.file_type().is_symlink() {
-        return Err("Refusing a staged symlink.".to_string());
-    }
-    if !meta.is_file() {
-        return Err("Refusing a staged non-file.".to_string());
-    }
-    if meta.len() > MAX_SAF_DOCUMENT_BYTES {
-        return Err(saf_document_too_large(&saf_leaf(dest_uri), meta.len()));
-    }
+    check_not_cancelled_before_publication(Some(cancel))?;
+    let staged_len = staged_document_len(staged, dest_uri)?;
     if let Ok(existing) = fs.stat(dest_uri) {
         if existing.is_dir || existing.is_symlink {
             return Err(format!("Cannot append to non-file '{dest_uri}'."));
         }
-        let combined = existing.size.saturating_add(meta.len());
+        let combined = existing.size.saturating_add(staged_len);
         if combined > MAX_SAF_DOCUMENT_BYTES {
             let label = sshboss_platform::saf_display_name(&existing.name, dest_uri);
             return Err(saf_document_too_large(&label, combined));
         }
     }
-    if cancel.load(Ordering::SeqCst) {
-        return Err("Transfer cancelled before publication.".to_string());
-    }
+    check_not_cancelled_before_publication(Some(cancel))?;
     fs.append_from_file(staged, dest_uri).map_err(|e| e.to_string())
 }
 
@@ -2105,7 +2110,7 @@ pub fn publish_staged_tree_to_saf(
     fs: &dyn LocalFs, staged_root: &Path, dest_uri: &str, merge: bool,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
-    if cancel.load(Ordering::SeqCst) { return Err("Transfer cancelled before publication.".to_string()); }
+    check_not_cancelled_before_publication(Some(cancel))?;
     if merge {
         match fs.stat(dest_uri) {
             Ok(info) if info.is_dir && !info.is_symlink => {},

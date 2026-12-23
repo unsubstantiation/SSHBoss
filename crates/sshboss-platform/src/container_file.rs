@@ -5,7 +5,7 @@
 //! other users; neither this lock nor pathname checks defeat hostile writers
 //! with directory write access. Plaintext is never written to disk.
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use zeroize::Zeroizing;
@@ -15,9 +15,7 @@ use crate::{container_cipher, PlatformError};
 
 #[cfg(unix)]
 fn create_owner_file(path: &Path) -> Result<File, PlatformError> {
-    use std::fs::OpenOptions;
-    use std::os::unix::fs::OpenOptionsExt;
-    Ok(OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(path)?)
+    crate::create_private_file(path)
 }
 
 #[cfg(windows)]
@@ -64,6 +62,13 @@ pub struct ContainerFile {
     keystore: Option<Arc<dyn KeystoreBridge>>,
 }
 
+const STAGE_TOO_LARGE: &str = "Container stage exceeds size limit";
+
+fn read_encrypted(path: &Path, too_large: &str) -> Result<Zeroizing<Vec<u8>>, PlatformError> {
+    let file = crate::open_private_file_no_follow(path)?;
+    crate::read_capped(file, container_cipher::MAX_ENVELOPE)?.ok_or_else(|| invalid(too_large))
+}
+
 impl Drop for ContainerFile {
     fn drop(&mut self) {
         // Explicit `unlock()` (`flock(LOCK_UN)` / `UnlockFileEx`) releases the
@@ -105,13 +110,8 @@ impl ContainerFile {
 
     fn device(&self) -> container_cipher::Device<'_> { self.keystore.as_deref() }
 
-    fn read_envelope(&self) -> Result<Vec<u8>, PlatformError> {
-        let file = crate::open_private_file_no_follow(&self.path)?;
-        let max = container_cipher::MAX_ENVELOPE;
-        let mut bytes = Vec::new();
-        file.take(max as u64 + 1).read_to_end(&mut bytes)?;
-        if bytes.len() > max { return Err(invalid("Application vault exceeds size limit")); }
-        Ok(bytes)
+    fn read_envelope(&self) -> Result<Zeroizing<Vec<u8>>, PlatformError> {
+        read_encrypted(&self.path, "Application vault exceeds size limit")
     }
 
     /// Authenticate once, retaining only the derived key and file lock.
@@ -209,13 +209,9 @@ impl UnlockedContainer {
             names.push(name);
         }
         names.sort();
-        let max = container_cipher::MAX_ENVELOPE;
         Ok(names.into_iter().map(|name| {
             let status = (|| -> Result<ContainerStageStatus, PlatformError> {
-                let input = crate::open_private_file_no_follow(&self.file.parent.join(&name))?;
-                let mut ciphertext = Vec::new();
-                input.take(max as u64 + 1).read_to_end(&mut ciphertext)?;
-                if ciphertext.len() > max { return Err(invalid("Container stage exceeds size limit")); }
+                let ciphertext = read_encrypted(&self.file.parent.join(&name), STAGE_TOO_LARGE)?;
                 let staged = self.key.open(&ciphertext)?;
                 Ok(if staged.as_slice() == current.as_slice() { ContainerStageStatus::Duplicate } else { ContainerStageStatus::Divergent })
             })().unwrap_or(ContainerStageStatus::Unreadable);
@@ -236,11 +232,7 @@ impl UnlockedContainer {
         // Authenticate the live file before examining or removing any stage.
         let current = self.open()?;
         let path = self.file.parent.join(stage_name);
-        let input = crate::open_private_file_no_follow(&path)?;
-        let max = container_cipher::MAX_ENVELOPE;
-        let mut ciphertext = Vec::new();
-        input.take(max as u64 + 1).read_to_end(&mut ciphertext)?;
-        if ciphertext.len() > max { return Err(invalid("Container stage exceeds size limit")); }
+        let ciphertext = read_encrypted(&path, STAGE_TOO_LARGE)?;
         let staged = self.key.open(&ciphertext)?;
         if staged.as_slice() != current.as_slice() {
             return Err(invalid("Container stage differs from the current vault; retain it for manual recovery"));

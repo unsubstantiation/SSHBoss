@@ -1459,14 +1459,10 @@ fn record_shell_upload_manifest_with_id(config_root: &Path, paths: &[PathBuf], i
 }
 
 fn read_shell_manifest_file(path: &Path) -> Result<Value, String> {
-    use std::io::Read;
     const LIMIT: usize = 1024 * 1024;
     let file = sshboss_platform::open_private_file_no_follow(path).map_err(|e| e.to_string())?;
-    let mut bytes = Vec::new();
-    file.take(LIMIT as u64 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-    if bytes.len() > LIMIT {
-        return Err("Shell upload manifest exceeds size limit.".into());
-    }
+    let bytes = sshboss_platform::read_capped(file, LIMIT).map_err(|e| e.to_string())?
+        .ok_or("Shell upload manifest exceeds size limit.")?;
     serde_json::from_slice(&bytes).map_err(|e| e.to_string())
 }
 
@@ -1494,14 +1490,8 @@ pub fn list_shell_manifests(config_root: &Path) -> Vec<Value> {
 /// unique target names alone do not make a rename an exclusive claim. The lock
 /// file must remain in place so all processes continue to lock the same inode.
 fn lock_shell_manifest_claims(dir: &Path) -> Result<std::fs::File, String> {
-    use sshboss_platform::PlatformError;
     let lock_path = dir.join(".claim.lock");
-    let file = match sshboss_platform::create_private_file(&lock_path) {
-        Ok(file) => file,
-        Err(PlatformError::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists =>
-            sshboss_platform::open_private_file_no_follow(&lock_path).map_err(|e| e.to_string())?,
-        Err(error) => return Err(error.to_string()),
-    };
+    let file = sshboss_platform::open_or_create_private_file(&lock_path).map_err(|e| e.to_string())?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     loop {
         if file.try_lock().is_ok() { return Ok(file); }

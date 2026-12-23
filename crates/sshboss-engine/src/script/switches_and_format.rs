@@ -26,17 +26,39 @@ pub fn parse_open_switch_bool(val: Option<&str>) -> Option<bool> {
     None
 }
 
+/// The value of a `-timeout=` switch.
+pub(super) fn parse_timeout_secs(value: &str) -> Result<u32, String> {
+    value
+        .parse()
+        .ok()
+        .filter(|&secs| secs > 0)
+        .ok_or_else(|| "'-timeout=' must be a positive number of seconds.".to_string())
+}
+
 pub fn apply_open_switches(
     spec: &mut ParsedSiteSpec,
     switches: &[String],
     allow_preset_switch: bool,
     locale: &str,
 ) -> Result<(), String> {
+    let wrong_args = |hint: &str| {
+        translate_with(
+            CatalogDomain::Cli,
+            locale,
+            "Wrong arguments of '{command}' command. {hint}",
+            &[("command", "open"), ("hint", hint)],
+        )
+    };
     let mut i = 0usize;
     while i < switches.len() {
         let raw = &switches[i];
         let norm = normalize_switch_prefix(raw);
         let low = norm.to_ascii_lowercase();
+        let on_or_off = || {
+            parse_open_switch_bool(norm.split_once('=').map(|(_, value)| value)).ok_or_else(|| {
+                wrong_args(&format!("Invalid value for '{raw}' (expected on, off, 1 or 0)."))
+            })
+        };
 
         if low == "-rawsettings" || low.starts_with("-rawsettings=") {
             if let Some(cs) = low.strip_prefix("-rawsettings=") {
@@ -65,9 +87,8 @@ pub fn apply_open_switches(
             spec.session.password = Some(norm["-password=".len()..].to_string());
         } else if low.starts_with("-username=") {
             spec.session.username = norm["-username=".len()..].to_string();
-        } else if low.starts_with("-privatekey=") || low.starts_with("-keyfile=") {
-            let eq = norm.find('=').unwrap() + 1;
-            let val = &norm[eq..];
+        } else if low.starts_with("-privatekey=") {
+            let val = &norm["-privatekey=".len()..];
             spec.session.keyfile = if val.is_empty() {
                 None
             } else {
@@ -87,59 +108,17 @@ pub fn apply_open_switches(
                 apply_raw_settings(spec, &[format!("PinnedPublicKey={val}")])?;
             }
         } else if low.starts_with("-timeout=") {
-            let secs: u64 = norm["-timeout=".len()..]
-                .parse()
-                .ok()
-                .filter(|&s| s > 0)
-                .ok_or_else(|| "'-timeout=' must be a positive number of seconds.".to_string())?;
-            spec.timeout_secs = secs;
+            spec.timeout_secs = u64::from(parse_timeout_secs(&norm["-timeout=".len()..])?);
         } else if low == "-implicit" || low.starts_with("-implicit=") {
-            let val = norm.split_once('=').map(|(_, v)| v);
-            let Some(on) = parse_open_switch_bool(val) else {
-                let sw_err = format!("Invalid value for '{raw}' (expected on, off, 1 or 0).");
-                return Err(translate_with(
-                    CatalogDomain::Cli,
-                    locale,
-                    "Wrong arguments of '{command}' command. {hint}",
-                    &[("command", "open"), ("hint", &sw_err)],
-                ));
-            };
-            spec.raw_fields
-                .insert("ftps".to_string(), (if on { "1" } else { "0" }).to_string());
-        } else if low == "-explicit"
-            || low.starts_with("-explicit=")
-            || low == "-explicittls"
-            || low.starts_with("-explicittls=")
-            || low == "-explicitssl"
-            || low.starts_with("-explicitssl=")
-        {
-            let val = norm.split_once('=').map(|(_, v)| v);
-            let Some(on) = parse_open_switch_bool(val) else {
-                let sw_err = format!("Invalid value for '{raw}' (expected on, off, 1 or 0).");
-                return Err(translate_with(
-                    CatalogDomain::Cli,
-                    locale,
-                    "Wrong arguments of '{command}' command. {hint}",
-                    &[("command", "open"), ("hint", &sw_err)],
-                ));
-            };
-            spec.raw_fields
-                .insert("ftps".to_string(), (if on { "3" } else { "0" }).to_string());
+            let ftps = if on_or_off()? { "1" } else { "0" };
+            spec.raw_fields.insert("ftps".to_string(), ftps.to_string());
+        } else if low == "-explicit" || low.starts_with("-explicit=") {
+            let ftps = if on_or_off()? { "3" } else { "0" };
+            spec.raw_fields.insert("ftps".to_string(), ftps.to_string());
         } else if low == "-passive" || low.starts_with("-passive=") {
-            let val = norm.split_once('=').map(|(_, v)| v);
-            let Some(on) = parse_open_switch_bool(val) else {
-                let sw_err = format!("Invalid value for '{raw}' (expected on, off, 1 or 0).");
-                return Err(translate_with(
-                    CatalogDomain::Cli,
-                    locale,
-                    "Wrong arguments of '{command}' command. {hint}",
-                    &[("command", "open"), ("hint", &sw_err)],
-                ));
-            };
-            spec.raw_fields.insert(
-                "ftp_pasv_mode".to_string(),
-                (if on { "1" } else { "0" }).to_string(),
-            );
+            let passive = if on_or_off()? { "1" } else { "0" };
+            spec.raw_fields
+                .insert("ftp_pasv_mode".to_string(), passive.to_string());
         } else if low.starts_with("-sessionname=") {
             let sn = norm["-sessionname=".len()..].to_string();
             spec.session_label = sn.clone();
@@ -147,18 +126,12 @@ pub fn apply_open_switches(
         } else if allow_preset_switch && low.starts_with("-preset=") {
             spec.preset_name = norm["-preset=".len()..].to_string();
         } else {
-            let sw_err = translate_with(
+            return Err(wrong_args(&translate_with(
                 CatalogDomain::Cli,
                 locale,
                 "Unknown switch '{switch}'.",
                 &[("switch", raw)],
-            );
-            return Err(translate_with(
-                CatalogDomain::Cli,
-                locale,
-                "Wrong arguments of '{command}' command. {hint}",
-                &[("command", "open"), ("hint", &sw_err)],
-            ));
+            )));
         }
         i += 1;
     }

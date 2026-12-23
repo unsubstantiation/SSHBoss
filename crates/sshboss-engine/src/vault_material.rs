@@ -4,11 +4,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use sshboss_crypto::random::secure_hex;
 use sshboss_platform::{SecretVault, VaultMaterialKind, write_exclusive_private_file};
-use crate::vault_keys::valid_id as valid_vault_key_id;
-
-const LOCAL_VAULT_KEY_PREFIX: &str = "vaultkey://";
-const LOCAL_VAULT_TLS_PREFIX: &str = "vaulttls://";
-const TLS_VAULT_BLOB_LIMIT: u64 = 384 * 1024;
+use crate::vault_keys::{
+    valid_id as valid_vault_key_id, MAX_PRIVATE_KEY_BYTES, MAX_PUBLIC_KEY_BYTES, MAX_TLS_BYTES,
+    SSH_KEY_SCHEME, TLS_FIELDS, TLS_SCHEME,
+};
 
 /// Materialized secret material this process could not delete, with the reason,
 /// waiting for the service to report it.
@@ -79,11 +78,7 @@ fn stage_root(config_root: &Path) -> PathBuf { config_root.join("tmp").join("unl
 fn coordinator(root: &Path) -> Result<std::fs::File, String> {
     sshboss_platform::create_private_dir(root).map_err(|e| e.to_string())?;
     let path = root.join(".coordinator.lock");
-    match write_exclusive_private_file(&path, b"") {
-        Ok(()) | Err(sshboss_platform::PlatformError::AlreadyExists(_)) => {},
-        Err(e) => return Err(e.to_string()),
-    }
-    let file = sshboss_platform::open_private_file_no_follow(&path).map_err(|e| e.to_string())?;
+    let file = sshboss_platform::open_or_create_private_file(&path).map_err(|e| e.to_string())?;
     file.lock().map_err(|e| e.to_string())?;
     Ok(file)
 }
@@ -223,11 +218,11 @@ pub fn materialize_vault_key_paths(
 ) -> Result<TemporaryVaultKeys, String> {
     let prior_keys = spec.raw_fields.get("tunnel_prior_hops")
         .map(|raw| crate::jump_keys::jump_keyfiles(raw)).transpose()?.unwrap_or_default();
-    let needs_stage = prior_keys.iter().any(|v| v.starts_with(LOCAL_VAULT_KEY_PREFIX))
-        || spec.session.keyfile.as_deref().is_some_and(|v| v.starts_with(LOCAL_VAULT_KEY_PREFIX))
-        || spec.session.tunnel.as_ref().and_then(|t| t.keyfile.as_deref()).is_some_and(|v| v.starts_with(LOCAL_VAULT_KEY_PREFIX))
-        || ["ca_certificate_file", "tls_certificate_file", "certificate", "tls_certificate_key_file"].iter()
-            .any(|field| spec.raw_fields.get(*field).is_some_and(|v| v.starts_with(LOCAL_VAULT_TLS_PREFIX)));
+    let needs_stage = prior_keys.iter().any(|v| v.starts_with(SSH_KEY_SCHEME))
+        || spec.session.keyfile.as_deref().is_some_and(|v| v.starts_with(SSH_KEY_SCHEME))
+        || spec.session.tunnel.as_ref().and_then(|t| t.keyfile.as_deref()).is_some_and(|v| v.starts_with(SSH_KEY_SCHEME))
+        || TLS_FIELDS.iter()
+            .any(|field| spec.raw_fields.get(*field).is_some_and(|v| v.starts_with(TLS_SCHEME)));
     let mut temporary = TemporaryVaultKeys { paths: Vec::new(), stage: if needs_stage { Some(StageDirectory::create(config_root)?) } else { None } };
     if let Some(stage) = temporary.stage.as_ref() {
         materialize_one_vault_key(&mut spec.session.keyfile, config_root, vault, &stage.dir, &mut temporary.paths)?;
@@ -242,7 +237,7 @@ pub fn materialize_vault_key_paths(
             })?;
             spec.raw_fields.insert("tunnel_prior_hops".into(), mapped);
         }
-        for field in ["ca_certificate_file", "tls_certificate_file", "certificate", "tls_certificate_key_file"] {
+        for field in TLS_FIELDS {
             materialize_one_vault_tls_blob(field, &mut spec.raw_fields, config_root, vault, &stage.dir, &mut temporary.paths)?;
         }
     }
@@ -258,35 +253,35 @@ fn materialize_one_vault_tls_blob(
     created: &mut Vec<PathBuf>,
 ) -> Result<(), String> {
     let Some(reference) = raw_fields.get(field).cloned() else { return Ok(()); };
-    let Some(id) = reference.strip_prefix(LOCAL_VAULT_TLS_PREFIX) else { return Ok(()); };
+    let Some(id) = reference.strip_prefix(TLS_SCHEME) else { return Ok(()); };
     if !valid_vault_key_id(id) {
         return Err(format!("Saved vault TLS reference in '{field}' is invalid."));
     }
     let plaintext = vault.read_material(config_root, VaultMaterialKind::Tls, id).map_err(|e| e.to_string())?
         .ok_or("Saved TLS material is no longer in the vault.")?;
-    if plaintext.is_empty() || plaintext.len() as u64 > TLS_VAULT_BLOB_LIMIT {
+    if plaintext.is_empty() || plaintext.len() > MAX_TLS_BYTES {
         return Err("Invalid saved TLS material size.".into());
     }
-    for _ in 0..8 {
-        let suffix = secure_hex(8).map_err(|error| error.to_string())?;
-        let path = temp_dir.join(format!("{id}-{suffix}.pem"));
-        match write_exclusive_private_file(&path, &plaintext) {
-            Ok(()) => {
-                created.push(path.clone());
-                raw_fields.insert(field.to_string(), path.to_string_lossy().into_owned());
-                return Ok(());
-            }
-            Err(sshboss_platform::PlatformError::AlreadyExists(_)) => continue,
-            Err(error) => {
-                // The write can fail after the bytes are on disk - tightening the
-                // permissions is part of it - so this removal is the only thing
-                // standing between a failed write and a plaintext certificate.
-                remove_secret_material(&path);
-                return Err(error.to_string());
-            }
+    let path = write_secret_file(temp_dir, id, "pem", &plaintext)?;
+    created.push(path.clone());
+    raw_fields.insert(field.to_string(), path.to_string_lossy().into_owned());
+    Ok(())
+}
+
+/// Writes `secret` to a new private file in `dir` whose name starts with `id`.
+fn write_secret_file(dir: &Path, id: &str, extension: &str, secret: &[u8]) -> Result<PathBuf, String> {
+    let suffix = secure_hex(8).map_err(|error| error.to_string())?;
+    let path = dir.join(format!("{id}-{suffix}.{extension}"));
+    if let Err(error) = write_exclusive_private_file(&path, secret) {
+        // The write can fail after the bytes are on disk - tightening the
+        // permissions is part of it - so this removal is the only thing
+        // standing between a failed write and a plaintext secret.
+        if !matches!(error, sshboss_platform::PlatformError::AlreadyExists(_)) {
+            remove_secret_material(&path);
         }
+        return Err(format!("Cannot create a temporary file for saved material: {error}"));
     }
-    Err("Cannot materialize temporary TLS certificate file.".to_string())
+    Ok(path)
 }
 
 fn materialize_one_vault_key(
@@ -297,52 +292,26 @@ fn materialize_one_vault_key(
     created: &mut Vec<PathBuf>,
 ) -> Result<(), String> {
     let Some(reference) = keyfile.as_deref() else { return Ok(()); };
-    let Some(id) = reference.strip_prefix(LOCAL_VAULT_KEY_PREFIX) else { return Ok(()); };
+    let Some(id) = reference.strip_prefix(SSH_KEY_SCHEME) else { return Ok(()); };
     if !valid_vault_key_id(id) {
         return Err("Saved encrypted SSH key reference is invalid.".to_string());
     }
     let plaintext = vault.read_material(config_root, VaultMaterialKind::SshPrivate, id).map_err(|e| e.to_string())?
         .ok_or("Saved encrypted SSH key is no longer in the vault.")?;
-    if plaintext.is_empty() || plaintext.len() > 1024 * 1024 { return Err("Invalid saved SSH key size.".into()); }
+    if plaintext.is_empty() || plaintext.len() > MAX_PRIVATE_KEY_BYTES { return Err("Invalid saved SSH key size.".into()); }
     let public = vault.read_material(config_root, VaultMaterialKind::SshPublic, id).map_err(|e| e.to_string())?.unwrap_or_default();
-    if public.len() > 32 * 1024 { return Err("Saved SSH public key is unexpectedly large.".into()); }
-    for _ in 0..8 {
-        let suffix = secure_hex(8).map_err(|error| error.to_string())?;
-        let path = temp_dir.join(format!("{id}-{suffix}.key"));
-        match write_exclusive_private_file(&path, &plaintext) {
-            Ok(()) => created.push(path.clone()),
-            Err(sshboss_platform::PlatformError::AlreadyExists(_)) => continue,
-            Err(error) => {
-                remove_secret_material(&path);
-                return Err(error.to_string());
-            }
-        }
-        if !public.is_empty() {
-            let public_path = PathBuf::from(format!("{}.pub", path.display()));
-            match write_exclusive_private_file(&public_path, &public) {
-                Ok(()) => created.push(public_path),
-                Err(sshboss_platform::PlatformError::AlreadyExists(_)) => {
-                    // Taken out of `created` below, so the `TemporaryVaultKeys`
-                    // drop will never see this path: this removal is the last one
-                    // that knows it holds a decrypted private key.
-                    remove_secret_material(&path);
-                    created.retain(|created_path| created_path != &path);
-                    continue;
-                }
-                Err(error) => {
-                    remove_secret_material(&public_path);
-                    remove_secret_material(&path);
-                    created.retain(|created_path| created_path != &path);
-                    return Err(error.to_string());
-                }
-            }
-        }
-        *keyfile = Some(path.to_string_lossy().into_owned());
-        return Ok(());
+    if public.len() > MAX_PUBLIC_KEY_BYTES { return Err("Saved SSH public key is unexpectedly large.".into()); }
+    let path = write_secret_file(temp_dir, id, "key", &plaintext)?;
+    created.push(path.clone());
+    if !public.is_empty() {
+        // Removed with the rest of the stage, also when this write fails.
+        let public_path = PathBuf::from(format!("{}.pub", path.display()));
+        created.push(public_path.clone());
+        write_exclusive_private_file(&public_path, &public).map_err(|error| error.to_string())?;
     }
-    Err("Cannot create a temporary SSH key file.".to_string())
+    *keyfile = Some(path.to_string_lossy().into_owned());
+    Ok(())
 }
-
 
 #[cfg(test)]
 mod unwiped_material_tests {

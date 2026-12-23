@@ -9,19 +9,15 @@ fn external_edit_id() -> String {
     format!("ext-{}", unique_hex(16))
 }
 
-fn read_external_stage(path: &Path) -> Result<Vec<u8>, String> {
+fn read_external_stage(path: &Path) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
     let info = gui_os::stat_extended(path).map_err(|e| format!("Staged file missing: {e}"))?;
     if info.is_symlink || info.is_dir {
         return Err("Staged external edit file is no longer a regular file.".to_string());
     }
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let mut bytes = Vec::new();
-    std::io::Read::read_to_end(&mut std::io::Read::take(file, 16 * 1024 * 1024 + 1), &mut bytes)
-        .map_err(|e| e.to_string())?;
-    if bytes.len() > 16 * 1024 * 1024 {
-        return Err("Edited file exceeds the 16 MiB external editor staging limit.".to_string());
-    }
-    Ok(bytes)
+    sshboss_platform::read_capped(file, 16 * 1024 * 1024)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "Edited file exceeds the 16 MiB external editor staging limit.".to_string())
 }
 
 impl CommanderService {
@@ -763,9 +759,7 @@ impl CommanderService {
                 return Err(CHECKSUM_OF_A_SYMBOLIC_LINK_UNSUPPORTED.to_string());
             }
             let bytes = self.local_fs.read_bytes(target).map_err(|e| e.to_string())?;
-            let mut hasher = sshboss_crypto::digests::StreamingHasher::new(alg);
-            hasher.update(&bytes);
-            return Ok(hasher.finalize_hex());
+            return Ok(sshboss_crypto::digests::hex_encode(&sshboss_crypto::digests::compute_digest(alg, &bytes)));
         }
         let meta = std::fs::symlink_metadata(target).map_err(|e| e.to_string())?;
         if meta.is_dir() {
@@ -774,17 +768,9 @@ impl CommanderService {
         if meta.file_type().is_symlink() {
             return Err(CHECKSUM_OF_A_SYMBOLIC_LINK_UNSUPPORTED.to_string());
         }
-        let mut file = std::fs::File::open(target).map_err(|e| e.to_string())?;
-        let mut hasher = sshboss_crypto::digests::StreamingHasher::new(alg);
-        let mut buf = [0u8; 65_536];
-        loop {
-            let n = std::io::Read::read(&mut file, &mut buf).map_err(|e| e.to_string())?;
-            if n == 0 {
-                break;
-            }
-            hasher.update(&buf[..n]);
-        }
-        Ok(hasher.finalize_hex())
+        std::fs::File::open(target)
+            .and_then(|file| sshboss_crypto::digests::digest_reader_hex(alg, file))
+            .map_err(|e| e.to_string())
     }
 
     pub(crate) fn compute_local_checksums_in_dir(&self, base_dir: &str, body: &Value) -> ApiReply {

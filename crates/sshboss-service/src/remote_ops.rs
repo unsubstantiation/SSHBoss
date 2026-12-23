@@ -1478,27 +1478,34 @@ impl CommanderService {
         }
     }
 
-    pub(crate) fn parse_optional_search_u64(body: &Value, key: &str) -> Result<Option<u64>, String> {
-        let Some(val) = body.get(key) else {
-            return Ok(None);
-        };
-        if val.is_null() {
-            return Ok(None);
-        }
-        if let Some(n) = val.as_u64() {
-            return Ok(Some(n));
-        }
-        if let Some(s) = val.as_str() {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                return Ok(None);
+    /// A number the search form may leave out: absent, null and blank all mean
+    /// no value. Text that is not a number goes to `from_text`.
+    fn parse_optional_search_number(
+        body: &Value,
+        key: &str,
+        kind: &str,
+        from_text: impl FnOnce(&str) -> Result<u64, String>,
+    ) -> Result<Option<u64>, String> {
+        let text = match body.get(key) {
+            None | Some(Value::Null) => return Ok(None),
+            Some(Value::String(text)) => text.trim(),
+            Some(value) => {
+                return value
+                    .as_u64()
+                    .map(Some)
+                    .ok_or_else(|| format!("Invalid {kind} value for '{key}'."));
             }
-            return trimmed
-                .parse::<u64>()
-                .map(Some)
-                .map_err(|_| format!("Invalid integer value for '{key}'."));
+        };
+        if text.is_empty() {
+            return Ok(None);
         }
-        Err(format!("Invalid integer value for '{key}'."))
+        text.parse::<u64>().or_else(|_| from_text(text)).map(Some)
+    }
+
+    pub(crate) fn parse_optional_search_u64(body: &Value, key: &str) -> Result<Option<u64>, String> {
+        Self::parse_optional_search_number(body, key, "integer", |_| {
+            Err(format!("Invalid integer value for '{key}'."))
+        })
     }
 
     pub(crate) fn parse_optional_search_epoch(
@@ -1506,30 +1513,11 @@ impl CommanderService {
         key: &str,
         end_of_day_for_date_only: bool,
     ) -> Result<Option<u64>, String> {
-        let Some(val) = body.get(key) else {
-            return Ok(None);
-        };
-        if val.is_null() {
-            return Ok(None);
-        }
-        if let Some(n) = val.as_u64() {
-            return Ok(Some(n));
-        }
-        if let Some(s) = val.as_str() {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                return Ok(None);
-            }
-            if let Ok(n) = trimmed.parse::<u64>() {
-                return Ok(Some(n));
-            }
-            let base = FileMask::parse_date_criterion_epoch(trimmed)?;
-            if end_of_day_for_date_only && trimmed.len() == 10 {
-                return Ok(Some(base.saturating_add(86_399)));
-            }
-            return Ok(Some(base));
-        }
-        Err(format!("Invalid timestamp value for '{key}'."))
+        Self::parse_optional_search_number(body, key, "timestamp", |text| {
+            let base = FileMask::parse_date_criterion_epoch(text)?;
+            let last_second = end_of_day_for_date_only && text.len() == 10;
+            Ok(if last_second { base.saturating_add(86_399) } else { base })
+        })
     }
 
     pub(crate) fn parse_search_filter_bounds(

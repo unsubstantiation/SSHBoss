@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
+use sshboss_engine::byte_size::parse_byte_size;
 use sshboss_engine::session_store::{SessionStore, StoredSite};
 use sshboss_engine::url_and_raw::{
     apply_env_credential_fallbacks, connect_site_spec, site_spec_from_stored,
@@ -276,44 +277,6 @@ fn u16_field(obj: &Value, key: &str, default: u16) -> Result<u16, String> {
         Some(_) => return Err(format!("Field '{key}' must be a port number.")),
     };
     u16::try_from(number).map_err(|_| format!("Port {number} is out of range (1..65535)."))
-}
-
-fn parse_s3_byte_size_field(raw: &str, label: &str) -> Result<u64, String> {
-    const SUFFIXES: &[(&str, u32)] = &[
-        ("", 0),
-        ("B", 0),
-        ("K", 10),
-        ("KB", 10),
-        ("KIB", 10),
-        ("M", 20),
-        ("MB", 20),
-        ("MIB", 20),
-        ("G", 30),
-        ("GB", 30),
-        ("GIB", 30),
-    ];
-    let parsed = sshboss_engine::byte_size::parse_byte_size(
-        raw,
-        sshboss_engine::byte_size::ByteSizeSyntax {
-            suffixes: SUFFIXES,
-            trim_suffix_whitespace: true,
-        },
-    );
-    match parsed {
-        Ok(bytes) => Ok(bytes),
-        Err(sshboss_engine::byte_size::ByteSizeParseError::MissingDigits) => {
-            Err(format!("Invalid {label} '{raw}'."))
-        }
-        Err(sshboss_engine::byte_size::ByteSizeParseError::NumberOutOfRange) => {
-            Err(format!("{label} '{raw}' is out of range."))
-        }
-        Err(sshboss_engine::byte_size::ByteSizeParseError::InvalidSuffix) => {
-            Err(format!("Invalid unit suffix in {label} '{raw}'."))
-        }
-        Err(sshboss_engine::byte_size::ByteSizeParseError::Overflow) => {
-            Err(format!("{label} '{raw}' overflows byte size."))
-        }
-    }
 }
 
 /// Parses a GUI session JSON object (optionally inheriting stored credentials
@@ -770,7 +733,7 @@ pub fn parse_gui_session_spec(
         if trimmed.is_empty() || trimmed == "0" {
             spec.raw_fields.remove("s3_multipart_threshold");
         } else {
-            let bytes = parse_s3_byte_size_field(trimmed, "S3 multipart threshold")?;
+            let bytes = parse_byte_size(trimmed, "S3 multipart threshold")?;
             if bytes == 0 {
                 spec.raw_fields.remove("s3_multipart_threshold");
             } else {
@@ -784,7 +747,7 @@ pub fn parse_gui_session_spec(
         if trimmed.is_empty() || trimmed == "0" {
             spec.raw_fields.remove("s3_min_part_size");
         } else {
-            let bytes = parse_s3_byte_size_field(trimmed, "S3 minimum part size")?;
+            let bytes = parse_byte_size(trimmed, "S3 minimum part size")?;
             if bytes < 5 * 1024 * 1024 {
                 return Err(
                     "S3 minimum part size must be at least 5 MiB (5242880 bytes or 5M)."

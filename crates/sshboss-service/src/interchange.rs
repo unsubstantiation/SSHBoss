@@ -5,7 +5,6 @@ use super::*;
 /// Read and parse a local import file with a strict cap. Fingerprint the bytes
 /// so a changed source cannot silently replace a different selection after scan.
 pub(crate) fn read_session_import(source: &str, raw_path: &str) -> Result<(PathBuf, sshboss_types::ImportReport, String), String> {
-    use std::io::Read as _;
     let home = std::env::var_os("HOME").filter(|value| !value.is_empty())
         .or_else(|| std::env::var_os("USERPROFILE").filter(|value| !value.is_empty())).map(PathBuf::from);
     let config_base = || -> Result<PathBuf, String> {
@@ -35,9 +34,9 @@ pub(crate) fn read_session_import(source: &str, raw_path: &str) -> Result<(PathB
     }
     let file = std::fs::File::open(&path).map_err(|error| format!("Cannot open import source: {error}"))?;
     if !file.metadata().map_err(|error| error.to_string())?.is_file() { return Err("The import source must be a regular file.".to_string()); }
-    let mut bytes = zeroize::Zeroizing::new(Vec::new());
-    file.take(2 * 1024 * 1024 + 1).read_to_end(&mut bytes).map_err(|error| format!("Cannot read import source: {error}"))?;
-    if bytes.len() > 2 * 1024 * 1024 { return Err("The import source exceeds the 2 MiB limit.".to_string()); }
+    let bytes = sshboss_platform::read_capped(file, 2 * 1024 * 1024)
+        .map_err(|error| format!("Cannot read import source: {error}"))?
+        .ok_or("The import source exceeds the 2 MiB limit.")?;
     let fingerprint = sshboss_crypto::digests::sha256_hex(&bytes);
     let text = if matches!(source, "putty" | "ini") {
         decode_import_text_bytes(&bytes)?
@@ -192,8 +191,6 @@ pub(crate) const UNSUPPORTED_TRANSFER_MODE: &str =
 
 /// Where the cleanup list says that vault records are.
 pub(crate) const VAULT_LOCATION: &str = "Encrypted application container";
-
-pub(crate) const LOCAL_VAULT_KEY_PREFIX: &str = "vaultkey://";
 
 pub(crate) use sshboss_engine::portable_session_validation::validate_imported_site;
 

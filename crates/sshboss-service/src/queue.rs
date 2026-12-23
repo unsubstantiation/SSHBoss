@@ -17,7 +17,8 @@ use sshboss_engine::sync_planner::{
 };
 use sshboss_engine::text_mode::{convert_eol_bytes, wants_ascii_conversion, EolStyle};
 use sshboss_engine::transfer::{
-    append_staged_file_to_saf, apply_downloaded_attrs, download_single_file, publish_staged_file_to_saf,
+    append_staged_file_to_saf, apply_downloaded_attrs, check_not_cancelled_before_publication,
+    download_single_file, publish_staged_file_to_saf,
     publish_staged_tree_to_saf, safe_tree_name, stage_saf_upload_source, upload_single_file,
     TransferFlags,
 };
@@ -1449,7 +1450,7 @@ impl QueueManager {
                             .map_err(|e| format!("Cannot create download staging directory: {e}"))?;
                         let staged_tree = stage.path().join("contents");
                         download_staged_remote_tree(session.as_ref(), remote_path, &staged_tree, &stage_flags, &mut logger, Some(&*progress), 0).await?;
-                        if task.cancel_flag.load(Ordering::SeqCst) { return Err("Transfer cancelled before publication.".to_string()); }
+                        check_not_cancelled_before_publication(Some(&*task.cancel_flag))?;
                         let fs = self.local_fs.clone();
                         let dest = local_dest.to_string_lossy().into_owned();
                         let merge = f.merge_directories;
@@ -1466,7 +1467,7 @@ impl QueueManager {
                             .map_err(|e| format!("Cannot create temporary directory in '{}': {e}", parent.display()))?;
                         let staged_tree = stage.path().join("contents");
                         download_staged_remote_tree(session.as_ref(), remote_path, &staged_tree, &stage_flags, &mut logger, Some(&*progress), 0).await?;
-                        if task.cancel_flag.load(Ordering::SeqCst) { return Err("Transfer cancelled before publication.".to_string()); }
+                        check_not_cancelled_before_publication(Some(&*task.cancel_flag))?;
                         if f.merge_directories {
                             merge_staged_local_tree(
                                 &staged_tree,
@@ -1574,9 +1575,7 @@ impl QueueManager {
                             let staged_conv = stage_dir.path().join("converted");
                             std::fs::write(&staged_conv, &converted).map_err(|e| format!("Cannot write converted download: {e}"))?;
                             apply_downloaded_attrs(&staged_conv, &entry, &f);
-                            if task.cancel_flag.load(Ordering::SeqCst) {
-                                return Err("Transfer cancelled before publication.".to_string());
-                            }
+                            check_not_cancelled_before_publication(Some(&*task.cancel_flag))?;
                             if f.no_clobber {
                                 sshboss_platform::publish_no_replace(&staged_conv, local_dest).map_err(|e| format!("Cannot publish downloaded file '{}': {e}", local_dest.display()))?;
                             } else {

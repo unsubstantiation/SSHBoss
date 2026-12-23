@@ -1,101 +1,58 @@
-//! Shared parser for human-entered byte sizes.
-//!
-//! Callers own their accepted suffix vocabulary and user-facing error text;
-//! this module owns the otherwise-identical `digits + suffix` splitting and
-//! checked scaling.
+//! Byte sizes as people type them: `5242880`, `5M`, `5 MiB`.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ByteSizeParseError {
-    MissingDigits,
-    NumberOutOfRange,
-    InvalidSuffix,
-    Overflow,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct ByteSizeSyntax<'a> {
-    pub suffixes: &'a [(&'a str, u32)],
-    pub trim_suffix_whitespace: bool,
-}
-
-pub fn parse_byte_size(value: &str, syntax: ByteSizeSyntax<'_>) -> Result<u64, ByteSizeParseError> {
-    let trimmed = value.trim();
-    let digits = trimmed
-        .bytes()
-        .take_while(|byte| byte.is_ascii_digit())
-        .count();
+/// Parses digits with an optional unit; units are powers of 1024 and their
+/// case does not matter. `name` is what the errors call the setting.
+pub fn parse_byte_size(value: &str, name: &str) -> Result<u64, String> {
+    let value = value.trim();
+    let digits = value.bytes().take_while(u8::is_ascii_digit).count();
     if digits == 0 {
-        return Err(ByteSizeParseError::MissingDigits);
+        return Err(format!("Invalid {name} '{value}'."));
     }
-    let base: u64 = trimmed[..digits]
-        .parse()
-        .map_err(|_| ByteSizeParseError::NumberOutOfRange)?;
-    let raw_suffix = &trimmed[digits..];
-    let raw_suffix = if syntax.trim_suffix_whitespace {
-        raw_suffix.trim()
-    } else {
-        raw_suffix
+    let unit: u64 = match value[digits..].trim_start().to_ascii_uppercase().as_str() {
+        "" | "B" => 1,
+        "K" | "KB" | "KIB" => 1 << 10,
+        "M" | "MB" | "MIB" => 1 << 20,
+        "G" | "GB" | "GIB" => 1 << 30,
+        _ => return Err(format!("Invalid unit suffix in {name} '{value}'.")),
     };
-    let suffix = raw_suffix.to_ascii_uppercase();
-    let shift = syntax
-        .suffixes
-        .iter()
-        .find(|(candidate, _)| *candidate == suffix)
-        .map(|(_, shift)| *shift)
-        .ok_or(ByteSizeParseError::InvalidSuffix)?;
-    base.checked_shl(shift).ok_or(ByteSizeParseError::Overflow)
+    value[..digits]
+        .parse::<u64>()
+        .ok()
+        .and_then(|number| number.checked_mul(unit))
+        .ok_or_else(|| format!("{name} '{value}' is out of range."))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const BASIC: &[(&str, u32)] = &[("", 0), ("B", 0), ("KB", 10), ("KIB", 10)];
+    #[test]
+    fn parses_digits_with_an_optional_unit() {
+        for (text, bytes) in [
+            ("0", 0),
+            (" 12 ", 12),
+            ("7b", 7),
+            ("2K", 2048),
+            ("2KB", 2048),
+            ("2 KiB", 2048),
+            ("5M", 5 << 20),
+            ("3gib", 3 << 30),
+        ] {
+            assert_eq!(parse_byte_size(text, "size"), Ok(bytes), "{text}");
+        }
+    }
 
     #[test]
-    fn parses_digits_and_preserves_suffix_policy() {
-        let no_space = ByteSizeSyntax {
-            suffixes: BASIC,
-            trim_suffix_whitespace: false,
-        };
-        assert_eq!(parse_byte_size(" 2KB", no_space).unwrap(), 2048);
-        assert_eq!(parse_byte_size("2KiB", no_space).unwrap(), 2048);
-        assert_eq!(
-            parse_byte_size("2 KiB", no_space),
-            Err(ByteSizeParseError::InvalidSuffix)
-        );
-        assert_eq!(
-            parse_byte_size(
-                "2 KiB",
-                ByteSizeSyntax {
-                    suffixes: BASIC,
-                    trim_suffix_whitespace: true,
-                },
-            )
-            .unwrap(),
-            2048
-        );
-        assert_eq!(
-            parse_byte_size("x", no_space),
-            Err(ByteSizeParseError::MissingDigits)
-        );
-        assert_eq!(
-            parse_byte_size("999999999999999999999999", no_space),
-            Err(ByteSizeParseError::NumberOutOfRange)
-        );
-        assert_eq!(
-            parse_byte_size("18446744073709551615K", no_space),
-            Err(ByteSizeParseError::InvalidSuffix)
-        );
-        // `checked_shl` preserves the callers' historical shift semantics;
-        // an actual shift-count overflow is still reported distinctly.
-        let huge_shift = ByteSizeSyntax {
-            suffixes: &[("HUGE", 64)],
-            trim_suffix_whitespace: false,
-        };
-        assert_eq!(
-            parse_byte_size("1HUGE", huge_shift),
-            Err(ByteSizeParseError::Overflow)
-        );
+    fn refuses_what_is_not_a_size_or_does_not_fit() {
+        for (text, error) in [
+            ("", "Invalid size ''."),
+            ("x", "Invalid size 'x'."),
+            ("-1", "Invalid size '-1'."),
+            ("5Q", "Invalid unit suffix in size '5Q'."),
+            ("999999999999999999999999", "size '999999999999999999999999' is out of range."),
+            ("18446744073709551615K", "size '18446744073709551615K' is out of range."),
+        ] {
+            assert_eq!(parse_byte_size(text, "size"), Err(error.to_string()));
+        }
     }
 }

@@ -1109,6 +1109,27 @@ pub fn create_private_file(target: &Path) -> Result<std::fs::File, PlatformError
     sys::create_private_file(target)
 }
 
+/// Opens the private file at `target` for locking, creating it empty first when
+/// there is none. Another cooperating process may create it at the same time.
+pub fn open_or_create_private_file(target: &Path) -> Result<std::fs::File, PlatformError> {
+    match create_private_file(target) {
+        Err(PlatformError::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            open_private_file_no_follow(target)
+        }
+        created => created,
+    }
+}
+
+/// Everything `source` holds, or `None` when that is more than `limit` bytes.
+pub fn read_capped(
+    source: impl Read,
+    limit: usize,
+) -> std::io::Result<Option<Zeroizing<Vec<u8>>>> {
+    let mut bytes = Zeroizing::new(Vec::new());
+    source.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    Ok((bytes.len() <= limit).then_some(bytes))
+}
+
 /// An advisory, interprocess exclusive lock for one configuration directory.
 /// The persistent lock file must never be renamed or unlinked: all cooperating
 /// processes must lock the same file for the full duration of their access.
@@ -1132,18 +1153,7 @@ impl ConfigDirectoryLock {
     pub fn try_acquire(config_dir: &Path) -> Result<Self, PlatformError> {
         if !config_dir.is_dir() { create_private_dir(config_dir)?; }
         let path = config_dir.join(".configuration.lock");
-        let file = match std::fs::symlink_metadata(&path) {
-            Ok(_) => open_private_file_no_follow(&path)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                match create_private_file(&path) {
-                    Ok(file) => file,
-                    // Another cooperating process may create it first.
-                    Err(PlatformError::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => open_private_file_no_follow(&path)?,
-                    Err(e) => return Err(e),
-                }
-            }
-            Err(e) => return Err(PlatformError::Io(e)),
-        };
+        let file = open_or_create_private_file(&path)?;
         file.try_lock().map_err(|error| PlatformError::Io(std::io::Error::other(
             format!("Cannot acquire configuration directory lock: {error}"))))?;
         let root = std::fs::canonicalize(config_dir).map_err(PlatformError::Io)?;

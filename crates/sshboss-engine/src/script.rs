@@ -513,6 +513,10 @@ impl ScriptInterpreter {
         )
     }
 
+    fn unknown_switch(&self, cmd: &str, switch: &str) -> String {
+        self.wrong_args(cmd, &self.trp("Unknown switch '{switch}'.", &[("switch", switch)]))
+    }
+
     fn remote_error(&self, operation: &str, path: &str, reason: &str) -> String {
         let op_tr = self.tr(operation);
         self.trp(
