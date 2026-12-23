@@ -18,10 +18,6 @@ const MAX_TARGET_BYTES: u64 = 16 * 1024;
 const MAX_TARGETS: usize = 64;
 const MAX_DIRECTORY_ENTRIES: usize = 1024;
 
-fn valid_identity(id: &str) -> bool {
-    id.len() == 64 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 fn index_lease(root: &Path) -> Result<UploadLease, String> {
     if !std::fs::symlink_metadata(root).map_err(|e| e.to_string())?.file_type().is_dir() {
         return Err("Upload recovery root must be a trusted private directory.".into());
@@ -49,7 +45,7 @@ fn target_ids(root: &Path) -> Result<BTreeSet<String>, String> {
         let extension = path.extension().and_then(|v| v.to_str()).unwrap_or("");
         if !matches!(extension, "target" | "upload") { continue; }
         let identity = path.file_stem().and_then(|v| v.to_str()).ok_or("Invalid upload recovery filename.")?;
-        if !valid_identity(identity) || !std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?.file_type().is_file() {
+        if !sshboss_crypto::digests::is_lower_hex(identity, 64) || !std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?.file_type().is_file() {
             return Err("Unsafe upload recovery index entry.".into());
         }
         if extension == "target" { targets.insert(identity.to_string()); }
@@ -65,7 +61,7 @@ fn target_ids(root: &Path) -> Result<BTreeSet<String>, String> {
 }
 
 fn read_target(root: &Path, identity: &str, vault: &dyn SecretVault) -> Result<UploadTarget, String> {
-    if !valid_identity(identity) {
+    if !sshboss_crypto::digests::is_lower_hex(identity, 64) {
         return Err("Upload recovery requires a valid identity.".into());
     }
     let file = sshboss_platform::open_private_file_no_follow(&root.join(format!("{identity}.target")))
@@ -226,7 +222,7 @@ mod tests {
 /// Remove only the small index entry after the capture retirement barrier.
 /// Tombstone and stable locks remain. A missing capture alone is not retirement.
 pub fn remove_retired_target(root: &Path, identity: &str, vault: &dyn SecretVault) -> Result<(), String> {
-    if !valid_identity(identity) { return Err("Invalid upload recovery identity.".into()); }
+    if !sshboss_crypto::digests::is_lower_hex(identity, 64) { return Err("Invalid upload recovery identity.".into()); }
     let _index = index_lease(root)?;
     let retired = root.join(format!("{identity}.retired"));
     let marker = sshboss_platform::open_private_file_no_follow(&retired).map_err(|e| e.to_string())?;

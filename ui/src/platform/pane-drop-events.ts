@@ -38,10 +38,7 @@ export function bindPaneDropEvents(
     }
   }
 
-  let bound = true;
   return () => {
-    if (!bound) return;
-    bound = false;
     for (const unbind of remove) unbind();
   };
 }

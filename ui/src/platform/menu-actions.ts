@@ -1,4 +1,5 @@
-/** Bind the menu-strip toggles without inline event attributes. */
+import { actionHandler, delegateEvent } from './delegated-events.js';
+
 export type MenuItemActionHandler = (trigger: HTMLElement, event: MouseEvent) => void;
 
 /** Delegate menu-item actions while keeping page commands out of event attributes. */
@@ -6,45 +7,18 @@ export function bindMenuItemActions(
   root: Document,
   handlers: Readonly<Record<string, MenuItemActionHandler>>,
 ): () => void {
-  const onClick = (event: MouseEvent): void => {
-    const target = event.target as Element | null;
-    if (!target || typeof target.closest !== 'function') return;
-    const trigger = target.closest<HTMLElement>('[data-menu-action]');
-    if (!trigger || !root.documentElement.contains(trigger)) return;
-    const action = trigger.getAttribute('data-menu-action');
-    if (!action || !Object.prototype.hasOwnProperty.call(handlers, action)) return;
-    const handler = handlers[action];
-    if (typeof handler !== 'function') return;
-    handler(trigger, event);
-  };
-
-  root.addEventListener('click', onClick);
-  let bound = true;
-  return () => {
-    if (!bound) return;
-    bound = false;
-    root.removeEventListener('click', onClick);
-  };
+  return delegateEvent(root, 'click', '[data-menu-action]', (trigger, event) => {
+    actionHandler(trigger, 'data-menu-action', handlers)?.(trigger, event);
+  });
 }
 
+/** Bind the menu-strip toggles without inline event attributes. */
 export function bindMenuToggleActions(
   root: Document,
   toggle: (menuId: string, trigger: HTMLElement) => void,
 ): () => void {
-  const onClick = (event: Event): void => {
-    const target = event.target as Element | null;
-    if (!target || typeof target.closest !== 'function') return;
-    const trigger = target.closest<HTMLElement>('[data-toggle-menu]');
-    if (!trigger || !root.documentElement.contains(trigger)) return;
+  return delegateEvent(root, 'click', '[data-toggle-menu]', trigger => {
     const menuId = trigger.dataset.toggleMenu;
     if (menuId) toggle(menuId, trigger);
-  };
-
-  root.addEventListener('click', onClick);
-  let bound = true;
-  return () => {
-    if (!bound) return;
-    bound = false;
-    root.removeEventListener('click', onClick);
-  };
+  });
 }

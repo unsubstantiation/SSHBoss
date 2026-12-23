@@ -54,10 +54,6 @@ pub fn send_unauthenticated_probe(port: u16, request: &[u8]) -> Result<(), Strin
     )
 }
 
-fn is_valid_64_hex(token: &str) -> bool {
-    token.len() == 64 && token.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
 pub fn audit_gui_listeners_with<E: WindowsAuditEnv>(
     pid: u32,
     config_dir: &Path,
@@ -87,7 +83,7 @@ pub fn audit_gui_listeners_with<E: WindowsAuditEnv>(
     let fields: Vec<&str> = content.split_whitespace().collect();
     if fields.len() != 2
         || !fields[0].starts_with("127.0.0.1:")
-        || !is_valid_64_hex(fields[1])
+        || !crate::is_lower_hex(fields[1], 64)
     {
         return Err(format!("Unexpected activation record contents: {content}"));
     }

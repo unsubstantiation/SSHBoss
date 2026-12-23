@@ -331,7 +331,7 @@ impl SyncState {
             if fields.len() != 4 || fields[0].is_empty() {
                 return Err("Invalid synchronization state: malformed record".into());
             }
-            let rel = unescape_state_value(fields[0]);
+            let rel = crate::session_store::unescape_ini_value(fields[0]);
             let invalid = || "Invalid synchronization state: malformed number".to_string();
             let local_time = fields[1].parse::<u64>().map_err(|_| invalid())?;
             let remote_time = fields[2].parse::<u64>().map_err(|_| invalid())?;
@@ -365,25 +365,6 @@ impl SyncState {
         }
         out
     }
-}
-
-fn unescape_state_value(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            match chars.next() {
-                Some('n') => out.push('\n'),
-                Some('r') => out.push('\r'),
-                Some('t') => out.push('\t'),
-                Some(other) => out.push(other),
-                None => out.push('\\'),
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 #[derive(Debug, Clone)]

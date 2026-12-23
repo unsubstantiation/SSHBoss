@@ -6,6 +6,7 @@
  * TypeScript bundle (`SSHBossCore`).
  */
 
+import { delegateEvent } from '../platform/delegated-events.js';
 import { hostDocument } from '../platform/host-deps.js';
 import { activateTabPane, escapeHtml } from '../platform/html.js';
 import { readFileAsText } from '../platform/files.js';
@@ -37,21 +38,7 @@ export function bindSiteTunnelCredentialInputs(
   root: Document,
   onCredentialInput: () => void,
 ): () => void {
-  const onInput = (event: Event): void => {
-    const target = event.target as Element | null;
-    if (!target || typeof target.closest !== 'function') return;
-    const input = target.closest<HTMLElement>('[data-site-tunnel-credential]');
-    if (!input || !root.documentElement.contains(input)) return;
-    onCredentialInput();
-  };
-
-  root.addEventListener('input', onInput);
-  let bound = true;
-  return () => {
-    if (!bound) return;
-    bound = false;
-    root.removeEventListener('input', onInput);
-  };
+  return delegateEvent(root, 'input', '[data-site-tunnel-credential]', () => onCredentialInput());
 }
 
 export interface SiteRecord {

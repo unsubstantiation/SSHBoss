@@ -933,7 +933,7 @@ pub fn select_backup_contents(
         let source = full.categories.get("ssh_keys").ok_or("SSH keys are unavailable")?;
         let mut seen = BTreeSet::new();
         for id in ssh_keys {
-            if !crate::vault_keys::valid_id(id) || id != &id.to_ascii_lowercase() || !seen.insert(id) {
+            if !sshboss_crypto::digests::is_lower_hex(id, 32) || !seen.insert(id) {
                 return Err("Invalid or duplicate selected SSH key.".into());
             }
             let value = source.get(id).ok_or("A selected SSH key no longer exists.")?;
@@ -1145,7 +1145,7 @@ pub fn validate_resolved_material_references(snapshot: &Snapshot) -> Result<(), 
     let keys = snapshot.get("ssh_keys");
     let public = snapshot.get("public_keys");
     let tls = snapshot.get("tls_material");
-    let valid_id = |id: &str| crate::vault_keys::valid_id(id) && id == id.to_ascii_lowercase();
+    let valid_id = |id: &str| sshboss_crypto::digests::is_lower_hex(id, 32);
     if let Some(keys) = keys {
         for (id, value) in keys {
             if !valid_id(id) { return Err("Invalid resolved SSH key identity.".into()); }

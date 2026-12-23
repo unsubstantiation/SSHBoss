@@ -127,10 +127,7 @@ export async function readFileTextWithBom(
   file: Blob,
   errorMessage = 'The file could not be read.',
 ): Promise<string> {
-  const source = file as Blob & {
-    arrayBuffer?: () => Promise<ArrayBuffer>;
-    text?: () => Promise<string>;
-  };
+  const source = file as Blob & { arrayBuffer?: () => Promise<ArrayBuffer> };
   if (typeof source.arrayBuffer === 'function') {
     const buf = await source.arrayBuffer();
     const bytes = new Uint8Array(buf);
@@ -151,15 +148,7 @@ export async function readFileTextWithBom(
       return utf8;
     }
   }
-  if (typeof source.text === 'function') {
-    return await source.text();
-  }
-  return await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.addEventListener('load', () => resolve(String(reader.result || '')), { once: true });
-    reader.addEventListener('error', () => reject(reader.error || new Error(errorMessage)), { once: true });
-    reader.readAsText(file);
-  });
+  return await readFileAsText(file, errorMessage);
 }
 
 /**

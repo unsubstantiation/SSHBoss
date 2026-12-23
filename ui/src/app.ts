@@ -590,7 +590,7 @@ async function pinHostKey() {
 }
 
 async function selectTab(id: any) {
-  ++localListingGeneration; ++remoteListingGeneration;
+  ++paneListings.local.generation; ++paneListings.remote.generation;
   state.local.selection.clear(); state.remote.selection.clear();
   state.local.entries = []; state.remote.entries = [];
   renderPane('local'); renderPane('remote');
@@ -758,43 +758,63 @@ function listingEntries(value: any): any[] {
     : [];
 }
 
-let localListingGeneration = 0;
-let remoteListingGeneration = 0;
-let localListingQueue = Promise.resolve();
-let remoteListingQueue = Promise.resolve();
+type PaneSide = 'local' | 'remote';
 
-async function loadLocal(path: any, options: Record<string, any> = {}): Promise<any> {
+/* Each pane asks for one listing at a time, and an answer that a newer request
+ * or another tab overtook is dropped. */
+const paneListings: Record<PaneSide, { generation: number; queue: Promise<void> }> = {
+  local: { generation: 0, queue: Promise.resolve() },
+  remote: { generation: 0, queue: Promise.resolve() },
+};
+
+async function loadPaneListing(side: PaneSide, path: any, options: Record<string, any>): Promise<any> {
+  const pane = state[side];
+  const listing = paneListings[side];
   const preserveSelection = options.preserveSelection === true;
-  const generation = ++localListingGeneration;
+  const generation = ++listing.generation;
+  const tab = activeTab();
   const requestedTab = tabId();
-  const previousEntries = state.local.entries;
+  const previousEntries = pane.entries;
   if (!preserveSelection) {
-    state.local.selection.clear();
-    state.local.entries = [];
-    renderPane('local');
+    pane.selection.clear();
+    pane.entries = [];
+    renderPane(side);
+  }
+  if (side === 'remote' && (!tab || !tab.connected)) {
+    pane.entries = [];
+    renderPane(side);
+    return false;
   }
   const query = path ? '?path=' + encodePath(path) : '';
-  const request = () => apiGet('/api/local/list' + query + (query ? '&' : '?') + 'tab=' + requestedTab);
-  const pending = localListingQueue.then(request, request);
-  localListingQueue = pending.then(() => {}, () => {});
+  const request = () => apiGet('/api/' + side + '/list' + query + (query ? '&' : '?') + 'tab=' + requestedTab);
+  const pending = listing.queue.then(request, request);
+  listing.queue = pending.then(() => {}, () => {});
   const data = await pending;
-  if (generation !== localListingGeneration || requestedTab !== tabId()) return false;
+  if (generation !== listing.generation || requestedTab !== tabId()) return false;
   if (!data || !data.success) {
-    state.local.entries = previousEntries;
-    void refreshPaneFilter('local');
-    renderPane('local');
+    pane.entries = previousEntries;
+    void refreshPaneFilter(side);
+    renderPane(side);
     if (data && data.error) toast(errorMessage(data.error, t('Cannot read the directory.')), true);
     return false;
   }
-  state.local.path = data.path;
-  state.local.entries = listingEntries(data.entries);
-  void refreshPaneFilter('local');
-  if (preserveSelection && !state.local.filter) pruneInvisibleSelection('local');
-  else if (!preserveSelection) state.local.selection.clear();
-  $('localPathInput').value = data.path;
-  syncLocalRootSelect(data.path);
-  renderPane('local');
+  pane.path = data.path;
+  pane.entries = listingEntries(data.entries);
+  void refreshPaneFilter(side);
+  if (preserveSelection && !pane.filter) pruneInvisibleSelection(side);
+  else if (!preserveSelection) pane.selection.clear();
+  $(side + 'PathInput').value = data.path;
+  if (side === 'local') syncLocalRootSelect(data.path);
+  renderPane(side);
   return true;
+}
+
+function loadLocal(path: any, options: Record<string, any> = {}): Promise<any> {
+  return loadPaneListing('local', path, options);
+}
+
+function loadRemote(path: any, options: Record<string, any> = {}): Promise<any> {
+  return loadPaneListing('remote', path, options);
 }
 
 /* The local root switcher. Desktop builds list `/` and the home folder,
@@ -1051,45 +1071,6 @@ function populateMobileFileActions() {
 /* Terminal bytes for the shell's key row. The row is usable before a
  * terminal exists (the Android keyboard can open on the terminal panel), so
  * this reports the missing session instead of throwing into the key handler. */
-
-async function loadRemote(path: any, options: Record<string, any> = {}): Promise<any> {
-  const preserveSelection = options.preserveSelection === true;
-  const generation = ++remoteListingGeneration;
-  const tab = activeTab();
-  const requestedTab = tabId();
-  const previousEntries = state.remote.entries;
-  if (!preserveSelection) {
-    state.remote.selection.clear();
-    state.remote.entries = [];
-    renderPane('remote');
-  }
-  if (!tab || !tab.connected) {
-    state.remote.entries = [];
-    renderPane('remote');
-    return false;
-  }
-  const query = path ? '?path=' + encodePath(path) : '';
-  const request = () => apiGet('/api/remote/list' + query + (query ? '&' : '?') + 'tab=' + requestedTab);
-  const pending = remoteListingQueue.then(request, request);
-  remoteListingQueue = pending.then(() => {}, () => {});
-  const data = await pending;
-  if (generation !== remoteListingGeneration || requestedTab !== tabId()) return false;
-  if (!data || !data.success) {
-    state.remote.entries = previousEntries;
-    void refreshPaneFilter('remote');
-    renderPane('remote');
-    if (data && data.error) toast(errorMessage(data.error, t('Cannot read the directory.')), true);
-    return false;
-  }
-  state.remote.path = data.path;
-  state.remote.entries = listingEntries(data.entries);
-  void refreshPaneFilter('remote');
-  if (preserveSelection && !state.remote.filter) pruneInvisibleSelection('remote');
-  else if (!preserveSelection) state.remote.selection.clear();
-  $('remotePathInput').value = data.path;
-  renderPane('remote');
-  return true;
-}
 
 function entrySortTime(entry: any) {
   return SSHBossCore.entrySortTime(entry);
@@ -3119,7 +3100,7 @@ async function refreshTransferDestination(side: any, tab: any, destination: any)
   const parent = localPaths ? localParentPath(destination) : parentPath(destination);
   // Let any navigation already in progress finish before deciding whether
   // this is still the directory on screen; never navigate back to an old one.
-  const pending = side === 'local' ? localListingQueue : remoteListingQueue;
+  const pending = paneListings[side === 'local' ? 'local' : 'remote'].queue;
   await pending;
   const currentTab = activeTab();
   if (tabId() !== tab.id || (side === 'remote' && !(currentTab && currentTab.connected)) ||
@@ -4247,6 +4228,21 @@ function focusActiveTerminal() {
   }
 }
 
+function terminalHelpOpen(): boolean {
+  const modal = $('terminalHelpModal');
+  return Boolean(modal && modal.classList.contains('open'));
+}
+
+/* The help dialog takes every key while it is open; Escape closes it. */
+function terminalHelpTookKey(event: KeyboardEvent): boolean {
+  if (!terminalHelpOpen()) return false;
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    closeTerminalHelp();
+  }
+  return true;
+}
+
 function closeTerminalHelp() {
   const modal = $('terminalHelpModal');
   if (modal) modal.classList.remove('open');
@@ -4347,13 +4343,7 @@ function closeTerminal() {
  * document and its own listener; this one only exists for the modal. */
 document.addEventListener('keydown', event => {
   if ((document.body && document.body.classList.contains('terminal-only')) || terminalWindowId()) return;
-  if ($('terminalHelpModal') && $('terminalHelpModal').classList.contains('open')) {
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      closeTerminalHelp();
-    }
-    return;
-  }
+  if (terminalHelpTookKey(event)) return;
   if (!embeddedTerminal || !embeddedTerminal.view || event.defaultPrevented) return;
   if (!$('terminalModal') || !$('terminalModal').classList.contains('open')) return;
   if (event.target && (event.target as any)?.closest && (event.target as any)?.closest('.modal-header, .modal-footer, #terminalSelectionBar') &&
@@ -4374,7 +4364,7 @@ document.addEventListener('keydown', event => {
 });
 document.addEventListener('paste', event => {
   if ((document.body && document.body.classList.contains('terminal-only')) || terminalWindowId()) return;
-  if ($('terminalHelpModal') && $('terminalHelpModal').classList.contains('open')) return;
+  if (terminalHelpOpen()) return;
   if (!embeddedTerminal || !embeddedTerminal.view || event.defaultPrevented) return;
   if (!$('terminalModal') || !$('terminalModal').classList.contains('open')) return;
   if (event.target && (event.target as any)?.classList && (event.target as any)?.classList.contains('terminal-input')) return;
@@ -4607,7 +4597,7 @@ function isTerminalCapturingKeys() {
     terminalWindowId() ||
     embeddedTerminal ||
     ($('terminalModal') && $('terminalModal').classList.contains('open')) ||
-    ($('terminalHelpModal') && $('terminalHelpModal').classList.contains('open'))
+    terminalHelpOpen()
   );
 }
 
@@ -4628,7 +4618,7 @@ document.addEventListener('keydown', async (event) => {
     if ($('actionCenterModal').classList.contains('open')) { event.preventDefault(); closeActionCenter(); return; }
     if ($('editorEncodingRetryModal').classList.contains('open')) { cancelEditorEncodingRetry(); return; }
     if ($('hostKeyModal').classList.contains('open')) { await cancelHostKey(); return; }
-    if ($('terminalHelpModal') && $('terminalHelpModal').classList.contains('open')) { closeTerminalHelp(); return; }
+    if (terminalHelpOpen()) { closeTerminalHelp(); return; }
     if ($('terminalModal').classList.contains('open')) { if (!embeddedTerminal) closeTerminal(); return; }
     if ($('moshSetupModal') && $('moshSetupModal').classList.contains('open')) { closeModal('moshSetupModal'); return; }
     if ($('serverMonitorModal').classList.contains('open')) { closeServerMonitor(); return; }
@@ -5132,13 +5122,7 @@ function bootTerminalWindow(terminal: any) {
   help.addEventListener('click', () => { help.blur(); showTerminalCopyHelp(); });
   document.addEventListener('keydown', event => {
     if (event.defaultPrevented) return;
-    if ($('terminalHelpModal') && $('terminalHelpModal').classList.contains('open')) {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        closeTerminalHelp();
-      }
-      return;
-    }
+    if (terminalHelpTookKey(event)) return;
     if (event.target && (event.target as any)?.closest && (event.target as any)?.closest('.terminal-window-toolbar') &&
         ['Enter', ' ', 'Tab'].includes(event.key)) return;
     const key = typeof event.key === 'string' ? event.key.toLowerCase() : '';
@@ -5157,7 +5141,7 @@ function bootTerminalWindow(terminal: any) {
     view.handleKey(event);
   });
   document.addEventListener('paste', event => {
-    if (event.defaultPrevented || ($('terminalHelpModal') && $('terminalHelpModal').classList.contains('open'))) return;
+    if (event.defaultPrevented || terminalHelpOpen()) return;
     const text = event.clipboardData ? event.clipboardData.getData('text') : '';
     if (!text) return;
     event.preventDefault();

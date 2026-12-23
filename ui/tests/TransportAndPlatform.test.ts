@@ -1367,7 +1367,6 @@ test('the shared page has no static inline event attributes and registers every 
     'Remote Desktop host and port inputs are not encoded as inline handlers');
   const remoteDesktopSource = fs.readFileSync(path.join(repoRoot, 'ui', 'src', 'components', 'remote-desktop-ui.ts'), 'utf8');
   assert.match(remoteDesktopSource, /export function bindRemoteDesktopSelectionInputs/);
-  assert.match(remoteDesktopSource, /addEventListener\('input', onInput\)/);
   assert.match(remoteDesktopSource, /export function bindRemoteDesktopChangeActions/);
   assert.match(appTs, /bindRemoteDesktopChangeActions\(\)/,
     'Remote Desktop tab, kind, and XFCE changes use typed listeners');
@@ -1385,7 +1384,6 @@ test('the shared page has no static inline event attributes and registers every 
     'no static inline input handlers remain');
   const inputActionSource = fs.readFileSync(path.join(repoRoot, 'ui', 'src', 'platform', 'input-action-events.ts'), 'utf8');
   assert.match(inputActionSource, /export function bindInputActionEvents/);
-  assert.match(inputActionSource, /root\.addEventListener\('input', onInput\)/);
   assert.match(appTs, /bindSharedChangeActions\(\)/,
     'shared page change actions bind through the typed event module');
   assert.match(appTs, /bindCommanderShellActions\(\)/,
@@ -1414,7 +1412,6 @@ test('the shared page has no static inline event attributes and registers every 
     'no static inline change handlers remain');
   const changeActionSource = fs.readFileSync(path.join(repoRoot, 'ui', 'src', 'platform', 'change-action-events.ts'), 'utf8');
   assert.match(changeActionSource, /export function bindChangeActionEvents/);
-  assert.match(changeActionSource, /root\.addEventListener\('change', onChange\)/);
   assert.equal(doc.querySelectorAll('[onkeydown]').length, 0,
     'no static keydown handlers remain inline');
   assert.doesNotMatch(html, /onchange="markDirty\(\)"/,

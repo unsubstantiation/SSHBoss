@@ -37,10 +37,7 @@ export function bindPaneSortEvents(
 
   root.addEventListener('click', onClick);
   root.addEventListener('keydown', onKeyDown);
-  let bound = true;
   return () => {
-    if (!bound) return;
-    bound = false;
     root.removeEventListener('click', onClick);
     root.removeEventListener('keydown', onKeyDown);
   };

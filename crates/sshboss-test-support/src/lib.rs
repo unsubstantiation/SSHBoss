@@ -1537,6 +1537,34 @@ pub(crate) fn sftp_status_packet(req_id: u32, code: u32, msg: &str) -> Vec<u8> {
     w.into_framed_packet(SSH_FXP_STATUS, Some(req_id))
 }
 
+/// Reads one length-prefixed SFTP packet; `None` when the client is done.
+async fn read_sftp_packet(stream: &mut ChannelStream<Msg>) -> std::io::Result<Option<Vec<u8>>> {
+    let mut len = [0u8; 4];
+    if stream.read_exact(&mut len).await.is_err() {
+        return Ok(None);
+    }
+    let mut packet = vec![0u8; u32::from_be_bytes(len) as usize];
+    stream.read_exact(&mut packet).await?;
+    Ok((!packet.is_empty()).then_some(packet))
+}
+
+/// The answer to `SSH_FXP_INIT`: version 3 with the extensions a server offers.
+fn sftp_version_reply(copy_data: bool, check_file_name: bool) -> Vec<u8> {
+    let mut w = SftpPacketWriter::new();
+    w.push_u32(3);
+    w.push_str("posix-rename@openssh.com");
+    w.push_str("1");
+    if copy_data {
+        w.push_str("copy-data");
+        w.push_str("1");
+    }
+    if check_file_name {
+        w.push_str("check-file-name");
+        w.push_str("sha256,sha512,sha1,md5");
+    }
+    w.into_framed_packet(SSH_FXP_VERSION, None)
+}
+
 async fn serve_mock_sftp(
     mut stream: ChannelStream<Msg>,
     fs: Arc<Mutex<MemFs>>,
@@ -1547,26 +1575,14 @@ async fn serve_mock_sftp(
     let mut next_h = 1u64;
 
     loop {
-        let mut len_b = [0u8; 4];
-        if stream.read_exact(&mut len_b).await.is_err() {
+        let Some(pkt) = read_sftp_packet(&mut stream).await? else {
             return Ok(());
-        }
-        let len = u32::from_be_bytes(len_b) as usize;
-        let mut pkt = vec![0u8; len];
-        stream.read_exact(&mut pkt).await?;
+        };
         let ptype = pkt[0];
         let body = &pkt[1..];
 
         if ptype == SSH_FXP_INIT {
-            let mut w = SftpPacketWriter::new();
-            w.push_u32(3);
-            w.push_str("posix-rename@openssh.com");
-            w.push_str("1");
-            if copy_data {
-                w.push_str("copy-data");
-                w.push_str("1");
-            }
-            let reply = w.into_framed_packet(SSH_FXP_VERSION, None);
+            let reply = sftp_version_reply(copy_data, false);
             stream.write_all(&reply).await?;
             stream.flush().await?;
             continue;

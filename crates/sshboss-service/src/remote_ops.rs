@@ -507,19 +507,13 @@ impl CommanderService {
         ApiReply { status: 200, payload: json!({"success": true}) }
     }
 
-    pub(crate) async fn rename_remote_async(&self, body: Value) -> ApiReply {
-        let tab = match self.connected_tab(&body) { Ok(tab) => tab, Err(reply) => return reply };
-        if tab.is_local { return self.other_pane_rename(&tab, body); }
-        let session = match tab.remote { Some(session) => session, None => return api_error(400, "Not connected") };
-        if !session.scheme().is_webdav() {
-            return api_error(501, "Safe remote renaming is currently supported only for WebDAV resources.");
-        }
-        let valid_name = |name: &str| valid_safe_remote_name(name);
+    /// Rename on a WebDAV server, bound to the ETag the item has now.
+    async fn rename_dav_item(&self, tab_name: &str, remote_dir: &str, session: &Arc<dyn sshboss_proto::RemoteSession>, body: &Value) -> ApiReply {
         let old = body.get("old_name").and_then(Value::as_str).unwrap_or("");
         let new = body.get("new_name").and_then(Value::as_str).unwrap_or("");
-        if !valid_name(old) || !valid_name(new) || old == new { return api_error(400, "Select two different single file names."); }
-        let from = join_remote_path(&tab.remote_dir, old);
-        let to = join_remote_path(&tab.remote_dir, new);
+        if !valid_safe_remote_name(old) || !valid_safe_remote_name(new) || old == new { return api_error(400, "Select two different single file names."); }
+        let from = join_remote_path(remote_dir, old);
+        let to = join_remote_path(remote_dir, new);
         let (tag, is_dir) = match session.dav_stat_with_etag(&from).await {
             Ok((Some(entry), Some(tag))) if !entry.is_symlink && sshboss_proto::valid_strong_etag(&tag) => (tag, entry.is_dir),
             Ok(_) => return api_error(400, "WebDAV rename requires an existing resource and a strong source ETag."),
@@ -530,14 +524,14 @@ impl CommanderService {
         }
         match session.dav_move_if_match(&from, &to, &tag, is_dir).await {
             Ok(()) => {
-                self.record_gui_xml_action(&tab.name, |logger| {
+                self.record_gui_xml_action(tab_name, |logger| {
                     logger.record_mv_or_cp(false, &from, &to, Ok(()));
                 });
                 ApiReply { status: 200, payload: json!({"success": true}) }
             }
             Err(error) => {
                 let msg = error.to_string();
-                self.record_gui_xml_action(&tab.name, |logger| {
+                self.record_gui_xml_action(tab_name, |logger| {
                     logger.record_mv_or_cp(false, &from, &to, Err(&msg));
                 });
                 api_error(400, msg)
@@ -1741,7 +1735,7 @@ impl CommanderService {
         if tab.is_local { return self.other_pane_rename(&tab, body); }
         let session = match tab.remote { Some(session) => session, None => return api_error(400, "Not connected") };
         if session.scheme().is_webdav() {
-            return self.rename_remote_async(body).await;
+            return self.rename_dav_item(&tab.name, &tab.remote_dir, &session, &body).await;
         }
         let old = match ops::validate_leaf_name(body.get("old_name").and_then(Value::as_str).unwrap_or("")) {
             Ok(name) => name, Err(error) => return api_error(400, error),

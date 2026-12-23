@@ -164,6 +164,20 @@ pub struct SshConnectConfig {
     pub connect_timeout: Duration,
 }
 
+impl SshConnectConfig {
+    /// The settings for a later connection to a server that has already been
+    /// accepted: only the key it presented is trusted, without asking again.
+    pub(crate) fn pinned_to(&self, fingerprint: &str) -> Self {
+        Self {
+            host_key_decision: None,
+            event_logger: None,
+            danger_accept_any_host_key: false,
+            pinned_host_key: Some(fingerprint.to_string()),
+            ..self.clone()
+        }
+    }
+}
+
 impl Default for SshConnectConfig {
     fn default() -> Self {
         Self {

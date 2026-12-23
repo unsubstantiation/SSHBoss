@@ -1408,6 +1408,7 @@
     "Run this command on {count} item(s) of the {side} panel?\n\n{command}\n\n{names}": "Diesen Befehl auf {count} Eintrag(e) der {side} Seite ausführen?\n\n{command}\n\n{names}",
     "Running": "Wird ausgeführt",
     "Running the command once on the remote server…": "Befehl wird einmal auf dem Remote-Server ausgeführt…",
+    "Running…": "Wird ausgeführt…",
     "Runs on the server through SSH with sudo when needed. Review the script before running it; available packages and supported distributions vary by service.": "Wird über SSH auf dem Server ausgeführt, bei Bedarf mit sudo. Prüfen Sie das Skript vor der Ausführung; verfügbare Pakete und unterstützte Distributionen hängen vom Dienst ab.",
     "Runs on the server through SSH with sudo when needed. Review the script before running it; only configured system repositories are used.": "Wird auf dem Server per SSH und bei Bedarf mit sudo ausgeführt. Prüfen Sie das Skript vor dem Ausführen; es werden ausschließlich konfigurierte Systempaketquellen verwendet.",
     "S3": "S3",
