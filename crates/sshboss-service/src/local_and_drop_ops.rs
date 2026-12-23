@@ -1126,7 +1126,6 @@ impl CommanderService {
             "resumesupport": resume_support,
             "permissions": permissions,
             "eol": eol,
-            "filemask": (!p.mask.is_empty()).then(|| p.mask.clone()),
             "host": p.host,
             "username": p.username,
             "remote_dir": p.remote_directory,

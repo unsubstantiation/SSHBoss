@@ -1270,9 +1270,10 @@ mod tests {
         let path = dir.join("vault.dat");
         let container = crate::container_file::ContainerFile::try_acquire(&path).unwrap();
         container.create("test password", b"first").unwrap();
+        let (mut session, _) = container.unlock("test password").ok().unwrap();
         for expected in [b"first".as_slice(), b"second".as_slice()] {
-            if expected == b"second" { container.save("test password", expected).unwrap(); }
-            assert_eq!(container.open("test password").unwrap().as_slice(), expected);
+            if expected == b"second" { session.save(expected).unwrap(); }
+            assert_eq!(session.open().unwrap().as_slice(), expected);
             let (count, kind, flags, mask) = dacl_summary(&path).unwrap();
             assert_eq!(count, 1, "no inherited or additional ACEs");
             assert_eq!(kind, ACCESS_ALLOWED_ACE_TYPE);
@@ -1283,7 +1284,7 @@ mod tests {
             assert!(owner_rights, "the sole ACE must be the owner-rights SID");
             assert_eq!(container_acl_details(&dir).0, parent_before, "parent DACL must not change");
         }
-        drop(container);
+        drop(session);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

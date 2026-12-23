@@ -44,7 +44,7 @@ export default async function runSuite(ctx: ClientHarness) {
     // 2. Transfer presets load, apply, save and delete.
     responses['/api/presets'] = {
       success: true,
-      presets: [{ name: 'TextLogs', transfer: 'ascii', filemask: '*.log', speed: 256, preserve_time: true, newer_only: true }]
+      presets: [{ name: 'TextLogs', transfer: 'ascii', mask: '*.log', speed: 256, preserve_time: true, newer_only: true }]
     };
     responses['/api/presets/save'] = { success: true, preset: { name: 'TextLogs' } };
     responses['/api/presets/delete'] = { success: true };
@@ -1140,7 +1140,7 @@ export default async function runSuite(ctx: ClientHarness) {
         resumesupport: '256',
         permissions: '644',
         eol: 'crlf',
-        filemask: '*.html;*.css',
+        mask: '*.html;*.css',
         host: '*.prod.example.com',
         username: 'deploy',
         remote_dir: '/var/www/*',

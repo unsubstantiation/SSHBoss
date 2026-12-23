@@ -1506,7 +1506,7 @@ export default async function runSuite(ctx: ClientHarness) {
           speed: 384,
           permissions: '0644',
           eol: 'lf',
-          filemask: '*.txt',
+          mask: '*.txt',
           host: '127.0.0.1',
           username: 'user',
           remote_dir: '/tmp/*',

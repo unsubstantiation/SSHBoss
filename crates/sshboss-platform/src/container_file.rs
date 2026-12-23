@@ -108,11 +108,6 @@ impl ContainerFile {
         Ok(bytes)
     }
 
-    /// Read and authenticate an existing file, with a hard limit before decryption.
-    pub fn open(&self, password: &str) -> Result<Zeroizing<Vec<u8>>, PlatformError> {
-        container_cipher::open(&self.read_envelope()?, password)
-    }
-
     /// Authenticate once, retaining only the derived key and file lock.
     /// Consuming the guard on error releases the lock; no password is retained.
     pub fn unlock(self, password: &str) -> Result<(UnlockedContainer, Zeroizing<Vec<u8>>), PlatformError> {
@@ -124,14 +119,6 @@ impl ContainerFile {
     pub fn create(&self, password: &str, value: &[u8]) -> Result<(), PlatformError> {
         let encrypted = container_cipher::seal(value, password)?;
         self.publish(&encrypted, false)
-    }
-
-    /// Authenticate the existing container before replacing it; a wrong password
-    /// or damaged file cannot be silently overwritten by this operation.
-    pub fn save(&self, password: &str, value: &[u8]) -> Result<(), PlatformError> {
-        let _existing = self.open(password)?;
-        let encrypted = container_cipher::seal(value, password)?;
-        self.publish(&encrypted, true)
     }
 
     fn publish(&self, encrypted: &[u8], replace: bool) -> Result<(), PlatformError> {
@@ -292,15 +279,16 @@ impl UnlockedContainer {
         Ok(())
     }
 
-    /// Erase the key but retain the stable file lock for a later unlock.
-    pub fn lock(self) -> ContainerFile {
-        self.file
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The plaintext at `path`, opened as a new process would.
+    fn contents(path: &Path, password: &str) -> Result<Zeroizing<Vec<u8>>, PlatformError> {
+        ContainerFile::try_acquire(path)?.unlock(password).map(|(_, plaintext)| plaintext)
+    }
 
     #[test]
     fn publication_failure_preserves_error_and_reports_retained_ciphertext() {
@@ -336,9 +324,7 @@ mod tests {
             Err(PlatformError::Io(std::io::Error::other("injected after publication")))
         }).is_err());
         drop(session);
-        let file = ContainerFile::try_acquire(&path).unwrap();
-        assert_eq!(file.open("test password").unwrap().as_slice(), b"new complete snapshot");
-        drop(file);
+        assert_eq!(contents(&path, "test password").unwrap().as_slice(), b"new complete snapshot");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -355,10 +341,9 @@ mod tests {
         }).unwrap_err();
         assert!(uncertain);
         drop(session);
-        let reopened = ContainerFile::try_acquire(&dir.join("sshboss.dat")).unwrap();
-        assert!(reopened.open("old password").is_err());
-        assert_eq!(reopened.open("new password").unwrap().as_slice(), b"secret");
-        drop(reopened);
+        let path = dir.join("sshboss.dat");
+        assert!(contents(&path, "old password").is_err());
+        assert_eq!(contents(&path, "new password").unwrap().as_slice(), b"secret");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -379,10 +364,8 @@ mod tests {
         assert_eq!(session.open().unwrap().as_slice(), b"secret");
         session.save(b"updated").unwrap();
         drop(session);
-        let file = ContainerFile::try_acquire(&path).unwrap();
-        assert!(file.open("old password").is_err());
-        assert_eq!(file.open("new password").unwrap().as_slice(), b"updated");
-        drop(file);
+        assert!(contents(&path, "old password").is_err());
+        assert_eq!(contents(&path, "new password").unwrap().as_slice(), b"updated");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -408,12 +391,9 @@ mod tests {
         assert!(session.open().is_err());
         assert!(session.save(b"must not replace").is_err());
         assert_eq!(std::fs::read(&path).unwrap(), swapped);
-        let locked = session.lock();
-        assert!(locked.open("wrong password").is_err());
-        drop(locked);
-        let (reopened, value) = ContainerFile::try_acquire(&path).unwrap().unlock("test password").ok().unwrap();
-        assert_eq!(value.as_slice(), b"foreign");
-        drop(reopened);
+        drop(session);
+        assert!(contents(&path, "wrong password").is_err());
+        assert_eq!(contents(&path, "test password").unwrap().as_slice(), b"foreign");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -456,17 +436,17 @@ mod tests {
         let before = std::fs::read(&path).unwrap();
         assert!(!before.windows(6).any(|w| w == b"secret"));
         assert!(container.create("test password", b"replacement").is_err());
-        assert!(container.save("wrong password", b"replacement").is_err());
+        assert!(container.unlock("wrong password").is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
-        container.save("test password", b"updated").unwrap();
-        assert_eq!(container.open("test password").unwrap().as_slice(), b"updated");
+        let (mut session, _) = ContainerFile::try_acquire(&path).unwrap().unlock("test password").ok().unwrap();
+        session.save(b"updated").unwrap();
         #[cfg(unix)] {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o755);
             assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         }
-        drop(container);
-        assert_eq!(ContainerFile::try_acquire(&path).unwrap().open("test password").unwrap().as_slice(), b"updated");
+        drop(session);
+        assert_eq!(contents(&path, "test password").unwrap().as_slice(), b"updated");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -527,16 +507,16 @@ mod tests {
         let container = ContainerFile::try_acquire(&path).unwrap();
         container.create("test password", b"original").unwrap();
         let before = std::fs::read(&path).unwrap();
-        match std::fs::hard_link(&path, dir.join("alias")) {
+        let linked = std::fs::hard_link(&path, dir.join("alias"));
+        let opened = container.unlock("test password").map(drop);
+        match linked {
             Ok(()) => {
-                assert!(container.open("test password").is_err());
-                assert!(container.save("test password", b"modified").is_err());
+                assert!(opened.is_err());
                 assert_eq!(std::fs::read(&path).unwrap(), before);
             }
             Err(e) if matches!(e.kind(), std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied) => {},
             Err(e) => panic!("hard link creation failed: {e}"),
         }
-        drop(container);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -602,9 +582,7 @@ mod tests {
         file.sync_all().unwrap();
         drop(file); // Simulate termination before atomic publication.
         drop(container);
-        let reopened = ContainerFile::try_acquire(&path).unwrap();
-        assert_eq!(reopened.open("test password").unwrap().as_slice(), b"original");
-        drop(reopened);
+        assert_eq!(contents(&path, "test password").unwrap().as_slice(), b"original");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -618,9 +596,8 @@ mod tests {
         let mut damaged = std::fs::read(&path).unwrap();
         *damaged.last_mut().unwrap() ^= 1;
         std::fs::write(&path, &damaged).unwrap();
-        assert!(container.save("test password", b"replacement").is_err());
+        assert!(container.unlock("test password").is_err());
         assert_eq!(std::fs::read(&path).unwrap(), damaged);
-        drop(container);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

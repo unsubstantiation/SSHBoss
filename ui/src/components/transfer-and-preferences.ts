@@ -70,7 +70,6 @@ export interface TransferPresetRecord {
   name?: string;
   description?: string;
   transfer?: string | null;
-  filemask?: string | null;
   mask?: string | null;
   speed?: number | null;
   resumesupport?: string | number | null;
@@ -510,10 +509,7 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
     if (preset.transfer !== undefined && preset.transfer !== null && $('transferMode')) {
       $('transferMode')!.value = preset.transfer || '';
     }
-    const maskValue = (preset.filemask !== undefined && preset.filemask !== null)
-      ? preset.filemask
-      : (preset.mask || '');
-    if ($('transferMask')) $('transferMask')!.value = maskValue || '';
+    if ($('transferMask')) $('transferMask')!.value = preset.mask || '';
     if (preset.speed !== undefined && preset.speed !== null && $('transferSpeed')) {
       $('transferSpeed')!.value = String(preset.speed || 0);
     }
