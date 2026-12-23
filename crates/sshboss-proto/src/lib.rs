@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use sshboss_types::{FileEntry, HostKeyChallenge, ProtocolScheme};
 use thiserror::Error;
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
 pub mod desktop_frame_cache;
 pub mod ftp;

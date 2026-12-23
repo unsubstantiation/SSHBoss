@@ -292,11 +292,12 @@ fn run(args: &[String]) -> i32 {
                 match rest[i].as_str() {
                     "--build-type" => {
                         i += 1;
-                        if flag_value!(rest, i, "--build-type", "debug|release") != "debug" && flag_value!(rest, i, "--build-type", "debug|release") != "release" {
+                        let val = flag_value!(rest, i, "--build-type", "debug|release");
+                        if val != "debug" && val != "release" {
                             eprintln!("invalid --build-type: {val}");
                             return 2;
                         }
-                        build_type = val.clone();
+                        build_type = val;
                     }
                     "--abi" => {
                         i += 1;
