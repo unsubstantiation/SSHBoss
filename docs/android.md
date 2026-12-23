@@ -14,6 +14,51 @@ in the system WebView. The application ID is
 `com.fairuniversal.sshboss`, the minimum SDK is 26, and the activity is
 configured for config changes so rotation does not restart the WebView.
 
+### Install directory
+
+Android places the app in the sandbox named after the application ID:
+
+```
+/data/user/0/com.fairuniversal.sshboss         Activity.dataDir
+/data/user/0/com.fairuniversal.sshboss/config  settings and stored sessions
+/data/user/0/com.fairuniversal.sshboss/cache   Activity.cacheDir
+```
+
+Tauri's `app_data_dir()` on Android is `Activity.dataDir` itself, not a
+`files` subdirectory. The host exports it as `SSHBOSS_ANDROID_FILES_DIR`.
+
+## Signing
+
+The published `sshboss-android-YY-MM-DD-HH.apk` is a release build signed
+with the release keystore. Tauri's Android template configures no signing,
+so `cargo xtask android-release-signing` writes the keystore and its
+properties file into the generated, ignored Gradle project before the
+build. It reads:
+
+| Environment variable | Meaning |
+| --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | required; base64 of the `.jks`/`.keystore` file itself |
+| `ANDROID_KEYSTORE_PASSWORD` | required; the keystore password |
+| `ANDROID_KEY_ALIAS` | optional; when unset, the single private-key entry is used |
+| `ANDROID_KEY_PASSWORD` | optional; defaults to the keystore password |
+
+GitHub Actions reads them from the secrets of the `android-release`
+environment. A maintainer creates the keystore once, outside the
+repository:
+
+```sh
+keytool -genkeypair -v -keystore sshboss-release.jks -alias sshboss \
+  -keyalg RSA -keysize 4096 -validity 10000 \
+  -dname "CN=SSHBoss, O=Fair Universal"
+base64 -w0 sshboss-release.jks        # ANDROID_KEYSTORE_BASE64
+```
+
+Back up that file and its password. Without them no later APK can update an
+existing installation; users would have to uninstall first.
+
+`cargo xtask verify-android-apk --build-type release` refuses an APK that is
+debuggable or not signed with the configured key.
+
 ## Storage
 
 Android file access goes through the Storage Access Framework, not raw

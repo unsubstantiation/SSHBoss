@@ -44,7 +44,7 @@ binary: build
 	install -m 0755 debian/postrm $(destdir)/DEBIAN/postrm
 	install -m 0644 debian/copyright $(destdir)/usr/share/doc/$(package)/copyright
 	install -m 0644 LICENSE NOTICE $(destdir)/usr/share/doc/$(package)/
-	install -m 0644 docs/debian.md $(destdir)/usr/share/doc/$(package)/README.Debian
+	install -m 0644 docs/build-and-release.md $(destdir)/usr/share/doc/$(package)/README.Debian
 	dpkg-shlibdeps -Tdebian/substvars $(destdir)/usr/bin/sshboss-gui
 	dpkg-gencontrol -p$(package) -P$(destdir)
 	dpkg-deb --build $(destdir) ..
