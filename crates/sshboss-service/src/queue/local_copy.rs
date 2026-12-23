@@ -186,7 +186,7 @@ pub fn remove_path_any(path: &Path) -> Result<(), String> {
     }
 }
 
-pub(super) fn execute_local_item_with_flags(
+pub(super) fn execute_local_item(
     source: &Path,
     target: &Path,
     move_item: bool,
@@ -248,7 +248,7 @@ pub(super) fn execute_local_item_with_flags(
     // either (D5): a source that would land on itself, which an `Overwrite`
     // copy would truncate in place, and a directory copied or moved into itself
     // or one of its own subdirectories, which
-    // `local_copy_recursive_with_flags` has no guard against and would follow
+    // `local_copy_recursive` has no guard against and would follow
     // into its own output until cancelled.
     //
     // Both are `check_local_conflicts_and_overlap`'s decisions, shared with it
@@ -276,7 +276,7 @@ pub(super) fn execute_local_item_with_flags(
 
     let mut copied = 0u64;
     let total = compute_local_size(source);
-    local_copy_recursive_with_flags(
+    local_copy_recursive(
         source,
         &effective_target,
         policy,
@@ -288,27 +288,7 @@ pub(super) fn execute_local_item_with_flags(
     )
 }
 
-#[cfg(test)]
-pub(super) fn execute_local_item(
-    source: &Path,
-    target: &Path,
-    move_item: bool,
-    policy: ConflictPolicy,
-    cancel: &AtomicBool,
-    progress: &ProgressCallback,
-) -> Result<(), String> {
-    execute_local_item_with_flags(
-        source,
-        target,
-        move_item,
-        policy,
-        &TransferFlags::default(),
-        cancel,
-        progress,
-    )
-}
-
-pub(super) fn local_copy_recursive_with_flags(
+pub(super) fn local_copy_recursive(
     source: &Path,
     target: &Path,
     policy: ConflictPolicy,
@@ -332,7 +312,7 @@ pub(super) fn local_copy_recursive_with_flags(
                         ConflictPolicy::Overwrite => remove_path_any(target)?,
                         ConflictPolicy::Rename => {
                             let alt = unique_local_target(target);
-                            return local_copy_recursive_with_flags(source, &alt, policy, flags, cancel, copied, total, progress);
+                            return local_copy_recursive(source, &alt, policy, flags, cancel, copied, total, progress);
                         }
                         ConflictPolicy::Ask => return Err("Destination is not a directory.".to_string()),
                     }
@@ -363,7 +343,7 @@ pub(super) fn local_copy_recursive_with_flags(
                 }
             }
             let child_dst = target.join(child.file_name());
-            local_copy_recursive_with_flags(&child_src, &child_dst, policy, flags, cancel, copied, total, progress)?;
+            local_copy_recursive(&child_src, &child_dst, policy, flags, cancel, copied, total, progress)?;
         }
         if flags.preserve_time && flags.preserve_time_dirs {
             if let Ok(src_ext) = sshboss_platform::gui_os::stat_extended(source) {
@@ -657,33 +637,10 @@ fn compute_fs_size(fs: &dyn LocalFs, path: &str) -> u64 {
     sum
 }
 
-#[cfg(test)]
 pub(super) fn execute_local_item_fs(
     fs: &dyn LocalFs,
     source: &str,
     target: &str,
-    move_item: bool,
-    policy: ConflictPolicy,
-    cancel: &AtomicBool,
-    progress: &ProgressCallback,
-) -> Result<(), String> {
-    execute_local_item_fs_with_flags(
-        fs,
-        source,
-        target,
-        move_item,
-        policy,
-        &TransferFlags::default(),
-        cancel,
-        progress,
-    )
-}
-
-pub(super) fn execute_local_item_fs_with_flags(
-    fs: &dyn LocalFs,
-    source: &str,
-    target: &str,
-    move_item: bool,
     policy: ConflictPolicy,
     flags: &TransferFlags,
     cancel: &AtomicBool,
@@ -692,16 +649,12 @@ pub(super) fn execute_local_item_fs_with_flags(
     if cancel.load(Ordering::SeqCst) {
         return Err("Cancelled by user.".to_string());
     }
-    if move_item && (crate::is_saf_path(source) || crate::is_saf_path(target)) {
-        return Err(crate::GRANTED_FOLDER_MOVE_UNSUPPORTED.to_string());
-    }
     let src = fs.stat(source).map_err(|e| format!("Cannot inspect '{source}': {e}"))?;
     if src.is_symlink {
-        let verb = if move_item { "move" } else { "copy" };
-        return Err(format!("Cannot {verb} a symbolic link into or out of a granted folder."));
+        return Err("Cannot copy a symbolic link into or out of a granted folder.".to_string());
     }
     if flags.append {
-        if move_item || src.is_dir {
+        if src.is_dir {
             return Err(crate::RESUME_OR_APPEND_FILES_ONLY.to_string());
         }
         if crate::is_saf_path(target) && !fs.supports_saf_append() {
@@ -735,33 +688,6 @@ pub(super) fn execute_local_item_fs_with_flags(
         progress(written, written);
         return Ok(());
     }
-    if move_item {
-        if policy != ConflictPolicy::Ask {
-            return Err("Local moves require a new destination and a non-symlink source.".to_string());
-        }
-        // SAF endpoints were rejected above. This legacy native-only helper
-        // path is not provider move authority; production native jobs use
-        // execute_local_item's same-filesystem move instead.
-        match destination_state(fs, target) {
-            DestinationState::Present(_) => {
-                return Err(format!("Destination '{target}' already exists."));
-            }
-            DestinationState::Missing => {}
-            DestinationState::Unknown(reason) => {
-                return Err(unchecked_destination(target, &reason));
-            }
-        }
-        let mut copied = 0u64;
-        let total = compute_fs_size(fs, source);
-        local_copy_recursive_fs(fs, source, target, policy, cancel, &mut copied, total, progress)?;
-        if src.is_dir {
-            fs.remove_dir_all(source).map_err(|e| e.to_string())?;
-        } else {
-            fs.remove_file(source).map_err(|e| e.to_string())?;
-        }
-        return Ok(());
-    }
-
     let mut effective_target = target.to_string();
     match destination_state(fs, &effective_target) {
         DestinationState::Present(_) => {

@@ -36,12 +36,8 @@ pub fn is_inline_pinned_public_key_token(raw_item: &str) -> bool {
             .is_ok_and(|b| b.len() == 32)
 }
 
-pub fn validate_imported_site(site: &StoredSite) -> Result<(), String> {
-    validate_imported_site_with_jump_keys(site, false)
-}
-
 /// Only a local OpenSSH file import may supply paths to be staged locally.
-pub fn validate_imported_site_with_jump_keys(
+pub fn validate_imported_site(
     site: &StoredSite,
     allow_jump_keys: bool,
 ) -> Result<(), String> {
@@ -320,7 +316,7 @@ pub fn validate_normalized_site(value: &serde_json::Value) -> Result<(), String>
         serde::Deserialize::deserialize(value)
             .map_err(|_| "Invalid resolved session schema".to_string())?,
     );
-    validate_imported_site_with_jump_keys(&site.0, true)
+    validate_imported_site(&site.0, true)
 }
 
 #[cfg(test)]
@@ -364,30 +360,30 @@ mod tests {
         }
         let mut site = StoredSite::new("remote", sshboss_types::ProtocolScheme::Sftp, "example.test");
         site.extra_fields.insert("pinned_public_key".into(), "sha256//abcd".into());
-        assert!(validate_imported_site(&site).is_err());
+        assert!(validate_imported_site(&site, false).is_err());
         site.extra_fields.insert("pinned_public_key".into(), format!("sha256//{digest}"));
-        assert!(validate_imported_site(&site).is_ok());
+        assert!(validate_imported_site(&site, false).is_ok());
     }
 
     #[test]
     fn shared_validator_rejects_unsafe_fields_and_preserves_jump_policy() {
         let mut site = StoredSite::new("test", ProtocolScheme::Sftp, "example.test");
-        assert!(validate_imported_site(&site).is_ok());
+        assert!(validate_imported_site(&site, false).is_ok());
         site.hostkey = Some("*".into());
         assert_eq!(
-            validate_imported_site(&site).unwrap_err(),
+            validate_imported_site(&site, false).unwrap_err(),
             WILDCARD_SSH_HOST_KEYS_UNSUPPORTED
         );
         site.hostkey = None;
         site.extra_fields.insert("alt_port".into(), "0".into());
-        assert!(validate_imported_site(&site).is_err());
+        assert!(validate_imported_site(&site, false).is_err());
         site.extra_fields.remove("alt_port");
         site.extra_fields.insert(
             "tunnel_prior_hops".into(),
             r#"[{"host":"jump","keyfile":"vaultkey://11111111111111111111111111111111"}]"#.into(),
         );
-        assert!(validate_imported_site(&site).is_err());
-        assert!(validate_imported_site_with_jump_keys(&site, true).is_ok());
+        assert!(validate_imported_site(&site, false).is_err());
+        assert!(validate_imported_site(&site, true).is_ok());
         let value = serde_json::to_value(&site).unwrap();
         assert!(validate_normalized_site(&value).is_ok());
         let mut unexpected = value.clone();
@@ -396,6 +392,6 @@ mod tests {
         assert!(validate_normalized_site(&serde_json::json!({"name":"incomplete"})).is_err());
         site.extra_fields
             .insert("invalid key".into(), "value".into());
-        assert!(validate_imported_site_with_jump_keys(&site, true).is_err());
+        assert!(validate_imported_site(&site, true).is_err());
     }
 }

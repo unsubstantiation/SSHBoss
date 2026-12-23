@@ -481,9 +481,3 @@ async fn handle_socks5_jump_client(
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-}

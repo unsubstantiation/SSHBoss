@@ -85,7 +85,7 @@ async fn automation_envelopes_reach_the_local_api_and_nothing_else() {
     let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
 
-    let (status, payload) = svc.dispatch_automation(r#"{"method":"GET","path":"/api/status"}"#);
+    let (status, payload) = svc.dispatch_automation(r#"{"method":"GET","path":"/api/status"}"#).await;
     assert_eq!(status, 200, "{payload}");
     assert_eq!(serde_json::from_str::<Value>(&payload).unwrap()["status"], 200);
 
@@ -95,7 +95,7 @@ async fn automation_envelopes_reach_the_local_api_and_nothing_else() {
         (r#"{"path":"/api/status"}"#, 400),
         ("not json", 400),
     ] {
-        let (status, payload) = svc.dispatch_automation(envelope);
+        let (status, payload) = svc.dispatch_automation(envelope).await;
         assert_eq!(status, expected, "{envelope}: {payload}");
         assert!(payload.contains(r#""success":false"#), "{envelope}: {payload}");
     }
@@ -105,7 +105,7 @@ async fn automation_envelopes_reach_the_local_api_and_nothing_else() {
         r#"{{"method":"POST","path":"/api/status","body":"{}"}}"#,
         "a".repeat(CommanderService::AUTOMATION_MAX_ENVELOPE)
     );
-    assert_eq!(svc.dispatch_automation(&huge).0, 413);
+    assert_eq!(svc.dispatch_automation(&huge).await.0, 413);
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

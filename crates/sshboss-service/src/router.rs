@@ -30,14 +30,7 @@ impl CommanderService {
     /// page withholds it here too, and every guard the route carries applies
     /// unchanged. What it cannot reach is a non-API path, or a method the local
     /// API does not serve.
-    ///
-    /// This is the asynchronous half, for hosts whose channel thread can wait on
-    /// the runtime. It is the half that reaches a session: opening a tab, listing
-    /// a remote directory and queueing a transfer live in the async table, and the
-    /// synchronous dispatcher answers every one of them with the not-found shape.
-    /// A channel wired only to `dispatch_automation` therefore cannot carry a
-    /// session at all, which is what the desktop host did until this existed.
-    pub async fn dispatch_automation_async(&self, envelope: &str) -> (u16, String) {
+    pub async fn dispatch_automation(&self, envelope: &str) -> (u16, String) {
         match Self::automation_envelope(envelope) {
             Ok(req) => {
                 let reply = self.dispatch_async(req).await;
@@ -47,21 +40,8 @@ impl CommanderService {
         }
     }
 
-    /// The synchronous half, kept for a host whose channel thread cannot wait on
-    /// the runtime. It reaches the local and file-backed routes only.
-    pub fn dispatch_automation(&self, envelope: &str) -> (u16, String) {
-        match Self::automation_envelope(envelope) {
-            Ok(req) => {
-                let reply = self.dispatch(req);
-                (reply.status, serde_json::json!({"status": reply.status, "payload": reply.payload}).to_string())
-            }
-            Err(reply) => reply,
-        }
-    }
-
-    /// The channel's own guards, shared by both halves so they cannot drift: a
-    /// size cap checked before anything parses, a JSON object envelope, GET or
-    /// POST, and an `/api/` path.
+    /// The channel's own guards: a size cap checked before anything parses, a
+    /// JSON object envelope, GET or POST, and an `/api/` path.
     pub(crate) fn automation_envelope(envelope: &str) -> Result<ApiEnvelope, (u16, String)> {
         if envelope.len() > Self::AUTOMATION_MAX_ENVELOPE {
             return Err(automation_error(413, "An automation request must be 1 MiB or smaller."));

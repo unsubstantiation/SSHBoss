@@ -508,7 +508,7 @@ fn directory_matches_search_mask(
     false
 }
 
-pub async fn search_remote_bounded_with_encoding(
+pub async fn search_remote_bounded(
     session: &dyn RemoteSession,
     root_dir: &str,
     mask: &FileMask,
@@ -687,7 +687,7 @@ async fn search_remote_walk(
     Ok(())
 }
 
-pub fn search_local_bounded_with_encoding(
+pub fn search_local_bounded(
     root_dir: &Path,
     mask: &FileMask,
     text_query: Option<&str>,
@@ -866,7 +866,7 @@ fn search_local_walk(
 }
 
 /// Bounded recursive search over a granted Android SAF folder (`content://`) via `LocalFs`.
-pub fn search_saf_bounded_with_encoding(
+pub fn search_saf_bounded(
     fs: &dyn LocalFs,
     root_uri: &str,
     mask: &FileMask,
@@ -1207,16 +1207,6 @@ pub fn expand_custom_command(
     all_files: &[String],
     dir: &str,
     tab: &TabRuntime,
-) -> String {
-    expand_custom_command_with_prompts(template_cmd, filename, all_files, dir, tab, &[])
-}
-
-pub fn expand_custom_command_with_prompts(
-    template_cmd: &str,
-    filename: &str,
-    all_files: &[String],
-    dir: &str,
-    tab: &TabRuntime,
     prompt_values: &[String],
 ) -> String {
     let host = tab
@@ -1421,29 +1411,6 @@ pub async fn execute_custom_command_template(
     filenames: &[String],
     pane: &str,
     tab: &TabRuntime,
-    // Both callbacks are `Send` so the future stays `Send`: the Tauri command
-    // that runs a template awaits it, and Tauri only polls `Send` futures.
-    on_command: &mut (dyn FnMut(&str) + Send),
-) -> Result<Vec<Value>, String> {
-    execute_custom_command_template_with_prompts(
-        make_interpreter,
-        template,
-        filenames,
-        pane,
-        tab,
-        &[],
-        on_command,
-    )
-    .await
-}
-
-pub async fn execute_custom_command_template_with_prompts(
-    make_interpreter: &mut (dyn FnMut(&TabRuntime) -> Result<sshboss_engine::script::ScriptInterpreter, String>
-             + Send),
-    template: &Value,
-    filenames: &[String],
-    pane: &str,
-    tab: &TabRuntime,
     prompt_values: &[String],
     on_command: &mut (dyn FnMut(&str) + Send),
 ) -> Result<Vec<Value>, String> {
@@ -1488,7 +1455,7 @@ pub async fn execute_custom_command_template_with_prompts(
             },
             None => String::new(),
         };
-        let expanded = expand_custom_command_with_prompts(
+        let expanded = expand_custom_command(
             raw_cmd,
             &leaf,
             &validated,
@@ -2027,7 +1994,7 @@ mod tests {
             ("für alle.txt", "'für alle.txt'"),
         ];
         for (raw, expected) in cases {
-            let expanded = expand_custom_command("chmod 644 {file}", raw, &[], "/tmp", &tab);
+            let expanded = expand_custom_command("chmod 644 {file}", raw, &[], "/tmp", &tab, &[]);
             assert_eq!(expanded, format!("chmod 644 {expected}"), "{raw}");
             // And the tokenizer the interpreter uses agrees: one operand, with
             // the original name intact.
@@ -2042,7 +2009,7 @@ mod tests {
     #[test]
     fn the_group_placeholder_quotes_every_member() {
         let prefixed =
-            expand_custom_command("call echo größer {file}", "a.txt", &[], "/tmp", &tab(true));
+            expand_custom_command("call echo größer {file}", "a.txt", &[], "/tmp", &tab(true), &[]);
         assert_eq!(prefixed, "call echo größer a.txt");
 
         let expanded = expand_custom_command(
@@ -2051,6 +2018,7 @@ mod tests {
             &["a.txt".to_string(), "two words.txt".to_string()],
             "/tmp",
             &tab(true),
+            &[],
         );
         assert_eq!(expanded, "call tar czf out.tgz a.txt 'two words.txt'");
     }
@@ -2076,7 +2044,7 @@ mod tests {
         assert!(!names_single_operand("call tar czf !?Archive?out.tgz! !*"));
         assert!(names_single_operand("call cp ! !..bak"));
 
-        let star = expand_custom_command_with_prompts(
+        let star = expand_custom_command(
             "call tar czf !?Archive?out.tgz! !*",
             "",
             &["one.txt".to_string(), "two words.txt".to_string()],
@@ -2091,9 +2059,9 @@ mod tests {
         let tokens = sshboss_engine::script_params::tokenize_script_line(&star).expect("tokens");
         assert_eq!(tokens, vec!["call", "tar", "czf", "my; archive.tgz", "one.txt", "two words.txt"]);
 
-        let stem_cmd = expand_custom_command("call mv ! !.", "report.tar.gz", &[], "/tmp", &t);
+        let stem_cmd = expand_custom_command("call mv ! !.", "report.tar.gz", &[], "/tmp", &t, &[]);
         assert_eq!(stem_cmd, "call mv report.tar.gz report.tar");
-        let dotfile_stem = expand_custom_command("echo {stem}", ".env", &[], "/tmp", &t);
+        let dotfile_stem = expand_custom_command("echo {stem}", ".env", &[], "/tmp", &t, &[]);
         assert_eq!(dotfile_stem, "echo .env");
     }
 
@@ -2116,6 +2084,7 @@ mod tests {
             &files,
             "local",
             &test_tab,
+            &[],
             &mut |_| {},
         )
         .await
@@ -2140,6 +2109,7 @@ mod tests {
             &files,
             "local",
             &test_tab,
+            &[],
             &mut |_| {},
         )
         .await
@@ -2183,6 +2153,7 @@ mod tests {
             &files,
             "local",
             &test_tab,
+            &[],
             &mut |_| {},
         )
         .await

@@ -148,11 +148,6 @@ fn hex_decode(hex: &str) -> Result<Vec<u8>, ()> {
     sshboss_crypto::digests::hex_decode(hex).ok_or(())
 }
 
-pub fn looks_like_legacy_cert_fingerprint(pin: &str) -> bool {
-    let stripped: String = pin.chars().filter(|&c| c != ':' && c != '-').collect();
-    matches!(stripped.len(), 32 | 40 | 64) && stripped.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
 fn is_valid_spki_pin_list(spec: &str) -> bool {
     let mut any = false;
     for raw in spec.split(';') {

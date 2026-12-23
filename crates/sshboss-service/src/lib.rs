@@ -16,7 +16,7 @@ use sshboss_engine::{
 };
 use sshboss_engine::vault_material::materialize_vault_key_paths;
 use sshboss_engine::vault_staging::{derive_public_ssh_key_or_note, note_unrecorded_key_metadata, stage_session_ssh_keys, stage_session_tls_material, StagedSessionKey, StagedTlsMaterial};
-use sshboss_engine::vault_keys::{valid_id as valid_vault_key_id, list_ids as list_vault_key_ids, read_file as read_vault_key_file};
+use sshboss_engine::vault_keys::valid_id as valid_vault_key_id;
 use sshboss_platform::{
     config_dir, gui_os, write_exclusive_private_file, write_private_file_atomic, LocalFs,
     NativeLocalFs, SecretVault,

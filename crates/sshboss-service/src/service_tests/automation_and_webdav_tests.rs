@@ -92,7 +92,7 @@ async fn a_script_runs_through_the_same_dispatch_as_the_page() {
 }
 
 /// Audit 376d5f5, O11: every named action in `automation_script::ACTIONS`
-/// runs through `dispatch_automation_async` -> `POST /api/automation/run`
+/// runs through `dispatch_automation` -> `POST /api/automation/run`
 /// against its real backing state (including a live loopback WebDAV server
 /// for `open-tab`, `list-remote`, queued transfer control and `close-tab`)
 /// and asserts the route's own answer.
@@ -123,7 +123,7 @@ async fn every_named_automation_action_runs_against_its_fixture_and_answers_its_
             body: json!({ "lines": lines }),
         })
         .unwrap();
-        let (status, raw) = svc.dispatch_automation_async(&wire).await;
+        let (status, raw) = svc.dispatch_automation(&wire).await;
         assert_eq!(status, 200, "{raw}");
         let outer: Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(outer["status"], 200, "{outer}");

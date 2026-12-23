@@ -1038,14 +1038,14 @@ async fn test_preset_matches_a_session_and_a_mask() {
         .expect("the mode parses");
     store.add_or_update(bymask).expect("the preset is stored");
 
-    let matched = store.match_mask("notes.txt").expect("the mask rule matches the file");
+    let matched = store.match_transfer("host.example", "alice", "/", "/tmp", "notes.txt").expect("the mask rule matches the file");
     assert_eq!(
         matched.transfer_mode,
         Some(TransferMode::Ascii),
         "the matching preset supplies the mode"
     );
     assert!(
-        store.match_mask("notes.bin").is_none(),
+        store.match_transfer("host.example", "alice", "/", "/tmp", "notes.bin").is_none(),
         "a file the mask does not name is not matched"
     );
 }

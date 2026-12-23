@@ -673,7 +673,7 @@ impl CommanderService {
                     site.proxy_method = "CMD".to_string();
                     site.proxy_command = pc;
                 }
-                validate_imported_site_with_jump_keys(&site, source == "openssh" && !has_content)?;
+                validate_imported_site(&site, source == "openssh" && !has_content)?;
                 if let Some(raw) = site.extra_fields.get("tunnel_prior_hops") {
                     if sshboss_engine::jump_keys::jump_keyfiles(raw)?.iter().any(|path| std::path::Path::new(path).extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("pub"))) {
                         return Err("A preceding jump identity must be a private key, not a public key file.".into());

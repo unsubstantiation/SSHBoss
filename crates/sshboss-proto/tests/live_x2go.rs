@@ -20,7 +20,7 @@ async fn x2go_kdrive_start_frames_suspend_resume_and_terminate() {
         ..Default::default()
     };
     let ssh = Arc::new(SshConnection::connect(&config).await.expect("connect to fixture SSH"));
-    let agent = start_guarded_agent(ssh.clone(), 800, 600, X2GoDesktop::Xfce, X2GoLink::Lan, Duration::from_secs(60)).await.expect("start KDrive agent");
+    let agent = start_guarded_agent(ssh.clone(), 800, 600, X2GoDesktop::Xfce, X2GoLink::Lan, Duration::from_secs(60), false).await.expect("start KDrive agent");
     let id = agent.session().session_id().to_owned();
     let display = agent.session().display();
     let mut channel = GuardedKDriveSession::attach(agent, 800, 600, Duration::from_secs(30)).await.expect("negotiate KDrive graphics over SSH");
@@ -64,7 +64,7 @@ async fn x2go_kdrive_start_frames_suspend_resume_and_terminate() {
     agent.suspend().await.expect("suspend desktop");
     let sessions = list_sessions(&ssh, Duration::from_secs(15)).await.expect("list sessions");
     assert!(sessions.iter().any(|item| item.session_id == id && item.status == "S"), "suspended session not listed");
-    let agent = resume_guarded_agent(ssh.clone(), &id, 800, 600, X2GoLink::Lan, Duration::from_secs(60)).await.expect("resume desktop");
+    let agent = resume_guarded_agent(ssh.clone(), &id, 800, 600, X2GoLink::Lan, Duration::from_secs(60), false).await.expect("resume desktop");
     let mut channel = GuardedKDriveSession::attach(agent, 800, 600, Duration::from_secs(30)).await.expect("reattach graphics");
     let saw_resumed_main = tokio::time::timeout(Duration::from_secs(30), async {
         loop {

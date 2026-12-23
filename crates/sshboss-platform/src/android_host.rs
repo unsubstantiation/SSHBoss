@@ -1185,10 +1185,6 @@ impl BiometricCredentialStore {
         }
     }
 
-    pub fn credential_path(&self) -> &Path {
-        &self.credential_file
-    }
-
     fn acquire_busy(&self) -> Result<BusyReset<'_>, PlatformError> {
         if self
             .busy
@@ -1894,7 +1890,7 @@ mod tests {
         );
 
         // Corrupted short envelope is rejected.
-        std::fs::write(bio.credential_path(), [0u8; 10]).unwrap();
+        std::fs::write(&bio.credential_file, [0u8; 10]).unwrap();
         assert!(bio.unlock(&MockBio).is_err());
         bio.disable(&MockBio).unwrap();
         assert_eq!(bio.status(&MockBio), (true, false));

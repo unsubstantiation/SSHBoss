@@ -136,7 +136,7 @@ pub(crate) fn looks_like_public_ssh_key(raw_key_text: &str) -> bool {
 }
 
 pub(crate) use sshboss_engine::vault_staging::{
-    derive_vault_key_label, read_bounded_key, read_bounded_key_optional,
+    derive_vault_key_label, read_bounded_key_optional,
     sanitize_vault_key_label,
 };
 
@@ -329,13 +329,7 @@ pub(crate) const LOCAL_VAULT_KEY_PREFIX: &str = "vaultkey://";
 pub(crate) const LOCAL_VAULT_TLS_PREFIX: &str = "vaulttls://";
 pub(crate) const TLS_VAULT_BLOB_LIMIT: u64 = 384 * 1024;
 
-pub(crate) fn is_inline_pinned_public_key_token(raw_item: &str) -> bool {
-    sshboss_engine::portable_session_validation::is_inline_pinned_public_key_token(raw_item)
-}
-
-pub(crate) fn validate_imported_site_with_jump_keys(site: &StoredSite, allow_jump_keys: bool) -> Result<(), String> {
-    sshboss_engine::portable_session_validation::validate_imported_site_with_jump_keys(site, allow_jump_keys)
-}
+pub(crate) use sshboss_engine::portable_session_validation::validate_imported_site;
 
 pub(crate) fn cleanup_stale_temporary_keys(config_root: &Path) {
     let root = config_root.join("tmp").join("unlocked-keys");

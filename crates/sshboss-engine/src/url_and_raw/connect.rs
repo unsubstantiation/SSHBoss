@@ -266,16 +266,11 @@ pub(super) fn build_tls_settings(spec: &ParsedSiteSpec) -> Result<TlsSettings, S
     if hk == "*" {
         tls.accept_invalid_certs = true;
     } else if !hk.is_empty() {
-        if looks_like_legacy_cert_fingerprint(hk) {
-            return Err(format!(
-                "Certificate fingerprint '{hk}' is not supported by this build; use SPKI pinning via PinnedPublicKey=sha256//<base64> or -hostkey=sha256//<base64>."
-            ));
-        }
         if is_valid_spki_pin_list(hk) {
             tls.pinned_public_key = Some(hk.to_string());
         } else {
             return Err(format!(
-                "Invalid TLS certificate fingerprint or host key pin '{hk}'; use PinnedPublicKey=sha256//<base64> or -hostkey=*."
+                "Invalid TLS public key pin '{hk}'; use PinnedPublicKey=sha256//<base64> or -hostkey=*."
             ));
         }
     }

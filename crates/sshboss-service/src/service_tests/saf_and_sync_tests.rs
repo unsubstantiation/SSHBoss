@@ -874,7 +874,7 @@ async fn saf_search_and_sync_reject_provider_path_components() {
     let bridge = Arc::new(MockBridge::with_file("safe.txt", b"safe"));
     *bridge.listing_injection.lock().unwrap() = Some("../outside.filepart".to_string());
     let fs = Arc::new(NativeLocalFs::with_saf(bridge.clone()));
-    let search = ops::search_saf_bounded_with_encoding(fs.as_ref(), SAF_GRANTED_DIR, &FileMask::default(), None, false, None, 500).unwrap();
+    let search = ops::search_saf_bounded(fs.as_ref(), SAF_GRANTED_DIR, &FileMask::default(), None, false, None, 500).unwrap();
     assert_eq!(search.skipped, 1);
     assert_eq!(search.matches.len(), 1);
     assert_eq!(search.matches[0]["name"], "safe.txt");
@@ -899,7 +899,7 @@ fn saf_search_charges_underreported_oversized_documents() {
         bridge.reported_sizes.lock().unwrap().insert(uri, 1);
     }
     let fs = NativeLocalFs::with_saf(bridge);
-    let stats = ops::search_saf_bounded_with_encoding(&fs, SAF_GRANTED_DIR, &FileMask::default(), Some("needle"), false, None, 500).unwrap();
+    let stats = ops::search_saf_bounded(&fs, SAF_GRANTED_DIR, &FileMask::default(), Some("needle"), false, None, 500).unwrap();
     assert_eq!(stats.scanned, 8);
     assert_eq!(stats.skipped, 8);
     assert_eq!(stats.bytes_scanned, ops::MAX_SEARCH_TOTAL_BYTES);

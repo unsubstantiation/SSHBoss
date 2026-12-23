@@ -339,11 +339,6 @@ test('TauriTransport retains structured failures for connection and overwrite di
     assert.deepEqual(error.hostKeyChallenge, challenge);
     return true;
   });
-  const legacy = new TauriTransport({invoke: async (): Promise<any> => ({status: 409, payload: {error: 'Verify host key', hostkey_challenge: challenge}})});
-  await assert.rejects(() => legacy.post('/api/tabs/open', {}), (error: any) => {
-    assert.deepEqual(error.hostKeyChallenge, challenge);
-    return true;
-  });
   await assert.rejects(() => client.post('/api/transfer/upload', {}), (error: any) => {
     assert.deepEqual(error.payload.conflicts, ['file.txt']);
     return true;

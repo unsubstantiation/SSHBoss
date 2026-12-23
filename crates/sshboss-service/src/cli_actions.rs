@@ -33,21 +33,6 @@ impl ActionOutcome {
     fn failed(message: String) -> Self {
         Self { exit_code: 1, stdout: Vec::new(), stderr: vec![message] }
     }
-
-    /// The whole outcome as one string, as a person would see it. Tests compare
-    /// this; the hosts write `stdout`/`stderr` to their own streams.
-    pub fn to_text(&self) -> String {
-        let mut text = String::new();
-        for line in &self.stdout {
-            text.push_str(line);
-            text.push('\n');
-        }
-        for line in &self.stderr {
-            text.push_str(line);
-            text.push('\n');
-        }
-        text
-    }
 }
 
 /// Describes one install/uninstall target the way the caller reports it.
@@ -133,6 +118,11 @@ pub fn shell_upload_from(
 mod tests {
     use super::*;
 
+    /// Both streams as a person would see them.
+    fn text_of(outcome: &ActionOutcome) -> String {
+        outcome.stdout.iter().chain(&outcome.stderr).map(|line| format!("{line}\n")).collect()
+    }
+
     fn scratch(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!(
             "sshboss-automation-actions-{}-{name}",
@@ -150,11 +140,11 @@ mod tests {
         std::fs::write(&file, b"payload").expect("stage a file to select");
 
         let outcome = shell_upload(&config, std::slice::from_ref(&file));
-        assert_eq!(outcome.exit_code, 0, "{}", outcome.to_text());
+        assert_eq!(outcome.exit_code, 0, "{}", text_of(&outcome));
         assert!(
-            outcome.to_text().contains("Open SSHBoss to confirm"),
+            text_of(&outcome).contains("Open SSHBoss to confirm"),
             "{}",
-            outcome.to_text()
+            text_of(&outcome)
         );
 
         // The window reads pending selections from disk per request, so a manifest
@@ -183,7 +173,7 @@ mod tests {
         // A file manager can pass "report.pdf"; the manifest has to name the file
         // that exists, not one relative to whatever directory this process started in.
         let outcome = shell_upload_from(&config, &[PathBuf::from("report.pdf")], &workdir);
-        assert_eq!(outcome.exit_code, 0, "{}", outcome.to_text());
+        assert_eq!(outcome.exit_code, 0, "{}", text_of(&outcome));
         let pending = ops::list_shell_manifests(&config);
         assert_eq!(pending.len(), 1);
         let path = pending[0]["items"][0]["path"].as_str().expect("path");
@@ -201,7 +191,7 @@ mod tests {
         let config = scratch("refusals");
         let empty = shell_upload(&config, &[]);
         assert_ne!(empty.exit_code, 0);
-        assert!(empty.to_text().contains("selection was empty"), "{}", empty.to_text());
+        assert!(text_of(&empty).contains("selection was empty"), "{}", text_of(&empty));
 
         let missing = shell_upload(&config, &[config.join("not-there.txt")]);
         assert_ne!(missing.exit_code, 0, "a vanished selection must fail the action");
@@ -232,19 +222,19 @@ mod tests {
             // A quote cannot be carried into the generated shell script, so the
             // install refuses before it writes a single definition.
             let outcome = install_shell_integration(Path::new("/opt/lin'scp/sshboss-gui"));
-            assert_ne!(outcome.exit_code, 0, "{}", outcome.to_text());
-            assert!(outcome.to_text().contains("quote"), "{}", outcome.to_text());
-            assert!(outcome.stdout.is_empty(), "{}", outcome.to_text());
+            assert_ne!(outcome.exit_code, 0, "{}", text_of(&outcome));
+            assert!(text_of(&outcome).contains("quote"), "{}", text_of(&outcome));
+            assert!(outcome.stdout.is_empty(), "{}", text_of(&outcome));
         }
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         {
             // Android and macOS have no file manager reading these definitions.
             let outcome = install_shell_integration(Path::new("/opt/sshboss/sshboss-gui"));
-            assert_ne!(outcome.exit_code, 0, "{}", outcome.to_text());
+            assert_ne!(outcome.exit_code, 0, "{}", text_of(&outcome));
             assert!(
-                outcome.to_text().contains("Linux and Windows only"),
+                text_of(&outcome).contains("Linux and Windows only"),
                 "{}",
-                outcome.to_text()
+                text_of(&outcome)
             );
         }
         // Not exercised on Windows: the only way to reach a refusal there without
@@ -258,16 +248,15 @@ mod tests {
 
         let bad_arity = automation_request(&config, &["GET".to_string()]);
         assert_ne!(bad_arity.exit_code, 0);
-        assert!(bad_arity.to_text().contains("Usage:"), "{}", bad_arity.to_text());
+        assert!(text_of(&bad_arity).contains("Usage:"), "{}", text_of(&bad_arity));
 
         let bad_path = automation_request(&config, &["GET".to_string(), "/etc/passwd".to_string()]);
         assert_ne!(bad_path.exit_code, 0);
         assert!(
-            bad_path
-                .to_text()
+            text_of(&bad_path)
                 .contains("Automation requests address the local API only (/api/...)."),
             "{}",
-            bad_path.to_text()
+            text_of(&bad_path)
         );
 
         let bad_json = automation_request(
@@ -280,9 +269,9 @@ mod tests {
         );
         assert_ne!(bad_json.exit_code, 0);
         assert!(
-            bad_json.to_text().contains("Invalid JSON request body"),
+            text_of(&bad_json).contains("Invalid JSON request body"),
             "{}",
-            bad_json.to_text()
+            text_of(&bad_json)
         );
 
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
@@ -294,19 +283,19 @@ mod tests {
         let server = sshboss_platform::SingleInstanceServer::start_with_automation(
             &config,
             |_url| true,
-            move |envelope| rt_handle.block_on(svc.dispatch_automation_async(envelope)),
+            move |envelope| rt_handle.block_on(svc.dispatch_automation(envelope)),
         )
         .expect("start automation server");
 
         let status_out =
             automation_request(&config, &["GET".to_string(), "/api/status".to_string()]);
-        assert_eq!(status_out.exit_code, 0, "{}", status_out.to_text());
+        assert_eq!(status_out.exit_code, 0, "{}", text_of(&status_out));
         let parsed: serde_json::Value = serde_json::from_str(&status_out.stdout[0]).unwrap();
         assert_eq!(parsed["status"], 200);
         assert!(parsed["payload"].is_object());
 
         let script_out = automation_run(&config, &["status".to_string()]);
-        assert_eq!(script_out.exit_code, 0, "{}", script_out.to_text());
+        assert_eq!(script_out.exit_code, 0, "{}", text_of(&script_out));
         let script_parsed: serde_json::Value = serde_json::from_str(&script_out.stdout[0]).unwrap();
         assert_eq!(script_parsed["status"], 200);
 

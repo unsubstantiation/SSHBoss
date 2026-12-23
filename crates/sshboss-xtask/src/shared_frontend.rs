@@ -340,7 +340,7 @@ mod tests {
         assert!(lib_rs.contains("fn parse_sync_transfer_options("));
         assert!(tabs_rs.contains("fn parse_s3_byte_size_field("));
         assert!(engine_byte_size.contains("pub fn parse_byte_size("));
-        assert!(tabs_rs.contains("pub fn format_session_url_with_options("));
+        assert!(tabs_rs.contains("pub fn format_session_url("));
         assert!(tabs_rs.contains("pub fn parsed_spec_to_gui_json("));
         assert!(tabs_rs.contains(
             "obj.insert(\"has_unreadable_credential\".into(), json!(site.summary().has_unreadable_secret));"

@@ -966,7 +966,7 @@ impl CommanderService {
             .map(str::trim)
             .filter(|s| !s.is_empty());
         let search_res = if is_saf_path(&checked_root) {
-            ops::search_saf_bounded_with_encoding(
+            ops::search_saf_bounded(
                 self.local_fs.as_ref(),
                 &checked_root,
                 &mask,
@@ -976,7 +976,7 @@ impl CommanderService {
                 500,
             )
         } else {
-            ops::search_local_bounded_with_encoding(
+            ops::search_local_bounded(
                 Path::new(&checked_root),
                 &mask,
                 if contents { Some(query.as_str()) } else { None },
@@ -2507,7 +2507,7 @@ impl CommanderService {
                 "name": leaf,
                 "remote_dir": created.rsplit_once('/').map(|(parent, _)| parent.to_string()).unwrap_or_default(),
             });
-            let reply = self.mkdir_remote_async_with_base(request).await;
+            let reply = self.mkdir_remote_async(request).await;
             let ok = reply.payload.get("success").and_then(Value::as_bool).unwrap_or(false);
             // "Already exists" proves the folder is there, which is all a
             // merge into an existing tree needs.
@@ -2816,8 +2816,8 @@ impl CommanderService {
                 } else {
                     None
                 };
-                let clean_url = tabs::format_session_url(&spec, dir_override);
-                let url = tabs::format_session_url_with_options(&spec, dir_override, include_password);
+                let clean_url = tabs::format_session_url(&spec, dir_override, false);
+                let url = tabs::format_session_url(&spec, dir_override, include_password);
                 let escaped_url = url.replace('"', "%22");
                 let hk = spec.session.hostkey.trim();
                 let hostkey_switch = if !hk.is_empty() && !hk.contains('"') && !hk.chars().any(char::is_control) {

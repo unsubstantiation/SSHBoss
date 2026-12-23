@@ -165,22 +165,12 @@ impl GuardedKDriveSession {
     }
 }
 
-/// Translate parsed graphics messages into the viewer IPC contract. The caller
+/// Translate parsed graphics and cursor messages into the viewer IPC contract,
+/// and selections only when `allow_clipboard` is explicitly enabled. The caller
 /// must keep this stream ordered and bound the number of queued replies. Screen
 /// contents are sensitive: do not log the JSON or send it to another session.
-/// Clipboard, selection and cursor messages are deliberately not forwarded by
-/// this minimal helper; see `viewer_message_extended` for cursor and opt-in
-/// clipboard forwarding. Rootless windows and UDP fail closed.
-pub fn viewer_message(message: Message) -> Result<Option<serde_json::Value>, ProtoError> {
-    if matches!(&message, Message::Cursor(_) | Message::DeletedCursors(_) | Message::Selection(_) | Message::DemandSelection(_)) {
-        return Ok(None);
-    }
-    viewer_message_extended(message, false)
-}
-
-/// Extended viewer IPC adapter that forwards server cursor shapes/deletions and,
-/// when `allow_clipboard` is explicitly enabled, selection/clipboard events.
-pub fn viewer_message_extended(
+/// Rootless windows and UDP fail closed.
+pub fn viewer_message(
     message: Message,
     allow_clipboard: bool,
 ) -> Result<Option<serde_json::Value>, ProtoError> {
@@ -393,20 +383,20 @@ mod handshake_tests {
     }
 
     #[test]
-    fn viewer_contract_encodes_graphics_but_never_clipboard_or_cursor_data() {
+    fn viewer_contract_encodes_graphics_but_no_clipboard_unless_allowed() {
         use crate::kdrive_wire::{Frame, Region, Selection};
         let frame = Frame { width: 2, height: 1, x: -1, y: -1, cache_id: 0, window_id: 0,
             regions: vec![Region { source_id: 0, source_x: 0, source_y: 0, x: 0, y: 0,
                 width: 2, height: 1, data: vec![1, 2, 3] }] };
-        let value = viewer_message(Message::Frame(frame)).unwrap().unwrap();
+        let value = viewer_message(Message::Frame(frame), false).unwrap().unwrap();
         assert_eq!(value["type"], "frame");
         assert_eq!(value["frame"]["cacheId"], 0);
         assert_eq!(value["frame"]["regions"][0]["data"], "AQID");
         let selection = Selection { selection: 0, format: 0, chunk_size: 1, first: true, last: true,
             compressed_size: 0, total: 1, data: vec![42] };
-        assert!(viewer_message(Message::Selection(selection)).unwrap().is_none());
-        assert!(viewer_message(Message::DemandSelection(0)).unwrap().is_none());
-        assert!(viewer_message(Message::WindowUpdate(vec![])).is_err());
+        assert!(viewer_message(Message::Selection(selection), false).unwrap().is_none());
+        assert!(viewer_message(Message::DemandSelection(0), false).unwrap().is_none());
+        assert!(viewer_message(Message::WindowUpdate(vec![]), false).is_err());
     }
 
     #[tokio::test]
@@ -533,7 +523,7 @@ mod handshake_tests {
             serial: 7,
             data: vec![0xff; 16],
         };
-        let cur_json = viewer_message_extended(Message::Cursor(cursor), false)
+        let cur_json = viewer_message(Message::Cursor(cursor), false)
             .unwrap()
             .expect("cursor forwarded");
         assert_eq!(cur_json["type"], "cursor");
@@ -549,19 +539,19 @@ mod handshake_tests {
             total: 5,
             data: b"hello".to_vec(),
         };
-        assert!(viewer_message_extended(Message::Selection(make_sel()), false)
+        assert!(viewer_message(Message::Selection(make_sel()), false)
             .unwrap()
             .is_none());
-        let sel_json = viewer_message_extended(Message::Selection(make_sel()), true)
+        let sel_json = viewer_message(Message::Selection(make_sel()), true)
             .unwrap()
             .expect("selection forwarded when opted in");
         assert_eq!(sel_json["type"], "selection");
         assert_eq!(sel_json["selection"]["format"], 0);
 
-        assert!(viewer_message_extended(Message::DemandSelection(1), false)
+        assert!(viewer_message(Message::DemandSelection(1), false)
             .unwrap()
             .is_none());
-        let demand_json = viewer_message_extended(Message::DemandSelection(1), true)
+        let demand_json = viewer_message(Message::DemandSelection(1), true)
             .unwrap()
             .expect("demand-selection forwarded when opted in");
         assert_eq!(demand_json["type"], "demand-selection");

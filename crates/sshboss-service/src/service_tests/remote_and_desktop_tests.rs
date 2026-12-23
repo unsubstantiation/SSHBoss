@@ -1139,12 +1139,8 @@ async fn approved_overwrite_revalidates_destination_at_execution() {
     assert_eq!(std::fs::read(right.join("a.txt")).unwrap(), b"changed after approval");
 }
 
-/// The channel's synchronous half cannot carry a session, and that is the half
-/// a desktop host wired up first. It answers a remote listing with "Remote
-/// listing requires connected session" even when a session is connected,
-/// because the route that reads one lives in the asynchronous table. The
-/// asynchronous half is the same envelope and the same guards, dispatched
-/// where the page's own requests go.
+/// An automation envelope is dispatched where the page's own requests go, so it
+/// reaches routes that need a connected session.
 #[tokio::test]
 async fn an_automation_envelope_reaches_a_route_that_needs_a_session() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1155,33 +1151,23 @@ async fn an_automation_envelope_reaches_a_route_that_needs_a_session() {
     let id = insert_remote_tab(&svc, session, "/tmp");
     let envelope = format!(r#"{{"method":"GET","path":"/api/remote/list?tab={id}&path=%2F"}}"#);
 
-    // The synchronous half, which is what the desktop host called before this:
-    // the refusal names the session it cannot see rather than the file it was
-    // asked for.
-    let (sync_status, sync_payload) = svc.dispatch_automation(&envelope);
-    assert_eq!(sync_status, 400, "{sync_payload}");
-    assert!(sync_payload.contains("requires connected session"), "{sync_payload}");
-    assert!(!sync_payload.contains("session.txt"), "{sync_payload}");
-
-    let (status, payload) = svc.dispatch_automation_async(&envelope).await;
+    let (status, payload) = svc.dispatch_automation(&envelope).await;
     assert_eq!(status, 200, "{payload}");
     assert!(payload.contains("session.txt"), "{payload}");
 
-    // The guards belong to the channel, not to either half, so the async one
-    // refuses exactly what the synchronous one refuses.
     for (bad, expected) in [
         (r#"{"method":"GET","path":"/etc/passwd"}"#, 400u16),
         (r#"{"method":"PUT","path":"/api/status"}"#, 400),
         (r#"{"path":"/api/status"}"#, 400),
         ("not json", 400),
     ] {
-        assert_eq!(svc.dispatch_automation_async(bad).await.0, expected, "{bad}");
+        assert_eq!(svc.dispatch_automation(bad).await.0, expected, "{bad}");
     }
     let huge = format!(
         r#"{{"method":"GET","path":"/api/status","body":"{}"}}"#,
         "a".repeat(CommanderService::AUTOMATION_MAX_ENVELOPE)
     );
-    assert_eq!(svc.dispatch_automation_async(&huge).await.0, 413);
+    assert_eq!(svc.dispatch_automation(&huge).await.0, 413);
 }
 
 /// A whole session's worth of work through the channel: a remote listing, a
@@ -1203,7 +1189,7 @@ async fn the_channel_carries_a_session_round_trip() {
 
     async fn call(svc: &CommanderService, method: &str, path: &str, body: Value) -> Value {
         let envelope = json!({ "method": method, "path": path, "body": body }).to_string();
-        let (status, payload) = svc.dispatch_automation_async(&envelope).await;
+        let (status, payload) = svc.dispatch_automation(&envelope).await;
         let reply: Value = serde_json::from_str(&payload).expect("the channel answers JSON");
         // The shape every client unwraps: the transport status outside, the
         // route's own status and payload inside.
@@ -2139,7 +2125,7 @@ fn sync_settings_follow_the_dialogue() {
         for (key, value) in extra.as_object().expect("object").iter() {
             body[key] = value.clone();
         }
-        CommanderService::sync_options_from(&body)
+        CommanderService::sync_options_for_tab(&body, false)
     };
     let (_, remote, opts) = with(json!({})).expect("the defaults are valid");
     assert_eq!(remote, "/remote");

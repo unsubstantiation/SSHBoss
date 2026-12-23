@@ -208,13 +208,8 @@ pub struct RdpInputTranslator {
 }
 
 impl RdpInputTranslator {
-    /// Parse the same JSON contract emitted by DesktopInput. The current
-    /// framebuffer dimensions are required to reject out-of-range coordinates.
-    pub fn translate_json(&mut self, value: &Value, width: u16, height: u16) -> Result<Vec<FastPathInputEvent>, ProtoError> {
-        let input = DesktopInputEvent::from_json(value).map_err(|_| invalid())?;
-        self.translate(&input, width, height)
-    }
-
+    /// The current framebuffer dimensions are required to reject out-of-range
+    /// coordinates.
     pub fn translate(&mut self, input: &DesktopInputEvent, width: u16, height: u16) -> Result<Vec<FastPathInputEvent>, ProtoError> {
         if width == 0 || height == 0 || width > 8192 || height > 8192 || u32::from(width) * u32::from(height) > 16_777_216 {
             return Err(invalid());
@@ -303,20 +298,25 @@ fn invalid() -> ProtoError { ProtoError::Transport("Invalid RDP input event.".to
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Translate the JSON contract emitted by DesktopInput.
+    fn translate(input: &mut RdpInputTranslator, value: &Value, width: u16, height: u16) -> Result<Vec<FastPathInputEvent>, ProtoError> {
+        input.translate(&DesktopInputEvent::from_json(value).map_err(|_| invalid())?, width, height)
+    }
     use serde_json::json;
 
     #[test]
     fn committed_text_uses_bounded_unicode_press_release_events() {
         let mut input = RdpInputTranslator::default();
-        let output = input.translate_json(&json!({"type":"text", "text":"A😀"}), 800, 600).unwrap();
+        let output = translate(&mut input, &json!({"type":"text", "text":"A😀"}), 800, 600).unwrap();
         let mut expected = Vec::new();
         for unit in "A😀".encode_utf16() {
             expected.push(FastPathInputEvent::UnicodeKeyboardEvent(KeyboardFlags::empty(), unit));
             expected.push(FastPathInputEvent::UnicodeKeyboardEvent(KeyboardFlags::RELEASE, unit));
         }
         assert_eq!(output, expected);
-        assert!(input.translate_json(&json!({"type":"text", "text":"line\n"}), 800, 600).is_err());
-        assert!(input.translate_json(&json!({"type":"text", "text":"x".repeat(33)}), 800, 600).is_err());
+        assert!(translate(&mut input, &json!({"type":"text", "text":"line\n"}), 800, 600).is_err());
+        assert!(translate(&mut input, &json!({"type":"text", "text":"x".repeat(33)}), 800, 600).is_err());
         assert!(input.release_all().is_empty());
     }
 
@@ -325,22 +325,22 @@ mod tests {
         let mut input = RdpInputTranslator::default();
         let shift = json!({"type":"key", "code":"ShiftLeft", "down":true});
         let letter = json!({"type":"key", "code":"KeyA", "down":true});
-        assert_eq!(input.translate_json(&shift, 800, 600).unwrap(), vec![key_event(0x2a, true)]);
-        assert_eq!(input.translate_json(&letter, 800, 600).unwrap(), vec![key_event(0x1e, true)]);
-        assert_eq!(input.translate_json(&letter, 800, 600).unwrap(), vec![key_event(0x1e, true)]);
+        assert_eq!(translate(&mut input, &shift, 800, 600).unwrap(), vec![key_event(0x2a, true)]);
+        assert_eq!(translate(&mut input, &letter, 800, 600).unwrap(), vec![key_event(0x1e, true)]);
+        assert_eq!(translate(&mut input, &letter, 800, 600).unwrap(), vec![key_event(0x1e, true)]);
         assert_eq!(input.release_all(), vec![key_event(0x1e, false), key_event(0x2a, false)]);
         assert!(input.release_all().is_empty());
-        assert!(input.translate_json(&json!({"type":"key", "code":"KeyA", "down":false}), 800, 600).unwrap().is_empty());
+        assert!(translate(&mut input, &json!({"type":"key", "code":"KeyA", "down":false}), 800, 600).unwrap().is_empty());
     }
 
     #[test]
     fn mouse_touch_wheel_and_invalid_coordinates_are_bounded() {
         let mut input = RdpInputTranslator::default();
         let down = json!({"type":"button", "button":0, "down":true, "x":20, "y":30});
-        assert_eq!(input.translate_json(&down, 800, 600).unwrap(), vec![button_event(0, true, 20, 30)]);
-        assert!(input.translate_json(&down, 800, 600).unwrap().is_empty());
-        assert!(input.translate_json(&json!({"type":"pointer", "x":800, "y":1}), 800, 600).is_err());
-        assert_eq!(input.translate_json(&json!({"type":"scroll", "x":20, "y":30, "deltaX":0, "deltaY":10000, "deltaMode":0}), 800, 600).unwrap(),
+        assert_eq!(translate(&mut input, &down, 800, 600).unwrap(), vec![button_event(0, true, 20, 30)]);
+        assert!(translate(&mut input, &down, 800, 600).unwrap().is_empty());
+        assert!(translate(&mut input, &json!({"type":"pointer", "x":800, "y":1}), 800, 600).is_err());
+        assert_eq!(translate(&mut input, &json!({"type":"scroll", "x":20, "y":30, "deltaX":0, "deltaY":10000, "deltaMode":0}), 800, 600).unwrap(),
             vec![mouse(PointerFlags::VERTICAL_WHEEL, -256, 20, 30)]);
         assert_eq!(input.release_all(), vec![button_event(0, false, 20, 30)]);
     }
@@ -348,8 +348,8 @@ mod tests {
     #[test]
     fn extended_keys_and_extended_mouse_buttons_are_forwarded() {
         let mut input = RdpInputTranslator::default();
-        assert_eq!(input.translate_json(&json!({"type":"key", "code":"ArrowLeft", "down":true}), 50, 50).unwrap(), vec![key_event(0xe04b, true)]);
-        assert_eq!(input.translate_json(&json!({"type":"button", "button":4, "down":true, "x":49, "y":49}), 50, 50).unwrap(), vec![button_event(4, true, 49, 49)]);
+        assert_eq!(translate(&mut input, &json!({"type":"key", "code":"ArrowLeft", "down":true}), 50, 50).unwrap(), vec![key_event(0xe04b, true)]);
+        assert_eq!(translate(&mut input, &json!({"type":"button", "button":4, "down":true, "x":49, "y":49}), 50, 50).unwrap(), vec![button_event(4, true, 49, 49)]);
         assert_eq!(input.release_all(), vec![button_event(4, false, 49, 49), key_event(0xe04b, false)]);
     }
 }

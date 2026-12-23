@@ -805,7 +805,7 @@ fn build_native_app_with_bridge(
                     move |envelope| {
                         let service = automation.service.clone();
                         tauri::async_runtime::block_on(async move {
-                            service.dispatch_automation_async(envelope).await
+                            service.dispatch_automation(envelope).await
                         })
                     },
                 ) {

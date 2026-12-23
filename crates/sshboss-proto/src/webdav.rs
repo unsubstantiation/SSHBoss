@@ -892,12 +892,6 @@ impl WebDavSession {
         Ok(())
     }
 
-    /// Queries the current `DAV:getetag` of `remote_path` via `PROPFIND` `Depth: 0`.
-    pub async fn get_etag(&self, remote_path: &str) -> Result<Option<String>, ProtoError> {
-        let (_, etag_opt) = self.propfind_single(remote_path).await?;
-        Ok(etag_opt)
-    }
-
     /// Queries `(etag, path_missing)` for `etag <file> -get`.
     pub async fn get_etag_with_existence(
         &self,

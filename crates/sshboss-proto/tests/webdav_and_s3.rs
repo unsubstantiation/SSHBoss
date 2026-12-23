@@ -492,9 +492,10 @@ async fn webdavs_spki_pinning_locks_etags_and_properties_round_trip() {
         .await
         .unwrap();
     let current_etag = dav
-        .get_etag("project/spec.txt")
+        .dav_get_etag("project/spec.txt")
         .await
         .unwrap()
+        .0
         .expect("etag present");
 
     dav.set_etag_precondition(
@@ -538,9 +539,10 @@ async fn webdavs_spki_pinning_locks_etags_and_properties_round_trip() {
     // If-None-Match writes where the version differs and is refused where it
     // does not: that is the opposite of If-Match.
     let written_etag = dav
-        .get_etag("project/spec.txt")
+        .dav_get_etag("project/spec.txt")
         .await
         .unwrap()
+        .0
         .expect("etag present");
     dav.set_etag_precondition(
         "project/spec.txt",

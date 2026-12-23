@@ -174,7 +174,7 @@ impl CommanderService {
 
     pub(crate) async fn x2go_open_inner(&self, body: Value) -> ApiReply {
         use sshboss_proto::x2go_control::{
-            resume_command, resume_guarded_agent_with_clipboard, start_command, start_guarded_agent_with_clipboard, X2GoDesktop, X2GoLink,
+            resume_command, resume_guarded_agent, start_command, start_guarded_agent, X2GoDesktop, X2GoLink,
         };
         use sshboss_proto::x2go_transport::GuardedKDriveSession;
         let Some(id) = tabs::parse_tab_id_value(body.get("tab")) else { return api_error(400, "No active tab"); };
@@ -190,10 +190,10 @@ impl CommanderService {
         let width = body.get("width").and_then(Value::as_u64).and_then(|n| u16::try_from(n).ok()).unwrap_or(0);
         let height = body.get("height").and_then(Value::as_u64).and_then(|n| u16::try_from(n).ok()).unwrap_or(0);
         if let Some(resume_id) = resume_session_id {
-            if resume_command(resume_id, width, height, X2GoLink::Lan).is_err() {
+            if resume_command(resume_id, width, height, X2GoLink::Lan, allow_clipboard).is_err() {
                 return api_error(400, "Invalid X2Go resume session or dimensions.");
             }
-        } else if start_command(width, height, desktop.unwrap_or(X2GoDesktop::Xfce), X2GoLink::Lan).is_err() {
+        } else if start_command(width, height, desktop.unwrap_or(X2GoDesktop::Xfce), X2GoLink::Lan, allow_clipboard).is_err() {
             return api_error(400, "Invalid X2Go desktop dimensions.");
         }
         let (session, ssh) = {
@@ -219,12 +219,12 @@ impl CommanderService {
             _ => return api_error(400, "Could not check the X2Go server."),
         }
         let (agent, is_resumed) = if let Some(resume_id) = resume_session_id {
-            match resume_guarded_agent_with_clipboard(ssh.clone(), resume_id, width, height, X2GoLink::Lan, std::time::Duration::from_secs(75), allow_clipboard).await {
+            match resume_guarded_agent(ssh.clone(), resume_id, width, height, X2GoLink::Lan, std::time::Duration::from_secs(75), allow_clipboard).await {
                 Ok(agent) => (agent, true),
                 Err(error) => return api_error(400, error.to_string()),
             }
         } else {
-            match start_guarded_agent_with_clipboard(ssh.clone(), width, height, desktop.expect("desktop validated"), X2GoLink::Lan, std::time::Duration::from_secs(75), allow_clipboard).await {
+            match start_guarded_agent(ssh.clone(), width, height, desktop.expect("desktop validated"), X2GoLink::Lan, std::time::Duration::from_secs(75), allow_clipboard).await {
                 Ok(agent) => (agent, false),
                 Err(error) => return api_error(400, error.to_string()),
             }
@@ -1464,7 +1464,7 @@ impl CommanderService {
                 .unwrap_or("The command interpreter could not be started.")
                 .to_string()),
         };
-        let results = match ops::execute_custom_command_template_with_prompts(
+        let results = match ops::execute_custom_command_template(
             &mut factory,
             &template,
             &filenames,

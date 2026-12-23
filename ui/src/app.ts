@@ -3249,13 +3249,12 @@ async function refreshQueue() {
     if (status === 'Running' || status === 'Queued') {
       addQueueAction('Cancel', '', false, () => { void cancelTask(task.id); });
     }
-    if ((status === 'Failed' || status === 'Cancelled') && task.retryable !== false) {
+    if ((status === 'Failed' || status === 'Cancelled') && task.retryable) {
       addQueueAction('Retry', '', false, () => { void retryTask(task.id); });
     }
-    // Explain explicit server refusals without treating API codes as prose
-    // or changing compatibility with older snapshots lacking retryable.
+    // Explain server refusals without treating API codes as prose.
     let retryBlocked = '';
-    if ((status === 'Failed' || status === 'Cancelled') && task.retryable === false) {
+    if ((status === 'Failed' || status === 'Cancelled') && !task.retryable) {
       switch (task.retry_blocked_reason) {
         case 'captured_upload_requires_review':
           retryBlocked = t('Captured upload cannot be retried automatically. Inspect its publication state.');

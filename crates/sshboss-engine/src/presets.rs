@@ -448,17 +448,6 @@ impl TransferPresetStore {
         }).or_else(|| self.presets.iter().filter(session_matches)
             .find(|p| p.has_session_rule() && !p.has_mask_rule()))
     }
-
-    pub fn match_mask(&self, file_name: &str) -> Option<&TransferPreset> {
-        self.presets.iter().find(|p| {
-            if !p.has_mask_rule() {
-                return false;
-            }
-            FileMask::parse(&p.mask)
-                .map(|m| m.accepts_name(file_name, false))
-                .unwrap_or(false)
-        })
-    }
 }
 
 fn is_valid_preset_name(name: &str) -> bool {
@@ -585,6 +574,6 @@ mod tests {
         let ini = store.serialize_ini();
         let parsed = TransferPresetStore::parse_ini(&ini, "mem").unwrap();
         assert!(parsed.match_session("app.example.com:2222", "alice", "/", "/tmp").is_some());
-        assert!(parsed.match_mask("server.log").is_some());
+        assert!(parsed.match_transfer("app.example.com:2222", "alice", "/", "/tmp", "server.log").is_some());
     }
 }

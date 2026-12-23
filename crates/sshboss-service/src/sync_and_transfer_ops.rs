@@ -38,11 +38,6 @@ impl CommanderService {
     /// Reads the request a `sync/preview` or `sync/run` call carries into the
     /// planner's options. The page's three-way `mode` is the console's
     /// `-direction`, and the criteria string is `-criteria`.
-    #[cfg(test)]
-    pub(crate) fn sync_options_from(body: &Value) -> Result<(std::path::PathBuf, String, sshboss_engine::sync_planner::SyncOptions), String> {
-        Self::sync_options_for_tab(body, false)
-    }
-
     pub(crate) fn sync_options_for_tab(
         body: &Value,
         is_local_tab: bool,
@@ -277,7 +272,7 @@ impl CommanderService {
     pub(crate) fn sync_target(
         &self,
         body: &Value,
-    ) -> Result<(Arc<dyn sshboss_proto::RemoteSession>, u64, String, String, String, bool), ApiReply> {
+    ) -> Result<(Arc<dyn sshboss_proto::RemoteSession>, u64, String, bool), ApiReply> {
         let id = match tabs::parse_tab_id_value(body.get("tab")) {
             Some(id) => id,
             None => return Err(api_error(400, "No active tab")),
@@ -303,7 +298,7 @@ impl CommanderService {
                 ),
             );
             let host_key = json!(["sync", "local", &right_checked]).to_string();
-            return Ok((session, id, host_key, right_checked, true));
+            return Ok((session, id, host_key, true));
         }
         let session = match tab.remote {
             Some(session) => session,
@@ -325,7 +320,7 @@ impl CommanderService {
                 .to_string()
             })
             .unwrap_or_else(|| format!("tab:{id}"));
-        Ok((session, id, host_key, tab.remote_dir.clone(), false))
+        Ok((session, id, host_key, false))
     }
 
     fn sync_state_path(config_root: &Path, host_key: &str, local: &Path, remote: &str) -> PathBuf {
@@ -335,7 +330,7 @@ impl CommanderService {
 
     pub(crate) async fn sync_preview_async(&self, body: Value) -> ApiReply {
         use sshboss_engine::sync_planner::{plan_synchronization, SyncState};
-        let (session, _id, host_key, _dir, is_local_tab) = match self.sync_target(&body) { Ok(t) => t, Err(reply) => return reply };
+        let (session, _id, host_key, is_local_tab) = match self.sync_target(&body) { Ok(t) => t, Err(reply) => return reply };
         let (local_root, remote_root_raw, opts) = match Self::sync_options_for_tab(&body, is_local_tab) { Ok(t) => t, Err(error) => return api_error(400, error) };
         let planner_remote_root = if is_local_tab { "/".to_string() } else { remote_root_raw };
         let config_root = self.state.lock().expect("state mutex").config_root.clone();
@@ -351,7 +346,7 @@ impl CommanderService {
     /// Queues a synchronization as one task, so the queue's pause, cancel and
     /// progress apply to it exactly as they do to a transfer.
     pub(crate) async fn sync_run_async(&self, body: Value) -> ApiReply {
-        let (session, id, host_key, _dir, is_local_tab) = match self.sync_target(&body) { Ok(t) => t, Err(reply) => return reply };
+        let (session, id, host_key, is_local_tab) = match self.sync_target(&body) { Ok(t) => t, Err(reply) => return reply };
         let (local_root, remote_root_raw, mut opts) = match Self::sync_options_for_tab(&body, is_local_tab) { Ok(t) => t, Err(error) => return api_error(400, error) };
         let planner_remote_root = if is_local_tab { "/".to_string() } else { remote_root_raw.clone() };
         // The shared reader above defaults to preview-only so a preview can

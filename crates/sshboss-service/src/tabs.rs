@@ -1277,13 +1277,8 @@ pub fn build_stored_site_for_save(name: &str, spec: &ParsedSiteSpec) -> StoredSi
     stored_site_from_spec(name, spec)
 }
 
-/// Formats a clean shareable session URL without passwords (`sftp://user@host:2222/dir`).
-pub fn format_session_url(spec: &ParsedSiteSpec, remote_dir_override: Option<&str>) -> String {
-    format_session_url_with_options(spec, remote_dir_override, false)
-}
-
 /// Formats a session URL, optionally including the stored password when explicitly requested.
-pub fn format_session_url_with_options(
+pub fn format_session_url(
     spec: &ParsedSiteSpec,
     remote_dir_override: Option<&str>,
     include_password: bool,
@@ -1849,11 +1844,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            format_session_url(&parsed, Some("/srv/releases")),
+            format_session_url(&parsed, Some("/srv/releases"), false),
             "sftp://deploy@prod.example.test:2222/srv/releases"
         );
         assert_eq!(
-            format_session_url_with_options(&parsed, Some("/srv/releases"), true),
+            format_session_url(&parsed, Some("/srv/releases"), true),
             "sftp://deploy:secret%20word@prod.example.test:2222/srv/releases"
         );
         let gui = parsed_spec_to_gui_json(&parsed);

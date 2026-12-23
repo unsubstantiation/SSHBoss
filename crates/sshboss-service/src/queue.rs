@@ -1779,8 +1779,11 @@ impl QueueManager {
                     let fs = self.local_fs.clone();
                     let src = source.to_string_lossy().into_owned();
                     let dst = target.to_string_lossy().into_owned();
+                    if mv {
+                        return Err(crate::GRANTED_FOLDER_MOVE_UNSUPPORTED.to_string());
+                    }
                     tokio::task::spawn_blocking(move || {
-                        execute_local_item_fs_with_flags(fs.as_ref(), &src, &dst, mv, pol, &local_flags, &cancel, &*prog)
+                        execute_local_item_fs(fs.as_ref(), &src, &dst, pol, &local_flags, &cancel, &*prog)
                     })
                     .await
                     .map_err(|e| format!("Local worker panicked: {e}"))?
@@ -1788,7 +1791,7 @@ impl QueueManager {
                     let src = source.clone();
                     let dst = target.clone();
                     tokio::task::spawn_blocking(move || {
-                        execute_local_item_with_flags(&src, &dst, mv, pol, &local_flags, &cancel, &*prog)
+                        execute_local_item(&src, &dst, mv, pol, &local_flags, &cancel, &*prog)
                     })
                     .await
                     .map_err(|e| format!("Local worker panicked: {e}"))?

@@ -11,14 +11,10 @@ fn valid_safe_remote_name(name: &str) -> bool {
 }
 
 impl CommanderService {
-    pub(crate) async fn mkdir_remote_async(&self, body: Value) -> ApiReply {
-        self.mkdir_remote_async_with_base(body).await
-    }
-
     /// Creates one directory below `remote_dir` (default: the tab's current
     /// directory). A dropped folder tree is built segment by segment through
     /// this, so each level is confirmed before the next one is attempted.
-    pub(crate) async fn mkdir_remote_async_with_base(&self, body: Value) -> ApiReply {
+    pub(crate) async fn mkdir_remote_async(&self, body: Value) -> ApiReply {
         let id = match tabs::parse_tab_id_value(body.get("tab")) { Some(id) => id, None => return api_error(400, "Not connected") };
         let tab = match self.state.lock().expect("state mutex").tabs.get(&id).cloned() {
             Some(tab) if tab.connected => tab, _ => return api_error(400, "Not connected"),
@@ -1754,7 +1750,7 @@ impl CommanderService {
         let case_sensitive = body.get("case_sensitive").and_then(Value::as_bool).unwrap_or(false);
         let encoding = body.get("encoding").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
         // A name search also matches directories; a content search only files.
-        match ops::search_remote_bounded_with_encoding(session.as_ref(), &root, &mask,
+        match ops::search_remote_bounded(session.as_ref(), &root, &mask,
             if contents { Some(query.as_str()) } else { None }, case_sensitive, encoding, 500).await
         {
             Ok(stats) => ApiReply { status: 200, payload: json!({

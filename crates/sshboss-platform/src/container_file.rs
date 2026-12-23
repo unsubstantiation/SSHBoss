@@ -235,7 +235,7 @@ impl UnlockedContainer {
 
     /// Remove one explicitly selected abandoned stage only if it decrypts with
     /// this unlocked session's key and is byte-for-byte identical in plaintext
-    /// to the authenticated live container. Different, malformed, legacy-named
+    /// to the authenticated live container. Different, malformed, misnamed
     /// or inaccessible files are never removed. The caller must ensure all other
     /// application instances are closed and the trusted parent is not being
     /// modified by non-cooperating writers. This is not automatic recovery:
