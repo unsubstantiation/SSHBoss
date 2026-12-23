@@ -21,10 +21,8 @@ use rand::TryRng;
 use sshboss_types::{FileEntry, LocalRootEntry};
 use zeroize::Zeroizing;
 
-use super::{
-    create_private_file, ensure_private_dir, open_private_temp_file, set_mode, KeystoreBridge,
-    SafBridge, SAF_CHUNK_BYTES,
-};
+use super::{KeystoreBridge, SafBridge, SAF_CHUNK_BYTES};
+use crate::sys::{create_private_file, ensure_private_dir, open_private_temp_file, set_mode};
 use crate::{encode_saf_segment, gui_os::format_listing_date, parse_saf_document_uri, percent_decode, PlatformError};
 
 pub const MAX_EXPORT_FILES: usize = 32;

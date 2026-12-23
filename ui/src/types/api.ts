@@ -324,8 +324,6 @@ export interface ApiReply<T = unknown> {
 }
 
 export interface TransportEventMap {
-  'transfers:updated': { transfers: TransferQueueItem[] };
-  'terminal:output': { tab_id: number; data: string };
   'native:file-drop': { paths: string[] };
 }
 

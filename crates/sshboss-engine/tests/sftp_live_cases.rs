@@ -1606,8 +1606,8 @@ async fn test_open_by_name_resolves_a_stored_site_to_the_mock_server() {
     )
     .await;
     assert!(ok, "the site is stored: {out}");
-    let text = SessionStore::read_ini_text(&config_dir, &UnlockedVault).expect("the store is readable").expect("the store exists");
-    assert!(!text.contains("correct-horse-battery"), "the password is not stored in the clear: {}", &*text);
+    let text = SessionStore::read_ini_text(&config_dir, &UnlockedVault).expect("the store is readable").expect("the store exists").to_string();
+    assert!(!text.contains("correct-horse-battery"), "the password is not stored in the clear: {text}");
 
     let (ok, out) = run_line(&mut interp, &format!("open mock -hostkey={host_sha256}")).await;
     assert!(ok, "open by name resolves the stored site: {out}");

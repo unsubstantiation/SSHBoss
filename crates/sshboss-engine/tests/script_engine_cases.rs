@@ -291,7 +291,7 @@ async fn test_stored_sessions() {
     );
 
     // The file the graphical client reads is the one written here.
-    let text = SessionStore::read_ini_text(&config_dir, &UnlockedVault).expect("the store is readable").expect("the store exists");
+    let text = SessionStore::read_ini_text(&config_dir, &UnlockedVault).expect("the store is readable").expect("the store exists").to_string();
     assert!(text.contains("[demo]"), "the site has its own section: {text}");
     assert!(
         text.contains("host=demo.example.com"),
@@ -376,7 +376,7 @@ async fn test_a_stored_session_keeps_its_gssapi_and_tunnel_local_port() {
     .await;
     assert!(ok, "the site with its jump settings is stored: {out}");
 
-    let text = SessionStore::read_ini_text(&config_dir, &UnlockedVault).expect("the store is readable").expect("the store exists");
+    let text = SessionStore::read_ini_text(&config_dir, &UnlockedVault).expect("the store is readable").expect("the store exists").to_string();
     assert!(text.contains("auth_gssapi=1"), "the Kerberos setting is stored: {text}");
     assert!(text.contains("tunnel=1"), "the jump is stored: {text}");
     assert!(
@@ -426,7 +426,7 @@ async fn test_a_stored_session_keeps_its_proxy() {
     .await;
     assert!(ok, "the site with its proxy is stored: {out}");
 
-    let text = SessionStore::read_ini_text(&config_dir, &UnlockedVault).expect("the store is readable").expect("the store exists");
+    let text = SessionStore::read_ini_text(&config_dir, &UnlockedVault).expect("the store is readable").expect("the store exists").to_string();
     assert!(
         text.contains("proxy_method=SOCKS5"),
         "the proxy method is stored: {text}"
@@ -963,7 +963,7 @@ async fn test_raw_settings_survive_a_stored_session() {
 
     // The stored file holds the settings under the keys a saved site reads
     // back, so opening the site later restores them.
-    let text = SessionStore::read_ini_text(&config_dir, &UnlockedVault).expect("the store is readable").expect("the store exists");
+    let text = SessionStore::read_ini_text(&config_dir, &UnlockedVault).expect("the store is readable").expect("the store exists").to_string();
     assert!(
         text.contains("ftp_pasv_mode=0"),
         "the passive mode is stored: {text}"
@@ -1477,12 +1477,12 @@ async fn test_preset_store_round_trips() {
 
     let mut store = TransferPresetStore::default();
     store.add_or_update(preset).expect("the preset is stored");
-    store.save_to_dir(&config_dir).expect("the store is written");
+    store.save(&config_dir, &UnlockedVault).expect("the store is written");
 
     let path = TransferPresetStore::presets_path(&config_dir);
     assert!(path.is_file(), "the preset file is where it is documented");
 
-    let reread = TransferPresetStore::load_from_dir(&config_dir).expect("the store loads");
+    let reread = TransferPresetStore::load(&config_dir, &UnlockedVault).expect("the store loads");
     let found = reread.find("stored").expect("the preset is found");
     assert_eq!(
         found.transfer_mode,
@@ -1656,7 +1656,7 @@ async fn test_the_help_exit_and_delsession_aliases_and_the_show_answer() {
     // sessions.key.
     let (ok, out) = run_line(&mut interp, "savesession secret -host=elsewhere.example.org -username=alice -password=hush-hush").await;
     assert!(ok, "the site with its password is stored: {out}");
-    let text = SessionStore::read_ini_text(&config_dir, &UnlockedVault).expect("the store is readable").expect("the store exists");
+    let text = SessionStore::read_ini_text(&config_dir, &UnlockedVault).expect("the store is readable").expect("the store exists").to_string();
     assert!(!text.contains("hush-hush"), "the password is not stored in the clear: {text}");
     let store = SessionStore::load_from_dir(&config_dir, &UnlockedVault).expect("the store loads");
     let site = store.find("secret").expect("the stored site is found").clone();
