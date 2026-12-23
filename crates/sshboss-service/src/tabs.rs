@@ -8,7 +8,7 @@ use std::sync::Arc;
 use sshboss_crypto::SessionMasterKey;
 use sshboss_engine::session_store::{SessionStore, StoredSite};
 use sshboss_engine::url_and_raw::{
-    apply_env_credential_fallbacks, connect_gui_site_spec, site_spec_from_stored,
+    apply_env_credential_fallbacks, connect_site_spec, site_spec_from_stored,
     stored_site_from_spec, validate_session_settings, validate_ssh_gssapi_policy, GuiConnectError,
     GuiHostKeyChallenge, ParsedSiteSpec,
 };
@@ -1370,7 +1370,7 @@ pub async fn dial_gui_tab_session(
     log_sink: Option<sshboss_proto::ssh::SshEventLogger>,
     vault: Arc<dyn SecretVault>,
 ) -> Result<(Arc<dyn RemoteSession>, String, String), GuiConnectError> {
-    let session = connect_gui_site_spec(spec, config_root, cache_pinned_hostkeys, locale, log_sink.clone(), vault).await?;
+    let session = connect_site_spec(spec, config_root, cache_pinned_hostkeys, locale, log_sink.clone(), vault).await?;
     if let Some(log) = &log_sink { log("Connected; determining the initial remote directory."); }
     let resolved_dir = if spec.session.initial_dir.trim().is_empty()
         || spec.session.initial_dir.trim() == "~"

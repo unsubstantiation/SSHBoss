@@ -7,7 +7,7 @@ use std::process::Command;
 
 use sshboss_platform::terminal::{
     clear_interrupted, install_cli_signal_handlers,
-    is_interrupted, restore_default_signal_handlers, take_window_resized,
+    is_interrupted, restore_default_signal_handlers,
 };
 
 fn signal_disposition(signal: libc::c_int) -> libc::sighandler_t {
@@ -44,10 +44,6 @@ fn posix_watch_signal_handlers_are_isolated_and_restore_defaults() {
             clear_interrupted();
             assert!(!is_interrupted());
         }
-        let _ = take_window_resized();
-        assert_eq!(unsafe { libc::raise(libc::SIGWINCH) }, 0);
-        assert!(take_window_resized());
-        assert!(!take_window_resized());
         assert_eq!(restore_default_signal_handlers(), Vec::<String>::new(), "a disposition stayed installed");
         assert_eq!(signal_disposition(libc::SIGINT), libc::SIG_DFL);
         assert_eq!(signal_disposition(libc::SIGTERM), libc::SIG_DFL);

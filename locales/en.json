@@ -1,8 +1,6 @@
 {
   "cli": {
     "  {name}": "  {name}",
-    " [Y/n]: ": " [Y/n]: ",
-    " [y/N]: ": " [y/N]: ",
     " [{size} bytes]": " [{size} bytes]",
     "'*' is not an entity tag. Give the tag 'etag <file> -get' prints, which a path that is not there answers with.": "'*' is not an entity tag. Give the tag 'etag <file> -get' prints, which a path that is not there answers with.",
     "'-append' and '-resume' cannot be used together: one continues at the end of the destination, the other at a shared offset in it.": "'-append' and '-resume' cannot be used together: one continues at the end of the destination, the other at a shared offset in it.",
@@ -16,6 +14,7 @@
     "'-versionid' is available only for S3 downloads.": "'-versionid' is available only for S3 downloads.",
     "'-versionid' is available only for S3 object versions.": "'-versionid' is available only for S3 object versions.",
     "'{name}' is not a 'key=value' raw transfer setting.": "'{name}' is not a 'key=value' raw transfer setting.",
+    "'{path}' already exists and the console cannot ask before it replaces a file. Use the file panels, or remove it first.": "'{path}' already exists and the console cannot ask before it replaces a file. Use the file panels, or remove it first.",
     "'{path}' is a directory, not a file.": "'{path}' is a directory, not a file.",
     "'{path}': {reason}": "'{path}': {reason}",
     "(ETag not available for {protocol} protocol.)": "(ETag not available for {protocol} protocol.)",
@@ -25,7 +24,6 @@
     "AuthGSSAPIKEX cannot be used with a pinned host key because GSSAPI key exchange does not present a host key.": "AuthGSSAPIKEX cannot be used with a pinned host key because GSSAPI key exchange does not present a host key.",
     "Authenticated with GSSAPI": "Authenticated with GSSAPI",
     "Cancelled.": "Cancelled.",
-    "Cannot confirm this action without a terminal; run interactively or use 'option confirm off' in a trusted script.": "Cannot confirm this action without a terminal; run interactively or use 'option confirm off' in a trusted script.",
     "Cannot create '{path}': {reason}": "Cannot create '{path}': {reason}",
     "Cannot open session to {host}: {reason}": "Cannot open session to {host}: {reason}",
     "Cannot read '{path}': {reason}": "Cannot read '{path}': {reason}",
@@ -208,7 +206,7 @@
     "supported: echo, batch, confirm, resume, transfer, include, exclude, failonnomatch, synchdelete, sftpriskypublish, ftpriskypublish, reconnecttime, editor, editmaxsize, preset": "supported: echo, batch, confirm, resume, transfer, include, exclude, failonnomatch, synchdelete, sftpriskypublish, ftpriskypublish, reconnecttime, editor, editmaxsize, preset",
     "symlink <target> <link>\n  Same as 'ln'.": "symlink <target> <link>\n  Same as 'ln'.",
     "synchronize local|remote|both [ <localdir> [ <remotedir> ] ]\n  [ -delete ] [-nodelete] [-mirror] [-preview]\n  [-criteria=time|size|checksum|either|both|none] [-filemask=<mask>]\n  [-transfer=binary|ascii|automatic] [-nonrecursive]\n  The criteria say what counts as a change: 'time' (the\n  default) copies a file the source has newer, 'size' one of\n  a different size, 'checksum' one whose contents differ and\n  'none' every file. 'either' and its synonym 'both' compare\n  the time and the size, and the three comparisons may also\n  be listed, as in -criteria=time,checksum. In the 'both'\n  direction the record of the previous synchronization\n  decides, so 'checksum' and 'none' are refused there.": "synchronize local|remote|both [ <localdir> [ <remotedir> ] ]\n  [ -delete ] [-nodelete] [-mirror] [-preview]\n  [-criteria=time|size|checksum|either|both|none] [-filemask=<mask>]\n  [-transfer=binary|ascii|automatic] [-nonrecursive]\n  The criteria say what counts as a change: 'time' (the\n  default) copies a file the source has newer, 'size' one of\n  a different size, 'checksum' one whose contents differ and\n  'none' every file. 'either' and its synonym 'both' compare\n  the time and the size, and the three comparisons may also\n  be listed, as in -criteria=time,checksum. In the 'both'\n  direction the record of the previous synchronization\n  decides, so 'checksum' and 'none' are refused there.",
-    "terminal\n  Opens an interactive shell terminal on the server.": "terminal\n  Opens an interactive shell terminal on the server.",
+    "terminal -desktop\n  Opens an SSH shell on the server in the desktop's own terminal.": "terminal -desktop\n  Opens an SSH shell on the server in the desktop's own terminal.",
     "unlock": "unlock",
     "unlock <file>\n  Releases the lock 'lock <file>' took in this session.": "unlock <file>\n  Releases the lock 'lock <file>' took in this session.",
     "upload": "upload",

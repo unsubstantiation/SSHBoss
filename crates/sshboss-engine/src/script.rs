@@ -1,18 +1,17 @@
-//! SSHBoss script interpreter and interactive SSH PTY `-shell` runner
-//! (`xterm-256color`, `SIGWINCH`, strict `EOF` + `exit-status` check).
+//! The command interpreter behind the console panel and custom commands.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use sshboss_i18n::{CatalogDomain, translate, translate_with};
 use sshboss_platform::SecretVault;
-use sshboss_platform::terminal::{expand_tilde, stdin_is_terminal};
+use sshboss_platform::terminal::expand_tilde;
 use sshboss_proto::RemoteSession;
 use sshboss_types::TransferMode;
 use crate::filemask::{FileMask, resolve_remote_path};
 use crate::presets::{ResumeSupportMode, TransferPresetStore};
 use crate::script_params::{PrefixMatch, expand_script_parameters, resolve_prefixed_name, tokenize_script_line};
-use crate::url_and_raw::{ParsedSiteSpec, connect_site_spec, is_desktop_scheme, is_ssh_scheme};
+use crate::url_and_raw::{GuiConnectError, ParsedSiteSpec, connect_site_spec, is_desktop_scheme, is_ssh_scheme};
 use crate::xml_log::SessionLogger;
 
 mod commands_remote;
@@ -22,7 +21,6 @@ mod switches_and_format;
 
 pub use switches_and_format::{
     apply_open_switches, normalize_switch_prefix, parse_open_switch_bool,
-    run_mosh_shell_session, run_pty_shell_session,
 };
 use switches_and_format::{canonical_alias, slot_display_name_from_spec, xml_session_name};
 
@@ -289,7 +287,7 @@ const SCRIPT_COMMAND_HELPS: &[(&str, &str)] = &[
     ),
     (
         "terminal",
-        "terminal\n  Opens an interactive shell terminal on the server.",
+        "terminal -desktop\n  Opens an SSH shell on the server in the desktop's own terminal.",
     ),
     (
         "unlock",
@@ -318,10 +316,6 @@ impl BatchMode {
             Self::Continue => "continue",
         }
     }
-
-    pub fn is_non_interactive(self) -> bool {
-        !matches!(self, Self::Off)
-    }
 }
 
 struct ConnectedSlot {
@@ -339,7 +333,6 @@ pub struct ScriptRunConfig {
     pub batch_mode: BatchMode,
     pub confirm: bool,
     pub echo: bool,
-    pub log_level: i32,
     pub parameters: Vec<String>,
 }
 
@@ -351,7 +344,6 @@ impl Default for ScriptRunConfig {
             batch_mode: BatchMode::Off,
             confirm: true,
             echo: false,
-            log_level: 0,
             parameters: Vec::new(),
         }
     }
@@ -578,15 +570,11 @@ impl ScriptInterpreter {
 
     fn emit_status(&self, msg: &str) {
         if let Some(console) = self.console.as_ref() {
-            if self.cfg.log_level >= 0 {
-                console(&format!("{msg}\n"), false);
-            }
+            console(&format!("{msg}\n"), false);
             return;
         }
-        if self.cfg.log_level >= 0 {
-            println!("{msg}");
-            let _ = std::io::stdout().flush();
-        }
+        println!("{msg}");
+        let _ = std::io::stdout().flush();
     }
 
     /// Writes a command's normal output to whoever consumes it: the GUI's
@@ -618,21 +606,7 @@ impl ScriptInterpreter {
         }
     }
 
-    /// Progress output for a transfer: the panel when one is attached, and
-    /// the terminal's own progress meter when not. A free function because
-    /// the progress callback runs inside a `move` closure that must not hold
-    /// the whole interpreter.
-    fn progress_to(console: Option<&ScriptConsoleSink>, message: &str) {
-        match console {
-            Some(console) => console(message, false),
-            None => {
-                print!("{message}");
-                let _ = std::io::stdout().flush();
-            }
-        }
-    }
-
-    /// Writes part of a line (progress bars, prompts) with no trailing newline.
+    /// Writes part of a line with no trailing newline.
     fn out_raw(&self, message: &str) {
         match self.console.as_ref() {
             Some(console) => console(message, false),
@@ -652,17 +626,6 @@ impl ScriptInterpreter {
                 let _ = std::io::stderr().flush();
             }
         }
-    }
-
-    fn is_interactive_confirm(&self) -> bool {
-        !self.cfg.batch_mode.is_non_interactive()
-            && self.cfg.confirm
-            && stdin_is_terminal()
-    }
-
-    fn is_interactive_auth(&self) -> bool {
-        !self.cfg.batch_mode.is_non_interactive()
-            && stdin_is_terminal()
     }
 
     async fn open_slot_from_spec(&mut self, mut spec: ParsedSiteSpec) -> Result<(), String> {
@@ -718,10 +681,8 @@ impl ScriptInterpreter {
         let connect_res = connect_site_spec(
             &dial_spec,
             &self.cfg.config_dir,
-            self.is_interactive_confirm(),
-            self.is_interactive_auth(),
+            true,
             &self.cfg.locale,
-            self.cfg.log_level,
             Some(ssh_sink),
             self.vault.clone(),
         )
@@ -736,9 +697,15 @@ impl ScriptInterpreter {
         }
 
         let session = connect_res.map_err(|err| {
+            let reason = match &err {
+                GuiConnectError::HostKeyChallenge(key) if !key.changed => {
+                    format!("{err} To accept it, pass -hostkey=\"{}\".", key.sha256_fingerprint)
+                }
+                _ => err.to_string(),
+            };
             self.trp(
                 "Cannot open session to {host}: {reason}",
-                &[("host", &spec.session.host), ("reason", &err)],
+                &[("host", &spec.session.host), ("reason", &reason)],
             )
         })?;
 
@@ -937,7 +904,7 @@ impl ScriptInterpreter {
             "unlock" => self.cmd_unlock(args).await,
             "property" => self.cmd_property(args).await,
             "versions" => self.cmd_versions(args).await,
-            "terminal" => self.cmd_terminal(args).await,
+            "terminal" => self.cmd_terminal(args),
             "show" => Err(self
                 .tr("Not available in this build: the connection runs the SFTP subsystem, so remote shell commands cannot be shown.")
                 .to_string()),
@@ -992,7 +959,6 @@ mod console_sink_tests {
         let cfg = ScriptRunConfig {
             batch_mode: BatchMode::Abort,
             echo: false,
-            log_level: 0,
             ..ScriptRunConfig::default()
         };
         let logger = SessionLogger::open(None, 0, false, None, None, false, "")

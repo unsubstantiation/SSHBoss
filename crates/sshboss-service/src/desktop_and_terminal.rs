@@ -1286,7 +1286,6 @@ impl CommanderService {
             // inside the panel cannot be answered, so it must not wait.
             batch_mode: sshboss_engine::script::BatchMode::Abort,
             echo: false,
-            log_level: 0,
             ..sshboss_engine::script::ScriptRunConfig::default()
         };
         let logger = sshboss_engine::xml_log::SessionLogger::open(None, 0, false, None, None, false, "")

@@ -31,7 +31,6 @@ pub struct EditOptions {
     pub monitor: bool,
     pub monitor_passes: u32,
     pub monitor_interval_ms: u64,
-    pub confirm_upload: bool,
     /// The user acknowledged the staged SFTP publish for the save (the
     /// console's `option sftpriskypublish on`, the same acknowledgement a
     /// `put` needs). Without it a save over SFTP or FTP of a file that
@@ -58,7 +57,6 @@ impl Default for EditOptions {
             monitor: false,
             monitor_passes: 0,
             monitor_interval_ms: 50,
-            confirm_upload: false,
             sftp_risky_publish: false,
             ftp_risky_publish: false,
         }

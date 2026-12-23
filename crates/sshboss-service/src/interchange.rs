@@ -327,7 +327,6 @@ pub(crate) const UNSUPPORTED_TRANSFER_MODE: &str =
 
 pub(crate) const LOCAL_VAULT_KEY_PREFIX: &str = "vaultkey://";
 pub(crate) const LOCAL_VAULT_TLS_PREFIX: &str = "vaulttls://";
-pub(crate) const TLS_VAULT_BLOB_LIMIT: u64 = 384 * 1024;
 
 pub(crate) use sshboss_engine::portable_session_validation::validate_imported_site;
 

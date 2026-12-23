@@ -1,7 +1,6 @@
 //! Protocol session dialer, proxy/TLS/SSH config builders, GSSAPI adapter, and
 //! host-key verification callbacks.
 
-use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,11 +21,10 @@ use sshboss_proto::s3::{MultipartResumeStore, S3ConnectConfig, S3Session};
 use sshboss_proto::scp::ScpSession;
 use sshboss_proto::sftp::SftpClientSession;
 use sshboss_proto::ssh::{
-    HostKeyDecisionCallback, KeyboardInteractiveResponder, SshConnectConfig, SshConnection,
-    SshEventLogger,
+    HostKeyDecisionCallback, ObservedServerHostKey, SshConnectConfig, SshConnection, SshEventLogger,
 };
 use sshboss_proto::tls::TlsSettings;
-use sshboss_proto::tunnel::SshJumpTunnel;
+use sshboss_proto::tunnel::{connect_ssh_with_optional_jump, SshJumpTunnel};
 use sshboss_proto::webdav::{WebDavConnectConfig, WebDavSession};
 use sshboss_proto::{ProtoError, RemoteSession};
 use zeroize::Zeroizing;
@@ -68,45 +66,6 @@ impl GssapiTokenProvider for LazyDlopenKrb5Provider {
                 mic: Some(mic),
             }),
         }
-    }
-}
-
-struct TtyKeyboardInteractiveResponder;
-
-#[async_trait::async_trait]
-impl KeyboardInteractiveResponder for TtyKeyboardInteractiveResponder {
-    async fn respond(
-        &self,
-        name: &str,
-        instructions: &str,
-        prompts: &[(String, bool)],
-    ) -> Result<Vec<String>, ProtoError> {
-        if !name.trim().is_empty() {
-            let _ = writeln!(std::io::stderr(), "{}", name.trim());
-        }
-        if !instructions.trim().is_empty() {
-            let _ = writeln!(std::io::stderr(), "{}", instructions.trim());
-        }
-        let mut answers = Vec::with_capacity(prompts.len());
-        for (prompt, echo) in prompts {
-            if *echo {
-                eprint!("{prompt}");
-                let _ = std::io::stderr().flush();
-                let mut line = String::new();
-                std::io::stdin()
-                    .read_line(&mut line)
-                    .map_err(|e| ProtoError::Transport(format!("Reading prompt failed: {e}")))?;
-                answers.push(line.trim_end_matches(['\r', '\n']).to_string());
-            } else {
-                let ans = sshboss_platform::terminal::read_password_no_echo(prompt)
-                    .map_err(|e| ProtoError::Transport(format!("Reading secret prompt failed: {e}")))?
-                    .ok_or_else(|| {
-                        ProtoError::Transport("Authentication cancelled.".to_string())
-                    })?;
-                answers.push(ans);
-            }
-        }
-        Ok(answers)
     }
 }
 
@@ -424,34 +383,13 @@ pub fn validate_ssh_gssapi_policy(spec: &ParsedSiteSpec) -> Result<(), String> {
 fn build_ssh_configs(
     spec: &ParsedSiteSpec,
     config_dir: &Path,
-    interactive_confirm: bool,
-    interactive_auth: bool,
+    cache_pinned_hostkeys: bool,
     locale: &str,
-    log_level: i32,
-    ssh_log_sink: Option<SshEventLogger>,
+    event_logger: Option<SshEventLogger>,
     proxy: Option<ProxyConfig>,
     vault: Arc<dyn SecretVault>,
+    challenge: &HostKeyCapture,
 ) -> (SshConnectConfig, Option<SshConnectConfig>, u16) {
-    let verbose_stderr = log_level >= 1;
-    let event_logger: Option<SshEventLogger> = if verbose_stderr || ssh_log_sink.is_some() {
-        Some(Arc::new(move |msg: &str| {
-            if verbose_stderr {
-                let _ = writeln!(std::io::stderr(), "{msg}");
-            }
-            if let Some(ref sink) = ssh_log_sink {
-                sink(msg);
-            }
-        }))
-    } else {
-        None
-    };
-
-    let kbd: Option<Arc<dyn KeyboardInteractiveResponder>> = if interactive_auth {
-        Some(Arc::new(TtyKeyboardInteractiveResponder))
-    } else {
-        None
-    };
-
     let try_gssapi = spec
         .raw_fields
         .get("auth_gssapi")
@@ -521,14 +459,14 @@ fn build_ssh_configs(
             false,
             spec.session.hostkey.clone(),
             config_dir.to_path_buf(),
-            interactive_confirm,
+            cache_pinned_hostkeys,
             locale.to_string(),
             vault.clone(),
+            Arc::clone(challenge),
         )),
         try_agent: spec.session.keyfile.is_none() && spec.session.password.is_none(),
         allow_unbound_ssh_agent: false,
         agent_connector: None,
-        keyboard_interactive: kbd.clone(),
         try_gssapi,
         request_gssapi: false,
         request_gssapi_kex,
@@ -598,14 +536,14 @@ fn build_ssh_configs(
                     true,
                     t.hostkey.clone(),
                     config_dir.to_path_buf(),
-                    interactive_confirm,
+                    cache_pinned_hostkeys,
                     locale.to_string(),
                     vault.clone(),
+                    Arc::clone(challenge),
                 )),
                 try_agent: t.keyfile.is_none() && t.password.is_none(),
                 allow_unbound_ssh_agent: false,
                 agent_connector: None,
-                keyboard_interactive: kbd,
                 try_gssapi: tunnel_gssapi,
                 request_gssapi: false,
                 request_gssapi_kex: false,
@@ -645,40 +583,6 @@ fn build_ssh_configs(
     };
 
     (dest_cfg, tunnel_cfg, tunnel_local_port)
-}
-
-/// Connects a `ParsedSiteSpec` and verifies endpoint reachability (`probe_endpoint`).
-#[allow(clippy::too_many_arguments)]
-pub async fn connect_site_spec(
-    spec: &ParsedSiteSpec, config_dir: &Path, interactive_confirm: bool, interactive_auth: bool,
-    locale: &str, log_level: i32, ssh_log_sink: Option<SshEventLogger>,
-    vault: Arc<dyn SecretVault>,
-) -> Result<Box<dyn RemoteSession>, String> {
-    validate_ssh_gssapi_policy(spec)?;
-    let proxy = build_proxy_config(spec)?;
-    let tls = build_tls_settings(spec)?;
-    let (dest_ssh_cfg, tunnel_ssh_cfg, tunnel_local_port) = build_ssh_configs(
-        spec,
-        config_dir,
-        interactive_confirm,
-        interactive_auth,
-        locale,
-        log_level,
-        ssh_log_sink,
-        proxy.clone(),
-        vault.clone(),
-    );
-    connect_site_spec_inner(
-        spec,
-        proxy,
-        tls,
-        config_dir,
-        dest_ssh_cfg,
-        tunnel_ssh_cfg,
-        tunnel_local_port,
-        vault,
-    )
-    .await
 }
 
 async fn connect_site_spec_inner(
@@ -946,20 +850,32 @@ pub struct GuiHostKeyChallenge {
     pub error: String,
 }
 
+/// Where a host-key callback leaves the key it refused.
+type HostKeyCapture = Arc<std::sync::Mutex<Option<GuiHostKeyChallenge>>>;
+
 #[derive(Debug)]
 pub enum GuiConnectError {
     HostKeyChallenge(GuiHostKeyChallenge),
     Failed(String),
 }
 
-fn make_gui_ssh_host_key_callback(
+impl std::fmt::Display for GuiConnectError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::HostKeyChallenge(challenge) => f.write_str(&challenge.error),
+            Self::Failed(error) => f.write_str(error),
+        }
+    }
+}
+
+pub(super) fn make_ssh_host_key_callback(
     is_tunnel: bool,
     pinned_hostkey: String,
     config_dir: std::path::PathBuf,
     cache_pinned: bool,
     locale: String,
     vault: Arc<dyn SecretVault>,
-    capture: Arc<std::sync::Mutex<Option<GuiHostKeyChallenge>>>,
+    capture: HostKeyCapture,
 ) -> HostKeyDecisionCallback {
     Arc::new(move |obs: &ObservedServerHostKey| -> Result<(), ProtoError> {
         let role = if is_tunnel { "tunnel" } else { "destination" };
@@ -1073,10 +989,10 @@ fn make_gui_ssh_host_key_callback(
     })
 }
 
-/// Connects a `ParsedSiteSpec` silently for `CommanderService` tabs, returning a
-/// structured `GuiConnectError::HostKeyChallenge` instead of writing `HOSTKEY` lines to stdout.
+/// Connects a `ParsedSiteSpec` and checks that the endpoint answers. A host key
+/// that is unknown or changed is returned as `GuiConnectError::HostKeyChallenge`.
 #[allow(clippy::result_large_err)]
-pub async fn connect_gui_site_spec(
+pub async fn connect_site_spec(
     spec: &ParsedSiteSpec,
     config_dir: &Path,
     cache_pinned_hostkeys: bool,
@@ -1087,44 +1003,17 @@ pub async fn connect_gui_site_spec(
     validate_ssh_gssapi_policy(spec).map_err(GuiConnectError::Failed)?;
     let proxy = build_proxy_config(spec).map_err(GuiConnectError::Failed)?;
     let tls = build_tls_settings(spec).map_err(GuiConnectError::Failed)?;
-    let (mut dest_ssh_cfg, mut tunnel_ssh_cfg, tunnel_local_port) = build_ssh_configs(
+    let capture = HostKeyCapture::default();
+    let (dest_ssh_cfg, tunnel_ssh_cfg, tunnel_local_port) = build_ssh_configs(
         spec,
         config_dir,
-        false,
-        false,
+        cache_pinned_hostkeys,
         locale,
-        0,
         ssh_log_sink,
         proxy.clone(),
         vault.clone(),
+        &capture,
     );
-
-    let capture: Arc<std::sync::Mutex<Option<GuiHostKeyChallenge>>> =
-        Arc::new(std::sync::Mutex::new(None));
-    dest_ssh_cfg.host_key_decision = Some(make_gui_ssh_host_key_callback(
-        false,
-        spec.session.hostkey.clone(),
-        config_dir.to_path_buf(),
-        cache_pinned_hostkeys,
-        locale.to_string(),
-        Arc::clone(&vault),
-        Arc::clone(&capture),
-    ));
-    if let Some(ref mut tun_cfg) = tunnel_ssh_cfg {
-        tun_cfg.host_key_decision = Some(make_gui_ssh_host_key_callback(
-            true,
-            spec.session
-                .tunnel
-                .as_ref()
-                .map(|t| t.hostkey.clone())
-                .unwrap_or_default(),
-            config_dir.to_path_buf(),
-            cache_pinned_hostkeys,
-            locale.to_string(),
-            Arc::clone(&vault),
-            Arc::clone(&capture),
-        ));
-    }
 
     match connect_site_spec_inner(
         spec,
@@ -1150,62 +1039,18 @@ pub async fn connect_gui_site_spec(
     }
 }
 
-/// Opens a direct (or jump-tunneled) SSH connection for `-shell` or `terminal`.
-#[allow(clippy::too_many_arguments)]
-pub async fn connect_ssh_for_shell(
-    spec: &ParsedSiteSpec, config_dir: &Path, interactive_confirm: bool, interactive_auth: bool,
-    locale: &str, log_level: i32, ssh_log_sink: Option<SshEventLogger>,
+/// The authenticated SSH connection of a site, and its jump tunnel. Live
+/// fixtures use it to inspect authentication without a file session on top.
+pub async fn connect_ssh(
+    spec: &ParsedSiteSpec,
+    config_dir: &Path,
     vault: Arc<dyn SecretVault>,
-) -> Result<(SshConnection, Option<SshJumpTunnel>), String> {
-    if !is_ssh_scheme(spec.session.protocol) {
-        return Err(format!(
-            "Interactive SSH shell is not supported for {} protocol.",
-            spec.session.protocol.as_str().to_uppercase()
-        ));
-    }
+) -> Result<(Arc<SshConnection>, Option<Arc<SshJumpTunnel>>), String> {
     validate_ssh_gssapi_policy(spec)?;
     let proxy = build_proxy_config(spec)?;
-    let (mut dest_ssh_cfg, tunnel_ssh_cfg, tunnel_local_port) = build_ssh_configs(
-        spec,
-        config_dir,
-        interactive_confirm,
-        interactive_auth,
-        locale,
-        log_level,
-        ssh_log_sink,
-        proxy,
-        vault,
-    );
-
-    if let Some(tun_cfg) = tunnel_ssh_cfg {
-        let jump = SshJumpTunnel::connect(tun_cfg)
-            .await
-            .map_err(|e| e.to_string())?;
-        dest_ssh_cfg.proxy = None;
-        let stream = match jump
-            .open_destination_stream(&dest_ssh_cfg.host, dest_ssh_cfg.port, tunnel_local_port)
-            .await
-        {
-            Ok(s) => s,
-            Err(e) => {
-                let _ = jump.close().await;
-                return Err(e.to_string());
-            }
-        };
-        let conn = match SshConnection::connect_over_stream(&dest_ssh_cfg, stream).await {
-            Ok(c) => c,
-            Err(e) => {
-                let _ = jump.close().await;
-                return Err(e.to_string());
-            }
-        };
-        Ok((conn, Some(jump)))
-    } else {
-        let conn = SshConnection::connect(&dest_ssh_cfg)
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok((conn, None))
-    }
+    let capture = HostKeyCapture::default();
+    let (dest, tunnel, local_port) = build_ssh_configs(spec, config_dir, false, "en", None, proxy, vault, &capture);
+    connect_ssh_with_optional_jump(&dest, tunnel.as_ref(), local_port).await.map_err(|e| e.to_string())
 }
 
 pub fn collect_s3_object_write_headers(
@@ -1250,153 +1095,6 @@ pub fn collect_s3_object_write_headers(
         }
     }
     hdrs
-}
-
-pub(super) fn make_ssh_host_key_callback(
-    is_tunnel: bool,
-    pinned_hostkey: String,
-    config_dir: std::path::PathBuf,
-    interactive_confirm: bool,
-    locale: String,
-    vault: Arc<dyn SecretVault>,
-) -> HostKeyDecisionCallback {
-    Arc::new(move |obs: &ObservedServerHostKey| -> Result<(), ProtoError> {
-        let prefix = if is_tunnel { "TUNNELHOSTKEY" } else { "HOSTKEY" };
-        let role = if is_tunnel { "tunnel" } else { "destination" };
-        let mut cache = HostKeyCache::load(&config_dir, vault.as_ref()).map_err(ProtoError::Transport)?;
-        let cached_fp = cache
-            .lookup(&obs.host, obs.port, &obs.key_type)
-            .map(str::to_string);
-
-        let pin = pinned_hostkey.trim();
-        if pin == "*" {
-            if should_emit_wildcard_hostkey(prefix, &obs.host, obs.port, &obs.sha256_fingerprint) {
-                println!("{prefix} {} {}", obs.key_type, obs.sha256_fingerprint);
-                let _ = std::io::stdout().flush();
-                if cached_fp.is_none() {
-                    let _ = writeln!(
-                        std::io::stderr(),
-                        "WARNING! Giving up security and accepting any host key as configured!"
-                    );
-                }
-            }
-            return Ok(());
-        }
-
-        if !pin.is_empty() {
-            if matches_extended_ssh_pin(pin, obs) {
-                if cache_pinned_hostkeys_enabled() {
-                    let _ = cache.upsert(
-                        &obs.host,
-                        obs.port,
-                        &obs.key_type,
-                        &obs.sha256_fingerprint,
-                    );
-                    cache.save(&config_dir, vault.as_ref()).map_err(ProtoError::Transport)?;
-                }
-                return Ok(());
-            }
-            println!("{prefix} {} {}", obs.key_type, obs.sha256_fingerprint);
-            println!("HOSTKEYSTATE {role} changed");
-            let _ = std::io::stdout().flush();
-            let port_s = obs.port.to_string();
-            let msg = translate_with(
-                CatalogDomain::Cli,
-                &locale,
-                "The host key of {host} (port {port}) is not the expected one.\n  {type} key fingerprint: {fingerprint}\n  expected fingerprint:           {expected}\nThe connection may be intercepted; refusing to continue.",
-                &[
-                    ("host", &obs.host),
-                    ("port", &port_s),
-                    ("type", &obs.key_type),
-                    ("fingerprint", &obs.sha256_fingerprint),
-                    ("expected", pin),
-                ],
-            );
-            return Err(ProtoError::Transport(msg));
-        }
-
-        match cached_fp {
-            Some(ref c) if c == &obs.sha256_fingerprint => Ok(()),
-            Some(expected_fp) => {
-                println!("{prefix} {} {}", obs.key_type, obs.sha256_fingerprint);
-                println!("HOSTKEYSTATE {role} changed");
-                let _ = std::io::stdout().flush();
-                if interactive_confirm {
-                    let prompt = format!(
-                        "WARNING - POTENTIAL SECURITY BREACH! The {} server's host key ({} {}) does not match cached key ({expected_fp}). Update cached key? (y/n): ",
-                        obs.host, obs.key_type, obs.sha256_fingerprint
-                    );
-                    if prompt_yes_no_tty(&prompt, &locale) {
-                        let _ = cache.upsert(
-                            &obs.host,
-                            obs.port,
-                            &obs.key_type,
-                            &obs.sha256_fingerprint,
-                        );
-                        cache.save(&config_dir, vault.as_ref()).map_err(ProtoError::Transport)?;
-                        return Ok(());
-                    }
-                }
-                let port_s = obs.port.to_string();
-                let msg = translate_with(
-                    CatalogDomain::Cli,
-                    &locale,
-                    "The host key of {host} (port {port}) does not match the cached key.\n  {type} key fingerprint: {fingerprint}\nThe connection may be intercepted; refusing to continue.",
-                    &[
-                        ("host", &obs.host),
-                        ("port", &port_s),
-                        ("type", &obs.key_type),
-                        ("fingerprint", &obs.sha256_fingerprint),
-                    ],
-                );
-                Err(ProtoError::Transport(msg))
-            }
-            None => {
-                println!("{prefix} {} {}", obs.key_type, obs.sha256_fingerprint);
-                let _ = std::io::stdout().flush();
-                if interactive_confirm {
-                    let prompt = format!(
-                        "The server's host key is not cached ({} {}). Continue connecting and add host key to the cache? (y/n): ",
-                        obs.key_type, obs.sha256_fingerprint
-                    );
-                    if prompt_yes_no_tty(&prompt, &locale) {
-                        let _ = cache.upsert(
-                            &obs.host,
-                            obs.port,
-                            &obs.key_type,
-                            &obs.sha256_fingerprint,
-                        );
-                        cache.save(&config_dir, vault.as_ref()).map_err(ProtoError::Transport)?;
-                        return Ok(());
-                    }
-                }
-                if is_tunnel {
-                    Err(ProtoError::Transport(format!(
-                        "Unknown tunnel SSH host key for {}:{} ({}); verify and pass -rawsettings TunnelHostKey=\"{}\".",
-                        obs.host, obs.port, obs.sha256_fingerprint, obs.sha256_fingerprint
-                    )))
-                } else {
-                    Err(ProtoError::Transport(format!(
-                        "The server's host key is not cached ({} {}). Verify the fingerprint and pass -hostkey=\"{}\".",
-                        obs.key_type, obs.sha256_fingerprint, obs.sha256_fingerprint
-                    )))
-                }
-            }
-        }
-    })
-}
-
-pub fn prompt_yes_no_tty(prompt: &str, locale: &str) -> bool {
-    eprint!("{prompt}");
-    let _ = std::io::stderr().flush();
-    let mut line = String::new();
-    if std::io::stdin().read_line(&mut line).is_err() {
-        return false;
-    }
-    matches!(
-        sshboss_i18n::parse_confirmation_answer(locale, false, &line),
-        Some(true)
-    )
 }
 
 /// Resolves credentials from `SSHBOSS_PASSWORD` / `SSHBOSS_TUNNEL_PASSWORD` / `AWS_SECRET_ACCESS_KEY`

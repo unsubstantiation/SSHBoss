@@ -1,8 +1,6 @@
 {
   "cli": {
     "  {name}": "  {name}",
-    " [Y/n]: ": " [J/n]: ",
-    " [y/N]: ": " [j/N]: ",
     " [{size} bytes]": " [{size} Bytes]",
     "'*' is not an entity tag. Give the tag 'etag <file> -get' prints, which a path that is not there answers with.": "'*' ist kein Entity-Tag. Geben Sie den Tag an, den 'etag <Datei> -get' ausgibt; mit '*' antwortet nur ein Pfad, der nicht existiert.",
     "'-append' and '-resume' cannot be used together: one continues at the end of the destination, the other at a shared offset in it.": "'-append' und '-resume' lassen sich nicht kombinieren: eines setzt am Ende des Ziels an, das andere bei einem gemeinsamen Offset.",
@@ -16,6 +14,7 @@
     "'-versionid' is available only for S3 downloads.": "'-versionid' steht nur für S3-Downloads zur Verfügung.",
     "'-versionid' is available only for S3 object versions.": "'-versionid' steht nur für S3-Objektversionen zur Verfügung.",
     "'{name}' is not a 'key=value' raw transfer setting.": "'{name}' ist keine 'key=value'-Roh-Transfereinstellung.",
+    "'{path}' already exists and the console cannot ask before it replaces a file. Use the file panels, or remove it first.": "'{path}' ist bereits vorhanden, und die Konsole kann vor dem Ersetzen einer Datei nicht nachfragen. Verwenden Sie die Dateibereiche oder entfernen Sie die Datei zuerst.",
     "'{path}' is a directory, not a file.": "'{path}' ist ein Verzeichnis, keine Datei.",
     "'{path}': {reason}": "'{path}': {reason}",
     "(ETag not available for {protocol} protocol.)": "(ETag ist für das {protocol}-Protokoll nicht verfügbar.)",
@@ -25,7 +24,6 @@
     "AuthGSSAPIKEX cannot be used with a pinned host key because GSSAPI key exchange does not present a host key.": "AuthGSSAPIKEX kann nicht mit einem festgelegten Hostschlüssel verwendet werden, weil der GSSAPI-Schlüsselaustausch keinen Hostschlüssel vorlegt.",
     "Authenticated with GSSAPI": "Authentifiziert mit GSSAPI",
     "Cancelled.": "Abgebrochen.",
-    "Cannot confirm this action without a terminal; run interactively or use 'option confirm off' in a trusted script.": "Diese Aktion kann ohne Terminal nicht bestätigt werden; führen Sie sie interaktiv aus oder verwenden Sie 'option confirm off' in einem vertrauenswürdigen Skript.",
     "Cannot create '{path}': {reason}": "'{path}' kann nicht erstellt werden: {reason}",
     "Cannot open session to {host}: {reason}": "Sitzung zu {host} kann nicht geöffnet werden: {reason}",
     "Cannot read '{path}': {reason}": "'{path}' kann nicht gelesen werden: {reason}",
@@ -208,7 +206,7 @@
     "supported: echo, batch, confirm, resume, transfer, include, exclude, failonnomatch, synchdelete, sftpriskypublish, ftpriskypublish, reconnecttime, editor, editmaxsize, preset": "unterstützt: echo, batch, confirm, resume, transfer, include, exclude, failonnomatch, synchdelete, sftpriskypublish, ftpriskypublish, reconnecttime, editor, editmaxsize, preset",
     "symlink <target> <link>\n  Same as 'ln'.": "symlink <Ziel> <Link>\n  Wie 'ln'.",
     "synchronize local|remote|both [ <localdir> [ <remotedir> ] ]\n  [ -delete ] [-nodelete] [-mirror] [-preview]\n  [-criteria=time|size|checksum|either|both|none] [-filemask=<mask>]\n  [-transfer=binary|ascii|automatic] [-nonrecursive]\n  The criteria say what counts as a change: 'time' (the\n  default) copies a file the source has newer, 'size' one of\n  a different size, 'checksum' one whose contents differ and\n  'none' every file. 'either' and its synonym 'both' compare\n  the time and the size, and the three comparisons may also\n  be listed, as in -criteria=time,checksum. In the 'both'\n  direction the record of the previous synchronization\n  decides, so 'checksum' and 'none' are refused there.": "synchronize local|remote|both [ <lokales Verzeichnis> [ <entferntes Verzeichnis> ] ]\n  [ -delete ] [-nodelete] [-mirror] [-preview]\n  [-criteria=time|size|checksum|either|both|none] [-filemask=<Maske>]\n  [-transfer=binary|ascii|automatic] [-nonrecursive]\n  Die Kriterien legen fest, was als Änderung gilt: 'time' (die\n  Vorgabe) kopiert eine Datei, die in der Quelle neuer ist, 'size'\n  eine mit anderer Größe, 'checksum' eine mit abweichendem Inhalt\n  und 'none' jede Datei. 'either' und sein Synonym 'both'\n  vergleichen Zeit und Größe; die drei Vergleiche können auch\n  aufgezählt werden, etwa -criteria=time,checksum. In der Richtung\n  'both' entscheidet der Datensatz der vorherigen Synchronisation,\n  daher werden 'checksum' und 'none' dort abgelehnt.",
-    "terminal\n  Opens an interactive shell terminal on the server.": "terminal\n  Öffnet ein interaktives Shell-Terminal auf dem Server.",
+    "terminal -desktop\n  Opens an SSH shell on the server in the desktop's own terminal.": "terminal -desktop\n  Öffnet eine SSH-Shell auf dem Server im eigenen Terminal des Desktops.",
     "unlock": "Entsperren von",
     "unlock <file>\n  Releases the lock 'lock <file>' took in this session.": "unlock <Datei>\n  Gibt die Sperre frei, die 'lock <Datei>' in dieser Sitzung\n  gesetzt hat.",
     "upload": "Hochladen von",

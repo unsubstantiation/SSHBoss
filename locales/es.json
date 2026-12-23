@@ -1,8 +1,6 @@
 {
   "cli": {
     "  {name}": "  {name}",
-    " [Y/n]: ": " [S/n]: ",
-    " [y/N]: ": " [s/N]: ",
     " [{size} bytes]": " [{size} bytes]",
     "'*' is not an entity tag. Give the tag 'etag <file> -get' prints, which a path that is not there answers with.": "'*' no es una etiqueta de entidad. Dé la etiqueta que imprime 'etag <file> -get', que es la que responde una ruta inexistente.",
     "'-append' and '-resume' cannot be used together: one continues at the end of the destination, the other at a shared offset in it.": "'-append' y '-resume' no se pueden usar juntos: uno continúa al final del destino y el otro en un desplazamiento compartido.",
@@ -16,6 +14,7 @@
     "'-versionid' is available only for S3 downloads.": "'-versionid' solo está disponible para descargas de S3.",
     "'-versionid' is available only for S3 object versions.": "'-versionid' solo está disponible para versiones de objetos de S3.",
     "'{name}' is not a 'key=value' raw transfer setting.": "'{name}' no es un ajuste de transferencia 'clave=valor'.",
+    "'{path}' already exists and the console cannot ask before it replaces a file. Use the file panels, or remove it first.": "'{path}' ya existe y la consola no puede preguntar antes de reemplazar un archivo. Use los paneles de archivos o elimínelo primero.",
     "'{path}' is a directory, not a file.": "'{path}' es un directorio, no un archivo.",
     "'{path}': {reason}": "'{path}': {reason}",
     "(ETag not available for {protocol} protocol.)": "(ETag no disponible para el protocolo {protocol}.)",
@@ -25,7 +24,6 @@
     "AuthGSSAPIKEX cannot be used with a pinned host key because GSSAPI key exchange does not present a host key.": "AuthGSSAPIKEX no se puede usar con una clave de host fijada porque el intercambio de claves GSSAPI no presenta una clave de host.",
     "Authenticated with GSSAPI": "Autenticado con GSSAPI",
     "Cancelled.": "Cancelado.",
-    "Cannot confirm this action without a terminal; run interactively or use 'option confirm off' in a trusted script.": "No se puede confirmar esta acción sin terminal; ejecute de forma interactiva o use 'option confirm off' en un guion de confianza.",
     "Cannot create '{path}': {reason}": "No se puede crear '{path}': {reason}",
     "Cannot open session to {host}: {reason}": "No se puede abrir la sesión en {host}: {reason}",
     "Cannot read '{path}': {reason}": "No se puede leer '{path}': {reason}",
@@ -208,7 +206,7 @@
     "supported: echo, batch, confirm, resume, transfer, include, exclude, failonnomatch, synchdelete, sftpriskypublish, ftpriskypublish, reconnecttime, editor, editmaxsize, preset": "admitidos: echo, batch, confirm, resume, transfer, include, exclude, failonnomatch, synchdelete, sftpriskypublish, ftpriskypublish, reconnecttime, editor, editmaxsize, preset",
     "symlink <target> <link>\n  Same as 'ln'.": "symlink <target> <link>\n  Igual que 'ln'.",
     "synchronize local|remote|both [ <localdir> [ <remotedir> ] ]\n  [ -delete ] [-nodelete] [-mirror] [-preview]\n  [-criteria=time|size|checksum|either|both|none] [-filemask=<mask>]\n  [-transfer=binary|ascii|automatic] [-nonrecursive]\n  The criteria say what counts as a change: 'time' (the\n  default) copies a file the source has newer, 'size' one of\n  a different size, 'checksum' one whose contents differ and\n  'none' every file. 'either' and its synonym 'both' compare\n  the time and the size, and the three comparisons may also\n  be listed, as in -criteria=time,checksum. In the 'both'\n  direction the record of the previous synchronization\n  decides, so 'checksum' and 'none' are refused there.": "synchronize local|remote|both [ <localdir> [ <remotedir> ] ]\n  [ -delete ] [-nodelete] [-mirror] [-preview]\n  [-criteria=time|size|checksum|either|both|none] [-filemask=<mask>]\n  [-transfer=binary|ascii|automatic] [-nonrecursive]\n  Los criterios dicen qué cuenta como un cambio: 'time' (el\n  predeterminado) copia un archivo que el origen tiene más\n  nuevo, 'size' uno de tamaño distinto, 'checksum' uno cuyo\n  contenido difiere y 'none' todos los archivos. 'either' y su\n  sinónimo 'both' comparan la hora y el tamaño, y las tres\n  comparaciones también pueden listarse, como en\n  -criteria=time,checksum. En la dirección 'both' decide el\n  registro de la sincronización anterior, así que allí 'checksum'\n  y 'none' se rechazan.",
-    "terminal\n  Opens an interactive shell terminal on the server.": "terminal\n  Abre una terminal de shell interactiva en el servidor.",
+    "terminal -desktop\n  Opens an SSH shell on the server in the desktop's own terminal.": "terminal -desktop\n  Abre una shell SSH en el servidor en el terminal propio del escritorio.",
     "unlock": "desbloquear",
     "unlock <file>\n  Releases the lock 'lock <file>' took in this session.": "unlock <file>\n  Libera el bloqueo que tomó 'lock <file>' en esta sesión.",
     "upload": "subida",

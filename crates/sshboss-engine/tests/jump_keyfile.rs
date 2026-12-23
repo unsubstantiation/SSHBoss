@@ -1,5 +1,5 @@
 //! Per-hop key-file routing over real in-memory SSH test servers.
-use sshboss_engine::url_and_raw::{connect_ssh_for_shell, parse_site_url};
+use sshboss_engine::url_and_raw::{connect_site_spec, parse_site_url};
 use sshboss_test_support::{generate_ed25519_ssh_key, start_mock_ssh_server, UnlockedVault};
 use std::sync::Arc;
 use sshboss_types::TunnelConfig;
@@ -34,12 +34,11 @@ async fn each_jump_uses_its_own_key_and_verified_host_key() {
         "hostkey": first_fp, "keyfile": first_path.to_string_lossy()
     }]);
     spec.raw_fields.insert("tunnel_prior_hops".into(), hops.to_string());
-    let (connection, jump) = connect_ssh_for_shell(&spec, tmp.path(), false, false, "en", 0, None, Arc::new(UnlockedVault)).await.unwrap();
-    connection.disconnect().await.unwrap();
-    jump.unwrap().close().await.unwrap();
+    let session = connect_site_spec(&spec, tmp.path(), false, "en", None, Arc::new(UnlockedVault)).await.unwrap();
+    session.close().await.unwrap();
 
     hops[0]["keyfile"] = serde_json::json!(second_path.to_string_lossy());
     spec.raw_fields.insert("tunnel_prior_hops".into(), hops.to_string());
-    assert!(connect_ssh_for_shell(&spec, tmp.path(), false, false, "en", 0, None, Arc::new(UnlockedVault)).await.is_err(),
+    assert!(connect_site_spec(&spec, tmp.path(), false, "en", None, Arc::new(UnlockedVault)).await.is_err(),
         "the wrong preceding-hop key must not connect or fall back to another route");
 }

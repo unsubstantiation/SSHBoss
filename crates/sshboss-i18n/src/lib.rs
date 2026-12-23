@@ -1,5 +1,5 @@
-//! Unified localization lookup, single-pass placeholder interpolation, catalog
-//! parity walker, and localized CLI confirmation helpers (`locales/{de,en,es,fr}.json`).
+//! Localized message lookup and single-pass placeholder interpolation
+//! (`locales/{de,en,es,fr}.json`).
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -87,49 +87,6 @@ pub fn translate<'a>(domain: CatalogDomain, locale: &str, message: &'a str) -> &
         .unwrap_or(message)
 }
 
-/// Extracts `(yes_char, no_char)` (lowercased) from a translated `" [y/N]: "`
-/// or `" [Y/n]: "` prompt suffix.
-pub fn yes_no_letters(locale: &str, default_yes: bool) -> (char, char) {
-    let prompt_key = if default_yes { " [Y/n]: " } else { " [y/N]: " };
-    let rendered = translate(CatalogDomain::Cli, locale, prompt_key);
-    if let Some(open) = rendered.find('[') {
-        let after = &rendered[open + 1..];
-        let mut chars = after.chars();
-        if let (Some(yes_c), Some('/'), Some(no_c)) = (chars.next(), chars.next(), chars.next()) {
-            return (yes_c.to_ascii_lowercase(), no_c.to_ascii_lowercase());
-        }
-    }
-    ('y', 'n')
-}
-
-/// Evaluates an interactive confirmation answer in `locale`, accepting the
-/// localized yes letter (`s` in `es`, `j` in `de`, `o` in `fr`, `y` in `en`),
-/// `"y"`/`"yes"` when unambiguous, or empty input when `default_yes` is true.
-pub fn parse_confirmation_answer(locale: &str, default_yes: bool, raw_input: &str) -> Option<bool> {
-    let trimmed = raw_input.trim();
-    if trimmed.is_empty() {
-        return Some(default_yes);
-    }
-    let (yes_char, no_char) = yes_no_letters(locale, default_yes);
-    let mut chars = trimmed.chars();
-    let first = chars.next()?.to_ascii_lowercase();
-    if chars.next().is_none() {
-        if first == yes_char || (first == 'y' && no_char != 'y') {
-            return Some(true);
-        }
-        if first == no_char || (first == 'n' && yes_char != 'n') {
-            return Some(false);
-        }
-    }
-    if trimmed.eq_ignore_ascii_case("yes") {
-        return Some(true);
-    }
-    if trimmed.eq_ignore_ascii_case("no") {
-        return Some(false);
-    }
-    None
-}
-
 /// Single-pass `{placeholder}` interpolation. Replacement values are treated
 /// strictly as literal text and are never rescanned for `{...}` tokens.
 pub fn interpolate(template: &str, values: &[(&str, &str)]) -> String {
@@ -196,19 +153,5 @@ mod tests {
             &[("line", "1"), ("snippet", "{line} $& %n <img>")],
         );
         assert_eq!(rendered, "L\u{00ed}nea 1: {line} $& %n <img>");
-    }
-
-    #[test]
-    fn localized_yes_no_letters_match_shipped_cli_prompts() {
-        assert_eq!(yes_no_letters("en", false), ('y', 'n'));
-        assert_eq!(yes_no_letters("es", false), ('s', 'n'));
-        assert_eq!(yes_no_letters("de", false), ('j', 'n'));
-        assert_eq!(yes_no_letters("fr", false), ('o', 'n'));
-
-        assert_eq!(parse_confirmation_answer("es", false, "s"), Some(true));
-        assert_eq!(parse_confirmation_answer("de", false, "J"), Some(true));
-        assert_eq!(parse_confirmation_answer("fr", false, "o"), Some(true));
-        assert_eq!(parse_confirmation_answer("fr", false, ""), Some(false));
-        assert_eq!(parse_confirmation_answer("fr", true, ""), Some(true));
     }
 }

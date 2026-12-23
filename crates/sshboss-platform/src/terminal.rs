@@ -4,7 +4,7 @@
 
 #[cfg(not(windows))]
 use crate::is_executable_file;
-use std::io::{BufRead, IsTerminal, Read, Write};
+use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::{Child, Command, Stdio};
@@ -18,16 +18,10 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use crate::{AsyncStream, PlatformError};
 
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
-static WINCH_PENDING: AtomicBool = AtomicBool::new(false);
 
 #[cfg(unix)]
 extern "C" fn handle_interrupt_signal(_sig: libc::c_int) {
     INTERRUPTED.store(true, Ordering::SeqCst);
-}
-
-#[cfg(unix)]
-extern "C" fn handle_winch_signal(_sig: libc::c_int) {
-    WINCH_PENDING.store(true, Ordering::SeqCst);
 }
 
 #[cfg(windows)]
@@ -42,8 +36,8 @@ unsafe extern "system" fn windows_ctrl_handler(ctrl_type: u32) -> i32 {
     0
 }
 
-/// Installs process-wide `SIGINT` / `SIGTERM` (and `SIGWINCH` on Unix,
-/// `SetConsoleCtrlHandler` on Windows) handlers for long-running watch loops
+/// Installs process-wide `SIGINT` / `SIGTERM` (`SetConsoleCtrlHandler` on
+/// Windows) handlers for long-running watch loops
 /// (`keepuptodate`, `edit -monitor`), explicitly overriding any inherited `SIG_IGN`.
 ///
 /// Which shipped path reaches this: an `edit -monitor` typed into the GUI's
@@ -78,17 +72,6 @@ pub fn install_cli_signal_handlers() -> Vec<String> {
                     last_os_problem()
                 ));
             }
-        }
-
-        let mut sa_winch: libc::sigaction = std::mem::zeroed();
-        sa_winch.sa_sigaction = handle_winch_signal as *const () as libc::sighandler_t;
-        libc::sigemptyset(&mut sa_winch.sa_mask);
-        sa_winch.sa_flags = libc::SA_RESTART;
-        if libc::sigaction(libc::SIGWINCH, &sa_winch, std::ptr::null_mut()) != 0 {
-            problems.push(format!(
-                "Terminal size changes will not be noticed ({}).",
-                last_os_problem()
-            ));
         }
     }
 
@@ -197,204 +180,6 @@ pub fn is_interrupted() -> bool {
 
 pub fn clear_interrupted() {
     INTERRUPTED.store(false, Ordering::SeqCst);
-}
-
-pub fn take_window_resized() -> bool {
-    WINCH_PENDING.swap(false, Ordering::SeqCst)
-}
-
-pub fn stdin_is_terminal() -> bool {
-    std::io::stdin().is_terminal()
-}
-
-/// Returns `(columns, rows)` of the attached terminal, or `(80, 24)` when unavailable.
-pub fn terminal_size() -> (u32, u32) {
-    #[cfg(unix)]
-    // SAFETY: `TIOCGWINSZ` writes into a stack-allocated `libc::winsize`.
-    unsafe {
-        for fd in [libc::STDOUT_FILENO, libc::STDIN_FILENO, libc::STDERR_FILENO] {
-            let mut ws: libc::winsize = std::mem::zeroed();
-            if libc::ioctl(fd, libc::TIOCGWINSZ, &mut ws) == 0 && ws.ws_col > 0 && ws.ws_row > 0 {
-                return (u32::from(ws.ws_col), u32::from(ws.ws_row));
-            }
-        }
-    }
-
-    #[cfg(windows)]
-    // SAFETY: Queries standard output handle screen buffer dimensions.
-    unsafe {
-        use windows_sys::Win32::System::Console::{
-            GetConsoleScreenBufferInfo, GetStdHandle, CONSOLE_SCREEN_BUFFER_INFO,
-            STD_OUTPUT_HANDLE,
-        };
-        let handle = GetStdHandle(STD_OUTPUT_HANDLE);
-        let mut info: CONSOLE_SCREEN_BUFFER_INFO = std::mem::zeroed();
-        if GetConsoleScreenBufferInfo(handle, &mut info) != 0 {
-            let cols = (info.srWindow.Right - info.srWindow.Left + 1).max(1) as u32;
-            let rows = (info.srWindow.Bottom - info.srWindow.Top + 1).max(1) as u32;
-            return (cols, rows);
-        }
-    }
-
-    let cols = std::env::var("COLUMNS")
-        .ok()
-        .and_then(|s| s.parse::<u32>().ok())
-        .filter(|&n| n > 0)
-        .unwrap_or(80);
-    let rows = std::env::var("LINES")
-        .ok()
-        .and_then(|s| s.parse::<u32>().ok())
-        .filter(|&n| n > 0)
-        .unwrap_or(24);
-    (cols, rows)
-}
-
-/// RAII guard placing an interactive terminal into raw mode for `-shell` and
-/// restoring the original attributes on `Drop`.
-///
-/// `enter` answers `(guard, problems)`: the guard is `None` both when there is no
-/// terminal to put into raw mode - a piped or scripted shell, which is fine and
-/// silent - and when the terminal refused, which is not fine, so `problems` names
-/// the refusal and what it costs. A cooked terminal under an interactive shell
-/// means the local line discipline eats what the remote shell should see: Ctrl+C
-/// stops this process instead of reaching the remote job, and arrow keys and tab
-/// completion send escape sequences nobody interprets.
-pub struct RawTerminalGuard {
-    #[cfg(unix)]
-    saved: libc::termios,
-    /// Held as `isize` rather than as the raw `HANDLE`, so the guard is `Send`.
-    ///
-    /// The interactive shell holds this guard across the SSH channel awaits, and
-    /// the command that runs it is spawned as a boxed `Send` future; a raw
-    /// pointer in the guard made that future `!Send` on Windows alone, which
-    /// silently made every caller that awaits it, up to the axum handler,
-    /// unusable there. The value is only passed back to `SetConsoleMode`, which
-    /// acts on the console rather than on the calling thread.
-    #[cfg(windows)]
-    saved_in: (isize, u32),
-}
-
-// The property the async command chain depends on, asserted where it broke.
-#[cfg(windows)]
-const _: () = {
-    const fn assert_send<T: Send>() {}
-    assert_send::<RawTerminalGuard>();
-};
-
-impl RawTerminalGuard {
-    pub fn enter() -> (Option<Self>, Vec<String>) {
-        if !stdin_is_terminal() {
-            return (None, Vec::new());
-        }
-        #[cfg(unix)]
-        // SAFETY: Reads and sets `termios` on `STDIN_FILENO` after verifying TTY.
-        unsafe {
-            let mut saved: libc::termios = std::mem::zeroed();
-            if libc::tcgetattr(libc::STDIN_FILENO, &mut saved) != 0 {
-                return (
-                    None,
-                    vec![format!(
-                        "the terminal's settings could not be read ({}), so the interactive \
-                         shell runs with local line editing on: Ctrl+C stops this process \
-                         instead of reaching the remote shell, and arrow keys and tab \
-                         completion send escapes nobody interprets",
-                        last_os_problem()
-                    )],
-                );
-            }
-            let mut raw = saved;
-            libc::cfmakeraw(&mut raw);
-            if libc::tcsetattr(libc::STDIN_FILENO, libc::TCSADRAIN, &raw) != 0 {
-                return (
-                    None,
-                    vec![format!(
-                        "the terminal could not be put into raw mode ({}), so the interactive \
-                         shell runs with local line editing on: Ctrl+C stops this process \
-                         instead of reaching the remote shell, and arrow keys and tab \
-                         completion send escapes nobody interprets",
-                        last_os_problem()
-                    )],
-                );
-            }
-            (Some(Self { saved }), Vec::new())
-        }
-
-        #[cfg(windows)]
-        // SAFETY: Reads and updates Win32 console input mode on `STD_INPUT_HANDLE`.
-        unsafe {
-            use windows_sys::Win32::System::Console::{
-                GetConsoleMode, GetStdHandle, SetConsoleMode, ENABLE_ECHO_INPUT,
-                ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT, STD_INPUT_HANDLE,
-            };
-            let h_in = GetStdHandle(STD_INPUT_HANDLE);
-            let mut mode = 0u32;
-            let refusal = |what: &str, reason: String| -> (Option<Self>, Vec<String>) {
-                (
-                    None,
-                    vec![format!(
-                        "the console could not {what} ({reason}), so the interactive shell runs \
-                         with local line input on: Ctrl+C stops this process instead of reaching \
-                         the remote shell, and arrow keys and tab completion send escapes nobody \
-                         interprets"
-                    )],
-                )
-            };
-            if GetConsoleMode(h_in, &mut mode) == 0 {
-                return refusal("read its input mode", last_os_problem());
-            }
-            let raw_mode = mode & !(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT);
-            if SetConsoleMode(h_in, raw_mode) == 0 {
-                return refusal("be put into raw mode", last_os_problem());
-            }
-            (
-                Some(Self {
-                    saved_in: (h_in as isize, mode),
-                }),
-                Vec::new(),
-            )
-        }
-    }
-}
-
-impl Drop for RawTerminalGuard {
-    fn drop(&mut self) {
-        #[cfg(unix)]
-        // SAFETY: Restores the `termios` captured in `RawTerminalGuard::enter`.
-        let problem = unsafe {
-            if libc::tcsetattr(libc::STDIN_FILENO, libc::TCSADRAIN, &self.saved) == 0 {
-                None
-            } else {
-                Some(last_os_problem())
-            }
-        };
-        #[cfg(windows)]
-        // SAFETY: Restores the Win32 console mode captured in `enter`.
-        let problem = unsafe {
-            if windows_sys::Win32::System::Console::SetConsoleMode(
-                self.saved_in.0 as windows_sys::Win32::Foundation::HANDLE,
-                self.saved_in.1,
-            ) == 0
-            {
-                Some(last_os_problem())
-            } else {
-                None
-            }
-        };
-        if let Some(problem) = problem {
-            // Outlives this process: the terminal is left in raw mode, so the
-            // shell the user lands back in echoes nothing and buffers nothing.
-            eprintln!(
-                "Warning: the terminal could not be returned to its normal mode ({problem}); run \
-                 `reset` before typing anything else, because it is still in raw mode."
-            );
-        }
-    }
-}
-
-/// Reads a single non-blocking chunk of bytes from standard input when driving
-/// `-shell`, returning `Ok(Some(vec))` on data, `Ok(None)` on EOF, or `Err` on I/O error.
-pub fn read_stdin_chunk(buf: &mut [u8]) -> std::io::Result<usize> {
-    std::io::stdin().read(buf)
 }
 
 /// Reads a password/passphrase from standard input with terminal echo disabled.
@@ -1465,21 +1250,6 @@ mod terminal_mode_reporting_tests {
         // One line: a multi-line warning between the prompt and the typed secret
         // reads as part of the prompt.
         assert!(!warning.contains('\n'), "{warning}");
-    }
-
-    /// A shell with nothing on standard input has no echo to take over and no
-    /// refusal to report; warning there would be noise on every scripted run.
-    #[test]
-    fn a_piped_shell_has_no_terminal_refusal_to_report() {
-        if super::stdin_is_terminal() {
-            // Running this in a real terminal would put that terminal into raw
-            // mode, so the case only runs where stdin is piped, as it is under
-            // `cargo test` in CI.
-            return;
-        }
-        let (guard, problems) = super::RawTerminalGuard::enter();
-        assert!(guard.is_none());
-        assert!(problems.is_empty(), "{problems:?}");
     }
 }
 
