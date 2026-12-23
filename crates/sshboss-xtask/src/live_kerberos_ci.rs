@@ -454,6 +454,9 @@ pub fn run_live_kerberos_ci(args: &[String]) -> Result<(), String> {
     {
         return Err("short-lived ticket did not expire".to_string());
     }
+    // `klist` calls a ticket expired in the second it ends, while GSSAPI still
+    // accepts it until that second is over.
+    thread::sleep(Duration::from_secs(2));
 
     let partner_ccache = format!("FILE:{root_str}/partner.ccache");
     let partner_other_ccache = format!("FILE:{root_str}/partner-other.ccache");

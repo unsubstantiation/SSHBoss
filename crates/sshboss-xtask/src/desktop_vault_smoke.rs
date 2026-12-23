@@ -322,6 +322,16 @@ mod smoke_impl {
         Ok(())
     }
 
+    // The native window appears before the page has loaded, and typing before the
+    // prompt is there is lost. `settext` waits for it.
+    fn enter_vault_password(
+        client: &mut AtspiClient,
+        desktop: &AtspiRef,
+        password: &str,
+    ) -> Result<(), String> {
+        settext(client, desktop, "Vault password", password)
+    }
+
     // Find review controls even when they are below the scrollable viewport.
     // Focusing an AT-SPI combo scrolls it into view before keyboard selection.
     fn backup_category_controls(client: &mut AtspiClient, root: &AtspiRef) -> Vec<(String, AtspiRef)> {
@@ -460,15 +470,19 @@ mod smoke_impl {
             "window not found: ",
         )?;
         run_checked("xdotool", &["windowactivate", "--sync", &win])?;
-        thread::sleep(Duration::from_secs(8));
-        run_checked("xdotool", &["type", "correct vault password"])?;
+        let mut client = AtspiClient::connect()?;
+        let desktop = client.desktop();
+        enter_vault_password(&mut client, &desktop, "correct vault password")?;
         run_checked("xdotool", &["key", "Tab"])?;
         run_checked("xdotool", &["type", "correct vault password"])?;
         run_checked("xdotool", &["key", "Return"])?;
-        thread::sleep(Duration::from_secs(10));
-
-        let mut client = AtspiClient::connect()?;
-        let desktop = client.desktop();
+        let new_lock = appdir.join("sshboss.dat.lock");
+        wait_for(&mut client, &desktop, "vault creation", 90, |_| {
+            (appdir.join("sshboss.dat").is_file() && is_container_locked(&new_lock) == Ok(true))
+                .then_some(())
+        })?;
+        // The new vault's first settings may still be on their way to disk.
+        thread::sleep(Duration::from_secs(3));
 
         // A second process with a different config root bypasses single-instance
         // activation but still must not acquire the same executable-relative vault.
@@ -489,8 +503,7 @@ mod smoke_impl {
             "second process window not found",
         )?;
         run_checked("xdotool", &["windowactivate", "--sync", &win2])?;
-        thread::sleep(Duration::from_secs(8));
-        run_checked("xdotool", &["type", "correct vault password"])?;
+        enter_vault_password(&mut client, &desktop, "correct vault password")?;
         run_checked("xdotool", &["key", "Return"])?;
 
         wait_for(
@@ -853,8 +866,7 @@ mod smoke_impl {
             "window did not restart",
         )?;
         run_checked("xdotool", &["windowactivate", "--sync", &win_restart])?;
-        thread::sleep(Duration::from_secs(8));
-        run_checked("xdotool", &["type", "correct vault password"])?;
+        enter_vault_password(&mut client, &desktop, "correct vault password")?;
         run_checked("xdotool", &["key", "Return"])?;
         thread::sleep(Duration::from_secs(5));
 
@@ -862,7 +874,7 @@ mod smoke_impl {
         if is_container_locked(&lock_path)? {
             return Err("Old password unlocked rekeyed vault".into());
         }
-        run_checked("xdotool", &["type", "new vault password"])?;
+        enter_vault_password(&mut client, &desktop, "new vault password")?;
         run_checked("xdotool", &["key", "Return"])?;
         wait_for(&mut client, &desktop, "new password unlock", 90, |_| {
             is_container_locked(&lock_path).ok().filter(|&b| b).map(|_| ())
@@ -899,8 +911,7 @@ mod smoke_impl {
             "moved application window not found",
         )?;
         run_checked("xdotool", &["windowactivate", "--sync", &win_moved])?;
-        thread::sleep(Duration::from_secs(8));
-        run_checked("xdotool", &["type", "new vault password"])?;
+        enter_vault_password(&mut client, &desktop, "new vault password")?;
         run_checked("xdotool", &["key", "Return"])?;
         wait_for(
             &mut client,
