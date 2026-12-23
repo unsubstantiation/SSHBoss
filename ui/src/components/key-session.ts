@@ -15,8 +15,6 @@ import { checkedCheckboxData, setCheckboxesChecked } from '../platform/html.js';
 /**
  * Portable encrypted SSH key & session interchange dialog controller.
  *
- * Replaces the retired standalone `source/gui/web/key-session.js` script so the
- * Commander UI shares a single typed TypeScript bundle (`SSHBossCore`).
  * Import scan state remains private inside each controller closure while
  * exposing only the eight dialog actions bound by `index.html`.
  */

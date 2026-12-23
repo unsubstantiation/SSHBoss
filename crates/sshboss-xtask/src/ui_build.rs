@@ -1,10 +1,8 @@
 //! Shared WebView frontend bundle orchestration and font/HTML policy (`ui-build`, `check-font-policy`).
 //!
-//! Replaces the retired `ui/scripts/build.mjs` Node script so deterministic
 //! AKST (`UTC-9`) `SOURCE_DATE_EPOCH` stamping, OpenType `InterVariable.ttf`
 //! verification, `theme.css` font-family enforcement, and single-file HTML
-//! assembly all live in `sshboss-xtask` Rust, invoking `esbuild` solely as a
-//! TypeScript bundler CLI.
+//! assembly happen here; `esbuild` is used solely as a TypeScript bundler CLI.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

@@ -1,8 +1,6 @@
 //! Bounded native GTK file-chooser selection, kept independent of live AT-SPI
 //! sockets via [`ChooserNode`] so every failure/retry/redaction invariant is
 //! unit-tested deterministically.
-//!
-//! Pure-Rust port of the retired `tools/native_chooser.py`.
 
 use std::fmt;
 use std::path::{Path, PathBuf};

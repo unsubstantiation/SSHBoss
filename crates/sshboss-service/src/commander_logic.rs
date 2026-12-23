@@ -1,8 +1,8 @@
-//! Pure-Rust Commander UI business logic moved out of browser JavaScript:
+//! Commander UI business logic the page asks the service for:
 //! - Checksum manifest formatting (GNU coreutils), filename derivation, and
 //!   BSD/GNU/bare-digest verification (`POST /api/checksum/manifest`, `POST /api/checksum/verify`).
 //! - Bidirectional directory comparison across `time_or_size`, `time`, `size`,
-//!   `missing`, and `newer_or_size` modes (`POST /api/compare-directories`).
+//!   `missing`, and `both` modes (`POST /api/compare-directories`).
 //! - Custom-command template analysis (`!?label?default!`, `!*`, `!.`, `{file}`,
 //!   `{files}`, `{stem}`), directory-exclusion filtering, and confirmation preview
 //!   rendering (`POST /api/custom-commands` `inspect` / `prepare`).
@@ -330,7 +330,7 @@ fn entry_differs_for_compare(
         "missing" => false,
         "size" => entry.size != peer.size,
         "time" => em > 0 && om > 0 && em > om,
-        "both" | "newer_or_size" => (em > 0 && om > 0 && em > om) || entry.size != peer.size,
+        "both" => (em > 0 && om > 0 && em > om) || entry.size != peer.size,
         _ => {
             (em > 0 && om > 0 && em > om)
                 || ((em == 0 || om == 0 || em == om) && entry.size != peer.size)
@@ -345,7 +345,7 @@ pub fn compare_directory_entries(
     include_dirs: bool,
 ) -> Value {
     let mode = match criteria {
-        "missing" | "size" | "time" | "both" | "newer_or_size" | "time_or_size" => criteria,
+        "missing" | "size" | "time" | "both" | "time_or_size" => criteria,
         _ => "time_or_size",
     };
     let local: Vec<NormalizedCompareEntry> = local_raw

@@ -43,43 +43,13 @@ impl CommanderService {
         is_local_tab: bool,
     ) -> Result<(std::path::PathBuf, String, sshboss_engine::sync_planner::SyncOptions), String> {
         use sshboss_engine::sync_planner::{SyncConflictPolicy, SyncCriteria, SyncMode, SyncOptions};
-        let mode = match body.get("mode").and_then(Value::as_str).unwrap_or("local") {
-            "local" => SyncMode::Local,
-            "remote" => SyncMode::Remote,
-            "both" => SyncMode::Both,
-            other => return Err(format!("Unknown synchronization direction '{other}'.")),
-        };
-        let raw_criteria = body.get("criteria").and_then(Value::as_str).unwrap_or("time").trim().to_ascii_lowercase();
-        let mut criteria = SyncCriteria { time: false, size: false, checksum: false };
-        let mut recognised = false;
-        for part in raw_criteria.split([';', ',', ' ']).filter(|p| !p.is_empty()) {
-            recognised = true;
-            match part {
-                "time" => criteria.time = true,
-                "size" => criteria.size = true,
-                "checksum" => criteria.checksum = true,
-                "either" | "both" => { criteria.time = true; criteria.size = true; }
-                // 'none' compares existence only, not file contents.
-                "none" => {}
-                other => return Err(format!("Unknown synchronization criteria '{other}'.")),
-            }
-        }
-        if !recognised { criteria.time = true; }
-        let conflict_policy = match body.get("conflict").and_then(Value::as_str).unwrap_or("skip") {
-            "skip" => SyncConflictPolicy::Skip,
-            "local" => SyncConflictPolicy::Local,
-            "remote" => SyncConflictPolicy::Remote,
-            "newer" => SyncConflictPolicy::Newer,
-            other => return Err(format!("Unknown conflict policy '{other}'.")),
-        };
-        // An empty mask is the dialogue's "every file", the same default the
-        // engine carries; only a mask the user typed is parsed.
-        let mask_text = text_field(body, "filemask").trim().to_string();
-        let file_mask = if mask_text.is_empty() {
-            sshboss_engine::filemask::FileMask::default()
-        } else {
-            sshboss_engine::filemask::FileMask::parse(&mask_text).map_err(|error| error.to_string())?
-        };
+        let raw_mode = body.get("mode").and_then(Value::as_str).unwrap_or("local");
+        let mode = SyncMode::parse(raw_mode)
+            .ok_or_else(|| format!("Unknown synchronization direction '{raw_mode}'."))?;
+        let criteria = SyncCriteria::parse(body.get("criteria").and_then(Value::as_str).unwrap_or("time"))?;
+        let conflict_policy =
+            SyncConflictPolicy::parse(body.get("conflict").and_then(Value::as_str).unwrap_or("skip"))?;
+        let file_mask = sshboss_engine::filemask::FileMask::parse(text_field(body, "filemask").trim())?;
         // The dialogue offers a mirror of the source tree, which is a one-way
         // copy that deletes what the source no longer has.
         let mirror = flag_field(body, "mirror");

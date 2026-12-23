@@ -1,7 +1,5 @@
 //! Pure-Rust Android Storage Access Framework (`DocumentsProvider`) verification
 //! harness driven over the WebView Chrome DevTools socket (`android-saf-smoke`).
-//!
-//! Replaces the retired `tools/android_saf_smoke.mjs` script.
 
 use std::fs;
 use std::path::Path;

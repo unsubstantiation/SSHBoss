@@ -1,9 +1,7 @@
 //! Typed request and response DTOs for `/api/*` `CommanderService` endpoints.
 //!
-//! Lenient field deserializers match existing wire tolerances (for example,
-//! tab IDs supplied as either JSON integers or decimal strings, and invalid
-//! scalar types falling back to empty/None so handlers emit their domain-specific
-//! validation diagnostics).
+//! Tab IDs may be JSON integers or decimal strings. A field of the wrong type
+//! reads as empty, so handlers answer with their own validation messages.
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;

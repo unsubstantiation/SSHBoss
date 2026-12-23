@@ -957,9 +957,8 @@ impl ScriptInterpreter {
                         })?;
                     opts.interval_ms = ((secs * 1000.0) as u64).max(50);
                 }
-                _ if low.starts_with("-count=") || low.starts_with("-iterations=") => {
-                    let eq = norm.find('=').unwrap() + 1;
-                    let n: u32 = norm[eq..]
+                _ if low.starts_with("-count=") => {
+                    let n: u32 = norm["-count=".len()..]
                         .parse()
                         .ok()
                         .filter(|&n| n > 0)
@@ -970,10 +969,6 @@ impl ScriptInterpreter {
                             )
                         })?;
                     opts.max_passes = n;
-                }
-                _ if low.starts_with("-criteria=") => {
-                    let _ = SyncCriteria::parse(&norm["-criteria=".len()..])
-                        .map_err(|e| self.wrong_args("keepuptodate", &e))?;
                 }
                 _ if low.starts_with("-filemask=") => {
                     opts.file_mask = FileMask::parse(&norm["-filemask=".len()..])

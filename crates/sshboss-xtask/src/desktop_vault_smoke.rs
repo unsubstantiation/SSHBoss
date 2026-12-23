@@ -1,8 +1,7 @@
 //! Native Linux X11 vault lifecycle and GTK file-chooser smoke harness using
 //! pure-Rust AT-SPI2 over D-Bus and `xdotool` keyboard input.
 //!
-//! Replaces the retired `tools/desktop_vault_lifecycle_smoke.py` script. Run
-//! under `dbus-run-session` and `xvfb-run` with WebKitGTK, `at-spi2-core`,
+//! Run under `dbus-run-session` and `xvfb-run` with WebKitGTK, `at-spi2-core`,
 //! `xdotool`, and `openbox`.
 
 use std::path::Path;

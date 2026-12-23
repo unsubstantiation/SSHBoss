@@ -149,12 +149,7 @@ pub fn parse_tab_id_value(val: Option<&Value>) -> Option<u64> {
 }
 
 pub fn parse_tab_id_str(raw: Option<&str>) -> Option<u64> {
-    let trimmed = raw?.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let digits = trimmed.strip_prefix("tab-").unwrap_or(trimmed);
-    digits.parse::<u64>().ok()
+    raw?.trim().parse().ok()
 }
 
 pub fn session_is_local(session: &Value) -> bool {

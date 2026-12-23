@@ -963,13 +963,9 @@ impl CommanderService {
         if tab.is_local && is_saf_path(&display_dest) && !flag_field(&body, "accept_saf_publication_risk") {
             return ApiReply { status: 409, payload: json!({"success": false, "error": "Granted-folder publication requires confirmation of overwrite and partial-file risks", "saf_publication_risk": true}) };
         }
-        let mask_text = text_field(&body, "filemask").trim().to_string();
-        let file_mask = if mask_text.is_empty() {
-            sshboss_engine::filemask::FileMask::default()
-        } else {
-            match sshboss_engine::filemask::FileMask::parse(&mask_text) {
-                Ok(mask) => mask, Err(error) => return api_error(400, error),
-            }
+        let file_mask = match sshboss_engine::filemask::FileMask::parse(text_field(&body, "filemask").trim()) {
+            Ok(mask) => mask,
+            Err(error) => return api_error(400, error),
         };
         let seconds = body.get("interval").and_then(Value::as_u64).unwrap_or(0);
         // The dialogue asks for seconds; the engine works in milliseconds, and
