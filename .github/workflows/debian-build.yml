@@ -350,7 +350,7 @@ jobs:
         run: |
           echo "Rust cache exact match (a non-match may still restore a compatible cache): ${{ steps.rust_cache.outputs.cache-hit }}"
       - name: Build and test the portable executable on Debian
-        run: cargo xtask run-cargo-ci bash .github/scripts/debian-portable-build.sh
+        run: cargo xtask run-cargo-ci cargo xtask debian-portable-build
       - name: Identify the tested bundle
         id: bundle
         run: |

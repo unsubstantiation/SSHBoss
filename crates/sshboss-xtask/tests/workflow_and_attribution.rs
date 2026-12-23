@@ -303,11 +303,6 @@ fn test_build_artifacts_are_uploaded_as_single_files() {
         assert!(workflow.contains(prefix));
         assert!(workflow.contains("cargo xtask artifact-version"));
     }
-    let script = sshboss_xtask::read_text_lf(root.join(".github/scripts/debian-portable-build.sh")).unwrap();
-    assert!(script.contains("bundle=\"target/portable-linux/sshboss\""));
-    assert!(script.contains("unzip -q"));
-    assert!(script.contains("$dir/sshboss/sshboss-gui\" --in-place"));
-    assert!(script.contains("test ! -e \"$dir/sshboss/sshboss\""));
     let windows = sshboss_xtask::read_text_lf(root.join(".github/workflows/windows-build.yml")).unwrap();
     assert!(windows.contains("cp target/release/sshboss-gui.exe target/windows-portable/sshboss/"));
     assert!(windows.contains("test -f target/windows-portable-check/sshboss/sshboss-gui.exe"));
@@ -320,6 +315,7 @@ fn test_build_artifacts_are_uploaded_as_single_files() {
     let publish = &jobs["publish-portable"];
     assert!(!portable.lines().any(|line| line.trim_start().starts_with("needs:")));
     assert!(portable.contains("key: debian-bookworm-portable"));
+    assert!(portable.contains("run: cargo xtask run-cargo-ci cargo xtask debian-portable-build\n"));
     assert!(portable.contains("name: debian-portable-staging"));
     assert!(portable.contains("archive: true"));
     assert!(publish.contains("needs: [build, debian-portable]"));
@@ -676,10 +672,10 @@ fn test_no_python_files_or_pyatspi_remain_in_the_repository() {
 
     let root = repo_root();
     let mut forbidden_files = Vec::new();
-    walk_ext(&root, &["py", "psm1", "cs"], &mut forbidden_files);
+    walk_ext(&root, &["py", "psm1", "cs", "sh"], &mut forbidden_files);
     assert!(
         forbidden_files.is_empty(),
-        "Python (.py), PowerShell module (.psm1), and C# (.cs) files must not remain in the repository: {forbidden_files:?}"
+        "Python (.py), PowerShell module (.psm1), C# (.cs), and shell script (.sh) files must not remain in the repository: {forbidden_files:?}"
     );
     assert!(
         !root.join("tools").exists(),
@@ -711,22 +707,9 @@ fn test_no_python_files_or_pyatspi_remain_in_the_repository() {
             "{} must not invoke inline python/python3",
             wf_path.display()
         );
-        // These shared fixture scripts are used by Android, KDrive, RDP and Debian lanes;
-        // other workflow scripts remain forbidden by this guard.
-        let mut checked_wf = wf.clone();
-        for script in [
-            ".github/scripts/debian-portable-build.sh",
-            ".github/scripts/kdrive/update-apt.sh",
-            ".github/scripts/kdrive/install-server.sh",
-            ".github/scripts/kdrive/install-desktop.sh",
-            ".github/scripts/kdrive/provision.sh",
-            ".github/scripts/rdp/provision.sh",
-        ] {
-            checked_wf = checked_wf.replace(script, "audited-fixture");
-        }
         assert!(
-            !script_ext_re.is_match(&checked_wf),
-            "{} must not invoke unapproved .sh, .ps1, or .py scripts",
+            !script_ext_re.is_match(&wf),
+            "{} must not invoke .sh, .ps1, or .py scripts",
             wf_path.display()
         );
         assert!(
@@ -747,6 +730,36 @@ fn test_no_python_files_or_pyatspi_remain_in_the_repository() {
     assert!(debian_wf.contains("desktop-vault-lifecycle-smoke"));
 }
 
+
+#[test]
+fn live_fixture_lanes_build_xtask_before_using_it() {
+    let root = repo_root();
+    let kdrive = [
+        "live-fixture-update-apt",
+        "live-kdrive-install-server",
+        "live-kdrive-install-desktop",
+        "live-kdrive-provision",
+    ];
+    let rdp = ["live-fixture-update-apt", "live-rdp-provision"];
+    for (workflow, job, subcommands) in [
+        ("x2go-integration.yml", "kdrive", &kdrive[..]),
+        ("xrdp-integration.yml", "xrdp", &rdp[..]),
+    ] {
+        let text =
+            sshboss_xtask::read_text_lf(root.join(".github/workflows").join(workflow)).unwrap();
+        let block = &job_blocks(&text)[job];
+        let mut previous = block
+            .find("run: cargo build -q --locked -p sshboss-xtask\n")
+            .unwrap_or_else(|| panic!("{workflow}:{job} must build xtask in its own step"));
+        for subcommand in subcommands {
+            let position = block
+                .find(&format!("run: ./target/debug/sshboss-xtask {subcommand}\n"))
+                .unwrap_or_else(|| panic!("{workflow}:{job} must run {subcommand}"));
+            assert!(previous < position, "{workflow}:{job} runs {subcommand} out of order");
+            previous = position;
+        }
+    }
+}
 
 #[test]
 fn artifact_version_matches_the_frontend_stamp() {

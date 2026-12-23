@@ -24,6 +24,10 @@ jobs:
         with:
           key: x2go-live-kdrive
           cache-on-failure: true
+      # Compiled in a step of its own so the fixture steps' short bounds measure
+      # only the fixture.
+      - name: Build the CI tooling
+        run: cargo build -q --locked -p sshboss-xtask
       # At ff34541 (run 46815452200) this step consumed the job's whole
       # 30-minute bound and was cancelled inside it, so the KDrive cases never
       # ran and the run's only verdict was "cancelled" - a check that reported
@@ -39,7 +43,7 @@ jobs:
       # once is not a verdict on the fixture (chunk 8, D11).
       - name: Update the apt index for the KDrive fixture
         timeout-minutes: 4
-        run: bash .github/scripts/kdrive/update-apt.sh
+        run: ./target/debug/sshboss-xtask live-fixture-update-apt
       # apt itself hung in this install twice in a row on master (32e1974 and
       # 376d5f5: 613 s each, the step's whole ceiling, after nine runs of
       # 71-143 s), and a hang takes the retry loop with it - attempt 1 never
@@ -52,13 +56,13 @@ jobs:
       # and KDrive servers, then the desktop session they display.
       - name: Install the X2Go server and KDrive packages
         timeout-minutes: 6
-        run: bash .github/scripts/kdrive/install-server.sh
+        run: ./target/debug/sshboss-xtask live-kdrive-install-server
       - name: Install the desktop session packages
         timeout-minutes: 8
-        run: bash .github/scripts/kdrive/install-desktop.sh
+        run: ./target/debug/sshboss-xtask live-kdrive-install-desktop
       - name: Provision the KDrive fixture account and sshd
         timeout-minutes: 2
-        run: bash .github/scripts/kdrive/provision.sh
+        run: ./target/debug/sshboss-xtask live-kdrive-provision
       - name: Exercise KDrive startup, frames, input and recovery
         env:
           SSHBOSS_LIVE_X2GO: '1'

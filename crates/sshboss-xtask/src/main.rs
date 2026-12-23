@@ -4,8 +4,9 @@ use std::process::ExitCode;
 use sshboss_xtask::{
     android_listeners, android_project, android_sdk, android_signing, android_smoke,
     android_ui_driver, build_version, cargo_resolution, desktop_entry,
-    desktop_smokes, desktop_uri_smoke, desktop_vault_smoke, live_kerberos_ci, native_listeners,
-    packaging_smokes, repo_hygiene, repo_root, run_cargo_ci, shared_frontend, translations,
+    desktop_smokes, desktop_uri_smoke, desktop_vault_smoke, live_fixtures, live_kerberos_ci,
+    native_listeners, packaging_smokes, portable_linux, repo_hygiene, repo_root, run_cargo_ci,
+    shared_frontend, translations,
     ui_build, wayland_compatibility, windows_automation_smoke, windows_container_gui_smoke,
     windows_native_listeners, workflow_load, xml_schema,
 };
@@ -52,10 +53,16 @@ Subcommands:
   desktop-file-manager-smoke [--binary <EXE>]
   check-deb-contents [--dir <DIR>]
   debian-lifecycle-smoke [<DEB_PATH>]
+  debian-portable-build
   desktop-user-vault-smoke
   desktop-prefix-smoke
   check-shell-upload-manifest <CONFIG_DIR> [EXPECTED_SUFFIX ...]
   live-kerberos-ci
+  live-fixture-update-apt
+  live-kdrive-install-server
+  live-kdrive-install-desktop
+  live-kdrive-provision
+  live-rdp-provision
   check-windows-native-listeners --pid <PID> --config-dir <DIR> [--watch <SEC>]
   windows-symlink-probe
   windows-container-gui-smoke --binary <EXE>
@@ -533,6 +540,7 @@ fn run(args: &[String]) -> i32 {
         "debian-lifecycle-smoke" => {
             result_to_code(packaging_smokes::run_debian_lifecycle_smoke(rest))
         }
+        "debian-portable-build" => result_to_code(portable_linux::run_cli(rest)),
         "desktop-user-vault-smoke" => {
             result_to_code(packaging_smokes::run_desktop_user_vault_smoke(rest))
         }
@@ -543,6 +551,11 @@ fn run(args: &[String]) -> i32 {
             result_to_code(desktop_smokes::run_check_shell_upload_manifest_cli(rest))
         }
         "live-kerberos-ci" => result_to_code(live_kerberos_ci::run_live_kerberos_ci(rest)),
+        "live-fixture-update-apt"
+        | "live-kdrive-install-server"
+        | "live-kdrive-install-desktop"
+        | "live-kdrive-provision"
+        | "live-rdp-provision" => result_to_code(live_fixtures::run_cli(sub, rest)),
         "check-windows-native-listeners" => {
             result_to_code(windows_native_listeners::run_cli(rest))
         }
