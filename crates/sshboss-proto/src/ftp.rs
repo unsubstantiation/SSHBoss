@@ -38,7 +38,7 @@ const MAX_FTP_LINE_BYTES: usize = 16 * 1024;
 /// digits, no sign or trailing garbage), matching `ParseFtpReplyNumber` in
 /// `FtpClient.cpp`.
 pub fn parse_ftp_reply_number(text: &str, low: u32, high: u32) -> Option<u32> {
-    if text.is_empty() || text.len() > 5 || !text.bytes().all(|b| b.is_ascii_digit()) {
+    if text.len() > 5 || !crate::listing::all_digits(text) {
         return None;
     }
     let val: u32 = text.parse().ok()?;

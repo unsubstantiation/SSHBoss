@@ -28,7 +28,7 @@ use crate::tls::{build_rustls_client_config, TlsSettings};
 use crate::uri::encode_path as percent_encode_path;
 use crate::xml::escape_text as xml_escape;
 use crate::tunnel::{close_relay_and_jump, connect_socks5_jump_relay, Socks5JumpRelay, SshJumpTunnel};
-use crate::{ProgressCallback, ProtoError, RateLimiter, RemoteSession, TransferRequest};
+use crate::{header_text, ProgressCallback, ProtoError, RateLimiter, RemoteSession, TransferRequest};
 
 pub const DAV_PROPERTY_NAMESPACE: &str = "urn:sshboss:properties";
 pub const DAV_PROPERTY_PREFIX: &str = "L";
@@ -274,6 +274,49 @@ impl Stream for ChannelBodyStream {
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         self.rx.poll_recv(cx)
     }
+}
+
+const XML_CONTENT_TYPE: &str = "application/xml; charset=utf-8";
+
+const EXCLUSIVE_LOCK_BODY: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+    <D:lockinfo xmlns:D=\"DAV:\">\
+    <D:lockscope><D:exclusive/></D:lockscope>\
+    <D:locktype><D:write/></D:locktype>\
+    </D:lockinfo>";
+
+fn usable_lock_token(token: &str) -> bool {
+    !token.is_empty() && !token.chars().any(|c| c.is_control() || c == '<' || c == '>')
+}
+
+fn lock_token_header(response: &reqwest::Response) -> Option<String> {
+    header_text(response, "lock-token")
+        .map(|s| s.trim().trim_start_matches('<').trim_end_matches('>').to_string())
+        .filter(|token| usable_lock_token(token))
+}
+
+/// One of the WebDAV extension methods.
+fn dav_method(name: &str) -> Method {
+    Method::from_bytes(name.as_bytes()).expect("valid method")
+}
+
+fn request_failed(what: &str, err: &reqwest::Error) -> ProtoError {
+    ProtoError::Transport(format!("WebDAV {what} failed: {}", format_reqwest_err(err)))
+}
+
+/// The error for a change the server refused. `subject` names the item or
+/// items; `has_etag` tells whether the request carried an ETag precondition.
+fn change_refused(
+    status: reqwest::StatusCode,
+    what: &str,
+    subject: &str,
+    has_etag: bool,
+) -> ProtoError {
+    let reason = match status.as_u16() {
+        404 => return ProtoError::Transport("No such file or directory.".to_string()),
+        412 if has_etag => " (ETag precondition not satisfied)",
+        _ => "",
+    };
+    ProtoError::Transport(format!("WebDAV {what} {subject} failed with HTTP {status}{reason}."))
 }
 
 fn format_reqwest_err(err: &reqwest::Error) -> String {
@@ -525,7 +568,7 @@ impl WebDavSession {
         let url = self.url_for(&stage, false);
         let delete = self.apply_auth(self.no_redirect_client.delete(url.as_str()))
             .header("If", format!("(<{token}>)"));
-        let unlock = self.apply_auth(self.no_redirect_client.request(Method::from_bytes(b"UNLOCK").expect("valid method"), url.as_str()))
+        let unlock = self.apply_auth(self.no_redirect_client.request(dav_method("UNLOCK"), url.as_str()))
             .header("Lock-Token", format!("<{token}>"));
         tokio::spawn(async move {
             for delay in [2, 5, 15] {
@@ -566,12 +609,10 @@ impl WebDavSession {
         let _ = tokio::time::timeout(Duration::from_secs(2), self.retry_locked_upload_cleanup()).await;
         let directory = remote_path.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
         let stage = format!("{}/.sshboss-lock-{}", directory.trim_end_matches('/'), sshboss_crypto::random::unique_hex(16));
-        let method = Method::from_bytes(b"LOCK").map_err(|e| ProtoError::Transport(e.to_string()))?;
-        let lock_body = r#"<?xml version="1.0" encoding="utf-8"?><D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockinfo>"#;
         let response = tokio::time::timeout(self.cfg.timeout.max(Duration::from_secs(1)),
-            self.apply_auth(self.no_redirect_client.request(method, self.url_for(&stage, false)))
+            self.apply_auth(self.no_redirect_client.request(dav_method("LOCK"), self.url_for(&stage, false)))
                 .header("If-None-Match", "*").header("Depth", "0").header("Timeout", "Second-3600")
-                .header("Content-Type", "application/xml; charset=utf-8").body(lock_body).send()).await
+                .header("Content-Type", XML_CONTENT_TYPE).body(EXCLUSIVE_LOCK_BODY).send()).await
             .map_err(|_| ProtoError::Transport(format!("WebDAV staging LOCK timed out; a temporary resource at '{stage}' may remain.")))?
             .map_err(|e| ProtoError::Transport(format!("WebDAV staging LOCK was not confirmed; a temporary resource at '{stage}' may remain: {}", format_reqwest_err(&e))))?;
         let status = response.status();
@@ -579,12 +620,9 @@ impl WebDavSession {
         if status.as_u16() != 201 {
             return Err(ProtoError::Transport(format!("WebDAV staging LOCK was not confirmed (HTTP {status}); '{stage}' may remain.")));
         }
-        let token_header = response.headers().get("lock-token").and_then(|v| v.to_str().ok())
-            .map(|s| s.trim().trim_start_matches('<').trim_end_matches('>').to_string())
-            .filter(|t| !t.is_empty() && !t.chars().any(|c| c.is_control() || c == '<' || c == '>'));
         // A valid header is authoritative: do not wait for an optional body
         // while a newly created locked resource is already on the server.
-        let token = if let Some(token) = token_header { drop(response); token } else {
+        let token = if let Some(token) = lock_token_header(&response) { drop(response); token } else {
             let mut response = response;
             let body = tokio::time::timeout(Duration::from_secs(3), async {
                 if response.content_length().is_some_and(|len| len > 64 * 1024) { return None; }
@@ -599,7 +637,7 @@ impl WebDavSession {
                 String::from_utf8(bytes).ok()
             }).await.ok().flatten();
             body.as_deref().and_then(|body| dav_lock_token_from_xml(body).ok())
-                .filter(|t| !t.is_empty() && !t.chars().any(|c| c.is_control() || c == '<' || c == '>'))
+                .filter(|token| usable_lock_token(token))
                 .ok_or_else(|| ProtoError::Transport(format!("WebDAV staging LOCK returned no usable token; '{stage}' may remain.")))?
         };
         let state_key = self.resolve_remote_path(&stage);
@@ -607,7 +645,6 @@ impl WebDavSession {
         let uploaded = self.upload_inner(&stage, opts, source, total_size, progress, false, None).await;
         let result = match uploaded {
             Ok(bytes) => {
-                let method = Method::from_bytes(b"MOVE").map_err(|e| ProtoError::Transport(e.to_string()))?;
                 let source_url = self.url_for(&stage, false);
                 let destination_url = self.url_for(remote_path, false);
                 // Tagged WebDAV If lists protect both the locked stage and the
@@ -616,7 +653,7 @@ impl WebDavSession {
                     Some(etag) => format!("<{source_url}> (<{token}>) <{destination_url}> ([{etag}])"),
                     None => format!("(<{token}>)"),
                 };
-                let response = self.apply_auth(self.no_redirect_client.request(method, source_url))
+                let response = self.apply_auth(self.no_redirect_client.request(dav_method("MOVE"), source_url))
                     .header("Destination", destination_url).header("Overwrite", if destination_etag.is_some() { "T" } else { "F" })
                     .header("If", condition).send().await;
                 match response {
@@ -792,39 +829,20 @@ impl WebDavSession {
     /// Acquires an exclusive write `LOCK` on `remote_path`, stores the token in
     /// the session's active lock map, and returns it.
     pub async fn lock(&self, remote_path: &str, timeout_secs: u32) -> Result<String, ProtoError> {
-        let method = Method::from_bytes(b"LOCK")
-            .map_err(|e| ProtoError::Transport(format!("Invalid LOCK method: {e}")))?;
         let timeout_hdr = if timeout_secs > 0 {
             format!("Second-{timeout_secs}")
         } else {
             "Infinite, Second-3600".to_string()
         };
-        let body = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
-            <D:lockinfo xmlns:D=\"DAV:\">\
-            <D:lockscope><D:exclusive/></D:lockscope>\
-            <D:locktype><D:write/></D:locktype>\
-            </D:lockinfo>";
-
-        let mut req = self
-            .apply_auth(self.client.request(method, self.url_for(remote_path, false)))
+        let req = self
+            .apply_auth(self.client.request(dav_method("LOCK"), self.url_for(remote_path, false)))
             .header("Depth", "0")
             .header("Timeout", timeout_hdr)
-            .header("Content-Type", "application/xml; charset=utf-8")
-            .body(body);
-        if let Some(if_hdr) = self.if_header_for(remote_path).await {
-            req = req.header("If", if_hdr);
-        }
-
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| ProtoError::Transport(format!("WebDAV LOCK failed: {e}")))?;
+            .header("Content-Type", XML_CONTENT_TYPE)
+            .body(EXCLUSIVE_LOCK_BODY);
+        let resp = self.send_conditional("LOCK", remote_path, req).await?;
         let status = resp.status();
-        let header_tok = resp
-            .headers()
-            .get("Lock-Token")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.trim().trim_start_matches('<').trim_end_matches('>').to_string());
+        let header_tok = lock_token_header(&resp);
         let text = resp
             .text()
             .await
@@ -837,8 +855,7 @@ impl WebDavSession {
         }
         let token = match dav_lock_token_from_xml(&text) {
             Ok(t) => t,
-            Err(_) if header_tok.is_some() => header_tok.unwrap(),
-            Err(e) => return Err(e),
+            Err(e) => header_tok.ok_or(e)?,
         };
         let key = self.resolve_remote_path(remote_path);
         self.state.lock().await.locks.insert(key, token.clone());
@@ -867,19 +884,20 @@ impl WebDavSession {
                     ProtoError::Transport(format!("No WebDAV lock token held for '{remote_path}'."))
                 })?,
         };
-        let method = Method::from_bytes(b"UNLOCK")
-            .map_err(|e| ProtoError::Transport(format!("Invalid UNLOCK method: {e}")))?;
         let formatted_tok = if resolved_tok.starts_with('<') {
             resolved_tok
         } else {
             format!("<{resolved_tok}>")
         };
         let resp = self
-            .apply_auth(self.no_redirect_client.request(method, self.url_for(remote_path, false)))
+            .apply_auth(
+                self.no_redirect_client
+                    .request(dav_method("UNLOCK"), self.url_for(remote_path, false)),
+            )
             .header("Lock-Token", formatted_tok)
             .send()
             .await
-            .map_err(|e| ProtoError::Transport(format!("WebDAV UNLOCK failed: {e}")))?;
+            .map_err(|e| request_failed("UNLOCK", &e))?;
         if !resp.status().is_success() {
             return Err(ProtoError::Transport(format!(
                 "WebDAV UNLOCK '{remote_path}' failed with HTTP {}.",
@@ -901,8 +919,6 @@ impl WebDavSession {
 
     /// Verifies that the WebDAV endpoint is reachable and credentials are accepted.
     pub async fn check_endpoint(&self, initial_dir: &str) -> Result<(), ProtoError> {
-        let method = Method::from_bytes(b"PROPFIND")
-            .map_err(|e| ProtoError::Transport(format!("Invalid PROPFIND method: {e}")))?;
         let target = if initial_dir.is_empty() {
             "/"
         } else {
@@ -911,18 +927,10 @@ impl WebDavSession {
         let body = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
             <D:propfind xmlns:D=\"DAV:\"><D:prop><D:resourcetype/></D:prop></D:propfind>";
         let resp = self
-            .apply_auth(self.client.request(method, self.url_for(target, false)))
-            .header("Depth", "0")
-            .header("Content-Type", "application/xml; charset=utf-8")
-            .body(body)
+            .propfind_request(&self.url_for(target, false), "0", body.to_string())
             .send()
             .await
-            .map_err(|e| {
-                ProtoError::Transport(format!(
-                    "WebDAV endpoint probe failed: {}",
-                    format_reqwest_err(&e)
-                ))
-            })?;
+            .map_err(|e| request_failed("endpoint probe", &e))?;
         let code = resp.status().as_u16();
         if code == 401 {
             return Err(ProtoError::Transport(
@@ -949,19 +957,14 @@ impl WebDavSession {
     }
 
     async fn proppatch(&self, remote_path: &str, body: String) -> Result<(), ProtoError> {
-        let method = Method::from_bytes(b"PROPPATCH")
-            .map_err(|e| ProtoError::Transport(format!("Invalid PROPPATCH method: {e}")))?;
-        let mut req = self
-            .apply_auth(self.client.request(method, self.url_for(remote_path, false)))
-            .header("Content-Type", "application/xml; charset=utf-8")
+        let req = self
+            .apply_auth(
+                self.client
+                    .request(dav_method("PROPPATCH"), self.url_for(remote_path, false)),
+            )
+            .header("Content-Type", XML_CONTENT_TYPE)
             .body(body);
-        if let Some(if_hdr) = self.if_header_for(remote_path).await {
-            req = req.header("If", if_hdr);
-        }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| ProtoError::Transport(format!("WebDAV PROPPATCH failed: {e}")))?;
+        let resp = self.send_conditional("PROPPATCH", remote_path, req).await?;
         if !resp.status().is_success() {
             return Err(ProtoError::Transport(format!(
                 "WebDAV PROPPATCH '{remote_path}' failed with HTTP {}.",
@@ -978,30 +981,10 @@ impl WebDavSession {
         name: &str,
     ) -> Result<Option<String>, ProtoError> {
         let body = dav_property_propfind_body(name)?;
-        let method = Method::from_bytes(b"PROPFIND")
-            .map_err(|e| ProtoError::Transport(format!("Invalid PROPFIND method: {e}")))?;
-        let resp = self
-            .apply_auth(self.client.request(method, self.url_for(remote_path, false)))
-            .header("Depth", "0")
-            .header("Content-Type", "application/xml; charset=utf-8")
-            .body(body)
-            .send()
-            .await
-            .map_err(|e| ProtoError::Transport(format!("WebDAV PROPFIND failed: {e}")))?;
-        if resp.status().as_u16() == 404 {
-            return Ok(None);
+        match self.propfind(remote_path, "0", body).await? {
+            Some(xml) => dav_property_value_from_xml(&xml, name),
+            None => Ok(None),
         }
-        if !resp.status().is_success() {
-            return Err(ProtoError::Transport(format!(
-                "WebDAV PROPFIND '{remote_path}' failed with HTTP {}.",
-                resp.status()
-            )));
-        }
-        let xml = resp
-            .text()
-            .await
-            .map_err(|e| ProtoError::Transport(format!("Reading PROPFIND body failed: {e}")))?;
-        dav_property_value_from_xml(&xml, name)
     }
 
     /// Removes a custom dead property in `urn:sshboss:properties` via `PROPPATCH <D:remove>`.
@@ -1013,33 +996,38 @@ impl WebDavSession {
         self.proppatch(remote_path, dav_property_remove_body(name)?).await
     }
 
-    async fn propfind_raw(
+    /// Asks for what a directory listing shows of an entry, plus its ETag.
+    async fn propfind_entries(
         &self,
         remote_path: &str,
         depth: &str,
     ) -> Result<Option<String>, ProtoError> {
-        let method = Method::from_bytes(b"PROPFIND")
-            .map_err(|e| ProtoError::Transport(format!("Invalid PROPFIND method: {e}")))?;
         let body = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
             <D:propfind xmlns:D=\"DAV:\"><D:prop>\
             <D:resourcetype/><D:getcontentlength/><D:getlastmodified/><D:getetag/>\
             </D:prop></D:propfind>";
-        let resp = self
-            .apply_auth(
-                self.client
-                    .request(method, self.url_for(remote_path, depth == "1")),
-            )
+        self.propfind(remote_path, depth, body.to_string()).await
+    }
+
+    fn propfind_request(&self, url: &str, depth: &str, body: String) -> reqwest::RequestBuilder {
+        self.apply_auth(self.client.request(dav_method("PROPFIND"), url))
             .header("Depth", depth)
-            .header("Content-Type", "application/xml; charset=utf-8")
+            .header("Content-Type", XML_CONTENT_TYPE)
             .body(body)
+    }
+
+    /// The `PROPFIND` reply, or `None` when the item does not exist.
+    async fn propfind(
+        &self,
+        remote_path: &str,
+        depth: &str,
+        body: String,
+    ) -> Result<Option<String>, ProtoError> {
+        let resp = self
+            .propfind_request(&self.url_for(remote_path, depth == "1"), depth, body)
             .send()
             .await
-            .map_err(|e| {
-                ProtoError::Transport(format!(
-                    "WebDAV PROPFIND failed: {}",
-                    format_reqwest_err(&e)
-                ))
-            })?;
+            .map_err(|e| request_failed("PROPFIND", &e))?;
         if resp.status().as_u16() == 404 {
             return Ok(None);
         }
@@ -1049,23 +1037,41 @@ impl WebDavSession {
                 resp.status()
             )));
         }
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| {
-                ProtoError::Transport(format!(
-                    "Reading PROPFIND XML failed: {}",
-                    format_reqwest_err(&e)
-                ))
-            })?;
+        let text = resp.text().await.map_err(|e| {
+            ProtoError::Transport(format!(
+                "Reading PROPFIND XML failed: {}",
+                format_reqwest_err(&e)
+            ))
+        })?;
         Ok(Some(text))
+    }
+
+    /// Sends `request` with the `If` conditions this session holds for
+    /// `remote_path`.
+    async fn send_conditional(
+        &self,
+        what: &str,
+        remote_path: &str,
+        mut request: reqwest::RequestBuilder,
+    ) -> Result<reqwest::Response, ProtoError> {
+        if let Some(if_hdr) = self.if_header_for(remote_path).await {
+            request = request.header("If", if_hdr);
+        }
+        request.send().await.map_err(|e| request_failed(what, &e))
+    }
+
+    /// A `MOVE` or `COPY` that replaces `to`.
+    fn relocate_request(&self, method: &str, from: &str, to: &str) -> reqwest::RequestBuilder {
+        self.apply_auth(self.client.request(dav_method(method), self.url_for(from, false)))
+            .header("Destination", self.url_for(to, false))
+            .header("Overwrite", "T")
     }
 
     async fn propfind_single(
         &self,
         remote_path: &str,
     ) -> Result<(Option<FileEntry>, Option<String>), ProtoError> {
-        let Some(xml) = self.propfind_raw(remote_path, "0").await? else {
+        let Some(xml) = self.propfind_entries(remote_path, "0").await? else {
             return Ok((None, None));
         };
         let mut items = parse_propfind_multistatus(&xml)?;
@@ -1239,7 +1245,7 @@ impl WebDavSession {
             )));
         }
         if opts.resume_offset > 0 {
-            let range = resp.headers().get("content-range").and_then(|v| v.to_str().ok()).unwrap_or("");
+            let range = header_text(&resp, "content-range").unwrap_or("");
             let Some((bounds, total)) = range.strip_prefix("bytes ").and_then(|v| v.split_once('/')) else {
                 return Err(ProtoError::Transport("WebDAV returned an invalid Content-Range.".to_string()));
             };
@@ -1264,7 +1270,7 @@ impl WebDavSession {
         }
 
         if let Some(expected) = etag {
-            if resp.headers().get("etag").and_then(|value| value.to_str().ok()) != Some(expected) {
+            if header_text(&resp, "etag") != Some(expected) {
                 return Err(ProtoError::Transport("WebDAV conditional download returned a missing or different ETag.".to_string()));
             }
         }
@@ -1307,7 +1313,7 @@ impl RemoteSession for WebDavSession {
     }
 
     async fn list_dir(&self, remote_path: &str) -> Result<Vec<FileEntry>, ProtoError> {
-        let Some(xml) = self.propfind_raw(remote_path, "1").await? else {
+        let Some(xml) = self.propfind_entries(remote_path, "1").await? else {
             return Err(ProtoError::Transport(format!(
                 "WebDAV directory '{remote_path}' does not exist."
             )));
@@ -1328,20 +1334,13 @@ impl RemoteSession for WebDavSession {
     }
 
     async fn mkdir(&self, remote_path: &str) -> Result<(), ProtoError> {
-        let method = Method::from_bytes(b"MKCOL")
-            .map_err(|e| ProtoError::Transport(format!("Invalid MKCOL method: {e}")))?;
         // MKCOL must create this exact resource and must not follow a
         // redirect to a different pathname or accept ambiguous multi-status.
-        let mut req = self.apply_auth(self.no_redirect_client.request(method, self.url_for(remote_path, true)));
-        if let Some(if_hdr) = self.if_header_for(remote_path).await {
-            req = req.header("If", if_hdr);
-        }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| {
-                ProtoError::Transport(format!("WebDAV MKCOL failed: {}", format_reqwest_err(&e)))
-            })?;
+        let req = self.apply_auth(
+            self.no_redirect_client
+                .request(dav_method("MKCOL"), self.url_for(remote_path, true)),
+        );
+        let resp = self.send_conditional("MKCOL", remote_path, req).await?;
         if resp.status() != reqwest::StatusCode::CREATED {
             if resp.status().as_u16() == 405 {
                 return Err(ProtoError::Transport(format!(
@@ -1357,146 +1356,69 @@ impl RemoteSession for WebDavSession {
     }
 
     async fn remove_file(&self, remote_path: &str) -> Result<(), ProtoError> {
-        let mut req = self.apply_auth(self.client.delete(self.url_for(remote_path, false)));
         let has_etag = self.has_etag_precondition(remote_path).await;
-        if let Some(if_hdr) = self.if_header_for(remote_path).await {
-            req = req.header("If", if_hdr);
-        }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| {
-                ProtoError::Transport(format!("WebDAV DELETE failed: {}", format_reqwest_err(&e)))
-            })?;
+        let req = self.apply_auth(self.client.delete(self.url_for(remote_path, false)));
+        let resp = self.send_conditional("DELETE", remote_path, req).await?;
         if !resp.status().is_success() {
-            if resp.status().as_u16() == 404 {
-                return Err(ProtoError::Transport(
-                    "No such file or directory.".to_string(),
-                ));
-            }
-            if resp.status().as_u16() == 412 && has_etag {
-                return Err(ProtoError::Transport(format!(
-                    "WebDAV DELETE '{remote_path}' failed with HTTP {} (ETag precondition not satisfied).",
-                    resp.status()
-                )));
-            }
-            return Err(ProtoError::Transport(format!(
-                "WebDAV DELETE '{remote_path}' failed with HTTP {}.",
-                resp.status()
-            )));
+            return Err(change_refused(
+                resp.status(),
+                "DELETE",
+                &format!("'{remote_path}'"),
+                has_etag,
+            ));
         }
         Ok(())
     }
 
     async fn remove_dir(&self, remote_path: &str) -> Result<(), ProtoError> {
-        let mut req = self.apply_auth(self.client.delete(self.url_for(remote_path, true)));
         let has_etag = self.has_etag_precondition(remote_path).await;
-        if let Some(if_hdr) = self.if_header_for(remote_path).await {
-            req = req.header("If", if_hdr);
-        }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| {
-                ProtoError::Transport(format!(
-                    "WebDAV DELETE collection failed: {}",
-                    format_reqwest_err(&e)
-                ))
-            })?;
-        if !resp.status().is_success() {
-            if resp.status().as_u16() == 404 {
-                return Err(ProtoError::Transport(
-                    "No such file or directory.".to_string(),
-                ));
-            }
-            if resp.status().as_u16() == 409 {
-                return Err(ProtoError::Transport(format!(
-                    "WebDAV directory '{remote_path}' is not empty (HTTP {}).",
-                    resp.status()
-                )));
-            }
-            if resp.status().as_u16() == 412 && has_etag {
-                return Err(ProtoError::Transport(format!(
-                    "WebDAV DELETE '{remote_path}' failed with HTTP {} (ETag precondition not satisfied).",
-                    resp.status()
-                )));
-            }
+        let req = self.apply_auth(self.client.delete(self.url_for(remote_path, true)));
+        let resp = self.send_conditional("DELETE collection", remote_path, req).await?;
+        if resp.status().as_u16() == 409 {
             return Err(ProtoError::Transport(format!(
-                "WebDAV DELETE '{remote_path}' failed with HTTP {}.",
+                "WebDAV directory '{remote_path}' is not empty (HTTP {}).",
                 resp.status()
             )));
+        }
+        if !resp.status().is_success() {
+            return Err(change_refused(
+                resp.status(),
+                "DELETE",
+                &format!("'{remote_path}'"),
+                has_etag,
+            ));
         }
         Ok(())
     }
 
     async fn rename(&self, from: &str, to: &str) -> Result<(), ProtoError> {
-        let method = Method::from_bytes(b"MOVE")
-            .map_err(|e| ProtoError::Transport(format!("Invalid MOVE method: {e}")))?;
-        let dest_url = self.url_for(to, false);
-        let mut req = self
-            .apply_auth(self.client.request(method, self.url_for(from, false)))
-            .header("Destination", dest_url)
-            .header("Overwrite", "T");
         let has_etag = self.has_etag_precondition(from).await;
-        if let Some(if_hdr) = self.if_header_for(from).await {
-            req = req.header("If", if_hdr);
-        }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| {
-                ProtoError::Transport(format!("WebDAV MOVE failed: {}", format_reqwest_err(&e)))
-            })?;
+        let req = self.relocate_request("MOVE", from, to);
+        let resp = self.send_conditional("MOVE", from, req).await?;
         if !resp.status().is_success() {
-            if resp.status().as_u16() == 404 {
-                return Err(ProtoError::Transport(
-                    "No such file or directory.".to_string(),
-                ));
-            }
-            if resp.status().as_u16() == 412 && has_etag {
-                return Err(ProtoError::Transport(format!(
-                    "WebDAV MOVE '{from}' -> '{to}' failed with HTTP {} (ETag precondition not satisfied).",
-                    resp.status()
-                )));
-            }
-            return Err(ProtoError::Transport(format!(
-                "WebDAV MOVE '{from}' -> '{to}' failed with HTTP {}.",
-                resp.status()
-            )));
+            return Err(change_refused(
+                resp.status(),
+                "MOVE",
+                &format!("'{from}' -> '{to}'"),
+                has_etag,
+            ));
         }
         Ok(())
     }
 
     async fn copy_file(&self, from: &str, to: &str) -> Result<(), ProtoError> {
-        let method = Method::from_bytes(b"COPY")
-            .map_err(|e| ProtoError::Transport(format!("Invalid COPY method: {e}")))?;
-        let dest_url = self.url_for(to, false);
-        let mut req = self
-            .apply_auth(self.client.request(method, self.url_for(from, false)))
-            .header("Destination", dest_url)
-            .header("Overwrite", "T");
-        if let Some(if_hdr) = self.if_header_for(to).await {
-            req = req.header("If", if_hdr);
+        let req = self.relocate_request("COPY", from, to);
+        let resp = self.send_conditional("COPY", to, req).await?;
+        if matches!(resp.status().as_u16(), 405 | 501) {
+            return Err(ProtoError::UnsupportedCapability("COPY", self.cfg.scheme));
         }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| {
-                ProtoError::Transport(format!("WebDAV COPY failed: {}", format_reqwest_err(&e)))
-            })?;
         if !resp.status().is_success() {
-            if resp.status().as_u16() == 404 {
-                return Err(ProtoError::Transport(
-                    "No such file or directory.".to_string(),
-                ));
-            }
-            if matches!(resp.status().as_u16(), 405 | 501) {
-                return Err(ProtoError::UnsupportedCapability("COPY", self.cfg.scheme));
-            }
-            return Err(ProtoError::Transport(format!(
-                "WebDAV COPY '{from}' -> '{to}' failed with HTTP {}.",
-                resp.status()
-            )));
+            return Err(change_refused(
+                resp.status(),
+                "COPY",
+                &format!("'{from}' -> '{to}'"),
+                false,
+            ));
         }
         Ok(())
     }
@@ -1517,28 +1439,15 @@ impl RemoteSession for WebDavSession {
              <d:set><d:prop><lp1:lastmodified>{http_date}</lp1:lastmodified></d:prop></d:set>\
              </d:propertyupdate>"
         );
-        let method = reqwest::Method::from_bytes(b"PROPPATCH")
-            .map_err(|e| ProtoError::Transport(format!("Invalid PROPPATCH method: {e}")))?;
-        let mut req = self
+        let req = self
             .apply_auth(
                 self.no_redirect_client
-                    .request(method, self.url_for(remote_path, false)),
+                    .request(dav_method("PROPPATCH"), self.url_for(remote_path, false)),
             )
-            .header("Content-Type", "application/xml; charset=utf-8")
+            .header("Content-Type", XML_CONTENT_TYPE)
             .header("X-OC-MTime", mtime.to_string())
             .body(body);
-        if let Some(if_hdr) = self.if_header_for(remote_path).await {
-            req = req.header("If", if_hdr);
-        }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| {
-                ProtoError::Transport(format!(
-                    "WebDAV PROPPATCH '{remote_path}' failed: {}",
-                    format_reqwest_err(&e)
-                ))
-            })?;
+        let resp = self.send_conditional("PROPPATCH", remote_path, req).await?;
         let status = resp.status().as_u16();
         if status == 404 {
             return Err(ProtoError::Transport("No such file or directory.".to_string()));
@@ -1593,11 +1502,11 @@ impl RemoteSession for WebDavSession {
         let mut response = self.apply_auth(self.no_redirect_client.get(self.url_for(remote_path, false)))
             .header("If-Match", etag).header("Range", format!("bytes=0-{}", prefix_len - 1)).send().await
             .map_err(|e| ProtoError::Transport(format!("WebDAV prefix verification failed: {}", format_reqwest_err(&e))))?;
-        let received = response.headers().get("content-range").and_then(|value| value.to_str().ok()).unwrap_or("");
+        let received = header_text(&response, "content-range").unwrap_or("");
         crate::identity::check_prefix_range_response(
             response.status().as_u16(),
             received,
-            response.headers().get("etag").and_then(|value| value.to_str().ok()),
+            header_text(&response, "etag"),
             etag,
             prefix_len,
             total_len,
@@ -1623,8 +1532,7 @@ impl RemoteSession for WebDavSession {
 
     async fn dav_move_if_match(&self, from: &str, to: &str, etag: &str, is_dir: bool) -> Result<(), ProtoError> {
         if !crate::valid_strong_etag(etag) { return Err(ProtoError::Transport("Conditional MOVE requires a strong ETag.".to_string())); }
-        let method = Method::from_bytes(b"MOVE").map_err(|e| ProtoError::Transport(format!("Invalid MOVE method: {e}")))?;
-        let response = self.apply_auth(self.no_redirect_client.request(method, self.url_for(from, is_dir)))
+        let response = self.apply_auth(self.no_redirect_client.request(dav_method("MOVE"), self.url_for(from, is_dir)))
             .header("Destination", self.url_for(to, is_dir)).header("Overwrite", "F").header("If-Match", etag)
             .send().await.map_err(|e| ProtoError::Transport(format!("Conditional WebDAV MOVE could not be confirmed; the item may have moved: {}", format_reqwest_err(&e))))?;
         if !matches!(response.status().as_u16(), 201 | 204) {

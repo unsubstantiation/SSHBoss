@@ -698,10 +698,7 @@ mod tests {
     fn fields(bytes: &[u8; CLIENT_EVENT_SIZE], count: usize) -> Vec<u32> {
         assert!(bytes[count * 4..].iter().all(|&b| b == 0));
         (0..count)
-            .map(|i| {
-                let off = i * 4;
-                u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]])
-            })
+            .map(|i| crate::kdrive_wire::u32le(bytes, i * 4))
             .collect()
     }
 

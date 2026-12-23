@@ -33,7 +33,7 @@ use crate::uri::{encode_component, encode_path};
 use crate::xml::escape_text as xml_escape;
 use crate::tunnel::{close_relay_and_jump, connect_socks5_jump_relay, Socks5JumpRelay, SshJumpTunnel};
 use crate::webdav::{build_reqwest_proxy, parse_http_date, reject_xxe_declarations};
-use crate::{ProgressCallback, ProtoError, RateLimiter, RemoteSession, TransferRequest};
+use crate::{header_text, ProgressCallback, ProtoError, RateLimiter, RemoteSession, TransferRequest};
 
 pub const DEFAULT_MULTIPART_THRESHOLD: u64 = 16 * 1024 * 1024;
 pub const DEFAULT_MIN_PART_SIZE: u64 = 8 * 1024 * 1024;
@@ -907,7 +907,7 @@ impl S3Session {
                 let query = vec![("partNumber".to_string(), number.to_string()), ("uploadId".to_string(), upload_id.clone())];
                 let response = self.send_signed(Method::PUT, Some(&bucket), &key, &query, &[], data).await?;
                 let status = response.status();
-                let etag = response.headers().get("etag").and_then(|v| v.to_str().ok()).unwrap_or("").trim().to_string();
+                let etag = header_text(&response, "etag").unwrap_or("").trim().to_string();
                 if status.as_u16() != 200 || etag.is_empty() {
                     return Err(ProtoError::Transport(format!("S3 multipart part {number} was not confirmed (HTTP {status}).")));
                 }
@@ -960,6 +960,33 @@ impl S3Session {
         }
     }
 
+    /// The `HEAD` reply for an object, or `None` when `remote_path` names no
+    /// object or the server has none there.
+    async fn head_object(
+        &self,
+        remote_path: &str,
+        query: &[(String, String)],
+    ) -> Result<Option<reqwest::Response>, ProtoError> {
+        let (Some(bucket), key) = self.split_bucket_and_key(remote_path)? else {
+            return Ok(None);
+        };
+        if key.is_empty() {
+            return Ok(None);
+        }
+        let resp =
+            self.send_signed(Method::HEAD, Some(&bucket), &key, query, &[], Vec::new()).await?;
+        if resp.status().as_u16() == 404 {
+            return Ok(None);
+        }
+        if !resp.status().is_success() {
+            return Err(ProtoError::Transport(format!(
+                "S3 HEAD '{remote_path}' failed with HTTP {}.",
+                resp.status()
+            )));
+        }
+        Ok(Some(resp))
+    }
+
     pub async fn stat_version(
         &self,
         remote_path: &str,
@@ -976,10 +1003,7 @@ impl S3Session {
         let resp = self
             .send_signed(Method::HEAD, Some(&bucket), &key, &qp, &[], Vec::new())
             .await?;
-        let is_delete_marker = resp
-            .headers()
-            .get("x-amz-delete-marker")
-            .and_then(|v| v.to_str().ok())
+        let is_delete_marker = header_text(&resp, "x-amz-delete-marker")
             .is_some_and(|s| s.eq_ignore_ascii_case("true"));
         if resp.status().as_u16() == 404 && (version_id.is_empty() || !is_delete_marker) {
             return Ok(None);
@@ -995,16 +1019,10 @@ impl S3Session {
                 resp.status()
             )));
         }
-        let size = resp
-            .headers()
-            .get("content-length")
-            .and_then(|v| v.to_str().ok())
+        let size = header_text(&resp, "content-length")
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(0);
-        let mtime = resp
-            .headers()
-            .get("last-modified")
-            .and_then(|v| v.to_str().ok())
+        let mtime = header_text(&resp, "last-modified")
             .and_then(parse_http_date)
             .unwrap_or(0);
         let is_dir = key.ends_with('/');
@@ -1334,10 +1352,7 @@ impl S3Session {
                         .send_signed(Method::PUT, Some(bucket), key, &qp, &[], part_buf)
                         .await?;
                     let status = resp.status();
-                    let etag = resp
-                        .headers()
-                        .get("etag")
-                        .and_then(|v| v.to_str().ok())
+                    let etag = header_text(&resp, "etag")
                         .map(str::trim)
                         .unwrap_or("")
                         .to_string();
@@ -2068,10 +2083,7 @@ impl RemoteSession for S3Session {
             .send_signed(Method::GET, Some(&bucket), &key, &qp, &headers, Vec::new())
             .await?;
         let status = resp.status();
-        let is_delete_marker = resp
-            .headers()
-            .get("x-amz-delete-marker")
-            .and_then(|v| v.to_str().ok())
+        let is_delete_marker = header_text(&resp, "x-amz-delete-marker")
             .is_some_and(|s| s.eq_ignore_ascii_case("true"));
         if is_delete_marker || status.as_u16() == 405 {
             return Err(ProtoError::Transport(format!(
@@ -2121,7 +2133,7 @@ impl RemoteSession for S3Session {
         let qp = opts.version_id.as_ref().map(|v| vec![("versionId".to_string(), v.clone())]).unwrap_or_default();
         let mut response = self.send_signed(Method::GET, Some(&bucket), &key, &qp, &headers, Vec::new()).await?;
         if let Some(version) = opts.version_id.as_deref() {
-            if response.headers().get("x-amz-version-id").and_then(|v| v.to_str().ok()) != Some(version) {
+            if header_text(&response, "x-amz-version-id") != Some(version) {
                 return Err(ProtoError::Transport("S3 conditional download returned a missing or different version ID.".to_string()));
             }
         }
@@ -2129,11 +2141,11 @@ impl RemoteSession for S3Session {
         if response.status().as_u16() != expected_status {
             return Err(ProtoError::Transport(format!("Conditional S3 download was not confirmed (HTTP {}).", response.status())));
         }
-        if response.headers().get("etag").and_then(|value| value.to_str().ok()) != Some(etag) {
+        if header_text(&response, "etag") != Some(etag) {
             return Err(ProtoError::Transport("S3 conditional download returned a missing or different ETag.".to_string()));
         }
         if opts.resume_offset > 0 {
-            let range = response.headers().get("content-range").and_then(|v| v.to_str().ok()).unwrap_or("");
+            let range = header_text(&response, "content-range").unwrap_or("");
             let (bounds, total) = range.strip_prefix("bytes ").and_then(|v| v.split_once('/')).ok_or_else(|| ProtoError::Transport("S3 returned an invalid Content-Range.".to_string()))?;
             let (start, end) = bounds.split_once('-').and_then(|(a, b)| Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))).ok_or_else(|| ProtoError::Transport("S3 returned an invalid Content-Range.".to_string()))?;
             let total = total.parse::<u64>().map_err(|_| ProtoError::Transport("S3 returned an invalid Content-Range total.".to_string()))?;
@@ -2175,15 +2187,15 @@ impl RemoteSession for S3Session {
         let qp = version_id.map(|v| vec![("versionId".to_string(), v.to_string())]).unwrap_or_default();
         let mut response = self.send_signed(Method::GET, Some(&bucket), &key, &qp, &headers, Vec::new()).await?;
         if let Some(version) = version_id {
-            if response.headers().get("x-amz-version-id").and_then(|v| v.to_str().ok()) != Some(version) {
+            if header_text(&response, "x-amz-version-id") != Some(version) {
                 return Err(ProtoError::Transport("S3 prefix verification returned a missing or different version ID.".to_string()));
             }
         }
-        let received = response.headers().get("content-range").and_then(|value| value.to_str().ok()).unwrap_or("");
+        let received = header_text(&response, "content-range").unwrap_or("");
         crate::identity::check_prefix_range_response(
             response.status().as_u16(),
             received,
-            response.headers().get("etag").and_then(|value| value.to_str().ok()),
+            header_text(&response, "etag"),
             etag,
             prefix_len,
             total_len,
@@ -2295,27 +2307,17 @@ impl RemoteSession for S3Session {
 
     async fn s3_get_version_etag(&self, remote_path: &str, version_id: &str) -> Result<Option<String>, ProtoError> {
         if version_id.is_empty() { return Err(ProtoError::Transport("Invalid S3 version ID.".to_string())); }
-        let (Some(bucket), key) = self.split_bucket_and_key(remote_path)? else { return Ok(None); };
-        if key.is_empty() { return Ok(None); }
-        let qp = vec![("versionId".to_string(), version_id.to_string())];
-        let resp = self.send_signed(Method::HEAD, Some(&bucket), &key, &qp, &[], Vec::new()).await?;
-        if resp.status().as_u16() == 404 { return Ok(None); }
-        if !resp.status().is_success() { return Err(ProtoError::Transport(format!("S3 version HEAD failed with HTTP {}.", resp.status()))); }
-        if resp.headers().get("x-amz-version-id").and_then(|v| v.to_str().ok()) != Some(version_id) {
+        let query = [("versionId".to_string(), version_id.to_string())];
+        let Some(resp) = self.head_object(remote_path, &query).await? else { return Ok(None); };
+        if header_text(&resp, "x-amz-version-id") != Some(version_id) {
             return Err(ProtoError::Transport("S3 version HEAD returned a missing or different version ID.".to_string()));
         }
-        Ok(resp.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_string))
+        Ok(header_text(&resp, "etag").map(str::to_string))
     }
 
     async fn s3_get_etag(&self, remote_path: &str) -> Result<Option<String>, ProtoError> {
-        let (Some(bucket), key) = self.split_bucket_and_key(remote_path)? else { return Ok(None); };
-        if key.is_empty() { return Ok(None); }
-        let resp = self.send_signed(Method::HEAD, Some(&bucket), &key, &[], &[], Vec::new()).await?;
-        if resp.status().as_u16() == 404 { return Ok(None); }
-        if !resp.status().is_success() {
-            return Err(ProtoError::Transport(format!("S3 HEAD '{remote_path}' failed with HTTP {}.", resp.status())));
-        }
-        Ok(resp.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_string))
+        let resp = self.head_object(remote_path, &[]).await?;
+        Ok(resp.as_ref().and_then(|resp| header_text(resp, "etag")).map(str::to_string))
     }
 
     async fn remove_if_match(&self, remote_path: &str, etag: &str) -> Result<(), ProtoError> {

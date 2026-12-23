@@ -229,7 +229,7 @@ fn month_index_ascii(mon: &str) -> Option<u32> {
     }
 }
 
-fn all_digits(text: &str) -> bool {
+pub(crate) fn all_digits(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
 }
 

@@ -15,7 +15,7 @@ use sshboss_proto::kdrive_input::{
     encode_control_event, encode_update_event, DesktopInputEvent, KDriveControlEvent,
     KDriveInputAction, KDriveInputOptions, KDriveInputTranslator,
 };
-use sshboss_proto::kdrive_wire::{Message, CLIENT_EVENT_SIZE};
+use sshboss_proto::kdrive_wire::{u16le, u32le, Message, CLIENT_EVENT_SIZE};
 use sshboss_proto::x2go_transport::{viewer_message, GuardedKDriveSession, KDriveReader, KDriveWriter};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot, Notify};
@@ -33,12 +33,6 @@ const VIEWER_LEASE: Duration = Duration::from_secs(60);
 // silent/broken SSH graphics channel rather than displaying a frozen desktop.
 const SERVER_SILENCE: Duration = Duration::from_secs(45);
 
-fn u32_at(packet: &[u8; CLIENT_EVENT_SIZE], offset: usize) -> u32 {
-    u32::from_le_bytes([packet[offset], packet[offset + 1], packet[offset + 2], packet[offset + 3]])
-}
-fn u16_at(packet: &[u8; CLIENT_EVENT_SIZE], offset: usize) -> u16 {
-    u16::from_le_bytes([packet[offset], packet[offset + 1]])
-}
 fn zero_after(packet: &[u8; CLIENT_EVENT_SIZE], offset: usize) -> bool {
     packet[offset..].iter().all(|byte| *byte == 0)
 }
@@ -47,23 +41,23 @@ fn zero_after(packet: &[u8; CLIENT_EVENT_SIZE], offset: usize) -> bool {
 /// cannot send a cookie, clipboard payload or arbitrary unframed bytes over
 /// the server's authenticated SSH connection.
 pub fn validate_input(packet: &[u8; CLIENT_EVENT_SIZE]) -> bool {
-    let kind = u32_at(packet, 0);
-    let first = u32_at(packet, 4);
-    let second = u32_at(packet, 8);
+    let kind = u32le(packet, 0);
+    let first = u32le(packet, 4);
+    let second = u32le(packet, 8);
     match kind {
         2 | 3 => first <= 255 && (8..=255).contains(&second) && zero_after(packet, 12),
         4 | 5 => first <= 255 && (1..=9).contains(&second) && zero_after(packet, 12),
         6 => first < 8192 && second < 8192 && zero_after(packet, 12),
         7 => {
-            let width = u16_at(packet, 4) as u32;
-            let height = u16_at(packet, 6) as u32;
+            let width = u16le(packet, 4) as u32;
+            let height = u16le(packet, 6) as u32;
             width > 0 && height > 0 && width <= 8192 && height <= 8192 && width * height <= 16_777_216
-                && packet[8] == 0 && u16_at(packet, 9) as u32 == width
-                && u16_at(packet, 11) as u32 == height && zero_after(packet, 13)
+                && packet[8] == 0 && u16le(packet, 9) as u32 == width
+                && u16le(packet, 11) as u32 == height && zero_after(packet, 13)
         }
         8 => {
-            let x = u32_at(packet, 12);
-            let y = u32_at(packet, 16);
+            let x = u32le(packet, 12);
+            let y = u32le(packet, 16);
             first > 0 && second > 0 && first <= 8192 && second <= 8192
                 && first * second <= 16_777_216 && x <= 8192 - first && y <= 8192 - second
                 && zero_after(packet, 20)
@@ -847,9 +841,9 @@ mod tests {
         assert!(bridge.input().write_clipboard(1, "hello").await.is_ok());
         let mut packet = [0u8; CLIENT_EVENT_SIZE];
         server.read_exact(&mut packet).await.unwrap();
-        assert_eq!(u32_at(&packet, 0), 9);
-        assert_eq!(u32_at(&packet, 4), 1);
-        assert_eq!(u32_at(&packet, 12), 5);
+        assert_eq!(u32le(&packet, 0), 9);
+        assert_eq!(u32le(&packet, 4), 1);
+        assert_eq!(u32le(&packet, 12), 5);
         let mut text = [0u8; 5];
         server.read_exact(&mut text).await.unwrap();
         assert_eq!(&text, b"hello");
@@ -938,10 +932,6 @@ mod tests {
         KDriveInputAction::Packet(event(kind, 0, 0))
     }
 
-    fn packet_type(bytes: &[u8; CLIENT_EVENT_SIZE]) -> u32 {
-        u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
-    }
-
     #[tokio::test]
     async fn writes_batches_in_order_and_waits_for_a_barrier_acknowledgement() {
         let writes: Arc<Mutex<Vec<[u8; CLIENT_EVENT_SIZE]>>> = Arc::new(Mutex::new(Vec::new()));
@@ -987,7 +977,7 @@ mod tests {
         let queue = KDriveInputQueue::new(move |pkt| {
             let holder = Arc::clone(&holder);
             async move {
-                if packet_type(&pkt) == 8 {
+                if u32le(&pkt, 0) == 8 {
                     let rx = holder.lock().unwrap().take().unwrap();
                     let _ = rx.await;
                 }
@@ -1020,7 +1010,7 @@ mod tests {
             move |pkt| {
                 let sink = Arc::clone(&sink);
                 async move {
-                    sink.lock().unwrap().push(packet_type(&pkt));
+                    sink.lock().unwrap().push(u32le(&pkt, 0));
                     Ok(())
                 }
             },
@@ -1131,7 +1121,7 @@ mod tests {
         let queue = KDriveInputQueue::new(move |pkt| {
             let sink = Arc::clone(&sink);
             async move {
-                sink.lock().unwrap().push(packet_type(&pkt));
+                sink.lock().unwrap().push(u32le(&pkt, 0));
                 Ok(())
             }
         });

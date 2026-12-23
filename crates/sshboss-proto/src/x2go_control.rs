@@ -305,12 +305,8 @@ impl fmt::Debug for X2GoStartedSession {
     }
 }
 
-fn unsigned(field: &str) -> bool {
-    !field.is_empty() && field.bytes().all(|byte| byte.is_ascii_digit())
-}
-
 fn port(field: &str) -> Result<u16, &'static str> {
-    if !unsigned(field) { return Err("Invalid X2Go port."); }
+    if !crate::listing::all_digits(field) { return Err("Invalid X2Go port."); }
     field.parse::<u16>().ok().filter(|number| *number != 0).ok_or("Invalid X2Go port.")
 }
 
@@ -327,7 +323,7 @@ pub fn parse_start_reply(stdout: &[u8], exit_status: Option<u32>) -> Result<X2Go
     if cookie.len() != 32 || !cookie.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("Invalid X2Go session cookie.");
     }
-    if !unsigned(fields[2]) { return Err("Invalid X2Go agent PID."); }
+    if !crate::listing::all_digits(fields[2]) { return Err("Invalid X2Go agent PID."); }
     let agent_pid = fields[2].parse::<u32>().ok().filter(|pid| *pid != 0).ok_or("Invalid X2Go agent PID.")?;
     let session_id = validate_session_id(fields[3])?;
     Ok(X2GoStartedSession {
@@ -389,7 +385,7 @@ fn parse_listed_sessions_with_secrets(
         if status != "S" && status != "R" {
             continue;
         }
-        if !unsigned(parts[0]) {
+        if !crate::listing::all_digits(parts[0]) {
             return Err("Invalid X2Go agent PID.");
         }
         let agent_pid = parts[0].parse::<u32>().ok().filter(|pid| *pid != 0).ok_or("Invalid X2Go agent PID.")?;

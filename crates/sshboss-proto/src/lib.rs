@@ -45,6 +45,11 @@ pub mod xml;
 pub mod x2go_control;
 pub mod x2go_transport;
 
+/// The value of response header `name`, unless it is missing or not text.
+pub(crate) fn header_text<'a>(response: &'a reqwest::Response, name: &str) -> Option<&'a str> {
+    response.headers().get(name)?.to_str().ok()
+}
+
 /// A strong HTTP entity tag: one quoted opaque value, no weak prefix and no
 /// embedded quote or control character. Protocol-specific error text belongs to
 /// the caller.

@@ -655,22 +655,32 @@ impl SftpClientSession {
         self.ssh.observed_fingerprint()
     }
 
-    async fn realpath_on(t: &mut SftpTransport, path: &str) -> Result<String, ProtoError> {
+    /// Sends a request whose reply names one path: `SSH_FXP_REALPATH` or
+    /// `SSH_FXP_READLINK`.
+    async fn path_reply(
+        t: &mut SftpTransport,
+        (request, request_name): (u8, &str),
+        what: &str,
+        path: &str,
+    ) -> Result<String, ProtoError> {
         let mut w = SftpPacketWriter::new();
         w.push_str(path);
-        let (rtype, rbody) = t.request(SSH_FXP_REALPATH, w).await?;
+        let (rtype, rbody) = t.request(request, w).await?;
         if rtype == SSH_FXP_NAME {
             let mut r = SftpPacketReader::new(&rbody);
-            let count = r.read_u32()?;
-            if count == 0 {
-                return Err(ProtoError::Transport(
-                    "SSH_FXP_REALPATH returned empty name list.".to_string(),
-                ));
+            if r.read_u32()? == 0 {
+                return Err(ProtoError::Transport(format!(
+                    "{request_name} returned empty name list."
+                )));
             }
             return r.read_string_lossy();
         }
-        SftpTransport::expect_ok_status(rtype, &rbody, &format!("Realpath '{path}'"))?;
-        Err(ProtoError::Transport(format!("Realpath '{path}' failed.")))
+        SftpTransport::expect_ok_status(rtype, &rbody, &format!("{what} '{path}'"))?;
+        Err(ProtoError::Transport(format!("{what} '{path}' failed.")))
+    }
+
+    async fn realpath_on(t: &mut SftpTransport, path: &str) -> Result<String, ProtoError> {
+        Self::path_reply(t, (SSH_FXP_REALPATH, "SSH_FXP_REALPATH"), "Realpath", path).await
     }
 
     pub async fn realpath(&self, path: &str) -> Result<String, ProtoError> {
@@ -680,23 +690,8 @@ impl SftpClientSession {
 
     pub async fn readlink(&self, link_path: &str) -> Result<String, ProtoError> {
         let mut t = self.sftp.lock().await;
-        let mut w = SftpPacketWriter::new();
-        w.push_str(link_path);
-        let (rtype, rbody) = t.request(SSH_FXP_READLINK, w).await?;
-        if rtype == SSH_FXP_NAME {
-            let mut r = SftpPacketReader::new(&rbody);
-            let count = r.read_u32()?;
-            if count == 0 {
-                return Err(ProtoError::Transport(
-                    "SSH_FXP_READLINK returned empty name list.".to_string(),
-                ));
-            }
-            return r.read_string_lossy();
-        }
-        SftpTransport::expect_ok_status(rtype, &rbody, &format!("Readlink '{link_path}'"))?;
-        Err(ProtoError::Transport(format!(
-            "Readlink '{link_path}' failed."
-        )))
+        Self::path_reply(&mut t, (SSH_FXP_READLINK, "SSH_FXP_READLINK"), "Readlink", link_path)
+            .await
     }
 
     /// Requests a server-side checksum strictly through SFTP `check-file-name`

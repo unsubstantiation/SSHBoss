@@ -130,7 +130,7 @@ pub fn scp_parse_header_line(line: &str) -> Result<ScpRecord, ProtoError> {
         b'T' => {
             let parts: Vec<&str> = trimmed[1..].split(' ').collect();
             if parts.len() != 4
-                || !parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+                || !parts.iter().all(|p| crate::listing::all_digits(p))
             {
                 return Err(ProtoError::Transport(format!(
                     "Malformed SCP timestamp header '{trimmed}'."
@@ -169,7 +169,7 @@ pub fn scp_parse_header_line(line: &str) -> Result<ScpRecord, ProtoError> {
             let (size_str, name) = after_mode.split_once(' ').ok_or_else(|| {
                 ProtoError::Transport(format!("Malformed SCP size/name in '{trimmed}'."))
             })?;
-            if size_str.is_empty() || !size_str.bytes().all(|b| b.is_ascii_digit()) {
+            if !crate::listing::all_digits(size_str) {
                 return Err(ProtoError::Transport(format!(
                     "Invalid size '{size_str}' in SCP header."
                 )));
@@ -380,6 +380,12 @@ impl ScpSession {
         }
     }
 
+    async fn run_on_path(&self, command: &str, remote_path: &str) -> Result<(), ProtoError> {
+        let path = prepare_remote_path(remote_path)?;
+        self.run_shell_checked(&format!("{command} -- {}", scp_shell_quote(&path))).await?;
+        Ok(())
+    }
+
     async fn run_ls(&self, flag: &str, path: &str) -> Result<(u32, String, String), ProtoError> {
         let quoted = scp_shell_quote(path);
         for (with_env, full_time) in [(true, true), (true, false), (false, true), (false, false)] {
@@ -492,24 +498,15 @@ impl RemoteSession for ScpSession {
     }
 
     async fn mkdir(&self, remote_path: &str) -> Result<(), ProtoError> {
-        let norm = prepare_remote_path(remote_path)?;
-        self.run_shell_checked(&format!("mkdir -- {}", scp_shell_quote(&norm)))
-            .await?;
-        Ok(())
+        self.run_on_path("mkdir", remote_path).await
     }
 
     async fn remove_file(&self, remote_path: &str) -> Result<(), ProtoError> {
-        let norm = prepare_remote_path(remote_path)?;
-        self.run_shell_checked(&format!("rm -- {}", scp_shell_quote(&norm)))
-            .await?;
-        Ok(())
+        self.run_on_path("rm", remote_path).await
     }
 
     async fn remove_dir(&self, remote_path: &str) -> Result<(), ProtoError> {
-        let norm = prepare_remote_path(remote_path)?;
-        self.run_shell_checked(&format!("rmdir -- {}", scp_shell_quote(&norm)))
-            .await?;
-        Ok(())
+        self.run_on_path("rmdir", remote_path).await
     }
 
     async fn rename(&self, from: &str, to: &str) -> Result<(), ProtoError> {
