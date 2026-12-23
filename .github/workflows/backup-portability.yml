@@ -11,7 +11,15 @@ concurrency:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
+  # Each system builds the service's tests once, writes a backup with them, and
+  # passes the built tests on, so reading the other system's backup needs no
+  # compiler. The rest of the suite, the journaled key publication case
+  # included, runs in the Debian and Windows workflows.
   export:
     strategy:
       fail-fast: false
@@ -22,41 +30,40 @@ jobs:
           - os: windows-latest
             name: windows
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 20
     env:
-      SSHBOSS_CROSS_EXPORT_DIR: ${{ github.workspace }}/cross-fixture
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.100.1
-      # The pull request checks start from this cache, so only a run that has
-      # built everything may write it.
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: workspace-tests
-      - if: runner.os == 'Linux'
-        timeout-minutes: 8
-        shell: bash
+          shared-key: service-tests
+      - name: Build the portability tests
         run: |
           set -euo pipefail
-          if ! dpkg -s libssl-dev pkg-config openssh-client >/dev/null 2>&1; then
-            sudo systemctl stop --no-block apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
-            sudo rm -f /var/lib/man-db/auto-update
-            sudo find /etc/apt/sources.list.d -maxdepth 1 -type f ! -name "ubuntu.sources" -delete 2>/dev/null || true
-            sudo sed -i "s|azure.archive.ubuntu.com|archive.ubuntu.com|g" /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || true
-            APT_FLAGS=(-o Acquire::ForceIPv4=true -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120)
-            timeout 120 sudo apt-get "${APT_FLAGS[@]}" update -qq
-            timeout 240 sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get "${APT_FLAGS[@]}" install -y -qq --no-install-recommends libssl-dev pkg-config openssh-client
-          fi
-      - name: Test journaled restore key publication
-        shell: bash
-        run: cargo xtask run-cargo-ci cargo test --locked -p sshboss-engine --lib restored_key_publication_is_exclusive_and_has_no_unjournaled_staging_file -- --nocapture
+          cargo test --locked -p sshboss-service --lib --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
+          test_binary=$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "sshboss_service" and .profile.test).executable // empty' "$RUNNER_TEMP/build.json" | tr -d '\r')
+          mkdir -p portability-tests
+          cp "$test_binary" portability-tests/service-tests.exe
       - name: Export disposable encrypted fixture
-        shell: bash
-        run: cargo xtask run-cargo-ci cargo test --locked -p sshboss-service --lib cross_os_interchange_export_fixture -- --nocapture
+        env:
+          SSHBOSS_CROSS_EXPORT_DIR: ${{ github.workspace }}/cross-fixture
+        run: |
+          set -euo pipefail
+          ./portability-tests/service-tests.exe cross_os_interchange_export_fixture --nocapture
+          test -s cross-fixture/interchange.bin
+          test -s cross-fixture/full-backup.bin
       - uses: actions/upload-artifact@v7
         with:
           name: cross-${{ matrix.name }}
           path: cross-fixture/
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: portability-tests-${{ matrix.name }}
+          path: portability-tests/
           retention-days: 1
           if-no-files-found: error
   import:
@@ -66,38 +73,27 @@ jobs:
       matrix:
         include:
           - os: ubuntu-24.04
+            name: linux
             source: windows
           - os: windows-latest
+            name: windows
             source: linux
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
-    env:
-      SSHBOSS_CROSS_IMPORT_DIR: ${{ github.workspace }}/cross-fixture
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.100.1
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v7
         with:
-          shared-key: workspace-tests
-          save-if: false
-      - if: runner.os == 'Linux'
-        timeout-minutes: 8
-        shell: bash
-        run: |
-          set -euo pipefail
-          if ! dpkg -s libssl-dev pkg-config >/dev/null 2>&1; then
-            sudo systemctl stop --no-block apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
-            sudo rm -f /var/lib/man-db/auto-update
-            sudo find /etc/apt/sources.list.d -maxdepth 1 -type f ! -name "ubuntu.sources" -delete 2>/dev/null || true
-            sudo sed -i "s|azure.archive.ubuntu.com|archive.ubuntu.com|g" /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || true
-            APT_FLAGS=(-o Acquire::ForceIPv4=true -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120)
-            timeout 120 sudo apt-get "${APT_FLAGS[@]}" update -qq
-            timeout 240 sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get "${APT_FLAGS[@]}" install -y -qq --no-install-recommends libssl-dev pkg-config
-          fi
+          name: portability-tests-${{ matrix.name }}
+          path: portability-tests/
       - uses: actions/download-artifact@v7
         with:
           name: cross-${{ matrix.source }}
           path: cross-fixture/
       - name: Import, restart, and authenticate restored key
-        shell: bash
-        run: cargo xtask run-cargo-ci cargo test --locked -p sshboss-service --lib cross_os_interchange_import_authenticates_after_restart -- --nocapture
+        env:
+          SSHBOSS_CROSS_IMPORT_DIR: ${{ github.workspace }}/cross-fixture
+        run: |
+          set -euo pipefail
+          chmod +x portability-tests/service-tests.exe
+          ./portability-tests/service-tests.exe cross_os_interchange_import_authenticates_after_restart --nocapture | tee "$RUNNER_TEMP/import.log"
+          grep -q '1 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/import.log"

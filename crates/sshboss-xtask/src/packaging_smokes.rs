@@ -255,7 +255,6 @@ pub fn run_desktop_prefix_smoke(args: &[String]) -> Result<(), String> {
     let prefix_dir = stage.path().join("custom prefix");
     let prefix_s = prefix_dir.to_string_lossy().into_owned();
     let prebuilt_ready = file_is_executable(Path::new("target/release/sshboss-gui"))
-        && file_is_executable(Path::new("target/release/sshboss-xtask"))
         && Path::new("ui/web/index.html").is_file();
 
     if !prebuilt_ready {
@@ -274,8 +273,6 @@ pub fn run_desktop_prefix_smoke(args: &[String]) -> Result<(), String> {
             "sshboss-tauri",
             "--features",
             "native-shell",
-            "-p",
-            "sshboss-xtask",
         ]);
         run_inherited(cargo_build, "cargo build --locked --release -p sshboss-tauri")?;
     }

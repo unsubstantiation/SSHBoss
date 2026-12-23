@@ -587,8 +587,9 @@ LogLevel DEBUG3
             "test",
             "--locked",
             "-q",
-            "-p",
-            "sshboss-engine",
+            // The whole workspace, like the test run before it: selecting one
+            // package would compile shared dependencies with other features.
+            "--workspace",
             "--test",
             "live_kerberos",
             "--",

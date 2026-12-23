@@ -353,11 +353,8 @@ fn test_android_workflow_does_not_repeat_the_master_linux_workspace_suite() {
     .unwrap();
     let jobs = job_blocks(&debian);
     assert!(job_runs_on_master_push(&jobs["test"]));
-    assert!(jobs["test"].contains(
-        "cargo test -p sshboss-proto -p sshboss-engine -p sshboss-service"
-    ));
+    assert!(jobs["test"].contains("cargo test --quiet --no-fail-fast --workspace"));
     assert!(jobs["test"].contains("SSHBOSS_LIVE_SCP: \"1\""));
-    assert!(jobs["test"].contains("cargo test -p sshboss-service live_"));
 }
 
 #[test]
