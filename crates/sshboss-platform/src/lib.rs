@@ -356,8 +356,6 @@ pub trait SecretVault: Send + Sync {
     fn validate_export_destination(&self, _path: &Path) -> Result<(), PlatformError> { unavailable() }
     fn read_material(&self, _config_dir: &Path, _kind: VaultMaterialKind, _id: &str) -> Result<Option<Zeroizing<Vec<u8>>>, PlatformError> { unavailable() }
     fn list_ssh_keys(&self, _config_dir: &Path) -> Result<Vec<VaultSshKeyInfo>, PlatformError> { unavailable() }
-    /// IDs of public-only keys, excluding public halves of private keys.
-    fn list_public_keys(&self, _config_dir: &Path) -> Result<Vec<String>, PlatformError> { unavailable() }
     fn import_ssh_key(&self, _config_dir: &Path, _id: &str, _private: &[u8], _label: &str, _public: &str) -> Result<VaultSshKeyImport, PlatformError> { unavailable() }
     /// Whether the key existed.
     fn delete_ssh_key(&self, _config_dir: &Path, _id: &str) -> Result<bool, PlatformError> { unavailable() }

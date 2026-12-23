@@ -458,14 +458,6 @@ impl sshboss_platform::SecretVault for ContainerSessionVault {
         }).collect())
     }
 
-    fn list_public_keys(&self, config_dir: &std::path::Path) -> Result<Vec<String>, sshboss_platform::PlatformError> {
-        self.check_root(config_dir)?;
-        let guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
-        let session = guard.as_ref().ok_or_else(|| Self::error("Vault is locked"))?;
-        let document = session.read().map_err(Self::error)?;
-        Ok(document.public_keys.iter().map(|record| record.id.clone()).collect())
-    }
-
     fn import_ssh_key(&self, config_dir: &std::path::Path, id: &str, private: &[u8], label: &str, public: &str) -> Result<sshboss_platform::VaultSshKeyImport, sshboss_platform::PlatformError> {
         self.check_root(config_dir)?;
         if !vault_keys::valid_id(id) || private.is_empty() || private.len() > MAX_KEY_BYTES || label.len() > 512 || public.len() > MAX_METADATA_BYTES {
@@ -941,7 +933,6 @@ mod tests {
         ]).unwrap();
         assert_eq!(material(&bridge, VaultMaterialKind::Tls, tls_id).unwrap(), b"private TLS material");
         assert_eq!(material(&bridge, VaultMaterialKind::SshPublic, pub_id).unwrap(), b"ssh-ed25519 public");
-        assert_eq!(bridge.list_public_keys(dir.path()).unwrap(), [pub_id]);
         let committed = std::fs::read(&path).unwrap();
         assert!(!committed.windows(b"private TLS material".len()).any(|part| part == b"private TLS material"));
     }
