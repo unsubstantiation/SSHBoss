@@ -127,7 +127,7 @@ fn container_sync_baselines_survive_restart_and_lock() {
     assert_eq!(service.dispatch(request("POST", "/api/vault/unlock", json!({"password":"local password"}))).status, 200);
     assert_eq!(SyncState::load(config.path(), first, service.secret_vault.as_ref()).unwrap().lookup("sensitive filename").unwrap().size, 3);
     assert_eq!(SyncState::load(config.path(), other, service.secret_vault.as_ref()).unwrap().lookup("sensitive filename").unwrap().remote_time, 2);
-    service.secret_vault.write_protected(config.path(), &format!("sync:{}", SyncState::hash_key(first)), b"corrupt record").unwrap();
+    service.secret_vault.write_protected(config.path(), &SyncState::domain(first), b"corrupt record").unwrap();
     assert!(SyncState::load(config.path(), first, service.secret_vault.as_ref()).is_err());
 }
 

@@ -19,8 +19,7 @@ use crate::{ProgressCallback, ProtoError, RateLimiter, RemoteSession, TransferRe
 const SCP_CHUNK_SIZE: usize = 32 * 1024;
 const MAX_SCP_HEADER_LINE: usize = 8 * 1024;
 
-/// Quotes one word for a POSIX shell (`'...'`, turning embedded `'` into `'\''`),
-/// matching `ScpShellQuote` in `ScpClient.cpp`.
+/// Quotes one word for a POSIX shell (`'...'`, turning embedded `'` into `'\''`).
 pub fn scp_shell_quote(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('\'');

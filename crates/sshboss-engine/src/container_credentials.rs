@@ -80,7 +80,7 @@ fn valid_s3_cleanup_domain(domain: &str) -> bool {
 }
 
 fn valid_sync_domain(domain: &str) -> bool {
-    crate::vault_material::has_hex_suffix(domain, "sync:", 16)
+    crate::vault_material::has_hex_suffix(domain, "sync:", 64)
 }
 
 fn valid_domain(domain: &str) -> bool {

@@ -30,30 +30,6 @@ export interface Cell {
 /** The keyboard state a key press needs to become bytes. */
 export type KeyEventLike = TerminalKeyEvent;
 
-const LEGACY_KEY_NAMES: Record<string, string> = {
-  Subtract: '-',
-  Add: '+',
-  Multiply: '*',
-  Divide: '/',
-  Decimal: '.',
-  Spacebar: ' ',
-  Esc: 'Escape',
-  Del: 'Delete',
-  Ins: 'Insert',
-  Up: 'ArrowUp',
-  Down: 'ArrowDown',
-  Left: 'ArrowLeft',
-  Right: 'ArrowRight',
-};
-
-/** Normalizes legacy WebView and numpad `KeyboardEvent.key` values to standard names. */
-export function normalizeKeyName(key: string): string {
-  if (typeof key !== 'string') {
-    return '';
-  }
-  return LEGACY_KEY_NAMES[key] ?? key;
-}
-
 /**
  * True when a key press represents an international `AltGr` (`AltGraph` /
  * `ISO_Level3_Shift`) printable character rather than a terminal `Ctrl+Alt` chord.
@@ -65,7 +41,7 @@ export function isAltGraphKey(event: KeyEventLike): boolean {
   // Windows keyboard layouts and remote-desktop bridges often report AltGr as
   // Ctrl+Alt without Shift for third-level symbols (`@`, `{`, `|`, `}`, `~`, `€`, ...).
   if (event.ctrlKey === true && event.altKey === true && !event.metaKey && !event.shiftKey) {
-    const ch = normalizeKeyName(event.key);
+    const ch = event.key;
     if ([...ch].length === 1) {
       const cp = ch.codePointAt(0) ?? 0;
       if (cp > 0x7f || ch === '@' || ch === '{' || ch === '|' || ch === '}' || ch === '~') {
@@ -91,7 +67,7 @@ export function encodeKey(event: KeyEventLike, applicationCursor: boolean): stri
   if (event.isComposing) {
     return null;
   }
-  const key = normalizeKeyName(event.key);
+  const key = event.key;
   const ctrl = event.ctrlKey === true;
   const alt = event.altKey === true;
   const shift = event.shiftKey === true;
@@ -796,10 +772,9 @@ export class TerminalSession {
    * the text it produced.
    */
   public handleTypedKey(event: KeyEventLike): boolean {
-    const normalized = normalizeKeyName(event.key);
     // A single printable character (including AltGr third-level symbols) is the
     // input event's job so it is never sent twice.
-    if ([...normalized].length === 1 &&
+    if ([...event.key].length === 1 &&
         ((!event.ctrlKey && !event.altKey && !event.metaKey) || isAltGraphKey(event))) {
       return false;
     }
@@ -811,19 +786,18 @@ export class TerminalSession {
     if (event.isComposing) {
       return false;
     }
-    const normalized = normalizeKeyName(event.key);
-    const isCtrlPaste = event.ctrlKey && !event.altKey && !event.metaKey && !isAltGraphKey(event) && normalized.toLowerCase() === 'v';
-    const isShiftInsertPaste = event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && normalized === 'Insert';
+    const isCtrlPaste = event.ctrlKey && !event.altKey && !event.metaKey && !isAltGraphKey(event) && event.key.toLowerCase() === 'v';
+    const isShiftInsertPaste = event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && event.key === 'Insert';
     if (isCtrlPaste || isShiftInsertPaste) {
       event.preventDefault?.();
       void this.pasteClipboard(modes?.bracketed_paste);
       return true;
     }
     if (event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey &&
-        (normalized === 'PageUp' || normalized === 'PageDown')) {
+        (event.key === 'PageUp' || event.key === 'PageDown')) {
       event.preventDefault?.();
       const step = Math.max(1, this.grid.lines - 2);
-      void this.scroll(normalized === 'PageUp' ? step : -step);
+      void this.scroll(event.key === 'PageUp' ? step : -step);
       return true;
     }
     const active = modes ?? this.modes;

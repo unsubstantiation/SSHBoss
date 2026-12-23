@@ -48,7 +48,7 @@ impl CommanderService {
     /// differ only in the directory names resolve in. The reply mirrors the
     /// remote path's: `deleted` and `failed` by name, so a batch that partly
     /// fails names the entry that failed instead of printing one joined
-    /// sentence. A batch where nothing was deleted is still an error, as before.
+    /// sentence. A batch where nothing was deleted is an error.
     pub(crate) fn delete_local_batch(&self, base: &str, names: Vec<String>) -> ApiReply {
         let mut deleted = Vec::new();
         let mut failed = Vec::new();
@@ -1963,7 +1963,7 @@ impl CommanderService {
                         refused.push(format!("Cannot copy dropped folder '{leaf}' into itself."));
                         continue;
                     }
-                    let stage = match tempfile::Builder::new().prefix(".sshboss-drop-").rand_bytes(16).tempdir_in(parent) {
+                    let stage = match sshboss_engine::transfer::stage_dir_in(".sshboss-drop-", parent) {
                         Ok(stage) => stage,
                         Err(error) => { refused.push(format!("Cannot stage '{leaf}': {error}")); continue; }
                     };

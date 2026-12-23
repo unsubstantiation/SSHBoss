@@ -739,7 +739,7 @@ impl SftpClientSession {
         let block_size = r.read_u32()?;
         // In `check-file-name`, after `used_alg`, some servers encode raw trailing
         // digest bytes and others encode `block_size=0` + length-prefixed digest
-        // (matching `SftpClient.cpp`). Handle both cleanly!
+        // instead.
         let digest_bytes = if block_size == 0 && r.remaining() >= 4 {
             r.read_bytes()?.to_vec()
         } else {
@@ -1063,7 +1063,7 @@ impl RemoteSession for SftpClientSession {
     }
 
     async fn symlink(&self, target: &str, link_path: &str) -> Result<(), ProtoError> {
-        // Matches OpenSSH / SftpClient.cpp order: target first, link_path second.
+        // OpenSSH reads the target first and the link path second.
         self.simple_request(
             SSH_FXP_SYMLINK,
             format!("Creating symbolic link '{link_path}'"),

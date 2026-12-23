@@ -189,8 +189,8 @@ pub fn load_cli_catalogs(root: &Path) -> Result<BTreeMap<String, BTreeMap<String
     Ok(domain_catalogs(&unified, "cli"))
 }
 
-/// Format a string identically to Python's `json.dumps(s, ensure_ascii=True)` with
-/// `<`, `>`, `&` additionally escaped as `\u003c`, `\u003e`, `\u0026`.
+/// A JSON string in ASCII alone, with `<`, `>` and `&` escaped so that it can
+/// stand inside an HTML script element.
 fn encode_html_safe_ascii_json_string(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');

@@ -713,7 +713,7 @@ pub(super) fn host_bypassed_by_proxy(host: &str, proxy_localhost: bool, exclude_
 /// Converts a `ParsedSiteSpec` back into a `StoredSite` for `savesession`.
 pub fn stored_site_from_spec(name: &str, spec: &ParsedSiteSpec) -> StoredSite {
     let mut rem = spec.raw_fields.clone();
-    // Normalize `ftpes` into `protocol = ftp` + `ftps = 3` in the store, matching C++ store
+    // The store writes `ftpes` as `protocol = ftp` with `ftps = 3`.
     let proto_for_store = if spec.session.protocol == ProtocolScheme::Ftpes {
         rem.entry("ftps".to_string())
             .or_insert_with(|| "3".to_string());

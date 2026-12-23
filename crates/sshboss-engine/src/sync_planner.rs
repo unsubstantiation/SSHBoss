@@ -285,17 +285,10 @@ impl SyncState {
         format!("{host}|{local_root}|{remote_root}")
     }
 
-    /// Computes the exact 16-hex hash used by `SyncPlanner.cpp` (`1469598103934665603ULL`).
-    pub fn hash_key(key: &str) -> String {
-        let mut hash: u64 = 1_469_598_103_934_665_603;
-        for &b in key.as_bytes() {
-            hash ^= b as u64;
-            hash = hash.wrapping_mul(1_099_511_628_211);
-        }
-        format!("{hash:016x}")
+    /// The vault domain that holds the baseline of the target `key` names.
+    pub fn domain(key: &str) -> String {
+        format!("sync:{}", sshboss_crypto::digests::sha256_hex(key.as_bytes()))
     }
-
-    fn domain(key: &str) -> String { format!("sync:{}", Self::hash_key(key)) }
 
     pub fn lookup(&self, rel_path: &str) -> Option<SyncStateEntry> {
         self.entries.get(rel_path).copied()
@@ -1245,7 +1238,7 @@ pub async fn apply_sync_plan(
                     // The guarded download lands in a private stage and
                     // publishes across the bridge, replacing like the plain
                     // path does.
-                    let stage = tempfile::Builder::new().prefix("sshboss-sync-download-").rand_bytes(16).tempdir()
+                    let stage = crate::transfer::stage_dir("sshboss-sync-download-")
                         .map_err(|e| format!("Cannot create download staging directory: {e}"))?;
                     let staged_file = stage.path().join("contents");
                     download_single_file(session, &remote_path, None, &staged_file, &tflags, logger, None).await?;
@@ -1467,10 +1460,7 @@ fn transport(error: impl std::fmt::Display) -> ProtoError {
 }
 
 fn private_stage_dir() -> Result<tempfile::TempDir, ProtoError> {
-    tempfile::Builder::new()
-        .prefix("sshboss-local-sync-")
-        .rand_bytes(16)
-        .tempdir()
+    crate::transfer::stage_dir("sshboss-local-sync-")
         .map_err(transport)
 }
 
@@ -1840,9 +1830,7 @@ mod tests {
     }
 
     #[test]
-    fn sync_state_hash_and_tsv_match_cpp_planner() {
-        let key = SyncState::make_key("example.com:22", "/local", "/remote");
-        assert_eq!(SyncState::hash_key(&key).len(), 16);
+    fn sync_state_keeps_a_path_with_a_tab() {
         let dir = tempfile::tempdir().unwrap();
         let vault = sshboss_test_support::UnlockedVault;
         let mut st = SyncState::default();

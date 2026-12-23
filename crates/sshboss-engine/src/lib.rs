@@ -49,30 +49,16 @@ pub use importers::{
 };
 pub use session_store::{escape_ini_value, unescape_ini_value, SessionStore, StoredSite};
 
-/// Evaluates the name-only form of the authoritative
-/// [`filemask::FileMask`] syntax. Both comma and semicolon separate tokens;
-/// `|` separates include and exclude groups. Wildcards are case-sensitive and
-/// Unicode-scalar aware, matching the transfer mask for this subset.
-///
-/// This compatibility helper intentionally does not evaluate size/date
-/// criteria or relative-path tokens; the transfer engine does so through
-/// `FileMask::accepts`. Such transfer-only masks are rejected rather than
-/// evaluated against incomplete metadata. Callers that have the full entry
-/// should use `FileMask::accepts` directly.
-pub fn filemask_matches(mask_spec: &str, name: &str, is_directory: bool) -> bool {
-    let mask = match filemask::FileMask::parse(mask_spec) {
-        Ok(mask) => mask,
-        Err(_) => return false,
-    };
-    let is_name_only = mask
-        .include
+/// The item stored under `name`, or failing that one whose name differs only in case.
+pub(crate) fn find_by_name<'a, T>(
+    items: &'a [T],
+    name: &str,
+    name_of: impl Fn(&T) -> &str,
+) -> Option<&'a T> {
+    items
         .iter()
-        .chain(&mask.exclude)
-        .all(|token| token.criteria.is_empty() && !token.is_path);
-    if !is_name_only {
-        return false;
-    }
-    mask.accepts_name(name, is_directory)
+        .find(|item| name_of(item) == name)
+        .or_else(|| items.iter().find(|item| name_of(item).eq_ignore_ascii_case(name)))
 }
 
 #[cfg(test)]
@@ -81,18 +67,21 @@ mod tests {
 
     #[test]
     fn filemask_supports_include_and_exclude_lists() {
-        assert!(filemask_matches("*.rs;*.toml|target*", "lib.rs", false));
-        assert!(!filemask_matches("*.rs;*.toml|*test*", "lib_test.rs", false));
-        assert!(!filemask_matches("*.LOG", "transfer.log", false));
-        assert!(filemask_matches("*.LOG", "transfer.LOG", false));
-        assert!(filemask_matches("*.rs,*.toml", "lib.toml", false));
-        assert!(!filemask_matches("*.*", "README", false));
-        assert!(filemask_matches("", "anything", false));
-        assert!(filemask_matches("a|b|c", "a", false) == false);
+        let accepts = |mask: &str, name: &str| {
+            filemask::FileMask::parse(mask).unwrap().accepts_name(name, false)
+        };
+        assert!(accepts("*.rs;*.toml|target*", "lib.rs"));
+        assert!(!accepts("*.rs;*.toml|*test*", "lib_test.rs"));
+        assert!(!accepts("*.LOG", "transfer.log"));
+        assert!(accepts("*.LOG", "transfer.LOG"));
+        assert!(accepts("*.rs,*.toml", "lib.toml"));
+        assert!(!accepts("*.*", "README"));
+        assert!(accepts("", "anything"));
+        assert!(filemask::FileMask::parse("a|b|c").is_err());
     }
 
     #[test]
-    fn filemask_matches_shared_conformance_table() {
+    fn filemask_follows_the_shared_conformance_table() {
         #[derive(serde::Deserialize)]
         struct Case {
             mask: String,
@@ -109,25 +98,14 @@ mod tests {
         ))
         .expect("shared filemask conformance fixture");
         for case in fixture.cases {
-            assert_eq!(
-                filemask_matches(&case.mask, &case.name, case.is_dir),
-                case.expected,
-                "mask={:?} name={:?} is_dir={}",
-                case.mask,
-                case.name,
-                case.is_dir
-            );
-            // The canonical transfer matcher must agree for this simple
-            // name-only subset, not merely the compatibility helper.
-            let canonical = filemask::FileMask::parse(&case.mask)
+            let accepted = filemask::FileMask::parse(&case.mask)
                 .map(|mask| mask.accepts_name(&case.name, case.is_dir))
                 .unwrap_or(false);
             assert_eq!(
-                canonical, case.expected,
-                "FileMask disagreement for mask={:?} name={:?} is_dir={}",
+                accepted, case.expected,
+                "mask={:?} name={:?} is_dir={}",
                 case.mask, case.name, case.is_dir
             );
         }
     }
-
 }

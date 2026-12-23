@@ -35,8 +35,7 @@ const FTP_CHUNK_SIZE: usize = 32 * 1024;
 const MAX_FTP_LINE_BYTES: usize = 16 * 1024;
 
 /// Strictly parses an unsigned decimal integer in `[low, high]` (1..=5 ASCII
-/// digits, no sign or trailing garbage), matching `ParseFtpReplyNumber` in
-/// `FtpClient.cpp`.
+/// digits, no sign or trailing garbage).
 pub fn parse_ftp_reply_number(text: &str, low: u32, high: u32) -> Option<u32> {
     if text.len() > 5 || !crate::listing::all_digits(text) {
         return None;
@@ -92,8 +91,7 @@ pub fn parse_pasv_reply(reply_text: &str) -> Option<(String, u16)> {
 }
 
 /// Returns `true` when a `PASV` IPv4 address is unroutable (`0.0.0.0/8`,
-/// `10/8`, `127/8`, `169.254/16`, `172.16/12`, `192.168/16`, `100.64/10`),
-/// matching `FtpClient::IsUnroutablePasvAddress` in `FtpClient.cpp`.
+/// `10/8`, `127/8`, `169.254/16`, `172.16/12`, `192.168/16`, `100.64/10`).
 pub fn is_unroutable_pasv_address(address: &str) -> bool {
     let parts: Vec<&str> = address.split('.').collect();
     if parts.len() != 4 {

@@ -39,8 +39,6 @@ pub enum PpkError {
     InvalidKeyComponents,
     #[error("Unsupported PPK key algorithm: {0}")]
     UnsupportedAlgorithm(String),
-    #[error("Output file already exists; refusing to overwrite it")]
-    OutputAlreadyExists,
     #[error("Cannot read or write key file: {0}")]
     Io(String),
     #[error("Secure randomness is unavailable.")]

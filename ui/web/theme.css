@@ -386,7 +386,6 @@ button:disabled { opacity: .48; cursor: not-allowed; }
   gap: var(--space-1);
 }
 .toolbar-divider { height: 16px; width: 1px; margin: 0 var(--space-1); background: var(--border); }
-.toolbar-spacer { flex: 1; min-width: var(--space-2); }
 .toolbar-button, .btn, .btn-icon {
   display: inline-flex;
   justify-content: center;
@@ -410,7 +409,6 @@ button:disabled { opacity: .48; cursor: not-allowed; }
   border-color: var(--accent);
 }
 .toolbar-button:active, .btn:active, .btn-icon:active { transform: translateY(1px); }
-.toolbar-button .tool-icon { color: var(--accent); font-size: var(--fs-sm); line-height: 1; }
 .tool-svg {
   width: 13px;
   height: 13px;
@@ -440,10 +438,8 @@ button:disabled { opacity: .48; cursor: not-allowed; }
   color: var(--on-accent);
   font-weight: var(--fw-semibold);
 }
-.toolbar-button.primary .tool-icon { color: var(--on-accent); }
 .toolbar-button.primary .tool-svg { stroke: var(--on-accent); }
 .toolbar-button.primary:hover, .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); color: var(--accent-ink); }
-.toolbar-button.primary:hover .tool-icon { color: var(--accent-ink); }
 .toolbar-button.primary:hover .tool-svg { stroke: var(--accent-ink); }
 .toolbar-button.tertiary { border-color: var(--border); background: var(--surface-input); }
 .btn { min-height: var(--control-md); padding: var(--space-1) var(--space-4); font-size: var(--fs-sm); }
@@ -1041,7 +1037,7 @@ table.file-table tr.selected td { color: var(--selection-text); }
 .status-running { color: var(--accent); }
 .status-completed { color: var(--success); }
 .status-failed { color: var(--danger); }
-.status-cancelled, .status-canceled { color: var(--warning); }
+.status-cancelled { color: var(--warning); }
 .status-queued { color: var(--muted); }
 #logOutput { -webkit-user-select: text; user-select: text; cursor: text; }
 .log-context-menu {
@@ -1495,7 +1491,7 @@ body.pane-drag-active * {
   .menu-brand { margin-right: var(--space-2); padding-right: var(--space-2); }
   .menu-item { padding-inline: var(--space-3); }
   .app-toolbar { flex-wrap: wrap; padding: var(--space-2); }
-  .toolbar-divider, .toolbar-spacer { display: none; }
+  .toolbar-divider { display: none; }
   .badge-connected, .badge-disconnected { max-width: 150px; }
   .commander-main {
     flex: none;
@@ -1592,8 +1588,6 @@ body.pane-drag-active * {
 /* ---- Sign-in ---------------------------------------------------------- */
 
 /* ---- Transfer settings ------------------------------------------------ */
-.transfer-preset-row { display: flex; align-items: center; gap: var(--space-3); }
-.transfer-preset-row .select-field { flex: 1; }
 .speed-row { display: flex; align-items: center; gap: var(--space-3); }
 .speed-row .input-field { width: 110px; flex: none; }
 .checkbox-row { display: flex; align-items: center; gap: var(--space-3); font-weight: var(--fw-normal); }
@@ -1976,10 +1970,6 @@ textarea.script-block {
 /* Toolbar: remote desktop button is a first-class action — visible even on narrow */
 #remoteDesktopToolbarBtn { border-color: var(--accent); color: var(--accent-hover); }
 #remoteDesktopToolbarBtn:hover { background: var(--accent-soft); }
-/* Same story as the pulse below: the glow was --accent written as rgba. */
-#remoteDesktopToolbarBtn .tool-icon {
-  filter: drop-shadow(0 1px 4px color-mix(in srgb, var(--accent) 35%, transparent));
-}
 
 @media (max-width: 900px) {
   .workspace-bar { flex-wrap: wrap; }
@@ -2011,9 +2001,6 @@ textarea.script-block {
 @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
 #remoteDesktopScript { font-family: var(--font-mono); }
 #remoteDesktopStatus { font-weight: var(--fw-semibold); }
-
-/* Backup modal: file path + CLI hint are both visible, not truncated */
-#backupModal .hint code { -webkit-user-select: all; user-select: all; background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--r-sm); padding: var(--space-1) var(--space-2); }
 
 /* Commander actions spine */
 .commander-actions .action-btn { border-color: var(--border); }
@@ -2050,9 +2037,8 @@ textarea.script-block {
 .monitor-box { width: min(1220px, 96vw); max-height: 94vh; height: min(860px, 94vh); border-color: var(--border-strong); box-shadow: var(--shadow-xl); }
 .monitor-body { padding: 0; overflow: hidden; background: var(--bg); }
 #serverMonitorScreen { display: flex; flex-direction: column; flex: 1; min-height: 0; outline: none; }
-.monitor-controls, .monitor-settings { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); padding: var(--space-6) var(--space-8) var(--space-4); }
+.monitor-controls { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); padding: var(--space-6) var(--space-8) var(--space-4); }
 .monitor-controls .btn[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
-.monitor-settings { padding-top: var(--space-2); padding-bottom: var(--space-5); border-bottom: 1px solid var(--border); }
 .monitor-number { display: inline-flex; align-items: center; gap: var(--space-3); color: var(--muted); font-size: var(--fs-sm); }
 .monitor-number input { width: 66px; min-height: var(--control-md); padding: var(--space-2) var(--space-3); }
 .monitor-status { padding: 0; color: var(--muted); font-size: var(--fs-sm); display: flex; align-items: center; gap: var(--space-4); margin: var(--space-6) var(--space-10); font-weight: var(--fw-medium); }
@@ -2254,7 +2240,7 @@ textarea.script-block {
   .monitor-header { padding: var(--space-5); }
   .monitor-status { margin: var(--space-5); }
   .monitor-box { width: 100%; max-height: 98vh; height: 98vh; }
-  .monitor-controls, .monitor-settings { padding-left: var(--space-5); padding-right: var(--space-5); }
+  .monitor-controls { padding-left: var(--space-5); padding-right: var(--space-5); }
   .monitor-controls { max-height: 30vh; overflow-y: auto; }
   .monitor-controls .btn { min-height: var(--control-lg); }
   .monitor-content { padding: 0 var(--space-4) var(--space-6); }

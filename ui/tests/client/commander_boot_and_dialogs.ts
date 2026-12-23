@@ -178,8 +178,6 @@ export default async function runSuite(ctx: ClientHarness) {
       new terminalWindow.KeyboardEvent('keydown', Object.assign({ key, bubbles: true, cancelable: true }, extra)));
     pressPlain('-');
     pressPlain('+');
-    pressPlain('Subtract');
-    pressPlain('Add');
     pressPlain('@', { ctrlKey: true, altKey: true });
     pressPlain('|', { ctrlKey: true, altKey: true });
     pressPlain('€', { ctrlKey: true, altKey: true });
@@ -197,10 +195,10 @@ export default async function runSuite(ctx: ClientHarness) {
     const typedPayloads = terminalCalls
       .filter(call => call && call.path === '/api/terminal/input' && call.body && call.body.data)
       .map(call => Buffer.from(call.body.data, 'base64').toString('utf8'));
-    check('typing -, +, Numpad Subtract/Add, AltGr symbols, Space, Enter, Backspace, F1, F10, and Ctrl+N/L/R/A/H in desktop terminal sends bytes to PTY without triggering Commander popups',
+    check('typing -, +, AltGr symbols, Space, Enter, Backspace, F1, F10, and Ctrl+N/L/R/A/H in desktop terminal sends bytes to PTY without triggering Commander popups',
       unexpectedPrompts.length === 0 &&
-      typedPayloads.filter(x => x === '-').length >= 2 &&
-      typedPayloads.filter(x => x === '+').length >= 2 &&
+      typedPayloads.includes('-') &&
+      typedPayloads.includes('+') &&
       typedPayloads.includes('@') &&
       typedPayloads.includes('|') &&
       typedPayloads.includes('€') &&

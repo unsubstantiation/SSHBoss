@@ -1747,21 +1747,6 @@ test('encodeKey covers printable symbols, xterm modifier sequences, control chor
     assert.equal(encodeKey({ key: ch }, false), ch, `printable ASCII ${JSON.stringify(ch)} encodes 1:1`);
   }
 
-  // Numpad and legacy WebView key names normalize cleanly to standard terminal sequences.
-  assert.equal(encodeKey({ key: 'Subtract' }, false), '-');
-  assert.equal(encodeKey({ key: 'Add' }, false), '+');
-  assert.equal(encodeKey({ key: 'Multiply' }, false), '*');
-  assert.equal(encodeKey({ key: 'Divide' }, false), '/');
-  assert.equal(encodeKey({ key: 'Decimal' }, false), '.');
-  assert.equal(encodeKey({ key: 'Spacebar' }, false), ' ');
-  assert.equal(encodeKey({ key: 'Esc' }, false), '\x1b');
-  assert.equal(encodeKey({ key: 'Del' }, false), '\x1b[3~');
-  assert.equal(encodeKey({ key: 'Ins' }, false), '\x1b[2~');
-  assert.equal(encodeKey({ key: 'Up' }, false), '\x1b[A');
-  assert.equal(encodeKey({ key: 'Down' }, true), '\x1bOB');
-  assert.equal(encodeKey({ key: 'Left' }, false), '\x1b[D');
-  assert.equal(encodeKey({ key: 'Right' }, true), '\x1bOC');
-
   // International AltGr third-level symbols pass through as UTF-8 text instead of Ctrl+Alt control codes or null.
   for (const sym of ['@', '|', '\\', '[', ']', '{', '}', '~', '€', 'µ', '²', '³']) {
     assert.equal(

@@ -108,30 +108,6 @@ function unavailableHostCapabilities(): HostCapabilities {
   };
 }
 
-/**
- * Intended common workflows across the native apps. This list is a contract,
- * not runtime evidence that each workflow is fully wired; behavioral parity
- * still requires per-platform acceptance tests. Platform-specific host
- * integrations are reported separately below.
- */
-export const SHARED_FEATURES = [
-  'paneListings',
-  'paneTransfer',
-  'queueControl',
-  'savedSites',
-  'workspaces',
-  'bookmarks',
-  'editor',
-  'search',
-  'checksum',
-  'synchronize',
-  'keepUpToDate',
-  'terminal',
-  'serverMonitor',
-  'preferences',
-  'logs',
-] as const;
-
 /** True when the host is the Android app. The one place UI code asks this question. */
 export function isAndroidHost(caps: { platform?: string } | null | undefined): boolean {
   return !!caps && caps.platform === 'android';

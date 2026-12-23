@@ -39,8 +39,7 @@ pub struct DavEtagPrecondition {
     pub if_none_match: Option<String>,
 }
 
-/// Normalizes an ETag for RFC 4918 `If` condition lists (`"tag"`, `W/"tag"`, or `*`),
-/// matching `DavEntityTag` in `ProtocolClient.cpp`.
+/// Normalizes an ETag for RFC 4918 `If` condition lists (`"tag"`, `W/"tag"`, or `*`).
 pub fn dav_entity_tag(value: &str) -> String {
     let (weak, rest) = if let Some(stripped) = value.strip_prefix("W/") {
         ("W/", stripped)
@@ -150,7 +149,7 @@ pub(crate) fn reject_xxe_declarations(xml: &str) -> Result<(), ProtoError> {
 }
 
 /// Extracts the lock token from a WebDAV `LOCK` response XML document (or plain
-/// token body), matching `DavLockTokenFromXml` in `ProtocolClient.cpp`.
+/// token body).
 pub fn dav_lock_token_from_xml(xml: &str) -> Result<String, ProtoError> {
     reject_xxe_declarations(xml)?;
     let trimmed = xml.trim();

@@ -60,10 +60,10 @@ fn seal_with_build_name(plaintext: &[u8], password: &str, max_plaintext: usize, 
 }
 
 /// Decrypt and authenticate a backup. The build name is validated for syntax,
-/// not equality with this build; compatible backups work across app versions.
+/// not equality with this build.
 pub fn open(bytes: &[u8], password: &str, max_plaintext: usize) -> Result<Zeroizing<Vec<u8>>, String> {
     let max_total = max_plaintext.checked_add(HEADER_LEN + TAG_LEN).ok_or("Invalid backup size limit")?;
-    if bytes.len() < HEADER_LEN + TAG_LEN || bytes.len() > max_total || !valid_build_name(&bytes[..BUILD_NAME_LEN]) {
+    if bytes.len() > max_total || !has_header(bytes) {
         return Err("Not a valid encrypted SSHBoss backup.".into());
     }
     let salt = &bytes[BUILD_NAME_LEN..BUILD_NAME_LEN + SALT_LEN];

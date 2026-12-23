@@ -245,6 +245,17 @@ impl FileMask {
             .any(|t| matches_token(t, name, false, size, mtime, rel, false))
     }
 
+    /// Whether the mask accepts an entry of which only the name is known. A mask
+    /// that also looks at sizes, dates or folders accepts none.
+    pub fn selects_name(&self, name: &str, is_directory: bool) -> bool {
+        let names_alone = self
+            .include
+            .iter()
+            .chain(&self.exclude)
+            .all(|token| token.criteria.is_empty() && !token.is_path);
+        names_alone && self.accepts_name(name, is_directory)
+    }
+
     pub fn accepts_name(&self, name: &str, is_directory: bool) -> bool {
         self.accepts(name, is_directory, 0, 0, name)
     }

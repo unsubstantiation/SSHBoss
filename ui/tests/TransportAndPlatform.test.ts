@@ -7,7 +7,6 @@ import { JSDOM } from 'jsdom';
 
 import {
   EXTRA_KEYS,
-  SHARED_FEATURES,
   ForegroundTransferBridge,
   ForegroundTransferController,
   hostCapabilities,
@@ -669,7 +668,6 @@ test('host capabilities are parsed from the Rust-owned contract, never inferred 
 
   // The shared service/frontend contract is identical across Linux, Windows,
   // and Android. Native integrations are separate and come from the host DTO.
-  assert.equal(SHARED_FEATURES.length, 15);
   for (const caps of [linux, windows, android]) {
     assert.equal(caps.transport, 'tauri');
     assert.equal(caps.nativeIpc, true);

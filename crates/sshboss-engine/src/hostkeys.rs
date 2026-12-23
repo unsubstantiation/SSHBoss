@@ -1,5 +1,5 @@
-//! Host-key cache in the vault, in the line format of
-//! `source/linux/SshKeys.cpp` (`<lower_host>@<port> <key_type> <fingerprint>`).
+//! Host-key cache in the vault, one `<lower_host>@<port> <key_type> <fingerprint>`
+//! line per key.
 
 use std::path::Path;
 

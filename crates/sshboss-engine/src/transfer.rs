@@ -183,13 +183,20 @@ pub fn should_use_filepart(
     }
 }
 
+/// A private directory for the staged files of one operation.
+pub fn stage_dir(prefix: &str) -> std::io::Result<tempfile::TempDir> {
+    tempfile::Builder::new().prefix(prefix).rand_bytes(16).tempdir()
+}
+
+/// The same inside `parent`, so what it holds can be published by a rename.
+pub fn stage_dir_in(prefix: &str, parent: &Path) -> std::io::Result<tempfile::TempDir> {
+    tempfile::Builder::new().prefix(prefix).rand_bytes(16).tempdir_in(parent)
+}
+
 /// A new directory beside `local_dest` that only its owner can read, for the
 /// file a resumed download is put together in.
 fn private_resume_dir(local_dest: &Path) -> Result<tempfile::TempDir, String> {
-    let dir = tempfile::Builder::new()
-        .prefix(".sshboss-resume-")
-        .rand_bytes(16)
-        .tempdir_in(sshboss_platform::parent_dir(local_dest))
+    let dir = stage_dir_in(".sshboss-resume-", sshboss_platform::parent_dir(local_dest))
         .map_err(|e| format!("Cannot create private resume directory: {e}"))?;
     sshboss_platform::create_private_dir(dir.path())
         .map_err(|e| format!("Cannot secure resume directory: {e}"))?;
@@ -1987,7 +1994,7 @@ pub fn stage_saf_upload_source(
     if cancel.load(Ordering::SeqCst) { return Err("Transfer cancelled.".to_string()); }
     let info = fs.stat(uri).map_err(|e| format!("Cannot inspect '{uri}': {e}"))?;
     if info.is_symlink { return Err("Refusing to transfer a local symlink.".to_string()); }
-    let guard = tempfile::Builder::new().prefix("sshboss-saf-upload-").rand_bytes(16).tempdir()
+    let guard = stage_dir("sshboss-saf-upload-")
         .map_err(|e| format!("Cannot create upload staging directory: {e}"))?;
     let root = guard.path().join("contents");
     if info.is_dir {

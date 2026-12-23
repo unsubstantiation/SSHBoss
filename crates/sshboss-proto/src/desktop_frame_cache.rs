@@ -293,7 +293,6 @@ impl WireFrameTracker {
     pub fn len(&self) -> usize { self.entries.len() }
     pub fn is_empty(&self) -> bool { self.entries.is_empty() }
     pub fn bytes(&self) -> usize { self.bytes }
-    pub fn screen_size(&self) -> (u32, u32) { (self.screen_width, self.screen_height) }
     pub fn rgba_cache(&self) -> &FrameCache { &self.rgba_cache }
 
     pub fn reset(&mut self) {
@@ -568,7 +567,7 @@ mod tests {
             regions: vec![Region { source_id: 0, source_x: 0, source_y: 0, x: 0, y: 0, width: 4, height: 4, data: vec![0xaa; 64] }],
         };
         tracker.observe_frame(&main).unwrap();
-        assert_eq!(tracker.screen_size(), (4, 4));
+        assert_eq!((tracker.screen_width, tracker.screen_height), (4, 4));
 
         // Cached tile composes into RGBA cache and tracks geometry.
         let tile = Frame {

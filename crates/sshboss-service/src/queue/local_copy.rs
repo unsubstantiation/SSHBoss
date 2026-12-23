@@ -641,10 +641,7 @@ pub(super) fn execute_local_item_fs(
             return Err(saf_document_too_large(&name, src.size));
         }
         let written = if crate::is_saf_path(source) {
-            let stage = tempfile::Builder::new()
-                .prefix("sshboss-saf-append-")
-                .rand_bytes(16)
-                .tempdir()
+            let stage = sshboss_engine::transfer::stage_dir("sshboss-saf-append-")
                 .map_err(|e| format!("Cannot create staging directory: {e}"))?;
             let staged_file = stage.path().join("contents");
             fs.stage_to_file(source, &staged_file)

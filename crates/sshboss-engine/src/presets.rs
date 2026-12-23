@@ -373,10 +373,7 @@ impl TransferPresetStore {
     }
 
     pub fn find(&self, name: &str) -> Option<&TransferPreset> {
-        self.presets
-            .iter()
-            .find(|p| p.name == name)
-            .or_else(|| self.presets.iter().find(|p| p.name.eq_ignore_ascii_case(name)))
+        crate::find_by_name(&self.presets, name, |preset| &preset.name)
     }
 
     pub fn add_or_update(&mut self, preset: TransferPreset) -> Result<(), String> {

@@ -196,7 +196,7 @@ mod tests {
     }
 
     #[test]
-    fn sshboss1_matches_python_reference_vector_byte_for_byte() {
+    fn a_fixed_key_and_nonce_give_the_fixed_ciphertext() {
         let key_bytes: Vec<u8> = (0u8..32u8).collect();
         let nonce_bytes: Vec<u8> = (16u8..32u8).collect();
         let master = SessionMasterKey::from_bytes(&key_bytes).expect("32-byte key");

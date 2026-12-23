@@ -887,15 +887,13 @@ impl CommanderService {
         }
         let explicit_mask = body.get("mode").and_then(Value::as_str) == Some("mask");
         let use_mask = explicit_mask || filter.chars().any(|ch| matches!(ch, '*' | '?' | '|' | ';' | ','));
+        // A mask that does not parse, such as one being typed, matches nothing.
+        let mask = sshboss_engine::filemask::FileMask::parse(filter).ok();
         let needle = filter.to_lowercase();
         let matches = entries.iter().map(|entry| {
-            let name = entry.get("name").and_then(Value::as_str).unwrap_or("");
+            let name = text_field(entry, "name");
             if use_mask {
-                sshboss_engine::filemask_matches(
-                    filter,
-                    name,
-                    entry.get("is_dir").and_then(Value::as_bool).unwrap_or(false),
-                )
+                mask.as_ref().is_some_and(|mask| mask.selects_name(name, flag_field(entry, "is_dir")))
             } else {
                 name.to_lowercase().contains(&needle)
             }

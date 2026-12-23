@@ -6,6 +6,7 @@ use std::path::Path;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use sshboss_crypto::encoding::percent_decode;
+use crate::session_store::unescape_backslashes;
 use sshboss_types::{ImportReport, ImportedSite, ProtocolScheme, SkippedImportEntry};
 
 const MAX_IMPORT_ENTRIES: usize = 500;
@@ -880,31 +881,12 @@ pub fn decode_import_text_bytes(bytes: &[u8]) -> Result<zeroize::Zeroizing<Strin
         return Ok(zeroize::Zeroizing::new(decoded));
     }
     let text = std::str::from_utf8(bytes)
-        .map_err(|_| "The import source is not UTF-8.".to_string())?
-        .strip_prefix('\u{feff}')
-        .unwrap_or_else(|| std::str::from_utf8(bytes).unwrap_or_default());
-    Ok(zeroize::Zeroizing::new(text.to_string()))
+        .map_err(|_| "The import source is not UTF-8.".to_string())?;
+    Ok(zeroize::Zeroizing::new(text.strip_prefix('\u{feff}').unwrap_or(text).to_string()))
 }
 
 fn unescape_reg_string(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut chars = raw.chars();
-    while let Some(ch) = chars.next() {
-        if ch == '\\' {
-            match chars.next() {
-                Some('\\') => out.push('\\'),
-                Some('"') => out.push('"'),
-                Some(other) => {
-                    out.push('\\');
-                    out.push(other);
-                }
-                None => out.push('\\'),
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    out
+    unescape_backslashes(raw, |ch| matches!(ch, '\\' | '"').then_some(ch))
 }
 
 fn expand_putty_proxy_command(template: &str, host: &str, port: u16, user: &str) -> String {

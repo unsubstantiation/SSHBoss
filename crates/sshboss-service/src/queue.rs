@@ -456,10 +456,7 @@ async fn upload_staged_or_binary_file(
             .map_err(|e| format!("Cannot read local file '{}': {e}", local_src.display()))?;
         let target_eol = flags.eol_override.unwrap_or(EolStyle::Crlf);
         let converted = convert_eol_bytes(&raw, target_eol);
-        let stage_dir = tempfile::Builder::new()
-            .prefix("sshboss-ascii-up-")
-            .rand_bytes(16)
-            .tempdir()
+        let stage_dir = sshboss_engine::transfer::stage_dir("sshboss-ascii-up-")
             .map_err(|e| format!("Cannot create temporary ASCII staging directory: {e}"))?;
         let stage_file = stage_dir.path().join(if leaf.is_empty() { "payload" } else { &leaf });
         std::fs::write(&stage_file, &converted)
@@ -1446,7 +1443,7 @@ impl QueueManager {
                     f.cleanup_download_stage = true;
                     let mut stage_flags = f.clone(); stage_flags.merge_directories = false;
                     if saf_dest {
-                        let stage = tempfile::Builder::new().prefix("sshboss-saf-download-").rand_bytes(16).tempdir()
+                        let stage = sshboss_engine::transfer::stage_dir("sshboss-saf-download-")
                             .map_err(|e| format!("Cannot create download staging directory: {e}"))?;
                         let staged_tree = stage.path().join("contents");
                         download_staged_remote_tree(session.as_ref(), remote_path, &staged_tree, &stage_flags, &mut logger, Some(&*progress), 0).await?;
@@ -1463,7 +1460,7 @@ impl QueueManager {
                         published?;
                     } else {
                         let parent = sshboss_platform::parent_dir(local_dest);
-                        let stage = tempfile::Builder::new().prefix(".sshboss-tree-").rand_bytes(16).tempdir_in(parent)
+                        let stage = sshboss_engine::transfer::stage_dir_in(".sshboss-tree-", parent)
                             .map_err(|e| format!("Cannot create temporary directory in '{}': {e}", parent.display()))?;
                         let staged_tree = stage.path().join("contents");
                         download_staged_remote_tree(session.as_ref(), remote_path, &staged_tree, &stage_flags, &mut logger, Some(&*progress), 0).await?;
@@ -1504,7 +1501,7 @@ impl QueueManager {
                                 }
                             }
                         }
-                        let stage = tempfile::Builder::new().prefix("sshboss-saf-download-").rand_bytes(16).tempdir()
+                        let stage = sshboss_engine::transfer::stage_dir("sshboss-saf-download-")
                             .map_err(|e| format!("Cannot create download staging directory: {e}"))?;
                         let staged_file = stage.path().join("contents");
                         let mut sf = f.clone();
@@ -1548,7 +1545,7 @@ impl QueueManager {
                     } else if ascii_conv && !f.append {
                         let parent = sshboss_platform::parent_dir(local_dest);
                         std::fs::create_dir_all(parent).map_err(|e| format!("Cannot create local directory '{}': {e}", parent.display()))?;
-                        let stage_dir = tempfile::Builder::new().prefix(".sshboss-ascii-dl-").rand_bytes(16).tempdir_in(parent)
+                        let stage_dir = sshboss_engine::transfer::stage_dir_in(".sshboss-ascii-dl-", parent)
                             .map_err(|e| format!("Cannot create temporary download directory: {e}"))?;
                         let staged_raw = stage_dir.path().join("raw");
                         let mut sf = f.clone();
@@ -1731,7 +1728,7 @@ impl QueueManager {
                 }
             }
             QueueJob::StagedRemoteTransfer { source_session, target_session, target_tab: _, source, target, etag, source_entry, move_item, target_ftp_risky_publish } => {
-                let stage = tempfile::Builder::new().prefix("sshboss-cross-move-").rand_bytes(16).tempdir()
+                let stage = sshboss_engine::transfer::stage_dir("sshboss-cross-move-")
                     .map_err(|e| format!("Cannot create local move staging directory: {e}"))?;
                 let payload = stage.path().join("payload");
                 let mut download_flags = TransferFlags::default();

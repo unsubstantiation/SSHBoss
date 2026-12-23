@@ -47,7 +47,7 @@ pub fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// Read a UTF-8 text file with CRLF normalized to LF (matching Python's universal-newline `read_text`).
+/// Read a UTF-8 text file with CRLF normalized to LF.
 pub fn read_text_lf(path: impl AsRef<Path>) -> std::io::Result<String> {
     std::fs::read_to_string(path).map(|s| s.replace("\r\n", "\n"))
 }

@@ -377,7 +377,10 @@ impl CommanderService {
         }
         // A mask narrows a copy; ignoring it on a move would move files the
         // user excluded, so the move keeps refusing it.
-        let mask = text_field(&body, "filemask").trim().to_string();
+        let mask = match sshboss_engine::filemask::FileMask::parse(text_field(&body, "filemask").trim()) {
+            Ok(mask) => mask,
+            Err(error) => return api_error(400, error),
+        };
         if !mask.is_empty() && move_item {
             return api_error(400, FILE_MASKS_UNSUPPORTED_FOR_MOVES);
         }
@@ -386,14 +389,14 @@ impl CommanderService {
             return api_error(400, "An absolute remote directory without dot segments is required.");
         }
         let names = match selected_names(&body) { Ok(names) => names, Err(refusal) => return refusal };
-        if !mask.is_empty() && !names.iter().any(|name| sshboss_engine::filemask_matches(&mask, name, false)) {
+        if !names.iter().any(|name| mask.selects_name(name, false)) {
             return api_error(400, "The mask does not select any of the selected files.");
         }
         let mut jobs = Vec::new();
         for name in &names {
             if !valid_safe_remote_name(name) { return api_error(400, "Invalid file name"); }
             // Outside the mask nothing is copied; the dialog's own text says so.
-            if !mask.is_empty() && !sshboss_engine::filemask_matches(&mask, name, false) {
+            if !mask.selects_name(name, false) {
                 continue;
             }
             let source = join_remote_path(&tab.remote_dir, name);

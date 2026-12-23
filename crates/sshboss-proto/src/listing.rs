@@ -1,5 +1,5 @@
 //! Hardened remote directory listing parsers shared by FTP (`MLSD`/`MLST` +
-//! `LIST`) and native SCP (`ls -la --full-time`), porting `ListingParse.cpp`:
+//! `LIST`) and native SCP (`ls -la --full-time`):
 //! - RFC 3659 `MLSD` / `MLST` structured facts
 //! - POSIX / GNU `ls -l` (including `--full-time`, symlinks, setuid/setgid/sticky,
 //!   and character/block device `major, minor` columns)

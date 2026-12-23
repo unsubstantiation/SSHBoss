@@ -26,7 +26,6 @@ pub enum WireError {
     InvalidCookie,
     InvalidGeometry,
     InvalidHandshakeState,
-    UnexpectedHandshakeMessage,
     UnsupportedServerVersion,
     UnsupportedMessage,
     MessageTooLarge,
