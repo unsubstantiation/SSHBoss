@@ -110,7 +110,7 @@ impl CommanderService {
         if old.is_empty() || new.is_empty() { return api_error(400, "Both names are required"); }
         let src = match resolve_contained(base, old) { Ok(path) => path, Err(error) => return api_error(400, error) };
         let dst = match resolve_contained(base, new) { Ok(path) => path, Err(error) => return api_error(400, error) };
-        if src.starts_with("content://") || dst.starts_with("content://") {
+        if is_saf_path(src) || is_saf_path(dst) {
             return self.rename_granted_document(base, old, new, &src, &dst, overwrite);
         }
         match Self::rename_local_path(Path::new(&src), Path::new(&dst), overwrite) {
@@ -2103,7 +2103,7 @@ impl CommanderService {
                 Ok(DroppedKind::Directory) => {
                     // Copy beside the destination before replacing it. A read
                     // failure must not destroy the previously approved tree.
-                    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+                    let parent = sshboss_platform::parent_dir(&target);
                     let source_dir = match std::fs::canonicalize(path) {
                         Ok(value) => value,
                         Err(error) => { refused.push(format!("Cannot inspect dropped folder '{leaf}': {error}")); continue; }

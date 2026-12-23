@@ -383,7 +383,7 @@ pub async fn download_verified_resume(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         Err(error) => return Err(format!("Cannot inspect resume partial: {error}")),
     };
-    let parent = local_dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let parent = sshboss_platform::parent_dir(local_dest);
     let stage_dir = tempfile::Builder::new().prefix(".sshboss-resume-").rand_bytes(16).tempdir_in(parent)
         .map_err(|e| format!("Cannot create private resume directory: {e}"))?;
     sshboss_platform::create_private_dir(stage_dir.path()).map_err(|e| format!("Cannot secure resume directory: {e}"))?;
@@ -517,7 +517,7 @@ async fn download_ordinary_resume(
         Some((local_dest, dest_info.size))
     } else { None };
 
-    let parent = local_dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let parent = sshboss_platform::parent_dir(local_dest);
     let dir = tempfile::Builder::new().prefix(".sshboss-resume-").rand_bytes(16).tempdir_in(parent)
         .map_err(|e| format!("Cannot create private resume directory: {e}"))?;
     sshboss_platform::create_private_dir(dir.path()).map_err(|e| format!("Cannot secure resume directory: {e}"))?;
@@ -766,10 +766,9 @@ pub async fn download_single_file(
         return Ok(false);
     }
 
-    if let Some(parent) = local_dest.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Cannot create local directory '{}': {e}", parent.display()))?;
-    }
+    let parent = sshboss_platform::parent_dir(local_dest);
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("Cannot create local directory '{}': {e}", parent.display()))?;
 
     let leaf = remote_path.rsplit('/').next().unwrap_or(remote_path);
     let effective_ascii = wants_ascii_conversion(flags.transfer_mode, leaf);
@@ -815,7 +814,7 @@ pub async fn download_single_file(
             f.write_all(&converted)
                 .map_err(|e| format!("Cannot write '{dest_label}': {e}"))?;
         } else if flags.cleanup_download_stage {
-            let parent = local_dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            let parent = sshboss_platform::parent_dir(local_dest);
             let mut temp = tempfile::Builder::new().prefix(".sshboss-download-").rand_bytes(16)
                 .tempfile_in(parent).map_err(|e| format!("Cannot create temporary download in '{}': {e}", parent.display()))?;
             temp.write_all(&converted).map_err(|e| format!("Cannot write temporary download: {e}"))?;
@@ -861,7 +860,7 @@ pub async fn download_single_file(
     let mut private_file = None;
     let mut _cleanup_stage = None;
     let stage_opt = if flags.cleanup_download_stage {
-        let parent = local_dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let parent = sshboss_platform::parent_dir(local_dest);
         let temp = tempfile::Builder::new().prefix(".sshboss-download-").rand_bytes(16)
             .tempfile_in(parent).map_err(|e| format!("Cannot create temporary download in '{}': {e}", parent.display()))?;
         let (file, path) = temp.into_parts();

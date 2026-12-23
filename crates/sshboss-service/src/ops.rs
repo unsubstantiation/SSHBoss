@@ -10,7 +10,7 @@ use sshboss_crypto::random::unique_hex;
 use sshboss_engine::filemask::{join_remote_path, FileMask};
 use sshboss_platform::gui_os::{format_listing_date, stat_extended, ExtendedLocalStat};
 use sshboss_platform::terminal::apply_local_permissions;
-use sshboss_platform::{create_private_dir, write_private_file_atomic, LocalFs};
+use sshboss_platform::{create_private_dir, parent_dir, write_private_file_atomic, LocalFs};
 use sshboss_proto::{RemoteSession, TransferRequest};
 use sshboss_types::FileEntry;
 use serde_json::{json, Value};
@@ -289,10 +289,7 @@ pub fn write_local_text_file_encoded(
         }
     }
 
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+    let parent = parent_dir(path);
     let tmp = parent.join(format!(".sshboss-edit-{}", unique_hex(8)));
 
     let write_res = (|| -> Result<(), String> {

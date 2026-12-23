@@ -1418,7 +1418,8 @@ impl CommanderService {
     ) -> Result<(), String> {
         let _activity = self.begin_config_activity()?;
         use tokio::io::AsyncWriteExt;
-        use share_export::{LimitedWriter, MAX_EXPORT_BYTES, MAX_EXPORT_FILES};
+        use share_export::LimitedWriter;
+        use sshboss_platform::android::host::{MAX_EXPORT_FILES, MAX_SHARED_BYTES};
         if names.is_empty() || names.len() > MAX_EXPORT_FILES {
             return Err("Select between 1 and 32 files to share.".to_string());
         }
@@ -1443,7 +1444,7 @@ impl CommanderService {
                 .ok_or_else(|| format!("File not found: {name}"))?;
             if entry.is_dir || entry.is_symlink { return Err("Only regular files can be shared.".to_string()); }
             expected_total = expected_total.checked_add(entry.size).ok_or("Shared files exceed the 512 MiB limit.")?;
-            if expected_total > MAX_EXPORT_BYTES { return Err("Shared files exceed the 512 MiB limit.".to_string()); }
+            if expected_total > MAX_SHARED_BYTES { return Err("Shared files exceed the 512 MiB limit.".to_string()); }
             items.push((remote, name, entry.size));
         }
         let files_total = items.len();
@@ -1488,7 +1489,7 @@ impl CommanderService {
                     .map_err(|e| format!("Cannot create private share copy: {e}"))?;
                 let mut sink = LimitedWriter::with_tracking(
                     file,
-                    MAX_EXPORT_BYTES - used,
+                    MAX_SHARED_BYTES - used,
                     Arc::clone(&self.share_export_cancel),
                     Arc::clone(&progress_bytes),
                 );

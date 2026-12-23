@@ -134,7 +134,7 @@ fn unique_local_target(target: &Path) -> PathBuf {
     if matches!(local_destination_state(target), LocalDestinationState::Missing) {
         return target.to_path_buf();
     }
-    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let parent = sshboss_platform::parent_dir(target);
     let file_name = target
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
@@ -432,7 +432,7 @@ fn local_copy_leaf(
                 ConflictPolicy::Overwrite => {
                     // Create the replacement first, in the same directory so
                     // relative link targets retain their intended spelling.
-                    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+                    let parent = sshboss_platform::parent_dir(target);
                     for _ in 0..8 {
                         let stage = parent.join(format!(".sshboss-link-{}", unique_hex(16)));
                         match create_local_symlink_path(&link_dest, &stage) {
@@ -487,7 +487,7 @@ fn local_copy_leaf(
         }
     }
 
-    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let parent = sshboss_platform::parent_dir(target);
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let tmp_path = parent.join(format!(".sshboss-part-{}", unique_hex(8)));
 
@@ -639,9 +639,6 @@ pub(super) fn execute_local_item_fs(
     if flags.append {
         if src.is_dir {
             return Err(crate::RESUME_OR_APPEND_FILES_ONLY.to_string());
-        }
-        if crate::is_saf_path(target) && !fs.supports_saf_append() {
-            return Err(crate::GRANTED_FOLDER_APPEND_UNSUPPORTED.to_string());
         }
         if src.size > MAX_SAF_DOCUMENT_BYTES {
             let name = sshboss_platform::saf_display_name(&src.name, source);

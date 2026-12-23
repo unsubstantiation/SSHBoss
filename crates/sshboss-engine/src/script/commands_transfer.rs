@@ -199,7 +199,7 @@ impl ScriptInterpreter {
                 None => self.local_cwd.join(&rentry.name),
             };
             if name_decides_destination {
-                let parent = local_dest.parent().unwrap_or(Path::new("."));
+                let parent = sshboss_platform::parent_dir(&local_dest);
                 std::fs::create_dir_all(parent)
                     .map_err(|e| self.transfer_failed(&rpath, &format!("Cannot create download directory '{}': {e}", parent.display())))?;
                 let root = std::fs::canonicalize(parent)

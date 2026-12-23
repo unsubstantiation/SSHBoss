@@ -1461,7 +1461,7 @@ impl QueueManager {
                         .map_err(|e| format!("Local worker panicked: {e}"))?;
                         published?;
                     } else {
-                        let parent = local_dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+                        let parent = sshboss_platform::parent_dir(local_dest);
                         let stage = tempfile::Builder::new().prefix(".sshboss-tree-").rand_bytes(16).tempdir_in(parent)
                             .map_err(|e| format!("Cannot create temporary directory in '{}': {e}", parent.display()))?;
                         let staged_tree = stage.path().join("contents");
@@ -1487,9 +1487,6 @@ impl QueueManager {
                     let transferred = if saf_dest {
                         if f.resume {
                             return Err(crate::VERIFIED_RESUME_UNSUPPORTED_FOR_GRANTED_FOLDERS.to_string());
-                        }
-                        if f.append && !self.local_fs.supports_saf_append() {
-                            return Err(crate::GRANTED_FOLDER_APPEND_UNSUPPORTED.to_string());
                         }
                         if f.newer_only {
                             // Permissive on a refused read, and it stays that way
@@ -1548,7 +1545,7 @@ impl QueueManager {
                             true
                         }
                     } else if ascii_conv && !f.append {
-                        let parent = local_dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+                        let parent = sshboss_platform::parent_dir(local_dest);
                         std::fs::create_dir_all(parent).map_err(|e| format!("Cannot create local directory '{}': {e}", parent.display()))?;
                         let stage_dir = tempfile::Builder::new().prefix(".sshboss-ascii-dl-").rand_bytes(16).tempdir_in(parent)
                             .map_err(|e| format!("Cannot create temporary download directory: {e}"))?;

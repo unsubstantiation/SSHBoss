@@ -168,7 +168,7 @@ const CONTAINER_INHERIT_ACE: u8 = 0x2;
 const FILE_ALL_ACCESS: u32 = 0x001F_01FF;
 
 /// NUL-terminated UTF-16 for a Rust string (the `Path` form is `to_wide_null`).
-fn str_to_wide_null(text: &str) -> Vec<u16> {
+pub(crate) fn str_to_wide_null(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
@@ -245,49 +245,15 @@ pub fn ensure_private_dir(dir: &Path) -> Result<(), PlatformError> {
     Ok(())
 }
 
-/// Create a new owner-only file in an existing directory without altering its DACL.
-/// The protected DACL is supplied at creation, before any data can be written.
-pub(crate) fn create_container_private_file(path: &Path) -> Result<File, PlatformError> {
+/// Opens `path` with the protected owner-only DACL applied *at creation*,
+/// before any data is written, without altering the directory it is in.
+fn create_owner_only_file(path: &Path, access: u32, disposition: u32) -> Result<File, PlatformError> {
     use std::os::windows::io::FromRawHandle;
-    use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
-    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE};
-
-    let name = to_wide_null(&to_extended_length_path(path));
-    let sddl = str_to_wide_null(OWNER_ONLY_FILE_DACL_SDDL);
-    // SAFETY: all pointers passed to Windows are valid for the duration of the
-    // calls; the security descriptor is released exactly once after CreateFileW.
-    unsafe {
-        let mut descriptor: *mut std::ffi::c_void = std::ptr::null_mut();
-        if ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), SDDL_REVISION_1, &mut descriptor, std::ptr::null_mut()) == 0 {
-            return Err(PlatformError::Io(std::io::Error::last_os_error()));
-        }
-        let attributes = SECURITY_ATTRIBUTES {
-            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: descriptor,
-            bInheritHandle: 0,
-        };
-        let handle = CreateFileW(name.as_ptr(), GENERIC_READ | GENERIC_WRITE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE, &attributes, CREATE_NEW,
-            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, std::ptr::null_mut());
-        let create_error = if handle == INVALID_HANDLE_VALUE { Some(std::io::Error::last_os_error()) } else { None };
-        LocalFree(descriptor as HLOCAL);
-        if let Some(err) = create_error { return Err(PlatformError::Io(err)); }
-        Ok(File::from_raw_handle(handle))
-    }
-}
-
-/// Creates (or truncates) the staging file an atomic write publishes, with the
-/// protected owner-only DACL applied *at creation*, before any data is written.
-/// `MoveFileExW` keeps that descriptor, so the published file never depends on
-/// inheritance from a directory SSHBoss does not own.
-pub fn open_private_temp_file(path: &Path) -> Result<File, PlatformError> {
-    use std::os::windows::io::FromRawHandle;
-    use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_SHARE_READ, FILE_SHARE_WRITE,
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+        FILE_SHARE_WRITE,
     };
 
     let name = to_wide_null(&to_extended_length_path(path));
@@ -315,10 +281,10 @@ pub fn open_private_temp_file(path: &Path) -> Result<File, PlatformError> {
         };
         let handle = CreateFileW(
             name.as_ptr(),
-            GENERIC_WRITE,
+            access,
             FILE_SHARE_READ | FILE_SHARE_WRITE,
             &attributes,
-            CREATE_ALWAYS,
+            disposition,
             FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
             std::ptr::null_mut(),
         );
@@ -335,11 +301,28 @@ pub fn open_private_temp_file(path: &Path) -> Result<File, PlatformError> {
     }
 }
 
+/// Creates a new owner-only file, open for reading and writing, and refuses a
+/// name that is already taken.
+pub(crate) fn create_container_private_file(path: &Path) -> Result<File, PlatformError> {
+    use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
+    use windows_sys::Win32::Storage::FileSystem::CREATE_NEW;
+
+    create_owner_only_file(path, GENERIC_READ | GENERIC_WRITE, CREATE_NEW)
+}
+
+/// Creates (or truncates) the staging file an atomic write publishes.
+/// `MoveFileExW` keeps its descriptor, so the published file never depends on
+/// inheritance from a directory SSHBoss does not own.
+pub fn open_private_temp_file(path: &Path) -> Result<File, PlatformError> {
+    use windows_sys::Win32::Foundation::GENERIC_WRITE;
+    use windows_sys::Win32::Storage::FileSystem::CREATE_ALWAYS;
+
+    create_owner_only_file(path, GENERIC_WRITE, CREATE_ALWAYS)
+}
+
 pub fn create_exclusive_private_file(path: &Path, content: &[u8]) -> Result<(), PlatformError> {
     let ext = to_extended_length_path(path);
-    if let Some(parent) = ext.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)?;
-    }
+    crate::create_parent_dir(path)?;
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
     let mut file = OpenOptions::new()
@@ -362,7 +345,7 @@ pub fn create_exclusive_private_file(path: &Path, content: &[u8]) -> Result<(), 
     Ok(())
 }
 
-fn to_wide_null(path: &Path) -> Vec<u16> {
+pub(crate) fn to_wide_null(path: &Path) -> Vec<u16> {
     path.as_os_str()
         .encode_wide()
         .chain(std::iter::once(0))

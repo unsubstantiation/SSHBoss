@@ -18,7 +18,7 @@ use sshboss_engine::vault_material::materialize_vault_key_paths;
 use sshboss_engine::vault_staging::{derive_public_ssh_key_or_note, stage_session_ssh_keys, stage_session_tls_material, StagedSessionKey, StagedTlsMaterial};
 use sshboss_engine::vault_keys::valid_id as valid_vault_key_id;
 use sshboss_platform::{
-    gui_os, write_exclusive_private_file, LocalFs, SecretVault,
+    gui_os, is_saf_path, write_exclusive_private_file, LocalFs, SecretVault,
 };
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
@@ -1003,11 +1003,6 @@ fn sync_reason_for_page(reason: &str) -> String {
         other => other,
     };
     key.to_string()
-}
-
-/// True when `path` is a granted Android folder (`content://` tree URI).
-pub(crate) fn is_saf_path(path: &str) -> bool {
-    path.starts_with("content://")
 }
 
 /// The refusal for a local action the granted-folder bridge does not

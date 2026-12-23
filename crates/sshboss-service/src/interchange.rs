@@ -155,8 +155,6 @@ pub(crate) const RESUME_OR_APPEND_FILES_ONLY: &str =
     "Resume and append are supported only for individual files.";
 pub(crate) const VERIFIED_RESUME_UNSUPPORTED_FOR_GRANTED_FOLDERS: &str =
     "Verified resume is not supported for granted folders.";
-pub(crate) const GRANTED_FOLDER_APPEND_UNSUPPORTED: &str =
-    "Granted-folder append requires chunked SAF write support.";
 pub(crate) const DROPPED_NAMES_WITH_WHITESPACE_UNSUPPORTED: &str =
     "Dropped names with leading or trailing whitespace are not supported.";
 

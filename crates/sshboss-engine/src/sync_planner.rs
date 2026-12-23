@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use sshboss_crypto::digests::sha256_hex;
 use sshboss_platform::terminal::stat_local_path;
-use sshboss_platform::{saf_document_too_large, LocalFs, SecretVault, MAX_SAF_DOCUMENT_BYTES};
+use sshboss_platform::{
+    is_saf_path, parent_dir, saf_document_too_large, LocalFs, SecretVault, MAX_SAF_DOCUMENT_BYTES,
+};
 use sshboss_proto::{ProtoError, RemoteSession};
 use sshboss_types::{FileEntry, ProtocolScheme, TransferMode};
 
@@ -372,11 +374,6 @@ struct TreeEntry {
     mode: u32,
 }
 
-/// True when a sync root is a granted Android folder (`content://` tree URI).
-fn is_saf_sync_root(root: &str) -> bool {
-    root.starts_with("content://")
-}
-
 /// Joins a `/`-separated plan path onto a granted root URI, one document
 /// segment per level. Plan paths from the local walk carry names the walk
 /// checked for separators, so no segment can escape the tree.
@@ -665,7 +662,7 @@ pub async fn plan_synchronization(
     }
 
     let local_root_str = local_root.to_string_lossy();
-    let saf_fs = local_fs.filter(|_| is_saf_sync_root(&local_root_str));
+    let saf_fs = local_fs.filter(|_| is_saf_path(&local_root_str));
     let mut local_map = BTreeMap::new();
     let mut remote_map = BTreeMap::new();
     let mut local_retained = BTreeSet::new();
@@ -1162,7 +1159,7 @@ pub async fn apply_sync_plan(
     };
 
     let local_root_str = local_root.to_string_lossy();
-    let saf_fs = local_fs.filter(|_| is_saf_sync_root(&local_root_str));
+    let saf_fs = local_fs.filter(|_| is_saf_path(&local_root_str));
     let no_cancel = AtomicBool::new(false);
     let cancel_switch: &AtomicBool = opts.cancel_flag.as_deref().unwrap_or(&no_cancel);
 
@@ -1445,7 +1442,7 @@ impl LocalSyncSession {
                 )));
             }
         }
-        if is_saf_sync_root(&self.root) {
+        if is_saf_path(&self.root) {
             Ok(join_saf_rel(&self.root, trimmed))
         } else {
             let root = Path::new(&self.root);
@@ -1505,7 +1502,7 @@ impl RemoteSession for LocalSyncSession {
 
     async fn remove_dir(&self, remote_path: &str) -> Result<(), ProtoError> {
         let target = self.resolve(remote_path)?;
-        if !target.starts_with("content://") {
+        if !is_saf_path(&target) {
             return std::fs::remove_dir(&target).map_err(|err| ProtoError::Transport(err.to_string()));
         }
         // SAF provides no atomic empty-directory-only deletion. Recheck just
@@ -1562,7 +1559,7 @@ impl RemoteSession for LocalSyncSession {
             ProtoError::Transport(format!("Unsupported checksum algorithm '{algorithm}'."))
         })?;
         let target = self.resolve(remote_path)?;
-        if is_saf_sync_root(&target) {
+        if is_saf_path(&target) {
             let stage = tempfile::Builder::new()
                 .prefix("sshboss-local-sync-hash-")
                 .rand_bytes(16)
@@ -1622,7 +1619,7 @@ impl RemoteSession for LocalSyncSession {
 
         let target = self.resolve(remote_path)?;
         let mut stage_holder = None;
-        let open_path = if is_saf_sync_root(&target) {
+        let open_path = if is_saf_path(&target) {
             let stage = tempfile::Builder::new()
                 .prefix("sshboss-local-sync-dl-")
                 .rand_bytes(16)
@@ -1688,7 +1685,7 @@ impl RemoteSession for LocalSyncSession {
         use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
         let target = self.resolve(remote_path)?;
-        if is_saf_sync_root(&target) {
+        if is_saf_path(&target) {
             let stage = tempfile::Builder::new()
                 .prefix("sshboss-local-sync-ul-")
                 .rand_bytes(16)
@@ -1744,10 +1741,8 @@ impl RemoteSession for LocalSyncSession {
         }
 
         let target_pb = PathBuf::from(&target);
-        if let Some(parent) = target_pb.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| ProtoError::Transport(e.to_string()))?;
-        }
+        std::fs::create_dir_all(parent_dir(&target_pb))
+            .map_err(|e| ProtoError::Transport(e.to_string()))?;
         let mut out = if opts.append {
             tokio::fs::OpenOptions::new()
                 .create(true)

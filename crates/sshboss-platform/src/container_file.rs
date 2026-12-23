@@ -77,7 +77,7 @@ impl ContainerFile {
     /// Acquire the stable sidecar lock without altering or creating the parent.
     pub fn try_acquire(path: &Path) -> Result<Self, PlatformError> {
         let name = path.file_name().ok_or_else(|| invalid("Container requires a file name"))?;
-        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let parent = crate::parent_dir(path);
         let parent = std::fs::canonicalize(parent)?;
         if !parent.is_dir() { return Err(invalid("Container parent is not a directory")); }
         let path = parent.join(name);

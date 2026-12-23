@@ -399,10 +399,7 @@ pub fn stat_local_path(path: &Path) -> LocalMetadataInfo {
 
 /// Like `stat_local_path`, but preserves metadata errors rather than treating them as absence.
 pub fn try_stat_local_path(path: &Path) -> std::io::Result<LocalMetadataInfo> {
-    #[cfg(target_os = "windows")]
-    let target = crate::windows::to_extended_length_path(path);
-    #[cfg(not(target_os = "windows"))]
-    let target = path.to_path_buf();
+    let target = crate::resolve_os_path(path);
 
     let sym_meta = std::fs::symlink_metadata(&target)?;
     let is_symlink = sym_meta.file_type().is_symlink();
@@ -411,36 +408,13 @@ pub fn try_stat_local_path(path: &Path) -> std::io::Result<LocalMetadataInfo> {
     let is_dir = meta.is_dir();
     let is_regular = meta.is_file();
     let size = if is_dir { 0 } else { meta.len() };
-    let mtime = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+    let mtime = crate::modified_since_epoch(&meta).as_secs() as i64;
     let atime = meta
         .accessed()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_secs() as i64)
         .unwrap_or(mtime);
-
-    #[cfg(unix)]
-    let mode = {
-        use std::os::unix::fs::MetadataExt;
-        meta.mode() & 0o7777
-    };
-    #[cfg(not(unix))]
-    let mode = if meta.permissions().readonly() {
-        if is_dir {
-            0o555
-        } else {
-            0o444
-        }
-    } else if is_dir {
-        0o755
-    } else {
-        0o644
-    };
 
     Ok(LocalMetadataInfo {
         exists: true,
@@ -450,7 +424,7 @@ pub fn try_stat_local_path(path: &Path) -> std::io::Result<LocalMetadataInfo> {
         size,
         mtime,
         atime,
-        mode,
+        mode: crate::gui_os::permission_bits(&meta, is_dir),
     })
 }
 
@@ -480,10 +454,7 @@ pub(crate) fn open_path_for_set_times(target: &Path) -> std::io::Result<std::fs:
 
 /// Sets both access and modification timestamps on a local path.
 pub fn set_local_file_times(path: &Path, atime: i64, mtime: i64) -> Result<(), PlatformError> {
-    #[cfg(target_os = "windows")]
-    let target = crate::windows::to_extended_length_path(path);
-    #[cfg(not(target_os = "windows"))]
-    let target = path.to_path_buf();
+    let target = crate::resolve_os_path(path);
 
     let at = system_time_from_unix_secs(if atime != 0 { atime } else { mtime });
     let mt = system_time_from_unix_secs(mtime);
@@ -595,10 +566,7 @@ pub fn apply_local_file_times(path: &Path, atime: i64, mtime: i64) {
 /// `set_local_file_times` opens it, so a directory takes its time on Windows
 /// too, where a read-only open of a directory is refused (audit 6908e41, M2).
 pub fn set_local_file_mtime(path: &Path, mtime: i64) -> Result<(), PlatformError> {
-    #[cfg(target_os = "windows")]
-    let target = crate::windows::to_extended_length_path(path);
-    #[cfg(not(target_os = "windows"))]
-    let target = path.to_path_buf();
+    let target = crate::resolve_os_path(path);
     let mt = system_time_from_unix_secs(mtime);
     let file = open_path_for_set_times(&target)?;
     file.set_times(std::fs::FileTimes::new().set_modified(mt))?;

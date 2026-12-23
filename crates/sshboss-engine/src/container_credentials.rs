@@ -382,7 +382,7 @@ impl ContainerSessionVault {
         // Resolve the root when it is actually used, so lock retry can succeed.
         let root = if root.is_absolute() { root.to_path_buf() } else { std::env::current_dir().map_err(|e| e.to_string())?.join(root) };
         let name = path.file_name().ok_or("Container requires a filename")?;
-        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+        let parent = sshboss_platform::parent_dir(path);
         let path = std::fs::canonicalize(parent).map_err(|e| e.to_string())?.join(name);
         Ok(Self { root, path, keystore: None, unlocked: std::sync::Mutex::new(None) })
     }

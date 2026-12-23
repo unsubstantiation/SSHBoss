@@ -358,6 +358,24 @@ pub async fn connect_ssh_agent() -> Result<Option<Box<dyn crate::AsyncStream>>, 
     }
 }
 
+/// Resolves `name` in the library `handle` names.
+///
+/// # Safety
+/// `handle` must be a live `dlopen` handle or one of the `RTLD_*` pseudo
+/// handles, and `T` the exact C function pointer type of the symbol.
+pub(crate) unsafe fn dl_symbol<T: Copy>(
+    handle: *mut std::ffi::c_void,
+    name: &std::ffi::CStr,
+) -> Option<T> {
+    // SAFETY: The caller vouches for `handle`, and `name` is NUL-terminated.
+    let ptr = unsafe { libc::dlsym(handle, name.as_ptr()) };
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: The caller vouches for `T`.
+    Some(unsafe { std::mem::transmute_copy(&ptr) })
+}
+
 mod gtk_clipboard {
     use std::ffi::{c_char, c_void, CStr};
     use std::sync::OnceLock;
@@ -396,13 +414,9 @@ mod gtk_clipboard {
 
     unsafe fn sym<T: Copy>(name: &CStr) -> Option<T> {
         // SAFETY: `RTLD_DEFAULT` inspects already-loaded shared libraries in
-        // this process without dlopening new ones, and `name` is NUL-terminated.
-        let ptr = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
-        if ptr.is_null() {
-            return None;
-        }
-        // SAFETY: Caller supplies the exact GTK3/GDK3/GLib C ABI signature `T`.
-        Some(unsafe { std::mem::transmute_copy(&ptr) })
+        // this process without dlopening new ones, and the caller supplies the
+        // exact GTK3/GDK3/GLib C ABI signature `T`.
+        unsafe { super::dl_symbol(libc::RTLD_DEFAULT, name) }
     }
 
     fn api() -> Option<&'static GtkClipboardSymbols> {

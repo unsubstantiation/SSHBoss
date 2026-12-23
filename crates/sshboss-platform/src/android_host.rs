@@ -21,16 +21,20 @@ use sshboss_crypto::encoding::percent_decode;
 use sshboss_types::{FileEntry, LocalRootEntry};
 use zeroize::Zeroizing;
 
-use super::{KeystoreBridge, SafBridge, SAF_CHUNK_BYTES};
-use crate::sys::{create_private_file, ensure_private_dir, open_private_temp_file, set_mode};
-use crate::{encode_saf_segment, gui_os::format_listing_date, parse_saf_document_uri, PlatformError};
+use super::{for_each_saf_chunk, KeystoreBridge, SafBridge, SAF_CHUNK_BYTES};
+use crate::sys::{create_private_file, ensure_private_dir, set_mode};
+use crate::{
+    encode_saf_segment, gui_os::format_listing_date, is_saf_leaf_name, is_saf_path, parent_dir,
+    parse_saf_document_uri, sync_directory, write_private_file_atomic, PlatformError,
+};
+
+/// The most one share may carry, whichever direction it goes.
+pub const MAX_SHARED_BYTES: u64 = 512 * 1024 * 1024;
 
 pub const MAX_EXPORT_FILES: usize = 32;
-pub const MAX_EXPORT_BYTES: u64 = 512 * 1024 * 1024;
 pub const EXPORT_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 
 pub const MAX_SHARED_ITEMS: usize = 100;
-pub const MAX_SHARED_BYTES: u64 = 512 * 1024 * 1024;
 pub const INCOMING_SHARE_TTL: Duration = Duration::from_secs(3 * 24 * 60 * 60);
 pub const MAX_STAGED_LINK_LEN: usize = 8192;
 
@@ -45,23 +49,52 @@ fn random_batch_id() -> Result<String, PlatformError> {
     sshboss_crypto::random::secure_hex(16).map_err(|error| PlatformError::SecretVault(error.to_string()))
 }
 
-fn replace_private_file(temp_path: &Path, target_path: &Path) -> Result<(), PlatformError> {
-    #[cfg(windows)]
-    {
-        if std::fs::rename(temp_path, target_path).is_err() {
-            let _ = std::fs::remove_file(target_path);
-            std::fs::rename(temp_path, target_path)?;
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        super::atomic_replace(temp_path, target_path)?;
-    }
-    #[cfg(unix)]
-    if let Some(parent) = target_path.parent() {
-        let _ = super::sync_directory(parent);
+/// Replaces `path` with owner-only `content`, and asks the filesystem to keep
+/// the new directory entry across a crash where it can.
+fn write_durable_private_file(path: &Path, content: &[u8]) -> Result<(), PlatformError> {
+    write_private_file_atomic(path, content)?;
+    let _ = sync_directory(parent_dir(path));
+    Ok(())
+}
+
+/// Adds `count` bytes to what a share carries so far, refusing to pass
+/// [`MAX_SHARED_BYTES`].
+fn add_shared_bytes(total: &mut u64, count: u64) -> Result<(), PlatformError> {
+    *total = total.saturating_add(count);
+    if *total > MAX_SHARED_BYTES {
+        return Err(PlatformError::Unsupported(
+            "shared files exceed the 512 MiB limit".to_string(),
+        ));
     }
     Ok(())
+}
+
+/// Removes every directory below `root` last changed more than `lifetime`
+/// before `now`, except those `keep` names.
+fn remove_expired_batches(
+    root: &Path,
+    now: SystemTime,
+    lifetime: Duration,
+    keep: impl Fn(&Path) -> bool,
+) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if keep(&path) {
+            continue;
+        }
+        let expired = entry
+            .metadata()
+            .ok()
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|mtime| now.duration_since(mtime).ok())
+            .is_some_and(|age| age > lifetime);
+        if expired {
+            let _ = std::fs::remove_dir_all(&path);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -176,28 +209,13 @@ impl DurableStringSet {
     }
 
     fn write_unlocked(&self, entries: &BTreeSet<String>) -> Result<(), PlatformError> {
-        if let Some(parent) = self.path.parent() {
-            ensure_private_dir(parent)?;
-        }
-        let temp = self.path.with_extension(format!("tmp-{}", random_batch_id()?));
         let mut encoded = String::from(PENDING_SET_HEADER);
         encoded.push('\n');
         for entry in entries {
             encoded.push_str(&BASE64.encode(entry.as_bytes()));
             encoded.push('\n');
         }
-        let mut file = open_private_temp_file(&temp)?;
-        if let Err(err) = file.write_all(encoded.as_bytes()).and_then(|()| file.sync_all()) {
-            let _ = std::fs::remove_file(&temp);
-            return Err(PlatformError::Io(err));
-        }
-        drop(file);
-        let _ = set_mode(&temp, 0o600);
-        if let Err(err) = replace_private_file(&temp, &self.path) {
-            let _ = std::fs::remove_file(&temp);
-            return Err(err);
-        }
-        Ok(())
+        write_durable_private_file(&self.path, encoded.as_bytes())
     }
 
     fn list(&self) -> Result<Vec<String>, PlatformError> {
@@ -351,25 +369,9 @@ impl IncomingIntentStore {
             .into_iter()
             .filter_map(|p| PathBuf::from(p).parent().map(Path::to_path_buf))
             .collect();
-        let Ok(entries) = std::fs::read_dir(&self.share_dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if protected.contains(&path) {
-                continue;
-            }
-            let expired = entry
-                .metadata()
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .and_then(|mtime| now.duration_since(mtime).ok())
-                .map(|age| age > INCOMING_SHARE_TTL)
-                .unwrap_or(false);
-            if expired {
-                let _ = std::fs::remove_dir_all(&path);
-            }
-        }
+        remove_expired_batches(&self.share_dir, now, INCOMING_SHARE_TTL, |path| {
+            protected.contains(path)
+        });
     }
 
     /// Stages up to 100 `content://` URIs into owner-only files under
@@ -407,7 +409,7 @@ impl IncomingIntentStore {
 
         let outcome = (|| -> Result<(), PlatformError> {
             for raw in uris {
-                if !raw.starts_with("content://") || raw.chars().any(char::is_control) {
+                if !is_saf_path(raw) || raw.chars().any(char::is_control) {
                     return Err(PlatformError::UnsupportedUri(
                         "only content URIs can be shared".to_string(),
                     ));
@@ -420,25 +422,13 @@ impl IncomingIntentStore {
 
                 let dest = batch.join(&name);
                 let mut out = create_private_file(&dest)?;
-                let mut offset = 0u64;
-                loop {
-                    let chunk = reader.read_chunk(raw, offset, SAF_CHUNK_BYTES)?;
-                    if chunk.is_empty() {
-                        break;
-                    }
-                    total_bytes = total_bytes.saturating_add(chunk.len() as u64);
-                    if total_bytes > MAX_SHARED_BYTES {
-                        return Err(PlatformError::Unsupported(
-                            "shared files exceed the 512 MiB limit".to_string(),
-                        ));
-                    }
-                    out.write_all(&chunk)?;
-                    let read_len = chunk.len();
-                    offset = offset.saturating_add(read_len as u64);
-                    if read_len < SAF_CHUNK_BYTES {
-                        break;
-                    }
-                }
+                for_each_saf_chunk(
+                    |offset| reader.read_chunk(raw, offset, SAF_CHUNK_BYTES),
+                    |chunk| {
+                        add_shared_bytes(&mut total_bytes, chunk.len() as u64)?;
+                        out.write_all(chunk).map_err(PlatformError::from)
+                    },
+                )?;
                 out.sync_all()?;
                 drop(out);
                 set_mode(&dest, 0o600)?;
@@ -500,13 +490,7 @@ pub fn validate_export_names(names: &[String]) -> Result<(), PlatformError> {
                 "select between 1 and 32 distinct files".to_string(),
             ));
         }
-        if name.is_empty()
-            || name == "."
-            || name == ".."
-            || name
-                .chars()
-                .any(|ch| matches!(ch, '/' | '\\' | ':') || ch.is_control())
-        {
+        if !is_saf_leaf_name(name) || name.contains(['\\', ':']) {
             return Err(PlatformError::Unsupported("invalid file name".to_string()));
         }
     }
@@ -588,26 +572,10 @@ impl OutgoingExportStore {
 
     pub fn cleanup_old_exports_at(&self, now: SystemTime) {
         let active = self.active.lock().unwrap();
-        let Ok(entries) = std::fs::read_dir(&self.export_root) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
-            if active.contains(&canonical) || active.contains(&path) {
-                continue;
-            }
-            let expired = entry
-                .metadata()
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .and_then(|mtime| now.duration_since(mtime).ok())
-                .map(|age| age > EXPORT_LIFETIME)
-                .unwrap_or(false);
-            if expired {
-                let _ = std::fs::remove_dir_all(&path);
-            }
-        }
+        remove_expired_batches(&self.export_root, now, EXPORT_LIFETIME, |path| {
+            active.contains(path)
+                || path.canonicalize().is_ok_and(|canonical| active.contains(&canonical))
+        });
     }
 
     fn active_batch_canonical(&self, batch: &Path) -> Result<PathBuf, PlatformError> {
@@ -651,8 +619,8 @@ impl OutgoingExportStore {
         for name in names {
             let dest = canon_batch.join(name);
             let mut out = create_private_file(&dest)?;
-            if directory.starts_with("content://") {
-                let _ = parse_saf_document_uri(directory)?;
+            if is_saf_path(directory) {
+                parse_saf_document_uri(directory)?;
                 let saf = saf.ok_or_else(|| {
                     PlatformError::UnsupportedUri("SAF bridge is not available".to_string())
                 })?;
@@ -663,51 +631,27 @@ impl OutgoingExportStore {
                         "only files can be shared".to_string(),
                     ));
                 }
-                let mut offset = 0u64;
-                loop {
-                    let chunk = saf.read_uri_chunk(&child_uri, offset, SAF_CHUNK_BYTES)?;
-                    if chunk.is_empty() {
-                        break;
-                    }
-                    total = total.saturating_add(chunk.len() as u64);
-                    if total > MAX_EXPORT_BYTES {
-                        return Err(PlatformError::Unsupported(
-                            "shared files exceed the 512 MiB limit".to_string(),
-                        ));
-                    }
-                    out.write_all(&chunk)?;
-                    let len = chunk.len();
-                    offset = offset.saturating_add(len as u64);
-                    if len < SAF_CHUNK_BYTES {
-                        break;
-                    }
-                }
+                for_each_saf_chunk(
+                    |offset| saf.read_uri_chunk(&child_uri, offset, SAF_CHUNK_BYTES),
+                    |chunk| {
+                        add_shared_bytes(&mut total, chunk.len() as u64)?;
+                        out.write_all(chunk).map_err(PlatformError::from)
+                    },
+                )?;
             } else {
-                let app_root = self.app_data_dir.canonicalize().map_err(|_| {
+                let refused = || {
                     PlatformError::Unsupported(
                         "only regular files in app storage can be shared".to_string(),
                     )
-                })?;
+                };
+                let app_root = self.app_data_dir.canonicalize().map_err(|_| refused())?;
                 let source = Path::new(directory).join(name);
-                let sym = std::fs::symlink_metadata(&source).map_err(|_| {
-                    PlatformError::Unsupported(
-                        "only regular files in app storage can be shared".to_string(),
-                    )
-                })?;
-                if sym.file_type().is_symlink() || !sym.is_file() {
-                    return Err(PlatformError::Unsupported(
-                        "only regular files in app storage can be shared".to_string(),
-                    ));
+                if !std::fs::symlink_metadata(&source).is_ok_and(|meta| meta.is_file()) {
+                    return Err(refused());
                 }
-                let canon_src = source.canonicalize().map_err(|_| {
-                    PlatformError::Unsupported(
-                        "only regular files in app storage can be shared".to_string(),
-                    )
-                })?;
+                let canon_src = source.canonicalize().map_err(|_| refused())?;
                 if !canon_src.starts_with(&app_root) {
-                    return Err(PlatformError::Unsupported(
-                        "only regular files in app storage can be shared".to_string(),
-                    ));
+                    return Err(refused());
                 }
                 let mut src = std::fs::File::open(&canon_src)?;
                 let mut buf = vec![0u8; 64 * 1024];
@@ -716,12 +660,7 @@ impl OutgoingExportStore {
                     if count == 0 {
                         break;
                     }
-                    total = total.saturating_add(count as u64);
-                    if total > MAX_EXPORT_BYTES {
-                        return Err(PlatformError::Unsupported(
-                            "shared files exceed the 512 MiB limit".to_string(),
-                        ));
-                    }
+                    add_shared_bytes(&mut total, count as u64)?;
                     out.write_all(&buf[..count])?;
                 }
             }
@@ -751,29 +690,18 @@ impl OutgoingExportStore {
         let mut files = Vec::with_capacity(names.len());
         let mut total = 0u64;
         for name in names {
+            let refused =
+                || PlatformError::Unsupported("a staged file is missing or invalid".to_string());
             let candidate = canon_batch.join(name);
-            let sym = std::fs::symlink_metadata(&candidate).map_err(|_| {
-                PlatformError::Unsupported("a staged file is missing or invalid".to_string())
-            })?;
-            if sym.file_type().is_symlink() || !sym.is_file() {
-                return Err(PlatformError::Unsupported(
-                    "a staged file is missing or invalid".to_string(),
-                ));
+            let meta = std::fs::symlink_metadata(&candidate).map_err(|_| refused())?;
+            if !meta.is_file() {
+                return Err(refused());
             }
-            let canon_file = candidate.canonicalize().map_err(|_| {
-                PlatformError::Unsupported("a staged file is missing or invalid".to_string())
-            })?;
+            let canon_file = candidate.canonicalize().map_err(|_| refused())?;
             if canon_file.parent() != Some(canon_batch.as_path()) {
-                return Err(PlatformError::Unsupported(
-                    "a staged file is missing or invalid".to_string(),
-                ));
+                return Err(refused());
             }
-            total = total.saturating_add(sym.len());
-            if total > MAX_EXPORT_BYTES {
-                return Err(PlatformError::Unsupported(
-                    "shared files exceed the 512 MiB limit".to_string(),
-                ));
-            }
+            add_shared_bytes(&mut total, meta.len())?;
             files.push(canon_file);
         }
         let mime = export_mime_for_names(names);
@@ -863,12 +791,7 @@ pub fn append_saf_child_uri(parent_uri: &str, name: &str) -> String {
 }
 
 fn validate_saf_leaf_name(name: &str) -> Result<(), PlatformError> {
-    if name.is_empty()
-        || name == "."
-        || name == ".."
-        || name.contains('/')
-        || name.chars().any(char::is_control)
-    {
+    if !is_saf_leaf_name(name) {
         return Err(PlatformError::UnsupportedUri(format!(
             "Invalid SAF document name: {name:?}"
         )));
@@ -1011,21 +934,13 @@ impl<P: RawSafProvider> SafBridge for SafProviderAdapter<P> {
     fn read_uri_bytes(&self, uri: &str) -> Result<Vec<u8>, PlatformError> {
         let (tree_uri, doc_id) = resolve_saf_document_id(uri, &*self.provider)?;
         let mut out = Vec::new();
-        let mut offset = 0u64;
-        loop {
-            let chunk = self
-                .provider
-                .read_doc_chunk(&tree_uri, &doc_id, offset, SAF_CHUNK_BYTES)?;
-            if chunk.is_empty() {
-                break;
-            }
-            let len = chunk.len();
-            out.extend_from_slice(&chunk);
-            offset = offset.saturating_add(len as u64);
-            if len < SAF_CHUNK_BYTES {
-                break;
-            }
-        }
+        for_each_saf_chunk(
+            |offset| self.provider.read_doc_chunk(&tree_uri, &doc_id, offset, SAF_CHUNK_BYTES),
+            |chunk| {
+                out.extend_from_slice(chunk);
+                Ok(())
+            },
+        )?;
         Ok(out)
     }
 
@@ -1041,27 +956,6 @@ impl<P: RawSafProvider> SafBridge for SafProviderAdapter<P> {
             return Ok(Vec::new());
         }
         self.provider.read_doc_chunk(&tree_uri, &doc_id, offset, want)
-    }
-
-    fn begin_write_uri(&self, parent_uri: &str, name: &str) -> Result<String, PlatformError> {
-        validate_saf_leaf_name(name)?;
-        let (tree_uri, parent_doc_id) = resolve_saf_document_id(parent_uri, &*self.provider)?;
-        let children = self.provider.list_children(&tree_uri, &parent_doc_id)?;
-        let existing = children
-            .into_iter()
-            .find(|c| c.display_name.as_deref() == Some(name));
-        if existing.as_ref().is_some_and(|c| c.is_dir) {
-            return Err(PlatformError::Unsupported(
-                "a folder already has that name".to_string(),
-            ));
-        }
-        self.provider.create_or_truncate_doc(
-            &tree_uri,
-            &parent_doc_id,
-            existing.as_ref().map(|c| c.doc_id.as_str()),
-            name,
-        )?;
-        Ok(append_saf_child_uri(parent_uri, name))
     }
 
     fn append_uri_chunk(&self, uri: &str, data: &[u8]) -> Result<(), PlatformError> {
@@ -1132,10 +1026,6 @@ impl<P: RawSafProvider> SafBridge for SafProviderAdapter<P> {
         let (tree_uri, doc_id) = resolve_saf_document_id(uri, &*self.provider)?;
         self.provider.rename_doc(&tree_uri, &doc_id, new_name)?;
         Ok(append_saf_child_uri(&parsed.parent_uri(), new_name))
-    }
-
-    fn supports_chunked_write(&self) -> bool {
-        true
     }
 }
 
@@ -1212,27 +1102,10 @@ impl BiometricCredentialStore {
                 "Biometric credential unavailable; use your vault password".to_string(),
             ));
         }
-        if let Some(parent) = self.credential_file.parent() {
-            ensure_private_dir(parent)?;
-        }
-        let temp = self
-            .credential_file
-            .with_extension(format!("tmp-{}", random_batch_id()?));
         let mut envelope = Vec::with_capacity(total_len);
         envelope.extend_from_slice(&iv);
         envelope.extend_from_slice(&ct);
-        let mut file = open_private_temp_file(&temp)?;
-        if let Err(err) = file.write_all(&envelope).and_then(|()| file.sync_all()) {
-            let _ = std::fs::remove_file(&temp);
-            return Err(PlatformError::Io(err));
-        }
-        drop(file);
-        let _ = set_mode(&temp, 0o600);
-        if let Err(err) = replace_private_file(&temp, &self.credential_file) {
-            let _ = std::fs::remove_file(&temp);
-            return Err(err);
-        }
-        Ok(())
+        write_durable_private_file(&self.credential_file, &envelope)
     }
 
     pub fn unlock(

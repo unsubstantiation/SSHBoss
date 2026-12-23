@@ -328,20 +328,10 @@ mod imp {
                 .ok_or_else(|| PlatformError::UnsupportedUri(uri.to_string()))?
                 .read_uri_chunk(uri, offset, length)
         }
-        fn begin_write_uri(&self, parent_uri: &str, name: &str) -> Result<String, PlatformError> {
-            self.saf_bridge()
-                .ok_or_else(|| PlatformError::UnsupportedUri(parent_uri.to_string()))?
-                .begin_write_uri(parent_uri, name)
-        }
         fn append_uri_chunk(&self, uri: &str, data: &[u8]) -> Result<(), PlatformError> {
             self.saf_bridge()
                 .ok_or_else(|| PlatformError::UnsupportedUri(uri.to_string()))?
                 .append_uri_chunk(uri, data)
-        }
-        fn supports_chunked_write(&self) -> bool {
-            self.saf_bridge()
-                .map(|b| b.supports_chunked_write())
-                .unwrap_or(false)
         }
     }
 
@@ -1269,7 +1259,7 @@ pub use mobile_plugin::plugin as mobile_plugin;
 /// Validates that a SAF tree URI looks like `content://<authority>/tree/<id>...`
 /// without dot-segment traversal.
 pub fn validate_saf_tree_uri(uri: &str) -> Result<(), String> {
-    if !uri.starts_with("content://") {
+    if !sshboss_platform::is_saf_path(uri) {
         return Err("SAF tree URI must start with content://".to_string());
     }
     sshboss_platform::parse_saf_document_uri(uri)
@@ -1392,6 +1382,12 @@ mod tests {
             }
             fn read_uri_bytes(&self, _uri: &str) -> Result<Vec<u8>, PlatformError> {
                 Ok(b"data".to_vec())
+            }
+            fn read_uri_chunk(&self, uri: &str, offset: u64, length: usize) -> Result<Vec<u8>, PlatformError> {
+                Ok(self.read_uri_bytes(uri)?.into_iter().skip(offset as usize).take(length).collect())
+            }
+            fn append_uri_chunk(&self, _uri: &str, _data: &[u8]) -> Result<(), PlatformError> {
+                Ok(())
             }
             fn write_uri_bytes(
                 &self,

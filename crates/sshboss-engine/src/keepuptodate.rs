@@ -139,7 +139,7 @@ where
     W: FnOnce(&Path, bool) -> Result<LocalDirWatcher, sshboss_platform::PlatformError>,
     H: Fn() -> Vec<String>,
 {
-    let saf_fs = local_fs.filter(|_| local_root.to_string_lossy().starts_with("content://"));
+    let saf_fs = local_fs.filter(|_| sshboss_platform::is_saf_path(&local_root.to_string_lossy()));
     if let Some(fs) = saf_fs {
         match fs.stat(&local_root.to_string_lossy()) {
             Ok(info) if info.is_dir && !info.is_symlink => {},
@@ -458,6 +458,10 @@ mod tests {
         fn write_bytes_atomic(&self, path: &str, data: &[u8]) -> Result<(), sshboss_platform::PlatformError> { self.inner.write_bytes_atomic(path, data) }
         fn set_mtime(&self, path: &str, mtime: i64) -> Result<(), sshboss_platform::PlatformError> { self.inner.set_mtime(path, mtime) }
         fn set_permissions_mode(&self, path: &str, mode: u32) -> Result<(), sshboss_platform::PlatformError> { self.inner.set_permissions_mode(path, mode) }
+        fn stage_to_file(&self, source: &str, dest_path: &Path) -> Result<u64, sshboss_platform::PlatformError> { self.inner.stage_to_file(source, dest_path) }
+        fn publish_from_file(&self, staged_path: &Path, dest: &str) -> Result<u64, sshboss_platform::PlatformError> { self.inner.publish_from_file(staged_path, dest) }
+        fn append_from_file(&self, staged_path: &Path, dest: &str) -> Result<u64, sshboss_platform::PlatformError> { self.inner.append_from_file(staged_path, dest) }
+        fn copy_streamed(&self, source: &str, dest: &str) -> Result<u64, sshboss_platform::PlatformError> { self.inner.copy_streamed(source, dest) }
     }
 
     #[tokio::test]

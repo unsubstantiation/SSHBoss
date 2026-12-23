@@ -873,6 +873,9 @@ impl sshboss_platform::android::SafBridge for MockBridge {
             .and_then(|stored| self.bytes_of_uri(&stored))
             .ok_or_else(|| PlatformError::Unsupported(format!("Unknown document: {uri}")))
     }
+    fn read_uri_chunk(&self, uri: &str, offset: u64, length: usize) -> Result<Vec<u8>, PlatformError> {
+        Ok(self.read_uri_bytes(uri)?.into_iter().skip(offset as usize).take(length).collect())
+    }
     fn write_uri_bytes(&self, parent_uri: &str, name: &str, data: &[u8]) -> Result<String, PlatformError> {
         let uri = format!(
             "{parent_uri}/document/{}",
@@ -903,9 +906,6 @@ impl sshboss_platform::android::SafBridge for MockBridge {
         };
         bytes.extend_from_slice(data);
         Ok(())
-    }
-    fn supports_chunked_write(&self) -> bool {
-        true
     }
     fn mkdir_uri(&self, parent_uri: &str, name: &str) -> Result<String, PlatformError> {
         if let Some(error) = self.revoked(parent_uri) { return Err(error); }

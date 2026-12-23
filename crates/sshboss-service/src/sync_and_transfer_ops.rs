@@ -730,9 +730,6 @@ impl CommanderService {
             }
             if (resume || append) && is_dir { return api_error(400, RESUME_OR_APPEND_FILES_ONLY); }
             if resume && is_saf_path(&local.to_string_lossy()) { return api_error(400, VERIFIED_RESUME_UNSUPPORTED_FOR_GRANTED_FOLDERS); }
-            if append && !upload && is_saf_path(&local.to_string_lossy()) && !self.local_fs.supports_saf_append() {
-                return api_error(400, GRANTED_FOLDER_APPEND_UNSUPPORTED);
-            }
             if move_item && !tab.is_local && is_dir { return api_error(400, "Remote directory moves are not supported."); }
             if is_dir && !move_item {
                 let scheme = session.as_ref().map(|s| s.scheme());

@@ -1128,6 +1128,27 @@ mod tests {
                 .map(|(_, bytes)| bytes.clone())
                 .ok_or_else(|| sshboss_platform::PlatformError::UnsupportedUri(uri.to_string()))
         }
+        fn read_uri_chunk(
+            &self,
+            uri: &str,
+            offset: u64,
+            length: usize,
+        ) -> Result<Vec<u8>, sshboss_platform::PlatformError> {
+            Ok(self.read_uri_bytes(uri)?.into_iter().skip(offset as usize).take(length).collect())
+        }
+        fn append_uri_chunk(
+            &self,
+            uri: &str,
+            data: &[u8],
+        ) -> Result<(), sshboss_platform::PlatformError> {
+            let mut written = self.written.lock().unwrap();
+            let (_, bytes) = written
+                .iter_mut()
+                .find(|(name, _)| name == uri)
+                .ok_or_else(|| sshboss_platform::PlatformError::UnsupportedUri(uri.to_string()))?;
+            bytes.extend_from_slice(data);
+            Ok(())
+        }
         fn write_uri_bytes(
             &self,
             parent_uri: &str,

@@ -218,6 +218,13 @@ impl Default for SessionLogger {
     }
 }
 
+/// Creates the directory a log file of `kind` at `path` is written into.
+fn create_log_directory(path: &Path, kind: &str) -> Result<(), String> {
+    let parent = sshboss_platform::parent_dir(path);
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("Cannot create {kind} directory '{}': {e}", parent.display()))
+}
+
 impl SessionLogger {
     pub fn open(
         text_log_path: Option<&Path>,
@@ -229,10 +236,7 @@ impl SessionLogger {
         initial_session_name: &str,
     ) -> Result<Self, String> {
         if let Some(tp) = text_log_path {
-            if let Some(parent) = tp.parent().filter(|p| !p.as_os_str().is_empty()) {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("Cannot create log directory '{}': {e}", parent.display()))?;
-            }
+            create_log_directory(tp, "log")?;
             // Touch/verify writability up front so bad `-log=` fails immediately
             OpenOptions::new()
                 .create(true)
@@ -247,11 +251,7 @@ impl SessionLogger {
         // but it is a reason to say the log is not private to this user.
         let mut open_problem: Option<String> = None;
         if let Some(xp) = xml_log_path {
-            if let Some(parent) = xp.parent().filter(|p| !p.as_os_str().is_empty()) {
-                std::fs::create_dir_all(parent).map_err(|e| {
-                    format!("Cannot create XML log directory '{}': {e}", parent.display())
-                })?;
-            }
+            create_log_directory(xp, "XML log")?;
             let f = File::create(xp)
                 .map_err(|e| format!("Cannot open XML log file '{}': {e}", xp.display()))?;
             if let Err(e) = sshboss_platform::terminal::set_local_permissions(xp, 0o600) {
@@ -295,11 +295,7 @@ impl SessionLogger {
     /// Opens an XSD-valid XML session log at `xp`, appending inside the root `<session>`
     /// element if an earlier GUI operation already created and closed the file.
     pub fn open_append_xml(xp: &Path, initial_session_name: &str) -> Result<Self, String> {
-        if let Some(parent) = xp.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                format!("Cannot create XML log directory '{}': {e}", parent.display())
-            })?;
-        }
+        create_log_directory(xp, "XML log")?;
         let mut f = OpenOptions::new()
             .read(true)
             .write(true)

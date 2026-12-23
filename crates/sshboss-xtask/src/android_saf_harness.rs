@@ -107,7 +107,7 @@ pub fn execute_saf_smoke_session(cdp: &mut CdpSession) -> Result<SafSmokeOutcome
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    if !tree_uri.starts_with("content://") {
+    if !sshboss_platform::is_saf_path(tree_uri) {
         return Err(fail_step(
             &steps,
             format!("granted tree is not a content:// URI: {tree_uri}"),

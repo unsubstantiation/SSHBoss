@@ -27,7 +27,6 @@ fn test_the_plugin_resolves_before_it_builds_a_document_uri() {
         "fn stat_uri(",
         "fn read_uri_bytes(",
         "fn read_uri_chunk(",
-        "fn begin_write_uri(",
         "fn append_uri_chunk(",
         "fn write_uri_bytes(",
         "fn mkdir_uri(",

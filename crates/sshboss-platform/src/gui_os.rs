@@ -4,22 +4,18 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::UNIX_EPOCH;
 
 use sshboss_types::date::{unix_now, MONTHS};
 
 use crate::terminal::local_ymdhms_wday;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 use crate::write_owner_only_file_atomic;
-use crate::{sys, PlatformError};
+use crate::{followed_kind, modified_since_epoch, resolve_os_path, sys, PlatformError};
 
-/// Best-effort file change detection for an upload followed by deletion.
-/// This is not an atomic compare-and-delete or a defense against a writer
-/// able to manipulate metadata, the pathname, or the parent directory.
-pub fn same_file_snapshot(before: &std::fs::Metadata, after: &std::fs::Metadata) -> std::io::Result<bool> {
-    let mut same = before.is_file() && !before.file_type().is_symlink()
-        && after.is_file() && !after.file_type().is_symlink()
-        && before.len() == after.len() && before.modified()? == after.modified()?;
+/// Whether two snapshots of one path have the same modification time and, as
+/// far as the platform says, describe the same inode.
+fn same_identity(before: &std::fs::Metadata, after: &std::fs::Metadata) -> std::io::Result<bool> {
+    let mut same = before.modified()? == after.modified()?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -34,20 +30,38 @@ pub fn same_file_snapshot(before: &std::fs::Metadata, after: &std::fs::Metadata)
     Ok(same)
 }
 
+/// Best-effort file change detection for an upload followed by deletion.
+/// This is not an atomic compare-and-delete or a defense against a writer
+/// able to manipulate metadata, the pathname, or the parent directory.
+pub fn same_file_snapshot(before: &std::fs::Metadata, after: &std::fs::Metadata) -> std::io::Result<bool> {
+    Ok(before.is_file() && after.is_file() && before.len() == after.len() && same_identity(before, after)?)
+}
+
 /// Best-effort directory identity check; not an atomic deletion guard.
 pub fn same_directory_snapshot(before: &std::fs::Metadata, after: &std::fs::Metadata) -> std::io::Result<bool> {
-    let mut same = before.is_dir() && after.is_dir() && before.modified()? == after.modified()?;
+    Ok(before.is_dir() && after.is_dir() && same_identity(before, after)?)
+}
+
+/// The permission bits of `meta`. Windows has only a read-only attribute, so
+/// there they are the nearest equivalent for a file or, with `is_dir`, for a
+/// directory.
+pub(crate) fn permission_bits(meta: &std::fs::Metadata, is_dir: bool) -> u32 {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        same &= before.dev() == after.dev() && before.ino() == after.ino()
-            && before.ctime() == after.ctime() && before.ctime_nsec() == after.ctime_nsec();
+        let _ = is_dir;
+        meta.mode() & 0o7777
     }
-    #[cfg(windows)]
-    { same &= before.created()? == after.created()?; }
-    Ok(same)
+    #[cfg(not(unix))]
+    {
+        match (meta.permissions().readonly(), is_dir) {
+            (true, true) => 0o555,
+            (true, false) => 0o444,
+            (false, true) => 0o755,
+            (false, false) => 0o644,
+        }
+    }
 }
-
 
 /// Rich local metadata snapshot used by the Commander GUI properties dialog
 /// and atomic local text editor (`mtime_ns` conflict guard).
@@ -83,59 +97,20 @@ pub fn format_listing_date(epoch_secs: i64) -> String {
 /// Reads local symlink/target metadata including nanosecond `mtime_ns`, permissions,
 /// owner/group IDs, and symlink target path.
 pub fn stat_extended(path: &Path) -> Result<ExtendedLocalStat, PlatformError> {
-    #[cfg(target_os = "windows")]
-    let resolved = crate::windows::to_extended_length_path(path);
-    #[cfg(not(target_os = "windows"))]
-    let resolved = path.to_path_buf();
-
+    let resolved = resolve_os_path(path);
     let meta = std::fs::symlink_metadata(&resolved)?;
     let is_symlink = meta.file_type().is_symlink();
-    let (is_dir, broken_link, effective_size) = if is_symlink {
-        match std::fs::metadata(&resolved) {
-            Ok(target) => (
-                target.is_dir(),
-                false,
-                if target.is_dir() { 0 } else { target.len() },
-            ),
-            Err(_) => (false, true, 0),
-        }
-    } else {
-        let dir = meta.is_dir();
-        (dir, false, if dir { 0 } else { meta.len() })
-    };
-
-    let dur = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .unwrap_or_default();
-    let mtime_secs = dur.as_secs() as i64;
-    let mtime_ns = dur.as_nanos() as i128;
+    let (is_dir, broken_link, size) = followed_kind(&resolved, &meta);
+    let modified = modified_since_epoch(&meta);
+    let mtime_secs = modified.as_secs() as i64;
 
     #[cfg(unix)]
-    let (mode, owner, group) = {
+    let (owner, group) = {
         use std::os::unix::fs::MetadataExt;
-        (
-            meta.mode() & 0o7777,
-            meta.uid().to_string(),
-            meta.gid().to_string(),
-        )
+        (meta.uid().to_string(), meta.gid().to_string())
     };
     #[cfg(not(unix))]
-    let (mode, owner, group) = {
-        let m = if meta.permissions().readonly() {
-            if is_dir {
-                0o555
-            } else {
-                0o444
-            }
-        } else if is_dir {
-            0o755
-        } else {
-            0o644
-        };
-        (m, String::new(), String::new())
-    };
+    let (owner, group) = (String::new(), String::new());
 
     let link_target = if is_symlink {
         std::fs::read_link(&resolved)
@@ -146,14 +121,14 @@ pub fn stat_extended(path: &Path) -> Result<ExtendedLocalStat, PlatformError> {
     };
 
     Ok(ExtendedLocalStat {
-        size: effective_size,
+        size,
         mtime_secs,
-        mtime_ns,
+        mtime_ns: modified.as_nanos() as i128,
         is_dir,
         is_symlink,
         broken_link,
         permissions: sys::format_permissions(&meta),
-        mode,
+        mode: permission_bits(&meta, is_dir),
         owner,
         group,
         link_target,
@@ -259,13 +234,7 @@ pub fn metadata_posix_ids_and_mode(meta: &std::fs::Metadata) -> (u32, u32, u32) 
     }
     #[cfg(not(unix))]
     {
-        let perm = if meta.permissions().readonly() {
-            if meta.is_dir() { 0o555 } else { 0o444 }
-        } else if meta.is_dir() {
-            0o755
-        } else {
-            0o644
-        };
+        let perm = permission_bits(meta, meta.is_dir());
         let ftype = if meta.file_type().is_symlink() {
             0o120000 | 0o777
         } else if meta.is_dir() {
@@ -884,12 +853,9 @@ pub fn rename_no_replace(source: &Path, destination: &Path) -> std::io::Result<(
     }
     #[cfg(windows)]
     {
-        use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
-        let source = crate::windows::to_extended_length_path(source);
-        let destination = crate::windows::to_extended_length_path(destination);
-        let source: Vec<u16> = source.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-        let destination: Vec<u16> = destination.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let source = crate::windows::to_wide_null(&resolve_os_path(source));
+        let destination = crate::windows::to_wide_null(&resolve_os_path(destination));
         if source[..source.len() - 1].contains(&0) || destination[..destination.len() - 1].contains(&0) {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "NUL in path"));
         }

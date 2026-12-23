@@ -44,9 +44,7 @@ pub fn open_private_temp_file(path: &Path) -> Result<File, PlatformError> {
 }
 
 pub fn create_exclusive_private_file(path: &Path, content: &[u8]) -> Result<(), PlatformError> {
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)?;
-    }
+    crate::create_parent_dir(path)?;
     let mut file = private_options()
         .write(true)
         .create_new(true)
