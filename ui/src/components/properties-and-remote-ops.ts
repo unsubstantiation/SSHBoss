@@ -198,6 +198,22 @@ export function createPropertiesAndRemoteOpsController(deps: PropertiesAndRemote
     return wrap;
   }
 
+  /** The checkbox that extends a change to everything below the directory. */
+  function recursiveRow(id: string, text: string): HTMLElement {
+    const d = getDoc();
+    const row = d.createElement('div');
+    row.className = 'form-row';
+    const label = d.createElement('label');
+    label.className = 'checkbox-row';
+    label.style.flex = '1';
+    const box = d.createElement('input');
+    box.type = 'checkbox';
+    box.id = id;
+    label.append(box, ' ' + text);
+    row.appendChild(label);
+    return row;
+  }
+
   function appendRightsEditor(
     body: PropertiesDomElement,
     side: string,
@@ -272,20 +288,7 @@ export function createPropertiesAndRemoteOpsController(deps: PropertiesAndRemote
     input.addEventListener('input', syncInputToBoxes);
     body.appendChild(matrix);
 
-    if (hasDirectory) {
-      const recRow = d.createElement('div');
-      recRow.className = 'form-row';
-      const recLabel = d.createElement('label');
-      recLabel.className = 'checkbox-row';
-      recLabel.style.flex = '1';
-      const recBox = d.createElement('input');
-      recBox.type = 'checkbox';
-      recBox.id = 'propertiesRecursive';
-      recLabel.appendChild(recBox);
-      recLabel.appendChild(d.createTextNode(' ' + t('Apply permissions recursively to subdirectories')));
-      recRow.appendChild(recLabel);
-      body.appendChild(recRow);
-    }
+    if (hasDirectory) body.appendChild(recursiveRow('propertiesRecursive', t('Apply permissions recursively to subdirectories')));
 
     const row = d.createElement('div');
     row.className = 'form-row';
@@ -367,20 +370,7 @@ export function createPropertiesAndRemoteOpsController(deps: PropertiesAndRemote
     row.appendChild(label);
     row.appendChild(speedRow);
 
-    if (hasDirectory) {
-      const recRow = d.createElement('div');
-      recRow.className = 'form-row';
-      const recLabel = d.createElement('label');
-      recLabel.className = 'checkbox-row';
-      recLabel.style.flex = '1';
-      const recBox = d.createElement('input');
-      recBox.type = 'checkbox';
-      recBox.id = 'propertiesMtimeRecursive';
-      recLabel.appendChild(recBox);
-      recLabel.appendChild(d.createTextNode(' ' + t('Apply timestamp recursively to subdirectories')));
-      recRow.appendChild(recLabel);
-      body.appendChild(recRow);
-    }
+    if (hasDirectory) body.appendChild(recursiveRow('propertiesMtimeRecursive', t('Apply timestamp recursively to subdirectories')));
     body.appendChild(row);
   }
 

@@ -846,22 +846,16 @@ function hostCaps() {
 
 /* The reason a control is missing, or null when this host has it. The page
  * shows the reason instead of a control that could only fail. */
-function hostGap(capability: string) {
-  const caps = hostCaps();
-  if (!caps || (caps as Record<string, any>)[capability]) return null;
+function hostGap(capability: string, caps: any = hostCaps()) {
+  if (!caps || caps[capability]) return null;
   const explain = window.SSHBossCore.hostDifferenceReason;
   return typeof explain === 'function' ? explain(capability as keyof CoreTypes.HostCapabilitiesResponse, caps) : null;
 }
 
-/* The reason agent login is not offered, or null when this host has an
- * agent. A unit can pass capabilities in; the live page reads the cached
- * host set. The wording lives in the shared bundle so the hint and the
- * backend's own refusal tell one story. */
+/* The reason agent login is not offered. A unit can pass capabilities in to
+ * these three; the live page reads the cached host set. */
 function sshAgentGap(caps?: any) {
-  const c = caps || hostCaps();
-  if (!c || c.sshAgent) return null;
-  if (!window.SSHBossCore || typeof window.SSHBossCore.hostDifferenceReason !== 'function') return null;
-  return window.SSHBossCore.hostDifferenceReason('sshAgent', c);
+  return hostGap('sshAgent', caps);
 }
 
 function updateAgentHint(reason?: any) {
@@ -871,23 +865,15 @@ function updateAgentHint(reason?: any) {
   hint.textContent = reason || '';
 }
 
-/* The reason the Kerberos settings cannot work here, or null when this
- * host can attempt them. A unit can pass capabilities in; the live page
- * reads the cached host set. */
+/* The reason the Kerberos settings cannot work here. */
 function gssapiGap(caps?: any) {
-  const c = caps || hostCaps();
-  if (!c || c.gssapi) return null;
-  if (!window.SSHBossCore || typeof window.SSHBossCore.hostDifferenceReason !== 'function') return null;
-  return window.SSHBossCore.hostDifferenceReason('gssapi', c);
+  return hostGap('gssapi', caps);
 }
 
 /* Key exchange is the one Kerberos setting no build honors, so its note
  * shows exactly where the Linux-only note does not: on Linux. */
-function gssapiKexGap(caps?: any) {
-  const c = caps || hostCaps();
-  if (!c || !c.gssapi) return null;
-  if (!window.SSHBossCore || typeof window.SSHBossCore.hostDifferenceReason !== 'function') return null;
-  return window.SSHBossCore.hostDifferenceReason('gssapiKex', c);
+function gssapiKexGap(caps: any = hostCaps()) {
+  return caps && caps.gssapi ? hostGap('gssapiKex', caps) : null;
 }
 
 function updateGssapiHint() {

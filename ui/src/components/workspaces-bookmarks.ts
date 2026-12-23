@@ -477,6 +477,25 @@ export function createWorkspacesBookmarksController(deps: WorkspacesBookmarksDep
     }
   }
 
+  async function saveBookmark(
+    side: BookmarkScopeSide,
+    bookmark: Record<string, unknown>,
+  ): Promise<boolean> {
+    const result = await apiPost<BookmarksResponse>('/api/bookmarks/save', { side, ...bookmark });
+    if (!result.success) toast(errorMessage(result.error, t('Cannot save the bookmark.')), true);
+    return !!result.success;
+  }
+
+  async function addNamedBookmark(
+    side: BookmarkScopeSide,
+    name: string,
+    paths: Record<string, string>,
+  ): Promise<void> {
+    if (!await saveBookmark(side, { name, ...paths })) return;
+    toast(t('Saved the bookmark "{name}".', { name: name.trim() }));
+    if ($('bookmarksModal')?.classList.contains('open')) await openBookmarks(side);
+  }
+
   async function addBookmark(side?: string): Promise<void> {
     if (side === 'both') {
       const localPath = state.local.path;
@@ -491,21 +510,7 @@ export function createWorkspacesBookmarksController(deps: WorkspacesBookmarksDep
         (remotePath.split('/').filter(Boolean).pop() || 'remote');
       const name = promptUser(t('Bookmark name:'), defaultName);
       if (name === null) return;
-      const result = await apiPost<BookmarksResponse>('/api/bookmarks/save', {
-        side: 'both',
-        name,
-        local_path: localPath,
-        remote_path: remotePath,
-      });
-      if (!result.success) {
-        toast(errorMessage(result.error, t('Cannot save the bookmark.')), true);
-        return;
-      }
-      toast(t('Saved the bookmark "{name}".', { name: name.trim() }));
-      const modal = $('bookmarksModal');
-      if (modal && modal.classList.contains('open')) {
-        await openBookmarks('both');
-      }
+      await addNamedBookmark('both', name, { local_path: localPath, remote_path: remotePath });
       return;
     }
     const target: 'local' | 'remote' = side === 'remote' ? 'remote' : 'local';
@@ -516,46 +521,17 @@ export function createWorkspacesBookmarksController(deps: WorkspacesBookmarksDep
     }
     const name = promptUser(t('Bookmark name:'), path);
     if (name === null) return;
-    const result = await apiPost<BookmarksResponse>('/api/bookmarks/save', {
-      side: target,
-      name,
-      path,
-    });
-    if (!result.success) {
-      toast(errorMessage(result.error, t('Cannot save the bookmark.')), true);
-      return;
-    }
-    toast(t('Saved the bookmark "{name}".', { name: name.trim() }));
-    const modal = $('bookmarksModal');
-    if (modal && modal.classList.contains('open')) {
-      await openBookmarks(target);
-    }
+    await addNamedBookmark(target, name, { path });
   }
 
   async function renameBookmark(side: BookmarkScopeSide, entry: BookmarkEntry): Promise<void> {
     if (!entry || !entry.name) return;
     const nextName = promptUser(t('New bookmark name:'), entry.name);
     if (!nextName || !nextName.trim() || nextName.trim() === entry.name) return;
-    const payload =
-      side === 'both'
-        ? {
-            side: 'both',
-            old_name: entry.name,
-            name: nextName.trim(),
-            local_path: entry.local_path,
-            remote_path: entry.remote_path,
-          }
-        : {
-            side,
-            old_name: entry.name,
-            name: nextName.trim(),
-            path: entry.path,
-          };
-    const result = await apiPost<BookmarksResponse>('/api/bookmarks/save', payload);
-    if (!result.success) {
-      toast(errorMessage(result.error, t('Cannot save the bookmark.')), true);
-      return;
-    }
+    const paths = side === 'both'
+      ? { local_path: entry.local_path, remote_path: entry.remote_path }
+      : { path: entry.path };
+    if (!await saveBookmark(side, { old_name: entry.name, name: nextName.trim(), ...paths })) return;
     await openBookmarks(side);
   }
 

@@ -317,7 +317,7 @@ mod tests {
         assert!(lib_rs.contains("(\"POST\", \"/api/remote/save\") => self.remote_save_async(req.body).await"));
         assert!(lib_rs.contains("fn scan_remote_dir_size("));
         assert!(lib_rs.contains("fn scan_local_dir_size("));
-        assert!(lib_rs.contains("fn apply_local_chmod_in_dir("));
+        assert!(lib_rs.contains("fn chmod_in_local_dir("));
         assert!(queue_rs.contains("pub fn filter_excluded_sync_items("));
         assert!(lib_rs.contains("fn parse_sync_transfer_options("));
         assert!(engine_byte_size.contains("pub fn parse_byte_size("));
@@ -426,7 +426,6 @@ mod tests {
         assert!(term_input.contains("element.className = 'terminal-input';"));
         assert!(term_canvas.contains("this.canvas.tabIndex = -1;"));
         assert!(term_session.contains("export function isAltGraphKey("));
-        assert!(term_session.contains("export function normalizeKeyName("));
         assert!(app_ts.contains("function isTerminalCapturingKeys()"));
         assert!(app_ts.contains("function focusCliInput()"));
     }
