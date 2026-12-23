@@ -172,7 +172,7 @@ mod transfer_safety_tests {
     fn sync_failure_reports_partial_work_and_baseline_save_errors() {
         let dir = tempfile::tempdir().unwrap();
         let state = SyncState::default();
-        let saved = sync_apply_failure("transfer interrupted", state.save(&dir.path().join("state")));
+        let saved = sync_apply_failure("transfer interrupted", state.save(&dir.path().join("state"), &sshboss_test_support::UnlockedVault));
         assert!(saved.contains("transfer interrupted"));
         assert!(saved.contains("some file operations may have already completed"));
         assert!(!saved.contains("baseline save failed"));
@@ -180,7 +180,7 @@ mod transfer_safety_tests {
         // under a privileged test runner, without relying on chmod.
         let blocked = dir.path().join("blocked");
         std::fs::create_dir(&blocked).unwrap();
-        let failed = sync_apply_failure("Synchronization cancelled.", state.save(&blocked));
+        let failed = sync_apply_failure("Synchronization cancelled.", state.save(&blocked, &sshboss_test_support::UnlockedVault));
         assert!(failed.starts_with("Synchronization baseline save failed"), "{failed}");
         assert!(failed.contains("Synchronization cancelled."));
         assert!(failed.contains("Baseline error:"));
@@ -762,7 +762,7 @@ mod transfer_safety_tests {
         let cancel = AtomicBool::new(false);
         let progress = |_: u64, _: u64| {};
         let mut copied = 0u64;
-        let error = local_copy_recursive_with_flags(
+        let error = local_copy_recursive(
             &source, &target, ConflictPolicy::Ask, &flags, &cancel, &mut copied, 1, &progress,
         )
         .expect_err("a copy applied a filter it could not evaluate");
@@ -796,7 +796,7 @@ mod transfer_safety_tests {
         let cancel = AtomicBool::new(false);
         let progress = |_: u64, _: u64| {};
         let mut copied = 0u64;
-        let error = local_copy_recursive_with_flags(
+        let error = local_copy_recursive(
             &source, &target, ConflictPolicy::Ask, &flags, &cancel, &mut copied, 1, &progress,
         )
         .expect_err("a copy applied a filter it could not evaluate");
@@ -1045,9 +1045,9 @@ fn local_copy_attributes_follow_the_copied_name_and_not_skipped_files() {
     let progress = |_: u64, _: u64| {};
     let cancel = AtomicBool::new(false);
     let mut copied = 0;
-    local_copy_recursive_with_flags(&source, &target, ConflictPolicy::Skip, &flags, &cancel, &mut copied, 3, &progress).unwrap();
+    local_copy_recursive(&source, &target, ConflictPolicy::Skip, &flags, &cancel, &mut copied, 3, &progress).unwrap();
     assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o644);
-    local_copy_recursive_with_flags(&source, &target, ConflictPolicy::Rename, &flags, &cancel, &mut copied, 3, &progress).unwrap();
+    local_copy_recursive(&source, &target, ConflictPolicy::Rename, &flags, &cancel, &mut copied, 3, &progress).unwrap();
     assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o644);
     let renamed = root.path().join("target (1)");
     assert_eq!(std::fs::read(&renamed).unwrap(), b"new");

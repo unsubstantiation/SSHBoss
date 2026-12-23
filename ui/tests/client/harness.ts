@@ -113,7 +113,7 @@ const responses: JsonBody = {
     transfers: [
       { id: 1, type: 'Download', status: 'Running', source: '/r/a.txt', destination: '/l/a.txt',
         bytes_done: 5, bytes_total: 10, percent: 50, detail: '' },
-      { id: 2, type: 'Synchronize (both)', status: 'Failed', source: '/l', destination: '/r',
+      { id: 2, type: 'Synchronize (both)', status: 'Failed', retryable: true, source: '/l', destination: '/r',
         bytes_done: 0, bytes_total: 0, percent: 0, detail: 'boom', error: 'connection lost' }
     ],
     paused: false

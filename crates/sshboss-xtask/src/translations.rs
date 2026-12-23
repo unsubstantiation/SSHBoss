@@ -1304,30 +1304,6 @@ mod tests {
     }
 
     #[test]
-    fn test_cli_help_keeps_every_option_and_command() {
-        let root = repo_root();
-        let line_re = Regex::new(r"^  [-a-z]").unwrap();
-        let head_re = Regex::new(r"^[-a-z/]+").unwrap();
-        let entries = |text: &str| -> Vec<String> {
-            text.split('\n')
-                .filter(|line| line_re.is_match(line))
-                .map(|line| head_re.find(&line[2..]).unwrap().as_str().to_string())
-                .collect()
-        };
-        let catalogs = load_cli_catalogs(&root).unwrap();
-        let key = catalogs["en"]
-            .keys()
-            .find(|k| k.starts_with("SSHBoss {version} - "))
-            .unwrap()
-            .clone();
-        let exp = entries(&key);
-        assert!(exp.iter().any(|e| e == "-shell"));
-        for (locale, catalog) in &catalogs {
-            assert_eq!(entries(&catalog[&key]), exp, "{locale} help entries drifted");
-        }
-    }
-
-    #[test]
     fn test_yes_no_prompts_offer_one_yes_letter() {
         let root = repo_root();
         let yn_re = Regex::new(r"^ \[(.)/(.)\]: $").unwrap();

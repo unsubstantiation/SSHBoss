@@ -409,7 +409,7 @@ fn desktop_container_full_backup_restores_settings_and_preserves_device_recovery
     assert!(weak.upgrade().is_none());
     std::fs::remove_file(&blocker).unwrap();
     assert!(target.queue.clear_finished().is_empty());
-    assert_eq!(target.dispatch(import("independent backup password", backup, true)).status, 423);
+    assert_eq!(target.dispatch(import("independent backup password", backup)).status, 423);
     drop(target);
     let target = CommanderService::desktop_application(target_config.path().into(), Arc::new(NativeLocalFs::new()), Ok(target_app.path().into()));
     assert_ne!(target.dispatch(request("POST", "/api/vault/unlock", json!({"password":"source vault password"}))).status, 200);

@@ -16,7 +16,7 @@ use sshboss_proto::kdrive_input::{
     KDriveInputAction, KDriveInputOptions, KDriveInputTranslator,
 };
 use sshboss_proto::kdrive_wire::{Message, CLIENT_EVENT_SIZE};
-use sshboss_proto::x2go_transport::{viewer_message_extended, GuardedKDriveSession, KDriveReader, KDriveWriter};
+use sshboss_proto::x2go_transport::{viewer_message, GuardedKDriveSession, KDriveReader, KDriveWriter};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot, Notify};
 use tokio::task::JoinHandle;
@@ -676,7 +676,7 @@ where
                                 continue;
                             }
                         }
-                        match viewer_message_extended(message, allow_clipboard) {
+                        match viewer_message(message, allow_clipboard) {
                             Ok(Some(value)) => pending = Some(value),
                             Ok(None) => {},
                             Err(_) => { result = Err("Unsupported KDrive message."); break; }
