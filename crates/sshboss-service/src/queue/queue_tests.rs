@@ -916,10 +916,7 @@ mod transfer_safety_tests {
             "{error}"
         );
         assert!(error.contains("reconnect"), "{error}");
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64;
+        let now = sshboss_types::date::unix_now() as i64;
         let session = StatOnlySession {
             stat: Mutex::new(Ok(Some(remote_entry(now + 60, false)))),
         };

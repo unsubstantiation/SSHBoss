@@ -22,7 +22,7 @@ use tokio_rustls::TlsConnector;
 use zeroize::Zeroizing;
 
 use crate::listing::{
-    civil_from_days, format_utc_timestamp, parse_ftp_compact_utc, parse_list_output,
+    format_utc_timestamp, parse_ftp_compact_utc, parse_list_output,
     parse_mlsx_line,
 };
 use crate::proxy::{connect_tcp_maybe_proxied, ProxyConfig};
@@ -1104,16 +1104,7 @@ impl RemoteSession for FtpSession {
 
     async fn set_mtime(&self, remote_path: &str, mtime: i64) -> Result<(), ProtoError> {
         validate_ftp_arg(remote_path)?;
-        let ts = mtime.max(0);
-        let days = ts.div_euclid(86_400);
-        let rem = ts.rem_euclid(86_400);
-        let (y, m, d) = civil_from_days(days);
-        let stamp = format!(
-            "{y:04}{m:02}{d:02}{:02}{:02}{:02}",
-            rem / 3600,
-            (rem % 3600) / 60,
-            rem % 60
-        );
+        let stamp = sshboss_types::date::format_compact_utc(mtime.max(0));
         let mut inner = self.inner.lock().await;
         if inner.supports_mfmt {
             let rep = inner.command(&format!("MFMT {stamp} {remote_path}")).await?;

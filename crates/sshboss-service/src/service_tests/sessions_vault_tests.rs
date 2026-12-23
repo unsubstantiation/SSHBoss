@@ -1916,7 +1916,7 @@ async fn presets_encodings_xml_logs_and_openssh_proxy_import_round_trip() {
     .unwrap();
     let preview = svc.dispatch(ApiEnvelope {
         method: "GET".into(),
-        path: format!("/api/sessions/import?source=openssh&path={}", tabs::percent_encode_userinfo(&ssh_cfg_path.to_string_lossy())),
+        path: format!("/api/sessions/import?source=openssh&path={}", sshboss_crypto::encoding::rfc3986_encode(&ssh_cfg_path.to_string_lossy(), false)),
         body: json!({}),
     });
     assert_eq!(preview.status, 200, "{}", preview.payload);
@@ -1982,7 +1982,7 @@ async fn local_and_dual_local_navigation_editor_conflict_rename_overwrite_and_ba
     //    and `rename` (with `overwrite: true`) act in the listed folder.
     let list_no_tab = svc.dispatch(ApiEnvelope {
         method: "GET".into(),
-        path: format!("/api/local/list?path={}&tab=", tabs::percent_encode_userinfo(&left_sub.to_string_lossy())),
+        path: format!("/api/local/list?path={}&tab=", sshboss_crypto::encoding::rfc3986_encode(&left_sub.to_string_lossy(), false)),
         body: json!({}),
     });
     assert_eq!(list_no_tab.status, 200, "{}", list_no_tab.payload);
@@ -2026,19 +2026,19 @@ async fn local_and_dual_local_navigation_editor_conflict_rename_overwrite_and_ba
 
     assert_eq!(svc.dispatch(ApiEnvelope {
         method: "GET".into(),
-        path: format!("/api/local/list?path={}&tab={tab_id}", tabs::percent_encode_userinfo(&left_sub.to_string_lossy())),
+        path: format!("/api/local/list?path={}&tab={tab_id}", sshboss_crypto::encoding::rfc3986_encode(&left_sub.to_string_lossy(), false)),
         body: json!({}),
     }).status, 200);
     assert_eq!(svc.dispatch_async(ApiEnvelope {
         method: "GET".into(),
-        path: format!("/api/remote/list?path={}&tab={tab_id}", tabs::percent_encode_userinfo(&right_sub.to_string_lossy())),
+        path: format!("/api/remote/list?path={}&tab={tab_id}", sshboss_crypto::encoding::rfc3986_encode(&right_sub.to_string_lossy(), false)),
         body: json!({}),
     }).await.status, 200);
 
     let left_joined = format!("{}/dst.txt", left_sub.to_string_lossy());
     let left_edit = svc.dispatch(ApiEnvelope {
         method: "GET".into(),
-        path: format!("/api/local/edit?tab={tab_id}&path={}", tabs::percent_encode_userinfo(&left_joined)),
+        path: format!("/api/local/edit?tab={tab_id}&path={}", sshboss_crypto::encoding::rfc3986_encode(&left_joined, false)),
         body: json!({}),
     });
     assert_eq!(left_edit.status, 200, "{}", left_edit.payload);
@@ -2067,7 +2067,7 @@ async fn local_and_dual_local_navigation_editor_conflict_rename_overwrite_and_ba
     let right_joined = format!("{}/right.txt", right_sub.to_string_lossy());
     let right_edit = svc.dispatch_async(ApiEnvelope {
         method: "GET".into(),
-        path: format!("/api/remote/edit?tab={tab_id}&path={}", tabs::percent_encode_userinfo(&right_joined)),
+        path: format!("/api/remote/edit?tab={tab_id}&path={}", sshboss_crypto::encoding::rfc3986_encode(&right_joined, false)),
         body: json!({}),
     }).await;
     assert_eq!(right_edit.status, 200, "{}", right_edit.payload);
@@ -2084,7 +2084,7 @@ async fn local_and_dual_local_navigation_editor_conflict_rename_overwrite_and_ba
     // Outside-directory path must still be rejected.
     let outside = svc.dispatch(ApiEnvelope {
         method: "GET".into(),
-        path: format!("/api/local/edit?tab={tab_id}&path={}", tabs::percent_encode_userinfo(&right_joined)),
+        path: format!("/api/local/edit?tab={tab_id}&path={}", sshboss_crypto::encoding::rfc3986_encode(&right_joined, false)),
         body: json!({}),
     });
     assert_eq!(outside.status, 400);

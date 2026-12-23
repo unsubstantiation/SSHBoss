@@ -1,10 +1,11 @@
 //! Minimal pure-Rust D-Bus wire-protocol client and AT-SPI2 accessibility client.
 //!
 //! Replaces the `python3-pyatspi` dependency used by the Linux X11 desktop vault
-//! lifecycle and native GTK file-chooser smoke harness, with zero external crates
-//! beyond the Rust standard library.
+//! lifecycle and native GTK file-chooser smoke harness.
 
 use std::fmt;
+
+use sshboss_crypto::encoding::percent_decode_strict;
 
 /// AT-SPI2 `AtspiStateType` bit positions in `org.a11y.atspi.Accessible.GetState() -> au`.
 pub const STATE_FOCUSED: u32 = 12;
@@ -221,28 +222,8 @@ pub enum DbusUnixAddr {
 }
 
 fn percent_decode(input: &str) -> Result<Vec<u8>, String> {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            if i + 2 >= bytes.len() {
-                return Err(format!("truncated percent-escape in D-Bus address: {input}"));
-            }
-            let hi = (bytes[i + 1] as char)
-                .to_digit(16)
-                .ok_or_else(|| format!("invalid percent-escape in D-Bus address: {input}"))?;
-            let lo = (bytes[i + 2] as char)
-                .to_digit(16)
-                .ok_or_else(|| format!("invalid percent-escape in D-Bus address: {input}"))?;
-            out.push(((hi << 4) | lo) as u8);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    Ok(out)
+    percent_decode_strict(input)
+        .ok_or_else(|| format!("invalid percent-escape in D-Bus address: {input}"))
 }
 
 /// Parse the first `unix:` entry in a `;`-separated D-Bus address string.
@@ -281,11 +262,7 @@ pub fn parse_dbus_unix_address(address: &str) -> Result<DbusUnixAddr, String> {
 
 /// Encode a decimal UID string as lowercase ASCII hex for SASL `AUTH EXTERNAL`.
 pub fn sasl_external_hex(uid_decimal: &str) -> String {
-    let mut out = String::with_capacity(uid_decimal.len() * 2);
-    for &b in uid_decimal.as_bytes() {
-        out.push_str(&format!("{b:02x}"));
-    }
-    out
+    sshboss_crypto::digests::hex_encode(uid_decimal.as_bytes())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

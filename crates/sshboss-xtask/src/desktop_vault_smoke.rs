@@ -21,7 +21,7 @@ mod smoke_impl {
         enter_verified_path, focused_location_entry, location_diagnostics, select_existing_file,
         wait_for_location, ChooserNode,
     };
-    use crate::smoke_support::{create_temp_dir, run_checked_captured};
+    use crate::smoke_support::{create_temp_dir, run_checked_captured, vault_lock_held};
 
     fn prefix_chars(s: &str, max_chars: usize) -> &str {
         match s.char_indices().nth(max_chars) {
@@ -183,11 +183,6 @@ mod smoke_impl {
         })
     }
 
-    fn is_container_locked(lock_path: &Path) -> Result<bool, String> {
-        sshboss_platform::config_lock_held(lock_path)
-            .map_err(|e| format!("{}: {e}", lock_path.display()))
-    }
-
     struct LiveAtspiNode<'a> {
         client: &'a RefCell<AtspiClient>,
         obj: AtspiRef,
@@ -264,7 +259,7 @@ mod smoke_impl {
         }
         facts.push(format!(
             "vault locked: {:?}",
-            is_container_locked(&appdir.join("sshboss.dat.lock"))
+            vault_lock_held(&appdir.join("sshboss.dat.lock"))
         ));
         for query in ["getwindowpid", "getwindowname"] {
             let answer = Command::new("xdotool")
@@ -931,13 +926,13 @@ mod smoke_impl {
         thread::sleep(Duration::from_secs(5));
 
         let lock_path = appdir.join("sshboss.dat.lock");
-        if is_container_locked(&lock_path)? {
+        if vault_lock_held(&lock_path)? {
             return Err("Old password unlocked rekeyed vault".into());
         }
         run_checked("xdotool", &["type", "new vault password"])?;
         run_checked("xdotool", &["key", "Return"])?;
         wait_for(&mut client, &desktop, "new password unlock", 90, |_| {
-            is_container_locked(&lock_path).ok().filter(|&b| b).map(|_| ())
+            vault_lock_held(&lock_path).ok().filter(|&b| b).map(|_| ())
         })?;
         println!(
             "::notice title=Native password change::New password unlocks after restart; old password is rejected"

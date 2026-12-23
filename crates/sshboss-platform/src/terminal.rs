@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use sshboss_types::date;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::{AsyncStream, PlatformError};
@@ -612,8 +613,6 @@ pub fn apply_local_file_mtime(path: &Path, mtime: i64) {
     }
 }
 
-pub use sshboss_types::date::{civil_from_days, days_from_civil};
-
 /// Formats the nine `rwxr-xr-x` permission characters (setuid/setgid/sticky
 /// included) for a POSIX mode, without the leading file-type character.
 /// Shared by `ls -l` listings, XML logs and FTP/SFTP permission strings.
@@ -646,39 +645,6 @@ pub fn format_permissions_9(mode: u32) -> String {
     s
 }
 
-/// Converts a Unix epoch timestamp into local `(year, month 1..=12, day 1..=31, hour, min, sec)`.
-pub fn local_ymdhms(epoch_secs: i64) -> (i32, u32, u32, u32, u32, u32) {
-    #[cfg(unix)]
-    // SAFETY: `localtime_r` is thread-safe and writes into a stack `libc::tm`.
-    unsafe {
-        let t = epoch_secs as libc::time_t;
-        let mut tm: libc::tm = std::mem::zeroed();
-        if !libc::localtime_r(&t, &mut tm).is_null() {
-            return (
-                tm.tm_year + 1900,
-                (tm.tm_mon + 1).clamp(1, 12) as u32,
-                tm.tm_mday.clamp(1, 31) as u32,
-                tm.tm_hour.clamp(0, 23) as u32,
-                tm.tm_min.clamp(0, 59) as u32,
-                tm.tm_sec.clamp(0, 60) as u32,
-            );
-        }
-    }
-
-    let days = epoch_secs.div_euclid(86_400);
-    let sod = epoch_secs.rem_euclid(86_400) as u32;
-    let (y, m, d) = civil_from_days(days);
-    (y, m, d, sod / 3600, (sod % 3600) / 60, sod % 60)
-}
-
-/// Converts a Unix epoch timestamp into UTC `(year, month, day, hour, min, sec)`.
-pub fn utc_ymdhms(epoch_secs: i64) -> (i32, u32, u32, u32, u32, u32) {
-    let days = epoch_secs.div_euclid(86_400);
-    let sod = epoch_secs.rem_euclid(86_400) as u32;
-    let (y, m, d) = civil_from_days(days);
-    (y, m, d, sod / 3600, (sod % 3600) / 60, sod % 60)
-}
-
 /// Converts a Unix epoch timestamp into local `(year, month 1..=12, day 1..=31, hour, min, sec, wday 0=Sun..6=Sat)`.
 pub fn local_ymdhms_wday(epoch_secs: i64) -> (i32, u32, u32, u32, u32, u32, u32) {
     #[cfg(unix)]
@@ -699,11 +665,8 @@ pub fn local_ymdhms_wday(epoch_secs: i64) -> (i32, u32, u32, u32, u32, u32, u32)
         }
     }
 
-    let days = epoch_secs.div_euclid(86_400);
-    let sod = epoch_secs.rem_euclid(86_400) as u32;
-    let (y, m, d) = civil_from_days(days);
-    let wday = (days + 4).rem_euclid(7) as u32;
-    (y, m, d, sod / 3600, (sod % 3600) / 60, sod % 60, wday)
+    let (y, m, d, hh, mm, ss) = date::utc_ymdhms(epoch_secs);
+    (y, m, d, hh, mm, ss, date::utc_weekday(epoch_secs))
 }
 
 /// Converts local `(year, month 1-based, day 1-based, hour, min, sec)` — allowing out-of-range
@@ -743,7 +706,7 @@ pub fn mktime_local_ymdhms(
         y -= 1;
         m += 12;
     }
-    let days = days_from_civil(i32::try_from(y).ok()?, m as u32, 1)? + (day as i64 - 1);
+    let days = date::days_from_civil(i32::try_from(y).ok()?, m as u32, 1)? + (day as i64 - 1);
     days.checked_mul(86_400)?
         .checked_add(hour as i64 * 3_600)?
         .checked_add(min as i64 * 60)?

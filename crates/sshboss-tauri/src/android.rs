@@ -1305,7 +1305,7 @@ pub fn register_saf_tree(
 }
 
 fn urlencoding_decode(s: &str) -> String {
-    let decoded = sshboss_platform::percent_decode(s);
+    let decoded = sshboss_crypto::encoding::percent_decode(s);
     decoded
         .rsplit(['/', ':'])
         .find(|part| !part.is_empty())

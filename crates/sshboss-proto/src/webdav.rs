@@ -13,9 +13,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures_core::Stream;
-use sshboss_platform::percent_decode;
+use sshboss_crypto::encoding::percent_decode;
 use sshboss_types::{FileEntry, ProtocolScheme};
-use rand::{seq::SliceRandom, Rng};
+use rand::seq::SliceRandom;
 use reqwest::{Body, Client, Method, Proxy};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::sync::{mpsc, Mutex};
@@ -564,10 +564,8 @@ impl WebDavSession {
         // or its cancellation. Dropping an unconfirmed request is safe: the
         // token stays pending and every retry remains conditional.
         let _ = tokio::time::timeout(Duration::from_secs(2), self.retry_locked_upload_cleanup()).await;
-        let mut random = [0u8; 16];
-        rand::rng().fill_bytes(&mut random);
         let directory = remote_path.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
-        let stage = format!("{}/.sshboss-lock-{}", directory.trim_end_matches('/'), random.iter().map(|b| format!("{b:02x}")).collect::<String>());
+        let stage = format!("{}/.sshboss-lock-{}", directory.trim_end_matches('/'), sshboss_crypto::random::unique_hex(16));
         let method = Method::from_bytes(b"LOCK").map_err(|e| ProtoError::Transport(e.to_string()))?;
         let lock_body = r#"<?xml version="1.0" encoding="utf-8"?><D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockinfo>"#;
         let response = tokio::time::timeout(self.cfg.timeout.max(Duration::from_secs(1)),
@@ -1512,23 +1510,7 @@ impl RemoteSession for WebDavSession {
     }
 
     async fn set_mtime(&self, remote_path: &str, mtime: i64) -> Result<(), ProtoError> {
-        let days = mtime.div_euclid(86_400);
-        let rem = mtime.rem_euclid(86_400);
-        let (year, month, day) = crate::listing::civil_from_days(days);
-        let dow = match (days + 4).rem_euclid(7) {
-            0 => "Sun", 1 => "Mon", 2 => "Tue", 3 => "Wed",
-            4 => "Thu", 5 => "Fri", _ => "Sat",
-        };
-        let mon = match month {
-            1 => "Jan", 2 => "Feb", 3 => "Mar", 4 => "Apr", 5 => "May", 6 => "Jun",
-            7 => "Jul", 8 => "Aug", 9 => "Sep", 10 => "Oct", 11 => "Nov", _ => "Dec",
-        };
-        let http_date = format!(
-            "{dow}, {day:02} {mon} {year:04} {:02}:{:02}:{:02} GMT",
-            rem / 3600,
-            (rem % 3600) / 60,
-            rem % 60
-        );
+        let http_date = sshboss_types::date::format_http_date(mtime);
         let body = format!(
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
              <d:propertyupdate xmlns:d=\"DAV:\" xmlns:lp1=\"http://apache.org/dav/props/\">\

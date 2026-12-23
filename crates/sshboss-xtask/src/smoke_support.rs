@@ -5,29 +5,29 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 /// Creates a uniquely named directory below `RUNNER_TEMP` (or the system temp
-/// directory), named `{prefix}-{pid}-{nanos}-{seq}`.
+/// directory), named `{prefix}-{random}`.
 pub(crate) fn create_temp_dir(prefix: &str) -> Result<PathBuf, String> {
     let base = std::env::var_os("RUNNER_TEMP")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    let pid = std::process::id();
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    for seq in 0..1000u32 {
-        let dir = base.join(format!("{prefix}-{pid}-{nanos}-{seq}"));
-        match fs::create_dir(&dir) {
-            Ok(()) => return Ok(dir),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(format!("create temp dir {}: {e}", dir.display())),
-        }
-    }
-    Err(format!("could not allocate temp dir for {prefix}"))
+    create_unique_dir(&base, prefix)
+}
+
+/// Creates a uniquely named directory `{prefix}-{random}` below `base`.
+pub(crate) fn create_unique_dir(base: &Path, prefix: &str) -> Result<PathBuf, String> {
+    let dir = base.join(format!("{prefix}-{}", sshboss_crypto::random::unique_hex(8)));
+    fs::create_dir(&dir).map_err(|e| format!("create temp dir {}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+/// Whether another process holds the vault lock at `lock_path`.
+pub(crate) fn vault_lock_held(lock_path: &Path) -> Result<bool, String> {
+    sshboss_platform::config_lock_held(lock_path)
+        .map_err(|e| format!("{}: {e}", lock_path.display()))
 }
 
 /// A directory that is removed when the guard goes out of scope.

@@ -6,13 +6,13 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use sshboss_crypto::digests::sha256_hex;
+use sshboss_crypto::random::unique_hex;
 use sshboss_engine::filemask::{join_remote_path, FileMask};
 use sshboss_platform::gui_os::{format_listing_date, stat_extended, ExtendedLocalStat};
 use sshboss_platform::terminal::apply_local_permissions;
 use sshboss_platform::{create_private_dir, write_private_file_atomic, LocalFs};
 use sshboss_proto::{RemoteSession, TransferRequest};
 use sshboss_types::FileEntry;
-use rand::Rng;
 use serde_json::{json, Value};
 
 use crate::queue::remove_path_any;
@@ -293,12 +293,7 @@ pub fn write_local_text_file_encoded(
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let mut rnd = [0u8; 8];
-    rand::rng().fill_bytes(&mut rnd);
-    let tmp = parent.join(format!(
-        ".sshboss-edit-{}",
-        rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()
-    ));
+    let tmp = parent.join(format!(".sshboss-edit-{}", unique_hex(8)));
 
     let write_res = (|| -> Result<(), String> {
         let mut f = std::fs::OpenOptions::new()
@@ -1403,10 +1398,7 @@ pub fn record_shell_upload_manifest(
     config_root: &Path,
     paths: &[PathBuf],
 ) -> Result<Value, String> {
-    let mut rnd = [0u8; 8];
-    rand::rng().fill_bytes(&mut rnd);
-    let id = rnd.iter().map(|b| format!("{b:02x}")).collect::<String>();
-    record_shell_upload_manifest_with_id(config_root, paths, &id)
+    record_shell_upload_manifest_with_id(config_root, paths, &unique_hex(8))
 }
 
 /// Idempotent publication for one Android staged file. Its random staging path
@@ -1456,10 +1448,7 @@ fn record_shell_upload_manifest_with_id(config_root: &Path, paths: &[PathBuf], i
 
     let manifests_dir = config_root.join("shell-manifests");
     create_private_dir(&manifests_dir).map_err(|e| e.to_string())?;
-    let created = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let created = sshboss_types::date::unix_now();
     let doc = json!({
         "id": id,
         "created": created,
@@ -1538,10 +1527,7 @@ pub fn take_shell_manifest(config_root: &Path, id: &str) -> Result<Value, String
     // Rename before reading so an interruption never leaves a published
     // manifest that could be consumed a second time. A crash can leave a
     // hidden claim that requires manual recovery.
-    let mut rnd = [0u8; 16];
-    rand::rng().fill_bytes(&mut rnd);
-    let suffix = rnd.iter().map(|b| format!("{b:02x}")).collect::<String>();
-    let claimed = path.with_file_name(format!(".claim-{safe_id}-{suffix}"));
+    let claimed = path.with_file_name(format!(".claim-{safe_id}-{}", unique_hex(16)));
     std::fs::rename(&path, &claimed)
         .map_err(|_| format!("Pending shell upload '{safe_id}' is no longer available."))?;
     let val = match read_shell_manifest_file(&claimed) {

@@ -7,6 +7,7 @@
 //! - OpenVMS Multinet / UCX listings (case-insensitive `;version` stripping,
 //!   `.DIR` directory detection, and 4-class `(RWED,RWED,RE,RE)` permissions)
 
+use sshboss_types::date::{days_from_civil, unix_now, utc_ymdhms};
 use sshboss_types::FileEntry;
 
 pub const S_IFMT: u32 = 0o170000;
@@ -76,8 +77,6 @@ impl ParsedListingEntry {
     }
 }
 
-pub use sshboss_types::date::{civil_from_days, days_from_civil};
-
 /// Unix seconds of a UTC time in 1970..=9999.
 pub fn utc_ymdhms_to_unix(
     year: i32,
@@ -99,12 +98,7 @@ pub fn format_utc_timestamp(ts: i64) -> String {
     if ts <= 0 {
         return String::new();
     }
-    let days = ts.div_euclid(86_400);
-    let rem = ts.rem_euclid(86_400);
-    let (year, month, day) = civil_from_days(days);
-    let hour = rem / 3600;
-    let minute = (rem % 3600) / 60;
-    let second = rem % 60;
+    let (year, month, day, hour, minute, second) = utc_ymdhms(ts);
     format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}")
 }
 
@@ -281,15 +275,6 @@ pub fn parse_full_time_columns(date_text: &str, time_text: &str, offset_text: &s
     Some(base - sign * (off_h * 3600 + off_m * 60))
 }
 
-fn current_utc_year_month() -> (i32, u32) {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(1_760_000_000);
-    let (year, month, _) = civil_from_days(secs.div_euclid(86_400));
-    (year, month)
-}
-
 fn parse_traditional_ls_date(mon_str: &str, day_str: &str, year_or_time: &str) -> Option<i64> {
     let month = month_index_ascii(mon_str)?;
     if !all_digits(day_str) {
@@ -303,7 +288,7 @@ fn parse_traditional_ls_date(mon_str: &str, day_str: &str, year_or_time: &str) -
         }
         let hour: u32 = h_s.parse().ok()?;
         let minute: u32 = m_s.parse().ok()?;
-        let (cur_year, cur_month) = current_utc_year_month();
+        let (cur_year, cur_month, ..) = utc_ymdhms(unix_now() as i64);
         let year = if month > cur_month + 1 {
             cur_year - 1
         } else {

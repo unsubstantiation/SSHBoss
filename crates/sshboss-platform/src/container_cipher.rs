@@ -10,7 +10,6 @@
 //! key derivation. A copy of a bound container cannot be attacked by guessing
 //! its password anywhere else.
 
-use rand::TryRng;
 use sshboss_crypto::kdf_aead::{aes256gcm_open, aes256gcm_seal, argon2id_key_32};
 use zeroize::Zeroizing;
 
@@ -42,9 +41,7 @@ fn error(message: &str) -> PlatformError {
 }
 
 fn fill_random(bytes: &mut [u8]) -> Result<(), PlatformError> {
-    rand::rngs::SysRng
-        .try_fill_bytes(bytes)
-        .map_err(|e| error(&format!("Secure randomness unavailable: {e}")))
+    sshboss_crypto::random::fill_secure(bytes).map_err(|e| error(&e.to_string()))
 }
 
 fn derive_key(password: &str, salt: &[u8], device_secret: &[u8]) -> Result<Zeroizing<[u8; 32]>, PlatformError> {

@@ -6,7 +6,6 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use sshboss_crypto::SessionMasterKey;
 use sshboss_platform::VaultMaterialImport;
 use sshboss_platform::container_file::{ContainerFile, UnlockedContainer};
-use rand::TryRng;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -99,9 +98,7 @@ const CLEANUP_CATEGORIES: &[(&str, &str)] = &[
 impl Document {
     fn fresh() -> Result<Self, String> {
         let mut key = Zeroizing::new([0u8; 32]);
-        rand::rngs::SysRng
-            .try_fill_bytes(&mut *key)
-            .map_err(|error| format!("Secure randomness unavailable: {error}"))?;
+        sshboss_crypto::random::fill_secure(&mut *key).map_err(|error| error.to_string())?;
         Ok(Self { version: 1, session_key_b64: BASE64.encode(&*key), sessions_ini: String::new(), keys: Vec::new(), tls: Vec::new(), public_keys: Vec::new(), protected: BTreeMap::new() })
     }
 

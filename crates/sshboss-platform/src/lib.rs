@@ -11,8 +11,8 @@ use std::time::UNIX_EPOCH;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
+use sshboss_crypto::encoding::percent_decode;
 use sshboss_types::{FileEntry, LocalRootEntry};
-use rand::TryRng;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
@@ -563,31 +563,6 @@ fn saf_rename(
     }
     bridge.rename_uri(from, to)?;
     Ok(())
-}
-
-/// Decodes `%XX` escapes in place, leaving bytes that are not a complete escape
-/// untouched. This is the workspace's one percent-decoder: WebDAV paths, PuTTY
-/// import names, service query strings and SAF document ids all decode through
-/// it so a malformed escape cannot behave differently per caller.
-pub fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'%' && index + 2 < bytes.len() {
-            if let (Some(high), Some(low)) = (
-                (bytes[index + 1] as char).to_digit(16),
-                (bytes[index + 2] as char).to_digit(16),
-            ) {
-                out.push(((high << 4) | low) as u8);
-                index += 3;
-                continue;
-            }
-        }
-        out.push(bytes[index]);
-        index += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn resolve_os_path(path: &str) -> PathBuf {
@@ -1174,11 +1149,6 @@ pub fn default_config_dir() -> PathBuf {
     sys::default_config_dir()
 }
 
-/// Alias used by `CommanderService` for the active per-user config directory.
-pub fn config_dir() -> PathBuf {
-    default_config_dir()
-}
-
 /// Whether a process identifier is still live; used to reap private per-process
 /// key material left behind by an unclean shutdown.
 pub fn process_is_running(pid: u32) -> bool {
@@ -1490,15 +1460,9 @@ impl SingleInstanceServer {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
         let addr = listener.local_addr()?;
         let mut raw_token = Zeroizing::new([0u8; 32]);
-        rand::rngs::SysRng
-            .try_fill_bytes(&mut *raw_token)
-            .map_err(|error| PlatformError::SecretVault(format!("Secure randomness unavailable: {error}")))?;
-        let token_hex = Zeroizing::new(
-            raw_token
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>(),
-        );
+        sshboss_crypto::random::fill_secure(&mut *raw_token)
+            .map_err(|error| PlatformError::SecretVault(error.to_string()))?;
+        let token_hex = Zeroizing::new(sshboss_crypto::digests::hex_encode(&*raw_token));
         let endpoint_file = config_dir.join(INSTANCE_IPC_FILE);
         let record = Zeroizing::new(format!("{addr} {}\n", token_hex.as_str()));
         write_private_file_atomic(&endpoint_file, record.as_bytes())?;

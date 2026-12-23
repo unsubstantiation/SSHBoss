@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::UNIX_EPOCH;
 
-use crate::terminal::local_ymdhms;
+use sshboss_types::date::{unix_now, MONTHS};
+
+use crate::terminal::local_ymdhms_wday;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 use crate::write_owner_only_file_atomic;
 use crate::{sys, PlatformError};
@@ -67,16 +69,10 @@ pub struct ExtendedLocalStat {
 
 /// Formats a Unix epoch timestamp into a short Commander listing date (`"Oct 28 01:45"` or `"Oct 28  2025"`).
 pub fn format_listing_date(epoch_secs: i64) -> String {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let (year, month, day, hour, min, _sec) = local_ymdhms(epoch_secs);
+    let (year, month, day, hour, min, ..) = local_ymdhms_wday(epoch_secs);
     let mon = MONTHS[(month.clamp(1, 12) - 1) as usize];
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(epoch_secs);
-    let (now_year, _, _, _, _, _) = local_ymdhms(now_secs);
+    let now_secs = unix_now() as i64;
+    let (now_year, ..) = local_ymdhms_wday(now_secs);
     if (now_secs - epoch_secs).abs() < 15_552_000 && year == now_year {
         format!("{mon} {day:2} {hour:02}:{min:02}")
     } else {

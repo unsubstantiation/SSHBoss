@@ -7,9 +7,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, Weak};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use sshboss_proto::ssh::SshConnection;
+use sshboss_types::date::unix_now_ms;
 use sshboss_types::{
     MonitorCpu, MonitorCpuCore, MonitorCpuThread, MonitorCustomMetric, MonitorCustomReading,
     MonitorDisk, MonitorGpu, MonitorMemory,
@@ -18,7 +19,6 @@ use sshboss_types::{
 };
 #[cfg(test)]
 use sshboss_types::MonitorMetricDisplay;
-use rand::RngExt;
 use serde_json::Value;
 
 pub const MAX_HOSTS: usize = 32;
@@ -100,15 +100,6 @@ pub fn validate_settings(doc: MonitorSettingsDocument) -> Result<MonitorSettings
     sshboss_engine::monitor_settings::validate_settings(doc)
 }
 
-pub fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
-}
-
-fn probe_nonce() -> String {
-    let mut rng = rand::rng();
-    format!("{:016x}{:016x}", rng.random::<u64>(), rng.random::<u64>())
-}
-
 pub fn build_probe_command(customs: &[MonitorCustomMetric], nonce: &str) -> String {
     let mut script = String::from(PROBE_COMMAND);
     for (idx, metric) in customs.iter().take(MAX_CUSTOM_METRICS).enumerate() {
@@ -135,7 +126,7 @@ pub async fn test_custom_metric(
     let mut validated = validate_settings(doc)?;
     let metric = validated.hosts.remove("test").ok_or("Missing custom metric")?.custom_metrics.remove(0);
     let customs = [metric];
-    let nonce = probe_nonce();
+    let nonce = sshboss_crypto::random::unique_hex(16);
     let output = ssh.exec_command_bounded(&build_probe_command(&customs, &nonce), timeout, MAX_OUTPUT_BYTES)
         .await.map_err(|error| format!("Custom metric test failed: {error}"))?;
     if output.exit_code != Some(0) { return Err("The custom metric test probe failed.".into()); }
@@ -227,7 +218,7 @@ impl Monitors {
 
     pub async fn sample(&self, request: MonitorRequest<'_>) -> MonitorSample {
         let start = Instant::now();
-        let sampled_at = now_ms();
+        let sampled_at = unix_now_ms();
         let mut sample = MonitorSample {
             tab: request.tab,
             key: request.key.to_string(),
@@ -254,14 +245,14 @@ impl Monitors {
             };
             if !request.connected { record_failure(&mut state, &mut sample, request.outage_threshold, sampled_at); }
             populate_sample_history_and_stale(&state, &mut sample);
-            sample.sampled_at = now_ms();
+            sample.sampled_at = unix_now_ms();
             return sample;
         };
         if !state.connection.as_ref().and_then(Weak::upgrade).is_some_and(|old| Arc::ptr_eq(&old, &ssh)) {
             reset_rates(&mut state);
             state.connection = Some(Arc::downgrade(&ssh));
         }
-        let nonce = probe_nonce();
+        let nonce = sshboss_crypto::random::unique_hex(16);
         let command = build_probe_command(request.custom_metrics, &nonce);
         match ssh.exec_command_bounded(&command, request.timeout, MAX_OUTPUT_BYTES).await {
             Ok(output) if output.exit_code == Some(0) => {
@@ -465,7 +456,7 @@ fn split_custom_sections<'a>(output: &'a str, nonce: &str, customs: &[MonitorCus
 
 #[cfg(test)]
 fn parse_snapshot(output: &str, state: &mut MonitorState) -> Result<MonitorSnapshot, String> {
-    parse_snapshot_with_customs(output, state, &[], "", now_ms())
+    parse_snapshot_with_customs(output, state, &[], "", unix_now_ms())
 }
 
 fn parse_snapshot_with_customs(output: &str, state: &mut MonitorState, customs: &[MonitorCustomMetric], nonce: &str, sampled_at: u64) -> Result<MonitorSnapshot, String> {

@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use sshboss_crypto::digests::DigestAlgorithm;
+use sshboss_crypto::digests::{compute_digest, hex_encode, DigestAlgorithm};
 use sshboss_platform::AsyncStream;
 use sshboss_proto::gssapi::ensure_gssapi_available;
 use sshboss_proto::proxy::{ProxyConfig, ProxyKind};
@@ -310,7 +310,7 @@ async fn sftp_full_lifecycle_auth_modes_and_extensions_succeed() {
         .unwrap()
         .expect("server supports check-file-name");
     assert_eq!(used_alg, "sha-256");
-    let local_hex = sshboss_crypto::digests::compute_digest_hex(DigestAlgorithm::Sha256, full_expected);
+    let local_hex = sshboss_crypto::digests::sha256_hex(full_expected);
     assert_eq!(srv_hex, local_hex);
     assert_eq!(
         sftp.checksum("sha256", "/home/tester/docs/copied.txt")
@@ -463,7 +463,7 @@ async fn scp_engine_jump_tunnel_and_proxy_dialers_work_end_to_end() {
         scp.checksum("sha256", "/home/tester/scpdir/moved.txt")
             .await
             .unwrap(),
-        sshboss_crypto::digests::compute_digest_hex(DigestAlgorithm::Sha256, payload)
+        sshboss_crypto::digests::sha256_hex(payload)
     );
     scp.remove_file("/home/tester/scpdir/hello.txt").await.unwrap();
     scp.remove_file("/home/tester/scpdir/moved.txt").await.unwrap();
@@ -756,7 +756,7 @@ async fn test_checksum_uses_native_check_file_name_extension() {
         .unwrap()
         .expect("the mock advertises check-file-name");
     assert_eq!(used_alg, "sha-256");
-    let local_hex = sshboss_crypto::digests::compute_digest_hex(DigestAlgorithm::Sha256, &payload);
+    let local_hex = sshboss_crypto::digests::sha256_hex(&payload);
     assert_eq!(hex, local_hex);
 
     // The general entry point prefers the extension as well.
@@ -815,10 +815,10 @@ async fn test_checksum_fallback_supports_all_documented_algorithms() {
                 .is_none(),
             "the mock refuses check-file-name for {algorithm}"
         );
-        let expected = sshboss_crypto::digests::compute_digest_hex(
+        let expected = hex_encode(&compute_digest(
             DigestAlgorithm::parse(algorithm).expect("documented algorithm parses"),
             &payload,
-        );
+        ));
         assert_eq!(
             sftp.checksum(algorithm, "/home/tester/fallback-checksum.bin").await.unwrap(),
             expected,
@@ -871,7 +871,7 @@ async fn test_cp_uses_native_copy_data_when_the_server_advertises_it() {
         .unwrap();
     assert_eq!(copied, payload);
 
-    let source_hex = sshboss_crypto::digests::compute_digest_hex(DigestAlgorithm::Sha256, &payload);
+    let source_hex = sshboss_crypto::digests::sha256_hex(&payload);
     assert_eq!(
         sftp.checksum("sha256", "/home/tester/copy-dest.bin").await.unwrap(),
         source_hex

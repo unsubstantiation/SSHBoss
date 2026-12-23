@@ -2,7 +2,7 @@
 
 use std::io::{Read, Write};
 
-use rand::Rng;
+use sshboss_crypto::random::unique_hex;
 use sshboss_engine::transfer::{download_directory_recursive, upload_directory_recursive};
 use sshboss_platform::gui_os::create_local_symlink_path;
 use sshboss_platform::{saf_document_too_large, MAX_SAF_DOCUMENT_BYTES};
@@ -149,12 +149,7 @@ fn unique_local_target(target: &Path) -> PathBuf {
             return candidate;
         }
     }
-    let mut rnd = [0u8; 4];
-    rand::rng().fill_bytes(&mut rnd);
-    parent.join(format!(
-        "{stem}-{}{ext}",
-        rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()
-    ))
+    parent.join(format!("{stem}-{}{ext}", unique_hex(4)))
 }
 
 pub fn remove_path_any(path: &Path) -> Result<(), String> {
@@ -381,10 +376,8 @@ pub(super) fn local_copy_recursive(
             apply_local_permissions(&copied_target, mode);
         }
         if !flags.preserve_time {
-            if let Ok(now_secs) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
-                let now = now_secs.as_secs() as i64;
-                apply_local_file_times(&copied_target, now, now);
-            }
+            let now = sshboss_types::date::unix_now() as i64;
+            apply_local_file_times(&copied_target, now, now);
         }
     }
     if let Some(kb) = flags.speed_kbytes_per_sec.filter(|&s| s > 0) {
@@ -441,9 +434,7 @@ fn local_copy_leaf(
                     // relative link targets retain their intended spelling.
                     let parent = target.parent().unwrap_or_else(|| Path::new("."));
                     for _ in 0..8 {
-                        let mut random = [0u8; 16];
-                        rand::rng().fill_bytes(&mut random);
-                        let stage = parent.join(format!(".sshboss-link-{}", sshboss_crypto::digests::hex_encode(&random)));
+                        let stage = parent.join(format!(".sshboss-link-{}", unique_hex(16)));
                         match create_local_symlink_path(&link_dest, &stage) {
                             Ok(()) => {
                                 if cancel.load(Ordering::SeqCst) {
@@ -498,13 +489,7 @@ fn local_copy_leaf(
 
     let parent = target.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    let mut rnd = [0u8; 8];
-    rand::rng().fill_bytes(&mut rnd);
-    let tmp_name = format!(
-        ".sshboss-part-{}",
-        rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()
-    );
-    let tmp_path = parent.join(tmp_name);
+    let tmp_path = parent.join(format!(".sshboss-part-{}", unique_hex(8)));
 
     let mut created_tmp = false;
     let copy_res = (|| -> Result<(), String> {
@@ -611,9 +596,7 @@ fn unique_fs_target(fs: &dyn LocalFs, target: &str) -> String {
             return candidate;
         }
     }
-    let mut rnd = [0u8; 4];
-    rand::rng().fill_bytes(&mut rnd);
-    join_fs_child(&parent, &format!("{stem}-{}{ext}", rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()))
+    join_fs_child(&parent, &format!("{stem}-{}{ext}", unique_hex(4)))
 }
 
 /// The `compute_local_size` walk over `LocalFs`: stats only, so the bridge
@@ -1027,12 +1010,7 @@ pub(super) async fn execute_remote_to_remote(
         }
     }
 
-    let mut rnd = [0u8; 8];
-    rand::rng().fill_bytes(&mut rnd);
-    let stage_dir = staging_root.join(format!(
-        "r2r-{}",
-        rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()
-    ));
+    let stage_dir = staging_root.join(format!("r2r-{}", unique_hex(8)));
     std::fs::create_dir_all(&stage_dir).map_err(|e| e.to_string())?;
 
     let mut logger = SessionLogger::open(None, 0, false, None, None, false, "").unwrap();

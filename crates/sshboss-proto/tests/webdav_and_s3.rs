@@ -21,7 +21,8 @@ use axum::extract::State;
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
-use sshboss_crypto::digests::{compute_digest_hex, DigestAlgorithm};
+use sshboss_crypto::digests::sha256_hex;
+use sshboss_crypto::encoding::percent_decode;
 use sshboss_proto::s3::{ConditionalCleanup, MultipartResumeStore, S3ConnectConfig, S3Session};
 use sshboss_proto::tls::{TlsSettings, TlsVersion};
 use sshboss_proto::webdav::{DavEtagPrecondition, WebDavConnectConfig, WebDavSession};
@@ -667,27 +668,6 @@ impl MockS3State {
     }
 }
 
-fn percent_decode_str(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(h), Some(l)) = (
-                (bytes[i + 1] as char).to_digit(16),
-                (bytes[i + 2] as char).to_digit(16),
-            ) {
-                out.push(((h << 4) | l) as u8);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 fn parse_query_map(query: Option<&str>) -> HashMap<String, String> {
     let mut map = HashMap::new();
     let Some(q) = query else {
@@ -696,10 +676,10 @@ fn parse_query_map(query: Option<&str>) -> HashMap<String, String> {
     for pair in q.split('&').filter(|s| !s.is_empty()) {
         match pair.split_once('=') {
             Some((k, v)) => {
-                map.insert(percent_decode_str(k), percent_decode_str(v));
+                map.insert(percent_decode(k), percent_decode(v));
             }
             None => {
-                map.insert(percent_decode_str(pair), String::new());
+                map.insert(percent_decode(pair), String::new());
             }
         }
     }
@@ -723,7 +703,7 @@ async fn handle_mock_s3(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     if !auth_hdr.starts_with("AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/")
-        || content_sha != compute_digest_hex(DigestAlgorithm::Sha256, &body)
+        || content_sha != sha256_hex(&body)
     {
         let err_xml = "<Error><Code>SignatureDoesNotMatch</Code>\
             <Message>Invalid SigV4 header or payload hash</Message></Error>";
@@ -734,7 +714,7 @@ async fn handle_mock_s3(
         state.lock().await.mutation_requests.fetch_add(1, Ordering::SeqCst);
     }
     let qmap = parse_query_map(uri.query());
-    let decoded_path = percent_decode_str(uri.path());
+    let decoded_path = percent_decode(uri.path());
     let path = decoded_path.trim_start_matches('/');
     if path.is_empty() && method == Method::GET {
         let guard = state.lock().await;
@@ -907,7 +887,7 @@ async fn handle_mock_s3(
                 .get("x-amz-copy-source")
                 .and_then(|v| v.to_str().ok())
             {
-                let decoded_copy = percent_decode_str(copy_src);
+                let decoded_copy = percent_decode(copy_src);
                 let clean = decoded_copy.trim_start_matches('/');
                 let (sb, sk) = clean.split_once('/').unwrap_or(("", ""));
                 let Some(mut src_bytes) = guard
@@ -1026,7 +1006,7 @@ async fn handle_mock_s3(
             let data = if let Some(copy_src) =
                 headers.get("x-amz-copy-source").and_then(|v| v.to_str().ok())
             {
-                let decoded_copy = percent_decode_str(copy_src);
+                let decoded_copy = percent_decode(copy_src);
                 let clean = decoded_copy.trim_start_matches('/');
                 let (sb, sk) = clean.split_once('/').unwrap_or(("", ""));
                 let Some(src_bytes) = guard
@@ -2176,7 +2156,7 @@ async fn s3_vault_cleanup_skips_live_owner_and_recovers_abandoned_upload() {
     let owner = sshboss_platform::create_private_file(&path).unwrap();
     owner.lock().unwrap();
     let identity = format!("true\0localhost\0{port}\0us-east-1\0true\0AKIAIOSFODNN7EXAMPLE");
-    let endpoint = compute_digest_hex(DigestAlgorithm::Sha256, identity.as_bytes());
+    let endpoint = sha256_hex(identity.as_bytes());
     let record = serde_json::json!({"endpoint": endpoint, "bucket":"alpha-bucket", "key":"private-key", "upload_id":"abandoned-id"});
     vault.records.lock().unwrap().insert(domain.clone(), serde_json::to_vec(&record).unwrap());
     state.lock().await.multiparts.insert("abandoned-id".into(), BTreeMap::new());

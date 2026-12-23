@@ -1,12 +1,12 @@
 //! Local pane operations, drag-and-drop staging, presets, XML logs, external editor, cleanup, and transfer queue controls.
 
+use sshboss_crypto::random::unique_hex;
+
 use super::*;
 use super::recursive_touch::{MAX_TOUCH_DEPTH, MAX_TOUCH_ITEMS};
 
 fn external_edit_id() -> String {
-    let mut bytes = [0u8; 16];
-    rand::Rng::fill_bytes(&mut rand::rng(), &mut bytes);
-    format!("ext-{}", bytes.iter().map(|b| format!("{b:02x}")).collect::<String>())
+    format!("ext-{}", unique_hex(16))
 }
 
 fn read_external_stage(path: &Path) -> Result<Vec<u8>, String> {
@@ -149,9 +149,7 @@ impl CommanderService {
             return ApiReply { status: 400, payload: json!({"success": false, "conflict": true, "error": format!("An item already exists at {dst}.")}) };
         }
         let original = destinations[0];
-        let mut random = [0u8; 16];
-        rand::Rng::fill_bytes(&mut rand::rng(), &mut random);
-        let parked_name = format!(".sshboss-replace-{}", sshboss_crypto::digests::hex_encode(&random));
+        let parked_name = format!(".sshboss-replace-{}", unique_hex(16));
         if entries.iter().any(|entry| entry.name == parked_name) {
             return api_error(400, "Cannot reserve a temporary name in the granted folder; try again.");
         }
@@ -215,12 +213,10 @@ impl CommanderService {
     pub(crate) fn parked_replacement_path(to: &Path) -> Option<PathBuf> {
         let name = to.file_name()?.to_string_lossy().to_string();
         for attempt in 0..8u8 {
-            let mut rnd = [0u8; 8];
-            rand::Rng::fill_bytes(&mut rand::rng(), &mut rnd);
             let candidate = to.with_file_name(format!(
                 ".{name}.sshboss-replace-{}-{attempt}-{}",
                 std::process::id(),
-                sshboss_crypto::digests::hex_encode(&rnd),
+                unique_hex(8),
             ));
             if std::fs::symlink_metadata(&candidate).is_err() {
                 return Some(candidate);
@@ -2656,9 +2652,7 @@ impl CommanderService {
         let root = self.config_root().join("drop-staging");
         sshboss_platform::create_private_dir(&root)
             .map_err(|error| format!("Cannot stage the dropped file: {error}"))?;
-        let mut rnd = [0u8; 16];
-        rand::Rng::fill_bytes(&mut rand::rng(), &mut rnd);
-        let batch = root.join(format!("drop-{}", sshboss_crypto::digests::hex_encode(&rnd)));
+        let batch = root.join(format!("drop-{}", unique_hex(16)));
         sshboss_platform::create_private_dir(&batch)
             .map_err(|error| format!("Cannot stage the dropped file: {error}"))?;
         Ok(batch)

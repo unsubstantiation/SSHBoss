@@ -11,17 +11,14 @@ use ed25519_dalek::SigningKey as Ed25519SigningKey;
 use hmac::{Hmac, Mac};
 use md5::Md5;
 use num_bigint::BigUint;
-use rand::TryRng;
 use sha1::{Digest as _, Sha1};
-use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::digests::hex_decode;
+use crate::digests::{hex_decode, hmac_sha256};
 
 type HmacSha1 = Hmac<Sha1>;
-type HmacSha256 = Hmac<Sha256>;
 
 const MAX_KEY_FILE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_FIELD_BYTES: usize = 1024 * 1024;
@@ -447,9 +444,7 @@ pub fn decrypt_and_verify_ppk(
             // PPK v3 uses a zero-length MAC key when unencrypted.
             &[]
         };
-        let mut mac = <HmacSha256 as hmac::KeyInit>::new_from_slice(mac_key).expect("HMAC key");
-        mac.update(&mac_data);
-        let actual: [u8; 32] = mac.finalize().into_bytes().into();
+        let actual = hmac_sha256(mac_key, &[&mac_data]);
         bool::from(actual.ct_eq(ppk.mac.as_slice()))
     };
 
@@ -813,9 +808,7 @@ pub fn ppk_to_openssh_pem(
     let block_size = if encrypt_pw.is_some() { 16usize } else { 8usize };
 
     let mut check_bytes = [0u8; 4];
-    rand::rngs::SysRng
-        .try_fill_bytes(&mut check_bytes)
-        .map_err(|_| PpkError::RandomnessUnavailable)?;
+    crate::random::fill_secure(&mut check_bytes).map_err(|_| PpkError::RandomnessUnavailable)?;
     let check_int = u32::from_be_bytes(check_bytes);
     let mut priv_section = Zeroizing::new(Vec::with_capacity(inner_payload.len() + 24));
     put_u32(&mut priv_section, check_int);
@@ -829,9 +822,7 @@ pub fn ppk_to_openssh_pem(
 
     let (cipher_name, kdf_name, kdf_opts) = if let Some(pw) = encrypt_pw {
         let mut salt = [0u8; 16];
-        rand::rngs::SysRng
-            .try_fill_bytes(&mut salt)
-            .map_err(|_| PpkError::RandomnessUnavailable)?;
+        crate::random::fill_secure(&mut salt).map_err(|_| PpkError::RandomnessUnavailable)?;
         let mut key_iv = Zeroizing::new([0u8; 48]);
         bcrypt_pbkdf::bcrypt_pbkdf(pw.as_bytes(), &salt, BCRYPT_ROUNDS, &mut *key_iv)
             .map_err(|_| PpkError::InvalidFormat("OpenSSH bcrypt-pbkdf failed".to_string()))?;
@@ -1052,7 +1043,7 @@ pub fn decrypt_legacy_encrypted_pem(
 mod tests {
     use super::*;
     use std::path::Path;
-    use crate::digests::hex_encode;
+    use crate::digests::{hex_encode, hmac_sha256_hex};
 
     const ED25519_V3_NONE: &str = "\
 PuTTY-User-Key-File-3: ssh-ed25519
@@ -1183,9 +1174,7 @@ Private-MAC: 1459a716b2ebdea871aa101e3a6fe0801798df2f
         put_ssh_bytes(&mut mac_data, b"argon-v3");
         put_ssh_bytes(&mut mac_data, &base_ppk.public_blob);
         put_ssh_bytes(&mut mac_data, &padded_plain);
-        let mut mac = <HmacSha256 as hmac::KeyInit>::new_from_slice(&km[48..80]).unwrap();
-        mac.update(&mac_data);
-        let mac_hex = hex_encode(&mac.finalize().into_bytes());
+        let mac_hex = hmac_sha256_hex(&km[48..80], &mac_data);
 
         let v3_enc = format!(
             "PuTTY-User-Key-File-3: ssh-ed25519\n\
@@ -1311,9 +1300,7 @@ Private-MAC: 1459a716b2ebdea871aa101e3a6fe0801798df2f
                 mac.update(&data);
                 hex_encode(&mac.finalize().into_bytes())
             } else {
-                let mut mac = <HmacSha256 as hmac::KeyInit>::new_from_slice(b"").unwrap();
-                mac.update(&data);
-                hex_encode(&mac.finalize().into_bytes())
+                hmac_sha256_hex(b"", &data)
             };
             assert_eq!(computed_hex, expected_mac, "v{version}-none.ppk MAC mismatch");
         }

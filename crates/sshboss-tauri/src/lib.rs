@@ -35,7 +35,7 @@ impl Default for TauriBridge {
             .map_err(|error| error.to_string())
             .and_then(|path| path.parent().map(std::path::Path::to_path_buf).ok_or_else(|| "Executable has no parent directory".to_string()));
         Self::for_desktop_window(CommanderService::application(
-            sshboss_platform::config_dir(), std::sync::Arc::new(sshboss_platform::NativeLocalFs::new()), application_dir, None))
+            sshboss_platform::default_config_dir(), std::sync::Arc::new(sshboss_platform::NativeLocalFs::new()), application_dir, None))
     }
 }
 
@@ -783,7 +783,7 @@ fn build_native_app_with_bridge(
                 // not-found shape, because those live in the async table.
                 let automation = bridge.clone();
                 match sshboss_platform::SingleInstanceServer::start_with_automation(
-                    &sshboss_platform::config_dir(),
+                    &sshboss_platform::default_config_dir(),
                     move |url| {
                         if let Some(url) = url {
                             if !bridge.enqueue_launch_url(url) { return false; }
@@ -915,7 +915,7 @@ pub fn run_native_app_with_url(context: tauri::Context<tauri::Wry>, #[allow(unus
     {
         let bridge = TauriBridge::default();
         if !bridge.service.has_config_lock() {
-            let cfg_dir = sshboss_platform::config_dir();
+            let cfg_dir = sshboss_platform::default_config_dir();
             if sshboss_platform::try_signal_running_instance_with_url(&cfg_dir, url.as_deref()) {
                 return;
             }

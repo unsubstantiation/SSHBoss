@@ -341,7 +341,7 @@ async fn saf_editor_reads_and_saves_through_the_bridge() {
 
 #[tokio::test]
 async fn saf_editor_refuses_outside_the_active_pane() {
-    let tmp = std::env::temp_dir().join(format!("sshboss-saf-boundary-{}-{}", std::process::id(), rand::random::<u64>()));
+    let tmp = std::env::temp_dir().join(format!("sshboss-saf-boundary-{}-{}", std::process::id(), sshboss_crypto::random::unique_hex(8)));
     std::fs::create_dir_all(tmp.join("plain")).unwrap();
     let bridge = Arc::new(MockBridge::with_file("secret.txt", b"outside"));
     let inside = format!("{SAF_GRANTED_DIR}/document/folder");
@@ -360,7 +360,7 @@ async fn saf_editor_refuses_outside_the_active_pane() {
     assert_eq!(right.status, 200, "{}", right.payload);
     let right_id = right.payload["tab"]["id"].as_u64().unwrap();
     for (id, side) in [(left_id, "local"), (right_id, "remote")] {
-        let get = |path: &str| ApiEnvelope { method: "GET".into(), path: format!("/api/{side}/edit?tab={id}&path={}", tabs::percent_encode_userinfo(path)), body: json!({}) };
+        let get = |path: &str| ApiEnvelope { method: "GET".into(), path: format!("/api/{side}/edit?tab={id}&path={}", sshboss_crypto::encoding::rfc3986_encode(path, false)), body: json!({}) };
         let save = |path: &str| ApiEnvelope { method: "POST".into(), path: format!("/api/{side}/save"), body: json!({"tab": id, "path": path, "content": "replacement"}) };
         let valid = svc.dispatch_async(get(&child)).await;
         assert_eq!(valid.status, 200, "{}", valid.payload);
@@ -1139,7 +1139,7 @@ async fn local_and_dual_local_checksum_multi_chmod_properties_and_copy() {
     // 1. `/api/local/checksum` supports sha-256, sha-1, md5, and crc32, and reports per-item error on directories.
     for alg in ["sha-256", "sha-1", "md5", "crc32"] {
         let parsed = sshboss_crypto::digests::DigestAlgorithm::parse(alg).unwrap();
-        let expected = sshboss_crypto::digests::compute_digest_hex(parsed, b"sshboss-checksum-payload");
+        let expected = sshboss_crypto::digests::hex_encode(&sshboss_crypto::digests::compute_digest(parsed, b"sshboss-checksum-payload"));
         let reply = svc.dispatch(ApiEnvelope {
             method: "POST".into(),
             path: "/api/local/checksum".into(),

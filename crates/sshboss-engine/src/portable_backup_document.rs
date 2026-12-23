@@ -13,7 +13,7 @@ use std::fmt;
 use std::collections::BTreeMap;
 use zeroize::Zeroize;
 use zeroize::Zeroizing;
-use sshboss_platform::terminal::civil_from_days;
+use sshboss_types::date::utc_ymdhms;
 use crate::backup_comparison::{SecretSnapshot, Snapshot};
 
 const SCHEMA_VERSION: u32 = 1;
@@ -217,9 +217,7 @@ pub fn open(bytes: &[u8], password: &str) -> Result<SecretSnapshot, String> {
 
 /// Shared backup filename, in UTC with an hour-resolution timestamp.
 pub fn timestamped_filename(unix_seconds: u64) -> String {
-    let days = (unix_seconds / 86_400) as i64;
-    let (year, month, day) = civil_from_days(days);
-    let hour = (unix_seconds % 86_400) / 3_600;
+    let (year, month, day, hour, ..) = utc_ymdhms(unix_seconds as i64);
     format!("keys-{:02}-{month:02}-{day:02}-{hour:02}.sshboss", year % 100)
 }
 

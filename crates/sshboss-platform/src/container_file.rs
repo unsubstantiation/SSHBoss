@@ -8,7 +8,6 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use rand::TryRng;
 use zeroize::Zeroizing;
 
 use crate::android::KeystoreBridge;
@@ -129,11 +128,8 @@ impl ContainerFile {
     }
 
     fn publish(&self, encrypted: &[u8], replace: bool) -> Result<(), PlatformError> {
-        let mut random = [0u8; 16];
-        rand::rngs::SysRng
-            .try_fill_bytes(&mut random)
-            .map_err(|e| PlatformError::Io(std::io::Error::other(format!("Secure randomness unavailable: {e}"))))?;
-        let suffix: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        let suffix = sshboss_crypto::random::secure_hex(16)
+            .map_err(|e| PlatformError::Io(std::io::Error::other(e)))?;
         let temp = self.parent.join(format!(".sshboss-container-{suffix}.tmp"));
         let mut file = create_owner_file(&temp).map_err(|e| creation_error(e, &self.parent))?;
         let result = (|| -> Result<(), PlatformError> {

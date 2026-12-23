@@ -2,8 +2,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use sshboss_crypto::random::secure_hex;
 use sshboss_platform::{SecretVault, VaultMaterialKind, write_exclusive_private_file};
-use rand::TryRng;
 use crate::vault_keys::valid_id as valid_vault_key_id;
 
 const LOCAL_VAULT_KEY_PREFIX: &str = "vaultkey://";
@@ -138,11 +138,7 @@ impl StageDirectory {
         let root = stage_root(config_root);
         let _coordinator = coordinator(&root)?;
         for _ in 0..8 {
-            let mut random = [0u8; 16];
-            rand::rngs::SysRng
-                .try_fill_bytes(&mut random)
-                .map_err(|error| format!("Secure randomness unavailable: {error}"))?;
-            let name = format!("stage-{}", random.iter().map(|b| format!("{b:02x}")).collect::<String>());
+            let name = format!("stage-{}", secure_hex(16).map_err(|error| error.to_string())?);
             let dir = root.join(&name);
             let lock_path = root.join(format!("{name}.lock"));
             match write_exclusive_private_file(&lock_path, b"") {
@@ -272,11 +268,7 @@ fn materialize_one_vault_tls_blob(
         return Err("Invalid saved TLS material size.".into());
     }
     for _ in 0..8 {
-        let mut random = [0u8; 8];
-        rand::rngs::SysRng
-            .try_fill_bytes(&mut random)
-            .map_err(|error| format!("Secure randomness unavailable: {error}"))?;
-        let suffix = random.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let suffix = secure_hex(8).map_err(|error| error.to_string())?;
         let path = temp_dir.join(format!("{id}-{suffix}.pem"));
         match write_exclusive_private_file(&path, &plaintext) {
             Ok(()) => {
@@ -315,11 +307,7 @@ fn materialize_one_vault_key(
     let public = vault.read_material(config_root, VaultMaterialKind::SshPublic, id).map_err(|e| e.to_string())?.unwrap_or_default();
     if public.len() > 32 * 1024 { return Err("Saved SSH public key is unexpectedly large.".into()); }
     for _ in 0..8 {
-        let mut random = [0u8; 8];
-        rand::rngs::SysRng
-            .try_fill_bytes(&mut random)
-            .map_err(|error| format!("Secure randomness unavailable: {error}"))?;
-        let suffix = random.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let suffix = secure_hex(8).map_err(|error| error.to_string())?;
         let path = temp_dir.join(format!("{id}-{suffix}.key"));
         match write_exclusive_private_file(&path, &plaintext) {
             Ok(()) => created.push(path.clone()),

@@ -349,10 +349,7 @@ impl SyncState {
     }
 
     fn render(&self) -> String {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        let now = sshboss_types::date::unix_now();
         let mut out = format!("# SSHBoss synchronization state, written {now}\n");
         for (rel, e) in &self.entries {
             out.push_str(&format!(
@@ -1558,7 +1555,7 @@ impl RemoteSession for LocalSyncSession {
     }
 
     async fn checksum(&self, algorithm: &str, remote_path: &str) -> Result<String, ProtoError> {
-        use sshboss_crypto::digests::{DigestAlgorithm, DigestHasher};
+        use sshboss_crypto::digests::{DigestAlgorithm, StreamingHasher};
         use std::io::Read;
 
         let alg = DigestAlgorithm::parse(algorithm).ok_or_else(|| {
@@ -1577,7 +1574,7 @@ impl RemoteSession for LocalSyncSession {
                 .map_err(|e| ProtoError::Transport(e.to_string()))?;
             let mut file = std::fs::File::open(&staged_file)
                 .map_err(|e| ProtoError::Transport(e.to_string()))?;
-            let mut hasher = DigestHasher::new(alg);
+            let mut hasher = StreamingHasher::new(alg);
             let mut buf = [0u8; 64 * 1024];
             loop {
                 let n = file
@@ -1592,7 +1589,7 @@ impl RemoteSession for LocalSyncSession {
         }
         let mut file =
             std::fs::File::open(&target).map_err(|e| ProtoError::Transport(e.to_string()))?;
-        let mut hasher = DigestHasher::new(alg);
+        let mut hasher = StreamingHasher::new(alg);
         let mut buf = [0u8; 64 * 1024];
         loop {
             let n = file

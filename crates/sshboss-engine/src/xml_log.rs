@@ -7,7 +7,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use sshboss_platform::terminal::utc_ymdhms;
+use sshboss_types::date::utc_ymdhms;
 use sshboss_types::FileEntry;
 
 use crate::filemask::{format_permissions_9, mode_from_permissions_str};

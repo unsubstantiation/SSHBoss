@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use regex::Regex;
-use sha2::{Digest, Sha256};
+use sshboss_crypto::digests::sha256_hex;
 
 use crate::android_signing::read_zip_entries;
 
@@ -195,16 +195,6 @@ fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
 }
 
-fn sha256_prefix16(data: &[u8]) -> String {
-    let digest = Sha256::digest(data);
-    let mut hex = String::with_capacity(16);
-    for byte in &digest[..8] {
-        use std::fmt::Write as _;
-        let _ = write!(&mut hex, "{byte:02x}");
-    }
-    hex
-}
-
 fn display_rel(base: &Path, path: &Path) -> String {
     path.strip_prefix(base)
         .unwrap_or(path)
@@ -233,7 +223,7 @@ pub fn probe_webview_debugging_with<W: Write>(
         let _ = writeln!(
             out,
             "::notice::{label}: {} {} bytes; {verdict} setWebContentsDebuggingEnabled",
-            sha256_prefix16(data),
+            &sha256_hex(data)[..16],
             data.len()
         );
         if carries {

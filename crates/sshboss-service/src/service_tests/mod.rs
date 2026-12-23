@@ -1342,7 +1342,7 @@ impl RemoteSession for MockSession {
         let bytes = self.bytes_of(remote_path).ok_or_else(|| Self::missing(remote_path))?;
         let alg = sshboss_crypto::digests::DigestAlgorithm::parse(algorithm)
             .unwrap_or(sshboss_crypto::digests::DigestAlgorithm::Sha256);
-        Ok(sshboss_crypto::digests::compute_digest_hex(alg, &bytes))
+        Ok(sshboss_crypto::digests::hex_encode(&sshboss_crypto::digests::compute_digest(alg, &bytes)))
     }
 
     async fn download(&self, remote_path: &str, opts: TransferRequest, sink: &mut (dyn AsyncWrite + Unpin + Send), progress: Option<&ProgressCallback>) -> Result<u64, ProtoError> {

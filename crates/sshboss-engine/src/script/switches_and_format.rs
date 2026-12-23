@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use sshboss_i18n::{CatalogDomain, translate_with};
 use sshboss_platform::terminal::expand_tilde;
 use sshboss_types::{FileEntry, TransferMode};
-use crate::filemask::{format_permissions_10, mode_from_permissions_str, parse_permissions_expr};
+use crate::filemask::{format_ls_time, format_permissions_10, mode_from_permissions_str, parse_permissions_expr};
 use crate::presets::{PresetPermissions, ResumeSupportMode};
 use crate::script_params::{PrefixMatch, resolve_prefixed_name};
 use crate::transfer::TransferFlags;
@@ -350,28 +350,6 @@ pub(super) fn resolve_local_against(cwd: &Path, input: &str) -> PathBuf {
     }
 }
 
-pub(super) fn format_ls_3col_date(mtime: i64) -> String {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let (y, m, d, hh, mm, _, _) = sshboss_platform::terminal::local_ymdhms_wday(mtime.max(0));
-    let mon = MONTHS
-        .get(m.saturating_sub(1) as usize)
-        .copied()
-        .unwrap_or("Jan");
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|dur| dur.as_secs() as i64)
-        .unwrap_or(0);
-    // Standard POSIX `ls -l`: recent files within ~6 months show `HH:MM`, older/future show `YYYY`
-    let diff = (now_secs - mtime).abs();
-    if mtime > 0 && diff < 180 * 86_400 {
-        format!("{mon} {d:>2} {hh:02}:{mm:02}")
-    } else {
-        format!("{mon} {d:>2}  {y:04}")
-    }
-}
-
 pub(super) fn format_listing_line(entry: &FileEntry, link_target: Option<&str>) -> String {
     let perms = if entry.permissions.len() == 10 {
         entry.permissions.clone()
@@ -388,7 +366,7 @@ pub(super) fn format_listing_line(entry: &FileEntry, link_target: Option<&str>) 
     };
     let owner = entry.owner.as_deref().filter(|s| !s.is_empty()).unwrap_or("0");
     let group = entry.group.as_deref().filter(|s| !s.is_empty()).unwrap_or("0");
-    let ts = format_ls_3col_date(entry.mtime);
+    let ts = format_ls_time(entry.mtime);
     let display_name = match link_target {
         Some(tgt) if entry.is_symlink && !tgt.is_empty() && !entry.name.contains(" -> ") => {
             format!("{} -> {tgt}", entry.name)

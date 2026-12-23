@@ -12,11 +12,11 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use rand::{Rng, RngExt};
-use sshboss_crypto::digests::{compute_digest_hex, DigestAlgorithm};
+use sshboss_crypto::digests::sha256_hex;
 use sshboss_crypto::sigv4::{region_from_s3_host, sign_s3_request, S3SignParams};
 use sshboss_types::{FileEntry, ProtocolScheme};
 use reqwest::{Client, Method};
@@ -42,7 +42,7 @@ pub const DEFAULT_MIN_PART_SIZE: u64 = 8 * 1024 * 1024;
 // a password, secret key or bearer token in a persisted/logged scope value.
 fn endpoint_account_scope(cfg: &S3ConnectConfig, region: &str) -> String {
     let identity = format!("{}\0{}\0{}\0{}\0{}\0{}", cfg.use_https, cfg.host.to_lowercase(), cfg.port, region, cfg.path_style, cfg.access_key_id);
-    compute_digest_hex(DigestAlgorithm::Sha256, identity.as_bytes())
+    sha256_hex(identity.as_bytes())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,7 +170,7 @@ impl MultipartResumeStore {
     }
 
     fn domain(target_id: &str) -> String {
-        format!("s3-resume:{}", compute_digest_hex(DigestAlgorithm::Sha256, target_id.as_bytes()))
+        format!("s3-resume:{}", sha256_hex(target_id.as_bytes()))
     }
 
     async fn get(&self, target_id: &str) -> Result<Option<MultipartCheckpoint>, ProtoError> {
@@ -262,9 +262,7 @@ impl ConditionalUploadJournal {
         let (owner, id) = match Self::reuse_owner(cleanup, &directory)? {
             Some(reused) => reused,
             None => {
-                let mut random = [0u8; 16];
-                rand::rng().fill_bytes(&mut random);
-                let id = random.iter().map(|b| format!("{b:02x}")).collect::<String>();
+                let id = sshboss_crypto::random::unique_hex(16);
                 let file = sshboss_platform::create_private_file(&cleanup.lock_path(&id)).map_err(|e| ProtoError::Transport(format!("Cannot create S3 cleanup lock: {e}")))?;
                 file.lock().map_err(|e| ProtoError::Transport(format!("Cannot lock S3 cleanup record: {e}")))?;
                 (file, id)
@@ -347,14 +345,6 @@ impl Default for S3ConnectConfig {
             timeout: Duration::from_secs(30),
         }
     }
-}
-
-fn s3_uri_encode_path(path: &str) -> String {
-    encode_path(path)
-}
-
-fn s3_query_encode(value: &str) -> String {
-    encode_component(value)
 }
 
 fn parse_s3_error_xml(status: reqwest::StatusCode, body: &str) -> ProtoError {
@@ -584,7 +574,7 @@ impl S3Session {
                 }
             }
         };
-        let canonical_uri = s3_uri_encode_path(&raw_path);
+        let canonical_uri = encode_path(&raw_path);
         let base_url = format!("{scheme}://{}:{}{canonical_uri}", authority_host, self.cfg.port);
         (host_header, canonical_uri, base_url)
     }
@@ -603,9 +593,9 @@ impl S3Session {
             .iter()
             .map(|(k, v)| {
                 if v.is_empty() {
-                    s3_query_encode(k)
+                    encode_component(k)
                 } else {
-                    format!("{}={}", s3_query_encode(k), s3_query_encode(v))
+                    format!("{}={}", encode_component(k), encode_component(v))
                 }
             })
             .collect::<Vec<_>>()
@@ -616,11 +606,7 @@ impl S3Session {
             format!("{base_url}?{qs}")
         };
 
-        let now_secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let payload_sha256 = compute_digest_hex(DigestAlgorithm::Sha256, &body);
+        let payload_sha256 = sha256_hex(&body);
 
         let mut custom_headers: Vec<(String, String)> = Vec::new();
         if let Some(tok) = self.cfg.session_token.as_deref().filter(|t| !t.is_empty()) {
@@ -640,7 +626,7 @@ impl S3Session {
             host: &host_header,
             extra_headers: &custom_headers,
             payload_hash: &payload_sha256,
-            epoch_seconds: now_secs,
+            epoch_seconds: sshboss_types::date::unix_now(),
             region: &self.region,
             access_key: &self.cfg.access_key_id,
             secret_access_key: self.cfg.secret_access_key.as_str(),
@@ -1106,8 +1092,8 @@ impl S3Session {
         }
         let copy_source = format!(
             "{}?versionId={}",
-            s3_uri_encode_path(&format!("/{bucket}/{key}")),
-            s3_query_encode(trimmed_vid)
+            encode_path(&format!("/{bucket}/{key}")),
+            encode_component(trimmed_vid)
         );
         if src_info.size > self.cfg.multipart_threshold {
             self.multipart_copy(&bucket, &key, &copy_source, src_info.size)
@@ -1329,7 +1315,7 @@ impl S3Session {
                     return Err(ProtoError::Transport("S3 multipart upload exceeds the part limit.".into()));
                 }
                 let chunk_len = part_buf.len();
-                let digest = compute_digest_hex(DigestAlgorithm::Sha256, &part_buf);
+                let digest = sha256_hex(&part_buf);
                 if checkpoint.completed_parts.contains_key(&part_number)
                     && checkpoint.completed_part_sha256.get(&part_number) == Some(&digest)
                 {
@@ -1999,7 +1985,7 @@ impl RemoteSession for S3Session {
                 "Cannot copy S3 object '{from}' onto itself."
             )));
         }
-        let copy_source = s3_uri_encode_path(&format!("/{src_bucket}/{src_key}"));
+        let copy_source = encode_path(&format!("/{src_bucket}/{src_key}"));
 
         // Objects exceeding `multipart_threshold` (except `.filepart` stage renames)
         // copy via Multipart `UploadPartCopy` (`x-amz-copy-source-range`).

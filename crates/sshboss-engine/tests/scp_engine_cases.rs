@@ -695,14 +695,7 @@ async fn test_a_remote_command_runs_on_the_server_and_a_checksum_is_computed() {
 
     let (ok, out) = run_line(&mut interp, "checksum sha256 /home/tester/hashed.txt").await;
     assert!(ok, "the checksum succeeds: {out}");
-    let expected = {
-        use sshboss_crypto::digests::{compute_digest, DigestAlgorithm};
-        let hex: String = compute_digest(DigestAlgorithm::Sha256, b"hash me\n")
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        hex
-    };
+    let expected = sshboss_crypto::digests::sha256_hex(b"hash me\n");
     assert!(
         out.contains(&expected),
         "the checksum is the digest of the server's bytes: {out}"

@@ -102,7 +102,7 @@ use std::sync::Arc;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use ed25519_dalek::SigningKey as Ed25519SigningKey;
-use sshboss_crypto::digests::{compute_digest, DigestAlgorithm};
+use sshboss_crypto::digests::{compute_digest, sha256_hex, DigestAlgorithm};
 use sshboss_proto::listing::{permissions_string, S_IFDIR, S_IFLNK, S_IFREG};
 use sshboss_proto::sftp::{
     SftpPacketReader, SftpPacketWriter, SftpWireAttrs,
@@ -1053,7 +1053,7 @@ fn parse_touch_stamp(stamp: &str) -> Option<i64> {
     let hour: i64 = digits[8..10].parse().ok()?;
     let minute: i64 = digits[10..12].parse().ok()?;
     let second: i64 = digits.get(12..14).and_then(|s| s.parse().ok()).unwrap_or(0);
-    Some(sshboss_platform::terminal::days_from_civil(year, month, day)? * 86_400 + hour * 3600 + minute * 60 + second)
+    Some(sshboss_types::date::days_from_civil(year, month, day)? * 86_400 + hour * 3600 + minute * 60 + second)
 }
 
 /// Resolves a path the way a shell in `cwd` does: an absolute path is
@@ -1354,10 +1354,7 @@ async fn run_mock_shell_command(
             let path = resolve_in(cwd, args.last().map(String::as_str).unwrap_or(""));
             let guard = fs.lock().await;
             if let Some(MemNode::File { data, .. }) = guard.nodes.get(&path) {
-                let hex: String = compute_digest(DigestAlgorithm::Sha256, data)
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect();
+                let hex = sha256_hex(data);
                 let mut out = ShellOutcome::ok();
                 out.stdout.push_str(&format!("{hex}  {path}\n"));
                 out

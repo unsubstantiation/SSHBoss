@@ -1131,11 +1131,11 @@ pub fn format_session_url(
     let user_part = match (!spec.session.username.is_empty(), pw_opt) {
         (true, Some(pw)) => format!(
             "{}:{}@",
-            percent_encode_userinfo(&spec.session.username),
-            percent_encode_userinfo(pw)
+            sshboss_crypto::encoding::rfc3986_encode(&spec.session.username, false),
+            sshboss_crypto::encoding::rfc3986_encode(pw, false)
         ),
-        (true, None) => format!("{}@", percent_encode_userinfo(&spec.session.username)),
-        (false, Some(pw)) => format!(":{}@", percent_encode_userinfo(pw)),
+        (true, None) => format!("{}@", sshboss_crypto::encoding::rfc3986_encode(&spec.session.username, false)),
+        (false, Some(pw)) => format!(":{}@", sshboss_crypto::encoding::rfc3986_encode(pw, false)),
         (false, None) => String::new(),
     };
     let raw_dir = remote_dir_override
@@ -1175,10 +1175,6 @@ pub fn parsed_spec_to_gui_json(spec: &ParsedSiteSpec) -> Value {
         "ftps": ftps,
         "s3_protocol": spec.raw_fields.get("s3_protocol").cloned().unwrap_or_default(),
     })
-}
-
-pub(crate) fn percent_encode_userinfo(raw: &str) -> String {
-    sshboss_crypto::encoding::rfc3986_encode(raw, false)
 }
 
 pub async fn dial_gui_tab_session(

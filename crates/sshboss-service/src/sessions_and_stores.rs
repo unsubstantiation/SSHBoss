@@ -940,10 +940,7 @@ impl CommanderService {
         if data["workspaces"].get(&name).is_some() && !overw {
             return ApiReply{ status: 409, payload: json!({"success": false, "error": format!("A workspace named \"{name}\" already exists."), "exists": true})};
         }
-        let updated = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        let updated = sshboss_types::date::unix_now();
         data["workspaces"][&name] = json!({"tabs": tabs, "active": active, "updated": updated});
         if let Err(e) = self.write_workspace_store(&data) {
             return ApiReply{ status: 500, payload: json!({"success": false, "error": e.to_string()})};
@@ -996,10 +993,7 @@ impl CommanderService {
         let Some(mut entry) = workspaces.remove(&old_name) else {
             return api_error(404, format!("No workspace named \"{old_name}\" exists."));
         };
-        let updated = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        let updated = sshboss_types::date::unix_now();
         if entry.is_object() {
             entry["updated"] = json!(updated);
         }

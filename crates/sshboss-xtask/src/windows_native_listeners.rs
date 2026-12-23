@@ -83,7 +83,7 @@ pub fn audit_gui_listeners_with<E: WindowsAuditEnv>(
     let fields: Vec<&str> = content.split_whitespace().collect();
     if fields.len() != 2
         || !fields[0].starts_with("127.0.0.1:")
-        || !crate::is_lower_hex(fields[1], 64)
+        || !sshboss_crypto::digests::is_lower_hex(fields[1], 64)
     {
         return Err(format!("Unexpected activation record contents: {content}"));
     }

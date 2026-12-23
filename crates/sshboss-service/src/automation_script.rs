@@ -160,7 +160,7 @@ pub fn parse_line(line: &str) -> Result<Invocation, ScriptError> {
         let mut pairs = Vec::with_capacity(arguments.len());
         for (key, value) in &arguments {
             let text = scalar_text(value).ok_or_else(|| ScriptError::NotScalar { action: action.name, name: key.clone() })?;
-            pairs.push(format!("{}={}", crate::tabs::percent_encode_userinfo(key), crate::tabs::percent_encode_userinfo(&text)));
+            pairs.push(format!("{}={}", sshboss_crypto::encoding::rfc3986_encode(key, false), sshboss_crypto::encoding::rfc3986_encode(&text, false)));
         }
         let path = if pairs.is_empty() { action.path.to_string() } else { format!("{}?{}", action.path, pairs.join("&")) };
         ApiEnvelope { method: action.method.to_string(), path, body: json!({}) }

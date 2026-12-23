@@ -8,7 +8,6 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use rand::TryRng;
 use sshboss_engine::{
     decode_import_text_bytes, filemask::{join_remote_path, FileMask},
     parse_filezilla_xml, parse_ini_sessions, parse_openssh_config, parse_putty_sessions,
@@ -289,11 +288,9 @@ struct PendingConflictOperation {
 const PENDING_CONFLICT_TTL: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
 fn new_pending_operation_id() -> Result<String, sshboss_platform::PlatformError> {
-    let mut random = [0u8; 16];
-    rand::rngs::SysRng
-        .try_fill_bytes(&mut random)
-        .map_err(|error| sshboss_platform::PlatformError::SecretVault(format!("Secure randomness unavailable: {error}")))?;
-    Ok(format!("conflict-{}", random.iter().map(|byte| format!("{byte:02x}")).collect::<String>()))
+    let id = sshboss_crypto::random::secure_hex(16)
+        .map_err(|error| sshboss_platform::PlatformError::SecretVault(error.to_string()))?;
+    Ok(format!("conflict-{id}"))
 }
 
 #[derive(Clone)]
@@ -643,8 +640,7 @@ impl CommanderService {
 
     pub fn add_log(&self, text: &str, level: &str) {
         let mut g = self.state.lock().expect("state mutex");
-        let timestamp_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default().as_millis() as u64;
+        let timestamp_ms = sshboss_types::date::unix_now_ms();
         g.logs.push(json!({"text": text, "level": level, "timestamp_ms": timestamp_ms}));
         if g.logs.len() > 500 { let mut old = g.logs.remove(0); wipe_log_entry(&mut old); }
     }
@@ -706,13 +702,6 @@ impl CommanderService {
         }
         self.config_access_ready().err().map(|error| api_error(503, error))
     }
-}
-
-fn unix_now_seconds() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0)
 }
 
 /// Parses an optional `sessions` array from a request body. Names are
@@ -1103,7 +1092,7 @@ fn percent_decode_form(input: &str) -> String {
     // Query strings are form-encoded: a literal `+` stands for a space, and a
     // percent escape decodes to the same bytes either way, so the shared
     // percent-decoder runs after the substitution.
-    sshboss_platform::percent_decode(&input.replace('+', " "))
+    sshboss_crypto::encoding::percent_decode(&input.replace('+', " "))
 }
 
 #[cfg(test)]

@@ -13,10 +13,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use hmac::{Hmac, KeyInit, Mac};
 use regex::Regex;
 use serde_json::{json, Value};
-use sha2::{Digest as _, Sha256};
+use sshboss_crypto::digests::{hmac_sha256, hmac_sha256_hex, sha256_hex};
+use sshboss_crypto::encoding::{percent_decode, rfc3986_encode};
+use sshboss_types::date::format_http_date;
 use subtle::ConstantTimeEq as _;
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
@@ -24,11 +25,9 @@ use tokio_rustls::TlsAcceptor;
 
 use crate::generate_test_tls_pki;
 use crate::http1::{
-    format_http_date, format_iso8601_millis, now_unix_f64, parse_query_map, percent_decode,
-    read_http1_request, uri_encode, write_http1_response, xml_escape, Http1Request, Http1Response,
+    format_iso8601_millis, now_unix_f64, parse_query_map, read_http1_request,
+    write_http1_response, xml_escape, Http1Request, Http1Response,
 };
-
-type HmacSha256 = Hmac<Sha256>;
 
 #[derive(Debug, Clone)]
 pub struct S3ServerConfig {
@@ -372,30 +371,16 @@ async fn serve_s3_conn(
     }
 }
 
-fn sha256_hex(data: &[u8]) -> String {
-    Sha256::digest(data)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
 fn sha256_hex32(data: &[u8]) -> String {
-    let full = sha256_hex(data);
-    full[..32].to_string()
-}
-
-fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC key");
-    mac.update(data);
-    mac.finalize().into_bytes().into()
+    sha256_hex(data)[..32].to_string()
 }
 
 fn signing_key(secret: &str, date_stamp: &str, region: &str, service: &str) -> [u8; 32] {
     let k_secret = format!("AWS4{secret}");
-    let k_date = hmac_sha256(k_secret.as_bytes(), date_stamp.as_bytes());
-    let k_region = hmac_sha256(&k_date, region.as_bytes());
-    let k_service = hmac_sha256(&k_region, service.as_bytes());
-    hmac_sha256(&k_service, b"aws4_request")
+    let k_date = hmac_sha256(k_secret.as_bytes(), &[date_stamp.as_bytes()]);
+    let k_region = hmac_sha256(&k_date, &[region.as_bytes()]);
+    let k_service = hmac_sha256(&k_region, &[service.as_bytes()]);
+    hmac_sha256(&k_service, &[b"aws4_request"])
 }
 
 fn canonical_query(raw_query: &str) -> String {
@@ -408,8 +393,8 @@ fn canonical_query(raw_query: &str) -> String {
         .map(|part| {
             let (name, val) = part.split_once('=').unwrap_or((part, ""));
             (
-                uri_encode(&percent_decode(name), false),
-                uri_encode(&percent_decode(val), false),
+                rfc3986_encode(&percent_decode(name), false),
+                rfc3986_encode(&percent_decode(val), false),
             )
         })
         .collect();
@@ -425,7 +410,7 @@ fn canonical_path(raw_path: &str) -> String {
     let decoded = percent_decode(raw_path);
     decoded
         .split('/')
-        .map(|seg| uri_encode(seg, false))
+        .map(|seg| rfc3986_encode(seg, false))
         .collect::<Vec<_>>()
         .join("/")
 }
@@ -513,10 +498,7 @@ fn verify_sigv4(
         sha256_hex(canonical_req.as_bytes())
     );
     let key = signing_key(&cfg.secret_key, date_stamp, region, service);
-    let expected: String = hmac_sha256(&key, to_sign.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let expected = hmac_sha256_hex(&key, to_sign.as_bytes());
     if expected.as_bytes().ct_eq(signature.as_bytes()).unwrap_u8() == 0 {
         return Err((
             "SignatureDoesNotMatch",

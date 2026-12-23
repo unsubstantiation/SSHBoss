@@ -150,7 +150,7 @@ impl CommanderService {
             }
         }
         samples.sort_by_key(|sample: &sshboss_types::MonitorSample| ids.iter().position(|id| *id == sample.tab).unwrap_or(usize::MAX));
-        monitors_registry.evaluate_alerts(&mut samples, &settings.settings, monitor::now_ms());
+        monitors_registry.evaluate_alerts(&mut samples, &settings.settings, sshboss_types::date::unix_now_ms());
         for sample in &samples {
             if sample.outage_started {
                 self.add_log(&format!("[Monitor] {} ({}) is offline after {} failed polls: {}",

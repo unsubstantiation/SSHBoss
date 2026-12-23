@@ -155,14 +155,7 @@ pub fn spki_sha256_pin(cert_der: &[u8]) -> Result<String, ProtoError> {
 }
 
 fn decode_hex_32(hex: &str) -> Option<[u8; 32]> {
-    if hex.len() != 64 {
-        return None;
-    }
-    let mut out = [0u8; 32];
-    for (i, slot) in out.iter_mut().enumerate() {
-        *slot = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()?;
-    }
-    Some(out)
+    sshboss_crypto::digests::hex_decode(hex)?.try_into().ok()
 }
 
 fn parse_pin_file_bytes(raw_item: &str, bytes: &[u8]) -> Result<Vec<[u8; 32]>, ProtoError> {
@@ -545,7 +538,7 @@ mod tests {
     fn parse_pinned_keys_supports_base64_hex_multi_and_rejects_wildcard() {
         let sample = [0x42u8; 32];
         let b64 = format!("sha256//{}", BASE64.encode(sample));
-        let hex: String = sample.iter().map(|b| format!("{b:02x}")).collect();
+        let hex = sshboss_crypto::digests::hex_encode(&sample);
         let multi = format!("{b64}; sha256//{hex}");
 
         let parsed = parse_pinned_public_keys(&multi).unwrap();

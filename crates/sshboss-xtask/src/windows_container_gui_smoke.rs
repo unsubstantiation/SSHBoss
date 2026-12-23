@@ -6,9 +6,8 @@ use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
-use sha2::{Digest, Sha256};
 use sshboss_platform::harness_os::{
     windows_activate_window, windows_file_dacl_report, windows_find_main_window,
     windows_send_escape, windows_terminate_process_tree, windows_uia_click_control,
@@ -17,33 +16,8 @@ use sshboss_platform::harness_os::{
     windows_uia_visible_controls, windows_verify_app_icon,
 };
 
+use crate::smoke_support::{create_temp_dir, escape_github_workflow_command};
 use crate::windows_native_listeners;
-
-fn create_smoke_root() -> Result<PathBuf, String> {
-    let base = std::env::var_os("RUNNER_TEMP")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    let pid = std::process::id();
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let dir = base.join(format!("sshboss-vault-smoke-{pid}-{nanos}"));
-    fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-    Ok(dir)
-}
-
-fn sha256_upper_hex(path: &Path) -> Result<String, String> {
-    let bytes = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    let digest = Sha256::digest(&bytes);
-    let mut out = String::with_capacity(64);
-    for b in digest {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{b:02X}");
-    }
-    Ok(out)
-}
 
 fn test_lock_held(lock_path: &Path) -> bool {
     if !lock_path.is_file() {
@@ -63,10 +37,6 @@ fn wait_lock_released(lock_path: &Path, timeout: Duration) -> bool {
         }
         thread::sleep(Duration::from_millis(100));
     }
-}
-
-fn escape_github_workflow_error(message: &str) -> String {
-    crate::smoke_support::escape_github_workflow_command(message)
 }
 
 fn is_only_mask_chars(value: &str) -> bool {
@@ -312,7 +282,7 @@ fn run_smoke_inner(binary: &Path) -> Result<(), String> {
         return Err(format!("Windows GUI binary not found: {}", binary.display()));
     }
 
-    let root = create_smoke_root()?;
+    let root = create_temp_dir("sshboss-vault-smoke")?;
     let mut session = SmokeSession {
         root: root.clone(),
         app: None,
@@ -376,7 +346,7 @@ fn run_smoke_inner(binary: &Path) -> Result<(), String> {
     assert_private_acl(&vault)?;
     assert_private_acl(&lock)?;
     assert_directory_unchanged(&app_dir, &dir_before)?;
-    let before_hash = sha256_upper_hex(&vault)?;
+    let before_hash = crate::sha256_hex_file(&vault)?;
 
     session.stop_app();
     if !wait_lock_released(&lock, Duration::from_secs(10)) {
@@ -500,7 +470,7 @@ fn run_smoke_inner(binary: &Path) -> Result<(), String> {
     if test_lock_held(&lock) {
         return Err("An incorrect password unlocked the vault".to_string());
     }
-    if sha256_upper_hex(&vault)? != before_hash {
+    if crate::sha256_hex_file(&vault)? != before_hash {
         return Err("Incorrect password changed vault bytes".to_string());
     }
 
@@ -510,7 +480,7 @@ fn run_smoke_inner(binary: &Path) -> Result<(), String> {
     session.wait_condition("correct password unlock", 120, |_| {
         test_lock_held(&lock_ref2)
     })?;
-    if sha256_upper_hex(&vault)? != before_hash {
+    if crate::sha256_hex_file(&vault)? != before_hash {
         return Err("Unlock changed vault bytes".to_string());
     }
 
@@ -533,19 +503,19 @@ fn run_smoke_inner(binary: &Path) -> Result<(), String> {
     session.set_control_text("Site name:", "smoke-site")?;
     session.set_control_text("Host name:", "smoke.example.test")?;
     session.set_control_text("User Password:", "siteSecretSmoke9")?;
-    let site_before = sha256_upper_hex(&vault)?;
+    let site_before = crate::sha256_hex_file(&vault)?;
     session.click_control("Save", "Button")?;
     let v_save1 = vault.clone();
     session.wait_condition("saved site", 90, |_| {
-        sha256_upper_hex(&v_save1).ok().as_deref() != Some(site_before.as_str())
+        crate::sha256_hex_file(&v_save1).ok().as_deref() != Some(site_before.as_str())
     })?;
 
     session.set_control_text("Host name:", "edited.example.test")?;
-    let site_before2 = sha256_upper_hex(&vault)?;
+    let site_before2 = crate::sha256_hex_file(&vault)?;
     session.click_control("Save", "Button")?;
     let v_save2 = vault.clone();
     session.wait_condition("edited site", 90, |_| {
-        sha256_upper_hex(&v_save2).ok().as_deref() != Some(site_before2.as_str())
+        crate::sha256_hex_file(&v_save2).ok().as_deref() != Some(site_before2.as_str())
     })?;
 
     windows_send_escape()?;
@@ -577,13 +547,13 @@ fn run_smoke_inner(binary: &Path) -> Result<(), String> {
     session.click_control("Site Manager", "Button")?;
     session.set_control_text("Site name:", "after-backup-site")?;
     session.set_control_text("Host name:", "after.example.test")?;
-    let site_before3 = sha256_upper_hex(&vault)?;
+    let site_before3 = crate::sha256_hex_file(&vault)?;
     session.click_control("Save", "Button")?;
     let v_save3 = vault.clone();
     session.wait_condition("second saved site", 90, |_| {
-        sha256_upper_hex(&v_save3).ok().as_deref() != Some(site_before3.as_str())
+        crate::sha256_hex_file(&v_save3).ok().as_deref() != Some(site_before3.as_str())
     })?;
-    let after_backup_hash = sha256_upper_hex(&vault)?;
+    let after_backup_hash = crate::sha256_hex_file(&vault)?;
 
     windows_send_escape()?;
     thread::sleep(Duration::from_secs(1));
@@ -612,7 +582,7 @@ fn run_smoke_inner(binary: &Path) -> Result<(), String> {
     session.set_control_text("Backup password (export or restore):", "incorrectPassword123")?;
     session.click_control("Read and review backup", "Button")?;
     thread::sleep(Duration::from_secs(6));
-    if sha256_upper_hex(&vault)? != after_backup_hash {
+    if crate::sha256_hex_file(&vault)? != after_backup_hash {
         return Err("Wrong backup password changed vault".to_string());
     }
     session.wait_control("Wrong backup password or corrupted backup", "")?;
@@ -625,7 +595,7 @@ fn run_smoke_inner(binary: &Path) -> Result<(), String> {
     session.click_control("Restore backup", "Button")?;
     let v_rest = vault.clone();
     session.wait_condition("restored backup", 90, |_| {
-        sha256_upper_hex(&v_rest).ok().as_deref() != Some(after_backup_hash.as_str())
+        crate::sha256_hex_file(&v_rest).ok().as_deref() != Some(after_backup_hash.as_str())
     })?;
     session.wait_control("Backup restored.", "")?;
 
@@ -647,13 +617,13 @@ fn run_smoke_inner(binary: &Path) -> Result<(), String> {
     session.click_control("Confirmations & Logging", "")?;
     session.click_control("Change vault password\u{2026}", "Button")?;
 
-    let old_vault_hash = sha256_upper_hex(&vault)?;
+    let old_vault_hash = crate::sha256_hex_file(&vault)?;
     session.set_control_text("Current vault password:", "wrongVaultPass9")?;
     session.set_control_text("New vault password:", "newVaultPass9")?;
     session.set_control_text("Confirm new vault password:", "newVaultPass9")?;
     session.click_control("Change vault password", "Button")?;
     thread::sleep(Duration::from_secs(5));
-    if sha256_upper_hex(&vault)? != old_vault_hash {
+    if crate::sha256_hex_file(&vault)? != old_vault_hash {
         return Err("Wrong current password changed vault".to_string());
     }
 
@@ -663,7 +633,7 @@ fn run_smoke_inner(binary: &Path) -> Result<(), String> {
     session.click_control("Change vault password", "Button")?;
     let v_chg = vault.clone();
     session.wait_condition("password change", 90, |_| {
-        sha256_upper_hex(&v_chg).ok().as_deref() != Some(old_vault_hash.as_str())
+        crate::sha256_hex_file(&v_chg).ok().as_deref() != Some(old_vault_hash.as_str())
     })?;
 
     session.stop_app();
@@ -692,7 +662,7 @@ fn run_smoke_inner(binary: &Path) -> Result<(), String> {
         return Err("Vault lock was not released before portable move".to_string());
     }
     let original_vault = vault.clone();
-    let original_hash = sha256_upper_hex(&original_vault)?;
+    let original_hash = crate::sha256_hex_file(&original_vault)?;
 
     app_dir = root.join("moved application");
     config_dir = root.join("moved configuration");
@@ -716,7 +686,7 @@ fn run_smoke_inner(binary: &Path) -> Result<(), String> {
     if original_vault.exists() {
         return Err("Vault remained at the original location".to_string());
     }
-    if sha256_upper_hex(&vault)? != original_hash {
+    if crate::sha256_hex_file(&vault)? != original_hash {
         return Err("Unlock changed the moved vault".to_string());
     }
     assert_private_acl(&vault)?;
@@ -768,7 +738,7 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
     };
     if let Err(err) = run_smoke_inner(&binary) {
         use std::io::Write as _;
-        let escaped = escape_github_workflow_error(&err);
+        let escaped = escape_github_workflow_command(&err);
         println!("::error title=Windows portable vault smoke::{escaped}");
         let _ = std::io::stdout().flush();
         let _ = std::io::stderr().flush();

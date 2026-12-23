@@ -5,7 +5,6 @@
 
 use std::fs;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -177,11 +176,7 @@ pub fn execute_saf_smoke_session(cdp: &mut CdpSession) -> Result<SafSmokeOutcome
     ));
 
     // --- Run-scoped leaf folder and file names ---
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    let run = format!("sshboss-saf-{millis}");
+    let run = format!("sshboss-saf-{}", sshboss_types::date::unix_now_ms());
     let file_name = format!("{run}.txt");
     let text = format!("granted text {run}\n");
 

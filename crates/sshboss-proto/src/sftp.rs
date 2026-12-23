@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use sshboss_crypto::digests::{DigestAlgorithm, DigestHasher};
+use sshboss_crypto::digests::{hex_encode, DigestAlgorithm, StreamingHasher};
 use sshboss_types::{FileEntry, ProtocolScheme};
 use russh::client;
 use russh::ChannelStream;
@@ -757,8 +757,7 @@ impl SftpClientSession {
                 "Empty digest in SFTP check-file-name reply.".to_string(),
             ));
         }
-        let hex: String = digest_bytes.iter().map(|b| format!("{b:02x}")).collect();
-        Ok(Some((used_alg, hex)))
+        Ok(Some((used_alg, hex_encode(&digest_bytes))))
     }
 }
 
@@ -1115,7 +1114,7 @@ impl RemoteSession for SftpClientSession {
         if let Some((_used, hex)) = self.checksum_extension_only(algorithm, remote_path).await? {
             return Ok(hex);
         }
-        // Fallback: stream file through `DigestHasher` when `check-file-name` is unsupported.
+        // Fallback: stream file through `StreamingHasher` when `check-file-name` is unsupported.
         checksum_by_download(self, algorithm, remote_path).await
     }
 
@@ -1345,7 +1344,7 @@ pub(crate) async fn checksum_by_download(
     let alg = DigestAlgorithm::parse(algorithm).ok_or_else(|| {
         ProtoError::Transport(format!("Unsupported checksum algorithm '{algorithm}'."))
     })?;
-    let mut hasher = DigestHasher::new(alg);
+    let mut hasher = StreamingHasher::new(alg);
     let mut sink = HasherAsyncSink {
         hasher: &mut hasher,
     };
@@ -1355,7 +1354,7 @@ pub(crate) async fn checksum_by_download(
 }
 
 pub(crate) struct HasherAsyncSink<'a> {
-    pub hasher: &'a mut DigestHasher,
+    pub hasher: &'a mut StreamingHasher,
 }
 
 impl AsyncWrite for HasherAsyncSink<'_> {

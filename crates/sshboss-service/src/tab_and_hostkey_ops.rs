@@ -250,8 +250,7 @@ impl CommanderService {
             Err(GuiConnectError::HostKeyChallenge(_)) => "Host-key verification is required; waiting for the user's decision.",
             Err(GuiConnectError::Failed(_)) => "Connection failed; see the error in the log.",
         };
-        let timestamp_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default().as_millis() as u64;
+        let timestamp_ms = sshboss_types::date::unix_now_ms();
         state.logs.push(json!({"text": format!("[Connection {tab_id}] {message}"), "level": "info", "timestamp_ms": timestamp_ms}));
         if state.logs.len() > 500 { let mut old = state.logs.remove(0); wipe_log_entry(&mut old); }
         match result {
@@ -316,10 +315,7 @@ impl CommanderService {
         let Some(mut site) = store.find(site_name).cloned() else {
             return;
         };
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        let now = sshboss_types::date::unix_now();
         if now > 0 {
             site.last_used = Some(now);
             store.upsert(site);

@@ -17,13 +17,13 @@ use std::time::{Duration, SystemTime};
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
-use rand::TryRng;
+use sshboss_crypto::encoding::percent_decode;
 use sshboss_types::{FileEntry, LocalRootEntry};
 use zeroize::Zeroizing;
 
 use super::{KeystoreBridge, SafBridge, SAF_CHUNK_BYTES};
 use crate::sys::{create_private_file, ensure_private_dir, open_private_temp_file, set_mode};
-use crate::{encode_saf_segment, gui_os::format_listing_date, parse_saf_document_uri, percent_decode, PlatformError};
+use crate::{encode_saf_segment, gui_os::format_listing_date, parse_saf_document_uri, PlatformError};
 
 pub const MAX_EXPORT_FILES: usize = 32;
 pub const MAX_EXPORT_BYTES: u64 = 512 * 1024 * 1024;
@@ -42,16 +42,7 @@ pub const KEYSTORE_TAG_BYTES: usize = 16;
 const PENDING_SET_HEADER: &str = "SSHBOSS-PENDING-V1";
 
 fn random_batch_id() -> Result<String, PlatformError> {
-    let mut bytes = [0u8; 16];
-    rand::rngs::SysRng
-        .try_fill_bytes(&mut bytes)
-        .map_err(|error| PlatformError::SecretVault(format!("Secure randomness unavailable: {error}")))?;
-    let mut out = String::with_capacity(32);
-    for b in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    Ok(out)
+    sshboss_crypto::random::secure_hex(16).map_err(|error| PlatformError::SecretVault(error.to_string()))
 }
 
 fn replace_private_file(temp_path: &Path, target_path: &Path) -> Result<(), PlatformError> {

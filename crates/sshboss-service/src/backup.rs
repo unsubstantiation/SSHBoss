@@ -220,7 +220,7 @@ impl CommanderService {
     /// Name the encrypted document, write it to `save_dir` when one is given,
     /// and return it.
     fn portable_export_response(&self, body: &Value, bytes: &[u8]) -> Result<Value, String> {
-        let filename = sshboss_engine::portable_backup_document::timestamped_filename(unix_now_seconds());
+        let filename = sshboss_engine::portable_backup_document::timestamped_filename(sshboss_types::date::unix_now());
         let saved = match body.get("save_dir").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
             Some(dir) => Some(self.write_backup_export_to_dir(dir, &filename, bytes)?),
             None => None,

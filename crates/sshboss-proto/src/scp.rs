@@ -11,7 +11,7 @@ use sshboss_platform::terminal::LocalMetadataInfo;
 use sshboss_types::{FileEntry, ProtocolScheme};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use crate::listing::{civil_from_days, parse_unix_listing_line};
+use crate::listing::parse_unix_listing_line;
 use crate::ssh::{SshConnectConfig, SshConnection};
 use crate::tunnel::{connect_ssh_with_optional_jump, SshJumpTunnel};
 use crate::{ProgressCallback, ProtoError, RateLimiter, RemoteSession, TransferRequest};
@@ -213,13 +213,8 @@ pub fn scp_time_header_line(mtime: u64, atime: u64) -> String {
 
 /// Formats Unix seconds as POSIX `touch -t` UTC stamp (`YYYYMMDDhhmm.ss`).
 pub fn scp_touch_stamp(seconds_since_epoch: i64) -> String {
-    let ts = seconds_since_epoch.max(0);
-    let days = ts.div_euclid(86_400);
-    let rem = ts.rem_euclid(86_400);
-    let (year, month, day) = civil_from_days(days);
-    let hour = rem / 3600;
-    let minute = (rem % 3600) / 60;
-    let second = rem % 60;
+    let (year, month, day, hour, minute, second) =
+        sshboss_types::date::utc_ymdhms(seconds_since_epoch.max(0));
     format!("{year:04}{month:02}{day:02}{hour:02}{minute:02}.{second:02}")
 }
 
@@ -873,9 +868,7 @@ impl RemoteSession for ScpSession {
             None => (".", norm.as_str()),
         };
         validate_scp_received_name(leaf)?;
-        let mut rnd = [0u8; 16];
-        rand::Rng::fill_bytes(&mut rand::rng(), &mut rnd);
-        let hex: String = rnd.iter().map(|b| format!("{b:02x}")).collect();
+        let hex = sshboss_crypto::random::unique_hex(16);
         let stage = if dir == "/" {
             format!("/.{leaf}.sshboss-scp-stage-{hex}")
         } else {

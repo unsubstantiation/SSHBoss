@@ -5,7 +5,7 @@ use std::path::Path;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
-use sshboss_platform::percent_decode;
+use sshboss_crypto::encoding::percent_decode;
 use sshboss_types::{ImportReport, ImportedSite, ProtocolScheme, SkippedImportEntry};
 
 const MAX_IMPORT_ENTRIES: usize = 500;

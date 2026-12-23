@@ -343,11 +343,10 @@ impl CommanderService {
         if let Some(Value::String(private_key)) = body.get_mut("private_key") {
             zeroize::Zeroize::zeroize(private_key);
         }
-        let mut random = [0u8; 16];
-        if let Err(error) = rand::rngs::SysRng.try_fill_bytes(&mut random) {
-            return api_error(500, format!("Secure randomness unavailable: {error}"));
-        }
-        let candidate = random.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let candidate = match sshboss_crypto::random::secure_hex(16) {
+            Ok(candidate) => candidate,
+            Err(error) => return api_error(500, error.to_string()),
+        };
         let label = derive_vault_key_label(&name, &derived_public, &candidate);
         match self.secret_vault.import_ssh_key(&config_root, &candidate, &plaintext, &label, &derived_public) {
             Ok(result) => ApiReply { status: 200, payload: json!({
