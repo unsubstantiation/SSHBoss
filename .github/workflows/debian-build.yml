@@ -180,9 +180,11 @@ jobs:
           sudo dpkg -i ../sshboss_*_*.deb
           test -x /usr/bin/sshboss-gui
 
-      # This smoke mostly waits on the window and uses its own display, session
-      # bus and directories, so it runs beside the ones below. The last of them
-      # collects its result.
+      # This smoke mostly waits on the window, so it runs beside the ones below
+      # and the last of them collects its result. It needs its own display,
+      # session bus and runtime directory: the accessibility bus keeps its socket
+      # in XDG_RUNTIME_DIR, and with a shared one the second instance could not
+      # join the bus.
       - name: Start native session editing, backup, restore and rekey
         run: |
           smoke() {
@@ -193,6 +195,8 @@ jobs:
             done
             return 1
           }
+          XDG_RUNTIME_DIR="$(mktemp -d)"
+          export XDG_RUNTIME_DIR
           { smoke && echo 0 > "$RUNNER_TEMP/lifecycle.status" || echo 1 > "$RUNNER_TEMP/lifecycle.status"; } > "$RUNNER_TEMP/lifecycle.log" 2>&1 &
 
       - name: Smoke test the native window
