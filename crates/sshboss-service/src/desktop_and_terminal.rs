@@ -247,7 +247,7 @@ impl CommanderService {
             num_lock: body.get("num_lock").and_then(Value::as_bool).unwrap_or(false),
             right_alt_is_alt_gr: body.get("right_alt_is_alt_gr").and_then(Value::as_bool).unwrap_or(false),
         };
-        let bridge = x2go_bridge::X2GoBridge::start_with_input_options(channel, allow_clipboard, input_options);
+        let bridge = x2go_bridge::X2GoBridge::start(channel, allow_clipboard, input_options);
         let generation = match self.register_x2go_bridge(id, &ssh, bridge) {
             Ok(generation) => generation,
             Err(bridge) => return match if is_resumed { bridge.suspend().await } else { bridge.close().await } {

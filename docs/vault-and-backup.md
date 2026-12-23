@@ -11,20 +11,17 @@ the backup password somewhere else.
 | Platform | Location |
 | --- | --- |
 | Linux, Windows | `sshboss.dat` beside the executable, with a lock file `sshboss.dat.lock` |
-| Android, older installations | `sessions.key` and `sessions.ini` in the configuration directory |
+| Android | `sessions.key`, `sessions.ini` and `keys/` in the application's private directory |
 
 The vault holds sites, passwords, private keys, host keys, workspaces, bookmarks,
-presets, custom commands and settings. In the older layout, bookmarks and some
-settings are not encrypted.
+presets, custom commands and settings, all encrypted. On Android the labels and
+public halves of stored keys are separate plain files in `keys/`.
 
 - Keep the executable in a writable directory that untrusted users cannot
   change. SSHBoss never changes that directory's permissions; do not run it as
   administrator to get past an error.
 - Never delete the lock file while SSHBoss is running.
-- Do not edit configuration files while it is running, or open an upgraded store
-  with an older version.
-- Upgrading encrypts existing plaintext stores, but cannot erase earlier copies
-  in old backups, snapshots or deleted disk blocks.
+- Do not edit configuration files while it is running.
 
 ## Passwords and keys
 

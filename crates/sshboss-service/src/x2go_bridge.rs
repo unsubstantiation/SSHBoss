@@ -398,15 +398,7 @@ pub struct X2GoBridge {
 }
 
 impl X2GoBridge {
-    pub fn start(session: GuardedKDriveSession) -> Self {
-        Self::start_with_options(session, false)
-    }
-
-    pub fn start_with_options(session: GuardedKDriveSession, allow_clipboard: bool) -> Self {
-        Self::start_with_input_options(session, allow_clipboard, KDriveInputOptions::default())
-    }
-
-    pub fn start_with_input_options(
+    pub fn start(
         session: GuardedKDriveSession,
         allow_clipboard: bool,
         input_options: KDriveInputOptions,
