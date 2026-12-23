@@ -1769,7 +1769,7 @@ async fn test_s3_version_switches_and_batch_cp_overwrite_are_enforced_on_sftp() 
     let (ok, out) =
         run_line(&mut interp, "cp /home/tester/copy-src.bin /home/tester/copy-dst.bin")
             .await;
-    assert!(!ok && out.contains("option confirm off"), "unconfirmed cp overwrite must fail: {out}");
+    assert!(!ok && out.contains("already exists"), "unconfirmed cp overwrite must fail: {out}");
     assert_eq!(
         download_bytes(&*sftp, "/home/tester/copy-dst.bin", TransferRequest::default())
             .await

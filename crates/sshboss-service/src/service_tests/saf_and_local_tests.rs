@@ -2226,7 +2226,7 @@ async fn drop_staging_bounds_search_filters_custom_prompts_and_bookmark_reorder(
         method: "POST".into(),
         path: "/api/local/search".into(),
         body: json!({
-            "local_dir": local_dir,
+            "path": local_dir,
             "pattern": "*",
             "min_size": 1000,
             "max_size": 500,
@@ -2238,7 +2238,7 @@ async fn drop_staging_bounds_search_filters_custom_prompts_and_bookmark_reorder(
         method: "POST".into(),
         path: "/api/local/search".into(),
         body: json!({
-            "local_dir": local_dir,
+            "path": local_dir,
             "pattern": "*.log;*.txt",
             "min_size": 200,
             "max_size": 1000,

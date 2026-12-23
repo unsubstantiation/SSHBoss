@@ -310,7 +310,7 @@ fn desktop_container_full_backup_restores_settings_and_preserves_device_recovery
     prefs.custom_install_scripts.insert("mosh".into(), "echo backup settings".into());
     assert_eq!(source.dispatch(request("POST", "/api/preferences", json!({"preferences":prefs}))).status, 200);
     assert_eq!(source.dispatch(request("POST", "/api/presets/save", json!({"name":"backup preset", "mask":"*.txt"}))).status, 200);
-    source.write_workspace_store(&json!({"workspaces":{"saved workspace":{"tabs":[],"active":0}}})).unwrap();
+    source.write_workspace_store(&json!({"workspaces":{"saved workspace":{"tabs":[],"active":0,"updated":1}}})).unwrap();
     let commands = vec![json!({"name":"saved command", "command":"echo saved"})];
     sshboss_engine::custom_commands::save(config.path(), source.secret_vault.as_ref(), &commands).unwrap();
     monitor::save_settings(config.path(), source.secret_vault.as_ref(), sshboss_types::MonitorSettingsDocument::default()).unwrap();

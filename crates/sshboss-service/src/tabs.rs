@@ -1827,7 +1827,7 @@ mod tests {
         // settings object, so the redacted tab must still carry these defaults.
         let mut store = SessionStore::new();
         store.upsert(site);
-        std::fs::write(dir.join("sessions.ini"), store.serialize_ini(None).unwrap()).unwrap();
+        store.save_to_dir(&dir, &vault).unwrap();
         let (_, saved_view) = parse_gui_session_spec(&json!({}), Some("corp-rdp"), &dir, &vault).unwrap();
         assert_eq!(saved_view["rdp_domain"], "CORP");
         assert_eq!(saved_view["rdp_width"], "1920");
