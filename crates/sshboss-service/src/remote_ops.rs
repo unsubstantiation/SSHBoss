@@ -1414,16 +1414,8 @@ impl CommanderService {
                 if d_it.next().is_some() || !(1..=9999).contains(&year) {
                     return Err("Invalid timestamp date.".to_string());
                 }
-                let is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
-                let max_day = match month {
-                    1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-                    4 | 6 | 9 | 11 => 30,
-                    2 => if is_leap { 29 } else { 28 },
-                    _ => 31,
-                };
-                if day > max_day {
-                    return Err("Invalid calendar day in timestamp.".to_string());
-                }
+                let days = sshboss_types::date::days_from_civil(year, month, day)
+                    .ok_or_else(|| "Invalid calendar day in timestamp.".to_string())?;
                 let time_main = time_part.split('.').next().unwrap_or(time_part);
                 let mut t_it = time_main.split(':');
                 let hour: u32 = t_it.next().and_then(|v| v.parse().ok()).filter(|&h| h <= 23).ok_or_else(|| "Invalid timestamp hour.".to_string())?;
@@ -1435,14 +1427,6 @@ impl CommanderService {
                 if t_it.next().is_some() {
                     return Err("Invalid timestamp time.".to_string());
                 }
-                // Howard Hinnant's civil-to-days (days from 1970-01-01 UTC).
-                let y = i64::from(year) - if month <= 2 { 1 } else { 0 };
-                let era = if y >= 0 { y } else { y - 399 } / 400;
-                let yoe = (y - era * 400) as u64;
-                let mp = if month > 2 { u64::from(month - 3) } else { u64::from(month + 9) };
-                let doy = (153 * mp + 2) / 5 + u64::from(day) - 1;
-                let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-                let days = era * 146_097 + (doe as i64) - 719_468;
                 let secs = days * 86_400 + i64::from(hour) * 3_600 + i64::from(minute) * 60 + i64::from(second);
                 check_bounds(secs)
             }

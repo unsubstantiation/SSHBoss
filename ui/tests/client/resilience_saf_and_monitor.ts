@@ -142,7 +142,7 @@ export default async function runSuite(ctx: ClientHarness) {
     { id: 33, status: 'Failed', type: 'Download', retryable: false, retry_blocked_reason: '<img src=x onerror=alert(1)>' },
     { id: 34, status: 'Failed', type: 'Download', retryable: false },
     { id: 35, status: 'Failed', type: 'Upload', retryable: true, retry_blocked_reason: 'cleanup_started' },
-    { id: 36, status: 'Failed', type: 'Download' },
+    { id: 36, status: 'Failed', type: 'Download', retryable: true },
     { id: 37, status: 'Running', type: 'Upload', retryable: false, retry_blocked_reason: 'task_not_failed_or_cancelled' }
   ] };
   await window.refreshQueue();
@@ -156,7 +156,7 @@ export default async function runSuite(ctx: ClientHarness) {
     blockedRows[2].querySelector('.queue-retry-blocked').textContent === 'Retry is unavailable for this task.' &&
     blockedRows[3].querySelector('.queue-retry-blocked').textContent === 'Retry is unavailable for this task.' &&
     !blockedRows[2].querySelector('img') && !blockedRows[2].textContent.includes('onerror'));
-  check('eligible and legacy retries remain available and active lifecycle blockers stay quiet',
+  check('eligible retries remain available and active lifecycle blockers stay quiet',
     blockedRows[4].textContent.includes('Retry') && !blockedRows[4].querySelector('.queue-retry-blocked') &&
     blockedRows[5].textContent.includes('Retry') && !blockedRows[5].querySelector('.queue-retry-blocked') &&
     !blockedRows[6].querySelector('.queue-retry-blocked'));

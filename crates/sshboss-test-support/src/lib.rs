@@ -1041,33 +1041,19 @@ fn split_shell_chain(cmd: &str) -> Vec<String> {
         .collect()
 }
 
-/// Days since the epoch for a civil date (Howard Hinnant's algorithm).
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = (if y >= 0 { y } else { y - 399 }) / 400;
-    let yoe = y - era * 400;
-    let mp = (month + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146097 + doe - 719468
-}
-
 /// Parses the POSIX `touch -t` stamp (`YYYYMMDDhhmm.ss`) the client writes.
 fn parse_touch_stamp(stamp: &str) -> Option<i64> {
     let digits: String = stamp.chars().filter(|c| c.is_ascii_digit()).collect();
     if digits.len() < 12 {
         return None;
     }
-    let year: i64 = digits[0..4].parse().ok()?;
-    let month: i64 = digits[4..6].parse().ok()?;
-    let day: i64 = digits[6..8].parse().ok()?;
+    let year: i32 = digits[0..4].parse().ok()?;
+    let month: u32 = digits[4..6].parse().ok()?;
+    let day: u32 = digits[6..8].parse().ok()?;
     let hour: i64 = digits[8..10].parse().ok()?;
     let minute: i64 = digits[10..12].parse().ok()?;
     let second: i64 = digits.get(12..14).and_then(|s| s.parse().ok()).unwrap_or(0);
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    Some(days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second)
+    Some(sshboss_platform::terminal::days_from_civil(year, month, day)? * 86_400 + hour * 3600 + minute * 60 + second)
 }
 
 /// Resolves a path the way a shell in `cwd` does: an absolute path is

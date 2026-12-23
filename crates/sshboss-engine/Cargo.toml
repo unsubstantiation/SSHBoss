@@ -24,6 +24,9 @@ tempfile = "3"
 tokio.workspace = true
 zeroize.workspace = true
 
+[build-dependencies]
+sshboss-types = { path = "../sshboss-types" }
+
 [dev-dependencies]
 futures-util = "0.3"
 axum.workspace = true

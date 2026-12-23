@@ -895,21 +895,7 @@ pub fn take_lost_records() -> (Vec<LostRecord>, usize) {
     )
 }
 
-/// Howard Hinnant's `civil_from_days`: converts days since 1970-01-01 into
-/// `(year, month 1..=12, day 1..=31)`.
-pub fn civil_from_days(z: i64) -> (i32, u32, u32) {
-    let z = z + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = (yoe as i64) + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    (year as i32, m as u32, d as u32)
-}
+pub use sshboss_types::date::{civil_from_days, days_from_civil};
 
 /// Formats the nine `rwxr-xr-x` permission characters (setuid/setgid/sticky
 /// included) for a POSIX mode, without the leading file-type character.
@@ -1040,14 +1026,7 @@ pub fn mktime_local_ymdhms(
         y -= 1;
         m += 12;
     }
-    let y_adj = if m <= 2 { y - 1 } else { y };
-    let era = y_adj.div_euclid(400);
-    let yoe = (y_adj - era * 400) as u64;
-    let m_adj = if m > 2 { (m - 3) as u64 } else { (m + 9) as u64 };
-    let doy = (153 * m_adj + 2) / 5;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let jan1_or_month1_days = era * 146_097 + doe as i64 - 719_468;
-    let days = jan1_or_month1_days + (day as i64 - 1);
+    let days = days_from_civil(i32::try_from(y).ok()?, m as u32, 1)? + (day as i64 - 1);
     days.checked_mul(86_400)?
         .checked_add(hour as i64 * 3_600)?
         .checked_add(min as i64 * 60)?

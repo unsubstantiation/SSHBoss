@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod api;
+pub mod date;
 pub use api::*;
 
 /// Supported transport schemes, keeping explicit (`ftpes`) and implicit
