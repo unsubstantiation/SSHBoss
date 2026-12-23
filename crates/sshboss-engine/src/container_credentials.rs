@@ -74,15 +74,15 @@ impl Drop for Document {
 }
 
 fn valid_s3_resume_domain(domain: &str) -> bool {
-    domain.strip_prefix("s3-resume:").is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+    crate::vault_material::has_hex_suffix(domain, "s3-resume:", 64)
 }
 
 fn valid_s3_cleanup_domain(domain: &str) -> bool {
-    domain.strip_prefix("s3-cleanup:").is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+    crate::vault_material::has_hex_suffix(domain, "s3-cleanup:", 32)
 }
 
 fn valid_sync_domain(domain: &str) -> bool {
-    domain.strip_prefix("sync:").is_some_and(|hash| hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+    crate::vault_material::has_hex_suffix(domain, "sync:", 16)
 }
 
 fn valid_domain(domain: &str) -> bool {

@@ -19,6 +19,48 @@ mod automation_and_webdav_tests;
 mod saf_and_sync_tests;
 mod sessions_vault_tests;
 
+/// Polls the queue until the task at `idx` is Running with bytes moving,
+/// as the cancellation cases need before they cancel a live transfer.
+/// `context` names the wait in the finished-too-early assertion.
+async fn poll_task_running(
+    svc: &CommanderService,
+    idx: usize,
+    attempts: usize,
+    delay_ms: u64,
+    context: &str,
+) -> Option<u64> {
+    for _ in 0..attempts {
+        let (tasks, _) = svc.queue.snapshot();
+        if let Some(task) = tasks.get(idx) {
+            if task["status"] == "Running" && task["bytes_done"].as_u64().unwrap_or(0) > 0 {
+                return task["id"].as_u64();
+            }
+            assert_ne!(task["status"], "Completed", "{context}");
+            assert_ne!(task["status"], "Failed", "{task:?}");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+    }
+    None
+}
+
+/// Polls the queue until the task at `idx` reaches `status`.
+async fn wait_task_status(
+    svc: &CommanderService,
+    idx: usize,
+    status: &str,
+    attempts: usize,
+    delay_ms: u64,
+) -> bool {
+    for _ in 0..attempts {
+        let (tasks, _) = svc.queue.snapshot();
+        if tasks.get(idx).and_then(|t| t["status"].as_str()) == Some(status) {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+    }
+    false
+}
+
 /// A service whose vault is always unlocked, for cases that are not about it.
 pub(crate) fn unlocked_service(config_root: PathBuf, local_fs: Arc<dyn LocalFs>) -> CommanderService {
     CommanderService::new(config_root, local_fs, Arc::new(sshboss_test_support::UnlockedVault))
@@ -93,13 +135,7 @@ async fn exercise_s3_resume_cancellation(svc: &CommanderService, id: u64, local:
     }
     let cancelled = svc.dispatch_async(request("/api/queue/cancel", json!({"task_id": task_id.expect("S3 resume did not start")}))).await;
     assert_eq!(cancelled.status, 200, "{}", cancelled.payload);
-    let mut stopped = false;
-    for _ in 0..1000 {
-        let (tasks, _) = svc.queue.snapshot();
-        if tasks.get(idx).and_then(|t| t["status"].as_str()) == Some("Cancelled") { stopped = true; break; }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    assert!(stopped);
+    assert!(wait_task_status(&svc, idx, "Cancelled", 1000, 10).await);
     assert!(!local.join("resume-slow.bin").exists());
     assert_eq!(std::fs::read(local.join("resume-slow.bin.filepart")).unwrap(), vec![74u8; 1024]);
 }
@@ -233,25 +269,10 @@ async fn exercise_cross_move_destination(svc: &CommanderService, dest_id: u64, d
         let idx = svc.queue.snapshot().0.len();
         let copied = svc.dispatch_async(request("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{dest_id}"), "directory": dest_dir, "names": ["dav-cancel-tree"], "accept_directory_copy_risk": true}))).await;
         assert_eq!(copied.status, 200);
-        let mut task_id = None;
-        for _ in 0..1000 {
-            let (tasks, _) = svc.queue.snapshot();
-            if let Some(task) = tasks.get(idx) {
-                if task["status"] == "Running" && task["bytes_done"].as_u64().unwrap_or(0) > 0 { task_id = task["id"].as_u64(); break; }
-                assert_ne!(task["status"], "Completed", "tree copied before cancellation");
-                assert_ne!(task["status"], "Failed", "{task:?}");
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
+        let task_id = poll_task_running(&svc, idx, 1000, 5, "tree copied before cancellation").await;
         let cancel = svc.dispatch_async(request("/api/queue/cancel", json!({"task_id": task_id.expect("tree download did not begin")}))).await;
         assert_eq!(cancel.status, 200);
-        let mut stopped = false;
-        for _ in 0..1000 {
-            let (tasks, _) = svc.queue.snapshot();
-            if tasks.get(idx).and_then(|t| t["status"].as_str()) == Some("Cancelled") { stopped = true; break; }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        assert!(stopped);
+        assert!(wait_task_status(&svc, idx, "Cancelled", 1000, 10).await);
         assert!(dest.stat("/dav-cancel-tree").await.unwrap().is_none());
         assert!(source.stat("/dav-cancel-tree/slow.bin").await.unwrap().is_some());
     }
@@ -263,25 +284,10 @@ async fn exercise_cross_move_destination(svc: &CommanderService, dest_id: u64, d
     let idx = svc.queue.snapshot().0.len();
     let moved = svc.dispatch_async(request("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{dest_id}"), "directory": dest_dir, "names": ["cross-slow.bin"], "operation": "move", "accept_cross_move_risk": true}))).await;
     assert_eq!(moved.status, 200);
-    let mut task_id = None;
-    for _ in 0..1000 {
-        let (tasks, _) = svc.queue.snapshot();
-        if let Some(task) = tasks.get(idx) {
-            if task["status"] == "Running" && task["bytes_done"].as_u64().unwrap_or(0) > 0 { task_id = task["id"].as_u64(); break; }
-            assert_ne!(task["status"], "Failed", "{task:?}");
-            assert_ne!(task["status"], "Completed", "cross move finished before cancellation");
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    }
+    let task_id = poll_task_running(&svc, idx, 1000, 5, "cross move finished before cancellation").await;
     let cancelled = svc.dispatch_async(request("/api/queue/cancel", json!({"task_id": task_id.expect("cross move did not start")}))).await;
     assert_eq!(cancelled.status, 200);
-    let mut stopped = false;
-    for _ in 0..500 {
-        let (tasks, _) = svc.queue.snapshot();
-        if tasks.get(idx).and_then(|t| t["status"].as_str()) == Some("Cancelled") { stopped = true; break; }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    assert!(stopped);
+    assert!(wait_task_status(&svc, idx, "Cancelled", 500, 10).await);
     assert!(source.stat("/cross-slow.bin").await.unwrap().is_some());
     assert!(dest.stat(&format!("{}/cross-slow.bin", dest_dir.trim_end_matches('/'))).await.unwrap().is_none());
     let mut stages_clean = false;

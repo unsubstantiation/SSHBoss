@@ -469,12 +469,16 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
     if ($('transferPresetLocalDir')) $('transferPresetLocalDir')!.value = preset.local_dir || '';
   }
 
-  function resumeSupportChanged(): void {
-    const row = $('transferResumeSizeRow');
-    const sup = $('transferResumeSupport');
+  function syncResumeSizeRow(rowId: string, supportId: string): void {
+    const row = $(rowId);
+    const sup = $(supportId);
     if (row && sup) {
       row.style.display = sup.value === 'size' ? 'flex' : 'none';
     }
+  }
+
+  function resumeSupportChanged(): void {
+    syncResumeSizeRow('transferResumeSizeRow', 'transferResumeSupport');
   }
 
   function selectTransferPreset(): void {
@@ -706,11 +710,7 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
   }
 
   function prefResumeSupportChanged(): void {
-    const row = $('prefResumeSizeRow');
-    const sup = $('prefResumeSupport');
-    if (row && sup) {
-      row.style.display = sup.value === 'size' ? 'flex' : 'none';
-    }
+    syncResumeSizeRow('prefResumeSizeRow', 'prefResumeSupport');
   }
 
   function fillPreferencesForm(prefs: StoredPreferencesShape): void {

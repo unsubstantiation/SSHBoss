@@ -855,20 +855,33 @@ impl CommanderService {
         }
     }
 
-    pub(crate) async fn dav_lock_async(&self, body: Value) -> ApiReply {
-        let id = match tabs::parse_tab_id_value(body.get("tab")) { Some(id) => id, None => return api_error(400, "No active tab") };
+    /// The connected-WebDAV-tab, session, and leaf-name prologue every DAV
+    /// action shares; `session_error` names the capability being exercised.
+    fn dav_session_and_path(
+        &self,
+        body: &Value,
+        session_error: &'static str,
+    ) -> Result<(std::sync::Arc<dyn sshboss_proto::RemoteSession>, String), ApiReply> {
+        let id = match tabs::parse_tab_id_value(body.get("tab")) { Some(id) => id, None => return Err(api_error(400, "No active tab")) };
         let tab = match self.state.lock().expect("state mutex").tabs.get(&id).cloned() {
-            Some(tab) if tab.connected && !tab.is_local => tab, _ => return api_error(400, "Not connected"),
+            Some(tab) if tab.connected && !tab.is_local => tab, _ => return Err(api_error(400, "Not connected")),
         };
         let session = match tab.remote {
             Some(session) if matches!(session.scheme(), sshboss_types::ProtocolScheme::Dav | sshboss_types::ProtocolScheme::Davs | sshboss_types::ProtocolScheme::Webdav | sshboss_types::ProtocolScheme::Webdavs) => session,
-            _ => return api_error(400, "WebDAV locks require an active WebDAV session."),
+            _ => return Err(api_error(400, session_error)),
         };
         let name = match ops::validate_leaf_name(body.get("name").and_then(Value::as_str).unwrap_or("")) {
             Ok(leaf) => leaf,
-            Err(error) => return api_error(400, error),
+            Err(error) => return Err(api_error(400, error)),
         };
-        let path = format!("{}/{}", tab.remote_dir.trim_end_matches('/'), name);
+        Ok((session, format!("{}/{}", tab.remote_dir.trim_end_matches('/'), name)))
+    }
+
+    pub(crate) async fn dav_lock_async(&self, body: Value) -> ApiReply {
+        let (session, path) = match self.dav_session_and_path(&body, "WebDAV locks require an active WebDAV session.") {
+            Ok(pair) => pair,
+            Err(reply) => return reply,
+        };
         if body.get("action").and_then(Value::as_str) == Some("get") {
             return match session.dav_active_lock_token(&path).await {
                 Ok(token) => ApiReply {
@@ -886,17 +899,9 @@ impl CommanderService {
     }
 
     pub(crate) async fn dav_unlock_async(&self, body: Value) -> ApiReply {
-        let id = match tabs::parse_tab_id_value(body.get("tab")) { Some(id) => id, None => return api_error(400, "No active tab") };
-        let tab = match self.state.lock().expect("state mutex").tabs.get(&id).cloned() {
-            Some(tab) if tab.connected && !tab.is_local => tab, _ => return api_error(400, "Not connected"),
-        };
-        let session = match tab.remote {
-            Some(session) if matches!(session.scheme(), sshboss_types::ProtocolScheme::Dav | sshboss_types::ProtocolScheme::Davs | sshboss_types::ProtocolScheme::Webdav | sshboss_types::ProtocolScheme::Webdavs) => session,
-            _ => return api_error(400, "WebDAV locks require an active WebDAV session."),
-        };
-        let name = match ops::validate_leaf_name(body.get("name").and_then(Value::as_str).unwrap_or("")) {
-            Ok(leaf) => leaf,
-            Err(error) => return api_error(400, error),
+        let (session, path) = match self.dav_session_and_path(&body, "WebDAV locks require an active WebDAV session.") {
+            Ok(pair) => pair,
+            Err(reply) => return reply,
         };
         let token = body.get("token").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
         if let Some(tok) = token {
@@ -904,7 +909,6 @@ impl CommanderService {
                 return api_error(400, "Invalid lock token.");
             }
         }
-        let path = format!("{}/{}", tab.remote_dir.trim_end_matches('/'), name);
         match session.dav_unlock(&path, token).await {
             Ok(()) => ApiReply { status: 200, payload: json!({"success": true, "path": path}) },
             Err(error) => api_error(400, error.to_string()),
@@ -912,23 +916,14 @@ impl CommanderService {
     }
 
     pub(crate) async fn dav_property_async(&self, body: Value) -> ApiReply {
-        let id = match tabs::parse_tab_id_value(body.get("tab")) { Some(id) => id, None => return api_error(400, "No active tab") };
-        let tab = match self.state.lock().expect("state mutex").tabs.get(&id).cloned() {
-            Some(tab) if tab.connected && !tab.is_local => tab, _ => return api_error(400, "Not connected"),
-        };
-        let session = match tab.remote {
-            Some(session) if matches!(session.scheme(), sshboss_types::ProtocolScheme::Dav | sshboss_types::ProtocolScheme::Davs | sshboss_types::ProtocolScheme::Webdav | sshboss_types::ProtocolScheme::Webdavs) => session,
-            _ => return api_error(400, "WebDAV dead properties require an active WebDAV session."),
-        };
-        let name = match ops::validate_leaf_name(body.get("name").and_then(Value::as_str).unwrap_or("")) {
-            Ok(leaf) => leaf,
-            Err(error) => return api_error(400, error),
+        let (session, path) = match self.dav_session_and_path(&body, "WebDAV dead properties require an active WebDAV session.") {
+            Ok(pair) => pair,
+            Err(reply) => return reply,
         };
         let prop_name = body.get("property").and_then(Value::as_str).unwrap_or("").trim();
         if prop_name.is_empty() {
             return api_error(400, "A WebDAV property name is required.");
         }
-        let path = format!("{}/{}", tab.remote_dir.trim_end_matches('/'), name);
         match body.get("action").and_then(Value::as_str).unwrap_or("get") {
             "get" => match session.dav_get_property(&path, prop_name).await {
                 Ok(value) => ApiReply { status: 200, payload: json!({"success": true, "path": path, "property": prop_name, "value": value}) },
@@ -953,19 +948,10 @@ impl CommanderService {
     }
 
     pub(crate) async fn dav_etag_async(&self, body: Value) -> ApiReply {
-        let id = match tabs::parse_tab_id_value(body.get("tab")) { Some(id) => id, None => return api_error(400, "No active tab") };
-        let tab = match self.state.lock().expect("state mutex").tabs.get(&id).cloned() {
-            Some(tab) if tab.connected && !tab.is_local => tab, _ => return api_error(400, "Not connected"),
+        let (session, path) = match self.dav_session_and_path(&body, "WebDAV ETag preconditions require an active WebDAV session.") {
+            Ok(pair) => pair,
+            Err(reply) => return reply,
         };
-        let session = match tab.remote {
-            Some(session) if matches!(session.scheme(), sshboss_types::ProtocolScheme::Dav | sshboss_types::ProtocolScheme::Davs | sshboss_types::ProtocolScheme::Webdav | sshboss_types::ProtocolScheme::Webdavs) => session,
-            _ => return api_error(400, "WebDAV ETag preconditions require an active WebDAV session."),
-        };
-        let name = match ops::validate_leaf_name(body.get("name").and_then(Value::as_str).unwrap_or("")) {
-            Ok(leaf) => leaf,
-            Err(error) => return api_error(400, error),
-        };
-        let path = format!("{}/{}", tab.remote_dir.trim_end_matches('/'), name);
         let action = body.get("action").and_then(Value::as_str).unwrap_or("get");
         match action {
             "get" => match session.dav_get_etag(&path).await {

@@ -14,7 +14,7 @@ import {
   type ConfirmDialog,
 } from '../platform/host-deps.js';
 import { writeClipboardText } from '../platform/clipboard.js';
-import { escapeHtml } from '../platform/html.js';
+import { escapeHtml, syncModePermissionsRow } from '../platform/html.js';
 import { sendAcceptingRisks } from '../platform/transfer-risks.js';
 
 import { isSafPath, localParentPath, parentPath } from '../platform/paths.js';
@@ -452,10 +452,7 @@ export function createSearchAndKudController(deps: SearchAndKudDeps) {
   }
 
   function kudPermissionsChanged(): void {
-    const sel = $('kudPermissions');
-    const oct = $('kudPermissionsOctal');
-    if (!sel || !oct) return;
-    oct.style.display = sel.value === 'mode' ? '' : 'none';
+    syncModePermissionsRow($('kudPermissions'), $('kudPermissionsOctal'));
   }
 
   function openKeepUpToDate(): void {

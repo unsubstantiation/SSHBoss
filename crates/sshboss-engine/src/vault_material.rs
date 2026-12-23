@@ -88,8 +88,13 @@ fn coordinator(root: &Path) -> Result<std::fs::File, String> {
     Ok(file)
 }
 
+/// `domain` is `<prefix>` followed by exactly `len` lowercase hex digits.
+pub(crate) fn has_hex_suffix(domain: &str, prefix: &str, len: usize) -> bool {
+    domain.strip_prefix(prefix).is_some_and(|suffix| suffix.len() == len && suffix.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+}
+
 fn is_stage_name(name: &str) -> bool {
-    name.strip_prefix("stage-").is_some_and(|suffix| suffix.len() == 32 && suffix.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+    has_hex_suffix(name, "stage-", 32)
 }
 
 /// Remove stages whose ownership lock is free. Directories with any other name

@@ -422,14 +422,47 @@ export function createS3DavToolsController(deps: S3DavToolsDeps): S3DavToolsCont
     openModal('davToolsModal');
   }
 
-  async function lockDavResource(): Promise<void> {
+  /* The DAV actions share one skeleton: the connected tab or a toast, the
+   * trimmed resource name, and a failure that lands in the status line with
+   * the action's own fallback wording. */
+  function davTab(): S3DavTabLike | null {
     const tab = activeTab();
     if (!tab) {
       toast(t('Not connected.'), true);
+      return null;
+    }
+    return tab;
+  }
+
+  function davResourceName(): string {
+    const nameInput = $('davResourceName');
+    return nameInput?.value ? nameInput.value.trim() : '';
+  }
+
+  function davStatus(): S3DavElementLike | null {
+    return $('davToolsStatus');
+  }
+
+  function davActionFailed(
+    res: SimpleActionResponse | null | undefined,
+    fallback: string,
+  ): boolean {
+    if (res && res.success) {
+      return false;
+    }
+    const status = davStatus();
+    if (status) {
+      status.textContent = errorMessage(res && res.error, fallback);
+    }
+    return true;
+  }
+
+  async function lockDavResource(): Promise<void> {
+    const tab = davTab();
+    if (!tab) {
       return;
     }
-    const nameInput = $('davResourceName');
-    const name = nameInput?.value ? nameInput.value.trim() : '';
+    const name = davResourceName();
     const timeoutInput = $('davLockTimeout');
     const timeoutSecs = parseInt(timeoutInput?.value || '', 10) || 300;
     const res = await apiPost<SimpleActionResponse>('/api/dav/lock', {
@@ -437,11 +470,7 @@ export function createS3DavToolsController(deps: S3DavToolsDeps): S3DavToolsCont
       name,
       timeout_secs: timeoutSecs,
     });
-    const status = $('davToolsStatus');
-    if (!res || !res.success) {
-      if (status) {
-        status.textContent = errorMessage(res && res.error, t('Cannot lock WebDAV item.'));
-      }
+    if (davActionFailed(res, t('Cannot lock WebDAV item.'))) {
       return;
     }
     const lockInput = $('davLockToken');
@@ -452,31 +481,27 @@ export function createS3DavToolsController(deps: S3DavToolsDeps): S3DavToolsCont
     if (key && res.token) {
       davSessionLocks[key] = res.token;
     }
+    const status = davStatus();
     if (status) {
       status.textContent = t('Locked item with token {token}.', { token: res.token || '' });
     }
   }
 
   async function loadDavLockToken(): Promise<void> {
-    const tab = activeTab();
+    const tab = davTab();
     if (!tab) {
-      toast(t('Not connected.'), true);
       return;
     }
-    const nameInput = $('davResourceName');
-    const name = nameInput?.value ? nameInput.value.trim() : '';
+    const name = davResourceName();
     const res = await apiPost<SimpleActionResponse>('/api/dav/lock', {
       tab: tab.id,
       name,
       action: 'get',
     });
-    const status = $('davToolsStatus');
-    if (!res || !res.success) {
-      if (status) {
-        status.textContent = errorMessage(res && res.error, t('Cannot query WebDAV lock token.'));
-      }
+    if (davActionFailed(res, t('Cannot query WebDAV lock token.'))) {
       return;
     }
+    const status = davStatus();
     const token = res.token ? String(res.token) : '';
     const lockInput = $('davLockToken');
     if (lockInput) {
@@ -498,13 +523,11 @@ export function createS3DavToolsController(deps: S3DavToolsDeps): S3DavToolsCont
   }
 
   async function unlockDavResource(): Promise<void> {
-    const tab = activeTab();
+    const tab = davTab();
     if (!tab) {
-      toast(t('Not connected.'), true);
       return;
     }
-    const nameInput = $('davResourceName');
-    const name = nameInput?.value ? nameInput.value.trim() : '';
+    const name = davResourceName();
     const lockInput = $('davLockToken');
     const token = lockInput?.value ? lockInput.value.trim() : '';
     const res = await apiPost<SimpleActionResponse>('/api/dav/unlock', {
@@ -512,13 +535,10 @@ export function createS3DavToolsController(deps: S3DavToolsDeps): S3DavToolsCont
       name,
       token,
     });
-    const status = $('davToolsStatus');
-    if (!res || !res.success) {
-      if (status) {
-        status.textContent = errorMessage(res && res.error, t('Cannot unlock WebDAV item.'));
-      }
+    if (davActionFailed(res, t('Cannot unlock WebDAV item.'))) {
       return;
     }
+    const status = davStatus();
     if (lockInput) {
       lockInput.value = '';
     }
@@ -532,14 +552,12 @@ export function createS3DavToolsController(deps: S3DavToolsDeps): S3DavToolsCont
   }
 
   async function getDavProperty(): Promise<void> {
-    const tab = activeTab();
+    const tab = davTab();
     if (!tab) {
-      toast(t('Not connected.'), true);
       return;
     }
-    const nameInput = $('davResourceName');
     const propInput = $('davPropName');
-    const name = nameInput?.value ? nameInput.value.trim() : '';
+    const name = davResourceName();
     const property = propInput?.value ? propInput.value.trim() : '';
     const res = await apiPost<SimpleActionResponse>('/api/dav/property', {
       tab: tab.id,
@@ -547,13 +565,10 @@ export function createS3DavToolsController(deps: S3DavToolsDeps): S3DavToolsCont
       action: 'get',
       property,
     });
-    const status = $('davToolsStatus');
-    if (!res || !res.success) {
-      if (status) {
-        status.textContent = errorMessage(res && res.error, t('Cannot read WebDAV property.'));
-      }
+    if (davActionFailed(res, t('Cannot read WebDAV property.'))) {
       return;
     }
+    const status = davStatus();
     const valInput = $('davPropValue');
     if (valInput) {
       valInput.value = res.value == null ? '' : String(res.value);
@@ -565,15 +580,13 @@ export function createS3DavToolsController(deps: S3DavToolsDeps): S3DavToolsCont
   }
 
   async function saveDavProperty(): Promise<void> {
-    const tab = activeTab();
+    const tab = davTab();
     if (!tab) {
-      toast(t('Not connected.'), true);
       return;
     }
-    const nameInput = $('davResourceName');
     const propInput = $('davPropName');
     const valInput = $('davPropValue');
-    const name = nameInput?.value ? nameInput.value.trim() : '';
+    const name = davResourceName();
     const property = propInput?.value ? propInput.value.trim() : '';
     const value = valInput?.value || '';
     const res = await apiPost<SimpleActionResponse>('/api/dav/property', {
@@ -583,27 +596,22 @@ export function createS3DavToolsController(deps: S3DavToolsDeps): S3DavToolsCont
       property,
       value,
     });
-    const status = $('davToolsStatus');
-    if (!res || !res.success) {
-      if (status) {
-        status.textContent = errorMessage(res && res.error, t('Cannot write WebDAV property.'));
-      }
+    if (davActionFailed(res, t('Cannot write WebDAV property.'))) {
       return;
     }
+    const status = davStatus();
     if (status) {
       status.textContent = t('Saved WebDAV property.');
     }
   }
 
   async function removeDavProperty(): Promise<void> {
-    const tab = activeTab();
+    const tab = davTab();
     if (!tab) {
-      toast(t('Not connected.'), true);
       return;
     }
-    const nameInput = $('davResourceName');
     const propInput = $('davPropName');
-    const name = nameInput?.value ? nameInput.value.trim() : '';
+    const name = davResourceName();
     const property = propInput?.value ? propInput.value.trim() : '';
     const res = await apiPost<SimpleActionResponse>('/api/dav/property', {
       tab: tab.id,
@@ -611,13 +619,10 @@ export function createS3DavToolsController(deps: S3DavToolsDeps): S3DavToolsCont
       action: 'remove',
       property,
     });
-    const status = $('davToolsStatus');
-    if (!res || !res.success) {
-      if (status) {
-        status.textContent = errorMessage(res && res.error, t('Cannot remove WebDAV property.'));
-      }
+    if (davActionFailed(res, t('Cannot remove WebDAV property.'))) {
       return;
     }
+    const status = davStatus();
     const valInput = $('davPropValue');
     if (valInput) {
       valInput.value = '';
@@ -628,25 +633,20 @@ export function createS3DavToolsController(deps: S3DavToolsDeps): S3DavToolsCont
   }
 
   async function getDavEtag(): Promise<void> {
-    const tab = activeTab();
+    const tab = davTab();
     if (!tab) {
-      toast(t('Not connected.'), true);
       return;
     }
-    const nameInput = $('davResourceName');
-    const name = nameInput?.value ? nameInput.value.trim() : '';
+    const name = davResourceName();
     const res = await apiPost<SimpleActionResponse>('/api/dav/etag', {
       tab: tab.id,
       name,
       action: 'get',
     });
-    const status = $('davToolsStatus');
-    if (!res || !res.success) {
-      if (status) {
-        status.textContent = errorMessage(res && res.error, t('Cannot read WebDAV ETag.'));
-      }
+    if (davActionFailed(res, t('Cannot read WebDAV ETag.'))) {
       return;
     }
+    const status = davStatus();
     const etagInput = $('davEtagValue');
     if (etagInput) {
       etagInput.value = res.etag == null ? '' : String(res.etag);
@@ -663,14 +663,12 @@ export function createS3DavToolsController(deps: S3DavToolsDeps): S3DavToolsCont
   }
 
   async function setDavEtagPrecondition(mode: string): Promise<void> {
-    const tab = activeTab();
+    const tab = davTab();
     if (!tab) {
-      toast(t('Not connected.'), true);
       return;
     }
-    const nameInput = $('davResourceName');
     const etagInput = $('davEtagValue');
-    const name = nameInput?.value ? nameInput.value.trim() : '';
+    const name = davResourceName();
     const etag = etagInput?.value ? etagInput.value.trim() : '';
     const action = mode === 'nomatch' ? 'nomatch' : 'match';
     const res = await apiPost<SimpleActionResponse>('/api/dav/etag', {
@@ -679,16 +677,10 @@ export function createS3DavToolsController(deps: S3DavToolsDeps): S3DavToolsCont
       action,
       etag,
     });
-    const status = $('davToolsStatus');
-    if (!res || !res.success) {
-      if (status) {
-        status.textContent = errorMessage(
-          res && res.error,
-          t('Cannot set WebDAV ETag precondition.'),
-        );
-      }
+    if (davActionFailed(res, t('Cannot set WebDAV ETag precondition.'))) {
       return;
     }
+    const status = davStatus();
     const savedEtag = res.etag ? String(res.etag) : etag;
     if (etagInput) {
       etagInput.value = savedEtag;
@@ -702,28 +694,20 @@ export function createS3DavToolsController(deps: S3DavToolsDeps): S3DavToolsCont
   }
 
   async function clearDavEtagPrecondition(): Promise<void> {
-    const tab = activeTab();
+    const tab = davTab();
     if (!tab) {
-      toast(t('Not connected.'), true);
       return;
     }
-    const nameInput = $('davResourceName');
-    const name = nameInput?.value ? nameInput.value.trim() : '';
+    const name = davResourceName();
     const res = await apiPost<SimpleActionResponse>('/api/dav/etag', {
       tab: tab.id,
       name,
       action: 'clear',
     });
-    const status = $('davToolsStatus');
-    if (!res || !res.success) {
-      if (status) {
-        status.textContent = errorMessage(
-          res && res.error,
-          t('Cannot clear WebDAV ETag precondition.'),
-        );
-      }
+    if (davActionFailed(res, t('Cannot clear WebDAV ETag precondition.'))) {
       return;
     }
+    const status = davStatus();
     if (status) {
       status.textContent = t('Cleared WebDAV ETag precondition.');
     }

@@ -901,7 +901,7 @@ function initLocalRootSwitcher() {
     return;
   }
   localRootSwitcher = window.SSHBossCore.localRootSwitcher({
-    transport: (window.SSHBossTransport || transportShim()) as CoreTypes.TransportClient,
+    transport: pageTransport(),
     selectElement: select,
     getTabId: () => tabId(),
     onNavigate: result => {
@@ -928,6 +928,12 @@ function initLocalRootSwitcher() {
 function syncLocalRootSelect(path: any) {
   if (!localRootSwitcher || !path) return;
   localRootSwitcher.render(path);
+}
+
+/* The transport a bundled controller receives: the native shell's client
+ * when the bridge installed one, otherwise the page-adapter shim below. */
+function pageTransport(): CoreTypes.TransportClient {
+  return (window.SSHBossTransport || transportShim()) as CoreTypes.TransportClient;
 }
 
 /* The switcher talks to a TransportClient. The shared bundle builds the
@@ -1938,24 +1944,32 @@ function listenForNativeDrops() {
   subscribe(hostCaps(), controller.handle);
 }
 
-function bindModalCloseActions() {
-  const bind = window.SSHBossCore && window.SSHBossCore.bindModalCloseActions;
+
+/* Every delegated binder on the shared bundle follows one shape: look it up
+ * on SSHBossCore, bail out when the bundle did not provide it, and unbind on
+ * unload. The page supplies only the handler arguments. */
+function bindCore(
+  name: string,
+  handlers:
+    | Record<string, (target: any, event: any) => unknown>
+    | ((first: any, second: any) => unknown),
+) {
+  const bind = window.SSHBossCore && window.SSHBossCore[name];
   if (typeof bind !== 'function') return;
-  const unbind = bind(document, modalId => closeModal(modalId));
+  const unbind = bind(document, handlers);
   window.addEventListener('beforeunload', unbind, {once: true});
+}
+
+function bindModalCloseActions() {
+  bindCore('bindModalCloseActions', modalId => closeModal(modalId));
 }
 
 function bindMenuToggleActions() {
-  const bind = window.SSHBossCore && window.SSHBossCore.bindMenuToggleActions;
-  if (typeof bind !== 'function') return;
-  const unbind = bind(document, (menuId, trigger) => toggleMenu(menuId, trigger));
-  window.addEventListener('beforeunload', unbind, {once: true});
+  bindCore('bindMenuToggleActions', (menuId, trigger) => toggleMenu(menuId, trigger));
 }
 
 function bindMenuItemActions() {
-  const bind = window.SSHBossCore && window.SSHBossCore.bindMenuItemActions;
-  if (typeof bind !== 'function') return;
-  const unbind = bind(document, {
+  bindCore('bindMenuItemActions', {
     'new-session': () => menuAction(openSiteManager),
     'new-local-tab': () => menuAction(openNewLocalTabPrompt),
     'reconnect-session': () => menuAction(reconnectTab),
@@ -2045,56 +2059,38 @@ function bindMenuItemActions() {
     'open-help': () => menuAction(showHelp),
     'open-terminal-help': () => menuAction(showTerminalCopyHelp),
   });
-  window.addEventListener('beforeunload', unbind, {once: true});
 }
 
 function bindCommanderPaneSortEvents() {
-  const bind = window.SSHBossCore && window.SSHBossCore.bindPaneSortEvents;
-  if (typeof bind !== 'function') return;
-  const unbind = bind(document, (side, column) => togglePaneSort(side, column));
-  window.addEventListener('beforeunload', unbind, {once: true});
+  bindCore('bindPaneSortEvents', (side, column) => togglePaneSort(side, column));
 }
 
 function bindCommanderEnterActions() {
-  const bind = window.SSHBossCore && window.SSHBossCore.bindCommanderEnterActions;
-  if (typeof bind !== 'function') return;
-  const unbind = bind(document, {
+  bindCore('bindCommanderEnterActions', {
     localPath: () => { void loadLocal($('localPathInput').value); },
     remotePath: () => { void loadRemote($('remotePathInput').value); },
     quickConnect: () => { void window.quickConnectFromPane(); },
   });
-  window.addEventListener('beforeunload', unbind, {once: true});
 }
 
 function bindRemoteDesktopSelectionInputs() {
-  const bind = window.SSHBossCore && window.SSHBossCore.bindRemoteDesktopSelectionInputs;
-  if (typeof bind !== 'function') return;
-  const unbind = bind(document, () => window.remoteDesktopSelectionChanged());
-  window.addEventListener('beforeunload', unbind, {once: true});
+  bindCore('bindRemoteDesktopSelectionInputs', () => window.remoteDesktopSelectionChanged());
 }
 
 function bindRemoteDesktopChangeActions() {
-  const bind = window.SSHBossCore && window.SSHBossCore.bindRemoteDesktopChangeActions;
-  if (typeof bind !== 'function') return;
-  const unbind = bind(document, {
+  bindCore('bindRemoteDesktopChangeActions', {
     selection: () => window.remoteDesktopSelectionChanged(),
     kind: () => window.remoteDesktopKindChanged(),
     xfce: () => window.updateRemoteDesktopScript(),
   });
-  window.addEventListener('beforeunload', unbind, {once: true});
 }
 
 function bindSiteTunnelCredentialInputs() {
-  const bind = window.SSHBossCore && window.SSHBossCore.bindSiteTunnelCredentialInputs;
-  if (typeof bind !== 'function') return;
-  const unbind = bind(document, () => window.onSiteTunnelCredentialInput());
-  window.addEventListener('beforeunload', unbind, {once: true});
+  bindCore('bindSiteTunnelCredentialInputs', () => window.onSiteTunnelCredentialInput());
 }
 
 function bindSharedInputActions() {
-  const bind = window.SSHBossCore && window.SSHBossCore.bindInputActionEvents;
-  if (typeof bind !== 'function') return;
-  const unbind = bind(document, {
+  bindCore('bindInputActionEvents', {
     'filter-local-pane': input => setPaneFilter('local', input.value),
     'filter-remote-pane': input => setPaneFilter('remote', input.value),
     'filter-bookmarks': () => window.filterBookmarksView(),
@@ -2105,13 +2101,10 @@ function bindSharedInputActions() {
     'filter-cached-host-keys': () => window.filterCachedHostKeys(),
     'mosh-script': () => onMoshScriptInput(),
   });
-  window.addEventListener('beforeunload', unbind, {once: true});
 }
 
 function bindSharedChangeActions() {
-  const bind = window.SSHBossCore && window.SSHBossCore.bindChangeActionEvents;
-  if (typeof bind !== 'function') return;
-  const unbind = bind(document, {
+  bindCore('bindChangeActionEvents', {
     'language-select': target => changeLanguage(target.value),
     'quick-protocol': () => window.quickProtocolChanged(),
     'bookmark-scope': target => window.openBookmarks(target.value),
@@ -2141,13 +2134,10 @@ function bindSharedChangeActions() {
     'transfer-preset-permissions': () => window.transferPresetPermissionsChanged(),
     'kud-permissions': () => window.kudPermissionsChanged(),
   });
-  window.addEventListener('beforeunload', unbind, {once: true});
 }
 
 function bindCommonDialogActions() {
-  const bind = window.SSHBossCore && window.SSHBossCore.bindClickActionEvents;
-  if (typeof bind !== 'function') return;
-  const unbind = bind(document, {
+  bindCore('bindClickActionEvents', {
     'dialog-workspace-save': () => saveWorkspaceFromModal(),
     'dialog-workspace-open': () => openWorkspaces(),
     'dialog-bookmark-add-current': () => addBookmark(bookmarkSide),
@@ -2179,13 +2169,10 @@ function bindCommonDialogActions() {
     'dialog-help-open-website': (_target, event) => { event.preventDefault(); openProjectWebsite(); },
     'dialog-help-terminal-copy': () => { closeModal('helpModal'); showTerminalCopyHelp(); },
   });
-  window.addEventListener('beforeunload', unbind, {once: true});
 }
 
 function bindConnectionSecurityDialogActions() {
-  const bind = window.SSHBossCore && window.SSHBossCore.bindClickActionEvents;
-  if (typeof bind !== 'function') return;
-  const unbind = bind(document, {
+  bindCore('bindClickActionEvents', {
     'connection-site-new': () => newSite(),
     'connection-site-copy': () => copySite(),
     'connection-site-rename': () => renameSite(),
@@ -2211,13 +2198,10 @@ function bindConnectionSecurityDialogActions() {
     'security-vault-password-close': () => closeVaultPasswordChange(),
     'security-vault-password-change': () => changeVaultPassword(),
   });
-  window.addEventListener('beforeunload', unbind, {once: true});
 }
 
 function bindEditingAndSearchDialogActions() {
-  const bind = window.SSHBossCore && window.SSHBossCore.bindClickActionEvents;
-  if (typeof bind !== 'function') return;
-  const unbind = bind(document, {
+  bindCore('bindClickActionEvents', {
     'editor-sync-preview': () => previewSynchronization(),
     'editor-sync-run': () => runSynchronization(),
     'editor-close': () => closeEditor(),
@@ -2244,13 +2228,10 @@ function bindEditingAndSearchDialogActions() {
     'custom-command-run': () => runCustomCommand(),
     'compare-directories-apply': () => applyCompareDirectoriesModal(),
   });
-  window.addEventListener('beforeunload', unbind, {once: true});
 }
 
 function bindTransferBackupAndProtocolDialogActions() {
-  const bind = window.SSHBossCore && window.SSHBossCore.bindClickActionEvents;
-  if (typeof bind !== 'function') return;
-  const unbind = bind(document, {
+  bindCore('bindClickActionEvents', {
     'workflow-refresh-s3-versions': () => refreshS3Versions(),
     'workflow-dav-lock': () => lockDavResource(),
     'workflow-dav-unlock': () => unlockDavResource(),
@@ -2286,13 +2267,10 @@ function bindTransferBackupAndProtocolDialogActions() {
     'workflow-android-share-cancel': () => cancelAndroidShare(),
     'workflow-keep-up-to-date-start': () => startKeepUpToDate(),
   });
-  window.addEventListener('beforeunload', unbind, {once: true});
 }
 
 function bindRemoteDesktopAndTerminalActions() {
-  const bind = window.SSHBossCore && window.SSHBossCore.bindClickActionEvents;
-  if (typeof bind !== 'function') return;
-  const unbind = bind(document, {
+  bindCore('bindClickActionEvents', {
     'viewer-x2go-refresh-sessions': () => refreshX2GoSessions(),
     'viewer-x2go-terminate-session': () => terminateSelectedX2GoSession(),
     'viewer-rdp-load-script': () => loadRemoteDesktopScriptForEdit(),
@@ -2330,13 +2308,10 @@ function bindRemoteDesktopAndTerminalActions() {
     },
     'viewer-terminal-help-close': () => closeTerminalHelp(),
   });
-  window.addEventListener('beforeunload', unbind, {once: true});
 }
 
 function bindCommanderShellActions() {
-  const bind = window.SSHBossCore && window.SSHBossCore.bindClickActionEvents;
-  if (typeof bind !== 'function') return;
-  const unbind = bind(document, {
+  bindCore('bindClickActionEvents', {
     'shell-action-center': () => openActionCenter(),
     'shell-host-keys': () => openHostKeysManager(),
     'shell-preferences': () => openPreferences(),
@@ -2439,7 +2414,6 @@ function bindCommanderShellActions() {
     'shell-disconnect-session': () => disconnectActiveTab(),
     'shell-retry-vault-lock': () => retryVaultConfigurationLock(),
   });
-  window.addEventListener('beforeunload', unbind, {once: true});
 }
 
 function bindCliInputEvents() {
@@ -2459,15 +2433,12 @@ function bindCliInputEvents() {
 }
 
 function bindCommanderPaneEvents() {
-  const bind = window.SSHBossCore && window.SSHBossCore.bindPaneDropEvents;
-  if (typeof bind !== 'function') return;
-  const unbind = bind(document, {
+  bindCore('bindPaneDropEvents', {
     dragOver: (side, event) => dragOverPane(side, event),
     dragLeave: (side, event) => dragLeavePane(side, event),
     drop: (side, event) => dropOnPane(side, event),
     contextMenu: (side, event) => openPaneContextMenu(side, event),
   });
-  window.addEventListener('beforeunload', unbind, {once: true});
 }
 
 function focusPane(side: any) {
@@ -4146,7 +4117,7 @@ function openTerminalInPage(terminal: any, _tab: any, returnToMonitor: any, isMo
     container: screen,
     fontSize: readTerminalFontSize(),
     terminal,
-    transport: (window.SSHBossTransport || transportShim()) as CoreTypes.TransportClient,
+    transport: pageTransport(),
     extraKeysElement: touchExtras ? $('terminalExtraKeys') : null,
     /* Android's terminal is a canvas, which cannot raise a soft keyboard
      * on its own. The keyboard attachment makes the shell usable. */
@@ -4420,7 +4391,7 @@ function mountServerMonitor() {
   if (serverMonitor || !window.SSHBossCore || !window.SSHBossCore.ServerMonitor) return;
   serverMonitor = new window.SSHBossCore.ServerMonitor({
     root: $('serverMonitorScreen'),
-    transport: (window.SSHBossTransport || transportShim()) as CoreTypes.TransportClient,
+    transport: pageTransport(),
     translate: t,
     connectSite: async (site, timeout) => {
       const result = await apiPost('/api/tabs/open', {
@@ -5135,7 +5106,7 @@ function bootTerminalWindow(terminal: any) {
     statusElement: transferLine,
     fontSize: readTerminalFontSize(),
     terminal,
-    transport: (window.SSHBossTransport || transportShim()) as CoreTypes.TransportClient,
+    transport: pageTransport(),
     onClipboardError: () => { status.textContent = t('Cannot access the clipboard.'); },
     onTitle: title => {
       if (title && title.trim()) document.title = title;

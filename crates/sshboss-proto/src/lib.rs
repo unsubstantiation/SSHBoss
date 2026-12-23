@@ -94,6 +94,46 @@ async fn download_read<T, E: std::fmt::Display>(
     }
 }
 
+/// The streaming body S3 and WebDAV downloads share: stall-timed chunks
+/// written to the sink with progress and the speed limiter, then a final
+/// flush. `write_context`/`flush_context` open the sink error sentences.
+pub(crate) async fn stream_download_body(
+    response: &mut reqwest::Response,
+    protocol: &str,
+    timeout: std::time::Duration,
+    opts: &TransferRequest,
+    content_len: u64,
+    sink: &mut (dyn tokio::io::AsyncWrite + Unpin + Send),
+    progress: Option<&ProgressCallback>,
+    write_context: &str,
+    flush_context: &str,
+) -> Result<u64, ProtoError> {
+    let total = opts.resume_offset + content_len;
+    let mut transferred = 0u64;
+    let mut limiter = RateLimiter::new(opts.speed_kbytes_per_sec);
+    while let Some(chunk) =
+        download_read(protocol, timeout, opts.resume_offset + transferred, response.chunk()).await?
+    {
+        sink.write_all(&chunk)
+            .await
+            .map_err(|e| ProtoError::Transport(format!("{write_context}: {e}")))?;
+        transferred += chunk.len() as u64;
+        if let Some(cb) = progress {
+            cb(opts.resume_offset + transferred, total);
+        }
+        if opts.speed_kbytes_per_sec > 0 {
+            sink.flush()
+                .await
+                .map_err(|e| ProtoError::Transport(format!("{flush_context}: {e}")))?;
+        }
+        limiter.consume(chunk.len()).await;
+    }
+    sink.flush()
+        .await
+        .map_err(|e| ProtoError::Transport(format!("{flush_context}: {e}")))?;
+    Ok(transferred)
+}
+
 fn matches_ssh_pin(
     pin_spec: &str,
     observed_key_type: &str,

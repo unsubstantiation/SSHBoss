@@ -560,7 +560,10 @@ impl CommanderService {
         }
     }
 
-    pub(crate) fn handle_local_properties(&self, body: Value) -> ApiReply {
+    /// The pane directory a local action runs in: the body's `local_dir`
+    /// when present and non-blank, else the tab's active local directory,
+    /// validated before use.
+    fn resolve_local_base(&self, body: &Value) -> Result<String, String> {
         let tab_id = tabs::parse_tab_id_value(body.get("tab"));
         let base = body
             .get("local_dir")
@@ -568,7 +571,11 @@ impl CommanderService {
             .filter(|s| !s.trim().is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| self.active_local_dir(tab_id));
-        let checked_base = match check_local_pane_directory(&base, "local_dir") {
+        check_local_pane_directory(&base, "local_dir")
+    }
+
+    pub(crate) fn handle_local_properties(&self, body: Value) -> ApiReply {
+        let checked_base = match self.resolve_local_base(&body) {
             Ok(path) => path,
             Err(error) => return api_error(400, error),
         };
@@ -925,14 +932,7 @@ impl CommanderService {
     }
 
     pub(crate) fn handle_local_checksum(&self, body: Value) -> ApiReply {
-        let tab_id = tabs::parse_tab_id_value(body.get("tab"));
-        let base = body
-            .get("local_dir")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| self.active_local_dir(tab_id));
-        let checked_base = match check_local_pane_directory(&base, "local_dir") {
+        let checked_base = match self.resolve_local_base(&body) {
             Ok(path) => path,
             Err(error) => return api_error(400, error),
         };

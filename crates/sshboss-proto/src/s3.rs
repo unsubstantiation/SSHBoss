@@ -2106,31 +2106,18 @@ impl RemoteSession for S3Session {
         }
 
         let content_len = resp.content_length().unwrap_or(0);
-        let total = opts.resume_offset + content_len;
-        let mut transferred = 0u64;
-        let mut limiter = RateLimiter::new(opts.speed_kbytes_per_sec);
-
-        while let Some(chunk) = crate::download_read(
-            "S3", self.cfg.timeout.max(Duration::from_secs(60)), opts.resume_offset + transferred, resp.chunk(),
-        ).await?
-        {
-            sink.write_all(&chunk)
-                .await
-                .map_err(|e| ProtoError::Transport(format!("S3 sink write failed: {e}")))?;
-            transferred += chunk.len() as u64;
-            if let Some(cb) = progress {
-                cb(opts.resume_offset + transferred, total);
-            }
-            if opts.speed_kbytes_per_sec > 0 {
-                sink.flush()
-                    .await
-                    .map_err(|e| ProtoError::Transport(format!("S3 sink flush failed: {e}")))?;
-            }
-            limiter.consume(chunk.len()).await;
-        }
-        sink.flush()
-            .await
-            .map_err(|e| ProtoError::Transport(format!("S3 sink flush failed: {e}")))?;
+        let transferred = crate::stream_download_body(
+            &mut resp,
+            "S3",
+            self.cfg.timeout.max(Duration::from_secs(60)),
+            &opts,
+            content_len,
+            sink,
+            progress,
+            "S3 sink write failed",
+            "S3 sink flush failed",
+        )
+        .await?;
         Ok(transferred)
     }
 
@@ -2210,14 +2197,16 @@ impl RemoteSession for S3Session {
                 return Err(ProtoError::Transport("S3 prefix verification returned a missing or different version ID.".to_string()));
             }
         }
-        let expected = format!("bytes 0-{}/{}", prefix_len - 1, total_len);
-        let received = response.headers().get("content-range").and_then(|v| v.to_str().ok()).unwrap_or("");
-        if response.status().as_u16() != 206 || received != expected {
-            return Err(ProtoError::Transport("S3 did not return the expected conditional prefix range.".to_string()));
-        }
-        if response.headers().get("etag").and_then(|value| value.to_str().ok()) != Some(etag) {
-            return Err(ProtoError::Transport("S3 prefix verification returned a missing or different ETag.".to_string()));
-        }
+        let received = response.headers().get("content-range").and_then(|value| value.to_str().ok()).unwrap_or("");
+        crate::identity::check_prefix_range_response(
+            response.status().as_u16(),
+            received,
+            response.headers().get("etag").and_then(|value| value.to_str().ok()),
+            etag,
+            prefix_len,
+            total_len,
+            "S3",
+        )?;
         let mut compared = 0u64;
         let mut limiter = RateLimiter::new(speed_kbytes_per_sec);
         while let Some(chunk) = response.chunk().await.map_err(|e| ProtoError::Transport(format!("S3 prefix stream failed: {e}")))? {
