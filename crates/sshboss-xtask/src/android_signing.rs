@@ -1007,7 +1007,7 @@ android {
     }
 
     #[test]
-    fn android_release_workflow_docs_and_launch_check_invariants() {
+    fn android_release_workflow_and_launch_check_invariants() {
         let root = repo_root();
         let workflow =
             crate::read_text_lf(root.join(".github/workflows/android-build.yml")).unwrap();
@@ -1050,16 +1050,6 @@ android {
         let gitignore = crate::read_text_lf(root.join(".gitignore")).unwrap();
         for pat in ["*.jks", "*.keystore", "keystore.properties"] {
             assert!(gitignore.contains(pat));
-        }
-        let docs = crate::read_text_lf(root.join("docs/android.md")).unwrap();
-        for tok in [
-            "ANDROID_KEYSTORE_BASE64",
-            "ANDROID_KEYSTORE_PASSWORD",
-            "android-release",
-            "android-release-signing",
-            "sshboss-android-YY-MM-DD-HH.apk",
-        ] {
-            assert!(docs.contains(tok), "docs/android.md missing {tok}");
         }
 
         let launch_src =

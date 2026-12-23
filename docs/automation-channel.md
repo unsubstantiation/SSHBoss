@@ -1,137 +1,47 @@
-# Local automation channel
+# Automation
 
-Automation attaches to the **running window** of the native
-application.
+Scripts can drive the **running** SSHBoss window on Linux and Windows. They use
+the same requests as the window, so the same rules apply: vault lock, overwrite
+confirmation and hidden secrets. A script cannot run a shell or reach anything
+outside `/api/`.
 
-## What exists
+## From a shell
 
-While the primary window holds the configuration lock, it publishes an
-authenticated loopback endpoint:
-
-- `<config dir>/.instance-ipc` holds `"<loopback addr> <64-hex token>"`,
-  written owner-only (`0600`) and removed when that window exits;
-- the listener is bound to `127.0.0.1`, serves one request per
-  connection, and compares the token in constant time;
-- reads are capped at the wire size of a 1 MiB envelope and time out
-  after 5 s; writes time out after 30 s.
-
-This is the same channel that already carried "a second launch
-activates the first". It gained one command; it did not gain a second
-transport.
-
-## Protocol
-
-```
-REQUEST <token> <base64(utf8 envelope)>\n
+```sh
+sshboss-gui --automation-run "status"
+sshboss-gui --automation-request GET /api/status
+sshboss-gui --automation-request POST /api/vault/unlock '{"password":"..."}'
 ```
 
-The envelope is exactly what the page sends to the service:
+The last form puts the password on the command line, where other programs may
+see it. Unlock the vault in the window when you can.
 
-```json
-{"method": "GET", "path": "/api/status", "body": null}
+From Rust, call
+`sshboss_platform::automation_send_raw(config_dir, "GET", "/api/status", None)`.
+
+## Scripts
+
+One action per line, then `key=value` arguments. Send a script with
+`--automation-run`, or to `POST /api/automation/run` as `{"script": "..."}` or
+`{"lines": [...]}`:
+
+```
+open-tab session='{"protocol":"dav","host":"127.0.0.1","port":8080}'
+list-remote tab=7 path=/photos
+transfers
 ```
 
-Replies:
+- Put quotes around a value that contains spaces or JSON.
+- `true`, `false`, `null` and integers keep their type. A value that starts with
+  `{` or `[` is JSON. Anything else is text, including `007`.
+- Blank lines and `#` comments are skipped. The limit is 64 lines.
+- The whole script is checked before anything runs. It then stops at the first
+  refused request and reports that line in `stopped_at`.
+- There are no variables, conditions or loops.
 
-| Reply | Meaning |
-|---|---|
-| `OK <status> <base64(utf8 payload)>\n` | dispatched; `<status>` is the HTTP-shaped status the route returned. Status and payload share this one line — there is no second line, and a client that reads one hangs until timeout |
-| `ERR bad-envelope\n` | the token was right and the envelope could not be decoded |
-| `ERR unsupported\n` | this build has no automation handler |
-| *(no reply, connection closed)* | the token was wrong — deliberately indistinguishable from an absent channel, so a process that cannot read the endpoint file learns nothing |
+## Actions
 
-The payload is the same `{status, payload}` object the page receives,
-so a client parses one shape for successes and refusals alike.
-
-## What it can and cannot reach
-
-`CommanderService::dispatch_automation` is the gate:
-
-- method must be `GET` or `POST`; the path must start with `/api/`;
-- an envelope over 1 MiB is refused by size, before it is parsed;
-- anything else is dispatched through the **same** dispatcher the
-  window calls.
-
-There are two dispatchers. `CommanderService::dispatch` answers the
-local and file-backed routes; `dispatch_async` answers those and the
-ones that need a live session — opening a tab, listing a remote
-directory, reading and saving a remote file, queueing a transfer, the
-monitor sample. A host wired only to the synchronous half reaches
-configuration and refuses a session route with the route's own answer
-("Remote listing requires connected session") even when a session is
-connected. `dispatch_automation_async` is the other half: the same
-envelope, the same guards, dispatched where the page's own requests
-go. The desktop host waits on it from the channel's thread, so the
-packaged window's channel carries a session.
-
-So the channel adds reach, not privilege. Every guard a route already
-carries — vault lock, scope binding, overwrite confirmation,
-granted-folder refusals — applies unchanged, and a route that
-withholds a stored secret from the page (`has_s3_session_token`
-instead of the token) withholds it here too. What it cannot do is
-reach a non-API path, run a shell, or act while the application is
-not running.
-
-## Threat model
-
-The token lives in a `0600` file in the user's configuration
-directory, so any process running as that user can read it. That is
-the same exposure the vault already has: automation is a same-user
-facility, not a privilege boundary, and the channel is closed as soon
-as the window exits. A process that cannot read the file cannot use
-the channel and cannot tell whether it is there.
-
-## Using it
-
-- Native Rust client API (`crates/sshboss-platform/src/lib.rs`) —
-  `sshboss_platform::automation_send_raw(config_dir, "GET", "/api/status", None)`
-- Shipped one-shot CLI actions on `sshboss-gui`
-  (`crates/sshboss-platform/src/cli_args.rs`,
-  `crates/sshboss-service/src/cli_actions.rs`):
-  - `sshboss-gui --automation-request GET /api/status`
-  - `sshboss-gui --automation-request POST /api/vault/unlock '{"password":"..."}'`
-  - `sshboss-gui --automation-run "status"`
-
-There are no PowerShell or C# wrappers: the native Rust client and the
-shipped `sshboss-gui` binary are the two entry points, and any shell
-or script can invoke the binary directly. The transport, CLI dispatch,
-and reachability rules are covered by tests in `crates/sshboss-platform`
-and `crates/sshboss-service`, and `cargo xtask windows-automation-smoke`
-exercises the packaged executable against a live window (status,
-`/etc/passwd` refusal, vault unlock, and a full WebDAV session
-round-trip via both entry points).
-
-## Named actions
-
-A script writes names, not routes. `crates/sshboss-service/src/automation_script.rs`
-holds the vocabulary — one action per line, then `key=value` arguments
-— and `POST /api/automation/run` takes `{"script": "..."}` or
-`{"lines": [...]}`, parses the whole script, and dispatches each line
-through the same `dispatch_async` the page's own requests go through:
-
-```json
-{"lines": [
-  "open-tab session='{\\\"protocol\\\":\\\"dav\\\",\\\"host\\\":\\\"127.0.0.1\\\",\\\"port\\\":8080}'",
-  "list-remote tab=7 path=/photos",
-  "transfers"
-]}
-```
-
-A `GET` action turns its arguments into the query string, so
-`path='/a b'` arrives as `path=%2Fa%20b` (quote a value with spaces in
-it — unquoted, the tokenizer splits it and the second half is refused
-as not being `key=value`); a `POST` action turns them into the JSON
-body. `true`, `false` and `null` are those values, an integer is a
-number, a value that starts with `{` or `[` is passed through as JSON
-(single-quote it so its own quotes survive), and anything else is a
-string — so `path=007` is a path, not a number. A line whose action is
-unknown, whose token is not `key=value`, whose argument is repeated,
-or which sends an object to a `GET`, is refused with the line number
-before anything runs; a line whose route refuses stops the script,
-and the answer names the line that refused in `stopped_at`. Comments
-(`#`) and blank lines are skipped, and a script is capped at 64 lines.
-
-| Action | Method | Route | What the window calls it |
+| Action | Method | Route | Purpose |
 | --- | --- | --- | --- |
 | `status` | `GET` | `/api/status` | the window's own health answer, with no session required |
 | `sessions` | `GET` | `/api/sessions` | the stored sessions the site manager lists |
@@ -161,20 +71,25 @@ and the answer names the line that refused in `stopped_at`. Comments
 | `vault-lock` | `POST` | `/api/vault/lock` | Lock now |
 | `pending-shares` | `GET` | `/api/shell/pending` | the hand-off a file manager or an Android share staged |
 
-`crates/sshboss-xtask/tests/automation_actions.rs` keeps the table and
-the resolver the same list in both directions: a name documented but
-not resolvable, a name resolvable but undocumented, or a route the
-service has stopped dispatching fails the check. What the vocabulary
-deliberately does not have is variables, conditionals, loops,
-includes or piping — a script is a sequence of requests, and a name
-that is not on this list cannot be invented into one. A script runs
-through the API of the instance it is talking to.
+`crates/sshboss-xtask/tests/automation_actions.rs` checks that this table matches
+the application.
 
-A name is a convenience for a script author; the channel's guarantees
-are the route's. Every guard the page meets applies unchanged,
-because it is the same dispatcher — a route that withholds something
-from the page withholds it here too — and the `1 MiB` envelope cap,
-the API-only path rule and the 64-line cap are the channel's own
-additions. Naming an action adds reach, not privilege: the runner
-parses a line into an ordinary request and hands it to
-`dispatch_async`, so it cannot express anything a page could not.
+## Protocol
+
+While it runs, the window writes `<config dir>/.instance-ipc`, readable only by
+you: `<loopback address> <64-hex token>`. Connect to that address and send one
+request per connection:
+
+```
+REQUEST <token> <base64 of {"method": "GET", "path": "/api/status", "body": null}>\n
+```
+
+| Reply | Meaning |
+| --- | --- |
+| `OK <status> <base64 payload>\n` | The request ran. The status is like an HTTP status |
+| `ERR bad-envelope\n` | The request could not be decoded |
+| `ERR unsupported\n` | This build has no automation |
+| Connection closed | Wrong token |
+
+Only `GET` and `POST` are accepted, up to 1 MiB. Any process running as you can
+read the token, so this is a convenience, not a security boundary.

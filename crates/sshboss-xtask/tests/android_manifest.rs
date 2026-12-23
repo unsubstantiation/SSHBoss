@@ -127,10 +127,6 @@ fn application_id_matches_checked_in_tauri_config_and_rejects_invalid_identifier
         .get("debugApplicationIdSuffix")
         .is_none());
 
-    let docs = sshboss_xtask::read_text_lf(root.join("docs/android.md")).unwrap();
-    assert!(docs.contains(&format!("/data/user/0/{EXPECTED}")));
-    assert!(docs.contains("app_data_dir"));
-
     let harness =
         sshboss_xtask::read_text_lf(root.join("crates/sshboss-xtask/src/android_smoke.rs"))
             .unwrap();

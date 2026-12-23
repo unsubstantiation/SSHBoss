@@ -1,0 +1,75 @@
+# Remote desktop viewers
+
+Both viewers run inside SSHBoss and are **experimental**.
+
+## RDP
+
+1. Create a site or open a session, choose **Remote desktop (RDP)** and enter
+   the host and port. To go through SSH, turn on **Use SSH tunnel** for the site,
+   or select a connected SSH tab in the dialog.
+2. Open **RDP** and enter the user name, password and optional domain. The
+   viewer does not save them. Set the desktop size now: it does not change later.
+3. The server's certificate must be trusted and match the host you entered, even
+   over SSH. For a private authority, paste its certificate under **Additional
+   CA certificate** after verifying it.
+4. Network Level Authentication is the default. If the server does not support
+   it, as with ordinary xrdp, select **Use TLS-only compatibility mode**. This is
+   never chosen for you.
+
+Close the viewer or its tab to disconnect.
+
+**Limits:** no clipboard, audio, drive sharing, dynamic resize or server
+redirection. The desktop is limited to 2,097,152 pixels. Direct RDP through a
+proxy is refused; a proxy used to reach the SSH jump works.
+
+**Android:** drag to use the left mouse button. **Touch scroll mode** and **Touch
+right-click mode** change what a touch does. **Keyboard** appears if the server
+accepts Unicode input.
+
+**Tested:** xrdp in CI, directly and through SSH. **Not tested:** Windows RDP
+servers, the complete viewer against a real server, and physical Android
+devices.
+
+## X2Go
+
+The viewer supports the **KDrive** backend only. NX3 sessions, sound and folder
+sharing do not work.
+
+The server needs `x2goserver`, `x2goserver-xsession` and
+`x2goserver-x2gokdrive` (Debian and Ubuntu names) and a desktop such as XFCE.
+SSHBoss can install the packages from existing repositories if you ask it to.
+
+From a connected SSH tab you can start or resume a session, resize it, share text
+clipboard if you turn that on, and suspend or end it.
+
+- **Closing the viewer ends the session.** Use **Suspend** to keep it.
+- After an unexpected failure, a new session is ended and a resumed one is
+  suspended. If SSH is lost, the session's state on the server is unknown.
+
+**Tested:** starting, input, suspend, resume and ending against Ubuntu 24.04 in
+CI, without drawing the frames. **Not tested:** other servers, or the complete
+viewer against a real one.
+
+### For developers
+
+| Part | File |
+| --- | --- |
+| Session start, resume and cleanup | `crates/sshboss-proto/src/x2go_control.rs` |
+| SSH channel and handshake | `x2go_transport.rs` |
+| Message framing; server versions 7 and 8 only | `kdrive_wire.rs` |
+| Images, cursors, cache and input | `kdrive_image.rs`, `desktop_frame_cache.rs`, `kdrive_input.rs` |
+| Service bridge | `crates/sshboss-service/src/x2go_bridge.rs` |
+| Drawing | `ui/src/platform/kdrive-viewer-session.ts`, `desktop-frame-renderer.ts` |
+
+- Malformed or unknown messages close the viewer. Sizes, counts and queues are
+  bounded.
+- An abandoned viewer is closed after 60 seconds.
+- A one-pixel update marks that input was processed. It has no identifier, so an
+  unrelated update could be mistaken for it.
+
+**Provenance:** the wire format was worked out from the public behavior of the
+GPL-3.0 [Casement KDrive client](https://github.com/Inkbraid/casement-plugin-x2go).
+This is an independent implementation, and no code or captured data was copied.
+Keep it that way. NX3 was not implemented because it carries X11 drawing commands
+rather than images, and its [`nxcomp` library](https://github.com/ArcticaProject/nx-libs)
+is GPL-2.0-only, which needs a licence review before use here.

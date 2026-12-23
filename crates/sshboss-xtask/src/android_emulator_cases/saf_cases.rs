@@ -493,7 +493,7 @@ pub fn verifyAndroidGrantedSafTransfers(
 
     // Existing provider documents are retained as a pending conflict operation
     // (`pending_conflict_operation`) and cancelled via `/api/transfer/conflict-decision`
-    // without publishing bytes (`docs/transfer-safety.md`).
+    // without publishing bytes (`docs/transfers.md`).
     let pending = invoke_ok(
         cdp,
         "POST",
