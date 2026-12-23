@@ -1,5 +1,6 @@
 import type { TransportClient } from '../transport/client.js';
 import { thrownMessage } from './errors.js';
+import type { TranslateFn } from './messages.js';
 import type {
   LocalListResponse,
   LocalRootEntry,
@@ -15,6 +16,8 @@ export interface LocalRootSwitcherOptions {
   /** Active session tab identifier so backend `tab.local_dir` stays in sync. */
   getTabId?: () => number | string | null | undefined;
   onRequestAndroidSafTree?: () => Promise<LocalRootEntry | null>;
+  /** Translates the switcher's own labels; the English source is the default. */
+  translate?: TranslateFn;
   /** Shown while the local root list is being read. */
   onBusy?: (busy: boolean) => void;
   /** Called with a translated-ready message when the switch fails. */
@@ -38,6 +41,7 @@ export class LocalRootSwitcher {
   private readonly onNavigate: (result: LocalListResult) => void;
   private readonly getTabId?: () => number | string | null | undefined;
   private readonly onRequestSaf?: () => Promise<LocalRootEntry | null>;
+  private readonly translate: TranslateFn;
   private readonly onBusy?: (busy: boolean) => void;
   private readonly onError?: (message: string) => void;
   private roots: LocalRootEntry[] = [];
@@ -49,6 +53,7 @@ export class LocalRootSwitcher {
     this.onNavigate = options.onNavigate;
     this.getTabId = options.getTabId;
     this.onRequestSaf = options.onRequestAndroidSafTree;
+    this.translate = options.translate ?? ((message: string) => message);
     this.onBusy = options.onBusy;
     this.onError = options.onError;
 
@@ -95,7 +100,7 @@ export class LocalRootSwitcher {
       // the pane header looked like the path box had lost its roots.
       const empty = doc.createElement('option');
       empty.value = '';
-      empty.textContent = 'No local roots';
+      empty.textContent = this.translate('No local roots');
       empty.disabled = true;
       empty.selected = true;
       this.selectEl.appendChild(empty);
@@ -117,7 +122,9 @@ export class LocalRootSwitcher {
     for (const [i, root] of this.roots.entries()) {
       const opt = doc.createElement('option');
       opt.value = root.path;
-      opt.textContent = root.read_only ? `${root.label} · read-only` : root.label;
+      opt.textContent = root.read_only
+        ? `${root.label}${this.translate(' · read-only')}`
+        : root.label;
       if (i === bestIdx) {
         opt.selected = true;
       }
@@ -127,7 +134,7 @@ export class LocalRootSwitcher {
     if (this.onRequestSaf) {
       const grantOpt = doc.createElement('option');
       grantOpt.value = SAF_ADD_SENTINEL;
-      grantOpt.textContent = '+ Grant Folder Access…';
+      grantOpt.textContent = this.translate('+ Grant Folder Access…');
       this.selectEl.appendChild(grantOpt);
     }
 

@@ -81,37 +81,25 @@ interface SSHBossAppWindow extends Window {
 const win = window as unknown as SSHBossAppWindow;
 const SSHBossCore = win.SSHBossCore;
 
-function normalizeLanguage(value: unknown): string | null {
-  const locale = String(value || '').split(/[.@]/)[0]!.replace(/-/g, '_');
-  const exact = Object.keys(GUI_CATALOGS).find(key => key.toLowerCase() === locale.toLowerCase());
-  if (exact) return exact;
-  const base = locale.toLowerCase().split('_')[0] || '';
-  return Object.prototype.hasOwnProperty.call(GUI_CATALOGS, base) ? base : null;
-}
 let languagePreference = '';
 try { languagePreference = localStorage.getItem('sshboss-language') || ''; }
 catch (error: any) { /* storage may be disabled */ }
-const language = normalizeLanguage(languagePreference) ||
-  normalizeLanguage(window.SSHBOSS_LANGUAGE) ||
-  (navigator.languages || [navigator.language]).map(normalizeLanguage).find(Boolean) || 'en';
+// One shared catalog drives the page: locale normalization, interpolation and
+// CLDR plurals all come from the same implementation the core bundle exports.
+const languageCatalog = new SSHBossCore.I18nCatalog(GUI_CATALOGS);
+const language =
+  languageCatalog.resolve(languagePreference) ||
+  languageCatalog.resolve(window.SSHBOSS_LANGUAGE) ||
+  (navigator.languages || [navigator.language]).map(value => languageCatalog.resolve(value)).find(Boolean) ||
+  'en';
+languageCatalog.setLocale(language);
 const languageTag = language.replace(/_/g, '-');
-const pluralRules = new Intl.PluralRules(languageTag);
 
 function t(message: any, values?: Record<string, any>): string {
-  const catalog = GUI_CATALOGS[language] || GUI_CATALOGS.en || {};
-  // Most callers pass a literal or a catalog key, but a few translate a
-  // value that came from a payload - a transfer's type or status, say.
-  // 'undefined.replace' threw out of the render that was drawing it, so
-  // one undescribed task emptied the whole transfer queue.
-  const text = message === null || message === undefined ? '' : String(message);
-  const template = Object.prototype.hasOwnProperty.call(catalog, text) ? (catalog[text] ?? text) : text;
-  // Replacement values are literal data, never HTML, code or more templates.
-  return template.replace(/\{([a-z]+)\}/g, (token, key) =>
-    values && Object.prototype.hasOwnProperty.call(values, key) ? String(values[key]) : token);
+  return languageCatalog.t(message, values);
 }
 function tn(one: string, other: string, count: number, values?: Record<string, any>): string {
-  return t(pluralRules.select(count) === 'one' ? one : other,
-    Object.assign({}, values, {count}));
+  return languageCatalog.tn(one, other, count, values);
 }
 function translateReason(reason: any): string {
   return SSHBossCore.translateReason(reason, t);
@@ -132,7 +120,7 @@ function fillLanguageSelect() {
   if (!select) return;
   const kept = select.value;
   while (select.options.length > 1) select.remove(1);
-  Object.keys(GUI_CATALOGS).sort().forEach(code => {
+  languageCatalog.supportedLocales.forEach(code => {
     const option = document.createElement('option');
     option.value = code;
     option.lang = code.replace(/_/g, '-');
@@ -163,7 +151,7 @@ function localizeStaticPage() {
   ($('languageSelect') as HTMLSelectElement).value = languagePreference;
 }
 function changeLanguage(value: string) {
-  if (value && !Object.prototype.hasOwnProperty.call(GUI_CATALOGS, value)) return;
+  if (value && !languageCatalog.resolve(value)) return;
   if (state.editor.dirty && !confirm(t('Close without saving your changes?'))) {
     ($('languageSelect') as HTMLSelectElement).value = languagePreference;
     return;
@@ -179,6 +167,9 @@ function changeLanguage(value: string) {
   // Only the page reloads. Backend sessions and queued transfers remain live.
   window.location.reload();
 }
+// Static markup must precede the page script: this pass translates the text
+// that exists when the script runs. `ui/web/index.html` keeps the vault gate
+// before the script for exactly that reason.
 localizeStaticPage();
 
 /* ------------------------------------------------------------------ *
@@ -926,6 +917,7 @@ function initLocalRootSwitcher() {
     onRequestAndroidSafTree: canGrantFolders()
       ? () => window.SSHBossCore.requestAndroidFolder()
       : undefined,
+    translate: t,
     onError: message => toast(errorMessage(message, t('Cannot read the directory.')), true),
   });
   void localRootSwitcher.refreshRoots(state.local.path);
@@ -5345,7 +5337,7 @@ async function boot() {
 
 
 Object.assign(win, {
-  normalizeLanguage,
+  normalizeLanguage: (value: unknown) => languageCatalog.resolve(value as string),
   t,
   tn,
   translateReason,
