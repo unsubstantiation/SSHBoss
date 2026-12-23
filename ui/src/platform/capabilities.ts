@@ -132,17 +132,6 @@ export const SHARED_FEATURES = [
   'logs',
 ] as const;
 
-export type SharedFeature = (typeof SHARED_FEATURES)[number];
-
-/** Feature list an app must offer; identical for every host by design. */
-export function sharedFeatureSet(): SharedFeature[] {
-  return [...SHARED_FEATURES];
-}
-
-/**
- * True when a host difference is expected rather than a parity gap. Callers use
- * it to explain - never to hide - a disabled control.
- */
 /** True when the host is the Android app. The one place UI code asks this question. */
 export function isAndroidHost(caps: { platform?: string } | null | undefined): boolean {
   return !!caps && caps.platform === 'android';

@@ -14,6 +14,7 @@ import {
   requestInstallerScriptSave,
 } from '../platform/installer-script.js';
 import { copyTextToClipboard } from '../platform/clipboard.js';
+import { actionHandler, delegateEvent } from '../platform/delegated-events.js';
 import {
   hostConfirm,
   hostDocument,
@@ -56,7 +57,7 @@ export interface RemoteDesktopTabLike {
     rdp_domain?: string;
     rdp_width?: number | string;
     rdp_height?: number | string;
-    tunnel_enabled?: boolean;
+    tunnel?: boolean;
   };
 }
 
@@ -128,21 +129,7 @@ export function bindRemoteDesktopSelectionInputs(
   root: Document,
   onSelectionChanged: () => void,
 ): () => void {
-  const onInput = (event: Event): void => {
-    const target = event.target as Element | null;
-    if (!target || typeof target.closest !== 'function') return;
-    const input = target.closest<HTMLElement>('[data-remote-desktop-selection-input]');
-    if (!input || !root.documentElement.contains(input)) return;
-    onSelectionChanged();
-  };
-
-  root.addEventListener('input', onInput);
-  let bound = true;
-  return () => {
-    if (!bound) return;
-    bound = false;
-    root.removeEventListener('input', onInput);
-  };
+  return delegateEvent(root, 'input', '[data-remote-desktop-selection-input]', () => onSelectionChanged());
 }
 
 export type RemoteDesktopChangeAction = 'selection' | 'kind' | 'xfce';
@@ -152,24 +139,9 @@ export function bindRemoteDesktopChangeActions(
   root: Document,
   handlers: Readonly<Record<RemoteDesktopChangeAction, () => void>>,
 ): () => void {
-  const onChange = (event: Event): void => {
-    const eventTarget = event.target as Element | null;
-    if (!eventTarget || typeof eventTarget.closest !== 'function') return;
-    const target = eventTarget.closest<HTMLElement>('[data-remote-desktop-change]');
-    if (!target || !root.documentElement.contains(target)) return;
-    const action = target.getAttribute('data-remote-desktop-change') as RemoteDesktopChangeAction | null;
-    if (!action || !Object.prototype.hasOwnProperty.call(handlers, action)) return;
-    const handler = handlers[action];
-    if (typeof handler === 'function') handler();
-  };
-
-  root.addEventListener('change', onChange);
-  let bound = true;
-  return () => {
-    if (!bound) return;
-    bound = false;
-    root.removeEventListener('change', onChange);
-  };
+  return delegateEvent(root, 'change', '[data-remote-desktop-change]', trigger => {
+    actionHandler(trigger, 'data-remote-desktop-change', handlers)?.();
+  });
 }
 
 /**
@@ -318,7 +290,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     const selectedProto = tabProtocol(selected);
     const tunnel = $('remoteDesktopTunnel');
     if (tunnel) {
-      const required = selectedProto === 'rdp' && selected?.session?.tunnel_enabled === true;
+      const required = selectedProto === 'rdp' && selected?.session?.tunnel === true;
       tunnel.checked = required;
       tunnel.disabled = required;
     }
@@ -617,7 +589,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
       const proto = tabProtocol(tab);
       const tunnel = $('remoteDesktopTunnel');
       if (tunnel) {
-        const required = proto === 'rdp' && tab?.session?.tunnel_enabled === true;
+        const required = proto === 'rdp' && tab?.session?.tunnel === true;
         tunnel.checked = required;
         tunnel.disabled = required;
       }

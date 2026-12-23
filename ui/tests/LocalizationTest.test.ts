@@ -78,7 +78,7 @@ async function page({ saved, server, browsers = ['en-US'], blocked = false }: Pa
           {name: 'Delete', size: 12, is_dir: false, permissions: '-rw-r--r--'}]};
         if (String(url).startsWith('/api/remote/list')) data = {success: true, path: '/Remote', entries: [
           {name: 'Save', size: 12, is_dir: false, permissions: '-rw-r--r--'}]};
-        if (url === '/api/transfers') data = {transfers: [{id: 1, type: 'Upload', status: 'Queued',
+        if (url === '/api/transfers') data = {transfers: [{id: 1, direction: 'upload', status: 'Queued',
           source: '/Local/Delete', destination: '/Remote/Delete'}]};
         if (url === '/api/sessions') data = {sessions: []};
         if (url === '/api/vault/keys') data = {success: true, keys: []};
@@ -116,7 +116,7 @@ async function run() {
       check('session names remain literal', doc.querySelector('#statusBadge').textContent === 'Conectado: Delete');
       check('filenames remain literal', doc.querySelector('#localFileList').textContent.includes('Delete'));
       check('filenames not translated', !doc.querySelector('#localFileList').textContent.includes('Eliminar'));
-      check('translated transfer type', doc.querySelector('#queueList').textContent.includes('Subida'));
+      check('translated transfer type', doc.querySelector('#queueList').textContent.includes('subir'));
       check('translated task status', doc.querySelector('#queueList').textContent.includes('En cola'));
       check('Spanish display decimals', w.formatBytes(1536) === '1,5 KB');
       check('singular', w.tn('{count} match', '{count} matches', 1) === '1 coincidencia');
@@ -161,7 +161,7 @@ async function run() {
         doc.querySelector('label[for="vaultPassword"]').textContent === 'Mot de passe du coffre');
       check('French no-break space before a colon',
         doc.querySelector('#statusBadge').textContent === 'Connecté\u00a0: Delete');
-      check('French transfer type and status', doc.querySelector('#queueList').textContent.includes('Envoyer') &&
+      check('French transfer type and status', doc.querySelector('#queueList').textContent.includes('envoyer') &&
         doc.querySelector('#queueList').textContent.includes('En attente'));
       check('French display decimals', w.formatBytes(1536) === '1,5 KB');
       check('French zero is singular', w.tn('{count} match', '{count} matches', 0) === '0 résultat');

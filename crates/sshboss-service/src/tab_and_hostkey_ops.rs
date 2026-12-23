@@ -65,12 +65,6 @@ impl CommanderService {
         if spec.session.hostkey.trim() == "*" || spec.session.tunnel.as_ref().is_some_and(|t| t.hostkey.trim() == "*") {
             return api_error(400, WILDCARD_SSH_HOST_KEYS_UNSUPPORTED);
         }
-        if let Some(object) = clean.as_object_mut() {
-            for key in ["proxy_password", "passphrase", "key_passphrase", "password", "tunnel_password", "tunnel_passphrase", "clear_key_passphrase", "keep_password", "keep_key_passphrase", "keep_tunnel_password", "keep_tunnel_passphrase"] { object.remove(key); }
-            if let Some(tunnel) = object.get_mut("tunnel").and_then(Value::as_object_mut) {
-                for key in ["password", "passphrase"] { tunnel.remove(key); }
-            }
-        }
         let local = if spec.session.local_dir.is_empty() {
             self.default_local_dir()
         } else {
@@ -521,6 +515,32 @@ impl CommanderService {
         "/".to_string()
     }
 
+    /// The connected tab with this id.
+    pub(crate) fn connected_tab_by_id(&self, id: Option<u64>) -> Result<TabRuntime, ApiReply> {
+        id.and_then(|id| self.state.lock().expect("state mutex").tabs.get(&id).filter(|tab| tab.connected).cloned())
+            .ok_or_else(|| api_error(400, "Not connected"))
+    }
+
+    /// The connected tab a request names in `tab`.
+    pub(crate) fn connected_tab(&self, body: &Value) -> Result<TabRuntime, ApiReply> {
+        self.connected_tab_by_id(tabs::parse_tab_id_value(body.get("tab")))
+    }
+
+    /// Same, but only for a tab that is connected to a server.
+    pub(crate) fn connected_remote_tab(&self, body: &Value) -> Result<TabRuntime, ApiReply> {
+        self.connected_tab(body)
+            .and_then(|tab| if tab.is_local { Err(api_error(400, "Not connected")) } else { Ok(tab) })
+    }
+
+    /// The directory a request names in `key`, or the local directory of its tab.
+    pub(crate) fn requested_local_dir(&self, body: &Value, key: &str) -> String {
+        body.get(key)
+            .and_then(Value::as_str)
+            .filter(|dir| !dir.trim().is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| self.active_local_dir(tabs::parse_tab_id_value(body.get("tab"))))
+    }
+
     pub(crate) fn active_local_dir(&self, tab_id: Option<u64>) -> String {
         let g = self.state.lock().expect("state mutex");
         if let Some(id) = tab_id {
@@ -953,56 +973,32 @@ impl CommanderService {
         }
     }
 
-    pub(crate) fn handle_remote_list(&self, query: &BTreeMap<String,String>) -> ApiReply {
-        let tab_id = query.get("tab").and_then(|s| parse_tab_id_str(Some(s)));
-        let g = self.state.lock().expect("m");
-        let tab = match tab_id.and_then(|id| g.tabs.get(&id).cloned()) {
-            Some(t) => t,
-            None => return ApiReply{ status: 400, payload: json!({"success": false, "error": "Not connected"})},
+    /// Lists the right pane of a local-to-local tab.
+    pub(crate) fn list_other_pane(&self, tab: &TabRuntime, path: &str) -> ApiReply {
+        let requested = if path.is_empty() { tab.other_local_dir.as_str() } else { path };
+        let resolved = match resolve_local_path_for_list(requested) {
+            Ok(path) => path,
+            Err(error) => return api_error(400, error),
         };
-        drop(g);
-        if tab.is_local {
-            let req = query
-                .get("path")
-                .cloned()
-                .filter(|s| !s.is_empty())
-                .unwrap_or(tab.other_local_dir.clone());
-            let resolved = match resolve_local_path_for_list(&req) {
-                Ok(p) => p,
-                Err(e) => return ApiReply{ status: 400, payload: json!({"success": false, "error": e})},
-            };
-            match self.local_fs.list_dir(&resolved) {
-                Ok(entries) => {
-                    if let Some(current) = self.state.lock().expect("m").tabs.get_mut(&tab.id) {
-                        current.other_local_dir = resolved.clone();
-                    }
-                    ApiReply{ status: 200, payload: json!({"success": true, "path": resolved, "entries": entries})}
+        match self.local_fs.list_dir(&resolved) {
+            Ok(entries) => {
+                if let Some(current) = self.state.lock().expect("m").tabs.get_mut(&tab.id) {
+                    current.other_local_dir = resolved.clone();
                 }
-                Err(e) => ApiReply{ status: 400, payload: json!({"success": false, "error": e.to_string()})},
+                ApiReply{ status: 200, payload: json!({"success": true, "path": resolved, "entries": entries})}
             }
-        } else {
-            ApiReply{ status: 400, payload: json!({"success": false, "error": "Remote listing requires connected session"})}
+            Err(error) => api_error(400, error.to_string()),
         }
     }
 
-    pub(crate) fn handle_remote_edit_get(&self, query: &BTreeMap<String,String>) -> ApiReply {
-        let tab_id = query.get("tab").and_then(|s| parse_tab_id_str(Some(s)));
-        let path = query.get("path").cloned().unwrap_or_default();
-        if path.is_empty() { return ApiReply{ status: 400, payload: json!({"success": false, "error": "No file given"})}; }
-        let g = self.state.lock().expect("m");
-        let tab = match tab_id.and_then(|id| g.tabs.get(&id).cloned()) {
-            Some(t) => t, None => return ApiReply{ status: 400, payload: json!({"success": false, "error": "Not connected"})},
-        };
-        drop(g);
-        if tab.is_local {
-            // Accepts either a leaf name or the full URI/path inside the other
-            // local pane that the GUI editor constructed from its listing.
-            let resolved = match resolve_editor_local_path(&tab.other_local_dir, &path) {
-                Ok(p) => p, Err(e) => return ApiReply{ status: 400, payload: json!({"success": false, "error": e})},
-            };
-            self.read_local_editor_file(&resolved, query)
-        } else {
-            ApiReply{ status: 400, payload: json!({"success": false, "error": "Remote edit not connected"})}
+    /// Reads a file of the right pane of a local-to-local tab, named by its leaf
+    /// or by the full path the editor built from the listing.
+    pub(crate) fn read_other_pane_file(&self, tab: &TabRuntime, query: &BTreeMap<String,String>) -> ApiReply {
+        let path = query.get("path").map(String::as_str).unwrap_or("");
+        if path.is_empty() { return api_error(400, "No file given"); }
+        match resolve_editor_local_path(&tab.other_local_dir, path) {
+            Ok(resolved) => self.read_local_editor_file(&resolved, query),
+            Err(error) => api_error(400, error),
         }
     }
 

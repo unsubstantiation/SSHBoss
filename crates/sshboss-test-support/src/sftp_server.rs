@@ -23,7 +23,7 @@ use sshboss_proto::sftp::{
     SSH_FXP_LSTAT, SSH_FXP_MKDIR, SSH_FXP_NAME, SSH_FXP_OPEN, SSH_FXP_OPENDIR, SSH_FXP_READ,
     SSH_FXP_READDIR, SSH_FXP_READLINK, SSH_FXP_REALPATH, SSH_FXP_REMOVE, SSH_FXP_RENAME,
     SSH_FXP_RMDIR, SSH_FXP_SETSTAT, SSH_FXP_STAT, SSH_FXP_SYMLINK,
-    SSH_FXP_VERSION, SSH_FXP_WRITE, SSH_FX_EOF, SSH_FX_FAILURE, SSH_FX_NO_SUCH_FILE, SSH_FX_OK,
+    SSH_FXP_WRITE, SSH_FX_EOF, SSH_FX_FAILURE, SSH_FX_NO_SUCH_FILE, SSH_FX_OK,
     SSH_FX_OP_UNSUPPORTED, SSH_FX_PERMISSION_DENIED,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -32,7 +32,7 @@ use tokio::sync::{mpsc, oneshot, Mutex, Notify};
 
 use crate::{
     accept_request_channel, accept_session_channel, generate_ed25519_ssh_key,
-    sftp_status_packet, test_auth_none, test_auth_password,
+    read_sftp_packet, sftp_status_packet, sftp_version_reply, test_auth_none, test_auth_password,
 };
 
 const USER: &str = "testuser";
@@ -694,33 +694,14 @@ async fn serve_fs_sftp(
     let mut next_h = 1u64;
 
     loop {
-        let mut len_b = [0u8; 4];
-        if stream.read_exact(&mut len_b).await.is_err() {
+        let Some(pkt) = read_sftp_packet(&mut stream).await? else {
             return Ok(());
-        }
-        let len = u32::from_be_bytes(len_b) as usize;
-        let mut pkt = vec![0u8; len];
-        stream.read_exact(&mut pkt).await?;
-        if pkt.is_empty() {
-            return Ok(());
-        }
+        };
         let ptype = pkt[0];
         let body = &pkt[1..];
 
         if ptype == SSH_FXP_INIT {
-            let mut w = SftpPacketWriter::new();
-            w.push_u32(3);
-            w.push_str("posix-rename@openssh.com");
-            w.push_str("1");
-            if shared.cfg.copy_data {
-                w.push_str("copy-data");
-                w.push_str("1");
-            }
-            if shared.cfg.check_file_name {
-                w.push_str("check-file-name");
-                w.push_str("sha256,sha512,sha1,md5");
-            }
-            let reply = w.into_framed_packet(SSH_FXP_VERSION, None);
+            let reply = sftp_version_reply(shared.cfg.copy_data, shared.cfg.check_file_name);
             stream.write_all(&reply).await?;
             stream.flush().await?;
             continue;

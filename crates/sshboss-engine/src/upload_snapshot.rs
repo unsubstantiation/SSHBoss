@@ -16,7 +16,7 @@ const CAPTURE_DOMAIN: &[u8] = b"SSHBoss upload capture v1\n";
 const MAX_SEALED_CAPTURE_BYTES: u64 = MAX_UPLOAD_CAPTURE_BYTES + 64 * 1024;
 
 fn validate_binding(value: &str) -> Result<(), String> {
-    if value.len() != 64 || !value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+    if !sshboss_crypto::digests::is_lower_hex(value, 64) {
         return Err("Upload capture requires a canonical operation SHA-256 identity.".into());
     }
     Ok(())

@@ -52,7 +52,7 @@ pub fn resolve_xml_log_path(config_root: &Path, prefs: &UserPreferences) -> Resu
 /// submitted for execution.
 pub const MAX_CUSTOM_INSTALL_SCRIPT_BYTES: usize = 64 * 1024;
 
-/// Canonical installer script targets customizable by the user.
+/// Installer script targets customizable by the user.
 pub const INSTALL_SCRIPT_TARGETS: &[&str] = &[
     "mosh",
     "rdp",
@@ -60,20 +60,14 @@ pub const INSTALL_SCRIPT_TARGETS: &[&str] = &[
     "x2go_xfce",
 ];
 
-/// Maps a target or protocol alias to its canonical installer script key.
-pub fn canonical_install_script_target(raw: &str) -> Option<&'static str> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "mosh" => Some("mosh"),
-        "rdp" | "xrdp" => Some("rdp"),
-        "x2go" => Some("x2go"),
-        "x2go_xfce" | "x2go-xfce" | "xfce" => Some("x2go_xfce"),
-        _ => None,
-    }
+/// The installer script target with this name.
+pub fn install_script_target(name: &str) -> Option<&'static str> {
+    INSTALL_SCRIPT_TARGETS.iter().copied().find(|target| *target == name)
 }
 
-/// Returns the shipped built-in installer script for a canonical or aliased target.
+/// Returns the shipped built-in installer script for a target.
 pub fn default_install_script_for_target(target: &str) -> Option<String> {
-    match canonical_install_script_target(target)? {
+    match target {
         "mosh" => Some(sshboss_proto::mosh::mosh_install_script()),
         "rdp" => Some(install_script_for_kind(RemoteDesktopKind::Rdp)),
         "x2go" => Some(install_script_for_kind(RemoteDesktopKind::X2Go)),
@@ -98,14 +92,14 @@ pub fn normalize_install_script_text(raw: &str) -> Result<String, String> {
     Ok(normalized)
 }
 
-/// Validates and canonicalizes a `custom_install_scripts` map. Entries identical
+/// Validates and normalizes a `custom_install_scripts` map. Entries identical
 /// to the shipped built-in script are omitted so `is_custom` reflects actual changes.
 pub fn sanitize_custom_install_scripts_map(
     raw: &BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, String>, String> {
     let mut cleaned = BTreeMap::new();
     for (key, value) in raw {
-        let Some(canon) = canonical_install_script_target(key) else {
+        let Some(canon) = install_script_target(key) else {
             return Err(format!("Unsupported installer script target '{key}'."));
         };
         let normalized = normalize_install_script_text(value)?;
@@ -124,9 +118,8 @@ pub fn resolve_install_script(
     prefs: &UserPreferences,
     target: &str,
 ) -> Option<(String, String, bool)> {
-    let canon = canonical_install_script_target(target)?;
-    let default_script = default_install_script_for_target(canon)?;
-    if let Some(custom_raw) = prefs.custom_install_scripts.get(canon) {
+    let default_script = default_install_script_for_target(target)?;
+    if let Some(custom_raw) = prefs.custom_install_scripts.get(target) {
         if let Ok(normalized) = normalize_install_script_text(custom_raw) {
             if normalized != default_script {
                 return Some((normalized, default_script, true));
@@ -190,7 +183,7 @@ mod tests {
         );
 
         let mut raw = BTreeMap::new();
-        raw.insert("XFCE".to_string(), "#!/bin/sh\r\ndoas apk add xfce4\r\n".to_string());
+        raw.insert("x2go_xfce".to_string(), "#!/bin/sh\r\ndoas apk add xfce4\r\n".to_string());
         raw.insert(
             "mosh".to_string(),
             default_install_script_for_target("mosh").unwrap(),

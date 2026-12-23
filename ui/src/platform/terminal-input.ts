@@ -306,15 +306,3 @@ export class TerminalInput {
   }
 }
 
-/** The element-relative pixels of a cursor cell, for `TerminalInput.moveTo`. */
-export function cursorCellRect(
-  cursor: { column: number; line: number },
-  cell: { width: number; height: number },
-): { left: number; top: number; width: number; height: number } {
-  return {
-    left: cursor.column * cell.width,
-    top: cursor.line * cell.height,
-    width: cell.width,
-    height: cell.height,
-  };
-}

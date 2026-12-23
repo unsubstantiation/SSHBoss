@@ -15,6 +15,7 @@ use sshboss_platform::SecretVault;
 use zeroize::Zeroizing;
 
 use crate::backup_comparison::SecretSnapshot;
+use crate::session_store::SessionStore;
 
 /// Capture the secret-bearing comparison baseline. Callers must exclude
 /// configuration writers for the entire capture.
@@ -23,13 +24,9 @@ pub fn portable_review_baseline(config_dir: &Path, vault: &dyn SecretVault) -> R
     crate::container_credentials::normalized_backup(&document)
 }
 
-fn master_key(config_dir: &Path, vault: &dyn SecretVault) -> Result<SessionMasterKey, String> {
-    vault.master_key(config_dir).map(|key| SessionMasterKey::from_array(*key)).map_err(|e| e.to_string())
-}
-
 fn export_baseline(config_dir: &Path, vault: &dyn SecretVault, password: &str) -> Result<(SecretSnapshot, SessionMasterKey), String> {
     sshboss_platform::password_policy::validate_new_password(password).map_err(str::to_string)?;
-    Ok((portable_review_baseline(config_dir, vault)?, master_key(config_dir, vault)?))
+    Ok((portable_review_baseline(config_dir, vault)?, SessionStore::vault_key(config_dir, vault)?))
 }
 
 /// Build either full or session-filtered encrypted backups with a common
@@ -82,7 +79,7 @@ pub struct PortableBackupReview {
 /// Authenticate a portable document and compare it with the current vault.
 /// Caller excludes all configuration writers while the baseline is captured.
 pub fn review_portable_document(config_dir: &Path, vault: &dyn SecretVault, bytes: &[u8], password: &str) -> Result<PortableBackupReview, String> {
-    let key = master_key(config_dir, vault)?;
+    let key = SessionStore::vault_key(config_dir, vault)?;
     let incoming = crate::portable_backup_document::open(bytes, password)?;
     let current = portable_review_baseline(config_dir, vault)?;
     let revision = crate::backup_comparison::review_revision(&current, &incoming, &key)?;
@@ -130,7 +127,7 @@ pub fn publish_reviewed_portable_document(
     lock: &sshboss_platform::ConfigDirectoryLock,
 ) -> Result<sshboss_types::UserPreferences, RestoreError> {
     if !lock.covers_directory(config_dir) { return Err("The matching configuration lock is required.".into()); }
-    let key = master_key(config_dir, vault)?;
+    let key = SessionStore::vault_key(config_dir, vault)?;
     let incoming = crate::portable_backup_document::open(bytes, password)?;
     let current = portable_review_baseline(config_dir, vault)?;
     let resolved = crate::backup_comparison::resolve_reviewed(&current, &incoming, &key, &decisions.revision, &decisions.choices)
@@ -151,7 +148,6 @@ pub fn publish_reviewed_portable_document(
 mod tests {
     use super::*;
     use crate::container_credentials::ContainerSessionVault;
-    use crate::session_store::SessionStore;
     use sshboss_platform::{ServiceSecretVault as _, VaultMaterialImport};
     use sshboss_types::ProtocolScheme;
 

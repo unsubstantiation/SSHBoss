@@ -103,12 +103,15 @@ impl CommanderService {
         let base = self.active_local_dir(req.tab);
         let old = req.old_name;
         let new = req.new_name;
-        if old.is_empty() || new.is_empty() { return ApiReply{ status:400, payload: json!({"success": false, "error": "Both names are required"})}; }
-        let overwrite = req.overwrite;
-        let src = match resolve_contained(&base, &old) { Ok(p)=>p, Err(e)=> return ApiReply{ status:400, payload: json!({"success": false, "error": e})},};
-        let dst = match resolve_contained(&base, &new) { Ok(p)=>p, Err(e)=> return ApiReply{ status:400, payload: json!({"success": false, "error": e})},};
+        self.rename_in_local_dir(&base, &old, &new, req.overwrite)
+    }
+
+    fn rename_in_local_dir(&self, base: &str, old: &str, new: &str, overwrite: bool) -> ApiReply {
+        if old.is_empty() || new.is_empty() { return api_error(400, "Both names are required"); }
+        let src = match resolve_contained(base, old) { Ok(path) => path, Err(error) => return api_error(400, error) };
+        let dst = match resolve_contained(base, new) { Ok(path) => path, Err(error) => return api_error(400, error) };
         if src.starts_with("content://") || dst.starts_with("content://") {
-            return self.rename_granted_document(&base, &old, &new, &src, &dst, overwrite);
+            return self.rename_granted_document(base, old, new, &src, &dst, overwrite);
         }
         match Self::rename_local_path(Path::new(&src), Path::new(&dst), overwrite) {
             Ok(()) => ApiReply{ status: 200, payload: json!({"success": true})},
@@ -300,17 +303,13 @@ impl CommanderService {
         Ok(())
     }
     pub(crate) fn handle_local_chmod(&self, body: Value) -> ApiReply {
-        let tab_id = body.get("tab").and_then(|v| if v.is_number() { v.as_u64()} else { v.as_str().and_then(|s| s.parse().ok()) });
-        let base = body
-            .get("local_dir")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| self.active_local_dir(tab_id));
-        let names = remote_names(&body);
-        let perm = body.get("permissions").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        self.chmod_in_local_dir(&self.requested_local_dir(&body, "local_dir"), &body)
+    }
+
+    pub(crate) fn chmod_in_local_dir(&self, base: &str, body: &Value) -> ApiReply {
+        let perm = body.get("permissions").and_then(Value::as_str).unwrap_or("");
         let recursive = body.get("recursive").and_then(Value::as_bool).unwrap_or(false);
-        self.apply_local_chmod_in_dir(&base, names, &perm, recursive)
+        self.apply_local_chmod_in_dir(base, remote_names(body), perm, recursive)
     }
 
     pub(crate) fn apply_local_chmod_in_dir(
@@ -431,20 +430,16 @@ impl CommanderService {
     }
 
     pub(crate) fn handle_local_touch(&self, body: Value) -> ApiReply {
-        let tab_id = tabs::parse_tab_id_value(body.get("tab"));
-        let base = body
-            .get("local_dir")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| self.active_local_dir(tab_id));
-        let names = remote_names(&body);
-        let mtime = match Self::parse_touch_mtime(&body) {
+        self.touch_in_local_dir(&self.requested_local_dir(&body, "local_dir"), &body)
+    }
+
+    pub(crate) fn touch_in_local_dir(&self, base: &str, body: &Value) -> ApiReply {
+        let mtime = match Self::parse_touch_mtime(body) {
             Ok(ts) => ts,
             Err(error) => return api_error(400, error),
         };
         let recursive = body.get("recursive").and_then(Value::as_bool).unwrap_or(false);
-        self.apply_local_touch_in_dir(&base, names, mtime, recursive)
+        self.apply_local_touch_in_dir(base, remote_names(body), mtime, recursive)
     }
 
     pub(crate) fn apply_local_touch_in_dir(
@@ -564,13 +559,7 @@ impl CommanderService {
     /// when present and non-blank, else the tab's active local directory,
     /// validated before use.
     fn resolve_local_base(&self, body: &Value) -> Result<String, String> {
-        let tab_id = tabs::parse_tab_id_value(body.get("tab"));
-        let base = body
-            .get("local_dir")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| self.active_local_dir(tab_id));
+        let base = self.requested_local_dir(body, "local_dir");
         check_local_pane_directory(&base, "local_dir")
     }
 
@@ -623,9 +612,7 @@ impl CommanderService {
                             "path": p,
                             "size": entry.size,
                             "is_dir": entry.is_dir,
-                            "is_link": entry.is_symlink,
                             "is_symlink": entry.is_symlink,
-                            "is_broken": entry.broken_link,
                             "broken_link": entry.broken_link,
                             "link_target": "",
                             "permissions": entry.permissions,
@@ -655,9 +642,7 @@ impl CommanderService {
                         "path": p,
                         "size": s.size,
                         "is_dir": s.is_dir,
-                        "is_link": s.is_symlink,
                         "is_symlink": s.is_symlink,
-                        "is_broken": s.broken_link,
                         "broken_link": s.broken_link,
                         "link_target": s.link_target,
                         "permissions": s.permissions,
@@ -1001,18 +986,12 @@ impl CommanderService {
     }
 
     pub(crate) fn handle_local_search(&self, body: Value) -> ApiReply {
-        let tab_id = tabs::parse_tab_id_value(body.get("tab"));
-        let raw_root = body
-            .get("path")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| self.active_local_dir(tab_id));
+        let raw_root = self.requested_local_dir(&body, "path");
         self.run_local_or_saf_search(&raw_root, &body)
     }
     pub(crate) fn handle_local_save(&self, body: Value) -> ApiReply {
         let path = body.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let tab_id = body.get("tab").and_then(|v| if v.is_number() { v.as_u64()} else { v.as_str().and_then(|s| s.parse().ok()) });
+        let tab_id = tabs::parse_tab_id_value(body.get("tab"));
         let base = tab_id.and_then(|id| self.state.lock().expect("m").tabs.get(&id).map(|t| t.local_dir.clone()));
         let resolved = if let Some(b) = base {
             match resolve_editor_local_path(&b, &path) {
@@ -1049,14 +1028,6 @@ impl CommanderService {
                 v.as_i64()
                     .map(|n| n as i128)
                     .or_else(|| v.as_str().and_then(|s| s.parse::<i128>().ok()))
-            })
-            .or_else(|| {
-                body.get("base_mtime")
-                    .and_then(|v| {
-                        v.as_i64()
-                            .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
-                    })
-                    .map(|v| (v as i128) * 1_000_000_000)
             });
         let create_only = body.get("create_only").and_then(Value::as_bool).unwrap_or(false);
         // A granted document writes through the bridge; a plain path keeps
@@ -1996,15 +1967,11 @@ impl CommanderService {
     /// `drop_target` names one file; a drop of paths has no single leaf, and a
     /// folder-only drop has none either, so the directory is resolved on its
     /// own and each caller asks for the name it actually needs.
-    pub(crate) fn drop_base_directory(&self, query: &BTreeMap<String,String>, body: &Value, local: bool) -> Result<String, ApiReply> {
+    pub(crate) fn drop_base_directory(&self, body: &Value, local: bool) -> Result<String, ApiReply> {
         let dir_key = if local { "local_dir" } else { "remote_dir" };
-        let tab_id = query.get("tab").and_then(|value| parse_tab_id_str(Some(value)))
-            .or_else(|| body.get("tab").and_then(|value| {
-                if value.is_number() { value.as_u64() } else { value.as_str().and_then(|text| text.parse().ok()) }
-            }));
+        let tab_id = tabs::parse_tab_id_value(body.get("tab"));
         let tab = tab_id.and_then(|id| self.state.lock().expect("m").tabs.get(&id).cloned());
-        let base = query.get(dir_key).cloned()
-            .or_else(|| body.get(dir_key).and_then(Value::as_str).map(str::to_string))
+        let base = body.get(dir_key).and_then(Value::as_str).map(str::to_string)
             .or_else(|| tab.as_ref().map(|tab| if local { tab.local_dir.clone() } else { tab.remote_dir.clone() }))
             .unwrap_or_else(|| if local { self.active_local_dir(tab_id) } else { "/".to_string() });
         let base = base.trim().to_string();
@@ -2024,7 +1991,7 @@ impl CommanderService {
     /// `LocalFs` the panes use, so a drop into a granted Android folder, a
     /// Windows drive or a POSIX directory behaves the same way and never
     /// bypasses the write rules (`content://` included).
-    pub(crate) fn handle_local_drop(&self, query: &BTreeMap<String, String>, body: Value) -> ApiReply {
+    pub(crate) fn handle_local_drop(&self, body: Value) -> ApiReply {
         // A drop is one of two shapes: the page's bytes for one file, or the
         // paths a native window hands over. Only the first has a leaf name of
         // its own; the second names every item, so requiring a name up front
@@ -2032,7 +1999,7 @@ impl CommanderService {
         // without demanding one, and the byte path asks for it before it
         // writes anything.
         let paths = Self::drop_source_paths(&body);
-        let (base, name, relative) = match self.drop_target(query, &body, true) {
+        let (base, name, relative) = match self.drop_target(&body, true) {
             Ok(parts) => parts,
             Err(reply) => return reply,
         };
@@ -2210,20 +2177,19 @@ impl CommanderService {
     }
 
     /// Creates the folders a dropped directory contained, including empty ones.
-    pub(crate) fn handle_local_drop_dir(&self, query: &BTreeMap<String,String>, body: Value) -> ApiReply {
+    pub(crate) fn handle_local_drop_dir(&self, body: Value) -> ApiReply {
         // A dropped folder names no file, so no leaf name is asked for. The
         // relative sub-path is what the folder lands under; a native window
         // sends the folder's own name as that sub-path, and a folder drop with
         // neither is refused rather than guessed at.
-        let base = match self.drop_base_directory(query, &body, true) {
+        let base = match self.drop_base_directory(&body, true) {
             Ok(base) => base,
             Err(reply) => return reply,
         };
         if is_saf_path(&base) && !body.get("accept_saf_publication_risk").and_then(Value::as_bool).unwrap_or(false) {
             return ApiReply { status: 409, payload: json!({"success": false, "error": "Granted-folder publication requires confirmation of overwrite and partial-file risks", "saf_publication_risk": true}) };
         }
-        let relative = query.get("relative_path").cloned()
-            .or_else(|| body.get("relative_path").and_then(Value::as_str).map(str::to_string))
+        let relative = body.get("relative_path").and_then(Value::as_str).map(str::to_string)
             .or_else(|| {
                 // A native window names the dropped folder and nothing else,
                 // so the folder keeps the name it has on the machine.
@@ -2254,18 +2220,11 @@ impl CommanderService {
     /// detection and the overwrite rules therefore behave exactly as they do
     /// for a file copied out of the local pane.
     pub(crate) async fn handle_transfer_drop(&self, body: Value) -> ApiReply {
-        let (remote_dir, mut name, relative) = match self.drop_target(&BTreeMap::new(), &body, false) {
+        let (remote_dir, mut name, relative) = match self.drop_target(&body, false) {
             Ok(parts) => parts,
             Err(reply) => return reply,
         };
-        let tab_id = match tabs::parse_tab_id_value(body.get("tab")) {
-            Some(id) => id,
-            None => return api_error(400, "Not connected"),
-        };
-        let tab = match self.state.lock().expect("m").tabs.get(&tab_id).cloned() {
-            Some(tab) if tab.connected => tab,
-            _ => return api_error(400, "Not connected"),
-        };
+        let tab = match self.connected_tab(&body) { Ok(tab) => tab, Err(reply) => return reply };
         if tab.is_local {
             let mut local_body = body.clone();
             let dir = body
@@ -2275,7 +2234,7 @@ impl CommanderService {
                 .map(str::to_string)
                 .unwrap_or_else(|| tab.other_local_dir.clone());
             local_body["local_dir"] = json!(dir);
-            return self.handle_local_drop(&BTreeMap::new(), local_body);
+            return self.handle_local_drop(local_body);
         }
         // An operating-system drop is a list of paths: a native window hands
         // over one path per item, and the page only names them. Each item is
@@ -2381,7 +2340,7 @@ impl CommanderService {
             remote_dir
         } else {
             match ops::validate_relative_subpath(&relative) {
-                Ok(sub) => format!("{}/{}", remote_dir.trim_end_matches('/'), sub.to_string_lossy().replace('\\', "/")),
+                Ok(sub) => join_remote_path(&remote_dir, &sub.to_string_lossy().replace('\\', "/")),
                 Err(error) => return api_error(400, error),
             }
         };
@@ -2429,7 +2388,7 @@ impl CommanderService {
                         .map(str::to_string)
                         .unwrap_or_else(|| tab.other_local_dir.clone());
                     local_body["local_dir"] = json!(dir);
-                    return self.handle_local_drop_dir(&BTreeMap::new(), local_body);
+                    return self.handle_local_drop_dir(local_body);
                 }
             }
         }
@@ -2707,18 +2666,14 @@ impl CommanderService {
 
 
     /// Reads the panel directory, the leaf name a byte drop is written under
-    /// and the relative sub-path, from the query string or the JSON body.
+    /// and the relative sub-path.
     ///
     /// The name is optional: a drop that names paths, or a folder-only drop,
     /// carries no single leaf, and each caller asks for the name it needs.
-    pub(crate) fn drop_target(&self, query: &BTreeMap<String,String>, body: &Value, local: bool) -> Result<(String, String, String), ApiReply> {
-        let base = self.drop_base_directory(query, body, local)?;
-        let name = query.get("name").cloned()
-            .or_else(|| body.get("name").and_then(Value::as_str).map(str::to_string))
-            .unwrap_or_default();
-        let relative = query.get("relative_path").cloned()
-            .or_else(|| body.get("relative_path").and_then(Value::as_str).map(str::to_string))
-            .unwrap_or_default();
+    pub(crate) fn drop_target(&self, body: &Value, local: bool) -> Result<(String, String, String), ApiReply> {
+        let base = self.drop_base_directory(body, local)?;
+        let text = |key: &str| body.get(key).and_then(Value::as_str).unwrap_or("").to_string();
+        let (name, relative) = (text("name"), text("relative_path"));
         Ok((base, name, relative))
     }
 
@@ -2906,168 +2861,30 @@ impl CommanderService {
         ApiReply{ status: 200, payload: json!({"success": true, "targets": targets})}
     }
 
-    // Remote stubs for local tabs
-    pub(crate) fn handle_remote_mkdir(&self, body: Value) -> ApiReply {
-        let tab_id = body.get("tab").and_then(|v| if v.is_number() { v.as_u64()} else { v.as_str().and_then(|s| s.parse().ok()) });
-        let g = self.state.lock().expect("m");
-        let tab = match tab_id.and_then(|id| g.tabs.get(&id).cloned()) {
-            Some(t) => t, None => return ApiReply{ status: 400, payload: json!({"success": false, "error": "Not connected"})},
-        };
-        drop(g);
-        let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        if name.is_empty() { return ApiReply{ status:400, payload: json!({"success": false, "error": "A name is required"})}; }
-        if tab.is_local {
-            let target = match resolve_contained(&tab.other_local_dir, &name) { Ok(p)=>p, Err(e)=> return ApiReply{ status:400, payload: json!({"success": false, "error": e})},};
-            match self.local_fs.mkdir_all(&target) { Ok(_)=> ApiReply{ status:200, payload: json!({"success": true})}, Err(e)=> ApiReply{ status:400, payload: json!({"success": false, "error": e.to_string()})}}
-        } else {
-            ApiReply{ status:400, payload: json!({
-                "success": false,
-                "error": "The remote mkdir needs the session-capable request path."})}
+    // The right pane of a local-to-local tab uses the remote routes. Those routes
+    // look the tab up and hand it over here when it has no server.
+    pub(crate) fn other_pane_mkdir(&self, tab: &TabRuntime, body: &Value) -> ApiReply {
+        let name = body.get("name").and_then(Value::as_str).unwrap_or("");
+        if name.is_empty() { return api_error(400, "A name is required"); }
+        let target = match resolve_contained(&tab.other_local_dir, name) { Ok(path) => path, Err(error) => return api_error(400, error) };
+        match self.local_fs.mkdir_all(&target) {
+            Ok(_) => ApiReply{ status: 200, payload: json!({"success": true})},
+            Err(error) => api_error(400, error.to_string()),
         }
-    }
-    pub(crate) fn handle_remote_delete(&self, body: Value) -> ApiReply {
-        let tab_id = body.get("tab").and_then(|v| if v.is_number() { v.as_u64()} else { v.as_str().and_then(|s| s.parse().ok()) });
-        let g = self.state.lock().expect("m");
-        let tab = match tab_id.and_then(|id| g.tabs.get(&id).cloned()) { Some(t)=>t, None=> return ApiReply{ status:400, payload: json!({"success": false, "error": "Not connected"})},};
-        drop(g);
-        let names: Vec<String> = body.get("names").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|e| e.get("name").and_then(|v| v.as_str()).or(e.as_str()).map(|s| s.to_string())).collect()).unwrap_or_else(|| body.get("name").and_then(|v| v.as_str()).map(|s| vec![s.to_string()]).unwrap_or_default());
-        if tab.is_local {
-            self.delete_local_batch(&tab.other_local_dir, names)
-        } else {
-            // A remote tab is deleted by `delete_remote_any_async`, which has
-            // the session; reaching this table with one means the caller used
-            // the synchronous dispatcher, which cannot await it.
-            ApiReply{ status:400, payload: json!({
-                "success": false,
-                "error": "The remote delete needs the session-capable request path."})}
-        }
-    }
-    pub(crate) fn handle_remote_rename(&self, body: Value) -> ApiReply {
-        let tab_id = body.get("tab").and_then(|v| if v.is_number() { v.as_u64()} else { v.as_str().and_then(|s| s.parse().ok()) });
-        let g = self.state.lock().expect("m");
-        let tab = match tab_id.and_then(|id| g.tabs.get(&id).cloned()) { Some(t)=>t, None=> return ApiReply{ status:400, payload: json!({"success": false, "error": "Not connected"})},};
-        drop(g);
-        let old = body.get("old_name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let new = body.get("new_name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        if tab.is_local {
-            if old.is_empty() || new.is_empty() { return ApiReply{ status:400, payload: json!({"success": false, "error": "Both names are required"})}; }
-            let src = match resolve_contained(&tab.other_local_dir, &old) { Ok(p)=>p, Err(e)=> return ApiReply{ status:400, payload: json!({"success": false, "error": e})},};
-            let dst = match resolve_contained(&tab.other_local_dir, &new) { Ok(p)=>p, Err(e)=> return ApiReply{ status:400, payload: json!({"success": false, "error": e})},};
-            let overwrite = body.get("overwrite").and_then(Value::as_bool).unwrap_or(false);
-            if src.starts_with("content://") || dst.starts_with("content://") {
-                return self.rename_granted_document(&tab.other_local_dir, &old, &new, &src, &dst, overwrite);
-            }
-            // The other local pane renames through the same move, so neither
-            // pane can overwrite an entry without the confirmation the other one
-            // requires.
-            match Self::rename_local_path(Path::new(&src), Path::new(&dst), overwrite) {
-                Ok(())=> ApiReply{ status:200, payload: json!({"success": true})},
-                Err(e)=> ApiReply{ status:400, payload: json!({"success": false, "conflict": e.ends_with(":conflict"), "error": Self::rename_error_message(&e)})},
-            }
-        } else {
-            ApiReply{ status:400, payload: json!({
-                "success": false,
-                "error": "The remote rename needs the session-capable request path."})}
-        }
-    }
-    // The panel's own mutation calls arrive through `dispatch_async`, which
-    // has the session; only a local tab reaches this table, and a local tab
-    // has no server-side permissions to change.
-    pub(crate) fn handle_remote_chmod(&self, body: Value) -> ApiReply {
-        let tab_id = body.get("tab").and_then(|v| if v.is_number() { v.as_u64() } else { v.as_str().and_then(|s| s.parse().ok()) });
-        let tab = tab_id.and_then(|id| self.state.lock().expect("m").tabs.get(&id).cloned());
-        match tab {
-            Some(tab) if tab.is_local => {
-                // A local tab's "remote" side is the other local directory.
-                let names = remote_names(&body);
-                let perm = body.get("permissions")
-                    .and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let recursive = body.get("recursive").and_then(Value::as_bool).unwrap_or(false);
-                self.apply_local_chmod_in_dir(&tab.other_local_dir, names, &perm, recursive)
-            }
-            _ => api_error(400, "Not connected"),
-        }
-    }
-    pub(crate) fn handle_remote_properties(&self, body: Value) -> ApiReply {
-        let tab_id = body.get("tab").and_then(|v| if v.is_number() { v.as_u64()} else { v.as_str().and_then(|s| s.parse().ok()) });
-        let g = self.state.lock().expect("m");
-        let tab = match tab_id.and_then(|id| g.tabs.get(&id).cloned()) { Some(t)=>t, None=> return ApiReply{ status:400, payload: json!({"success": false, "error": "Not connected"})},};
-        drop(g);
-        if !tab.is_local { return Self::not_implemented(); }
-        self.local_properties_for_base(&tab.other_local_dir, &body)
-    }
-    pub(crate) fn handle_remote_touch(&self, body: Value) -> ApiReply {
-        let tab_id = tabs::parse_tab_id_value(body.get("tab"));
-        let tab = tab_id.and_then(|id| self.state.lock().expect("m").tabs.get(&id).cloned());
-        match tab {
-            Some(tab) if tab.connected && tab.is_local => {
-                let names = remote_names(&body);
-                let mtime = match Self::parse_touch_mtime(&body) {
-                    Ok(ts) => ts,
-                    Err(error) => return api_error(400, error),
-                };
-                let recursive = body.get("recursive").and_then(Value::as_bool).unwrap_or(false);
-                self.apply_local_touch_in_dir(&tab.other_local_dir, names, mtime, recursive)
-            }
-            _ => api_error(400, "Not connected"),
-        }
-    }
-    pub(crate) fn handle_remote_search(&self, body: Value) -> ApiReply {
-        let Some(id) = tabs::parse_tab_id_value(body.get("tab")) else {
-            return api_error(400, "Not connected");
-        };
-        let Some(tab) = self.state.lock().expect("m").tabs.get(&id).cloned() else {
-            return api_error(400, "Not connected");
-        };
-        if !tab.connected || !tab.is_local {
-            return api_error(400, "Not connected");
-        }
-        let raw_root = body
-            .get("path")
-            .and_then(Value::as_str)
-            .filter(|p| !p.trim().is_empty())
-            .unwrap_or(&tab.other_local_dir)
-            .to_string();
-        self.run_local_or_saf_search(&raw_root, &body)
-    }
-    pub(crate) fn handle_remote_checksum(&self, body: Value) -> ApiReply {
-        let Some(id) = tabs::parse_tab_id_value(body.get("tab")) else {
-            return api_error(400, "Not connected");
-        };
-        let Some(tab) = self.state.lock().expect("m").tabs.get(&id).cloned() else {
-            return api_error(400, "Not connected");
-        };
-        if !tab.connected || !tab.is_local {
-            return api_error(400, "Not connected");
-        }
-        let checked_base = match check_local_pane_directory(&tab.other_local_dir, "other_local_dir") {
-            Ok(path) => path,
-            Err(error) => return api_error(400, error),
-        };
-        self.compute_local_checksums_in_dir(&checked_base, &body)
-    }
-    pub(crate) fn handle_local_copy(&self, body: Value) -> ApiReply {
-        let tab_id = tabs::parse_tab_id_value(body.get("tab"));
-        let base = body
-            .get("local_dir")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| self.active_local_dir(tab_id));
-        self.copy_local_in_dir(&base, &body)
     }
 
-    pub(crate) fn handle_remote_copy(&self, body: Value) -> ApiReply {
-        let Some(id) = tabs::parse_tab_id_value(body.get("tab")) else {
-            return api_error(400, "Not connected");
-        };
-        let Some(tab) = self.state.lock().expect("m").tabs.get(&id).cloned() else {
-            return api_error(400, "Not connected");
-        };
-        if !tab.connected || !tab.is_local {
-            return api_error(501, "A server-side copy needs a remote session.");
-        }
-        self.copy_local_in_dir(&tab.other_local_dir, &body)
+    pub(crate) fn other_pane_delete(&self, tab: &TabRuntime, body: Value) -> ApiReply {
+        self.delete_local_batch(&tab.other_local_dir, parse_api_request::<LocalDeleteRequest>(body).selected_names())
+    }
+
+    pub(crate) fn other_pane_rename(&self, tab: &TabRuntime, body: Value) -> ApiReply {
+        let req = parse_api_request::<LocalRenameRequest>(body);
+        self.rename_in_local_dir(&tab.other_local_dir, &req.old_name, &req.new_name, req.overwrite)
+    }
+
+    pub(crate) fn handle_local_copy(&self, body: Value) -> ApiReply {
+        let base = self.requested_local_dir(&body, "local_dir");
+        self.copy_local_in_dir(&base, &body)
     }
 
     pub(crate) fn copy_local_in_dir(&self, base_dir: &str, body: &Value) -> ApiReply {

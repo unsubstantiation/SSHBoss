@@ -479,9 +479,19 @@ impl CommanderService {
         }
     }
 
-    pub(crate) fn resolve_target_install_script(&self, target: &str) -> Option<(String, String, bool)> {
-        let prefs = self.state.lock().expect("state mutex").preferences.clone();
-        sshboss_engine::resolve_install_script(&prefs, target)
+    /// The script in effect for a known installer target, the shipped one, and
+    /// whether the first is the user's own.
+    pub(crate) fn target_install_script(&self, target: &str) -> (String, String, bool) {
+        sshboss_engine::resolve_install_script(&self.state.lock().expect("state mutex").preferences, target).expect("known target")
+    }
+
+    /// Same, after storing the edit or reset a POST carries.
+    fn requested_install_script(&self, method: &str, target: &str, body: &Value) -> Result<(String, String, bool), ApiReply> {
+        if method == "POST" && (body.get("script").is_some() || body.get("reset").is_some()) {
+            self.mutate_custom_install_script(target, body)
+        } else {
+            Ok(self.target_install_script(target))
+        }
     }
 
     pub(crate) fn mutate_custom_install_script(
@@ -490,11 +500,10 @@ impl CommanderService {
         body: &Value,
     ) -> Result<(String, String, bool), ApiReply> {
         let _guard = self.session_key_lock.lock().expect("session key lock");
-        let Some(canon) = sshboss_engine::canonical_install_script_target(target) else {
+        let Some(canon) = sshboss_engine::install_script_target(target) else {
             return Err(api_error(400, format!("Unsupported installer script target '{target}'.")));
         };
-        let reset = body.get("reset").and_then(Value::as_bool).unwrap_or(false)
-            || body.get("action").and_then(Value::as_str) == Some("reset");
+        let reset = body.get("reset").and_then(Value::as_bool).unwrap_or(false);
         let default_script =
             sshboss_engine::default_install_script_for_target(canon).expect("known target");
         let (cfg, mut prefs) = {
@@ -542,31 +551,16 @@ impl CommanderService {
     }
 
     pub(crate) fn handle_mosh_install_script(&self, method: &str, body: Value) -> ApiReply {
-        let is_mutation = method == "POST"
-            && (body.get("script").is_some()
-                || body.get("install_script").is_some()
-                || body.get("reset").is_some()
-                || body.get("action").is_some());
-        let (install_script, default_install_script, is_custom) = if is_mutation {
-            match self.mutate_custom_install_script("mosh", &body) {
-                Ok(triple) => triple,
-                Err(reply) => return reply,
-            }
-        } else {
-            self.resolve_target_install_script("mosh")
-                .unwrap_or_else(|| {
-                    let d = sshboss_proto::mosh::mosh_install_script();
-                    (d.clone(), d, false)
-                })
+        let (install_script, default_install_script, is_custom) = match self.requested_install_script(method, "mosh", &body) {
+            Ok(triple) => triple,
+            Err(reply) => return reply,
         };
         ApiReply {
             status: 200,
             payload: json!({
                 "success": true,
-                "target": "mosh",
                 "package": "mosh",
                 "description": "Mosh (Mobile Shell) server (mosh-server) over SSH + UDP",
-                "default_port_range": sshboss_proto::mosh::MOSH_DEFAULT_PORT_RANGE,
                 "probe_command": sshboss_proto::mosh::MOSH_PROBE_COMMAND,
                 "install_script": install_script,
                 "default_install_script": default_install_script,
@@ -575,15 +569,8 @@ impl CommanderService {
         }
     }
 
-
     pub(crate) async fn handle_mosh_check_async(&self, body: Value) -> ApiReply {
-        let Some(id) = tabs::parse_tab_id_value(body.get("tab")) else {
-            return api_error(400, "No active tab");
-        };
-        let tab = match self.state.lock().expect("state mutex").tabs.get(&id).cloned() {
-            Some(tab) if tab.connected && !tab.is_local => tab,
-            _ => return api_error(400, "Not connected"),
-        };
+        let tab = match self.connected_remote_tab(&body) { Ok(tab) => tab, Err(reply) => return reply };
         let Some(session) = tab.remote.as_ref() else {
             return api_error(400, "Not connected");
         };
@@ -612,10 +599,7 @@ impl CommanderService {
         let session = tab.spec.as_ref().map(|spec| &spec.session);
         let host = session.map_or("", |session| session.host.as_str());
         let port = session.map(|session| session.port).filter(|port| *port != 0).unwrap_or(22);
-        let (script, default_script, is_custom) = self.resolve_target_install_script("mosh").unwrap_or_else(|| {
-            let script = sshboss_proto::mosh::mosh_install_script();
-            (script.clone(), script, false)
-        });
+        let (script, default_script, is_custom) = self.target_install_script("mosh");
         json!({
             "available": available,
             "checked": true,
@@ -626,7 +610,6 @@ impl CommanderService {
             "mosh_port": port_spec.map(|p| p.as_cli_arg()).unwrap_or_default(),
             "package": "mosh",
             "description": "Mosh (Mobile Shell) server (mosh-server) over SSH + UDP",
-            "default_port_range": sshboss_proto::mosh::MOSH_DEFAULT_PORT_RANGE,
             "probe_command": sshboss_proto::mosh::MOSH_PROBE_COMMAND,
             "install_script": script,
             "default_install_script": default_script,
@@ -642,10 +625,8 @@ impl CommanderService {
 
     /// Opens an embedded terminal on a tab's pooled SSH connection (either standard SSH PTY or Mosh UDP).
     pub(crate) async fn open_terminal_async(&self, body: Value) -> ApiReply {
-        let id = match tabs::parse_tab_id_value(body.get("tab")) { Some(id) => id, None => return api_error(400, "No active tab") };
-        let tab = match self.state.lock().expect("state mutex").tabs.get(&id).cloned() {
-            Some(tab) if tab.connected && !tab.is_local => tab, _ => return api_error(400, "Not connected"),
-        };
+        let tab = match self.connected_remote_tab(&body) { Ok(tab) => tab, Err(reply) => return reply };
+        let id = tab.id;
         let session = match tab.remote.as_ref() { Some(session) => session, None => return api_error(400, "Not connected") };
         let ssh = match session.ssh_connection() {
             Some(ssh) => ssh.clone(),
@@ -936,10 +917,7 @@ impl CommanderService {
             Some(id) => id.to_string(),
             None => return api_error(400, "A pending selection is required."),
         };
-        let tab_id = match tabs::parse_tab_id_value(body.get("tab")) { Some(id) => id, None => return api_error(400, "No active tab") };
-        let tab = match self.state.lock().expect("state mutex").tabs.get(&tab_id).cloned() {
-            Some(tab) if tab.connected && !tab.is_local => tab, _ => return api_error(400, "Not connected"),
-        };
+        let tab = match self.connected_remote_tab(&body) { Ok(tab) => tab, Err(reply) => return reply };
         let config_root = self.state.lock().expect("state mutex").config_root.clone();
         // `take` removes the manifest, so a selection is offered and queued at
         // most once even if two windows poll at the same time.
@@ -983,11 +961,8 @@ impl CommanderService {
 
     /// Reads a remote file into the page's editor.
     pub(crate) async fn remote_edit_read_async(&self, query: &BTreeMap<String,String>) -> ApiReply {
-        let id = match query.get("tab").and_then(|s| parse_tab_id_str(Some(s))) { Some(id) => id, None => return api_error(400, "No active tab") };
-        let tab = match self.state.lock().expect("state mutex").tabs.get(&id).cloned() {
-            Some(tab) if tab.connected => tab, _ => return api_error(400, "Not connected"),
-        };
-        if tab.is_local { return self.handle_remote_edit_get(query); }
+        let tab = match self.connected_tab_by_id(parse_tab_id_str(query.get("tab").map(String::as_str))) { Ok(tab) => tab, Err(reply) => return reply };
+        if tab.is_local { return self.read_other_pane_file(&tab, query); }
         let session = match tab.remote { Some(session) => session, None => return api_error(400, "Not connected") };
         let path = match validate_remote_absolute_path(query.get("path").map(String::as_str).unwrap_or("")) {
             Ok(path) => path, Err(error) => return api_error(400, error),
@@ -999,7 +974,7 @@ impl CommanderService {
         };
         if entry.is_dir { return api_error(400, DIRECTORY_IN_THE_TEXT_EDITOR_UNSUPPORTED) }
         if entry.is_symlink { return api_error(400, "Refusing to edit a symbolic link.") }
-        let etag = if editor_conditional_protocol(session.as_ref()) {
+        let etag = if keeps_etags(session.scheme()) {
             match editor_etag(session.as_ref(), &path).await { Ok(tag) => Some(tag), Err(error) => return api_error(409, error) }
         } else { None };
         if query.get("stat").is_some_and(|v| v == "1") {
@@ -1054,10 +1029,7 @@ impl CommanderService {
     /// Saves with exclusive creation or a server-enforced strong ETag. Protocols
     /// without conditional replacement are restricted to saving a new name.
     pub(crate) async fn remote_save_async(&self, body: Value) -> ApiReply {
-        let id = match tabs::parse_tab_id_value(body.get("tab")) { Some(id) => id, None => return api_error(400, "No active tab") };
-        let tab = match self.state.lock().expect("state mutex").tabs.get(&id).cloned() {
-            Some(tab) if tab.connected => tab, _ => return api_error(400, "Not connected"),
-        };
+        let tab = match self.connected_tab(&body) { Ok(tab) => tab, Err(reply) => return reply };
         if tab.is_local {
             // Saving on a local tab writes to the other pane's directory,
             // accepting either a single leaf name or the full path the editor
@@ -1084,7 +1056,6 @@ impl CommanderService {
             return api_error(400, "Edited content is too large for the built-in editor.");
         }
         let create_only = body.get("create_only").and_then(Value::as_bool).unwrap_or(false);
-        let expected = body.get("base_mtime").and_then(Value::as_i64);
         let existing = match session.stat(&path).await {
             Ok(entry) => entry,
             Err(error) => return api_error(400, error.to_string()),
@@ -1102,18 +1073,13 @@ impl CommanderService {
                     "error": "A file with that name already exists.",
                 }) };
             }
-            if let Some(expected) = expected.filter(|seconds| *seconds > 0) {
-                if entry.mtime != expected {
-                    return api_error(400, "The file changed while it was open in the editor; reload before saving.");
-                }
-            }
-        }
-        if existing.is_none() && expected.is_some() && !create_only {
-            return api_error(409, "The file was removed while it was open in the editor; reload before saving.");
         }
         let base_etag = body.get("base_etag").and_then(Value::as_str);
+        if existing.is_none() && base_etag.is_some() && !create_only {
+            return api_error(409, "The file was removed while it was open in the editor; reload before saving.");
+        }
         if !create_only {
-            if !editor_conditional_protocol(session.as_ref()) {
+            if !keeps_etags(session.scheme()) {
                 return api_error(409, UNSAFE_REMOTE_REPLACE_UNSUPPORTED);
             }
             if !base_etag.is_some_and(editor_strong_etag) {
@@ -1386,10 +1352,7 @@ impl CommanderService {
     /// own `copyid`, so the GUI and the console cannot install a key
     /// differently.
     pub(crate) async fn copy_id_async(&self, body: Value) -> ApiReply {
-        let tab_id = match tabs::parse_tab_id_value(body.get("tab")) { Some(id) => id, None => return api_error(400, "No active tab") };
-        let mut tab = match self.state.lock().expect("state mutex").tabs.get(&tab_id).cloned() {
-            Some(tab) if tab.connected && !tab.is_local => tab, _ => return api_error(400, "Not connected"),
-        };
+        let mut tab = match self.connected_remote_tab(&body) { Ok(tab) => tab, Err(reply) => return reply };
         let config_root = self.config_root();
         let _temporary_keys = if let Some(spec) = tab.spec.as_mut() {
             match materialize_vault_key_paths(spec, &config_root, self.secret_vault.as_ref()) {
@@ -1475,7 +1438,7 @@ impl CommanderService {
             let base = destination.to_str().ok_or("Invalid private share directory.")?;
             resolve_contained(base, name)?;
             if !seen.insert(name) { return Err("Duplicate file name.".to_string()); }
-            let remote = format!("{}/{}", dir.trim_end_matches('/'), name);
+            let remote = join_remote_path(&dir, name);
             let entry = session.stat(&remote).await.map_err(|e| e.to_string())?
                 .ok_or_else(|| format!("File not found: {name}"))?;
             if entry.is_dir || entry.is_symlink { return Err("Only regular files can be shared.".to_string()); }
@@ -1591,7 +1554,7 @@ impl CommanderService {
         use sshboss_proto::remote_desktop::RemoteDesktopKind;
         Ok(match raw.unwrap_or("").trim().to_ascii_lowercase().as_str() {
             "x2go" => RemoteDesktopKind::X2Go,
-            "" | "rdp" | "rdps" | "msrdp" | "ms-rdp" => RemoteDesktopKind::Rdp,
+            "" | "rdp" => RemoteDesktopKind::Rdp,
             _ => return Err("Unsupported remote desktop protocol."),
         })
     }
@@ -1603,92 +1566,36 @@ impl CommanderService {
         body: Value,
     ) -> ApiReply {
         use sshboss_proto::remote_desktop::{
-            install_script_for_kind, probe_command_for_kind, server_description,
-            server_package_name, x2go_xfce_install_script, RemoteDesktopKind, X2GO_DESKTOP_PROBE,
+            probe_command_for_kind, server_description, server_package_name, RemoteDesktopKind, X2GO_DESKTOP_PROBE,
         };
         let raw_kind = query
             .get("kind")
             .map(String::as_str)
-            .or_else(|| body.get("kind").and_then(Value::as_str))
-            .or_else(|| body.get("target").and_then(Value::as_str));
-        let is_xfce_target = raw_kind.is_some_and(|k| {
-            matches!(
-                k.trim().to_ascii_lowercase().as_str(),
-                "x2go_xfce" | "x2go-xfce" | "xfce"
-            )
-        });
-        let is_mutation = method == "POST"
-            && (body.get("script").is_some()
-                || body.get("install_script").is_some()
-                || body.get("reset").is_some()
-                || body.get("action").is_some());
-
-        if is_xfce_target {
-            let (script, default_script, is_custom) = if is_mutation {
-                match self.mutate_custom_install_script("x2go_xfce", &body) {
-                    Ok(triple) => triple,
-                    Err(reply) => return reply,
-                }
-            } else {
-                self.resolve_target_install_script("x2go_xfce")
-                    .unwrap_or_else(|| {
-                        let d = x2go_xfce_install_script().to_string();
-                        (d.clone(), d, false)
-                    })
-            };
-            return ApiReply {
-                status: 200,
-                payload: json!({
-                    "success": true,
-                    "kind": "x2go_xfce",
-                    "target": "x2go_xfce",
-                    "package": "xfce4",
-                    "description": "XFCE desktop environment for X2Go",
-                    "probe_command": X2GO_DESKTOP_PROBE,
-                    "install_script": script,
-                    "default_install_script": default_script,
-                    "is_custom": is_custom,
-                }),
-            };
-        }
-
-        let kind = match Self::parse_desktop_kind_str(raw_kind) {
-            Ok(kind) => kind,
-            Err(error) => return api_error(400, error),
-        };
-        let pkg = server_package_name(kind);
-        let descr = server_description(kind);
-        let probe = probe_command_for_kind(kind);
-        let (script, default_script, is_custom) = if is_mutation {
-            match self.mutate_custom_install_script(kind.as_str(), &body) {
-                Ok(triple) => triple,
-                Err(reply) => return reply,
-            }
+            .or_else(|| body.get("kind").and_then(Value::as_str));
+        let (target, package, description, probe) = if raw_kind == Some("x2go_xfce") {
+            ("x2go_xfce", "xfce4", "XFCE desktop environment for X2Go", X2GO_DESKTOP_PROBE)
         } else {
-            self.resolve_target_install_script(kind.as_str())
-                .unwrap_or_else(|| {
-                    let d = install_script_for_kind(kind);
-                    (d.clone(), d, false)
-                })
+            match Self::parse_desktop_kind_str(raw_kind) {
+                Ok(kind) => (kind.as_str(), server_package_name(kind), server_description(kind), probe_command_for_kind(kind)),
+                Err(error) => return api_error(400, error),
+            }
+        };
+        let (script, default_script, is_custom) = match self.requested_install_script(method, target, &body) {
+            Ok(triple) => triple,
+            Err(reply) => return reply,
         };
         let mut payload = json!({
             "success": true,
-            "kind": kind.as_str(),
-            "target": kind.as_str(),
-            "package": pkg,
-            "description": descr,
+            "kind": target,
+            "package": package,
+            "description": description,
             "probe_command": probe,
             "install_script": script,
             "default_install_script": default_script,
             "is_custom": is_custom,
         });
-        if kind == RemoteDesktopKind::X2Go {
-            let (xfce_script, xfce_default, xfce_custom) = self
-                .resolve_target_install_script("x2go_xfce")
-                .unwrap_or_else(|| {
-                    let d = x2go_xfce_install_script().to_string();
-                    (d.clone(), d, false)
-                });
+        if target == RemoteDesktopKind::X2Go.as_str() {
+            let (xfce_script, xfce_default, xfce_custom) = self.target_install_script("x2go_xfce");
             payload["xfce_install_script"] = json!(xfce_script);
             payload["default_xfce_install_script"] = json!(xfce_default);
             payload["xfce_is_custom"] = json!(xfce_custom);
@@ -1696,10 +1603,8 @@ impl CommanderService {
         ApiReply { status: 200, payload }
     }
 
-
-
     pub(crate) async fn handle_desktop_check_async(&self, body: Value) -> ApiReply {
-        use sshboss_proto::remote_desktop::{server_description, server_package_name, probe_command_for_kind, install_script_for_kind, RemoteDesktopKind};
+        use sshboss_proto::remote_desktop::{server_description, server_package_name, probe_command_for_kind, RemoteDesktopKind};
         let kind_str = body.get("kind").and_then(|v| v.as_str());
         let kind_explicit = kind_str.is_some_and(|s| !s.trim().is_empty());
         let host = body.get("host").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
@@ -1753,7 +1658,7 @@ impl CommanderService {
         if via_session.is_none() && tab_id.is_none() && !target_host.is_empty() {
             let state = self.state.lock().expect("state mutex");
             for (id, tab) in state.tabs.iter() {
-                let is_ssh = tab.spec.as_ref().map(|s| matches!(s.session.protocol, sshboss_types::ProtocolScheme::Sftp | sshboss_types::ProtocolScheme::Scp | sshboss_types::ProtocolScheme::Ssh)).unwrap_or(false);
+                let is_ssh = tab.spec.as_ref().map(|s| s.session.protocol.is_ssh()).unwrap_or(false);
                 if is_ssh && tab.remote.is_some() && tab.connected {
                     let h = tab.spec.as_ref().map(|s| s.session.host.clone()).unwrap_or_default();
                     if h.eq_ignore_ascii_case(&target_host) {
@@ -1768,20 +1673,8 @@ impl CommanderService {
         if target_port == 0 { target_port = if kind == RemoteDesktopKind::Rdp { 3389 } else { 22 }; }
         let pkg = server_package_name(kind);
         let descr = server_description(kind);
-        let (script, default_script, is_custom) = self
-            .resolve_target_install_script(kind.as_str())
-            .unwrap_or_else(|| {
-                let d = install_script_for_kind(kind);
-                (d.clone(), d, false)
-            });
-        let xfce_resolved = if kind == RemoteDesktopKind::X2Go {
-            Some(self.resolve_target_install_script("x2go_xfce").unwrap_or_else(|| {
-                let d = sshboss_proto::remote_desktop::x2go_xfce_install_script().to_string();
-                (d.clone(), d, false)
-            }))
-        } else {
-            None
-        };
+        let (script, default_script, is_custom) = self.target_install_script(kind.as_str());
+        let xfce_resolved = (kind == RemoteDesktopKind::X2Go).then(|| self.target_install_script("x2go_xfce"));
         let probe = probe_command_for_kind(kind);
 
         // If we have an SSH session, probe via exec
@@ -1899,7 +1792,7 @@ impl CommanderService {
     }
 
     pub(crate) async fn handle_desktop_install_async(&self, body: Value) -> ApiReply {
-        use sshboss_proto::remote_desktop::{server_package_name, install_script_for_kind, RemoteDesktopKind};
+        use sshboss_proto::remote_desktop::{server_package_name, RemoteDesktopKind};
         let kind_str = body.get("kind").and_then(|v| v.as_str());
         let kind = match Self::parse_desktop_kind_str(kind_str) { Ok(kind) => kind, Err(error) => return api_error(400, error) };
         if kind == RemoteDesktopKind::X2Go {
@@ -1932,22 +1825,13 @@ impl CommanderService {
         target_host = spec.session.host.clone();
         let Some(sess) = tab.remote.as_ref().filter(|s| {
             s.ssh_connection().is_some()
-                || matches!(
-                    s.scheme(),
-                    sshboss_types::ProtocolScheme::Sftp
-                        | sshboss_types::ProtocolScheme::Scp
-                        | sshboss_types::ProtocolScheme::Ssh
-                )
+                || s.scheme().is_ssh()
         }) else {
             return api_error(400, "The selected session has no SSH connection.");
         };
         let via_tab_id = Some(vid);
         let pkg = server_package_name(kind);
-        let script = explicit_script.unwrap_or_else(|| {
-            self.resolve_target_install_script(kind.as_str())
-                .map(|(eff, _, _)| eff)
-                .unwrap_or_else(|| install_script_for_kind(kind))
-        });
+        let script = explicit_script.unwrap_or_else(|| self.target_install_script(kind.as_str()).0);
         // Installers for RDP and X2Go may take minutes
         match sess.exec_command(&script).await {
             Ok(out) => {

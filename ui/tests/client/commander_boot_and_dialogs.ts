@@ -1275,7 +1275,7 @@ export default async function runSuite(ctx: ClientHarness) {
     if (path === '/api/remote/transfer') {
       return Promise.resolve(
         { status: 200, payload: { success: true,
-          tasks: [{ id: 9, type: 'Copy (remote)', status: 'Queued' }] } });
+          tasks: [{ id: 9, direction: 'copy', status: 'Queued' }] } });
     }
     if (path === '/api/bookmarks') {
       const stored = responses['/api/bookmarks'].bookmarks;

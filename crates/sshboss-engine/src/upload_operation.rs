@@ -46,7 +46,7 @@ pub struct UploadTarget {
 impl UploadTarget {
     pub fn identity(&self) -> Result<String, String> {
         for digest in [&self.session_scope, &self.nonce] {
-            if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+            if !sshboss_crypto::digests::is_lower_hex(digest, 64) {
                 return Err("Invalid upload target scope or nonce.".into());
             }
         }
@@ -124,7 +124,7 @@ pub struct UploadOperation {
 }
 
 fn lease(root: &Path, identity: &str) -> Result<(PathBuf, UploadLease), String> {
-    if identity.len() != 64 || !identity.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+    if !sshboss_crypto::digests::is_lower_hex(identity, 64) {
         return Err("Invalid upload operation identity.".into());
     }
     let metadata = std::fs::symlink_metadata(root).map_err(|e| e.to_string())?;

@@ -622,12 +622,7 @@ impl SftpClientSession {
                 return Err(e);
             }
         };
-        let mut stored_cfg = dest_cfg.clone();
-        stored_cfg.host_key_decision = None;
-        stored_cfg.event_logger = None;
-        stored_cfg.danger_accept_any_host_key = false;
-        stored_cfg.pinned_host_key = Some(session.ssh.observed_fingerprint().to_string());
-        session.dest_cfg = Some(stored_cfg);
+        session.dest_cfg = Some(dest_cfg.pinned_to(session.ssh.observed_fingerprint()));
         Ok(session)
     }
 

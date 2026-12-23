@@ -171,7 +171,7 @@ pub struct ContainerStageCandidate {
 fn valid_stage_name(name: &str) -> bool {
     name.strip_prefix(".sshboss-container-")
         .and_then(|value| value.strip_suffix(".tmp"))
-        .is_some_and(|suffix| suffix.len() == 32 && suffix.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)))
+        .is_some_and(|suffix| sshboss_crypto::digests::is_lower_hex(suffix, 32))
 }
 
 /// An authenticated, exclusively locked container session. Drop to erase its

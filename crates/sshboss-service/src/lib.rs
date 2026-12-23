@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use rand::TryRng;
 use sshboss_engine::{
-    decode_import_text_bytes, filemask::FileMask,
+    decode_import_text_bytes, filemask::{join_remote_path, FileMask},
     parse_filezilla_xml, parse_ini_sessions, parse_openssh_config, parse_putty_sessions,
     parse_rclone_config, read_putty_sessions_dir, PreferencesStore, SessionStore, StoredSite,
 };
@@ -329,13 +329,6 @@ pub struct CommanderService {
 }
 
 impl CommanderService {
-    pub(crate) fn not_implemented() -> ApiReply {
-        ApiReply { status: 501, payload: json!({
-            "success": false,
-            "error": "This operation is not yet implemented in the native application."
-        }) }
-    }
-
     /// The application's service. Its vault is `sshboss.dat` in
     /// `application_dir`, bound to `keystore` on a device that has one. That
     /// directory is not created or permission-modified; a vault that cannot be
@@ -760,13 +753,14 @@ fn editor_strong_etag(tag: &str) -> bool {
     sshboss_proto::valid_strong_etag(tag)
 }
 
-fn editor_conditional_protocol(session: &dyn sshboss_proto::RemoteSession) -> bool {
-    matches!(session.scheme(), sshboss_types::ProtocolScheme::Dav | sshboss_types::ProtocolScheme::Davs | sshboss_types::ProtocolScheme::Webdav | sshboss_types::ProtocolScheme::Webdavs | sshboss_types::ProtocolScheme::S3)
+/// Protocols whose servers answer conditional requests on an ETag.
+fn keeps_etags(scheme: sshboss_types::ProtocolScheme) -> bool {
+    scheme.is_webdav() || scheme == sshboss_types::ProtocolScheme::S3
 }
 
 async fn editor_etag(session: &dyn sshboss_proto::RemoteSession, path: &str) -> Result<String, String> {
     let tag = match session.scheme() {
-        sshboss_types::ProtocolScheme::Dav | sshboss_types::ProtocolScheme::Davs | sshboss_types::ProtocolScheme::Webdav | sshboss_types::ProtocolScheme::Webdavs => {
+        scheme if scheme.is_webdav() => {
             let (tag, missing) = session.dav_get_etag(path).await.map_err(|e| e.to_string())?;
             if missing { return Err("The remote file no longer exists.".into()); }
             tag

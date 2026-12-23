@@ -7,19 +7,17 @@ export interface ListingEntryLike {
   name?: string;
   is_dir?: boolean;
   is_symlink?: boolean;
-  is_link?: boolean;
   broken_link?: boolean;
-  is_broken?: boolean;
   mtime?: number;
   date?: string;
 }
 
 export function isSymlinkEntry(entry: ListingEntryLike | null | undefined): boolean {
-  return Boolean(entry && (entry.is_symlink || entry.is_link));
+  return Boolean(entry?.is_symlink);
 }
 
 export function isBrokenEntry(entry: ListingEntryLike | null | undefined): boolean {
-  return Boolean(entry && (entry.broken_link || entry.is_broken));
+  return Boolean(entry?.broken_link);
 }
 
 export function formatEntryDate(

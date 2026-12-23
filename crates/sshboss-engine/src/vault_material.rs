@@ -90,7 +90,7 @@ fn coordinator(root: &Path) -> Result<std::fs::File, String> {
 
 /// `domain` is `<prefix>` followed by exactly `len` lowercase hex digits.
 pub(crate) fn has_hex_suffix(domain: &str, prefix: &str, len: usize) -> bool {
-    domain.strip_prefix(prefix).is_some_and(|suffix| suffix.len() == len && suffix.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+    domain.strip_prefix(prefix).is_some_and(|suffix| sshboss_crypto::digests::is_lower_hex(suffix, len))
 }
 
 fn is_stage_name(name: &str) -> bool {

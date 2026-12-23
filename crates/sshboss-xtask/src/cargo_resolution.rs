@@ -89,12 +89,6 @@ fn bounded_read(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
-fn is_lower_hex(s: &str, expected_len: usize) -> bool {
-    s.len() == expected_len
-        && s.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 pub fn validate_source(source: &str, checksum: &str) -> Result<(), String> {
     if source.is_empty() {
         if !checksum.is_empty() {
@@ -127,14 +121,14 @@ pub fn validate_source(source: &str, checksum: &str) -> Result<(), String> {
         return Err("unsupported package source URL".to_string());
     }
     if matches!(kind, "registry" | "sparse") {
-        if !is_lower_hex(checksum, 64) {
+        if !crate::is_lower_hex(checksum, 64) {
             return Err(
                 "registry package requires a canonical SHA-256 checksum".to_string(),
             );
         }
     } else {
         let frag = parsed.fragment().unwrap_or("");
-        if !(is_lower_hex(frag, 40) || is_lower_hex(frag, 64)) {
+        if !(crate::is_lower_hex(frag, 40) || crate::is_lower_hex(frag, 64)) {
             return Err("Git source must pin a complete commit hash".to_string());
         }
         if !checksum.is_empty() {

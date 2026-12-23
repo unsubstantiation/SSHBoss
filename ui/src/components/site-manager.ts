@@ -6,6 +6,7 @@
  * TypeScript bundle (`SSHBossCore`).
  */
 
+import { delegateEvent } from '../platform/delegated-events.js';
 import { hostDocument } from '../platform/host-deps.js';
 import { activateTabPane, escapeHtml } from '../platform/html.js';
 import { readFileAsText } from '../platform/files.js';
@@ -37,21 +38,7 @@ export function bindSiteTunnelCredentialInputs(
   root: Document,
   onCredentialInput: () => void,
 ): () => void {
-  const onInput = (event: Event): void => {
-    const target = event.target as Element | null;
-    if (!target || typeof target.closest !== 'function') return;
-    const input = target.closest<HTMLElement>('[data-site-tunnel-credential]');
-    if (!input || !root.documentElement.contains(input)) return;
-    onCredentialInput();
-  };
-
-  root.addEventListener('input', onInput);
-  let bound = true;
-  return () => {
-    if (!bound) return;
-    bound = false;
-    root.removeEventListener('input', onInput);
-  };
+  return delegateEvent(root, 'input', '[data-site-tunnel-credential]', () => onCredentialInput());
 }
 
 export interface SiteRecord {
@@ -68,7 +55,6 @@ export interface SiteRecord {
   auto_reconnect?: boolean;
   auto_reconnect_seconds?: number;
   has_unreadable_credential?: boolean;
-  has_unreadable_secret?: boolean;
   has_password?: boolean;
   keyfile?: string;
   has_key_passphrase?: boolean;
@@ -79,14 +65,12 @@ export interface SiteRecord {
   has_proxy_password?: boolean;
   has_s3_session_token?: boolean;
   tunnel?: boolean;
-  tunnel_enabled?: boolean;
   tunnel_host?: string;
   tunnel_port?: number | string;
   tunnel_username?: string;
   tunnel_password?: string;
   has_tunnel_password?: boolean;
   tunnel_private_key?: string;
-  tunnel_keyfile?: string;
   tunnel_passphrase?: string;
   has_tunnel_passphrase?: boolean;
   tunnel_hostkey?: string;
@@ -120,20 +104,15 @@ export interface SiteRecord {
   ftp_account?: string;
   tls_certificate_file?: string;
   tls_certificate_key_file?: string;
-  tls_key_file?: string;
   ca_certificate_file?: string;
   ca_certificate_dir?: string;
   pinned_public_key?: string;
-  pinned_pubkey?: string;
   s3_protocol?: string | number;
   s3_region?: string;
-  s3_default_region?: string;
   s3_url_style?: string;
   s3_storage_class?: string;
   s3_acl?: string;
-  s3_sse?: string;
   s3_sse_algorithm?: string;
-  s3_kms_key?: string;
   s3_sse_kms_key_id?: string;
   s3_metadata?: string;
   s3_multipart_threshold?: string | number;
@@ -455,7 +434,7 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
       div.className = 'site-item' + (selected ? ' selected' : '');
       div.tabIndex = selected || (!selectedVisible && index === 0) ? 0 : -1;
       if (selected) div.setAttribute('aria-current', 'true');
-      const unreadableCred = !!(site.has_unreadable_credential || site.has_unreadable_secret);
+      const unreadableCred = !!site.has_unreadable_credential;
       if (site.note && !unreadableCred) {
         div.title = site.note;
       }
@@ -658,7 +637,7 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
     $('siteSudoPassword')!.checked = site.sudo_password_auto === true || site.sudo_password_auto === '1';
     $('siteAutoReconnect')!.checked = site.auto_reconnect === true;
     $('siteAutoReconnectSeconds')!.value = String(site.auto_reconnect_seconds ?? 30);
-    const unreadableCred = !!(site.has_unreadable_credential || site.has_unreadable_secret);
+    const unreadableCred = !!site.has_unreadable_credential;
     $('sitePass')!.placeholder = unreadableCred
       ? t('(unreadable stored secret - enter a new one)')
       : (site.has_password
@@ -677,7 +656,7 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
     $('siteLocalDir')!.value = site.local_dir || state.local.path || '';
     $('siteOtherLocalDir')!.value = site.other_local_dir || state.remote.path || '';
     $('siteRemember')!.checked = !!(site.has_password || site.has_key_passphrase || site.has_proxy_password || site.has_s3_session_token);
-    $('siteTunnel')!.checked = !!(site.tunnel || site.tunnel_enabled);
+    $('siteTunnel')!.checked = !!site.tunnel;
     $('siteTunnelHost')!.value = site.tunnel_host || '';
     $('siteTunnelPort')!.value = String(site.tunnel_port || 22);
     $('siteTunnelUser')!.value = site.tunnel_username || '';
@@ -685,7 +664,7 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
     $('siteTunnelPass')!.placeholder = site.has_tunnel_password
       ? t('(stored - leave empty to use the saved one)')
       : t('(not stored by default)');
-    $('siteTunnelKey')!.value = site.tunnel_private_key || site.tunnel_keyfile || '';
+    $('siteTunnelKey')!.value = site.tunnel_private_key || '';
     $('siteTunnelPassphrase')!.value = site.tunnel_passphrase || '';
     $('siteTunnelPassphrase')!.placeholder = site.has_tunnel_passphrase
       ? t('(stored - leave empty to use the saved one)')
@@ -737,10 +716,10 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
     }
     if ($('siteFtpAccount')) $('siteFtpAccount')!.value = site.ftp_account || '';
     if ($('siteTlsCert')) $('siteTlsCert')!.value = site.tls_certificate_file || '';
-    if ($('siteTlsKey')) $('siteTlsKey')!.value = site.tls_certificate_key_file || site.tls_key_file || '';
+    if ($('siteTlsKey')) $('siteTlsKey')!.value = site.tls_certificate_key_file || '';
     if ($('siteCaCert')) $('siteCaCert')!.value = site.ca_certificate_file || '';
     if ($('siteCaCertDir')) $('siteCaCertDir')!.value = site.ca_certificate_dir || '';
-    if ($('sitePinnedKey')) $('sitePinnedKey')!.value = site.pinned_public_key || site.pinned_pubkey || '';
+    if ($('sitePinnedKey')) $('sitePinnedKey')!.value = site.pinned_public_key || '';
     const formatS3Bytes = (raw: unknown): string => {
       const text = String(raw ?? '').trim();
       if (!text || !/^\d+$/.test(text)) return text;
@@ -755,7 +734,7 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
       const s3Proto = String(site.s3_protocol ?? '1').toLowerCase();
       $('siteS3Protocol')!.value = (s3Proto === '0' || s3Proto === 'http') ? '0' : '1';
     }
-    if ($('siteS3Region')) $('siteS3Region')!.value = site.s3_region || site.s3_default_region || '';
+    if ($('siteS3Region')) $('siteS3Region')!.value = site.s3_region || '';
     if ($('siteS3UrlStyle')) $('siteS3UrlStyle')!.value = site.s3_url_style || '';
     if ($('siteS3SessionToken')) {
       $('siteS3SessionToken')!.value = '';
@@ -765,8 +744,8 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
     }
     if ($('siteS3StorageClass')) $('siteS3StorageClass')!.value = site.s3_storage_class || '';
     if ($('siteS3Acl')) $('siteS3Acl')!.value = site.s3_acl || '';
-    if ($('siteS3Sse')) $('siteS3Sse')!.value = site.s3_sse || site.s3_sse_algorithm || '';
-    if ($('siteS3KmsKey')) $('siteS3KmsKey')!.value = site.s3_kms_key || site.s3_sse_kms_key_id || '';
+    if ($('siteS3Sse')) $('siteS3Sse')!.value = site.s3_sse_algorithm || '';
+    if ($('siteS3KmsKey')) $('siteS3KmsKey')!.value = site.s3_sse_kms_key_id || '';
     if ($('siteS3Metadata')) $('siteS3Metadata')!.value = site.s3_metadata || '';
     if ($('siteS3MultipartThreshold')) $('siteS3MultipartThreshold')!.value = formatS3Bytes(site.s3_multipart_threshold || '');
     if ($('siteS3MinPartSize')) $('siteS3MinPartSize')!.value = formatS3Bytes(site.s3_min_part_size || '');
@@ -899,7 +878,7 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
       tls_certificate_key_file: valOf('siteTlsKey').trim(),
       ca_certificate_file: valOf('siteCaCert'),
       ca_certificate_dir: valOf('siteCaCertDir').trim(),
-      pinned_pubkey: valOf('sitePinnedKey'),
+      pinned_public_key: valOf('sitePinnedKey'),
       tunnel: $('siteTunnel')!.checked,
       tunnel_host: $('siteTunnelHost')!.value.trim(),
       tunnel_port: $('siteTunnelPort')!.value || '22',
@@ -924,8 +903,8 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
       s3_url_style: valOf('siteS3UrlStyle'),
       s3_storage_class: valOf('siteS3StorageClass'),
       s3_acl: valOf('siteS3Acl'),
-      s3_sse: valOf('siteS3Sse'),
-      s3_kms_key: valOf('siteS3KmsKey').trim(),
+      s3_sse_algorithm: valOf('siteS3Sse'),
+      s3_sse_kms_key_id: valOf('siteS3KmsKey').trim(),
       s3_metadata: valOf('siteS3Metadata').trim(),
       s3_multipart_threshold: valOf('siteS3MultipartThreshold').trim(),
       s3_min_part_size: valOf('siteS3MinPartSize').trim(),

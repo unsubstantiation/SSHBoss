@@ -158,6 +158,11 @@ pub fn hex_decode(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Whether `text` is exactly `len` lowercase hex digits, as `hex_encode` writes them.
+pub fn is_lower_hex(text: &str, len: usize) -> bool {
+    text.len() == len && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(data);

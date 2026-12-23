@@ -246,8 +246,8 @@ pub fn verifyAndroidWebViewRendering(cdp: &mut CdpSession, root: &str) -> Result
              }}\n\
              window.SSHBossTransport.request = function(method, path, body) {{\n\
                if (method === 'GET' && path === '/api/transfers') return Promise.resolve({{ paused: false, transfers: [\n\
-                 {{ id: '1)\" onmouseover=\"window.__queuePwned=1', status: 'Queued', type: 'Download' }},\n\
-                 {{ id: 7, status: 'Running', type: hostileName, source: hostileName, bytes_total: 10, bytes_done: 1, percent: '0\" onmouseover=\"window.__queuePwned=1' }}\n\
+                 {{ id: '1)\" onmouseover=\"window.__queuePwned=1', status: 'Queued', direction: 'download' }},\n\
+                 {{ id: 7, status: 'Running', direction: hostileName, source: hostileName, bytes_total: 10, bytes_done: 1, percent: '0\" onmouseover=\"window.__queuePwned=1' }}\n\
                ] }});\n\
                return originalRequest.call(this, method, path, body);\n\
              }};\n\

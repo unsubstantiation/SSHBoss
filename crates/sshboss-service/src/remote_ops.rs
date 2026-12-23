@@ -10,41 +10,33 @@ fn valid_safe_remote_name(name: &str) -> bool {
     sshboss_engine::transfer::safe_tree_name(name).is_ok()
 }
 
+fn s3_version_id(body: &Value) -> Result<&str, &'static str> {
+    let version = body.get("version_id").and_then(Value::as_str).unwrap_or("").trim();
+    if version.is_empty() || version.chars().any(char::is_control) {
+        return Err("A valid S3 version ID is required.");
+    }
+    Ok(version)
+}
+
 impl CommanderService {
     /// Creates one directory below `remote_dir` (default: the tab's current
     /// directory). A dropped folder tree is built segment by segment through
     /// this, so each level is confirmed before the next one is attempted.
     pub(crate) async fn mkdir_remote_async(&self, body: Value) -> ApiReply {
-        let id = match tabs::parse_tab_id_value(body.get("tab")) { Some(id) => id, None => return api_error(400, "Not connected") };
-        let tab = match self.state.lock().expect("state mutex").tabs.get(&id).cloned() {
-            Some(tab) if tab.connected => tab, _ => return api_error(400, "Not connected"),
-        };
-        if tab.is_local { return self.handle_remote_mkdir(body); }
+        let tab = match self.connected_tab(&body) { Ok(tab) => tab, Err(reply) => return reply };
+        if tab.is_local { return self.other_pane_mkdir(&tab, &body); }
         let name = match body.get("name").and_then(Value::as_str) {
             Some(name) if valid_safe_remote_name(name) => name,
             _ => return api_error(400, "A single valid directory name is required."),
         };
         let session = match tab.remote { Some(session) => session, None => return api_error(400, "Not connected") };
-        if !matches!(
-            session.scheme(),
-            sshboss_types::ProtocolScheme::Sftp
-                | sshboss_types::ProtocolScheme::Scp
-                | sshboss_types::ProtocolScheme::Ssh
-                | sshboss_types::ProtocolScheme::Ftp
-                | sshboss_types::ProtocolScheme::Ftps
-                | sshboss_types::ProtocolScheme::Ftpes
-                | sshboss_types::ProtocolScheme::Dav
-                | sshboss_types::ProtocolScheme::Davs
-                | sshboss_types::ProtocolScheme::Webdav
-                | sshboss_types::ProtocolScheme::Webdavs
-                | sshboss_types::ProtocolScheme::S3
-        ) {
+        if !session.scheme().transfers_files() {
             return api_error(501, "Safe directory creation is not supported for this protocol.");
         }
         let base = body.get("remote_dir").and_then(Value::as_str)
             .filter(|dir| !dir.is_empty() && dir.starts_with('/') && !dir.chars().any(char::is_control))
             .unwrap_or(tab.remote_dir.as_str());
-        let path = format!("{}/{}", base.trim_end_matches('/'), name);
+        let path = join_remote_path(base, name);
         match session.mkdir(&path).await {
             Ok(()) => {
                 self.record_gui_xml_action(&tab.name, |logger| {
@@ -63,9 +55,8 @@ impl CommanderService {
     }
 
     pub(crate) async fn remote_properties_async(&self, body: Value) -> ApiReply {
-        let id = match tabs::parse_tab_id_value(body.get("tab")) { Some(id) => id, None => return api_error(400, "Not connected") };
-        let tab = match self.state.lock().expect("state mutex").tabs.get(&id).cloned() { Some(tab) if tab.connected => tab, _ => return api_error(400, "Not connected") };
-        if tab.is_local { return self.handle_remote_properties(body); }
+        let tab = match self.connected_tab(&body) { Ok(tab) => tab, Err(reply) => return reply };
+        if tab.is_local { return self.local_properties_for_base(&tab.other_local_dir, &body); }
         let session = match tab.remote { Some(session) => session, None => return api_error(400, "Not connected") };
         let calculate_size = body.get("calculate_size").and_then(Value::as_bool).unwrap_or(false);
         let names = match body.get("names").and_then(Value::as_array) { Some(names) if !names.is_empty() && names.len() <= 1000 => names, _ => return api_error(400, "Select at least one item") };
@@ -76,22 +67,18 @@ impl CommanderService {
                 Some(name) if valid_safe_remote_name(name) => name,
                 _ => return api_error(400, "Invalid file name"),
             };
-            let path = format!("{}/{}", tab.remote_dir.trim_end_matches('/'), name);
+            let path = join_remote_path(&tab.remote_dir, name);
             match session.stat(&path).await {
                 Ok(Some(entry)) => {
-                    let is_link = entry.is_symlink;
-                    let is_broken = entry.broken_link;
-                    let link_target = if is_link {
+                    let link_target = if entry.is_symlink {
                         session.readlink(&path).await.ok().unwrap_or_default()
                     } else {
                         String::new()
                     };
                     let mut row = json!(entry);
                     row["path"] = json!(&path);
-                    row["is_link"] = json!(is_link);
-                    row["is_broken"] = json!(is_broken);
                     row["link_target"] = json!(link_target);
-                    if calculate_size && entry.is_dir && !is_link {
+                    if calculate_size && entry.is_dir && !entry.is_symlink {
                         let (total_size, file_count, dir_count, truncated) =
                             Self::scan_remote_dir_size(session.as_ref(), &path).await;
                         row["total_size"] = json!(total_size);
@@ -140,7 +127,7 @@ impl CommanderService {
                 }
                 if child.is_dir {
                     dir_count = dir_count.saturating_add(1);
-                    let sub = sshboss_engine::filemask::join_remote_path(&dir_path, &child.name);
+                    let sub = join_remote_path(&dir_path, &child.name);
                     stack.push((sub, depth + 1));
                 } else {
                     file_count = file_count.saturating_add(1);
@@ -268,10 +255,8 @@ impl CommanderService {
 
     pub(crate) async fn list_remote_async(&self, path: &str) -> ApiReply {
         let query = parse_query(path.split_once('?').map(|(_, q)| q).unwrap_or(""));
-        let id = query.get("tab").and_then(|s| parse_tab_id_str(Some(s)));
-        let tab = id.and_then(|id| self.state.lock().expect("state mutex").tabs.get(&id).cloned());
-        let tab = match tab { Some(tab) => tab, None => return api_error(400, "Not connected") };
-        if tab.is_local { return self.handle_remote_list(&query); }
+        let tab = match self.connected_tab_by_id(parse_tab_id_str(query.get("tab").map(String::as_str))) { Ok(tab) => tab, Err(reply) => return reply };
+        if tab.is_local { return self.list_other_pane(&tab, query.get("path").map(String::as_str).unwrap_or("")); }
         let session = match tab.remote { Some(session) => session, None => return api_error(400, "Not connected") };
         let requested = query.get("path").filter(|p| !p.is_empty()).map(String::as_str).unwrap_or(&tab.remote_dir);
         let resolved = match session.realpath(requested).await { Ok(path) => path, Err(error) => return api_error(400, error.to_string()) };
@@ -289,15 +274,8 @@ impl CommanderService {
     // persistence surrounding explicitly requested read-only reconciliation.
     pub(crate) async fn upload_recovery_async(&self, body: Value, action: &'static str) -> ApiReply {
         let config = self.config_root();
-        let tab_id = match tabs::parse_tab_id_value(body.get("tab")) {
-            Some(id) => id, None => return api_error(400, "No active tab"),
-        };
-        let session = match self.state.lock().expect("state mutex").tabs.get(&tab_id).cloned() {
-            Some(tab) if tab.connected && !tab.is_local => match tab.remote {
-                Some(session) => session, None => return api_error(400, "Not connected"),
-            },
-            _ => return api_error(400, "Not connected"),
-        };
+        let tab = match self.connected_remote_tab(&body) { Ok(tab) => tab, Err(reply) => return reply };
+        let session = match tab.remote { Some(session) => session, None => return api_error(400, "Not connected") };
         let scope = match session.captured_upload_scope() {
             Some(scope) if session.scheme() == sshboss_types::ProtocolScheme::S3 => scope,
             _ => return api_error(400, "Upload recovery requires a connected S3 session with a verified scope."),
@@ -373,8 +351,8 @@ impl CommanderService {
             Some("move") => true,
             _ => return api_error(400, "Unsupported remote transfer operation."),
         };
-        let id = match tabs::parse_tab_id_value(body.get("tab")) { Some(id) => id, None => return api_error(400, "No active tab") };
-        let tab = match self.state.lock().expect("state mutex").tabs.get(&id).cloned() { Some(tab) if tab.connected && !tab.is_local => tab, _ => return api_error(400, "Not connected") };
+        let tab = match self.connected_remote_tab(&body) { Ok(tab) => tab, Err(reply) => return reply };
+        let id = tab.id;
         let target_id = match body.get("target").and_then(Value::as_str).and_then(|v| v.strip_prefix("tab:")).and_then(|v| v.parse::<u64>().ok()) {
             Some(id) => id, None => return api_error(400, "Select an open destination session.")
         };
@@ -383,22 +361,9 @@ impl CommanderService {
         };
         let target_session = match target_tab.remote { Some(session) => session, None => return api_error(400, "Destination session is not connected") };
         let same_tab = target_id == id;
-        let target_is_ftp = matches!(target_session.scheme(), sshboss_types::ProtocolScheme::Ftp | sshboss_types::ProtocolScheme::Ftps | sshboss_types::ProtocolScheme::Ftpes);
+        let target_is_ftp = target_session.scheme().is_ftp();
         let ftp_risk_accepted = body.get("accept_ftp_rename_risk").and_then(Value::as_bool).unwrap_or(false);
-        if (!same_tab || !move_item) && !matches!(
-            target_session.scheme(),
-            sshboss_types::ProtocolScheme::Sftp
-                | sshboss_types::ProtocolScheme::Scp
-                | sshboss_types::ProtocolScheme::Ssh
-                | sshboss_types::ProtocolScheme::Ftp
-                | sshboss_types::ProtocolScheme::Ftps
-                | sshboss_types::ProtocolScheme::Ftpes
-                | sshboss_types::ProtocolScheme::Dav
-                | sshboss_types::ProtocolScheme::Davs
-                | sshboss_types::ProtocolScheme::Webdav
-                | sshboss_types::ProtocolScheme::Webdavs
-                | sshboss_types::ProtocolScheme::S3
-        ) {
+        if (!same_tab || !move_item) && !target_session.scheme().transfers_files() {
             return api_error(501, "Remote transfers are not supported for this destination protocol.");
         }
         if !same_tab && move_item && !body.get("accept_cross_move_risk").and_then(Value::as_bool).unwrap_or(false) {
@@ -408,10 +373,10 @@ impl CommanderService {
             return ApiReply { status: 409, payload: json!({"success": false, "error": "FTP upload requires confirmation of rename risks", "ftp_rename_risk": true}) };
         }
         let session = match tab.remote { Some(session) => session, None => return api_error(400, "Not connected") };
-        let source_is_dav = matches!(session.scheme(), sshboss_types::ProtocolScheme::Dav | sshboss_types::ProtocolScheme::Davs | sshboss_types::ProtocolScheme::Webdav | sshboss_types::ProtocolScheme::Webdavs);
+        let source_is_dav = session.scheme().is_webdav();
         let source_is_sftp = session.scheme() == sshboss_types::ProtocolScheme::Sftp;
         let source_is_scp = matches!(session.scheme(), sshboss_types::ProtocolScheme::Scp | sshboss_types::ProtocolScheme::Ssh);
-        let source_is_ftp = matches!(session.scheme(), sshboss_types::ProtocolScheme::Ftp | sshboss_types::ProtocolScheme::Ftps | sshboss_types::ProtocolScheme::Ftpes);
+        let source_is_ftp = session.scheme().is_ftp();
         let source_is_s3 = session.scheme() == sshboss_types::ProtocolScheme::S3;
         if !(source_is_dav || source_is_sftp || source_is_scp || source_is_ftp || source_is_s3) {
             return api_error(501, "Remote transfers are not supported for this source protocol.");
@@ -442,8 +407,8 @@ impl CommanderService {
             if !mask.is_empty() && !sshboss_engine::filemask_matches(&mask, name, false) {
                 continue;
             }
-            let source = format!("{}/{}", tab.remote_dir.trim_end_matches('/'), name);
-            let target = format!("{}/{}", directory.trim_end_matches('/'), name);
+            let source = join_remote_path(&tab.remote_dir, name);
+            let target = join_remote_path(directory, name);
             if same_tab && source == target { return api_error(400, "Source and destination are the same file."); }
             let (source_entry, tag) = if source_is_dav {
                 match session.dav_stat_with_etag(&source).await {
@@ -542,20 +507,13 @@ impl CommanderService {
         ApiReply { status: 200, payload: json!({"success": true}) }
     }
 
-    pub(crate) async fn rename_remote_async(&self, body: Value) -> ApiReply {
-        let id = match tabs::parse_tab_id_value(body.get("tab")) { Some(id) => id, None => return api_error(400, "No active tab") };
-        let tab = match self.state.lock().expect("state mutex").tabs.get(&id).cloned() { Some(tab) if tab.connected => tab, _ => return api_error(400, "Not connected") };
-        if tab.is_local { return self.handle_remote_rename(body); }
-        let session = match tab.remote { Some(session) => session, None => return api_error(400, "Not connected") };
-        if !matches!(session.scheme(), sshboss_types::ProtocolScheme::Dav | sshboss_types::ProtocolScheme::Davs | sshboss_types::ProtocolScheme::Webdav | sshboss_types::ProtocolScheme::Webdavs) {
-            return api_error(501, "Safe remote renaming is currently supported only for WebDAV resources.");
-        }
-        let valid_name = |name: &str| valid_safe_remote_name(name);
+    /// Rename on a WebDAV server, bound to the ETag the item has now.
+    async fn rename_dav_item(&self, tab_name: &str, remote_dir: &str, session: &Arc<dyn sshboss_proto::RemoteSession>, body: &Value) -> ApiReply {
         let old = body.get("old_name").and_then(Value::as_str).unwrap_or("");
         let new = body.get("new_name").and_then(Value::as_str).unwrap_or("");
-        if !valid_name(old) || !valid_name(new) || old == new { return api_error(400, "Select two different single file names."); }
-        let from = format!("{}/{}", tab.remote_dir.trim_end_matches('/'), old);
-        let to = format!("{}/{}", tab.remote_dir.trim_end_matches('/'), new);
+        if !valid_safe_remote_name(old) || !valid_safe_remote_name(new) || old == new { return api_error(400, "Select two different single file names."); }
+        let from = join_remote_path(remote_dir, old);
+        let to = join_remote_path(remote_dir, new);
         let (tag, is_dir) = match session.dav_stat_with_etag(&from).await {
             Ok((Some(entry), Some(tag))) if !entry.is_symlink && sshboss_proto::valid_strong_etag(&tag) => (tag, entry.is_dir),
             Ok(_) => return api_error(400, "WebDAV rename requires an existing resource and a strong source ETag."),
@@ -566,14 +524,14 @@ impl CommanderService {
         }
         match session.dav_move_if_match(&from, &to, &tag, is_dir).await {
             Ok(()) => {
-                self.record_gui_xml_action(&tab.name, |logger| {
+                self.record_gui_xml_action(tab_name, |logger| {
                     logger.record_mv_or_cp(false, &from, &to, Ok(()));
                 });
                 ApiReply { status: 200, payload: json!({"success": true}) }
             }
             Err(error) => {
                 let msg = error.to_string();
-                self.record_gui_xml_action(&tab.name, |logger| {
+                self.record_gui_xml_action(tab_name, |logger| {
                     logger.record_mv_or_cp(false, &from, &to, Err(&msg));
                 });
                 api_error(400, msg)
@@ -587,11 +545,8 @@ impl CommanderService {
     pub(crate) async fn chmod_remote_async(&self, body: Value) -> ApiReply {
         const MAX_CHMOD_DEPTH: usize = 64;
         const MAX_CHMOD_ITEMS: usize = 10_000;
-        let id = match tabs::parse_tab_id_value(body.get("tab")) { Some(id) => id, None => return api_error(400, "No active tab") };
-        let tab = match self.state.lock().expect("state mutex").tabs.get(&id).cloned() {
-            Some(tab) if tab.connected => tab, _ => return api_error(400, "Not connected"),
-        };
-        if tab.is_local { return self.handle_remote_chmod(body); }
+        let tab = match self.connected_tab(&body) { Ok(tab) => tab, Err(reply) => return reply };
+        if tab.is_local { return self.chmod_in_local_dir(&tab.other_local_dir, &body); }
         let session = match tab.remote { Some(session) => session, None => return api_error(400, "Not connected") };
         let names = remote_names(&body);
         if names.is_empty() { return api_error(400, "Select at least one file") }
@@ -614,7 +569,7 @@ impl CommanderService {
         let mut failures = Vec::new();
         let mut changed = 0usize;
         for name in leaves {
-            let path = format!("{}/{}", tab.remote_dir.trim_end_matches('/'), name);
+            let path = join_remote_path(&tab.remote_dir, &name);
             let entry = match session.stat(&path).await {
                 Ok(Some(entry)) => entry,
                 Ok(None) => { failures.push(format!("{name}: not found")); continue; }
@@ -676,7 +631,7 @@ impl CommanderService {
                                 if child.name == "." || child.name == ".." || child.is_symlink {
                                     continue;
                                 }
-                                let child_path = sshboss_engine::filemask::join_remote_path(
+                                let child_path = join_remote_path(
                                     &cur_path,
                                     &child.name,
                                 );
@@ -703,17 +658,45 @@ impl CommanderService {
         }
     }
 
+    /// The connected session a protocol-specific action needs, with the name and
+    /// path of the file it acts on. `session_error` names the capability.
+    fn protocol_session_and_path(
+        &self,
+        body: &Value,
+        supports: fn(sshboss_types::ProtocolScheme) -> bool,
+        session_error: &'static str,
+    ) -> Result<(TabRuntime, std::sync::Arc<dyn sshboss_proto::RemoteSession>, String, String), ApiReply> {
+        let mut tab = self.connected_remote_tab(body)?;
+        let session = tab.remote.take().filter(|session| supports(session.scheme()))
+            .ok_or_else(|| api_error(400, session_error))?;
+        let name = ops::validate_leaf_name(body.get("name").and_then(Value::as_str).unwrap_or(""))
+            .map_err(|error| api_error(400, error))?;
+        let path = join_remote_path(&tab.remote_dir, &name);
+        Ok((tab, session, name, path))
+    }
+
+    fn s3_session_and_path(
+        &self,
+        body: &Value,
+    ) -> Result<(TabRuntime, std::sync::Arc<dyn sshboss_proto::RemoteSession>, String, String), ApiReply> {
+        self.protocol_session_and_path(
+            body,
+            |scheme| scheme == sshboss_types::ProtocolScheme::S3,
+            "S3 object versions require an active S3 session.",
+        )
+    }
+
+    fn dav_session_and_path(
+        &self,
+        body: &Value,
+        session_error: &'static str,
+    ) -> Result<(std::sync::Arc<dyn sshboss_proto::RemoteSession>, String), ApiReply> {
+        self.protocol_session_and_path(body, sshboss_types::ProtocolScheme::is_webdav, session_error)
+            .map(|(_, session, _, path)| (session, path))
+    }
+
     pub(crate) async fn s3_list_versions_async(&self, body: Value) -> ApiReply {
-        let id = match tabs::parse_tab_id_value(body.get("tab")) { Some(id) => id, None => return api_error(400, "No active tab") };
-        let tab = match self.state.lock().expect("state mutex").tabs.get(&id).cloned() {
-            Some(tab) if tab.connected && !tab.is_local => tab, _ => return api_error(400, "Not connected"),
-        };
-        let session = match tab.remote { Some(session) if session.scheme() == sshboss_types::ProtocolScheme::S3 => session, _ => return api_error(400, "S3 object versions require an active S3 session.") };
-        let name = match ops::validate_leaf_name(body.get("name").and_then(Value::as_str).unwrap_or("")) {
-            Ok(leaf) => leaf,
-            Err(error) => return api_error(400, error),
-        };
-        let path = format!("{}/{}", tab.remote_dir.trim_end_matches('/'), name);
+        let (_, session, name, path) = match self.s3_session_and_path(&body) { Ok(parts) => parts, Err(reply) => return reply };
         match session.s3_list_versions(&path).await {
             Ok(versions) => ApiReply {
                 status: 200,
@@ -724,19 +707,9 @@ impl CommanderService {
     }
 
     pub(crate) async fn s3_version_download_async(&self, body: Value) -> ApiReply {
-        let id = match tabs::parse_tab_id_value(body.get("tab")) { Some(id) => id, None => return api_error(400, "No active tab") };
-        let tab = match self.state.lock().expect("state mutex").tabs.get(&id).cloned() {
-            Some(tab) if tab.connected && !tab.is_local => tab, _ => return api_error(400, "Not connected"),
-        };
-        let session = match tab.remote { Some(session) if session.scheme() == sshboss_types::ProtocolScheme::S3 => session, _ => return api_error(400, "S3 object versions require an active S3 session.") };
-        let name = match ops::validate_leaf_name(body.get("name").and_then(Value::as_str).unwrap_or("")) {
-            Ok(leaf) => leaf,
-            Err(error) => return api_error(400, error),
-        };
-        let version_id = body.get("version_id").and_then(Value::as_str).unwrap_or("").trim().to_string();
-        if version_id.is_empty() || version_id.chars().any(char::is_control) {
-            return api_error(400, "A valid S3 version ID is required.");
-        }
+        let (tab, session, name, remote_path) = match self.s3_session_and_path(&body) { Ok(parts) => parts, Err(reply) => return reply };
+        let id = tab.id;
+        let version_id = match s3_version_id(&body) { Ok(id) => id.to_string(), Err(error) => return api_error(400, error) };
         let local_dir = match body.get("local_dir").and_then(Value::as_str) {
             Some(dir) => match check_local_pane_directory(dir, "local_dir") { Ok(p) => p, Err(error) => return api_error(400, error) },
             None => tab.local_dir.clone(),
@@ -749,7 +722,6 @@ impl CommanderService {
             Ok(path) => PathBuf::from(path),
             Err(error) => return api_error(400, error),
         };
-        let remote_path = format!("{}/{}", tab.remote_dir.trim_end_matches('/'), name);
         let entry = match session.s3_stat_version(&remote_path, &version_id).await {
             Ok(Some(entry)) if !entry.is_dir && !entry.is_symlink => entry,
             Ok(_) => return api_error(400, "The requested S3 object version does not exist or is not a regular object."),
@@ -800,20 +772,8 @@ impl CommanderService {
     }
 
     pub(crate) async fn s3_version_delete_async(&self, body: Value) -> ApiReply {
-        let id = match tabs::parse_tab_id_value(body.get("tab")) { Some(id) => id, None => return api_error(400, "No active tab") };
-        let tab = match self.state.lock().expect("state mutex").tabs.get(&id).cloned() {
-            Some(tab) if tab.connected && !tab.is_local => tab, _ => return api_error(400, "Not connected"),
-        };
-        let session = match tab.remote { Some(session) if session.scheme() == sshboss_types::ProtocolScheme::S3 => session, _ => return api_error(400, "S3 object versions require an active S3 session.") };
-        let name = match ops::validate_leaf_name(body.get("name").and_then(Value::as_str).unwrap_or("")) {
-            Ok(leaf) => leaf,
-            Err(error) => return api_error(400, error),
-        };
-        let version_id = body.get("version_id").and_then(Value::as_str).unwrap_or("").trim();
-        if version_id.is_empty() || version_id.chars().any(char::is_control) {
-            return api_error(400, "A valid S3 version ID is required.");
-        }
-        let path = format!("{}/{}", tab.remote_dir.trim_end_matches('/'), name);
+        let (_, session, _, path) = match self.s3_session_and_path(&body) { Ok(parts) => parts, Err(reply) => return reply };
+        let version_id = match s3_version_id(&body) { Ok(id) => id, Err(error) => return api_error(400, error) };
         match session.s3_remove_version(&path, version_id).await {
             Ok(()) => ApiReply { status: 200, payload: json!({"success": true}) },
             Err(error) => api_error(400, error.to_string()),
@@ -821,31 +781,8 @@ impl CommanderService {
     }
 
     pub(crate) async fn s3_version_restore_async(&self, body: Value) -> ApiReply {
-        let id = match tabs::parse_tab_id_value(body.get("tab")) {
-            Some(id) => id,
-            None => return api_error(400, "No active tab"),
-        };
-        let tab = match self.state.lock().expect("state mutex").tabs.get(&id).cloned() {
-            Some(tab) if tab.connected && !tab.is_local => tab,
-            _ => return api_error(400, "Not connected"),
-        };
-        let session = match tab.remote {
-            Some(session) if session.scheme() == sshboss_types::ProtocolScheme::S3 => session,
-            _ => return api_error(400, "S3 object versions require an active S3 session."),
-        };
-        let name = match ops::validate_leaf_name(body.get("name").and_then(Value::as_str).unwrap_or("")) {
-            Ok(leaf) => leaf,
-            Err(error) => return api_error(400, error),
-        };
-        let version_id = body
-            .get("version_id")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim();
-        if version_id.is_empty() || version_id.chars().any(char::is_control) {
-            return api_error(400, "A valid S3 version ID is required.");
-        }
-        let path = format!("{}/{}", tab.remote_dir.trim_end_matches('/'), name);
+        let (_, session, name, path) = match self.s3_session_and_path(&body) { Ok(parts) => parts, Err(reply) => return reply };
+        let version_id = match s3_version_id(&body) { Ok(id) => id, Err(error) => return api_error(400, error) };
         match session.s3_restore_version(&path, version_id).await {
             Ok(()) => ApiReply {
                 status: 200,
@@ -853,28 +790,6 @@ impl CommanderService {
             },
             Err(error) => api_error(400, error.to_string()),
         }
-    }
-
-    /// The connected-WebDAV-tab, session, and leaf-name prologue every DAV
-    /// action shares; `session_error` names the capability being exercised.
-    fn dav_session_and_path(
-        &self,
-        body: &Value,
-        session_error: &'static str,
-    ) -> Result<(std::sync::Arc<dyn sshboss_proto::RemoteSession>, String), ApiReply> {
-        let id = match tabs::parse_tab_id_value(body.get("tab")) { Some(id) => id, None => return Err(api_error(400, "No active tab")) };
-        let tab = match self.state.lock().expect("state mutex").tabs.get(&id).cloned() {
-            Some(tab) if tab.connected && !tab.is_local => tab, _ => return Err(api_error(400, "Not connected")),
-        };
-        let session = match tab.remote {
-            Some(session) if matches!(session.scheme(), sshboss_types::ProtocolScheme::Dav | sshboss_types::ProtocolScheme::Davs | sshboss_types::ProtocolScheme::Webdav | sshboss_types::ProtocolScheme::Webdavs) => session,
-            _ => return Err(api_error(400, session_error)),
-        };
-        let name = match ops::validate_leaf_name(body.get("name").and_then(Value::as_str).unwrap_or("")) {
-            Ok(leaf) => leaf,
-            Err(error) => return Err(api_error(400, error)),
-        };
-        Ok((session, format!("{}/{}", tab.remote_dir.trim_end_matches('/'), name)))
     }
 
     pub(crate) async fn dav_lock_async(&self, body: Value) -> ApiReply {
@@ -1006,10 +921,8 @@ impl CommanderService {
     /// pause holds it before its next pass.
     pub(crate) async fn keep_up_to_date_async(&self, body: Value) -> ApiReply {
         use sshboss_engine::keepuptodate::KeepUpToDateOptions;
-        let id = match tabs::parse_tab_id_value(body.get("tab")) { Some(id) => id, None => return api_error(400, "No active tab") };
-        let tab = match self.state.lock().expect("state mutex").tabs.get(&id).cloned() {
-            Some(tab) if tab.connected => tab, _ => return api_error(400, "Not connected"),
-        };
+        let tab = match self.connected_tab(&body) { Ok(tab) => tab, Err(reply) => return reply };
+        let id = tab.id;
         let local_root = match check_sync_local_dir(body.get("local_dir").and_then(Value::as_str).unwrap_or("")) {
             Ok(dir) => dir,
             Err(error) => return api_error(400, error),
@@ -1178,12 +1091,7 @@ impl CommanderService {
                 permissions: (mode != 0).then_some(mode),
                 ..Default::default()
             };
-            let is_ftp = matches!(
-                session.scheme(),
-                sshboss_types::ProtocolScheme::Ftp
-                    | sshboss_types::ProtocolScheme::Ftps
-                    | sshboss_types::ProtocolScheme::Ftpes
-            );
+            let is_ftp = session.scheme().is_ftp();
             let mut reader = tokio::fs::File::open(&tmp_path)
                 .await
                 .map_err(|e| e.to_string())?;
@@ -1219,11 +1127,8 @@ impl CommanderService {
 
     /// Server-side copy: one source name and an absolute or relative destination path.
     pub(crate) async fn copy_remote_async(&self, body: Value) -> ApiReply {
-        let id = match tabs::parse_tab_id_value(body.get("tab")) { Some(id) => id, None => return api_error(400, "No active tab") };
-        let tab = match self.state.lock().expect("state mutex").tabs.get(&id).cloned() {
-            Some(tab) if tab.connected => tab, _ => return api_error(400, "Not connected"),
-        };
-        if tab.is_local { return self.handle_remote_copy(body); }
+        let tab = match self.connected_tab(&body) { Ok(tab) => tab, Err(reply) => return reply };
+        if tab.is_local { return self.copy_local_in_dir(&tab.other_local_dir, &body); }
         let session = match tab.remote { Some(session) => session, None => return api_error(400, "Not connected") };
         let source = body.get("source").and_then(Value::as_str).unwrap_or("");
         let source = match ops::validate_leaf_name(source) { Ok(leaf) => leaf, Err(error) => return api_error(400, error) };
@@ -1242,13 +1147,13 @@ impl CommanderService {
                 Ok(path) => path.to_string_lossy().replace('\\', "/"),
                 Err(error) => return api_error(400, error),
             };
-            let joined = format!("{}/{}", tab.remote_dir.trim_end_matches('/'), sub);
+            let joined = join_remote_path(&tab.remote_dir, &sub);
             match validate_remote_absolute_path(&joined) {
                 Ok(path) => path,
                 Err(error) => return api_error(400, error),
             }
         };
-        let from = format!("{}/{}", tab.remote_dir.trim_end_matches('/'), source);
+        let from = join_remote_path(&tab.remote_dir, &source);
         if from == destination { return api_error(400, "Source and destination are the same file.") }
         let src_entry = match session.stat(&from).await {
             Ok(Some(entry)) if entry.is_dir => return api_error(400, "Only a single file can be copied on the server; select the files instead."),
@@ -1261,7 +1166,7 @@ impl CommanderService {
         // copying into an existing directory places the file inside it under its leaf name.
         match session.stat(&destination).await {
             Ok(Some(existing)) if existing.is_dir && !existing.is_symlink => {
-                destination = format!("{}/{}", destination.trim_end_matches('/'), source);
+                destination = join_remote_path(&destination, &source);
                 if from == destination {
                     return api_error(400, "Source and destination are the same file.");
                 }
@@ -1311,10 +1216,7 @@ impl CommanderService {
 
     /// Creates a symbolic link next to the selected file.
     pub(crate) async fn link_remote_async(&self, body: Value) -> ApiReply {
-        let id = match tabs::parse_tab_id_value(body.get("tab")) { Some(id) => id, None => return api_error(400, "No active tab") };
-        let tab = match self.state.lock().expect("state mutex").tabs.get(&id).cloned() {
-            Some(tab) if tab.connected => tab, _ => return api_error(400, "Not connected"),
-        };
+        let tab = match self.connected_tab(&body) { Ok(tab) => tab, Err(reply) => return reply };
         if tab.is_local {
             // A local tab's "remote" side is the other local directory: the
             // link is created there with the same rules as the main pane.
@@ -1326,12 +1228,7 @@ impl CommanderService {
             };
         }
         let session = match tab.remote { Some(session) => session, None => return api_error(400, "Not connected") };
-        if !matches!(
-            session.scheme(),
-            sshboss_types::ProtocolScheme::Sftp
-                | sshboss_types::ProtocolScheme::Scp
-                | sshboss_types::ProtocolScheme::Ssh
-        ) {
+        if !session.scheme().is_ssh() {
             return api_error(501, "Symbolic links can be created only over SFTP or SCP/SSH.");
         }
         let target = body.get("target").and_then(Value::as_str).unwrap_or("");
@@ -1420,16 +1317,9 @@ impl CommanderService {
 
     /// Updates modification timestamps (`set_mtime` / `touch`) on selected remote entries.
     pub(crate) async fn touch_remote_async(&self, body: Value) -> ApiReply {
-        let id = match tabs::parse_tab_id_value(body.get("tab")) {
-            Some(id) => id,
-            None => return api_error(400, "No active tab"),
-        };
-        let tab = match self.state.lock().expect("state mutex").tabs.get(&id).cloned() {
-            Some(tab) if tab.connected => tab,
-            _ => return api_error(400, "Not connected"),
-        };
+        let tab = match self.connected_tab(&body) { Ok(tab) => tab, Err(reply) => return reply };
         if tab.is_local {
-            return self.handle_remote_touch(body);
+            return self.touch_in_local_dir(&tab.other_local_dir, &body);
         }
         let session = match tab.remote {
             Some(session) => session,
@@ -1501,7 +1391,7 @@ impl CommanderService {
                         let Ok(child_leaf) = ops::validate_leaf_name(&child.name) else {
                             continue;
                         };
-                        let child_path = format!("{}/{}", cur_path.trim_end_matches('/'), child_leaf);
+                        let child_path = join_remote_path(&cur_path, &child_leaf);
                         if child.is_dir {
                             stack.push((child_path, depth + 1, false));
                         } else {
@@ -1549,11 +1439,13 @@ impl CommanderService {
 
     /// Checksums of the selected remote files.
     pub(crate) async fn checksum_remote_async(&self, body: Value) -> ApiReply {
-        let id = match tabs::parse_tab_id_value(body.get("tab")) { Some(id) => id, None => return api_error(400, "No active tab") };
-        let tab = match self.state.lock().expect("state mutex").tabs.get(&id).cloned() {
-            Some(tab) if tab.connected => tab, _ => return api_error(400, "Not connected"),
-        };
-        if tab.is_local { return self.handle_remote_checksum(body); }
+        let tab = match self.connected_tab(&body) { Ok(tab) => tab, Err(reply) => return reply };
+        if tab.is_local {
+            return match check_local_pane_directory(&tab.other_local_dir, "other_local_dir") {
+                Ok(base) => self.compute_local_checksums_in_dir(&base, &body),
+                Err(error) => api_error(400, error),
+            };
+        }
         let session = match tab.remote { Some(session) => session, None => return api_error(400, "Not connected") };
         let algorithm = match checksum_algorithm(body.get("algorithm").and_then(Value::as_str).unwrap_or("sha-256")) {
             Some(algorithm) => algorithm,
@@ -1565,7 +1457,7 @@ impl CommanderService {
         let mut results = Vec::new();
         for name in names {
             let leaf = match ops::validate_leaf_name(&name) { Ok(leaf) => leaf, Err(error) => return api_error(400, error) };
-            let path = format!("{}/{}", tab.remote_dir.trim_end_matches('/'), leaf);
+            let path = join_remote_path(&tab.remote_dir, &leaf);
             // A directory has no checksum; report it per file instead of
             // failing the whole selection.
             let item = match session.checksum(&algorithm, &path).await {
@@ -1695,11 +1587,11 @@ impl CommanderService {
 
     /// Recursive search of the remote tree by name mask and/or content.
     pub(crate) async fn search_remote_async(&self, body: Value) -> ApiReply {
-        let id = match tabs::parse_tab_id_value(body.get("tab")) { Some(id) => id, None => return api_error(400, "No active tab") };
-        let tab = match self.state.lock().expect("state mutex").tabs.get(&id).cloned() {
-            Some(tab) if tab.connected => tab, _ => return api_error(400, "Not connected"),
-        };
-        if tab.is_local { return self.handle_remote_search(body); }
+        let tab = match self.connected_tab(&body) { Ok(tab) => tab, Err(reply) => return reply };
+        if tab.is_local {
+            let root = body.get("path").and_then(Value::as_str).filter(|path| !path.trim().is_empty()).unwrap_or(&tab.other_local_dir);
+            return self.run_local_or_saf_search(root, &body);
+        }
         let session = match tab.remote { Some(session) => session, None => return api_error(400, "Not connected") };
         let root = body.get("path").and_then(Value::as_str).filter(|p| !p.is_empty()).unwrap_or(&tab.remote_dir);
         let root = match validate_remote_absolute_path(root) { Ok(path) => path, Err(error) => return api_error(400, error) };
@@ -1746,11 +1638,9 @@ impl CommanderService {
     /// is removed, a symbolic link is unlinked rather than followed, and the
     /// server's own refusal is reported per name instead of swallowed.
     pub(crate) async fn delete_remote_any_async(&self, body: Value) -> ApiReply {
-        let id = match tabs::parse_tab_id_value(body.get("tab")) { Some(id) => id, None => return api_error(400, "No active tab") };
-        let tab = match self.state.lock().expect("state mutex").tabs.get(&id).cloned() {
-            Some(tab) if tab.connected => tab, _ => return api_error(400, "Not connected"),
-        };
-        if tab.is_local { return self.handle_remote_delete(body); }
+        let tab = match self.connected_tab(&body) { Ok(tab) => tab, Err(reply) => return reply };
+        let id = tab.id;
+        if tab.is_local { return self.other_pane_delete(&tab, body); }
         let session = match tab.remote { Some(session) => session, None => return api_error(400, "Not connected") };
         let names: Vec<String> = match body.get("names").and_then(Value::as_array) {
             Some(items) if !items.is_empty() && items.len() <= 1000 => items.iter()
@@ -1779,7 +1669,7 @@ impl CommanderService {
                     Ok(name) => name,
                     Err(error) => { rejected.push(json!({"name": raw, "error": error})); continue; }
                 };
-                let path = format!("{}/{}", directory.trim_end_matches('/'), name);
+                let path = join_remote_path(directory, &name);
                 let job = queue::QueueJob::RemoteTreeDelete {
                     session: Arc::clone(&session),
                     path: path.clone(),
@@ -1808,7 +1698,7 @@ impl CommanderService {
                 Ok(name) => name,
                 Err(error) => { failed.push(json!({"name": raw, "error": error})); continue; }
             };
-            let path = format!("{}/{}", directory.trim_end_matches('/'), name);
+            let path = join_remote_path(directory, &name);
             match queue::delete_remote_recursive_quiet(session.as_ref(), &path).await {
                 Ok(()) => {
                     self.add_log(&format!("Deleted '{path}'."), "info");
@@ -1841,14 +1731,11 @@ impl CommanderService {
     }
 
     pub(crate) async fn rename_remote_any_async(&self, body: Value) -> ApiReply {
-        let id = match tabs::parse_tab_id_value(body.get("tab")) { Some(id) => id, None => return api_error(400, "No active tab") };
-        let tab = match self.state.lock().expect("state mutex").tabs.get(&id).cloned() {
-            Some(tab) if tab.connected => tab, _ => return api_error(400, "Not connected"),
-        };
-        if tab.is_local { return self.handle_remote_rename(body); }
+        let tab = match self.connected_tab(&body) { Ok(tab) => tab, Err(reply) => return reply };
+        if tab.is_local { return self.other_pane_rename(&tab, body); }
         let session = match tab.remote { Some(session) => session, None => return api_error(400, "Not connected") };
-        if matches!(session.scheme(), sshboss_types::ProtocolScheme::Dav | sshboss_types::ProtocolScheme::Davs | sshboss_types::ProtocolScheme::Webdav | sshboss_types::ProtocolScheme::Webdavs) {
-            return self.rename_remote_async(body).await;
+        if session.scheme().is_webdav() {
+            return self.rename_dav_item(&tab.name, &tab.remote_dir, &session, &body).await;
         }
         let old = match ops::validate_leaf_name(body.get("old_name").and_then(Value::as_str).unwrap_or("")) {
             Ok(name) => name, Err(error) => return api_error(400, error),

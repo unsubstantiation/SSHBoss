@@ -36,7 +36,7 @@ pub mod vault_staging;
 
 
 pub use config_stores::{
-    canonical_install_script_target, default_install_script_for_target,
+    default_install_script_for_target, install_script_target,
     normalize_install_script_text, resolve_install_script, sanitize_custom_install_scripts_map,
     PreferencesStore, INSTALL_SCRIPT_TARGETS,
     MAX_CUSTOM_INSTALL_SCRIPT_BYTES,

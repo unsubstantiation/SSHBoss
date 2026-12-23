@@ -692,7 +692,7 @@ impl SessionStore {
         Self::parse_ini(&text, Some(&Self::vault_key(config_dir, vault)?))
     }
 
-    fn vault_key(config_dir: &Path, vault: &dyn SecretVault) -> Result<SessionMasterKey, String> {
+    pub(crate) fn vault_key(config_dir: &Path, vault: &dyn SecretVault) -> Result<SessionMasterKey, String> {
         vault.master_key(config_dir).map(|key| SessionMasterKey::from_array(*key)).map_err(|e| e.to_string())
     }
 

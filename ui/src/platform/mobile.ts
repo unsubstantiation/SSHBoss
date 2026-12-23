@@ -36,20 +36,6 @@ export const EXTRA_KEYS: readonly ExtraKeySpec[] = [
 ];
 
 /**
- * Localizes the extra-key labels. A translator is optional so the controller
- * keeps working in tests and in pages without a catalog; "Esc" and "Ctrl"
- * often translate to themselves.
- */
-export function extraKeyLabels(
-  translate?: (label: string) => string,
-): Array<{ id: string; label: string }> {
-  return EXTRA_KEYS.map((key) => ({
-    id: key.id,
-    label: translate ? translate(key.label) || key.label : key.label,
-  }));
-}
-
-/**
  * Converts a printable character into its ASCII control code when the touch
  * `Ctrl` latch is active (`c` -> `\x03` SIGINT, `d` -> `\x04` EOF, `l` -> `\x0c`).
  */

@@ -9,15 +9,7 @@
 
 export type LocaleCode = string;
 
-export interface UnifiedLocaleFile {
-  cli: Record<string, string>;
-  gui: Record<string, string>;
-}
-
 export type LocaleBundles = Record<string, Record<string, string>>;
-
-/** Shipped codes, used only when normalizing without a bundle at hand. */
-const SHIPPED_LOCALES: readonly string[] = ['de', 'en', 'es', 'fr'];
 
 function normalizeLocaleTag(
   raw: string | null | undefined,
@@ -37,14 +29,6 @@ function normalizeLocaleTag(
   }
   const base = lower.split('_')[0] ?? '';
   return supported.find(code => code === base) ?? null;
-}
-
-/** Resolves a locale to a shipped code, falling back to English. */
-export function normalizeLocale(
-  raw: string | null | undefined,
-  supported: readonly string[] = SHIPPED_LOCALES,
-): LocaleCode {
-  return normalizeLocaleTag(raw, supported) ?? 'en';
 }
 
 export function interpolate(

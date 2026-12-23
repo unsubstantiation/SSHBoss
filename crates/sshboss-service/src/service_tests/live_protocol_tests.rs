@@ -66,18 +66,16 @@ fn s3_secrets_are_not_returned_or_saved_as_plaintext() {
     let _ = std::fs::remove_dir_all(&root);
     let svc = container_service(root.clone(), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
-    let body = json!({"name": "s3-test", "session": {"protocol": "s3", "host": "example.test", "s3_access_key": "access", "s3_secret_key": "secret", "s3_session_token": "token"}});
+    let body = json!({"name": "s3-test", "session": {"protocol": "s3", "host": "example.test", "username": "access", "password": "secret", "s3_session_token": "token"}});
     let (spec, clean) = tabs::parse_gui_session_spec(&body["session"], None, &root, svc.secret_vault.as_ref()).unwrap();
     assert_eq!(spec.session.username, "access");
     assert_eq!(spec.session.password.as_deref(), Some("secret"));
-    assert!(clean.get("s3_secret_key").is_none());
+    assert!(clean.get("password").is_none());
     assert!(clean.get("s3_session_token").is_none());
     let reply = svc.dispatch(ApiEnvelope { method: "POST".into(), path: "/api/sessions/save".into(), body });
     assert_eq!(reply.status, 200, "{}", reply.payload);
-    let mut site = tabs::build_stored_site_for_save("old", &spec);
-    site.extra_fields.insert("s3_secret_key".into(), "stored secret".into());
-    let view = tabs::stored_site_to_gui_json(&site);
-    assert!(view.get("s3_secret_key").is_none());
+    let view = tabs::stored_site_to_gui_json(&tabs::build_stored_site_for_save("old", &spec));
+    assert!(view.get("password").is_none());
     assert!(view.get("s3_session_token").is_none());
     let _ = std::fs::remove_dir_all(root);
 }
@@ -93,7 +91,7 @@ fn saved_s3_session_token_round_trips_and_clears_explicitly() {
     unlock_for_test(&svc);
     let save = |token: Option<&str>| {
         let mut session = json!({"protocol": "s3", "host": "example.test",
-            "s3_access_key": "access", "s3_secret_key": "secret"});
+            "username": "access", "password": "secret"});
         if let Some(token) = token {
             session["s3_session_token"] = json!(token);
         }
@@ -137,7 +135,7 @@ fn invalid_s3_session_tokens_are_refused_before_anything_is_stored() {
     let save = |protocol: &str, token: &str| {
         svc.dispatch(ApiEnvelope { method: "POST".into(), path: "/api/sessions/save".into(),
             body: json!({"name": "s3-token-bad", "session": {"protocol": protocol,
-                "host": "example.test", "s3_access_key": "access", "s3_secret_key": "secret",
+                "host": "example.test", "username": "access", "password": "secret",
                 "s3_session_token": token}}) })
     };
     assert_eq!(save("s3", &"x".repeat(4097)).status, 400);
@@ -165,7 +163,7 @@ async fn live_s3_editor_conditional_save_rejects_changed_object() {
     let ca_file = server.write_ca_cert(tmp.path());
     let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     let post = |path: &str, body: Value| ApiEnvelope { method:"POST".into(), path:path.into(), body };
-    let open = svc.dispatch_async(post("/api/tabs/open", json!({"session":{"protocol":"s3", "host":"127.0.0.1", "port":port, "s3_access_key":"AKIDTEST", "s3_secret_key":"testsecret42", "s3_region":"us-east-1", "tls_ca_file":ca_file, "local_dir":tmp.path(), "initial_dir":"/photos"}}))).await;
+    let open = svc.dispatch_async(post("/api/tabs/open", json!({"session":{"protocol":"s3", "host":"127.0.0.1", "port":port, "username":"AKIDTEST", "password":"testsecret42", "s3_region":"us-east-1", "ca_certificate_file":ca_file, "local_dir":tmp.path(), "initial_dir":"/photos"}}))).await;
     assert_eq!(open.status, 200, "{}", open.payload);
     let id = open.payload["tab"]["id"].as_u64().unwrap();
     let session = svc.state.lock().unwrap().tabs[&id].remote.as_ref().unwrap().clone();
@@ -202,7 +200,7 @@ async fn live_s3_resume_recovery() {
     let ca_file = server.write_ca_cert(&tmp);
     let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-    let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": ca_file, "local_dir": local, "initial_dir": "/photos"}}))).await;
+    let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "username": "AKIDTEST", "password": "testsecret42", "s3_region": "us-east-1", "ca_certificate_file": ca_file, "local_dir": local, "initial_dir": "/photos"}}))).await;
     assert_eq!(open.status, 200, "{}", open.payload);
     let id = open.payload["tab"]["id"].as_u64().unwrap();
     let session = svc.state.lock().unwrap().tabs.get(&id).unwrap().remote.as_ref().unwrap().clone();
@@ -251,7 +249,7 @@ async fn live_s3_remote_copy() {
     let dav_port = dav.port();
     let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-    let source_tab = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": s3_port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": ca_file, "local_dir": tmp, "initial_dir": "/photos"}}))).await;
+    let source_tab = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": s3_port, "username": "AKIDTEST", "password": "testsecret42", "s3_region": "us-east-1", "ca_certificate_file": ca_file, "local_dir": tmp, "initial_dir": "/photos"}}))).await;
     assert_eq!(source_tab.status, 200, "{}", source_tab.payload);
     let source_id = source_tab.payload["tab"]["id"].as_u64().unwrap();
     let dest_tab = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "dav", "host": "127.0.0.1", "port": dav_port, "username": "testuser", "password": "testpass", "local_dir": tmp, "initial_dir": "/"}}))).await;
@@ -360,7 +358,7 @@ async fn live_s3_verified_resume() {
     let ca_file = server.write_ca_cert(&tmp);
     let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-    let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
+    let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "username": "AKIDTEST", "password": "testsecret42", "s3_region": "us-east-1", "ca_certificate_file": ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(open.status, 200, "{}", open.payload);
     let id = open.payload["tab"]["id"].as_u64().unwrap();
     let session = svc.state.lock().unwrap().tabs.get(&id).unwrap().remote.as_ref().unwrap().clone();
@@ -520,10 +518,9 @@ async fn live_s3_gui_download() {
     let ca_file = server.write_ca_cert(&tmp);
     let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-    let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
+    let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "username": "AKIDTEST", "password": "testsecret42", "s3_region": "us-east-1", "ca_certificate_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(open.status, 200, "{}", open.payload);
     assert!(open.payload["tab"]["session"].get("password").is_none());
-    assert!(open.payload["tab"]["session"].get("s3_secret_key").is_none());
     let id = open.payload["tab"]["id"].as_u64().unwrap();
     let list = svc.dispatch_async(ApiEnvelope { method: "GET".into(), path: format!("/api/remote/list?tab={id}&path=%2Fphotos"), body: json!({}) }).await;
     assert_eq!(list.status, 200, "{}", list.payload);
@@ -633,7 +630,7 @@ async fn live_s3_gui_download() {
     let task_id = poll_task_running(&svc, idx, 1000, 5, "multipart upload finished before cancellation").await;
     // A second app session sharing the journal must not abort an upload
     // while its originating instance still holds the OS file lock.
-    let second = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
+    let second = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "username": "AKIDTEST", "password": "testsecret42", "s3_region": "us-east-1", "ca_certificate_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(second.status, 200, "{}", second.payload);
     let cancelled = svc.dispatch_async(request("/api/queue/cancel", json!({"task_id": task_id.expect("multipart upload did not start")}))).await;
     assert_eq!(cancelled.status, 200, "{}", cancelled.payload);
@@ -681,7 +678,7 @@ async fn live_s3_gui_download() {
     assert!(session.stat("/photos/multipart-abort-stall.bin").await.unwrap().is_none());
     let journaled = || svc.secret_vault.list_protected_domains(&svc.config_root(), "s3-cleanup:").unwrap();
     assert_eq!(journaled().len(), 1, "unconfirmed abort must remain journaled");
-    let retried = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
+    let retried = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "username": "AKIDTEST", "password": "testsecret42", "s3_region": "us-east-1", "ca_certificate_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(retried.status, 200, "{}", retried.payload);
     assert!(journaled().is_empty(), "reconnection should resolve the timed-out abort");
     // If abort fails, report the upload ID for later inspection instead of
@@ -716,7 +713,7 @@ async fn live_s3_gui_download() {
     server.seed_unrelated_upload();
     // Reconnecting retries only the recorded upload ID; the fixture now
     // allows the abort. Existing destination objects remain untouched.
-    let reopened = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
+    let reopened = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "username": "AKIDTEST", "password": "testsecret42", "s3_region": "us-east-1", "ca_certificate_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(reopened.status, 200, "{}", reopened.payload);
     assert_eq!(journaled(), [foreign.clone()], "only this endpoint's upload is resolved");
     let state = server.state();
@@ -727,7 +724,7 @@ async fn live_s3_gui_download() {
     // NoSuchUpload response, but not treat an unrelated 404 as confirmation.
     add_record('b', &|_| ());
     let other = add_record('c', &|value| value["upload_id"] = json!("test-other-not-found"));
-    let reopened = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
+    let reopened = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "username": "AKIDTEST", "password": "testsecret42", "s3_region": "us-east-1", "ca_certificate_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(reopened.status, 200, "{}", reopened.payload);
     let mut unresolved = journaled();
     unresolved.sort();
@@ -782,7 +779,7 @@ async fn live_ftpes_gui_download() {
     let ca_file = server.write_ca_cert(&tmp);
     let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-    let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "ftpes", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "tls_ca_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
+    let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "ftpes", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "ca_certificate_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(open.status, 200, "{}", open.payload);
     let id = open.payload["tab"]["id"].as_u64().unwrap();
     let list = svc.dispatch_async(ApiEnvelope { method: "GET".into(), path: format!("/api/remote/list?tab={id}&path=%2F"), body: json!({}) }).await;
@@ -817,7 +814,7 @@ async fn live_ftpes_gui_download() {
     assert!(!std::fs::read_dir(&local).unwrap().any(|entry| entry.unwrap().file_name().to_string_lossy().starts_with(".sshboss-download-")));
     let err = session.stat("/download.txt").await.expect_err("interrupted FTPS control channel must not be reused");
     assert!(err.to_string().contains("reconnect"), "{err}");
-    let reopened = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "ftpes", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "tls_ca_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
+    let reopened = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "ftpes", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "ca_certificate_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(reopened.status, 200, "{}", reopened.payload);
     let new_id = reopened.payload["tab"]["id"].as_u64().unwrap();
     exercise_ftp_upload_cancellation(&svc, new_id, &local, &remote).await;
@@ -845,7 +842,7 @@ async fn live_ftps_implicit_gui_upload() {
     let ca_file = server.write_ca_cert(&tmp);
     let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let request = |body: Value| ApiEnvelope { method: "POST".into(), path: "/api/tabs/open".into(), body };
-    let open = svc.dispatch_async(request(json!({"session": {"protocol": "ftps", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "tls_ca_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
+    let open = svc.dispatch_async(request(json!({"session": {"protocol": "ftps", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "ca_certificate_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(open.status, 200, "{}", open.payload);
     let id = open.payload["tab"]["id"].as_u64().unwrap();
     exercise_ftp_uploads(&svc, id, &local, &remote).await;

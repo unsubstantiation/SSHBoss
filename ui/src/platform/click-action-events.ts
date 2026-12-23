@@ -1,5 +1,7 @@
 /** Typed delegated click actions for discrete controls in the shared page. */
 
+import { actionHandler } from './delegated-events.js';
+
 export type ClickActionHandler = (target: HTMLElement, event: MouseEvent) => unknown;
 
 export function bindClickActionEvents(
@@ -17,20 +19,13 @@ export function bindClickActionEvents(
       if (node === root) break;
       const trigger = node as Element;
       if (!trigger || typeof trigger.getAttribute !== 'function') continue;
-      const action = trigger.getAttribute('data-click-action');
-      if (!action || !Object.prototype.hasOwnProperty.call(handlers, action)) continue;
-      const handler = handlers[action];
-      if (typeof handler === 'function' && handler(trigger as HTMLElement, event) === false) {
+      const handler = actionHandler(trigger, 'data-click-action', handlers);
+      if (handler && handler(trigger as HTMLElement, event) === false) {
         event.preventDefault();
       }
     }
   };
 
   root.addEventListener('click', onClick);
-  let bound = true;
-  return () => {
-    if (!bound) return;
-    bound = false;
-    root.removeEventListener('click', onClick);
-  };
+  return () => root.removeEventListener('click', onClick);
 }

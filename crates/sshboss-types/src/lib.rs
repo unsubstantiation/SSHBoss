@@ -86,9 +86,9 @@ impl ProtocolScheme {
             "davs" | "https" => Some(Self::Davs),
             "webdav" => Some(Self::Webdav),
             "webdavs" => Some(Self::Webdavs),
-            "s3" | "s3s" => Some(Self::S3),
+            "s3" => Some(Self::S3),
             "local" => Some(Self::Local),
-            "rdp" | "rdps" | "msrdp" | "ms-rdp" => Some(Self::Rdp),
+            "rdp" => Some(Self::Rdp),
             "x2go" => Some(Self::X2Go),
             _ => None,
         }
@@ -115,6 +115,11 @@ impl ProtocolScheme {
     /// True for the WebDAV-family protocols (DAV, DAVS, WebDAV, WebDAVS).
     pub const fn is_webdav(self) -> bool {
         matches!(self, Self::Dav | Self::Davs | Self::Webdav | Self::Webdavs)
+    }
+
+    /// True for every protocol that moves files to and from a server.
+    pub const fn transfers_files(self) -> bool {
+        self.is_ssh() || self.is_ftp() || self.is_webdav() || matches!(self, Self::S3)
     }
 }
 
@@ -414,13 +419,9 @@ pub struct TransferQueueItem {
     pub local_path: String,
     pub remote_path: String,
     pub status: String,
-    #[serde(rename = "type")]
-    pub kind: String,
     pub percent: f64,
     pub bytes_done: u64,
-    pub bytes_transferred: u64,
     pub bytes_total: u64,
-    pub progress: f64,
     pub speed_bps: u64,
     pub error: Option<String>,
     pub cleanup_error: Option<String>,

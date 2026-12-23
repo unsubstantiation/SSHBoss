@@ -168,7 +168,7 @@ test('a saved RDP jump is selected and cannot be bypassed in the dialog', async 
   const calls: ApiCall[] = [];
   const api: RdpServiceApi = { async post(path, body) { calls.push([path, body]); return {success: true, generation: '3'}; },
     async get() { return {success: true, frame: null}; } };
-  const s = setup(api, {protocol: 'rdp', host: 'desktop.example', port: 3389, tunnel_enabled: true});
+  const s = setup(api, {protocol: 'rdp', host: 'desktop.example', port: 3389, tunnel: true});
   s.controller.openRemoteDesktop(7);
   assert.equal(s.$('remoteDesktopTunnel').checked, true);
   assert.equal(s.$('remoteDesktopTunnel').disabled, true);

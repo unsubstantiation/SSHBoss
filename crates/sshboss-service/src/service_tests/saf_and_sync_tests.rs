@@ -210,7 +210,7 @@ async fn live_s3_queued_delete_retries_on_the_same_session() {
     let ca_file = _server.write_ca_cert(tmp.path());
     let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-    let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": ca_file, "local_dir": local.to_string_lossy(), "initial_dir": "/photos"}}))).await;
+    let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "username": "AKIDTEST", "password": "testsecret42", "s3_region": "us-east-1", "ca_certificate_file": ca_file, "local_dir": local.to_string_lossy(), "initial_dir": "/photos"}}))).await;
     assert_eq!(open.status, 200, "{}", open.payload);
     let id = open.payload["tab"]["id"].as_u64().unwrap();
     let session = svc.state.lock().unwrap().tabs.get(&id).unwrap().remote.as_ref().unwrap().clone();
@@ -254,7 +254,7 @@ fn a_synchronize_acknowledgement_follows_the_guards_scheme_list() {
         assert_eq!(refused.status, 409, "{scheme:?}");
         assert_eq!(refused.payload["staged_publish_risk"], true, "{scheme:?}");
         let error = refused.payload["error"].as_str().unwrap_or_default();
-        if matches!(scheme, ProtocolScheme::Ftp | ProtocolScheme::Ftps | ProtocolScheme::Ftpes) {
+        if scheme.is_ftp() {
             assert!(error.starts_with("Publishing over FTP "), "{scheme:?}: {error}");
         } else {
             assert!(error.starts_with("Publishing over SFTP "), "{scheme:?}: {error}");

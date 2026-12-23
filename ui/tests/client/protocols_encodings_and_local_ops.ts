@@ -35,8 +35,8 @@ export default async function runSuite(ctx: ClientHarness) {
       s3Save.session.s3_url_style === 'path' &&
       s3Save.session.s3_storage_class === 'STANDARD_IA' &&
       s3Save.session.s3_acl === 'bucket-owner-full-control' &&
-      s3Save.session.s3_sse === 'aws:kms' &&
-      s3Save.session.s3_kms_key === 'alias/prod-key' &&
+      s3Save.session.s3_sse_algorithm === 'aws:kms' &&
+      s3Save.session.s3_sse_kms_key_id === 'alias/prod-key' &&
       s3Save.session.s3_metadata === 'env=prod,team=ops' &&
       s3Save.session.preset === 'TextLogs');
     window.closeModal('siteModal');
@@ -1375,9 +1375,9 @@ export default async function runSuite(ctx: ClientHarness) {
     responses['/api/transfers'] = {
       paused: false,
       transfers: [
-        { id: 41, type: 'Download', source: '/a', destination: '/b', status: 'Running', percent: 50, bytes_done: 50, bytes_total: 100 },
-        { id: 42, type: 'Download', source: '/c', destination: '/d', status: 'Queued', percent: 0 },
-        { id: 43, type: 'Upload', source: '/e', destination: '/f', status: 'Queued', percent: 0 }
+        { id: 41, direction: 'download', source: '/a', destination: '/b', status: 'Running', percent: 50, bytes_done: 50, bytes_total: 100 },
+        { id: 42, direction: 'download', source: '/c', destination: '/d', status: 'Queued', percent: 0 },
+        { id: 43, direction: 'upload', source: '/e', destination: '/f', status: 'Queued', percent: 0 }
       ]
     };
     await window.refreshQueue();

@@ -411,305 +411,193 @@ export function createS3DavToolsController(deps: S3DavToolsDeps): S3DavToolsCont
     if (lockInput && cachedValue) {
       lockInput.value = cachedValue;
     }
-    const etagInput = $('davEtagValue');
-    if (etagInput) {
-      etagInput.value = '';
-    }
-    const status = $('davToolsStatus');
-    if (status) {
-      status.textContent = '';
-    }
+    setDavInput('davEtagValue', '');
+    setDavStatus('');
     openModal('davToolsModal');
   }
 
-  /* The DAV actions share one skeleton: the connected tab or a toast, the
-   * trimmed resource name, and a failure that lands in the status line with
-   * the action's own fallback wording. */
-  function davTab(): S3DavTabLike | null {
+  /* Every DAV action goes to the connected tab for the named resource. A
+   * failure lands in the status line with the action's own fallback wording,
+   * and the action then has no answer to show. */
+  async function davRequest(
+    path: string,
+    fields: Record<string, unknown>,
+    fallback: string,
+  ): Promise<{ res: SimpleActionResponse; lockKey: string } | null> {
     const tab = activeTab();
     if (!tab) {
       toast(t('Not connected.'), true);
       return null;
     }
-    return tab;
-  }
-
-  function davResourceName(): string {
-    const nameInput = $('davResourceName');
-    return nameInput?.value ? nameInput.value.trim() : '';
-  }
-
-  function davStatus(): S3DavElementLike | null {
-    return $('davToolsStatus');
-  }
-
-  function davActionFailed(
-    res: SimpleActionResponse | null | undefined,
-    fallback: string,
-  ): boolean {
-    if (res && res.success) {
-      return false;
+    const name = davInput('davResourceName');
+    const res = await apiPost<SimpleActionResponse>(path, { tab: tab.id, name, ...fields });
+    if (!res || !res.success) {
+      setDavStatus(errorMessage(res && res.error, fallback));
+      return null;
     }
-    const status = davStatus();
+    return { res, lockKey: davLockCacheKey(tab, name) };
+  }
+
+  function davInput(id: string): string {
+    return ($(id)?.value || '').trim();
+  }
+
+  function setDavInput(id: string, value: unknown): void {
+    const input = $(id);
+    if (input) {
+      input.value = value == null ? '' : String(value);
+    }
+  }
+
+  function setDavStatus(text: string): void {
+    const status = $('davToolsStatus');
     if (status) {
-      status.textContent = errorMessage(res && res.error, fallback);
+      status.textContent = text;
     }
-    return true;
   }
 
   async function lockDavResource(): Promise<void> {
-    const tab = davTab();
-    if (!tab) {
+    const timeoutSecs = parseInt($('davLockTimeout')?.value || '', 10) || 300;
+    const done = await davRequest(
+      '/api/dav/lock',
+      { timeout_secs: timeoutSecs },
+      t('Cannot lock WebDAV item.'),
+    );
+    if (!done) {
       return;
     }
-    const name = davResourceName();
-    const timeoutInput = $('davLockTimeout');
-    const timeoutSecs = parseInt(timeoutInput?.value || '', 10) || 300;
-    const res = await apiPost<SimpleActionResponse>('/api/dav/lock', {
-      tab: tab.id,
-      name,
-      timeout_secs: timeoutSecs,
-    });
-    if (davActionFailed(res, t('Cannot lock WebDAV item.'))) {
-      return;
+    const token = done.res.token || '';
+    setDavInput('davLockToken', token);
+    if (done.lockKey && token) {
+      davSessionLocks[done.lockKey] = token;
     }
-    const lockInput = $('davLockToken');
-    if (lockInput) {
-      lockInput.value = res.token || '';
-    }
-    const key = davLockCacheKey(tab, name);
-    if (key && res.token) {
-      davSessionLocks[key] = res.token;
-    }
-    const status = davStatus();
-    if (status) {
-      status.textContent = t('Locked item with token {token}.', { token: res.token || '' });
-    }
+    setDavStatus(t('Locked item with token {token}.', { token }));
   }
 
   async function loadDavLockToken(): Promise<void> {
-    const tab = davTab();
-    if (!tab) {
+    const done = await davRequest(
+      '/api/dav/lock',
+      { action: 'get' },
+      t('Cannot query WebDAV lock token.'),
+    );
+    if (!done) {
       return;
     }
-    const name = davResourceName();
-    const res = await apiPost<SimpleActionResponse>('/api/dav/lock', {
-      tab: tab.id,
-      name,
-      action: 'get',
-    });
-    if (davActionFailed(res, t('Cannot query WebDAV lock token.'))) {
-      return;
-    }
-    const status = davStatus();
-    const token = res.token ? String(res.token) : '';
-    const lockInput = $('davLockToken');
-    if (lockInput) {
-      lockInput.value = token;
-    }
-    const key = davLockCacheKey(tab, name);
-    if (key) {
+    const token = done.res.token ? String(done.res.token) : '';
+    setDavInput('davLockToken', token);
+    if (done.lockKey) {
       if (token) {
-        davSessionLocks[key] = token;
+        davSessionLocks[done.lockKey] = token;
       } else {
-        delete davSessionLocks[key];
+        delete davSessionLocks[done.lockKey];
       }
     }
-    if (status) {
-      status.textContent = token
+    setDavStatus(
+      token
         ? t('Loaded active lock token {token}.', { token })
-        : t('No active lock held for this item.');
-    }
+        : t('No active lock held for this item.'),
+    );
   }
 
   async function unlockDavResource(): Promise<void> {
-    const tab = davTab();
-    if (!tab) {
+    const done = await davRequest(
+      '/api/dav/unlock',
+      { token: davInput('davLockToken') },
+      t('Cannot unlock WebDAV item.'),
+    );
+    if (!done) {
       return;
     }
-    const name = davResourceName();
-    const lockInput = $('davLockToken');
-    const token = lockInput?.value ? lockInput.value.trim() : '';
-    const res = await apiPost<SimpleActionResponse>('/api/dav/unlock', {
-      tab: tab.id,
-      name,
-      token,
-    });
-    if (davActionFailed(res, t('Cannot unlock WebDAV item.'))) {
-      return;
+    setDavInput('davLockToken', '');
+    if (done.lockKey) {
+      delete davSessionLocks[done.lockKey];
     }
-    const status = davStatus();
-    if (lockInput) {
-      lockInput.value = '';
-    }
-    const key = davLockCacheKey(tab, name);
-    if (key) {
-      delete davSessionLocks[key];
-    }
-    if (status) {
-      status.textContent = t('Unlocked WebDAV item.');
-    }
+    setDavStatus(t('Unlocked WebDAV item.'));
   }
 
   async function getDavProperty(): Promise<void> {
-    const tab = davTab();
-    if (!tab) {
+    const done = await davRequest(
+      '/api/dav/property',
+      { action: 'get', property: davInput('davPropName') },
+      t('Cannot read WebDAV property.'),
+    );
+    if (!done) {
       return;
     }
-    const propInput = $('davPropName');
-    const name = davResourceName();
-    const property = propInput?.value ? propInput.value.trim() : '';
-    const res = await apiPost<SimpleActionResponse>('/api/dav/property', {
-      tab: tab.id,
-      name,
-      action: 'get',
-      property,
-    });
-    if (davActionFailed(res, t('Cannot read WebDAV property.'))) {
-      return;
-    }
-    const status = davStatus();
-    const valInput = $('davPropValue');
-    if (valInput) {
-      valInput.value = res.value == null ? '' : String(res.value);
-    }
-    if (status) {
-      status.textContent =
-        res.value == null ? t('Property is not set.') : t('Loaded WebDAV property.');
-    }
+    setDavInput('davPropValue', done.res.value);
+    setDavStatus(
+      done.res.value == null ? t('Property is not set.') : t('Loaded WebDAV property.'),
+    );
   }
 
   async function saveDavProperty(): Promise<void> {
-    const tab = davTab();
-    if (!tab) {
-      return;
-    }
-    const propInput = $('davPropName');
-    const valInput = $('davPropValue');
-    const name = davResourceName();
-    const property = propInput?.value ? propInput.value.trim() : '';
-    const value = valInput?.value || '';
-    const res = await apiPost<SimpleActionResponse>('/api/dav/property', {
-      tab: tab.id,
-      name,
-      action: 'set',
-      property,
-      value,
-    });
-    if (davActionFailed(res, t('Cannot write WebDAV property.'))) {
-      return;
-    }
-    const status = davStatus();
-    if (status) {
-      status.textContent = t('Saved WebDAV property.');
+    const value = $('davPropValue')?.value || '';
+    const done = await davRequest(
+      '/api/dav/property',
+      { action: 'set', property: davInput('davPropName'), value },
+      t('Cannot write WebDAV property.'),
+    );
+    if (done) {
+      setDavStatus(t('Saved WebDAV property.'));
     }
   }
 
   async function removeDavProperty(): Promise<void> {
-    const tab = davTab();
-    if (!tab) {
-      return;
-    }
-    const propInput = $('davPropName');
-    const name = davResourceName();
-    const property = propInput?.value ? propInput.value.trim() : '';
-    const res = await apiPost<SimpleActionResponse>('/api/dav/property', {
-      tab: tab.id,
-      name,
-      action: 'remove',
-      property,
-    });
-    if (davActionFailed(res, t('Cannot remove WebDAV property.'))) {
-      return;
-    }
-    const status = davStatus();
-    const valInput = $('davPropValue');
-    if (valInput) {
-      valInput.value = '';
-    }
-    if (status) {
-      status.textContent = t('Removed WebDAV property.');
+    const done = await davRequest(
+      '/api/dav/property',
+      { action: 'remove', property: davInput('davPropName') },
+      t('Cannot remove WebDAV property.'),
+    );
+    if (done) {
+      setDavInput('davPropValue', '');
+      setDavStatus(t('Removed WebDAV property.'));
     }
   }
 
   async function getDavEtag(): Promise<void> {
-    const tab = davTab();
-    if (!tab) {
+    const done = await davRequest('/api/dav/etag', { action: 'get' }, t('Cannot read WebDAV ETag.'));
+    if (!done) {
       return;
     }
-    const name = davResourceName();
-    const res = await apiPost<SimpleActionResponse>('/api/dav/etag', {
-      tab: tab.id,
-      name,
-      action: 'get',
-    });
-    if (davActionFailed(res, t('Cannot read WebDAV ETag.'))) {
-      return;
-    }
-    const status = davStatus();
-    const etagInput = $('davEtagValue');
-    if (etagInput) {
-      etagInput.value = res.etag == null ? '' : String(res.etag);
-    }
-    if (status) {
-      if (res.missing) {
-        status.textContent = t('Resource does not exist.');
-      } else if (!res.etag) {
-        status.textContent = t('Server reported no ETag.');
-      } else {
-        status.textContent = t('Loaded WebDAV ETag {etag}.', { etag: String(res.etag) });
-      }
+    const { etag, missing } = done.res;
+    setDavInput('davEtagValue', etag);
+    if (missing) {
+      setDavStatus(t('Resource does not exist.'));
+    } else if (!etag) {
+      setDavStatus(t('Server reported no ETag.'));
+    } else {
+      setDavStatus(t('Loaded WebDAV ETag {etag}.', { etag: String(etag) }));
     }
   }
 
   async function setDavEtagPrecondition(mode: string): Promise<void> {
-    const tab = davTab();
-    if (!tab) {
-      return;
-    }
-    const etagInput = $('davEtagValue');
-    const name = davResourceName();
-    const etag = etagInput?.value ? etagInput.value.trim() : '';
+    const etag = davInput('davEtagValue');
     const action = mode === 'nomatch' ? 'nomatch' : 'match';
-    const res = await apiPost<SimpleActionResponse>('/api/dav/etag', {
-      tab: tab.id,
-      name,
-      action,
-      etag,
-    });
-    if (davActionFailed(res, t('Cannot set WebDAV ETag precondition.'))) {
+    const done = await davRequest(
+      '/api/dav/etag',
+      { action, etag },
+      t('Cannot set WebDAV ETag precondition.'),
+    );
+    if (!done) {
       return;
     }
-    const status = davStatus();
-    const savedEtag = res.etag ? String(res.etag) : etag;
-    if (etagInput) {
-      etagInput.value = savedEtag;
-    }
-    if (status) {
-      status.textContent =
-        action === 'nomatch'
-          ? t('Saved If-None-Match precondition {etag}.', { etag: savedEtag })
-          : t('Saved If-Match precondition {etag}.', { etag: savedEtag });
-    }
+    const savedEtag = done.res.etag ? String(done.res.etag) : etag;
+    setDavInput('davEtagValue', savedEtag);
+    setDavStatus(
+      action === 'nomatch'
+        ? t('Saved If-None-Match precondition {etag}.', { etag: savedEtag })
+        : t('Saved If-Match precondition {etag}.', { etag: savedEtag }),
+    );
   }
 
   async function clearDavEtagPrecondition(): Promise<void> {
-    const tab = davTab();
-    if (!tab) {
-      return;
-    }
-    const name = davResourceName();
-    const res = await apiPost<SimpleActionResponse>('/api/dav/etag', {
-      tab: tab.id,
-      name,
-      action: 'clear',
-    });
-    if (davActionFailed(res, t('Cannot clear WebDAV ETag precondition.'))) {
-      return;
-    }
-    const status = davStatus();
-    if (status) {
-      status.textContent = t('Cleared WebDAV ETag precondition.');
+    const done = await davRequest(
+      '/api/dav/etag',
+      { action: 'clear' },
+      t('Cannot clear WebDAV ETag precondition.'),
+    );
+    if (done) {
+      setDavStatus(t('Cleared WebDAV ETag precondition.'));
     }
   }
 

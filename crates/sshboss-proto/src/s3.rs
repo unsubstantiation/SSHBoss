@@ -207,10 +207,6 @@ pub struct ConditionalCleanup {
 
 const CLEANUP_DOMAIN: &str = "s3-cleanup:";
 
-fn valid_cleanup_id(id: &str) -> bool {
-    id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 impl ConditionalCleanup {
     fn lock_dir(&self) -> PathBuf { self.config_dir.join("s3-conditional-cleanup") }
 
@@ -285,7 +281,7 @@ impl ConditionalUploadJournal {
         let Ok(entries) = std::fs::read_dir(directory) else { return Ok(None); };
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            let Some(id) = name.strip_prefix("upload-").and_then(|s| s.strip_suffix(".lock")).filter(|id| valid_cleanup_id(id)) else { continue; };
+            let Some(id) = name.strip_prefix("upload-").and_then(|s| s.strip_suffix(".lock")).filter(|id| sshboss_crypto::digests::is_lower_hex(id, 32)) else { continue; };
             let Some(file) = try_open_journal(&entry.path()) else { continue; };
             if cleanup.read(&format!("{CLEANUP_DOMAIN}{id}"))?.is_none() { return Ok(Some((file, id.to_string()))); }
         }
@@ -481,7 +477,7 @@ impl S3Session {
             let mut seen = 0usize;
             let mut rng = rand::rng();
             for domain in cleanup.vault.list_protected_domains(&cleanup.config_dir, CLEANUP_DOMAIN).map_err(|e| ProtoError::Transport(format!("Cannot list S3 cleanup records: {e}")))? {
-                let id = domain.strip_prefix(CLEANUP_DOMAIN).filter(|id| valid_cleanup_id(id))
+                let id = domain.strip_prefix(CLEANUP_DOMAIN).filter(|id| sshboss_crypto::digests::is_lower_hex(id, 32))
                     .ok_or_else(|| ProtoError::Transport("Invalid S3 cleanup record ID".into()))?;
                 let path = cleanup.lock_path(id);
                 // A missing lock cannot safely be interpreted as abandonment.

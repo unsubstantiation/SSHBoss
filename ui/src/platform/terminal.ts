@@ -112,7 +112,6 @@ export const DEFAULT_TERMINAL_FONT_FAMILY = '"InterVariable"';
 export const DEFAULT_TERMINAL_FONT_SIZE = 11;
 export const MIN_TERMINAL_FONT_SIZE = 8;
 export const MAX_TERMINAL_FONT_SIZE = 32;
-export const TERMINAL_FONT_SIZE_STEP = 1;
 export const TERMINAL_FONT_SIZE_STORAGE_KEY = 'sshboss-terminal-font-size';
 
 export function clampTerminalFontSize(size: number): number {

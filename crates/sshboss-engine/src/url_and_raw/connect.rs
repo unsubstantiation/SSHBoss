@@ -355,7 +355,6 @@ pub fn validate_ssh_gssapi_policy(spec: &ParsedSiteSpec) -> Result<(), String> {
     let has_logical_host = spec
         .raw_fields
         .get("logical_host")
-        .or_else(|| spec.raw_fields.get("logical_hostname"))
         .is_some_and(|s| !s.trim().is_empty());
     let hk = spec.session.hostkey.trim();
     if auth_kex && !hk.is_empty() && hk != "*" {
@@ -408,7 +407,6 @@ fn build_ssh_configs(
     let service_host = spec
         .raw_fields
         .get("logical_host")
-        .or_else(|| spec.raw_fields.get("logical_hostname"))
         .cloned()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| spec.session.host.clone());
