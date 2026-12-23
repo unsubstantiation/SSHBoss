@@ -2015,7 +2015,7 @@ async fn presets_encodings_xml_logs_and_openssh_proxy_import_round_trip() {
     let open_tab = svc.dispatch(ApiEnvelope {
         method: "POST".into(),
         path: "/api/tabs/local".into(),
-        body: json!({"local_dir": work.to_string_lossy(), "remote_dir": work.to_string_lossy()}),
+        body: json!({"local_dir": work.to_string_lossy(), "other_local_dir": work.to_string_lossy()}),
     });
     let tab_id = open_tab.payload["tab"]["id"].as_u64().unwrap();
     let read_latin = svc.dispatch(ApiEnvelope {
@@ -2539,7 +2539,7 @@ async fn hostkeys_session_url_paired_bookmarks_and_create_only_save_work() {
     assert_eq!(open_local_tab.status, 200, "{}", open_local_tab.payload);
     let dual_id = open_local_tab.payload["tab"]["id"].as_u64().unwrap();
 
-    let dual_save = svc.dispatch(ApiEnvelope {
+    let dual_save = svc.dispatch_async(ApiEnvelope {
         method: "POST".into(),
         path: "/api/remote/save".into(),
         body: json!({
@@ -2548,7 +2548,7 @@ async fn hostkeys_session_url_paired_bookmarks_and_create_only_save_work() {
             "content": "right pane save",
             "create_only": true,
         }),
-    });
+    }).await;
     assert_eq!(dual_save.status, 200, "{}", dual_save.payload);
     assert_eq!(
         std::fs::read(right_dir.join("dual_created.txt")).unwrap(),
@@ -2557,7 +2557,7 @@ async fn hostkeys_session_url_paired_bookmarks_and_create_only_save_work() {
 
     #[cfg(unix)]
     {
-        let dual_link = svc.dispatch(ApiEnvelope {
+        let dual_link = svc.dispatch_async(ApiEnvelope {
             method: "POST".into(),
             path: "/api/remote/link".into(),
             body: json!({
@@ -2565,7 +2565,7 @@ async fn hostkeys_session_url_paired_bookmarks_and_create_only_save_work() {
                 "target": "dual_created.txt",
                 "name": "dual_alias.txt",
             }),
-        });
+        }).await;
         assert_eq!(dual_link.status, 200, "{}", dual_link.payload);
         assert!(right_dir.join("dual_alias.txt").symlink_metadata().unwrap().file_type().is_symlink());
     }

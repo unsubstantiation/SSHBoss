@@ -280,7 +280,7 @@ async fn x2go_does_not_assume_ssh_port_means_server_installed() {
 }
 
 #[tokio::test]
-async fn explicit_desktop_kind_is_preserved_across_remote_desktop_tabs() {
+async fn explicit_x2go_check_on_an_rdp_tab_stays_x2go() {
     let tmp = tempfile::tempdir().unwrap();
     let svc = CommanderService::new(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     let rdp_session = Arc::new(MockSession::new());
@@ -308,37 +308,6 @@ async fn explicit_desktop_kind_is_preserved_across_remote_desktop_tabs() {
         .as_str()
         .unwrap_or("")
         .contains("Connect an SSH session"));
-
-    // Sync check on an X2Go tab with explicit kind="rdp" must keep kind="rdp" and port=3389
-    // while omitting kind still defaults to the tab's X2Go protocol and port.
-    let x2go_session = Arc::new(MockSession::new());
-    let x2go_id = insert_remote_tab(&svc, x2go_session, &tmp.path().to_string_lossy());
-    let (x2go_spec, _) = tabs::parse_gui_session_spec(
-        &json!({"protocol": "x2go", "host": "127.0.0.1", "port": 2222}),
-        None,
-        tmp.path(),
-        svc.secret_vault.as_ref(),
-    )
-    .unwrap();
-    svc.state.lock().unwrap().tabs.get_mut(&x2go_id).unwrap().spec = Some(x2go_spec);
-
-    let default_sync = svc.dispatch(ApiEnvelope {
-        method: "POST".into(),
-        path: "/api/desktop/check".into(),
-        body: json!({"tab": x2go_id}),
-    });
-    assert_eq!(default_sync.status, 200, "{}", default_sync.payload);
-    assert_eq!(default_sync.payload["kind"], "x2go");
-    assert_eq!(default_sync.payload["port"], 2222);
-
-    let explicit_rdp_sync = svc.dispatch(ApiEnvelope {
-        method: "POST".into(),
-        path: "/api/desktop/check".into(),
-        body: json!({"tab": x2go_id, "kind": "rdp"}),
-    });
-    assert_eq!(explicit_rdp_sync.status, 200, "{}", explicit_rdp_sync.payload);
-    assert_eq!(explicit_rdp_sync.payload["kind"], "rdp");
-    assert_eq!(explicit_rdp_sync.payload["port"], 3389);
 }
 
 #[test]
@@ -645,8 +614,8 @@ async fn corrupt_recovery_journal_blocks_sync_and_async_routes() {
     assert_eq!(service.dispatch(request("GET", "/api/preferences", json!({}))).status, 503);
 }
 
-#[test]
-fn unsupported_operations_never_report_success_or_write_files() {
+#[tokio::test]
+async fn unsupported_operations_never_report_success_or_write_files() {
     let temp = tempfile::tempdir().unwrap();
     let svc = CommanderService::new(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     // Every endpoint the page offers is implemented now. With no
@@ -657,15 +626,10 @@ fn unsupported_operations_never_report_success_or_write_files() {
         "/api/remote/save", "/api/sync/preview", "/api/sync/run",
         "/api/session/terminal", "/api/shell/consume", "/api/command/exec",
     ] {
-        let reply = svc.dispatch(ApiEnvelope {
+        let reply = svc.dispatch_async(ApiEnvelope {
             method: "POST".into(), path: path.into(),
             body: json!({"tab": 0, "path": "/", "name": "x", "names": ["x"], "data": ""}),
-        });
-        // Every one of these refuses, and none of them reports success.
-        // The status says why - 400 needs a connection, 404 is a route only
-        // the asynchronous dispatcher serves, 501 is an operation this host
-        // cannot perform - so the assertion is that it is an error status
-        // and not a success, not that each endpoint picked one spelling.
+        }).await;
         assert!(!(200..300).contains(&reply.status), "{path} answered {} with {}", reply.status, reply.payload);
         assert_ne!(reply.payload["success"], true, "{path}");
     }
@@ -693,9 +657,9 @@ async fn workspace_round_trip_and_unavailable_actions_fail_closed() {
     let svc = CommanderService::new(root.clone(), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
     let request = |method: &str, path: &str, body: Value| ApiEnvelope { method: method.into(), path: path.into(), body };
-    let first = svc.dispatch_async(request("POST", "/api/tabs/local", json!({"local_dir": left, "remote_dir": right}))).await;
+    let first = svc.dispatch_async(request("POST", "/api/tabs/local", json!({"local_dir": left, "other_local_dir": right}))).await;
     let first_id = first.payload["tab"]["id"].as_u64().unwrap();
-    let second = svc.dispatch_async(request("POST", "/api/tabs/local", json!({"local_dir": right, "remote_dir": left}))).await;
+    let second = svc.dispatch_async(request("POST", "/api/tabs/local", json!({"local_dir": right, "other_local_dir": left}))).await;
     let second_id = second.payload["tab"]["id"].as_u64().unwrap();
     svc.dispatch_async(request("POST", "/api/tabs/select", json!({"tab": first_id}))).await;
     let saved = svc.dispatch_async(request("POST", "/api/workspaces/save", json!({"name": "My workspace"}))).await;
@@ -783,12 +747,12 @@ async fn the_custom_command_run_button_answers_for_each_selected_file() {
     );
 
     let save = svc
-        .dispatch(ApiEnvelope {
+        .dispatch_async(ApiEnvelope {
             method: "POST".into(),
             path: "/api/custom-commands".into(),
             body: json!({"action": "save", "name": "Look", "command": "lls {file}",
                 "scope": "local"}),
-        });
+        }).await;
     assert_eq!(save.status, 200, "{}", save.payload);
 
     let open = svc
@@ -840,12 +804,12 @@ async fn the_custom_command_run_button_answers_for_each_selected_file() {
     // tab cannot mismatch — both its panes are local — so this needs a
     // remote tab, which the mock session provides without dialling out.)
     let save_remote = svc
-        .dispatch(ApiEnvelope {
+        .dispatch_async(ApiEnvelope {
             method: "POST".into(),
             path: "/api/custom-commands".into(),
             body: json!({"action": "save", "name": "Rem", "command": "ls {file}",
                 "scope": "remote"}),
-        });
+        }).await;
     assert_eq!(save_remote.status, 200, "{}", save_remote.payload);
     let remote_id = insert_remote_tab(&svc, Arc::new(MockSession::new()), "/tmp");
     let mismatch = svc
@@ -1938,7 +1902,7 @@ async fn queue_transfer_honors_explicit_permissions_and_preserve_time_dirs() {
         path: "/api/tabs/local".into(),
         body: json!({
             "local_dir": src.to_string_lossy(),
-            "remote_dir": dst.to_string_lossy(),
+            "other_local_dir": dst.to_string_lossy(),
         }),
     });
     assert_eq!(opened.status, 200, "{}", opened.payload);
@@ -2721,13 +2685,6 @@ async fn customizable_install_scripts_persist_reset_and_execute_edited_script() 
         }),
     });
     assert_eq!(partial_prefs.status, 200, "{}", partial_prefs.payload);
-    let check_rdp_sync = svc.dispatch(ApiEnvelope {
-        method: "POST".into(),
-        path: "/api/desktop/check".into(),
-        body: json!({ "kind": "rdp", "host": "10.0.0.5" }),
-    });
-    assert_eq!(check_rdp_sync.payload["is_custom"], true);
-    assert_eq!(check_rdp_sync.payload["install_script"], "#!/bin/sh\necho custom-rdp\n");
 
     // 4. Invalid scripts fail closed with 400.
     for bad in [json!({ "script": "   " }), json!({ "script": "bad\0nul" })] {
@@ -3503,7 +3460,7 @@ async fn recursive_chmod_dir_size_selective_sync_and_keepuptodate_options_work()
             body: json!({
                 "tab": tab_id,
                 "names": ["remote_tree"],
-                "mode": "u=rwX,go=rX",
+                "permissions": "u=rwX,go=rX",
                 "recursive": true,
             }),
         })
@@ -3592,8 +3549,8 @@ async fn recursive_chmod_dir_size_selective_sync_and_keepuptodate_options_work()
     );
 }
 
-#[test]
-fn commander_logic_endpoints_round_trip() {
+#[tokio::test]
+async fn commander_logic_endpoints_round_trip() {
     let tmp = tempfile::tempdir().unwrap();
     let svc = CommanderService::new(tmp.path().join("cfg"), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
@@ -3635,11 +3592,11 @@ fn commander_logic_endpoints_round_trip() {
     assert_eq!(manifest.payload["manifest"], "aabbccdd00112233  a.txt\n");
     assert_eq!(manifest.payload["default_filename"], "a.txt.sha256");
 
-    let inspect = svc.dispatch(ApiEnvelope {
+    let inspect = svc.dispatch_async(ApiEnvelope {
         method: "POST".into(),
         path: "/api/custom-commands".into(),
         body: json!({"action": "inspect", "command": "chmod !?Mode?0600! !*"}),
-    });
+    }).await;
     assert_eq!(inspect.status, 200, "{}", inspect.payload);
     assert_eq!(inspect.payload["needs_selection"], true);
     assert_eq!(inspect.payload["prompts"][0]["label"], "Mode");

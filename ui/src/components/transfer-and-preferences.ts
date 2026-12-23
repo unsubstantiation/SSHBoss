@@ -559,7 +559,6 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
     const payload = {
       name,
       transfer: $('transferMode')!.value || '',
-      filemask: maskText,
       mask: maskText,
       speed: parseInt($('transferSpeed')!.value, 10) || 0,
       resumesupport: support === 'size' ? String(resumeSize) : support,

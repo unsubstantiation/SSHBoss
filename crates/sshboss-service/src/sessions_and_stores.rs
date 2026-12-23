@@ -335,12 +335,10 @@ impl CommanderService {
         let _guard = self.session_key_lock.lock().expect("session key lock");
         let old_raw = body
             .get("old_name")
-            .or_else(|| body.get("source"))
             .and_then(Value::as_str)
             .unwrap_or("");
         let new_raw = body
             .get("new_name")
-            .or_else(|| body.get("name"))
             .and_then(Value::as_str)
             .unwrap_or("");
         let folder = match body.get("folder") {
@@ -994,14 +992,12 @@ impl CommanderService {
     pub(crate) fn handle_workspaces_rename(&self, body: Value) -> ApiReply {
         let old_name = body
             .get("old_name")
-            .or_else(|| body.get("source"))
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim()
             .to_string();
         let new_name = body
             .get("new_name")
-            .or_else(|| body.get("name"))
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim()

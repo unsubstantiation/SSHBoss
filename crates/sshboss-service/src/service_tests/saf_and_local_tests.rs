@@ -266,7 +266,7 @@ async fn local_console_commands_update_local_tab_and_reply_cwd() {
         path: "/api/tabs/local".into(),
         body: json!({
             "local_dir": work.to_string_lossy(),
-            "remote_dir": work.to_string_lossy(),
+            "other_local_dir": work.to_string_lossy(),
         }),
     });
     assert_eq!(opened.status, 200, "{}", opened.payload);
@@ -1173,14 +1173,14 @@ async fn local_and_dual_local_checksum_multi_chmod_properties_and_copy() {
     let l_chmod = svc.dispatch(ApiEnvelope {
         method: "POST".into(),
         path: "/api/local/chmod".into(),
-        body: json!({"tab": tab_id, "local_dir": left_dir, "names": ["alpha.bin", "beta.sh"], "mode": "750"}),
+        body: json!({"tab": tab_id, "local_dir": left_dir, "names": ["alpha.bin", "beta.sh"], "permissions": "750"}),
     });
     assert_eq!(l_chmod.status, 200, "{}", l_chmod.payload);
-    let r_chmod = svc.dispatch(ApiEnvelope {
+    let r_chmod = svc.dispatch_async(ApiEnvelope {
         method: "POST".into(),
         path: "/api/remote/rights".into(),
-        body: json!({"tab": tab_id, "names": ["r1.sh", "r2.sh"], "mode": "750"}),
-    });
+        body: json!({"tab": tab_id, "names": ["r1.sh", "r2.sh"], "permissions": "750"}),
+    }).await;
     assert_eq!(r_chmod.status, 200, "{}", r_chmod.payload);
     if cfg!(unix) {
         assert_eq!(gui_os::stat_extended(&left_dir.join("alpha.bin")).unwrap().mode & 0o777, 0o750);
@@ -1205,27 +1205,27 @@ async fn local_and_dual_local_checksum_multi_chmod_properties_and_copy() {
     }
 
     // 5. Dual-local `/api/remote/copy` duplicates files by relative leaf and into existing directories, refusing overwrites.
-    let r_copy_leaf = svc.dispatch(ApiEnvelope {
+    let r_copy_leaf = svc.dispatch_async(ApiEnvelope {
         method: "POST".into(),
         path: "/api/remote/copy".into(),
         body: json!({"tab": tab_id, "source": "r1.sh", "destination": "r1.sh.copy"}),
-    });
+    }).await;
     assert_eq!(r_copy_leaf.status, 200, "{}", r_copy_leaf.payload);
     assert_eq!(std::fs::read(right_dir.join("r1.sh.copy")).unwrap(), b"echo 1\n");
 
-    let r_copy_dir = svc.dispatch(ApiEnvelope {
+    let r_copy_dir = svc.dispatch_async(ApiEnvelope {
         method: "POST".into(),
         path: "/api/remote/copy".into(),
         body: json!({"tab": tab_id, "source": "r1.sh", "destination": right_dir.join("dest_folder")}),
-    });
+    }).await;
     assert_eq!(r_copy_dir.status, 200, "{}", r_copy_dir.payload);
     assert_eq!(std::fs::read(right_dir.join("dest_folder/r1.sh")).unwrap(), b"echo 1\n");
 
-    let r_copy_dup = svc.dispatch(ApiEnvelope {
+    let r_copy_dup = svc.dispatch_async(ApiEnvelope {
         method: "POST".into(),
         path: "/api/remote/copy".into(),
         body: json!({"tab": tab_id, "source": "r2.sh", "destination": "r1.sh.copy"}),
-    });
+    }).await;
     assert_eq!(r_copy_dup.status, 400);
     assert_eq!(std::fs::read(right_dir.join("r1.sh.copy")).unwrap(), b"echo 1\n");
 }
@@ -2288,7 +2288,7 @@ async fn drop_staging_bounds_search_filters_custom_prompts_and_bookmark_reorder(
 
     // 3. Custom Commands interactive prompt values (`!?prompt?default!`) & `!*` group token.
     assert_eq!(
-        svc.dispatch(ApiEnvelope {
+        svc.dispatch_async(ApiEnvelope {
             method: "POST".into(),
             path: "/api/custom-commands".into(),
             body: json!({
@@ -2297,12 +2297,12 @@ async fn drop_staging_bounds_search_filters_custom_prompts_and_bookmark_reorder(
                 "command": "mkdir !?Folder name?fallback-dir!",
                 "scope": "remote",
             }),
-        })
+        }).await
         .status,
         200
     );
     assert_eq!(
-        svc.dispatch(ApiEnvelope {
+        svc.dispatch_async(ApiEnvelope {
             method: "POST".into(),
             path: "/api/custom-commands".into(),
             body: json!({
@@ -2311,7 +2311,7 @@ async fn drop_staging_bounds_search_filters_custom_prompts_and_bookmark_reorder(
                 "command": "chmod 600 !*",
                 "scope": "remote",
             }),
-        })
+        }).await
         .status,
         200
     );
@@ -2420,9 +2420,6 @@ async fn force_close_waits_for_an_active_external_editor_operation() {
         closed: Arc::new(std::sync::atomic::AtomicBool::new(false)), operation_lock: Arc::clone(&lock),
     });
     let held = lock.lock().await;
-    let sync_close = svc.handle_external_editor_close(json!({"id": "active", "force": true}));
-    assert_eq!(sync_close.status, 409);
-    assert_eq!(std::fs::read(&path).unwrap(), b"edited");
     let svc_clone = svc.clone();
     let mut closing = tokio::spawn(async move {
         svc_clone.close_external_editor_async(json!({"id": "active", "force": true})).await

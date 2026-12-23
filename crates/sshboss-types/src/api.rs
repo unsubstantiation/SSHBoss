@@ -102,33 +102,10 @@ pub struct TabIdRequest {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenLocalTabRequest {
-    #[serde(default, deserialize_with = "lenient_opt_string")]
-    pub left_dir: Option<String>,
-    #[serde(default, deserialize_with = "lenient_opt_string")]
-    pub local_dir: Option<String>,
-    #[serde(default, deserialize_with = "lenient_opt_string")]
-    pub remote_dir: Option<String>,
-    #[serde(default, deserialize_with = "lenient_opt_string")]
-    pub right_dir: Option<String>,
-    #[serde(default, deserialize_with = "lenient_opt_string")]
-    pub other_local_dir: Option<String>,
-}
-
-impl OpenLocalTabRequest {
-    pub fn resolved_left(&self) -> String {
-        self.local_dir
-            .clone()
-            .or_else(|| self.left_dir.clone())
-            .unwrap_or_default()
-    }
-
-    pub fn resolved_right(&self) -> String {
-        self.remote_dir
-            .clone()
-            .or_else(|| self.other_local_dir.clone())
-            .or_else(|| self.right_dir.clone())
-            .unwrap_or_default()
-    }
+    #[serde(default, deserialize_with = "lenient_string")]
+    pub local_dir: String,
+    #[serde(default, deserialize_with = "lenient_string")]
+    pub other_local_dir: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -222,12 +199,6 @@ pub struct QueuePriorityRequest {
     pub task_id: u64,
     #[serde(default, deserialize_with = "lenient_opt_string")]
     pub position: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CommandExecRequest {
-    #[serde(default, deserialize_with = "lenient_string")]
-    pub command: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

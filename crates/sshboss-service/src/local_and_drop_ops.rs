@@ -308,7 +308,7 @@ impl CommanderService {
             .map(str::to_string)
             .unwrap_or_else(|| self.active_local_dir(tab_id));
         let names = remote_names(&body);
-        let perm = body.get("permissions").or_else(|| body.get("mode")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let perm = body.get("permissions").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let recursive = body.get("recursive").and_then(Value::as_bool).unwrap_or(false);
         self.apply_local_chmod_in_dir(&base, names, &perm, recursive)
     }
@@ -564,7 +564,6 @@ impl CommanderService {
         let tab_id = tabs::parse_tab_id_value(body.get("tab"));
         let base = body
             .get("local_dir")
-            .or_else(|| body.get("path"))
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
             .map(str::to_string)
@@ -1005,7 +1004,6 @@ impl CommanderService {
         let tab_id = tabs::parse_tab_id_value(body.get("tab"));
         let raw_root = body
             .get("path")
-            .or_else(|| body.get("local_dir"))
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
             .map(str::to_string)
@@ -1183,21 +1181,17 @@ impl CommanderService {
             name,
             ..Default::default()
         };
-        let mask_val = body
-            .get("mask")
-            .filter(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
-            .or_else(|| body.get("filemask"));
         let str_pairs = [
             ("transfer", body.get("transfer")),
-            ("preservetime", body.get("preserve_time").or_else(|| body.get("preservetime"))),
+            ("preservetime", body.get("preserve_time")),
             ("resumesupport", body.get("resumesupport")),
             ("permissions", body.get("permissions")),
             ("eol", body.get("eol")),
             ("host", body.get("host")),
             ("username", body.get("username")),
-            ("remotedir", body.get("remote_dir").or_else(|| body.get("remotedir"))),
-            ("localdir", body.get("local_dir").or_else(|| body.get("localdir"))),
-            ("mask", mask_val),
+            ("remotedir", body.get("remote_dir")),
+            ("localdir", body.get("local_dir")),
+            ("mask", body.get("mask")),
         ];
         for (key, val_opt) in str_pairs {
             if let Some(s) = val_opt.and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
@@ -1734,7 +1728,7 @@ impl CommanderService {
         let force = body.get("force").and_then(Value::as_bool).unwrap_or(false);
         let entry = self.state.lock().expect("m").external_edits.get(edit_id).cloned();
         let Some(entry) = entry else {
-            return self.handle_external_editor_close(body);
+            return self.remove_external_editor(body);
         };
         // Closing, including force-close, must wait for any active upload.
         let _guard = entry.operation_lock.lock().await;
@@ -1756,17 +1750,6 @@ impl CommanderService {
         self.remove_external_editor(body)
     }
 
-    pub(crate) fn handle_external_editor_close(&self, body: Value) -> ApiReply {
-        let edit_id = body.get("id").and_then(Value::as_str).unwrap_or("");
-        let entry = self.state.lock().expect("m").external_edits.get(edit_id).cloned();
-        if let Some(entry) = entry {
-            let Ok(_guard) = entry.operation_lock.try_lock() else {
-                return api_error(409, "External editor synchronization is in progress; close it again when the upload finishes.");
-            };
-            return self.remove_external_editor(body);
-        }
-        self.remove_external_editor(body)
-    }
 
     // Caller has serialized against any upload for this session.
     fn remove_external_editor(&self, body: Value) -> ApiReply {
@@ -3018,16 +3001,14 @@ impl CommanderService {
     // The panel's own mutation calls arrive through `dispatch_async`, which
     // has the session; only a local tab reaches this table, and a local tab
     // has no server-side permissions to change.
-    pub(crate) fn handle_remote_chmod(&self, body: Value) -> ApiReply { self.handle_local_chmod_for_other_pane(body) }
-
-    pub(crate) fn handle_local_chmod_for_other_pane(&self, body: Value) -> ApiReply {
+    pub(crate) fn handle_remote_chmod(&self, body: Value) -> ApiReply {
         let tab_id = body.get("tab").and_then(|v| if v.is_number() { v.as_u64() } else { v.as_str().and_then(|s| s.parse().ok()) });
         let tab = tab_id.and_then(|id| self.state.lock().expect("m").tabs.get(&id).cloned());
         match tab {
             Some(tab) if tab.is_local => {
                 // A local tab's "remote" side is the other local directory.
                 let names = remote_names(&body);
-                let perm = body.get("permissions").or_else(|| body.get("mode"))
+                let perm = body.get("permissions")
                     .and_then(|v| v.as_str()).unwrap_or("").to_string();
                 let recursive = body.get("recursive").and_then(Value::as_bool).unwrap_or(false);
                 self.apply_local_chmod_in_dir(&tab.other_local_dir, names, &perm, recursive)
@@ -3043,7 +3024,6 @@ impl CommanderService {
         if !tab.is_local { return Self::not_implemented(); }
         self.local_properties_for_base(&tab.other_local_dir, &body)
     }
-    pub(crate) fn handle_remote_rights(&self, body: Value) -> ApiReply { self.handle_remote_chmod(body) }
     pub(crate) fn handle_remote_touch(&self, body: Value) -> ApiReply {
         let tab_id = tabs::parse_tab_id_value(body.get("tab"));
         let tab = tab_id.and_then(|id| self.state.lock().expect("m").tabs.get(&id).cloned());
@@ -3093,30 +3073,6 @@ impl CommanderService {
             Err(error) => return api_error(400, error),
         };
         self.compute_local_checksums_in_dir(&checked_base, &body)
-    }
-    // The editor's remote save is answered in `dispatch_async`, while a
-    // dual-local tab resolves its right pane synchronously.
-    pub(crate) fn handle_remote_save(&self, body: Value) -> ApiReply {
-        let Some(id) = tabs::parse_tab_id_value(body.get("tab")) else {
-            return api_error(400, "Not connected");
-        };
-        let Some(tab) = self.state.lock().expect("m").tabs.get(&id).cloned() else {
-            return api_error(400, "Not connected");
-        };
-        if !tab.connected || !tab.is_local {
-            return api_error(400, "Not connected");
-        }
-        let raw_path = body.get("path").and_then(Value::as_str).unwrap_or("");
-        let resolved = match resolve_editor_local_path(&tab.other_local_dir, raw_path) {
-            Ok(resolved) => resolved,
-            Err(error) => return api_error(400, error),
-        };
-        let mut local_body = body;
-        local_body["path"] = json!(resolved);
-        if let Some(obj) = local_body.as_object_mut() {
-            obj.remove("tab");
-        }
-        self.handle_local_save(local_body)
     }
     pub(crate) fn handle_local_copy(&self, body: Value) -> ApiReply {
         let tab_id = tabs::parse_tab_id_value(body.get("tab"));
@@ -3279,35 +3235,6 @@ impl CommanderService {
             Err(error) => api_error(400, error.to_string()),
         }
     }
-    pub(crate) fn handle_remote_link(&self, body: Value) -> ApiReply {
-        let Some(id) = tabs::parse_tab_id_value(body.get("tab")) else {
-            return api_error(400, "Not connected");
-        };
-        let Some(tab) = self.state.lock().expect("m").tabs.get(&id).cloned() else {
-            return api_error(400, "Not connected");
-        };
-        if !tab.connected {
-            return api_error(400, "Not connected");
-        }
-        if tab.is_local {
-            let target = body.get("target").and_then(Value::as_str).unwrap_or("");
-            let name = body.get("name").and_then(Value::as_str).unwrap_or("");
-            return match create_local_link(&tab.other_local_dir, target, name) {
-                Ok(()) => ApiReply { status: 200, payload: json!({"success": true}) },
-                Err(error) => api_error(400, error),
-            };
-        }
-        api_error(501, "Symbolic links can be created only over SFTP or SCP/SSH.")
-    }
-    pub(crate) fn handle_sync_preview(&self, _body: Value) -> ApiReply { ApiReply{ status:400, payload: json!({"success": false, "error": "Not connected"})}}
-    pub(crate) fn handle_sync_run(&self, _body: Value) -> ApiReply { ApiReply{ status:400, payload: json!({"success": false, "error": "Not connected"})}}
-    pub(crate) fn handle_transfer_upload(&self, _body: Value) -> ApiReply { Self::not_implemented() }
-    pub(crate) fn handle_transfer_download(&self, _body: Value) -> ApiReply { Self::not_implemented() }
-    pub(crate) fn handle_transfer_move(&self, _body: Value) -> ApiReply { Self::not_implemented() }
-    // Answered in `dispatch_async`: asking the queue to watch a directory is
-    // what the synchronous table cannot do. A local tab has no server.
-    pub(crate) fn handle_keepuptodate(&self, _body: Value) -> ApiReply { api_error(400, "Not connected") }
-    pub(crate) fn handle_remote_transfer(&self, _body: Value) -> ApiReply { Self::not_implemented() }
     pub(crate) fn handle_queue_pause(&self) -> ApiReply { self.queue.pause(); ApiReply{ status:200, payload: json!({"success": true})}}
     pub(crate) fn handle_queue_resume(&self) -> ApiReply { self.queue.resume(); ApiReply{ status:200, payload: json!({"success": true})}}
     pub(crate) fn handle_queue_cancel(&self, body: Value) -> ApiReply {
@@ -3394,20 +3321,8 @@ impl CommanderService {
                 let enriched = commander_logic::enrich_custom_commands_list(cmds);
                 ApiReply{ status:200, payload: json!({"success": true, "commands": enriched})}
             },
-            // The async handler answers `run`; a caller that reached this table
-            // asked a shell-less page for a command, so say why it cannot.
-            "run" => api_error(400, "Running a command needs the asynchronous service entry point."),
             _ => ApiReply{ status:400, payload: json!({"success": false, "error": format!("Unknown action '{action}'")})},
         }
-    }
-    pub(crate) fn handle_command_exec(&self, body: Value) -> ApiReply {
-        let req = parse_api_request::<CommandExecRequest>(body);
-        let cmd = req.command.as_str();
-        if cmd.is_empty() { return ApiReply{ status:400, payload: json!({"success": false, "error": "Empty command"})}; }
-        if cmd.contains('\n') || cmd.contains('\r') { return ApiReply{ status:400, payload: json!({"success": false, "error": "A command with a newline is never written"})}; }
-        // The panel's console runs through `exec_cli_command_async`; a caller
-        // that reached the synchronous table still gets a real answer.
-        api_error(501, "The console needs the asynchronous service entry point.")
     }
 
 }

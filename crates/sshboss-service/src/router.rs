@@ -3,18 +3,23 @@
 use super::*;
 
 impl CommanderService {
-    // Synchronous dispatch for HTTP and Tauri – handles all local and file-backed endpoints.
+    /// Answer a local or file-backed route without waiting: for native host code
+    /// that has no runtime. Everything else needs `dispatch_async`.
     pub fn dispatch(&self, req: ApiEnvelope) -> ApiReply {
+        let answer = |req: ApiEnvelope| match self.before_dispatch(&req) {
+            Ok(()) => self.dispatch_local(req),
+            Err(error) => error,
+        };
         if Self::needs_exclusive_config_activity(&req) {
             let Ok(_guard) = self.config_activity.try_write() else {
                 return api_error(503, "Configuration is busy; try again.");
             };
-            return self.dispatch_inner(req);
+            return answer(req);
         }
         let Ok(_guard) = self.config_activity.try_read() else {
             return api_error(503, "Configuration is busy with recovery or a full backup restore.");
         };
-        self.dispatch_inner(req)
+        answer(req)
     }
 
     /// Largest envelope the local automation channel accepts. The channel is
@@ -133,13 +138,20 @@ impl CommanderService {
         })
     }
 
-    pub(crate) fn dispatch_inner(&self, req: ApiEnvelope) -> ApiReply {
-        if let Some(error) = self.config_dispatch_error(&req) { return error; }
+    /// Checks and reports every request makes under its configuration permit.
+    fn before_dispatch(&self, req: &ApiEnvelope) -> Result<(), ApiReply> {
+        if let Some(error) = self.config_dispatch_error(req) { return Err(error); }
         self.note_lost_connections();
         self.report_unwiped_secret_material();
         self.report_unapplied_attributes();
         self.report_unrecorded_key_metadata();
         self.report_lost_records();
+        Ok(())
+    }
+
+    /// Answer a route that needs neither the network nor the runtime. The caller
+    /// holds the configuration permit.
+    fn dispatch_local(&self, req: ApiEnvelope) -> ApiReply {
         let method = req.method.to_ascii_uppercase();
         let (raw_path, query_str) = match req.path.split_once('?') {
             Some((p, q)) => (p, q),
@@ -148,11 +160,6 @@ impl CommanderService {
         let query = parse_query(query_str);
         match (method.as_str(), raw_path) {
             ("GET", "/api/status") => self.handle_status(),
-            // This native service has no account server or account isolation;
-            // it answers as signed out
-            // and signing out succeeds. The page offers the entry on every
-            // host, and an unrouted answer there was a 404 the person saw as a
-            // broken menu item.
             ("GET", "/api/presets") => self.handle_presets_get(&query),
             ("POST", "/api/presets/save") => self.handle_presets_save(req.body),
             ("POST", "/api/presets/delete") => self.handle_presets_delete(req.body),
@@ -161,7 +168,6 @@ impl CommanderService {
             ("GET", "/api/android/share/status") => self.handle_android_share_status(),
             ("POST", "/api/android/share/cancel") => self.handle_android_share_cancel(),
             ("GET", "/api/editor/external") => self.handle_external_editor_list(),
-            ("POST", "/api/editor/external/close") => self.handle_external_editor_close(req.body),
             ("GET", "/api/vault/status") => self.handle_vault_status(),
             ("POST", "/api/vault/retry-lock") => self.handle_vault_retry_lock(),
             ("POST", "/api/vault/unlock") => self.handle_vault_unlock(req.body),
@@ -179,8 +185,6 @@ impl CommanderService {
             ("GET", "/api/local/list") => self.handle_local_list(&query),
             ("POST", "/api/pane/filter") => self.handle_pane_filter(req.body),
             ("GET", "/api/local/edit") => self.handle_local_edit_get(&query),
-            ("GET", "/api/remote/list") => self.handle_remote_list(&query),
-            ("GET", "/api/remote/edit") => self.handle_remote_edit_get(&query),
             ("GET", "/api/preferences") => self.handle_get_preferences(),
             ("POST", "/api/preferences") => self.handle_save_preferences(req.body),
             ("GET", "/api/sessions") => self.handle_list_sessions(),
@@ -213,11 +217,8 @@ impl CommanderService {
             ("POST", "/api/workspaces/delete") => self.handle_workspaces_delete(req.body),
             ("GET", "/api/transfers") => self.handle_list_transfers(),
             ("POST", "/api/tabs/local") => self.handle_open_local_tab(req.body),
-            ("POST", "/api/tabs/open") => self.handle_tabs_open(req.body),
             ("POST", "/api/tabs/close") => self.handle_tabs_close(req.body),
             ("POST", "/api/tabs/select") => self.handle_tabs_select(req.body),
-            ("POST", "/api/tabs/verify") => self.handle_tabs_verify(req.body),
-            ("POST", "/api/tabs/reconnect") => self.handle_tabs_reconnect(req.body),
             ("POST", "/api/local/mkdir") => self.handle_local_mkdir(req.body),
             ("POST", "/api/local/delete") => self.handle_local_delete(req.body),
             ("POST", "/api/local/rename") => self.handle_local_rename(req.body),
@@ -243,40 +244,16 @@ impl CommanderService {
             ("GET", "/api/session/url") => self.handle_session_url(&query),
             ("POST", "/api/session/url") => self.handle_session_url_post(req.body),
             ("GET", "/api/remote/transfer/targets") => self.handle_remote_transfer_targets(&query),
-            ("POST", "/api/remote/mkdir") => self.handle_remote_mkdir(req.body),
-            ("POST", "/api/remote/delete") => self.handle_remote_delete(req.body),
-            ("POST", "/api/remote/rename") => self.handle_remote_rename(req.body),
-            ("POST", "/api/remote/copy") => self.handle_remote_copy(req.body),
-            ("POST", "/api/remote/link") => self.handle_remote_link(req.body),
-            ("POST", "/api/remote/save") => self.handle_remote_save(req.body),
-            ("POST", "/api/remote/properties") => self.handle_remote_properties(req.body),
-            ("POST", "/api/remote/rights") => self.handle_remote_rights(req.body),
-            ("POST", "/api/remote/touch") => self.handle_remote_touch(req.body),
-            ("POST", "/api/remote/checksum") => self.handle_remote_checksum(req.body),
-            ("POST", "/api/sync/preview") => self.handle_sync_preview(req.body),
-            ("POST", "/api/sync/run") => self.handle_sync_run(req.body),
-            ("POST", "/api/transfer/upload") => self.handle_transfer_upload(req.body),
-            ("POST", "/api/transfer/download") => self.handle_transfer_download(req.body),
-            ("POST", "/api/transfer/move") => self.handle_transfer_move(req.body),
-            ("POST", "/api/transfer/keepuptodate") => self.handle_keepuptodate(req.body),
-            ("POST", "/api/remote/transfer") => self.handle_remote_transfer(req.body),
             ("POST", "/api/queue/pause") => self.handle_queue_pause(),
             ("POST", "/api/queue/resume") => self.handle_queue_resume(),
             ("POST", "/api/queue/cancel") => self.handle_queue_cancel(req.body),
             ("POST", "/api/queue/clear") => self.handle_queue_clear(),
             ("POST", "/api/queue/retry") => self.handle_queue_retry(req.body),
             ("POST", "/api/queue/priority") => self.handle_queue_priority(req.body),
-            // `list`/`save`/`delete` only. `run` needs the console interpreter,
-            // which is async, so it is answered by the asynchronous entry point.
-            ("POST", "/api/custom-commands") => self.handle_custom_commands(req.body),
-            ("POST", "/api/command/exec") => self.handle_command_exec(req.body),
             ("GET", "/api/desktop/install-script") => self.handle_desktop_install_script("GET", &query, req.body),
             ("POST", "/api/desktop/install-script") => self.handle_desktop_install_script("POST", &query, req.body),
-            ("POST", "/api/desktop/check") => self.handle_desktop_check(req.body),
-            ("POST", "/api/desktop/install") => self.handle_desktop_install_sync(req.body),
             ("GET", "/api/mosh/install-script") => self.handle_mosh_install_script("GET", Value::Null),
             ("POST", "/api/mosh/install-script") => self.handle_mosh_install_script("POST", req.body),
-            ("POST", "/api/mosh/check") => self.handle_mosh_check_sync(req.body),
             // A terminal window reads the model and paints it from here: none
             // of these needs the interpreter or the network, because the shell
             // behind them was opened with the tab's own connection. Opening one
@@ -339,14 +316,7 @@ impl CommanderService {
             _exclusive = None;
             _shared = Some(self.config_activity.read().await);
         }
-        if let Some(error) = self.config_dispatch_error(&req) { return error; }
-        // The fallback calls the inner synchronous dispatcher under this same
-        // permit, avoiding a second read lock while a restore is waiting.
-        self.note_lost_connections();
-        self.report_unwiped_secret_material();
-        self.report_unapplied_attributes();
-        self.report_unrecorded_key_metadata();
-        self.report_lost_records();
+        if let Err(error) = self.before_dispatch(&req) { return error; }
         match (method.as_str(), raw_path.as_str()) {
             ("POST", "/api/custom-commands") => self.handle_custom_commands_async(req.body).await,
             ("POST", "/api/tabs/open") => self.open_tab_async(req.body).await,
@@ -420,7 +390,7 @@ impl CommanderService {
             ("POST", "/api/dav/unlock") => self.dav_unlock_async(req.body).await,
             ("POST", "/api/dav/property") => self.dav_property_async(req.body).await,
             ("POST", "/api/dav/etag") => self.dav_etag_async(req.body).await,
-            _ => self.dispatch_inner(req),
+            _ => self.dispatch_local(req),
         }
     }
 

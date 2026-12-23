@@ -646,7 +646,6 @@ pub fn parse_gui_session_spec(
     spec.session.keyfile = keyfile.clone();
     spec.passphrase = match session
         .get("key_passphrase")
-        .or_else(|| session.get("passphrase"))
         .and_then(Value::as_str)
     {
         Some(pp) if !pp.is_empty() => Some(pp.to_string()),

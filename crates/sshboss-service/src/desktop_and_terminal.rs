@@ -493,7 +493,6 @@ impl CommanderService {
         } else {
             let Some(raw) = body
                 .get("script")
-                .or_else(|| body.get("install_script"))
                 .and_then(Value::as_str)
             else {
                 return Err(api_error(
@@ -561,12 +560,6 @@ impl CommanderService {
         }
     }
 
-    pub(crate) fn handle_mosh_check_sync(&self, body: Value) -> ApiReply {
-        if tabs::parse_tab_id_value(body.get("tab")).is_none() {
-            return api_error(400, "No active tab");
-        }
-        api_error(400, "Mosh server probing requires an active asynchronous SSH session.")
-    }
 
     pub(crate) async fn handle_mosh_check_async(&self, body: Value) -> ApiReply {
         let Some(id) = tabs::parse_tab_id_value(body.get("tab")) else {
@@ -1803,99 +1796,14 @@ impl CommanderService {
         ApiReply { status: 200, payload }
     }
 
-    pub(crate) fn handle_desktop_check(&self, body: Value) -> ApiReply {
-        // Sync fallback: does not actually probe via SSH (needs async). Returns
-        // the installer so the UI can still prompt with cancel/install.
-        use sshboss_proto::remote_desktop::{server_description, server_package_name, probe_command_for_kind, install_script_for_kind};
-        let kind_str = body.get("kind").and_then(|v| v.as_str()).or_else(|| body.get("protocol").and_then(|v| v.as_str()));
-        let kind_explicit = kind_str.is_some_and(|s| !s.trim().is_empty());
-        let host = body.get("host").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-        let tab_id = tabs::parse_tab_id_value(body.get("tab")).or_else(|| body.get("tabId").and_then(|v| v.as_u64())).or_else(|| body.get("via_tab").and_then(|v| v.as_u64()));
-        let mut kind = match Self::parse_desktop_kind_str(kind_str) { Ok(kind) => kind, Err(error) => return api_error(400, error) };
-        let mut target_host = host.clone();
-        let mut target_port: u16 = body.get("port").and_then(|v| v.as_u64()).unwrap_or(0) as u16;
-        // If a desktop tab is referenced, prefer its spec for host/port/kind
-        if let Some(tid) = tab_id {
-            let state = self.state.lock().expect("state mutex");
-            if let Some(tab) = state.tabs.get(&tid) {
-                if let Some(spec) = tab.spec.as_ref() {
-                    if spec.session.protocol.is_remote_desktop() {
-                        if !kind_explicit {
-                            kind = sshboss_proto::remote_desktop::RemoteDesktopKind::from_scheme(spec.session.protocol).unwrap_or(kind);
-                        }
-                        if target_host.is_empty() { target_host = spec.session.host.clone(); }
-                        if target_port == 0 && sshboss_proto::remote_desktop::RemoteDesktopKind::from_scheme(spec.session.protocol) == Some(kind) {
-                            target_port = if spec.session.port == 0 { spec.session.protocol.default_port() } else { spec.session.port };
-                        }
-                    } else if target_host.is_empty() {
-                        target_host = spec.session.host.clone();
-                        if target_port == 0 { target_port = if spec.session.port == 0 { 22 } else { spec.session.port }; }
-                    }
-                }
-            }
-        }
-        if target_host.is_empty() {
-            // Try any connected SSH tab as hint
-            let state = self.state.lock().expect("state mutex");
-            for t in state.tabs.values() {
-                if t.connected && t.spec.as_ref().map(|s| matches!(s.session.protocol, sshboss_types::ProtocolScheme::Sftp | sshboss_types::ProtocolScheme::Scp | sshboss_types::ProtocolScheme::Ssh)).unwrap_or(false) {
-                    target_host = t.spec.as_ref().map(|s| s.session.host.clone()).unwrap_or_default();
-                    break;
-                }
-            }
-        }
-        if target_port == 0 {
-            target_port = match kind {
-                sshboss_proto::remote_desktop::RemoteDesktopKind::Rdp => 3389,
-                _ => 22,
-            };
-        }
-        let pkg = server_package_name(kind);
-        let descr = server_description(kind);
-        let (script, default_script, is_custom) = self
-            .resolve_target_install_script(kind.as_str())
-            .unwrap_or_else(|| {
-                let d = install_script_for_kind(kind);
-                (d.clone(), d, false)
-            });
-        let probe = probe_command_for_kind(kind);
-        // Sync cannot safely run SSH exec; report not_available with script and
-        // instruct client to call async /api/desktop/check for a live probe.
-        ApiReply{ status:200, payload: json!({
-            "success": true,
-            "available": false,
-            "checked": false,
-            "kind": kind.as_str(),
-            "host": target_host,
-            "port": target_port,
-            "package": pkg,
-            "description": descr,
-            "probe_command": probe,
-            "install_script": script,
-            "default_install_script": default_script,
-            "is_custom": is_custom,
-            "reason": format!("{descr} ({pkg}) not verified synchronously — call POST /api/desktop/check via dispatch_async with via_tab for live SSH probe, or run: {probe}"),
-            "can_install": true,
-            "message": format!("Remote desktop ({}) is not available on server '{}': {} ({}) not found. Install it now? The following compatible installer works on Debian/Ubuntu, Fedora/RHEL, Arch, openSUSE and detects the OS automatically.", kind.as_str(), target_host, descr, pkg)
-        })}
-    }
 
-    pub(crate) fn handle_desktop_install_sync(&self, _body: Value) -> ApiReply {
-        // Sync cannot run long SSH install; prompt client to use async.
-        ApiReply{ status:202, payload: json!({
-            "success": false,
-            "error": "Install requires async dispatch. Call POST /api/desktop/install via dispatch_async with {via_tab, kind}.",
-            "install_script": "Call GET /api/desktop/install-script?kind=rdp to fetch the compatible installer, or use async install."
-        })}
-    }
 
     pub(crate) async fn handle_desktop_check_async(&self, body: Value) -> ApiReply {
         use sshboss_proto::remote_desktop::{server_description, server_package_name, probe_command_for_kind, install_script_for_kind, RemoteDesktopKind};
-        let kind_str = body.get("kind").and_then(|v| v.as_str()).or_else(|| body.get("protocol").and_then(|v| v.as_str()));
+        let kind_str = body.get("kind").and_then(|v| v.as_str());
         let kind_explicit = kind_str.is_some_and(|s| !s.trim().is_empty());
         let host = body.get("host").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-        let via_tab_raw = body.get("via_tab").cloned().or_else(|| body.get("tab").cloned());
-        let tab_id = tabs::parse_tab_id_value(via_tab_raw.as_ref()).or_else(|| body.get("tabId").and_then(|v| v.as_u64()));
+        let tab_id = tabs::parse_tab_id_value(body.get("tab"));
         let mut kind = match Self::parse_desktop_kind_str(kind_str) { Ok(kind) => kind, Err(error) => return api_error(400, error) };
         let mut target_host = host.clone();
         let mut target_port: u16 = body.get("port").and_then(|v| v.as_u64()).unwrap_or(0) as u16;
@@ -2129,12 +2037,12 @@ impl CommanderService {
 
     pub(crate) async fn handle_desktop_install_async(&self, body: Value) -> ApiReply {
         use sshboss_proto::remote_desktop::{server_package_name, install_script_for_kind, RemoteDesktopKind};
-        let kind_str = body.get("kind").and_then(|v| v.as_str()).or_else(|| body.get("protocol").and_then(|v| v.as_str()));
+        let kind_str = body.get("kind").and_then(|v| v.as_str());
         let kind = match Self::parse_desktop_kind_str(kind_str) { Ok(kind) => kind, Err(error) => return api_error(400, error) };
         if kind == RemoteDesktopKind::X2Go {
             return api_error(400, "Run the X2Go installer in an interactive terminal so sudo can request authorization.");
         }
-        let explicit_script = if let Some(val) = body.get("script").or_else(|| body.get("install_script")) {
+        let explicit_script = if let Some(val) = body.get("script") {
             let Some(raw) = val.as_str() else {
                 return api_error(400, "Installer 'script' must be a string.");
             };
@@ -2145,7 +2053,7 @@ impl CommanderService {
         } else {
             None
         };
-        let via_tab = body.get("via_tab").and_then(|v| v.as_u64()).or_else(|| body.get("viaTab").and_then(|v| v.as_u64())).or_else(|| tabs::parse_tab_id_value(body.get("tab"))).or_else(|| body.get("tabId").and_then(|v| v.as_u64()));
+        let via_tab = tabs::parse_tab_id_value(body.get("tab"));
         let mut target_host = body.get("host").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let Some(vid) = via_tab else {
             return api_error(400, "Select the SSH session for the server before installing.");

@@ -25,7 +25,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
 use sshboss_types::{
     parse_api_request, ApiEnvelope, ApiReply, AutomationRunResponse, AutomationStepResult,
-    CommandExecRequest, ConflictDecisionRequest, LocalDeleteRequest, LocalLinkRequest,
+    ConflictDecisionRequest, LocalDeleteRequest, LocalLinkRequest,
     LocalListResponse, LocalMkdirRequest, LocalRenameRequest, LocalRootsResponse,
     OpenLocalTabRequest, PendingConflictSummary, QueuePriorityRequest, QueueRetryRequest,
     QueueTaskIdRequest, ServiceStatusResponse, TabIdRequest, TransfersListResponse,

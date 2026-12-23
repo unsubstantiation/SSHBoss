@@ -600,7 +600,6 @@ impl CommanderService {
         // Validate all leaf names and the mode specification before touching any entry.
         let raw_mode = body
             .get("permissions")
-            .or_else(|| body.get("mode"))
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim();
@@ -1113,7 +1112,6 @@ impl CommanderService {
         };
         let delete_obsolete = body
             .get("delete")
-            .or_else(|| body.get("delete_obsolete"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let continue_on_error = body

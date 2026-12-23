@@ -1038,14 +1038,14 @@ impl CommanderService {
 
     pub(crate) fn handle_open_local_tab(&self, body: Value) -> ApiReply {
         let req = parse_api_request::<OpenLocalTabRequest>(body);
-        self.create_local_tab(req.resolved_left(), req.resolved_right())
+        self.create_local_tab(req.local_dir, req.other_local_dir)
     }
 
     pub(crate) fn handle_tabs_open(&self, body: Value) -> ApiReply {
         let session = body.get("session").cloned().unwrap_or(json!({}));
         if session_is_local(&session) {
             let left = session.get("local_dir").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let right = session.get("other_local_dir").or_else(|| session.get("remote_dir")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let right = session.get("other_local_dir").and_then(|v| v.as_str()).unwrap_or("").to_string();
             return self.create_local_tab(left, right);
         }
         // Remote tabs not yet implemented asynchronously – return hostkey challenge placeholder
@@ -1169,18 +1169,6 @@ impl CommanderService {
         let mut g = self.state.lock().expect("m");
         if let Some(id) = tab_id {
             if g.tabs.contains_key(&id) { g.active_tab_id = Some(id); return ApiReply{ status: 200, payload: json!({"success": true, "tab": g.tabs.get(&id).unwrap().describe()})}; }
-        }
-        ApiReply{ status: 400, payload: json!({"success": false, "error": "No such tab"})}
-    }
-    pub(crate) fn handle_tabs_verify(&self, _body: Value) -> ApiReply {
-        ApiReply{ status: 400, payload: json!({"success": false, "error": "No host key given"})}
-    }
-    pub(crate) fn handle_tabs_reconnect(&self, body: Value) -> ApiReply {
-        let tab_id = parse_api_request::<TabIdRequest>(body).tab.unwrap_or(0);
-        let g = self.state.lock().expect("m");
-        if let Some(tab) = g.tabs.get(&tab_id) {
-            if tab.is_local { return ApiReply{ status: 200, payload: json!({"success": true, "tab": tab.describe()})}; }
-            return api_error(501, "Remote reconnect requires asynchronous dispatch.");
         }
         ApiReply{ status: 400, payload: json!({"success": false, "error": "No such tab"})}
     }

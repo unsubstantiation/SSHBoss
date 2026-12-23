@@ -207,7 +207,6 @@ impl CommanderService {
     ) -> Result<(sshboss_types::TransferMode, bool, Option<u64>), String> {
         let transfer_raw = body
             .get("transfer")
-            .or_else(|| body.get("transfer_mode"))
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim();
