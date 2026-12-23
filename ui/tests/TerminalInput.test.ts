@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 
-import { TerminalInput, cursorCellRect } from '#core';
+import { TerminalInput } from '#core';
 import { pageDocument } from './support/page.ts';
 import type { PageElement } from './support/page.ts';
 
@@ -133,9 +133,7 @@ test('a paste goes to the same place the keyboard does', () => {
 test('the keyboard sits under the cursor so the candidate window does too', () => {
   const { host, cleanup } = installDom();
   const { input, element } = makeInput(host);
-  assert.deepEqual(cursorCellRect({ column: 12, line: 3 }, { width: 9, height: 18 }),
-    { left: 108, top: 54, width: 9, height: 18 });
-  input.moveTo(cursorCellRect({ column: 40, line: 12 }, { width: 10, height: 20 }));
+  input.moveTo({ left: 400, top: 240, width: 10, height: 20 });
   assert.equal(element.style.left, '400px');
   assert.equal(element.style.top, '240px');
   cleanup();

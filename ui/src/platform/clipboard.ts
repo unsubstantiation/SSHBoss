@@ -11,11 +11,6 @@
 import { writeNativeClipboardText } from '../transport/index.js';
 import type { ClipboardWriterLike } from './host-deps.js';
 
-export interface ClipboardHost {
-  document?: Document;
-  navigator?: { clipboard?: { writeText(text: string): Promise<void> } };
-}
-
 export interface ClipboardCopyOptions {
   /**
    * Fall back to a temporary textarea with `document.execCommand('copy')`

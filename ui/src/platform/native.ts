@@ -1,5 +1,3 @@
-import type { TransportClient } from '../transport/client.js';
-import { TransportError } from '../transport/client.js';
 import { nativeInvoker, type TauriInternalsLike } from '../transport/index.js';
 import type { LocalRootEntry } from '../types/api.js';
 
@@ -155,50 +153,6 @@ export async function requestSafTree(options: NativeInvokerOption & {
     return null;
   }
   return register(uri);
-}
-
-/**
- * Fetches the local roots and turns each `content://` entry into a SAF root,
- * so a picker-selected folder survives a restart even though Android's
- * persisted permission is held by the shell rather than by the page.
- */
-export async function listSafRoots(transport: TransportClient): Promise<LocalRootEntry[]> {
-  try {
-    const reply = await transport.get<{ roots: LocalRootEntry[] }>('/api/local/roots');
-    return (reply?.roots ?? []).filter((root) => root.path.startsWith('content://'));
-  } catch (error) {
-    if (error instanceof TransportError && error.status >= 400) {
-      return [];
-    }
-    return [];
-  }
-}
-
-/**
- * Delivers files another Android application shared with SSHBoss.
- *
- * The shell stages each URI into app-private storage and records the same
- * pending-upload manifest that the desktop `--shell-upload` hand-off uses, so
- * the page offers one confirmation flow on both apps.
- */
-export async function handleShareIntent(
-  uris: string[],
-  options: NativeInvokerOption = {},
-): Promise<{ staged: string[]; manifest: Record<string, unknown> } | null> {
-  const invoker = resolveNativeInvoker(options);
-  if (!invoker || uris.length === 0) {
-    return null;
-  }
-  const reply = await invoker
-    .invoke<{ success?: boolean; staged?: string[]; manifest?: Record<string, unknown> }>(
-      'sshboss_handle_share_intent',
-      { uris },
-    )
-    .catch(() => null);
-  if (!reply || reply.success === false || !reply.manifest) {
-    return null;
-  }
-  return { staged: reply.staged ?? [], manifest: reply.manifest };
 }
 
 /** Opens Android's chooser after the native host stages the selected files. */

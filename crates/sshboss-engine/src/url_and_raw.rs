@@ -269,7 +269,7 @@ pub fn parse_site_url(url: &str) -> Result<ParsedSiteSpec, String> {
             raw_fields.insert("s3_protocol".to_string(), "1".to_string());
             (ProtocolScheme::S3, 443u16)
         }
-        "rdp" | "rdps" | "msrdp" => (ProtocolScheme::Rdp, 3389u16),
+        "rdp" => (ProtocolScheme::Rdp, 3389u16),
         "x2go" => (ProtocolScheme::X2Go, 22u16),
         _ => {
             return Err("Unsupported URL protocol scheme (expected sftp, scp, ftp, ftps, ftpes, http, https, dav, davs, webdav, webdavs, s3, rdp or x2go).".to_string());
@@ -561,7 +561,7 @@ mod tests {
         for scheme in ["x11", "x", "waypipe"] {
             assert!(ProtocolScheme::parse(scheme).is_none());
             assert!(parse_site_url(&format!("{scheme}://example.test")).is_err());
-            assert!(crate::canonical_install_script_target(scheme).is_none());
+            assert!(crate::install_script_target(scheme).is_none());
         }
         for option in ["X11Display=:0", "Waypipe=1"] {
             let mut spec = ParsedSiteSpec::default();

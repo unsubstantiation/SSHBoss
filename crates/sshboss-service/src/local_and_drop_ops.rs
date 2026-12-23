@@ -1967,15 +1967,11 @@ impl CommanderService {
     /// `drop_target` names one file; a drop of paths has no single leaf, and a
     /// folder-only drop has none either, so the directory is resolved on its
     /// own and each caller asks for the name it actually needs.
-    pub(crate) fn drop_base_directory(&self, query: &BTreeMap<String,String>, body: &Value, local: bool) -> Result<String, ApiReply> {
+    pub(crate) fn drop_base_directory(&self, body: &Value, local: bool) -> Result<String, ApiReply> {
         let dir_key = if local { "local_dir" } else { "remote_dir" };
-        let tab_id = query.get("tab").and_then(|value| parse_tab_id_str(Some(value)))
-            .or_else(|| body.get("tab").and_then(|value| {
-                if value.is_number() { value.as_u64() } else { value.as_str().and_then(|text| text.parse().ok()) }
-            }));
+        let tab_id = tabs::parse_tab_id_value(body.get("tab"));
         let tab = tab_id.and_then(|id| self.state.lock().expect("m").tabs.get(&id).cloned());
-        let base = query.get(dir_key).cloned()
-            .or_else(|| body.get(dir_key).and_then(Value::as_str).map(str::to_string))
+        let base = body.get(dir_key).and_then(Value::as_str).map(str::to_string)
             .or_else(|| tab.as_ref().map(|tab| if local { tab.local_dir.clone() } else { tab.remote_dir.clone() }))
             .unwrap_or_else(|| if local { self.active_local_dir(tab_id) } else { "/".to_string() });
         let base = base.trim().to_string();
@@ -1995,7 +1991,7 @@ impl CommanderService {
     /// `LocalFs` the panes use, so a drop into a granted Android folder, a
     /// Windows drive or a POSIX directory behaves the same way and never
     /// bypasses the write rules (`content://` included).
-    pub(crate) fn handle_local_drop(&self, query: &BTreeMap<String, String>, body: Value) -> ApiReply {
+    pub(crate) fn handle_local_drop(&self, body: Value) -> ApiReply {
         // A drop is one of two shapes: the page's bytes for one file, or the
         // paths a native window hands over. Only the first has a leaf name of
         // its own; the second names every item, so requiring a name up front
@@ -2003,7 +1999,7 @@ impl CommanderService {
         // without demanding one, and the byte path asks for it before it
         // writes anything.
         let paths = Self::drop_source_paths(&body);
-        let (base, name, relative) = match self.drop_target(query, &body, true) {
+        let (base, name, relative) = match self.drop_target(&body, true) {
             Ok(parts) => parts,
             Err(reply) => return reply,
         };
@@ -2181,20 +2177,19 @@ impl CommanderService {
     }
 
     /// Creates the folders a dropped directory contained, including empty ones.
-    pub(crate) fn handle_local_drop_dir(&self, query: &BTreeMap<String,String>, body: Value) -> ApiReply {
+    pub(crate) fn handle_local_drop_dir(&self, body: Value) -> ApiReply {
         // A dropped folder names no file, so no leaf name is asked for. The
         // relative sub-path is what the folder lands under; a native window
         // sends the folder's own name as that sub-path, and a folder drop with
         // neither is refused rather than guessed at.
-        let base = match self.drop_base_directory(query, &body, true) {
+        let base = match self.drop_base_directory(&body, true) {
             Ok(base) => base,
             Err(reply) => return reply,
         };
         if is_saf_path(&base) && !body.get("accept_saf_publication_risk").and_then(Value::as_bool).unwrap_or(false) {
             return ApiReply { status: 409, payload: json!({"success": false, "error": "Granted-folder publication requires confirmation of overwrite and partial-file risks", "saf_publication_risk": true}) };
         }
-        let relative = query.get("relative_path").cloned()
-            .or_else(|| body.get("relative_path").and_then(Value::as_str).map(str::to_string))
+        let relative = body.get("relative_path").and_then(Value::as_str).map(str::to_string)
             .or_else(|| {
                 // A native window names the dropped folder and nothing else,
                 // so the folder keeps the name it has on the machine.
@@ -2225,7 +2220,7 @@ impl CommanderService {
     /// detection and the overwrite rules therefore behave exactly as they do
     /// for a file copied out of the local pane.
     pub(crate) async fn handle_transfer_drop(&self, body: Value) -> ApiReply {
-        let (remote_dir, mut name, relative) = match self.drop_target(&BTreeMap::new(), &body, false) {
+        let (remote_dir, mut name, relative) = match self.drop_target(&body, false) {
             Ok(parts) => parts,
             Err(reply) => return reply,
         };
@@ -2239,7 +2234,7 @@ impl CommanderService {
                 .map(str::to_string)
                 .unwrap_or_else(|| tab.other_local_dir.clone());
             local_body["local_dir"] = json!(dir);
-            return self.handle_local_drop(&BTreeMap::new(), local_body);
+            return self.handle_local_drop(local_body);
         }
         // An operating-system drop is a list of paths: a native window hands
         // over one path per item, and the page only names them. Each item is
@@ -2393,7 +2388,7 @@ impl CommanderService {
                         .map(str::to_string)
                         .unwrap_or_else(|| tab.other_local_dir.clone());
                     local_body["local_dir"] = json!(dir);
-                    return self.handle_local_drop_dir(&BTreeMap::new(), local_body);
+                    return self.handle_local_drop_dir(local_body);
                 }
             }
         }
@@ -2671,18 +2666,14 @@ impl CommanderService {
 
 
     /// Reads the panel directory, the leaf name a byte drop is written under
-    /// and the relative sub-path, from the query string or the JSON body.
+    /// and the relative sub-path.
     ///
     /// The name is optional: a drop that names paths, or a folder-only drop,
     /// carries no single leaf, and each caller asks for the name it needs.
-    pub(crate) fn drop_target(&self, query: &BTreeMap<String,String>, body: &Value, local: bool) -> Result<(String, String, String), ApiReply> {
-        let base = self.drop_base_directory(query, body, local)?;
-        let name = query.get("name").cloned()
-            .or_else(|| body.get("name").and_then(Value::as_str).map(str::to_string))
-            .unwrap_or_default();
-        let relative = query.get("relative_path").cloned()
-            .or_else(|| body.get("relative_path").and_then(Value::as_str).map(str::to_string))
-            .unwrap_or_default();
+    pub(crate) fn drop_target(&self, body: &Value, local: bool) -> Result<(String, String, String), ApiReply> {
+        let base = self.drop_base_directory(body, local)?;
+        let text = |key: &str| body.get(key).and_then(Value::as_str).unwrap_or("").to_string();
+        let (name, relative) = (text("name"), text("relative_path"));
         Ok((base, name, relative))
     }
 

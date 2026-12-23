@@ -110,42 +110,6 @@ export interface TabSummary {
   error: string;
 }
 
-export const DESKTOP_PROTOCOLS: ProtocolScheme[] = ['rdp', 'x2go'];
-export function isDesktopProtocol(p?: ProtocolScheme): boolean {
-  return !!p && (DESKTOP_PROTOCOLS as string[]).includes(p);
-}
-
-export interface DesktopInstallScriptResponse {
-  success: boolean;
-  kind: string;
-  target?: string;
-  package: string;
-  description: string;
-  probe_command: string;
-  install_script: string;
-  default_install_script?: string;
-  is_custom?: boolean;
-  xfce_install_script?: string;
-  default_xfce_install_script?: string;
-  xfce_is_custom?: boolean;
-}
-
-export interface DesktopInstallScriptMutationRequest {
-  kind?: string;
-  target?: string;
-  script?: string;
-  reset?: boolean;
-}
-
-export interface DesktopCheckRequest {
-  tab?: number;
-  via_tab?: number;
-  host?: string;
-  port?: number;
-  kind?: string;
-  protocol?: string;
-}
-
 export interface DesktopCheckPrompt {
   title: string;
   body: string;
@@ -180,45 +144,6 @@ export interface DesktopCheckResponse {
   message?: string;
   error?: string;
   prompt?: DesktopCheckPrompt;
-}
-
-export interface MoshInstallScriptResponse {
-  success: boolean;
-  package: string;
-  probe_command: string;
-  install_script: string;
-  default_install_script?: string;
-  is_custom?: boolean;
-  default_udp_ports: string;
-}
-
-export interface MoshInstallScriptMutationRequest {
-  script?: string;
-  reset?: boolean;
-}
-
-export interface DesktopInstallRequest {
-  via_tab?: number;
-  tab?: number;
-  host?: string;
-  kind?: string;
-  protocol?: string;
-  script?: string;
-}
-
-export interface DesktopInstallResponse {
-  success: boolean;
-  via_tab?: number;
-  host: string;
-  kind: string;
-  package: string;
-  exit_code: number;
-  stdout: string;
-  stderr: string;
-  now_available: boolean;
-  install_script: string;
-  message: string;
-  error?: string;
 }
 
 export interface TransferQueueItem {

@@ -86,9 +86,9 @@ impl ProtocolScheme {
             "davs" | "https" => Some(Self::Davs),
             "webdav" => Some(Self::Webdav),
             "webdavs" => Some(Self::Webdavs),
-            "s3" | "s3s" => Some(Self::S3),
+            "s3" => Some(Self::S3),
             "local" => Some(Self::Local),
-            "rdp" | "rdps" | "msrdp" | "ms-rdp" => Some(Self::Rdp),
+            "rdp" => Some(Self::Rdp),
             "x2go" => Some(Self::X2Go),
             _ => None,
         }

@@ -1,4 +1,4 @@
-import { TransportError, type TransportClient, type TransportMode } from './client.js';
+import { TransportError, type TransportClient } from './client.js';
 import {
   readTauriWindowLabel,
   TauriTransport,
@@ -7,27 +7,17 @@ import {
 } from './tauri.js';
 
 export { readTauriWindowLabel, TransportError, TauriTransport };
-export type { TransportClient, TransportMode, TauriInternalsLike, TauriWindowMetadata };
+export type { TransportClient, TauriInternalsLike, TauriWindowMetadata };
 
 interface HostGlobal {
   __TAURI_INTERNALS__?: TauriInternalsLike;
-}
-
-/**
- * The one transport this application has: the native shell's in-process IPC.
- *
- * The page used to fall back to HTTP with a bearer token when there was no
- * `__TAURI_INTERNALS__`; there is no browser host any more, so a page outside
- * the shell has no backend to reach.
- */
-export function detectTransportMode(_host: unknown = globalThis): TransportMode {
-  return 'tauri';
 }
 
 export interface CreateTransportOptions {
   host?: unknown;
 }
 
+/** The one transport this application has is the native shell's in-process IPC. */
 export function createTransport(options: CreateTransportOptions = {}): TransportClient | null {
   const host = (options.host ?? globalThis) as HostGlobal;
   return host && typeof host.__TAURI_INTERNALS__?.invoke === 'function'

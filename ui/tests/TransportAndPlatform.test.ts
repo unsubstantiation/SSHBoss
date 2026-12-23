@@ -20,7 +20,6 @@ import {
   TransportError,
   applyCtrlModifier,
   createTransport,
-  detectTransportMode,
   applyDropApprovals,
   queueWithOverwriteDecision,
   dropPaths,
@@ -49,12 +48,10 @@ import {
   enrollBiometrics,
   normalizeDropPayload,
   resolveNativeDropSide,
-  normalizeLocale,
   openExternalUri,
   requestSafTree,
   shareFiles,
   safLimitationReason,
-  sharedFeatureSet,
 } from '#core';
 import type {
   DropPane, DropPointerPosition, LocalListResult, LocalRootEntry, NativeDropControllerOptions, SafLimitedAction,
@@ -87,11 +84,6 @@ function loadUnifiedGuiBundles() {
 }
 
 test('createTransport builds the native bridge and nothing else', async () => {
-  // There is one transport: the shell's in-process IPC. The page used to fall
-  // back to HTTP with a bearer token, which is what a second, browser host
-  // required; that host is gone.
-  assert.equal(detectTransportMode({}), 'tauri');
-
   const calls: { cmd: string; args: any }[] = [];
   const tauriClient = createTransport({
     host: {
@@ -348,8 +340,6 @@ test('TauriTransport retains structured failures for connection and overwrite di
 
 test('I18nCatalog consumes unified locales/*.json with CLDR plurals and single-pass safety', () => {
   const catalog = new I18nCatalog(loadUnifiedGuiBundles());
-  assert.equal(normalizeLocale('fr-CA.UTF-8'), 'fr');
-
   catalog.setLocale('fr-CA');
   assert.equal(catalog.tn('{count} match', '{count} matches', 0), '0 résultat');
 
@@ -679,8 +669,7 @@ test('host capabilities are parsed from the Rust-owned contract, never inferred 
 
   // The shared service/frontend contract is identical across Linux, Windows,
   // and Android. Native integrations are separate and come from the host DTO.
-  assert.deepEqual(sharedFeatureSet(), [...SHARED_FEATURES]);
-  assert.equal(sharedFeatureSet().length, 15);
+  assert.equal(SHARED_FEATURES.length, 15);
   for (const caps of [linux, windows, android]) {
     assert.equal(caps.transport, 'tauri');
     assert.equal(caps.nativeIpc, true);

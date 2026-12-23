@@ -5,7 +5,6 @@ import { JSDOM } from 'jsdom';
 import {
   DEFAULT_RENDERER_THEME,
   DEFAULT_TERMINAL_FONT_SIZE,
-  TERMINAL_FONT_SIZE_STEP,
   TERMINAL_FONT_SIZE_STORAGE_KEY,
   TerminalRenderer,
   TerminalSession,
@@ -423,7 +422,6 @@ test('the session reports its initial window grid and later window resizes in or
   session.start();
   await new Promise(resolve => setTimeout(resolve, 5));
   assert.equal(DEFAULT_TERMINAL_FONT_SIZE, 11);
-  assert.equal(TERMINAL_FONT_SIZE_STEP, 1);
   assert.deepEqual([calls[0].cols, calls[0].rows, calls[0].cell_width, calls[0].cell_height], [10, 2, 9, 15]);
   container.clientWidth = 180; container.clientHeight = 72;
   dom.dom.window.dispatchEvent(new dom.dom.window.Event('resize'));

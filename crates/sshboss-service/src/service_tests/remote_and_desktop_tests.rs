@@ -229,11 +229,9 @@ async fn closing_a_tab_releases_its_x2go_bridge() {
 }
 
 #[test]
-fn desktop_kind_recognizes_supported_protocols_and_rdp_aliases() {
+fn desktop_kind_recognizes_supported_protocols() {
     use sshboss_proto::remote_desktop::RemoteDesktopKind;
-    for name in ["rdp", "rdps", "msrdp", "ms-rdp"] {
-        assert_eq!(CommanderService::parse_desktop_kind_str(Some(name)), Ok(RemoteDesktopKind::Rdp));
-    }
+    assert_eq!(CommanderService::parse_desktop_kind_str(Some("rdp")), Ok(RemoteDesktopKind::Rdp));
     assert_eq!(CommanderService::parse_desktop_kind_str(Some("x2go")), Ok(RemoteDesktopKind::X2Go));
     assert!(CommanderService::parse_desktop_kind_str(Some("unsupported")).is_err());
 }
@@ -1170,7 +1168,7 @@ async fn the_channel_carries_a_session_round_trip() {
     let completed_task = completed_task.expect("the channel's download never completed");
     let typed_task: TransferQueueItem =
         serde_json::from_value(completed_task).expect("transfer queue item wire DTO");
-    assert_eq!(typed_task.kind, "download");
+    assert_eq!(typed_task.direction, "download");
     assert_eq!(typed_task.status, "Completed");
     assert_eq!(std::fs::read(local.join("channel.txt")).unwrap(), b"carried by the channel");
 
