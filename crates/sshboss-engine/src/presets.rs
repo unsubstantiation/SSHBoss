@@ -1,9 +1,9 @@
-//! Named transfer presets (`<config_dir>/transfer-presets.ini`) and automatic
+//! Named transfer presets and automatic
 //! session/file-mask preset matching (`presets`, `savepreset`, `rmspreset`).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use sshboss_platform::write_private_file_atomic;
+use sshboss_platform::SecretVault;
 use sshboss_types::TransferMode;
 
 use crate::filemask::{FileMask, matches_wildcard_icase};
@@ -227,47 +227,26 @@ pub struct TransferPresetStore {
 }
 
 impl TransferPresetStore {
-    pub fn default_path(config_dir: &Path) -> PathBuf {
-        config_dir.join("transfer-presets.ini")
-    }
-
-    pub fn presets_path(config_dir: &Path) -> PathBuf {
-        Self::default_path(config_dir)
-    }
-
     pub fn presets(&self) -> &[TransferPreset] {
         &self.presets
     }
 
-    pub fn load_from_dir(config_dir: &Path) -> Result<Self, String> {
-        let path = Self::default_path(config_dir);
-        let text = match std::fs::read_to_string(&path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(e) => return Err(format!("Cannot read '{}': {e}", path.display())),
-        };
-        Self::parse_ini(&text, &path.display().to_string())
-    }
-
-    pub fn load_with_vault(config_dir: &Path, vault: &dyn sshboss_platform::SecretVault) -> Result<Self, String> {
-        if !vault.supports_session_material_transactions() { return Self::load_from_dir(config_dir); }
-        let path = Self::default_path(config_dir);
-        match crate::protected_file::read(&path, "transfer-presets", vault)? {
+    pub fn load(config_dir: &Path, vault: &dyn SecretVault) -> Result<Self, String> {
+        match crate::protected_file::read_store(config_dir, "transfer-presets", vault)? {
             Some(bytes) => {
                 let text = std::str::from_utf8(&bytes).map_err(|e| format!("Invalid transfer presets: {e}"))?;
-                Self::parse_ini(text, "application container")
+                Self::parse_ini(text, "the vault")
             }
             None => Ok(Self::default()),
         }
     }
 
-    pub fn save_with_vault(&self, config_dir: &Path, vault: &dyn sshboss_platform::SecretVault) -> Result<(), String> {
-        if !vault.supports_session_material_transactions() { return self.save_to_dir(config_dir); }
+    pub fn save(&self, config_dir: &Path, vault: &dyn SecretVault) -> Result<(), String> {
         let text = zeroize::Zeroizing::new(self.serialize_ini());
-        crate::protected_file::write(&Self::default_path(config_dir), "transfer-presets", vault, text.as_bytes())
+        crate::protected_file::write_store(config_dir, "transfer-presets", vault, text.as_bytes())
     }
 
-    pub fn parse_ini(text: &str, path_label: &str) -> Result<Self, String> {
+    pub fn parse_ini(text: &str, source: &str) -> Result<Self, String> {
         let mut store = Self::default();
         let mut current: Option<TransferPreset> = None;
 
@@ -284,18 +263,18 @@ impl TransferPresetStore {
                 }
                 let Some(close) = trimmed.find(']') else {
                     return Err(format!(
-                        "The preset file '{path_label}' has a section header without a closing ']': {trimmed}"
+                        "The preset list in {source} has a section header without a closing ']': {trimmed}"
                     ));
                 };
                 let name = trimmed[1..close].trim().to_string();
                 if !is_valid_preset_name(&name) {
-                    return Err(format!("The preset file '{path_label}' has an unusable section name '{name}'."));
+                    return Err(format!("The preset list in {source} has an unusable section name '{name}'."));
                 }
                 if store.presets.iter().any(|p| p.name.eq_ignore_ascii_case(&name)) {
-                    return Err(format!("The preset file '{path_label}' contains duplicate preset '{name}'."));
+                    return Err(format!("The preset list in {source} contains duplicate preset '{name}'."));
                 }
                 if !trimmed[close + 1..].trim().is_empty() {
-                    return Err(format!("The preset file '{path_label}' has trailing text after section '{name}'."));
+                    return Err(format!("The preset list in {source} has trailing text after section '{name}'."));
                 }
                 current = Some(TransferPreset {
                     name,
@@ -305,16 +284,16 @@ impl TransferPresetStore {
             }
             let Some(ref mut p) = current else {
                 return Err(format!(
-                    "The preset file '{path_label}' has a setting before any section: {trimmed}"
+                    "The preset list in {source} has a setting before any section: {trimmed}"
                 ));
             };
             let Some((k, v)) = trimmed.split_once('=') else {
                 return Err(format!(
-                    "The preset file '{path_label}' has a line that is not 'key = value': {trimmed}"
+                    "The preset list in {source} has a line that is not 'key = value': {trimmed}"
                 ));
             };
             p.parse_setting(k, v)
-                .map_err(|e| format!("The preset '{}' in '{path_label}': {e}", p.name))?;
+                .map_err(|e| format!("The preset '{}' in {source}: {e}", p.name))?;
         }
         if let Some(prev) = current {
             if !prev.name.is_empty() {
@@ -393,11 +372,6 @@ impl TransferPresetStore {
         out
     }
 
-    pub fn save_to_dir(&self, config_dir: &Path) -> Result<(), String> {
-        let path = Self::default_path(config_dir);
-        write_private_file_atomic(&path, self.serialize_ini().as_bytes()).map_err(|e| e.to_string())
-    }
-
     pub fn find(&self, name: &str) -> Option<&TransferPreset> {
         self.presets
             .iter()
@@ -469,17 +443,6 @@ impl TransferPresetStore {
                 .map(|m| m.accepts_name(file_name, false)).unwrap_or(false)
         }).or_else(|| self.presets.iter().filter(session_matches)
             .find(|p| p.has_session_rule() && !p.has_mask_rule()))
-    }
-
-    pub fn match_mask(&self, file_name: &str) -> Option<&TransferPreset> {
-        self.presets.iter().find(|p| {
-            if !p.has_mask_rule() {
-                return false;
-            }
-            FileMask::parse(&p.mask)
-                .map(|m| m.accepts_name(file_name, false))
-                .unwrap_or(false)
-        })
     }
 }
 
@@ -607,6 +570,6 @@ mod tests {
         let ini = store.serialize_ini();
         let parsed = TransferPresetStore::parse_ini(&ini, "mem").unwrap();
         assert!(parsed.match_session("app.example.com:2222", "alice", "/", "/tmp").is_some());
-        assert!(parsed.match_mask("server.log").is_some());
+        assert!(parsed.match_transfer("app.example.com:2222", "alice", "/", "/tmp", "server.log").is_some());
     }
 }

@@ -13,33 +13,20 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
-use sshboss_engine::script::{BatchMode, ScriptInterpreter, ScriptRunConfig};
+use sshboss_engine::script::ScriptInterpreter;
 use sshboss_engine::transfer::{download_single_file, TransferFlags};
 use sshboss_engine::url_and_raw::ParsedSiteSpec;
-use sshboss_engine::xml_log::SessionLogger;
 use sshboss_proto::scp::ScpSession;
 use sshboss_proto::ssh::SshConnectConfig;
 use sshboss_proto::{ProgressCallback, RemoteSession};
 use sshboss_test_support::{
+    UnlockedVault,
     generate_ed25519_ssh_key, start_mock_ssh_server_with, MemFs, MemNode,
 };
-use sshboss_types::ProtocolScheme;
 use zeroize::Zeroizing;
 
-fn test_config(config_dir: &Path) -> ScriptRunConfig {
-    ScriptRunConfig {
-        config_dir: config_dir.to_path_buf(),
-        batch_mode: BatchMode::Abort,
-        confirm: false,
-        echo: false,
-        log_level: 0,
-        ..ScriptRunConfig::default()
-    }
-}
-
-fn in_memory_logger() -> SessionLogger {
-    SessionLogger::open(None, 0, false, None, None, false, "sshboss-test").expect("a logger opens")
-}
+mod console;
+use console::{in_memory_logger, run_line, test_config};
 
 /// Connects to a fresh mock SSH server and returns the SCP session, the
 /// server's filesystem and the fingerprint the client must pin.
@@ -95,53 +82,6 @@ fn adopt(interp: &mut ScriptInterpreter, scp: Arc<ScpSession>, local_dir: &Path)
     );
 }
 
-/// Splits a line on unquoted semicolons, matching how `-command=...`
-/// separates commands.
-fn split_semicolons(line: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut in_single = false;
-    let mut in_double = false;
-    for ch in line.chars() {
-        match ch {
-            '\'' if !in_double => {
-                in_single = !in_single;
-                cur.push(ch);
-            }
-            '"' if !in_single => {
-                in_double = !in_double;
-                cur.push(ch);
-            }
-            ';' if !in_single && !in_double => out.push(std::mem::take(&mut cur)),
-            _ => cur.push(ch),
-        }
-    }
-    out.push(cur);
-    out
-}
-
-/// Runs one line (which may hold several `;`-separated commands) and returns
-/// (every command succeeded, the text the commands printed).
-async fn run_line(interp: &mut ScriptInterpreter, line: &str) -> (bool, String) {
-    let seen = interp.capture_console();
-    let mut ok = true;
-    'outer: for part in split_semicolons(line) {
-        let part = part.trim();
-        if part.is_empty() || part.starts_with('#') {
-            continue;
-        }
-        if !interp.execute_line(part).await {
-            ok = false;
-            break 'outer;
-        }
-        if interp.should_exit() {
-            break 'outer;
-        }
-    }
-    let (stdout, stderr) = ScriptInterpreter::collected_console(&seen);
-    (ok, format!("{stdout}{stderr}"))
-}
-
 /// The bytes the server holds at `path`, or `None` when it holds nothing.
 async fn server_bytes(fs: &Arc<tokio::sync::Mutex<MemFs>>, path: &str) -> Option<Vec<u8>> {
     let guard = fs.lock().await;
@@ -172,7 +112,7 @@ async fn test_download_and_upload_carry_the_bytes_intact() {
     let payload: Vec<u8> = (0..200 * 1024).map(|i| (i % 251) as u8).collect();
     seed_file(&fs, "/home/tester/payload.bin", &payload).await;
 
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
     adopt(&mut interp, Arc::clone(&scp), tmp.path());
 
     let (ok, out) = run_line(&mut interp, "get /home/tester/payload.bin payload.bin").await;
@@ -223,7 +163,7 @@ async fn test_recursive_transfer_and_server_side_copy() {
     std::fs::write(tree.join("top.txt"), b"top level\n").expect("top file");
     std::fs::write(tree.join("nested/inner.txt"), b"inner level\n").expect("inner file");
 
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
     adopt(&mut interp, Arc::clone(&scp), tmp.path());
 
     let (ok, out) = run_line(
@@ -272,7 +212,7 @@ async fn test_a_partial_transfer_is_neither_resumed_nor_left_behind() {
     std::fs::write(tmp.path().join("big.bin"), b"a partial file").expect("the partial file");
     let before = std::fs::read(tmp.path().join("big.bin")).expect("read the partial file");
 
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
     adopt(&mut interp, Arc::clone(&scp), tmp.path());
 
     let (ok, out) = run_line(&mut interp, "get -resume /home/tester/big.bin big.bin").await;
@@ -350,7 +290,7 @@ async fn test_an_ascii_transfer_converts_the_line_endings() {
     let (scp, fs, _fp, _port) = connect_scp(0x69, 0x6a).await;
     seed_file(&fs, "/home/tester/text.txt", b"first\r\nsecond\r\n").await;
 
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
     adopt(&mut interp, Arc::clone(&scp), tmp.path());
 
     let (ok, out) = run_line(
@@ -469,7 +409,7 @@ async fn test_listing_and_stat_come_from_the_server_shell() {
         },
     );
 
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
     adopt(&mut interp, Arc::clone(&scp), tmp.path());
 
     let (ok, out) = run_line(&mut interp, "ls -l /home/tester").await;
@@ -545,7 +485,7 @@ async fn test_cd_reports_the_directory_the_server_changed_into() {
         },
     );
 
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
     adopt(&mut interp, Arc::clone(&scp), tmp.path());
 
     let (ok, out) = run_line(&mut interp, "cd /home/other").await;
@@ -576,20 +516,12 @@ async fn test_open_resolves_the_home_directory_and_the_initial_path() {
         },
     );
 
-    let mut spec = ParsedSiteSpec::default();
-    spec.session.protocol = ProtocolScheme::Scp;
-    spec.session.host = "127.0.0.1".to_string();
-    spec.session.port = port;
-    spec.session.username = "tester".to_string();
-    spec.session.password = Some("correct-horse-battery".to_string());
-    spec.session.hostkey = fingerprint;
+    let site = format!("scp://tester:correct-horse-battery@127.0.0.1:{port}");
 
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
     // Without an initial path the session starts in the home directory.
-    interp
-        .connect_initial_site(spec.clone())
-        .await
-        .expect("the session opens");
+    let (ok, out) = run_line(&mut interp, &format!("open {site} -hostkey={fingerprint}")).await;
+    assert!(ok, "the session opens: {out}");
     let (ok, out) = run_line(&mut interp, "pwd").await;
     assert!(ok, "the working directory is reported: {out}");
     assert!(
@@ -598,13 +530,9 @@ async fn test_open_resolves_the_home_directory_and_the_initial_path() {
     );
 
     // With an initial path it starts there.
-    let mut spec = spec;
-    spec.session.initial_dir = "/home/tester/deep".to_string();
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
-    interp
-        .connect_initial_site(spec)
-        .await
-        .expect("the session opens at the initial path");
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
+    let (ok, out) = run_line(&mut interp, &format!("open {site}/home/tester/deep -hostkey={fingerprint}")).await;
+    assert!(ok, "the session opens at the initial path: {out}");
     let (ok, out) = run_line(&mut interp, "pwd").await;
     assert!(ok, "the working directory is reported: {out}");
     assert!(
@@ -626,18 +554,9 @@ async fn test_a_session_to_an_endpoint_that_is_not_there_is_refused() {
     let port = listener.local_addr().expect("the address").port();
     drop(listener);
 
-    let mut spec = ParsedSiteSpec::default();
-    spec.session.protocol = ProtocolScheme::Scp;
-    spec.session.host = "127.0.0.1".to_string();
-    spec.session.port = port;
-    spec.session.username = "tester".to_string();
-    spec.session.password = Some("correct-horse-battery".to_string());
-
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
-    let err = interp
-        .connect_initial_site(spec)
-        .await
-        .expect_err("the session is refused");
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
+    let (ok, err) = run_line(&mut interp, &format!("open scp://tester:correct-horse-battery@127.0.0.1:{port}")).await;
+    assert!(!ok, "the session is refused");
     assert!(
         err.contains("127.0.0.1") || err.contains("Cannot open session"),
         "the refusal names the endpoint: {err}"
@@ -653,7 +572,7 @@ async fn test_directory_and_permission_operations_reach_the_server() {
     seed_file(&fs, "/home/tester/doomed.txt", b"doomed\n").await;
     seed_file(&fs, "/home/tester/moved.txt", b"moved\n").await;
 
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
     adopt(&mut interp, Arc::clone(&scp), tmp.path());
 
     let (ok, out) = run_line(&mut interp, "mkdir /home/tester/made").await;
@@ -714,7 +633,7 @@ async fn test_symlink_times_and_upload_permissions_are_set_on_the_server() {
     let (scp, fs, _fp, _port) = connect_scp(0x77, 0x78).await;
     seed_file(&fs, "/home/tester/target.txt", b"target\n").await;
 
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
     adopt(&mut interp, Arc::clone(&scp), tmp.path());
 
     let (ok, out) = run_line(
@@ -764,7 +683,7 @@ async fn test_a_remote_command_runs_on_the_server_and_a_checksum_is_computed() {
     let (scp, fs, _fp, _port) = connect_scp(0x79, 0x7a).await;
     seed_file(&fs, "/home/tester/hashed.txt", b"hash me\n").await;
 
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
     adopt(&mut interp, Arc::clone(&scp), tmp.path());
 
     let (ok, out) = run_line(&mut interp, "call sha256sum /home/tester/hashed.txt").await;
@@ -810,7 +729,7 @@ async fn test_an_operation_the_server_refuses_says_what_the_server_said() {
         },
     );
 
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
     adopt(&mut interp, Arc::clone(&scp), tmp.path());
 
     let (ok, out) = run_line(&mut interp, "rmdir /home/tester/busy").await;
@@ -852,7 +771,7 @@ async fn test_rmdir_resolves_relative_directory_after_cd() {
         },
     );
 
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
     adopt(&mut interp, Arc::clone(&scp), tmp.path());
 
     let (ok, out) = run_line(&mut interp, "cd /home/tester ; rmdir relative").await;
@@ -883,7 +802,7 @@ async fn test_a_server_without_full_time_ls_is_asked_in_the_plainer_way() {
         guard.disable_env = true;
     }
 
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
     adopt(&mut interp, Arc::clone(&scp), tmp.path());
 
     let (ok, out) = run_line(&mut interp, "ls -l /home/tester").await;
@@ -913,7 +832,7 @@ async fn test_a_server_without_cp_is_answered_by_streaming_through_the_client() 
     seed_file(&fs, "/home/tester/source.txt", b"streamed through\n").await;
     fs.lock().await.disable_shell_cp = true;
 
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
     adopt(&mut interp, Arc::clone(&scp), tmp.path());
 
     let (ok, out) = run_line(

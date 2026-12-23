@@ -70,7 +70,6 @@ export interface TransferPresetRecord {
   name?: string;
   description?: string;
   transfer?: string | null;
-  filemask?: string | null;
   mask?: string | null;
   speed?: number | null;
   resumesupport?: string | number | null;
@@ -105,7 +104,6 @@ export interface RemoteTransferTarget {
 export interface CleanupLocation {
   id: string;
   label?: string;
-  caption?: string;
   bytes?: number;
   path: string;
   exists?: boolean;
@@ -217,17 +215,6 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
     });
   }
 
-  function presetOverrides(prefs: StoredPreferencesShape): string[] {
-    if (Array.isArray(prefs.preset_overrides)) return prefs.preset_overrides.slice();
-    const result: string[] = [];
-    if (prefs.transfer && prefs.transfer !== 'binary') result.push('transfer');
-    if (prefs.speed) result.push('speed');
-    if (prefs.preserve_time === false) result.push('preserve_time');
-    if (prefs.newer_only) result.push('newer_only');
-    if (prefs.no_permissions) result.push('no_permissions');
-    return result;
-  }
-
   function mergedPresetOverrides(existing?: string[]): string[] {
     return Array.from(new Set([...(existing || []), ...pendingPresetOverrides]))
       .filter(field => !pendingPresetInherits.has(field));
@@ -237,7 +224,7 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
     const rs = String(prefs.resumesupport || '');
     return {
       preset: prefs.preset || '',
-      presetOverrides: presetOverrides(prefs),
+      presetOverrides: (prefs.preset_overrides || []).slice(),
       transfer: prefs.transfer || '',
       filemask: prefs.filemask || '',
       speed: prefs.speed || 0,
@@ -510,10 +497,7 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
     if (preset.transfer !== undefined && preset.transfer !== null && $('transferMode')) {
       $('transferMode')!.value = preset.transfer || '';
     }
-    const maskValue = (preset.filemask !== undefined && preset.filemask !== null)
-      ? preset.filemask
-      : (preset.mask || '');
-    if ($('transferMask')) $('transferMask')!.value = maskValue || '';
+    if ($('transferMask')) $('transferMask')!.value = preset.mask || '';
     if (preset.speed !== undefined && preset.speed !== null && $('transferSpeed')) {
       $('transferSpeed')!.value = String(preset.speed || 0);
     }
@@ -559,7 +543,6 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
     const payload = {
       name,
       transfer: $('transferMode')!.value || '',
-      filemask: maskText,
       mask: maskText,
       speed: parseInt($('transferSpeed')!.value, 10) || 0,
       resumesupport: support === 'size' ? String(resumeSize) : support,
@@ -731,7 +714,7 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
   }
 
   function fillPreferencesForm(prefs: StoredPreferencesShape): void {
-    $('prefTransfer')!.value = presetOverrides(prefs).includes('transfer') ? (prefs.transfer || 'binary') : '';
+    $('prefTransfer')!.value = (prefs.preset_overrides || []).includes('transfer') ? (prefs.transfer || 'binary') : '';
     $('prefFilemask')!.value = prefs.filemask || '';
     $('prefSpeed')!.value = String(prefs.speed || 0);
     if ($('prefResumeSupport') && $('prefResumeSize')) {
@@ -761,7 +744,7 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
       resumesupport = sup === 'size' ? String(sz) : sup;
     }
     return Object.assign({}, curPrefs() || {}, {
-      preset_overrides: mergedPresetOverrides(presetOverrides(curPrefs() || {})),
+      preset_overrides: mergedPresetOverrides(curPrefs()?.preset_overrides),
       transfer: $('prefTransfer')!.value || 'binary',
       filemask: $('prefFilemask')!.value.trim(),
       speed: parseInt($('prefSpeed')!.value, 10) || 0,
@@ -996,7 +979,7 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
       box.checked = !!location.exists;
       box.disabled = !location.exists;
       const text = d.createElement('span');
-      const caption = location.label || location.caption || location.id;
+      const caption = location.label || location.id;
       const size = typeof location.bytes === 'number' && location.bytes > 0
         ? ' (' + formatBytes(location.bytes) + ')'
         : '';

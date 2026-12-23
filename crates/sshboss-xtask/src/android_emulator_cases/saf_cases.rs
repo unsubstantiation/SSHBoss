@@ -75,7 +75,7 @@ pub fn verifyAndroidGrantedSafEditing(
         cdp,
         "POST",
         "/api/tabs/local",
-        json!({ "local_dir": tree, "remote_dir": root }),
+        json!({ "local_dir": tree, "other_local_dir": root }),
     )?;
     let tab = local_tab["tab"]["id"]
         .as_i64()
@@ -230,7 +230,7 @@ pub fn verifyAndroidSafEditorBoundary(
         cdp,
         "POST",
         "/api/tabs/local",
-        json!({ "local_dir": subdir, "remote_dir": root }),
+        json!({ "local_dir": subdir, "other_local_dir": root }),
     )?;
     let nested_tab = nested["tab"]["id"]
         .as_i64()
@@ -268,7 +268,7 @@ pub fn verifyAndroidSafEditorBoundary(
         cdp,
         "POST",
         "/api/tabs/local",
-        json!({ "local_dir": document_dir, "remote_dir": root }),
+        json!({ "local_dir": document_dir, "other_local_dir": root }),
     )?["tab"]["id"]
         .as_i64()
         .ok_or_else(|| "missing literal document tab id".to_string())?;
@@ -817,7 +817,7 @@ pub fn verifyAndroidGrantedSafDocumentCap(
         cdp,
         "POST",
         "/api/tabs/local",
-        json!({ "local_dir": dir, "remote_dir": root }),
+        json!({ "local_dir": dir, "other_local_dir": root }),
     )?["tab"]["id"]
         .as_i64()
         .ok_or_else(|| "missing cap-fixture local tab id".to_string())?;
@@ -907,7 +907,7 @@ pub fn verifyAndroidGrantedSafDocumentCap(
         cdp,
         "POST",
         "/api/tabs/local",
-        json!({ "local_dir": tree, "remote_dir": root }),
+        json!({ "local_dir": tree, "other_local_dir": root }),
     )?["tab"]["id"]
         .as_i64()
         .ok_or_else(|| "missing root SAF tab".to_string())?;
@@ -1029,7 +1029,7 @@ pub fn verifyAndroidGrantedSafDocumentCap(
         cdp,
         "POST",
         "/api/tabs/local",
-        json!({ "local_dir": root, "remote_dir": dir }),
+        json!({ "local_dir": root, "other_local_dir": dir }),
     )?["tab"]["id"]
         .as_i64()
         .ok_or_else(|| "missing root tab".to_string())?;
@@ -1073,7 +1073,7 @@ pub fn verifyAndroidGrantedSafTreeTransfers(
         cdp,
         "POST",
         "/api/tabs/local",
-        json!({ "local_dir": up, "remote_dir": root }),
+        json!({ "local_dir": up, "other_local_dir": root }),
     )?["tab"]["id"]
         .as_i64()
         .ok_or_else(|| "missing up_tab".to_string())?;
@@ -1087,7 +1087,7 @@ pub fn verifyAndroidGrantedSafTreeTransfers(
         cdp,
         "POST",
         "/api/tabs/local",
-        json!({ "local_dir": format!("{up}/document/nested"), "remote_dir": root }),
+        json!({ "local_dir": format!("{up}/document/nested"), "other_local_dir": root }),
     )?["tab"]["id"]
         .as_i64()
         .ok_or_else(|| "missing child tab".to_string())?;
@@ -1186,7 +1186,7 @@ pub fn verifyAndroidGrantedSafTreeTransfers(
         "/api/tabs/local",
         json!({
             "local_dir": format!("{tree}/document/transfer-tree-down/document/nested"),
-            "remote_dir": root,
+            "other_local_dir": root,
         }),
     )?["tab"]["id"]
         .as_i64()
@@ -1215,7 +1215,7 @@ pub fn verifyAndroidGrantedSafTreeTransfers(
         cdp,
         "POST",
         "/api/tabs/local",
-        json!({ "local_dir": merge_dir, "remote_dir": root }),
+        json!({ "local_dir": merge_dir, "other_local_dir": root }),
     )?["tab"]["id"]
         .as_i64()
         .ok_or_else(|| "missing merge_tab".to_string())?;
@@ -1364,7 +1364,7 @@ pub fn verifyAndroidGrantedSafTreeTransfers(
         cdp,
         "POST",
         "/api/tabs/local",
-        json!({ "local_dir": merge_up_dir, "remote_dir": root }),
+        json!({ "local_dir": merge_up_dir, "other_local_dir": root }),
     )?["tab"]["id"]
         .as_i64()
         .ok_or_else(|| "missing merge_up_tab".to_string())?;
@@ -1504,7 +1504,7 @@ pub fn verifyAndroidGrantedSafLocalCopyMove(
         cdp,
         "POST",
         "/api/tabs/local",
-        json!({ "local_dir": root, "remote_dir": tree }),
+        json!({ "local_dir": root, "other_local_dir": tree }),
     )?["tab"]["id"]
         .as_i64()
         .ok_or_else(|| "missing root_tab".to_string())?;
@@ -1519,7 +1519,7 @@ pub fn verifyAndroidGrantedSafLocalCopyMove(
         cdp,
         "POST",
         "/api/tabs/local",
-        json!({ "local_dir": plain, "remote_dir": tree }),
+        json!({ "local_dir": plain, "other_local_dir": tree }),
     )?["tab"]["id"]
         .as_i64()
         .ok_or_else(|| "missing plain_tab".to_string())?;
@@ -1660,7 +1660,7 @@ pub fn verifyAndroidGrantedSafLocalCopyMove(
         cdp,
         "POST",
         "/api/tabs/local",
-        json!({ "local_dir": format!("{plain}/editor-boundary"), "remote_dir": tree }),
+        json!({ "local_dir": format!("{plain}/editor-boundary"), "other_local_dir": tree }),
     )?["tab"]["id"]
         .as_i64()
         .ok_or_else(|| "missing nested copy tab".to_string())?;
@@ -1697,7 +1697,7 @@ pub fn verifyAndroidGrantedSafNestedSync(
         cdp,
         "POST",
         "/api/tabs/local",
-        json!({ "local_dir": local_dir, "remote_dir": root }),
+        json!({ "local_dir": local_dir, "other_local_dir": root }),
     )?["tab"]["id"]
         .as_i64()
         .ok_or_else(|| "missing nested-sync local tab".to_string())?;
@@ -1711,7 +1711,7 @@ pub fn verifyAndroidGrantedSafNestedSync(
         cdp,
         "POST",
         "/api/tabs/local",
-        json!({ "local_dir": format!("{local_dir}/document/from-provider"), "remote_dir": root }),
+        json!({ "local_dir": format!("{local_dir}/document/from-provider"), "other_local_dir": root }),
     )?["tab"]["id"]
         .as_i64()
         .ok_or_else(|| "missing local_child tab".to_string())?;
@@ -1727,7 +1727,7 @@ pub fn verifyAndroidGrantedSafNestedSync(
         "/api/tabs/local",
         json!({
             "local_dir": format!("{local_dir}/document/from-provider/document/nested"),
-            "remote_dir": root,
+            "other_local_dir": root,
         }),
     )?["tab"]["id"]
         .as_i64()
@@ -1782,7 +1782,7 @@ pub fn verifyAndroidGrantedSafNestedSync(
         "/api/tabs/local",
         json!({
             "local_dir": format!("{local_dir}/document/from-server/document/nested"),
-            "remote_dir": root,
+            "other_local_dir": root,
         }),
     )?["tab"]["id"]
         .as_i64()
@@ -2079,7 +2079,7 @@ pub fn verifyAndroidGrantedSafSync(
         cdp,
         "POST",
         "/api/tabs/local",
-        json!({ "local_dir": local_dir, "remote_dir": root }),
+        json!({ "local_dir": local_dir, "other_local_dir": root }),
     )?["tab"]["id"]
         .as_i64()
         .ok_or_else(|| "missing sync_tab".to_string())?;

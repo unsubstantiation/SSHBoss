@@ -22,7 +22,7 @@ async fn live_sftp_queued_delete_survives_a_server_dropping_mid_delete() {
     })
     .await;
     let port = _server.port();
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     let open = svc.dispatch_async(request("/api/tabs/open", json!({"name": "drop", "session": {"protocol": "sftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "initial_dir": "/"}}))).await;
     assert_eq!(open.status, 409, "{}", open.payload);
@@ -90,7 +90,7 @@ async fn live_ftp_queued_delete_survives_a_server_dropping_mid_delete() {
     })
     .await;
     let port = _server.port();
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     let local = tmp.join("local");
     std::fs::create_dir_all(&local).unwrap();
@@ -150,7 +150,7 @@ async fn live_webdav_queued_delete_retries_on_the_same_session() {
     })
     .await;
     let port = _server.port();
-    let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "dav", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(open.status, 200, "{}", open.payload);
@@ -208,7 +208,7 @@ async fn live_s3_queued_delete_retries_on_the_same_session() {
     .await;
     let port = _server.port();
     let ca_file = _server.write_ca_cert(tmp.path());
-    let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": ca_file, "local_dir": local.to_string_lossy(), "initial_dir": "/photos"}}))).await;
     assert_eq!(open.status, 200, "{}", open.payload);
@@ -287,7 +287,7 @@ fn a_synchronize_acknowledgement_follows_the_guards_scheme_list() {
 #[tokio::test]
 async fn a_gui_synchronize_over_sftp_is_acknowledged_once_then_publishes_through_the_guard() {
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     let local = tmp.path().join("local");
     std::fs::create_dir(&local).unwrap();
     std::fs::write(local.join("new.txt"), b"new").unwrap();
@@ -342,7 +342,7 @@ async fn a_gui_synchronize_over_sftp_is_acknowledged_once_then_publishes_through
 #[tokio::test]
 async fn search_and_sync_refuse_unsafe_server_entries_and_bound_remote_reads() {
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     let session = Arc::new(MockSession::new());
     let id = insert_remote_tab(&svc, session.clone(), &tmp.path().to_string_lossy());
     session.add_file("/normal.txt", b"hello world");
@@ -379,7 +379,7 @@ async fn sync_preview_refuses_windows_case_aliases_before_deletion() {
     let local = tmp.path().join("local");
     std::fs::create_dir_all(&local).unwrap();
     std::fs::write(local.join("Case.txt"), b"keep").unwrap();
-    let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     let session = Arc::new(MockSession::new());
     session.add_file("/case.txt", b"remote");
     let id = insert_remote_tab(&svc, session.clone(), &local.to_string_lossy());
@@ -395,7 +395,7 @@ async fn sync_preview_refuses_windows_case_aliases_before_deletion() {
 #[tokio::test]
 async fn remote_search_charges_failed_oversized_reads_to_total_budget() {
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     let session = Arc::new(MockSession::new());
     let id = insert_remote_tab(&svc, session.clone(), &tmp.path().to_string_lossy());
     let oversized = vec![b'x'; ops::MAX_SEARCH_FILE_BYTES as usize + 1];
@@ -417,7 +417,7 @@ async fn remote_search_charges_failed_oversized_reads_to_total_budget() {
 #[tokio::test]
 async fn remote_delete_reports_partial_failures_and_rejects_unsafe_listing_names() {
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     let session = Arc::new(MockSession::new());
     let id = insert_remote_tab(&svc, Arc::clone(&session), "/");
     session.add_dir("/tree");
@@ -467,7 +467,7 @@ async fn remote_delete_reports_partial_failures_and_rejects_unsafe_listing_names
 #[tokio::test]
 async fn a_queued_tree_delete_reports_where_it_stopped_and_the_retry_finishes_it() {
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     let session = Arc::new(MockSession::new());
     let id = insert_remote_tab(&svc, Arc::clone(&session), "/");
     session.add_dir("/tree");
@@ -523,7 +523,7 @@ async fn saf_session_upload_stages_through_temp_files() {
     bridge.add_dir(&format!("{SAF_GRANTED_DIR}/document/tree"));
     bridge.add_file(&format!("{SAF_GRANTED_DIR}/document/tree/document/nested.txt"), b"nested upload");
     let fs = NativeLocalFs::with_saf(bridge.clone());
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(fs));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(fs));
     let session = Arc::new(MockSession::new());
     let id = insert_remote_tab(&svc, session.clone(), SAF_GRANTED_DIR);
     let stages_before = saf_stage_names();
@@ -563,7 +563,7 @@ async fn saf_session_download_stages_through_temp_files() {
     let _ = std::fs::remove_dir_all(&tmp);
     let bridge = Arc::new(MockBridge::with_file("seed.txt", b"seed"));
     let fs = NativeLocalFs::with_saf(bridge.clone());
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(fs));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(fs));
     let session = Arc::new(MockSession::new());
     session.add_file("/down.txt", b"download bytes");
     session.add_dir("/tree");
@@ -637,7 +637,7 @@ async fn saf_session_append_downloads_in_binary_and_ascii_uploads_from_saf_and_e
     let _leak_lock = SAF_STAGE_LEAK_LOCK.lock().expect("saf stage lock");
     let tmp = tempfile::tempdir().unwrap();
     let bridge = Arc::new(MockBridge::with_file("log.txt", b"seed"));
-    let svc = CommanderService::new(
+    let svc = unlocked_service(
         tmp.path().join("config"),
         Arc::new(NativeLocalFs::with_saf(bridge.clone())),
     );
@@ -786,7 +786,7 @@ async fn saf_session_append_downloads_in_binary_and_ascii_uploads_from_saf_and_e
         fn delete_uri(&self, _u: &str) -> Result<(), PlatformError> { Ok(()) }
         fn rename_uri(&self, _u: &str, _n: &str) -> Result<String, PlatformError> { Ok(String::new()) }
     }
-    let non_chunked_svc = CommanderService::new(
+    let non_chunked_svc = unlocked_service(
         tmp.path().join("config-non-chunked"),
         Arc::new(NativeLocalFs::with_saf(Arc::new(NonChunkedServiceSaf))),
     );
@@ -841,7 +841,7 @@ async fn saf_session_append_downloads_in_binary_and_ascii_uploads_from_saf_and_e
 async fn saf_remote_moves_to_granted_folder_refuse_without_deleting_source() {
     let tmp = tempfile::tempdir().unwrap();
     let bridge = Arc::new(MockBridge::with_file("seed.txt", b"seed"));
-    let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::with_saf(bridge.clone())));
+    let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::with_saf(bridge.clone())));
     let session = Arc::new(MockSession::new());
     session.add_file("/gone.txt", b"source retained");
     let tab = insert_remote_tab(&svc, session.clone(), SAF_GRANTED_DIR);
@@ -874,11 +874,11 @@ async fn saf_search_and_sync_reject_provider_path_components() {
     let bridge = Arc::new(MockBridge::with_file("safe.txt", b"safe"));
     *bridge.listing_injection.lock().unwrap() = Some("../outside.filepart".to_string());
     let fs = Arc::new(NativeLocalFs::with_saf(bridge.clone()));
-    let search = ops::search_saf_bounded_with_encoding(fs.as_ref(), SAF_GRANTED_DIR, &FileMask::default(), None, false, None, 500).unwrap();
+    let search = ops::search_saf_bounded(fs.as_ref(), SAF_GRANTED_DIR, &FileMask::default(), None, false, None, 500).unwrap();
     assert_eq!(search.skipped, 1);
     assert_eq!(search.matches.len(), 1);
     assert_eq!(search.matches[0]["name"], "safe.txt");
-    let svc = CommanderService::new(tmp.path().join("config"), fs);
+    let svc = unlocked_service(tmp.path().join("config"), fs);
     let session = Arc::new(MockSession::new());
     let id = insert_remote_tab(&svc, session, SAF_GRANTED_DIR);
     let preview = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/sync/preview".into(), body: json!({
@@ -899,7 +899,7 @@ fn saf_search_charges_underreported_oversized_documents() {
         bridge.reported_sizes.lock().unwrap().insert(uri, 1);
     }
     let fs = NativeLocalFs::with_saf(bridge);
-    let stats = ops::search_saf_bounded_with_encoding(&fs, SAF_GRANTED_DIR, &FileMask::default(), Some("needle"), false, None, 500).unwrap();
+    let stats = ops::search_saf_bounded(&fs, SAF_GRANTED_DIR, &FileMask::default(), Some("needle"), false, None, 500).unwrap();
     assert_eq!(stats.scanned, 8);
     assert_eq!(stats.skipped, 8);
     assert_eq!(stats.bytes_scanned, ops::MAX_SEARCH_TOTAL_BYTES);
@@ -921,7 +921,7 @@ async fn saf_sync_preview_and_run_moves_bytes_both_ways() {
     bridge.add_file(&MockBridge::doc_uri("same.txt"), b"same");
     bridge.add_file(&MockBridge::doc_uri("extra.txt"), b"deleted on remote");
     let fs = NativeLocalFs::with_saf(bridge.clone());
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(fs));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(fs));
     let session = Arc::new(MockSession::new());
     session.add_file("/down.txt", b"download me");
     session.add_file("/same.txt", b"same");
@@ -957,7 +957,7 @@ async fn monitor_routes_validate_selection_and_never_expose_site_secrets() {
     let _ = std::fs::remove_dir_all(&tmp);
     let config = tmp.join("config");
     std::fs::create_dir_all(&config).unwrap();
-    let svc = CommanderService::new(config.clone(), Arc::new(NativeLocalFs::new()));
+    let svc = container_service(config.clone(), Arc::new(NativeLocalFs::new()));
     let mut store = SessionStore::new();
     let mut site = StoredSite::new("worker", sshboss_types::ProtocolScheme::Sftp, "worker.example");
     site.username = "alice".into();
@@ -1056,17 +1056,16 @@ async fn sync_does_not_delete_targets_changed_since_planning() {
 }
 
 #[tokio::test]
-async fn corrupt_legacy_monitor_settings_cannot_be_silently_replaced() {
+async fn corrupt_monitor_settings_cannot_be_silently_replaced() {
     let config = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(config.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let svc = container_service(config.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
-    let path = config.path().join("monitor.json");
-    std::fs::write(&path, b"{broken").unwrap();
+    svc.secret_vault.write_protected(config.path(), "monitor", b"{broken").unwrap();
     let get = svc.dispatch_async(ApiEnvelope { method: "GET".into(), path: "/api/monitor/settings".into(), body: json!({}) }).await;
     assert_eq!(get.status, 500);
     let post = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/monitor/settings".into(), body: serde_json::to_value(sshboss_types::MonitorSettingsDocument::default()).unwrap() }).await;
     assert_eq!(post.status, 500);
-    assert_eq!(std::fs::read(path).unwrap(), b"{broken");
+    assert_eq!(svc.secret_vault.read_protected(config.path(), "monitor").unwrap().unwrap().as_slice(), b"{broken");
 }
 
 #[tokio::test]

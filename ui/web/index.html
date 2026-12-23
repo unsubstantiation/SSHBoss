@@ -696,7 +696,7 @@
         <button type="button" class="modal-close" data-close-modal="importSessionsModal" aria-label="Close">&#10005;</button>
       </div>
       <div class="modal-body">
-        <div class="hint">Sites are read from an OpenSSH client configuration, FileZilla sitemanager.xml, INI session export, PuTTY sessions, or an rclone.conf file. Passwords are encrypted with sessions.key when they are stored.</div>
+        <div class="hint">Sites are read from an OpenSSH client configuration, FileZilla sitemanager.xml, INI session export, PuTTY sessions, or an rclone.conf file. Passwords are stored encrypted in the vault.</div>
         <div class="dialog-section">
           <div class="form-grid-2">
             <div class="field-stack"><label for="importSource">Source:</label>
@@ -1162,9 +1162,7 @@
               <label class="checkbox-row"><input type="checkbox" data-backup-category="workspaces" checked><span>Workspaces</span></label>
               <label class="checkbox-row"><input type="checkbox" data-backup-category="bookmarks" checked><span>Bookmarks</span></label>
               <label class="checkbox-row"><input type="checkbox" data-backup-category="custom_commands" checked><span>Custom commands</span></label>
-              <label class="checkbox-row"><input type="checkbox" data-backup-category="explorer_commands" checked><span>Explorer commands</span></label>
               <label class="checkbox-row"><input type="checkbox" data-backup-category="monitor" checked><span>Monitor settings</span></label>
-              <label class="checkbox-row"><input type="checkbox" data-backup-category="accounts" checked><span>Accounts</span></label>
             </div>
             <div class="field-stack"><label for="fullBackupPassword">Backup password (export or restore):</label><input type="password" id="fullBackupPassword" class="input-field" autocomplete="new-password"></div>
             <div class="field-stack"><label for="fullBackupConfirm">Confirm password (export):</label><input type="password" id="fullBackupConfirm" class="input-field" autocomplete="new-password"></div>

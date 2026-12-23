@@ -42,24 +42,7 @@ pub fn build_stamp_from_epoch(seconds: i64) -> Result<String, String> {
             "SOURCE_DATE_EPOCH must be a positive whole number of seconds, got: {seconds}"
         ));
     }
-    let akst_secs = seconds - 9 * 3600;
-    let days = akst_secs.div_euclid(86_400);
-    let sec_of_day = akst_secs.rem_euclid(86_400);
-    let hour = sec_of_day / 3600;
-
-    // Civil date from days since 1970-01-01 (Howard Hinnant's proleptic Gregorian algorithm).
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = (yoe as i64) + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if month <= 2 { y + 1 } else { y };
-
-    Ok(format!("{:02}-{month:02}-{day:02}-{hour:02}", year.rem_euclid(100)))
+    Ok(sshboss_types::date::build_stamp(seconds))
 }
 
 pub fn resolve_build_stamp(configured: Option<&str>) -> Result<String, String> {

@@ -19,14 +19,14 @@ Three rules apply everywhere:
 
 ## Vault
 
-The vault password is never stored. It unlocks a random 256-bit master key, held
+The vault password is never stored. The vault's key is derived from it and held
 in memory only until you lock the vault or exit. There is no idle auto-lock. See
 [vault and backup](vault-and-backup.md) for formats and recovery.
 
 | Risk | What limits it | What remains |
 | --- | --- | --- |
-| Stolen vault or backup | Argon2id (64 MiB, 3 passes) and AES-256-GCM. On Android the `AndroidKeyStore` also wraps the vault key, so the file alone is not enough | A weak password can be guessed offline |
-| Password changed after a theft | The master key is re-wrapped, not replaced | The old copy still opens with the old password |
+| Stolen vault or backup | Argon2id (64 MiB, 3 passes) and AES-256-GCM. On Android the key also depends on a secret wrapped by the `AndroidKeyStore`, so the file alone is not enough | A weak password can be guessed offline |
+| Password changed after a theft | The vault is encrypted again under the new password | The old copy still opens with the old password |
 | Key files staged for a connection | Private, short-lived, cleaned up at the next unlock | A crash or power loss can leave one until then |
 | Locked or corrupt vault | An error, never an empty vault | |
 

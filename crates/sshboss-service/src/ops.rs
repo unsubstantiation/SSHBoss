@@ -5,10 +5,8 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use sshboss_crypto::digests::{crc32_hex, md5_hex, sha1_hex, sha256_hex};
-use sshboss_engine::filemask::{join_remote_path, mode_from_permissions_str, FileMask};
-use sshboss_engine::transfer::{upload_single_file, TransferFlags};
-use sshboss_engine::xml_log::SessionLogger;
+use sshboss_crypto::digests::sha256_hex;
+use sshboss_engine::filemask::{join_remote_path, FileMask};
 use sshboss_platform::gui_os::{format_listing_date, stat_extended};
 use sshboss_platform::terminal::apply_local_permissions;
 use sshboss_platform::{create_private_dir, write_private_file_atomic, LocalFs};
@@ -25,8 +23,6 @@ pub const MAX_SEARCH_CONTENT_FILES: usize = 200;
 pub const MAX_SEARCH_FILE_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_SEARCH_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 
-const DEFAULT_EXPLORER_COMMANDS_JSON: &str =
-    include_str!("../../../ui/explorer-commands.json");
 
 /// Validates a single relative file/folder name (rejecting empty, `.`, `..`, `/`, `\`, NUL).
 pub fn validate_leaf_name(name: &str) -> Result<String, String> {
@@ -185,12 +181,6 @@ pub(crate) fn is_remote_listing_component(name: &str) -> bool {
         && !name.chars().any(char::is_control)
 }
 
-/// Reads a text file locally for the Commander editor, enforcing `MAX_GUI_EDIT_BYTES`
-/// and rejecting binary files containing NUL bytes.
-pub fn read_local_text_file(path: &Path, max_bytes: u64) -> Result<(String, Value), String> {
-    read_local_text_file_encoded(path, max_bytes, None)
-}
-
 pub fn read_local_text_file_encoded(
     path: &Path,
     max_bytes: u64,
@@ -223,15 +213,6 @@ pub fn read_local_text_file_encoded(
         "bom": had_bom,
     });
     Ok((content, meta_json))
-}
-
-/// Atomically saves edited UTF-8 text to `path`, refusing symlinks and stale `expected_mtime_ns`.
-pub fn write_local_text_file(
-    path: &Path,
-    content: &str,
-    expected_mtime_ns: Option<i128>,
-) -> Result<Value, String> {
-    write_local_text_file_encoded(path, content, expected_mtime_ns, None, None, None)
 }
 
 pub fn write_local_text_file_encoded(
@@ -465,55 +446,6 @@ pub fn write_local_text_file_via_fs_encoded(
     }))
 }
 
-/// Legacy helper: only exclusive creation is safe without an ETag-bound read.
-/// Existing remote files must use the conditional editor service instead.
-pub async fn write_remote_text_file(
-    session: &dyn RemoteSession,
-    remote_path: &str,
-    content: &str,
-    base_mtime: Option<i64>,
-    config_root: &Path,
-) -> Result<Value, String> {
-    if content.len() as u64 > MAX_GUI_EDIT_BYTES {
-        return Err("Edited content is too large for the built-in editor.".to_string());
-    }
-    let existing = session.stat(remote_path).await.map_err(|e| e.to_string())?;
-    if existing.is_some() || base_mtime.is_some() {
-        return Err("Existing remote files require an ETag-bound editor save; reload in the editor or save to a new name.".to_string());
-    }
-
-    let edit_tmp = config_root.join("edit-tmp");
-    create_private_dir(&edit_tmp).map_err(|e| e.to_string())?;
-    let mut rnd = [0u8; 8];
-    rand::rng().fill_bytes(&mut rnd);
-    let stage = edit_tmp.join(format!(
-        "save-{}.tmp",
-        rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()
-    ));
-    write_private_file_atomic(&stage, content.as_bytes()).map_err(|e| e.to_string())?;
-
-    let mut logger = SessionLogger::open(None, 0, false, None, None, false, "").unwrap();
-    let mut flags = TransferFlags::default();
-    flags.preserve_time = false;
-    flags.no_clobber = true;
-    let upload_res = upload_single_file(session, &stage, remote_path, &flags, &mut logger, None).await;
-    let _ = std::fs::remove_file(&stage);
-    upload_res?;
-
-    if let Some(ref prev) = existing {
-        let mode = mode_from_permissions_str(&prev.permissions);
-        if mode != 0 {
-            let _ = session.chmod(remote_path, mode).await;
-        }
-    }
-    let updated = session.stat(remote_path).await.ok().flatten();
-    Ok(json!({
-        "size": updated.as_ref().map(|e| e.size).unwrap_or(content.len() as u64),
-        "mtime": updated.as_ref().map(|e| e.mtime).unwrap_or(0),
-        "permissions": updated.as_ref().map(|e| e.permissions.clone()).unwrap_or_default(),
-    }))
-}
-
 #[derive(Default)]
 pub struct SearchStats {
     pub matches: Vec<Value>,
@@ -576,7 +508,7 @@ fn directory_matches_search_mask(
     false
 }
 
-pub async fn search_remote_bounded_with_encoding(
+pub async fn search_remote_bounded(
     session: &dyn RemoteSession,
     root_dir: &str,
     mask: &FileMask,
@@ -755,7 +687,7 @@ async fn search_remote_walk(
     Ok(())
 }
 
-pub fn search_local_bounded_with_encoding(
+pub fn search_local_bounded(
     root_dir: &Path,
     mask: &FileMask,
     text_query: Option<&str>,
@@ -934,7 +866,7 @@ fn search_local_walk(
 }
 
 /// Bounded recursive search over a granted Android SAF folder (`content://`) via `LocalFs`.
-pub fn search_saf_bounded_with_encoding(
+pub fn search_saf_bounded(
     fs: &dyn LocalFs,
     root_uri: &str,
     mask: &FileMask,
@@ -1116,74 +1048,9 @@ fn search_saf_walk(
     Ok(())
 }
 
-pub fn compute_bytes_digest(canonical_alg: &str, bytes: &[u8]) -> String {
-    match canonical_alg {
-        "sha-1" | "sha1" => sha1_hex(bytes),
-        "md5" => md5_hex(bytes),
-        "crc32" => crc32_hex(bytes),
-        _ => sha256_hex(bytes),
-    }
-}
-
 // ---------------------------------------------------------------------------
-// Custom commands (`custom-commands.json` + shipped `explorer-commands.json`)
+// Custom command templates
 // ---------------------------------------------------------------------------
-
-pub fn read_custom_commands(config_root: &Path) -> Vec<Value> {
-    let custom_path = config_root.join("custom-commands.json");
-    if let Ok(raw) = std::fs::read_to_string(&custom_path) {
-        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) {
-            if let Some(Value::Array(arr)) = map.get("commands") {
-                return arr.clone();
-            }
-        }
-        if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(&raw) {
-            return arr;
-        }
-    }
-    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(DEFAULT_EXPLORER_COMMANDS_JSON) {
-        if let Some(Value::Array(arr)) = map.get("commands") {
-            return arr.clone();
-        }
-    }
-    // The shipped defaults are a bare array, like a store file may be: an
-    // empty store lists them instead of listing nothing.
-    if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(DEFAULT_EXPLORER_COMMANDS_JSON) {
-        return arr;
-    }
-    Vec::new()
-}
-
-pub fn write_custom_commands(config_root: &Path, commands: &[Value]) -> Result<(), String> {
-    let doc = json!({
-        "version": 1,
-        "commands": commands,
-    });
-    let mut rendered = serde_json::to_vec_pretty(&doc).map_err(|e| e.to_string())?;
-    rendered.push(b'\n');
-    write_private_file_atomic(&config_root.join("custom-commands.json"), &rendered)
-        .map_err(|e| e.to_string())
-}
-
-pub fn read_custom_commands_with_vault(config_root: &Path, vault: &dyn sshboss_platform::SecretVault) -> Result<Vec<Value>, String> {
-    if !vault.supports_session_material_transactions() { return Ok(read_custom_commands(config_root)); }
-    match sshboss_engine::protected_file::read(&config_root.join("custom-commands.json"), "custom-commands", vault)? {
-        None => {
-            let value: Value = serde_json::from_str(DEFAULT_EXPLORER_COMMANDS_JSON).map_err(|e| e.to_string())?;
-            value.as_array().cloned().or_else(|| value.get("commands").and_then(Value::as_array).cloned()).ok_or_else(|| "Invalid built-in custom commands".into())
-        }
-        Some(bytes) => {
-            let value: Value = serde_json::from_slice(&bytes).map_err(|e| format!("Invalid custom commands: {e}"))?;
-            value.as_array().cloned().or_else(|| value.get("commands").and_then(Value::as_array).cloned()).ok_or_else(|| "Invalid custom commands structure".into())
-        }
-    }
-}
-
-pub fn write_custom_commands_with_vault(config_root: &Path, vault: &dyn sshboss_platform::SecretVault, commands: &[Value]) -> Result<(), String> {
-    if !vault.supports_session_material_transactions() { return write_custom_commands(config_root, commands); }
-    let bytes = zeroize::Zeroizing::new(serde_json::to_vec(&json!({"version": 1, "commands": commands})).map_err(|e| e.to_string())?);
-    sshboss_engine::protected_file::write(&config_root.join("custom-commands.json"), "custom-commands", vault, &bytes)
-}
 
 pub fn normalize_custom_command(body: &Value) -> Option<Value> {
     let src = body.get("command_obj").unwrap_or(body);
@@ -1335,16 +1202,6 @@ pub fn extract_custom_command_prompts(template_cmd: &str) -> Vec<(String, String
 }
 
 pub fn expand_custom_command(
-    template_cmd: &str,
-    filename: &str,
-    all_files: &[String],
-    dir: &str,
-    tab: &TabRuntime,
-) -> String {
-    expand_custom_command_with_prompts(template_cmd, filename, all_files, dir, tab, &[])
-}
-
-pub fn expand_custom_command_with_prompts(
     template_cmd: &str,
     filename: &str,
     all_files: &[String],
@@ -1554,29 +1411,6 @@ pub async fn execute_custom_command_template(
     filenames: &[String],
     pane: &str,
     tab: &TabRuntime,
-    // Both callbacks are `Send` so the future stays `Send`: the Tauri command
-    // that runs a template awaits it, and Tauri only polls `Send` futures.
-    on_command: &mut (dyn FnMut(&str) + Send),
-) -> Result<Vec<Value>, String> {
-    execute_custom_command_template_with_prompts(
-        make_interpreter,
-        template,
-        filenames,
-        pane,
-        tab,
-        &[],
-        on_command,
-    )
-    .await
-}
-
-pub async fn execute_custom_command_template_with_prompts(
-    make_interpreter: &mut (dyn FnMut(&TabRuntime) -> Result<sshboss_engine::script::ScriptInterpreter, String>
-             + Send),
-    template: &Value,
-    filenames: &[String],
-    pane: &str,
-    tab: &TabRuntime,
     prompt_values: &[String],
     on_command: &mut (dyn FnMut(&str) + Send),
 ) -> Result<Vec<Value>, String> {
@@ -1621,7 +1455,7 @@ pub async fn execute_custom_command_template_with_prompts(
             },
             None => String::new(),
         };
-        let expanded = expand_custom_command_with_prompts(
+        let expanded = expand_custom_command(
             raw_cmd,
             &leaf,
             &validated,
@@ -1685,61 +1519,6 @@ fn path_byte_size_no_create(path: &Path) -> (bool, u64) {
 
 fn cleanup_catalog(config_root: &Path) -> Vec<(&'static str, &'static str, PathBuf)> {
     vec![
-        (
-            "sessions",
-            "Saved site profiles (sessions.ini)",
-            config_root.join("sessions.ini"),
-        ),
-        (
-            "passwords",
-            "Master encryption key (sessions.key)",
-            config_root.join("sessions.key"),
-        ),
-        (
-            "hostkeys",
-            "Cached SSH server host keys (sshhostkeys)",
-            config_root.join("sshhostkeys"),
-        ),
-        (
-            "workspaces",
-            "Named Commander workspaces (workspaces.json)",
-            config_root.join("workspaces.json"),
-        ),
-        (
-            "bookmarks",
-            "Directory bookmarks (bookmarks.json)",
-            config_root.join("bookmarks.json"),
-        ),
-        (
-            "commands",
-            "Custom Explorer commands (custom-commands.json)",
-            config_root.join("custom-commands.json"),
-        ),
-        (
-            "preferences",
-            "Commander preferences (preferences.json)",
-            config_root.join("preferences.json"),
-        ),
-        (
-            "presets",
-            "Transfer settings presets (transfer-presets.ini)",
-            config_root.join("transfer-presets.ini"),
-        ),
-        (
-            "sync_state",
-            "Two-way synchronization baselines (sync)",
-            config_root.join("sync"),
-        ),
-        (
-            "monitor",
-            "Server monitor settings (monitor.json)",
-            config_root.join("monitor.json"),
-        ),
-        (
-            "auto_reconnect",
-            "Auto-reconnect session state (auto-reconnect.json)",
-            config_root.join("auto-reconnect.json"),
-        ),
         (
             "shell",
             "Pending shell-upload manifests",
@@ -2137,7 +1916,7 @@ mod tests {
         // Nothing behind the window can answer a question, and the page already
         // asked before it posted the run.
         cfg.batch_mode = sshboss_engine::script::BatchMode::Abort;
-        let mut interpreter = ScriptInterpreter::new(cfg, logger);
+        let mut interpreter = ScriptInterpreter::new(cfg, logger, std::sync::Arc::new(sshboss_test_support::UnlockedVault));
         interpreter.set_local_dir(PathBuf::from(&tab.local_dir));
         Ok(interpreter)
     }
@@ -2160,7 +1939,7 @@ mod tests {
             ("für alle.txt", "'für alle.txt'"),
         ];
         for (raw, expected) in cases {
-            let expanded = expand_custom_command("chmod 644 {file}", raw, &[], "/tmp", &tab);
+            let expanded = expand_custom_command("chmod 644 {file}", raw, &[], "/tmp", &tab, &[]);
             assert_eq!(expanded, format!("chmod 644 {expected}"), "{raw}");
             // And the tokenizer the interpreter uses agrees: one operand, with
             // the original name intact.
@@ -2175,7 +1954,7 @@ mod tests {
     #[test]
     fn the_group_placeholder_quotes_every_member() {
         let prefixed =
-            expand_custom_command("call echo größer {file}", "a.txt", &[], "/tmp", &tab(true));
+            expand_custom_command("call echo größer {file}", "a.txt", &[], "/tmp", &tab(true), &[]);
         assert_eq!(prefixed, "call echo größer a.txt");
 
         let expanded = expand_custom_command(
@@ -2184,6 +1963,7 @@ mod tests {
             &["a.txt".to_string(), "two words.txt".to_string()],
             "/tmp",
             &tab(true),
+            &[],
         );
         assert_eq!(expanded, "call tar czf out.tgz a.txt 'two words.txt'");
     }
@@ -2209,7 +1989,7 @@ mod tests {
         assert!(!names_single_operand("call tar czf !?Archive?out.tgz! !*"));
         assert!(names_single_operand("call cp ! !..bak"));
 
-        let star = expand_custom_command_with_prompts(
+        let star = expand_custom_command(
             "call tar czf !?Archive?out.tgz! !*",
             "",
             &["one.txt".to_string(), "two words.txt".to_string()],
@@ -2224,9 +2004,9 @@ mod tests {
         let tokens = sshboss_engine::script_params::tokenize_script_line(&star).expect("tokens");
         assert_eq!(tokens, vec!["call", "tar", "czf", "my; archive.tgz", "one.txt", "two words.txt"]);
 
-        let stem_cmd = expand_custom_command("call mv ! !.", "report.tar.gz", &[], "/tmp", &t);
+        let stem_cmd = expand_custom_command("call mv ! !.", "report.tar.gz", &[], "/tmp", &t, &[]);
         assert_eq!(stem_cmd, "call mv report.tar.gz report.tar");
-        let dotfile_stem = expand_custom_command("echo {stem}", ".env", &[], "/tmp", &t);
+        let dotfile_stem = expand_custom_command("echo {stem}", ".env", &[], "/tmp", &t, &[]);
         assert_eq!(dotfile_stem, "echo .env");
     }
 
@@ -2249,6 +2029,7 @@ mod tests {
             &files,
             "local",
             &test_tab,
+            &[],
             &mut |_| {},
         )
         .await
@@ -2273,6 +2054,7 @@ mod tests {
             &files,
             "local",
             &test_tab,
+            &[],
             &mut |_| {},
         )
         .await
@@ -2316,6 +2098,7 @@ mod tests {
             &files,
             "local",
             &test_tab,
+            &[],
             &mut |_| {},
         )
         .await
@@ -2356,9 +2139,8 @@ mod tests {
     fn every_shipped_template_is_a_command_the_interpreter_knows() {
         use sshboss_engine::script::COMMAND_NAMES;
         use sshboss_engine::script_params::{resolve_prefixed_name, PrefixMatch};
-        let shipped: Value =
-            serde_json::from_str(DEFAULT_EXPLORER_COMMANDS_JSON).expect("shipped defaults parse");
-        let commands = shipped.as_array().expect("an array of templates");
+        let empty = scratch("shipped");
+        let commands = sshboss_engine::custom_commands::load(&empty, &sshboss_test_support::UnlockedVault).expect("shipped defaults parse");
         assert!(!commands.is_empty(), "a fresh install offers something to run");
         for template in commands {
             let line = template["command"]
@@ -2407,7 +2189,7 @@ mod tests {
         assert_eq!(side, CommandSide::Local);
         assert_eq!(dir, "/home/u/Other");
 
-        // A page that sends no pane (an older client) keeps the saved scope.
+        // A page that sends no pane keeps the saved scope.
         let (side, _) = resolve_command_target("remote", "", &remote_tab).expect("no pane given");
         assert_eq!(side, CommandSide::Remote);
     }
@@ -2416,8 +2198,9 @@ mod tests {
     #[test]
     fn a_saved_template_is_the_one_that_runs() {
         let config = scratch("store");
+        let vault = sshboss_test_support::UnlockedVault;
         assert!(
-            read_custom_commands(&config)
+            sshboss_engine::custom_commands::load(&config, &vault).unwrap()
                 .iter()
                 .any(|c| c["name"] == "Checksum"),
             "the shipped defaults are what an empty store lists"
@@ -2441,8 +2224,8 @@ mod tests {
             normalize_custom_command(&json!({"name": "  ", "command": "ls"})).is_none(),
             "a nameless command cannot be selected or run"
         );
-        write_custom_commands(&config, &[saved.clone()]).expect("write the store");
-        let reloaded = read_custom_commands(&config);
+        sshboss_engine::custom_commands::save(&config, &vault, &[saved.clone()]).expect("write the store");
+        let reloaded = sshboss_engine::custom_commands::load(&config, &vault).unwrap();
         assert_eq!(reloaded.len(), 1, "{reloaded:?}");
         assert_eq!(reloaded[0]["command"], "call wc {file}");
         let _ = std::fs::remove_dir_all(config);
@@ -2561,9 +2344,9 @@ mod tests {
         // Unknown id still fails fast before touching anything.
         assert!(execute_cleanup(&dir, &["nope".to_string()]).is_err());
         // Known ids return per-item results with an error field.
-        let removed = execute_cleanup(&dir, &["sessions".to_string()]).expect("known id must succeed");
+        let removed = execute_cleanup(&dir, &["shell".to_string()]).expect("known id must succeed");
         assert_eq!(removed.len(), 1);
-        assert_eq!(removed[0]["id"], "sessions");
+        assert_eq!(removed[0]["id"], "shell");
         assert!(removed[0].get("error").is_some());
         assert!(removed[0].get("label").is_some());
         let _ = std::fs::remove_dir_all(dir);

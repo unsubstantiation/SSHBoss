@@ -11,11 +11,10 @@ use std::time::Duration;
 
 use crate::ssh::SshConnection;
 use crate::ProtoError;
+use crate::kdrive_wire::valid_size;
 use zeroize::{Zeroize, Zeroizing};
 
 const MAX_REPLY_BYTES: usize = 8192;
-const MAX_DIMENSION: u16 = 8192;
-const MAX_PIXELS: u32 = 16_777_216;
 
 /// Known desktop sessions, chosen only after probing or explicit configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,14 +63,9 @@ impl X2GoLink {
 /// The K session type requests KDrive rather than the older NX backend. The
 /// desktop value is used in the session ID; the actual desktop is started
 /// separately after the graphics connection is ready.
-pub fn start_command(width: u16, height: u16, desktop: X2GoDesktop, link: X2GoLink) -> Result<String, &'static str> {
-    start_command_with_clipboard(width, height, desktop, link, false)
-}
-
-/// Clipboard is enabled server-side only after an explicit per-viewer opt-in.
-pub fn start_command_with_clipboard(width: u16, height: u16, desktop: X2GoDesktop, link: X2GoLink, allow_clipboard: bool) -> Result<String, &'static str> {
-    if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION ||
-        u32::from(width) * u32::from(height) > MAX_PIXELS {
+/// `allow_clipboard` needs an explicit per-viewer opt-in.
+pub fn start_command(width: u16, height: u16, desktop: X2GoDesktop, link: X2GoLink, allow_clipboard: bool) -> Result<String, &'static str> {
+    if !valid_size(u32::from(width), u32::from(height)) {
         return Err("Invalid X2Go desktop dimensions.");
     }
     Ok(format!(
@@ -149,14 +143,9 @@ pub fn validate_session_id(session_id: &str) -> Result<&str, &'static str> {
 }
 
 /// Builds a validated `x2goresume-session` command without arbitrary shell input.
-pub fn resume_command(session_id: &str, width: u16, height: u16, link: X2GoLink) -> Result<String, &'static str> {
-    resume_command_with_clipboard(session_id, width, height, link, false)
-}
-
-pub fn resume_command_with_clipboard(session_id: &str, width: u16, height: u16, link: X2GoLink, allow_clipboard: bool) -> Result<String, &'static str> {
+pub fn resume_command(session_id: &str, width: u16, height: u16, link: X2GoLink, allow_clipboard: bool) -> Result<String, &'static str> {
     let id = validate_session_id(session_id)?;
-    if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION ||
-        u32::from(width) * u32::from(height) > MAX_PIXELS {
+    if !valid_size(u32::from(width), u32::from(height)) {
         return Err("Invalid X2Go desktop dimensions.");
     }
     Ok(format!("x2goresume-session {id} {width}x{height} {} 16m-jpeg-9 us pc105/us 0 {}", link.argument(), if allow_clipboard { "both" } else { "none" }))
@@ -259,16 +248,9 @@ impl X2GoAgentGuard {
 /// start a desktop.
 pub async fn start_guarded_agent(
     ssh: Arc<SshConnection>, width: u16, height: u16, desktop: X2GoDesktop,
-    link: X2GoLink, timeout: Duration,
-) -> Result<X2GoAgentGuard, ProtoError> {
-    start_guarded_agent_with_clipboard(ssh, width, height, desktop, link, timeout, false).await
-}
-
-pub async fn start_guarded_agent_with_clipboard(
-    ssh: Arc<SshConnection>, width: u16, height: u16, desktop: X2GoDesktop,
     link: X2GoLink, timeout: Duration, allow_clipboard: bool,
 ) -> Result<X2GoAgentGuard, ProtoError> {
-    let command = start_command_with_clipboard(width, height, desktop, link, allow_clipboard)
+    let command = start_command(width, height, desktop, link, allow_clipboard)
         .map_err(|_| ProtoError::Transport("Invalid X2Go startup parameters.".into()))?;
     if timeout.is_zero() || timeout > Duration::from_secs(120) {
         return Err(ProtoError::Transport("Invalid X2Go startup timeout.".into()));
@@ -503,21 +485,10 @@ fn apply_resume_port_overrides(session: &mut X2GoStartedSession, stdout: &[u8]) 
 
 /// Resumes a suspended X2Go session and wraps it in a cleanup guard.
 pub async fn resume_guarded_agent(
-    ssh: Arc<SshConnection>,
-    session_id: &str,
-    width: u16,
-    height: u16,
-    link: X2GoLink,
-    timeout: Duration,
-) -> Result<X2GoAgentGuard, ProtoError> {
-    resume_guarded_agent_with_clipboard(ssh, session_id, width, height, link, timeout, false).await
-}
-
-pub async fn resume_guarded_agent_with_clipboard(
     ssh: Arc<SshConnection>, session_id: &str, width: u16, height: u16,
     link: X2GoLink, timeout: Duration, allow_clipboard: bool,
 ) -> Result<X2GoAgentGuard, ProtoError> {
-    let command = resume_command_with_clipboard(session_id, width, height, link, allow_clipboard)
+    let command = resume_command(session_id, width, height, link, allow_clipboard)
         .map_err(|msg| ProtoError::Transport(msg.into()))?;
     let target_id = session_id.to_string();
     if timeout.is_zero() || timeout > Duration::from_secs(120) {
@@ -717,17 +688,17 @@ mod tests {
 
     #[test]
     fn startup_command_is_bounded_and_uses_only_known_arguments() {
-        assert_eq!(start_command(1280, 720, X2GoDesktop::Mate, X2GoLink::Adsl).unwrap(),
+        assert_eq!(start_command(1280, 720, X2GoDesktop::Mate, X2GoLink::Adsl, false).unwrap(),
             "x2gostartagent 1280x720 adsl 16m-jpeg-9 unix-kde-depth_24 us pc105/us 0 K MATE none");
-        assert!(start_command_with_clipboard(800, 600, X2GoDesktop::Xfce, X2GoLink::Lan, true).unwrap().ends_with(" XFCE both"));
-        assert!(resume_command_with_clipboard("alice-50-test", 800, 600, X2GoLink::Lan, true).unwrap().ends_with(" 0 both"));
-        assert!(resume_command_with_clipboard("alice-50-test", 800, 600, X2GoLink::Lan, false).unwrap().ends_with(" 0 none"));
-        assert!(start_command(0, 10, X2GoDesktop::Xfce, X2GoLink::Lan).is_err());
-        assert!(start_command(8193, 1, X2GoDesktop::Xfce, X2GoLink::Lan).is_err());
-        assert!(start_command(8192, 8192, X2GoDesktop::Xfce, X2GoLink::Lan).is_err());
+        assert!(start_command(800, 600, X2GoDesktop::Xfce, X2GoLink::Lan, true).unwrap().ends_with(" XFCE both"));
+        assert!(resume_command("alice-50-test", 800, 600, X2GoLink::Lan, true).unwrap().ends_with(" 0 both"));
+        assert!(resume_command("alice-50-test", 800, 600, X2GoLink::Lan, false).unwrap().ends_with(" 0 none"));
+        assert!(start_command(0, 10, X2GoDesktop::Xfce, X2GoLink::Lan, false).is_err());
+        assert!(start_command(8193, 1, X2GoDesktop::Xfce, X2GoLink::Lan, false).is_err());
+        assert!(start_command(8192, 8192, X2GoDesktop::Xfce, X2GoLink::Lan, false).is_err());
         for link in [X2GoLink::Modem, X2GoLink::Isdn, X2GoLink::Adsl, X2GoLink::Wan, X2GoLink::Lan] {
             for desktop in [X2GoDesktop::Xfce, X2GoDesktop::Mate, X2GoDesktop::Lxde] {
-                let command = start_command(800, 600, desktop, link).unwrap();
+                let command = start_command(800, 600, desktop, link, false).unwrap();
                 assert!(command.contains(&format!(" {} ", link.argument())));
                 assert!(command.ends_with(&format!(" {} none", desktop.argument())));
             }
@@ -782,9 +753,9 @@ mod tests {
         assert_eq!(listed[0].graphics_port, 31001);
         assert!(!format!("{listed:?}").contains(COOKIE));
         assert_eq!(
-            resume_command(&listed[0].session_id, 1280, 720, X2GoLink::Lan).unwrap(),
+            resume_command(&listed[0].session_id, 1280, 720, X2GoLink::Lan, false).unwrap(),
             "x2goresume-session alice-50-1700000_stDKXFCE_dp24 1280x720 lan 16m-jpeg-9 us pc105/us 0 none"
         );
-        assert!(resume_command("-bad", 1280, 720, X2GoLink::Lan).is_err());
+        assert!(resume_command("-bad", 1280, 720, X2GoLink::Lan, false).is_err());
     }
 }

@@ -185,8 +185,6 @@ impl std::fmt::Display for ScreenError {
     }
 }
 
-impl std::error::Error for ScreenError {}
-
 /// The dimensions of a viewport, in cells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Size {
@@ -635,15 +633,6 @@ impl TerminalScreen {
         }
     }
 
-    /// The text a selection covers, or `None` when nothing is selected.
-    ///
-    /// Copy comes from the model rather than from the painted pixels: a
-    /// renderer that had to rebuild text from a canvas would get wrapped lines
-    /// and wide glyphs wrong in exactly the cases people copy text for.
-    pub fn selection_text(&self) -> Option<String> {
-        self.term.selection_to_string()
-    }
-
     /// The screen's window title, if the stream set one.
     pub fn title(&self) -> Option<String> {
         self.shared.title.lock().expect("terminal title mutex").clone()
@@ -653,33 +642,6 @@ impl TerminalScreen {
     /// repaint.
     pub fn take_bell(&self) -> bool {
         self.shared.bell.swap(false, Ordering::AcqRel)
-    }
-
-    /// Copies the visible screen into the scrollback as plain lines, which is
-    /// what a "save output" action writes.
-    ///
-    /// The rows come from the grid rather than from a frame, so a screen that
-    /// has never been painted can still be saved.
-    pub fn visible_lines(&self) -> Vec<String> {
-        let mut lines = Vec::with_capacity(self.size.lines);
-        {
-            let content = self.term.renderable_content();
-            let mut current = String::with_capacity(self.size.columns);
-            let mut last_line = None;
-            for indexed in content.display_iter {
-                if last_line.is_some_and(|line| line != indexed.point.line) {
-                    lines.push(std::mem::take(&mut current).trim_end().to_string());
-                }
-                last_line = Some(indexed.point.line);
-                if let Some(ch) = plain_char(indexed.cell) {
-                    current.push(ch);
-                }
-            }
-            if last_line.is_some() {
-                lines.push(current.trim_end().to_string());
-            }
-        }
-        lines
     }
 
     fn cursor_snapshot(&self) -> CursorSnapshot {
@@ -850,15 +812,6 @@ fn emit_sgr(out: &mut Vec<u8>, flags: Flags, fg: Color, bg: Color) {
     out.push(b'm');
 }
 
-/// The character a cell contributes to plain text, or `None` when it draws
-/// nothing of its own.
-fn plain_char(cell: &alacritty_terminal::term::cell::Cell) -> Option<char> {
-    if cell.flags.contains(Flags::WIDE_CHAR_SPACER) || cell.flags.contains(Flags::HIDDEN) {
-        return None;
-    }
-    Some(cell.c)
-}
-
 /// Maps a grid line to a row of the viewport.
 ///
 /// This is the parser's own translation (`point.line + display_offset`) with
@@ -978,70 +931,6 @@ pub fn named_color_rgb(named: i16) -> Rgb {
         268 => DEFAULT_PALETTE[7],
         _ => DEFAULT_PALETTE[7],
     }
-}
-
-/// The colours a frame should be painted with, for a renderer that does not
-/// theme itself.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-pub struct Theme {
-    pub palette: [Rgb; 16],
-    pub foreground: Rgb,
-    pub background: Rgb,
-    pub cursor: Rgb,
-}
-
-impl Default for Theme {
-    fn default() -> Self {
-        Self {
-            palette: DEFAULT_PALETTE,
-            foreground: DEFAULT_PALETTE[7],
-            background: DEFAULT_PALETTE[0],
-            cursor: DEFAULT_PALETTE[7],
-        }
-    }
-}
-
-/// Resolves a cell colour to something drawable, given a theme.
-///
-/// The order matters: a colour the VT stream defined wins over the theme (an
-/// application that set its own palette means it), then the palette index the
-/// model resolved, then the theme's own answer for a named colour.
-pub fn resolve_color(color: &CellColor, theme: &Theme) -> Rgb {
-    if let Some(rgb) = color.rgb {
-        return rgb;
-    }
-    if (0..16).contains(&color.indexed) {
-        return theme.palette[color.indexed as usize];
-    }
-    if color.indexed >= 16 {
-        // 16-231 is the 6x6x6 colour cube and 232-255 the grey ramp; both are
-        // fixed by the VT specification, not by the theme.
-        return xterm_palette_entry(color.indexed as u8);
-    }
-    if color.named >= 0 {
-        return match color.named {
-            0..=15 => theme.palette[color.named as usize],
-            256 => theme.foreground,
-            257 => theme.background,
-            258 => theme.cursor,
-            other => named_color_rgb(other),
-        };
-    }
-    theme.foreground
-}
-
-/// Entries 16-255 of the standard 256-colour palette.
-fn xterm_palette_entry(index: u8) -> Rgb {
-    const CUBE: [u8; 6] = [0x00, 0x5f, 0x87, 0xaf, 0xd7, 0xff];
-    if index >= 232 {
-        let level = 8 + (index - 232) * 10;
-        return Rgb::new(level, level, level);
-    }
-    let index = index - 16;
-    let r = CUBE[(index / 36) as usize];
-    let g = CUBE[((index % 36) / 6) as usize];
-    let b = CUBE[(index % 6) as usize];
-    Rgb::new(r, g, b)
 }
 
 #[cfg(test)]
@@ -1389,32 +1278,6 @@ mod tests {
     }
 
     #[test]
-    fn an_unresolved_named_colour_falls_back_to_the_theme() {
-        let theme = Theme::default();
-        let foreground = CellColor { named: 256, indexed: -1, rgb: None };
-        assert_eq!(resolve_color(&foreground, &theme), theme.foreground);
-        let background = CellColor { named: 257, indexed: -1, rgb: None };
-        assert_eq!(resolve_color(&background, &theme), theme.background);
-        // A colour the stream defined wins over the theme, because an
-        // application that set its own palette means it.
-        let defined = CellColor { named: 1, indexed: -1, rgb: Some(Rgb::new(1, 2, 3)) };
-        assert_eq!(resolve_color(&defined, &theme), Rgb::new(1, 2, 3));
-        let themed = CellColor { named: -1, indexed: 4, rgb: None };
-        assert_eq!(resolve_color(&themed, &theme), theme.palette[4]);
-    }
-
-    #[test]
-    fn the_extended_palette_is_the_standard_cube_and_grey_ramp() {
-        assert_eq!(xterm_palette_entry(16), Rgb::new(0, 0, 0));
-        assert_eq!(xterm_palette_entry(196), Rgb::new(255, 0, 0));
-        assert_eq!(xterm_palette_entry(231), Rgb::new(255, 255, 255));
-        assert_eq!(xterm_palette_entry(232), Rgb::new(8, 8, 8));
-        assert_eq!(xterm_palette_entry(255), Rgb::new(238, 238, 238));
-        let indexed = CellColor { named: -1, indexed: 196, rgb: None };
-        assert_eq!(resolve_color(&indexed, &Theme::default()), Rgb::new(255, 0, 0));
-    }
-
-    #[test]
     fn bright_named_colours_map_to_the_upper_palette() {
         // NamedColor::BrightBlack is 8, BrightWhite is 15; the palette has 16
         // entries for both halves, and an off-by-one here recolours every
@@ -1453,9 +1316,8 @@ mod tests {
         let mut screen = screen(20, 2);
         screen.advance(b"\x1b[31mR\x1b[91mB");
         let frame = screen.snapshot();
-        let theme = Theme::default();
-        let normal = resolve_color(&frame.cells[0].fg, &theme);
-        let bright = resolve_color(&frame.cells[1].fg, &theme);
+        let normal = named_color_rgb(frame.cells[0].fg.named);
+        let bright = named_color_rgb(frame.cells[1].fg.named);
         assert_eq!(normal, DEFAULT_PALETTE[1]);
         assert_eq!(bright, DEFAULT_PALETTE[9], "SGR 91 is bright red, not palette 8");
         assert_ne!(normal, bright);
@@ -1468,13 +1330,6 @@ mod tests {
         screen.advance(b"\x07");
         assert!(screen.take_bell());
         assert!(!screen.take_bell());
-    }
-
-    #[test]
-    fn visible_lines_reports_the_screen_without_a_repaint() {
-        let mut screen = screen(10, 3);
-        screen.advance(b"one\r\ntwo");
-        assert_eq!(screen.visible_lines(), vec!["one".to_string(), "two".to_string(), String::new()]);
     }
 
     #[test]

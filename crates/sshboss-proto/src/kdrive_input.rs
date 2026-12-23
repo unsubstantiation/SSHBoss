@@ -10,10 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use crate::kdrive_wire::CLIENT_EVENT_SIZE;
-
-const MAX_DIMENSION: u32 = 8192;
-const MAX_PIXELS: u64 = 16_777_216;
+use crate::kdrive_wire::{valid_size, CLIENT_EVENT_SIZE, MAX_DIMENSION};
 
 /// Payload-free KDrive transport control events.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,7 +79,7 @@ pub fn encode_motion_event(x: i64, y: i64) -> Result<[u8; CLIENT_EVENT_SIZE], &'
     Ok(event_packet(6, x as u32, y as u32))
 }
 
-/// Encode a rectangular screen refresh request within `MAX_DIMENSION` and `MAX_PIXELS`.
+/// Encode a rectangular screen refresh request within the protocol's size limits.
 pub fn encode_update_event(
     x: i64,
     y: i64,
@@ -91,11 +88,9 @@ pub fn encode_update_event(
 ) -> Result<[u8; CLIENT_EVENT_SIZE], &'static str> {
     if x < 0
         || y < 0
-        || width == 0
-        || height == 0
+        || !valid_size(width, height)
         || (x as u64) + u64::from(width) > u64::from(MAX_DIMENSION)
         || (y as u64) + u64::from(height) > u64::from(MAX_DIMENSION)
-        || u64::from(width) * u64::from(height) > MAX_PIXELS
     {
         return Err("Invalid KDrive update rectangle.");
     }
@@ -113,12 +108,7 @@ pub fn encode_geometry_event(
     width: u32,
     height: u32,
 ) -> Result<[u8; CLIENT_EVENT_SIZE], &'static str> {
-    if width == 0
-        || height == 0
-        || width > MAX_DIMENSION
-        || height > MAX_DIMENSION
-        || u64::from(width) * u64::from(height) > MAX_PIXELS
-    {
+    if !valid_size(width, height) {
         return Err("Invalid KDrive geometry.");
     }
     let w16 = width as u16;

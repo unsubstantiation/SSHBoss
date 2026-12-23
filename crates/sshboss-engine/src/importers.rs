@@ -955,6 +955,19 @@ struct PuttyBlock {
     proxy_telnet_command: Option<String>,
 }
 
+/// Whether one more site may be imported under `name`; a refusal is recorded.
+fn accepts_import(report: &mut ImportReport, name: &str) -> bool {
+    let (label, reason) = if report.imported.len() >= MAX_IMPORT_ENTRIES {
+        (name, format!("Exceeded maximum of {MAX_IMPORT_ENTRIES} imported sites"))
+    } else if has_control_char(name) {
+        ("invalid-name", "Name contains control characters".to_string())
+    } else {
+        return true;
+    };
+    report.skipped.push(SkippedImportEntry { label: label.to_string(), reason });
+    false
+}
+
 fn flush_putty_block(blk: Option<PuttyBlock>, report: &mut ImportReport) {
     let Some(blk) = blk else {
         return;
@@ -963,18 +976,7 @@ fn flush_putty_block(blk: Option<PuttyBlock>, report: &mut ImportReport) {
     if name.is_empty() || name.eq_ignore_ascii_case("Default Settings") {
         return;
     }
-    if report.imported.len() >= MAX_IMPORT_ENTRIES {
-        report.skipped.push(SkippedImportEntry {
-            label: name,
-            reason: format!("Exceeded maximum of {MAX_IMPORT_ENTRIES} imported sites"),
-        });
-        return;
-    }
-    if has_control_char(&name) {
-        report.skipped.push(SkippedImportEntry {
-            label: "invalid-name".to_string(),
-            reason: "Session name contains control characters".to_string(),
-        });
+    if !accepts_import(report, &name) {
         return;
     }
     let proto = blk
@@ -1325,18 +1327,7 @@ pub fn parse_rclone_config(text: &str, home_dir: Option<&Path>) -> Result<Import
         if name.is_empty() {
             return;
         }
-        if report.imported.len() >= MAX_IMPORT_ENTRIES {
-            report.skipped.push(SkippedImportEntry {
-                label: name,
-                reason: format!("Exceeded maximum of {MAX_IMPORT_ENTRIES} imported sites"),
-            });
-            return;
-        }
-        if has_control_char(&name) {
-            report.skipped.push(SkippedImportEntry {
-                label: "invalid-name".to_string(),
-                reason: "Remote name contains control characters".to_string(),
-            });
+        if !accepts_import(report, &name) {
             return;
         }
         let kind = sec.remote_type.unwrap_or_default().trim().to_ascii_lowercase();
@@ -1603,18 +1594,7 @@ fn flush_ini_session_block(
     if name.is_empty() || name.eq_ignore_ascii_case("Default Settings") {
         return;
     }
-    if report.imported.len() >= MAX_IMPORT_ENTRIES {
-        report.skipped.push(SkippedImportEntry {
-            label: name,
-            reason: format!("Exceeded maximum of {MAX_IMPORT_ENTRIES} imported sites"),
-        });
-        return;
-    }
-    if has_control_char(&name) {
-        report.skipped.push(SkippedImportEntry {
-            label: "invalid-name".to_string(),
-            reason: "Session name contains control characters".to_string(),
-        });
+    if !accepts_import(report, &name) {
         return;
     }
     let fs_proto = blk.fs_protocol.unwrap_or(0);

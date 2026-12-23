@@ -308,7 +308,7 @@ impl CommanderService {
             .map(str::to_string)
             .unwrap_or_else(|| self.active_local_dir(tab_id));
         let names = remote_names(&body);
-        let perm = body.get("permissions").or_else(|| body.get("mode")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let perm = body.get("permissions").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let recursive = body.get("recursive").and_then(Value::as_bool).unwrap_or(false);
         self.apply_local_chmod_in_dir(&base, names, &perm, recursive)
     }
@@ -564,7 +564,6 @@ impl CommanderService {
         let tab_id = tabs::parse_tab_id_value(body.get("tab"));
         let base = body
             .get("local_dir")
-            .or_else(|| body.get("path"))
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
             .map(str::to_string)
@@ -966,7 +965,7 @@ impl CommanderService {
             .map(str::trim)
             .filter(|s| !s.is_empty());
         let search_res = if is_saf_path(&checked_root) {
-            ops::search_saf_bounded_with_encoding(
+            ops::search_saf_bounded(
                 self.local_fs.as_ref(),
                 &checked_root,
                 &mask,
@@ -976,7 +975,7 @@ impl CommanderService {
                 500,
             )
         } else {
-            ops::search_local_bounded_with_encoding(
+            ops::search_local_bounded(
                 Path::new(&checked_root),
                 &mask,
                 if contents { Some(query.as_str()) } else { None },
@@ -1005,7 +1004,6 @@ impl CommanderService {
         let tab_id = tabs::parse_tab_id_value(body.get("tab"));
         let raw_root = body
             .get("path")
-            .or_else(|| body.get("local_dir"))
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
             .map(str::to_string)
@@ -1128,7 +1126,6 @@ impl CommanderService {
             "resumesupport": resume_support,
             "permissions": permissions,
             "eol": eol,
-            "filemask": (!p.mask.is_empty()).then(|| p.mask.clone()),
             "host": p.host,
             "username": p.username,
             "remote_dir": p.remote_directory,
@@ -1139,7 +1136,7 @@ impl CommanderService {
 
     pub(crate) fn handle_presets_get(&self, query: &BTreeMap<String, String>) -> ApiReply {
         let cfg = self.config_root();
-        let store = match sshboss_engine::presets::TransferPresetStore::load_with_vault(&cfg, self.secret_vault.as_ref()) {
+        let store = match sshboss_engine::presets::TransferPresetStore::load(&cfg, self.secret_vault.as_ref()) {
             Ok(store) => store,
             Err(error) => return api_error(500, error),
         };
@@ -1168,7 +1165,6 @@ impl CommanderService {
                 "success": true,
                 "presets": presets,
                 "matched": matched,
-                "file": sshboss_engine::presets::TransferPresetStore::default_path(&cfg).to_string_lossy(),
             }),
         }
     }
@@ -1183,21 +1179,17 @@ impl CommanderService {
             name,
             ..Default::default()
         };
-        let mask_val = body
-            .get("mask")
-            .filter(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
-            .or_else(|| body.get("filemask"));
         let str_pairs = [
             ("transfer", body.get("transfer")),
-            ("preservetime", body.get("preserve_time").or_else(|| body.get("preservetime"))),
+            ("preservetime", body.get("preserve_time")),
             ("resumesupport", body.get("resumesupport")),
             ("permissions", body.get("permissions")),
             ("eol", body.get("eol")),
             ("host", body.get("host")),
             ("username", body.get("username")),
-            ("remotedir", body.get("remote_dir").or_else(|| body.get("remotedir"))),
-            ("localdir", body.get("local_dir").or_else(|| body.get("localdir"))),
-            ("mask", mask_val),
+            ("remotedir", body.get("remote_dir")),
+            ("localdir", body.get("local_dir")),
+            ("mask", body.get("mask")),
         ];
         for (key, val_opt) in str_pairs {
             if let Some(s) = val_opt.and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
@@ -1232,14 +1224,14 @@ impl CommanderService {
             }
         }
         let cfg = self.config_root();
-        let mut store = match sshboss_engine::presets::TransferPresetStore::load_with_vault(&cfg, self.secret_vault.as_ref()) {
+        let mut store = match sshboss_engine::presets::TransferPresetStore::load(&cfg, self.secret_vault.as_ref()) {
             Ok(store) => store,
             Err(error) => return api_error(500, error),
         };
         if let Err(error) = store.add_or_update(preset.clone()) {
             return api_error(400, error);
         }
-        if let Err(error) = store.save_with_vault(&cfg, self.secret_vault.as_ref()) {
+        if let Err(error) = store.save(&cfg, self.secret_vault.as_ref()) {
             return api_error(500, error);
         }
         ApiReply {
@@ -1255,14 +1247,14 @@ impl CommanderService {
             return api_error(400, "A preset name is required.");
         }
         let cfg = self.config_root();
-        let mut store = match sshboss_engine::presets::TransferPresetStore::load_with_vault(&cfg, self.secret_vault.as_ref()) {
+        let mut store = match sshboss_engine::presets::TransferPresetStore::load(&cfg, self.secret_vault.as_ref()) {
             Ok(store) => store,
             Err(error) => return api_error(500, error),
         };
         if let Err(error) = store.remove(name) {
             return api_error(404, error);
         }
-        if let Err(error) = store.save_with_vault(&cfg, self.secret_vault.as_ref()) {
+        if let Err(error) = store.save(&cfg, self.secret_vault.as_ref()) {
             return api_error(500, error);
         }
         ApiReply { status: 200, payload: json!({"success": true}) }
@@ -1681,14 +1673,6 @@ impl CommanderService {
             &format!("Uploaded external editor changes to '{}'.", edit.target_path),
             "success",
         );
-        // Inert like every other send on this channel: nothing subscribes, and the
-        // upload is already reported in the application log above, which the page
-        // reads. See `event_sender`.
-        let _ = self.event_sender().send(json!({
-            "event": "external_edit_uploaded",
-            "id": edit_id,
-            "path": edit.target_path,
-        }));
         Ok(true)
     }
 
@@ -1734,7 +1718,7 @@ impl CommanderService {
         let force = body.get("force").and_then(Value::as_bool).unwrap_or(false);
         let entry = self.state.lock().expect("m").external_edits.get(edit_id).cloned();
         let Some(entry) = entry else {
-            return self.handle_external_editor_close(body);
+            return self.remove_external_editor(body);
         };
         // Closing, including force-close, must wait for any active upload.
         let _guard = entry.operation_lock.lock().await;
@@ -1756,17 +1740,6 @@ impl CommanderService {
         self.remove_external_editor(body)
     }
 
-    pub(crate) fn handle_external_editor_close(&self, body: Value) -> ApiReply {
-        let edit_id = body.get("id").and_then(Value::as_str).unwrap_or("");
-        let entry = self.state.lock().expect("m").external_edits.get(edit_id).cloned();
-        if let Some(entry) = entry {
-            let Ok(_guard) = entry.operation_lock.try_lock() else {
-                return api_error(409, "External editor synchronization is in progress; close it again when the upload finishes.");
-            };
-            return self.remove_external_editor(body);
-        }
-        self.remove_external_editor(body)
-    }
 
     // Caller has serialized against any upload for this session.
     fn remove_external_editor(&self, body: Value) -> ApiReply {
@@ -1783,35 +1756,24 @@ impl CommanderService {
         ApiReply { status: 200, payload: json!({"success": true}) }
     }
     pub(crate) fn cleanup_locations(&self, cfg: &Path) -> Result<Vec<Value>, String> {
-        let mut locations = ops::list_cleanup_locations(cfg);
-        if self.secret_vault.supports_session_material_transactions() {
-            let entries = self.secret_vault.container_cleanup_catalog(cfg).map_err(|e| e.to_string())?
-                .ok_or("Container cleanup is unavailable")?;
-            // Deleting the underlying encryption key is not a category of
-            // this container: it would render every remaining record unreadable.
-            locations.retain(|entry| entry["id"].as_str() != Some("passwords"));
-            for location in &mut locations {
-                if let Some(entry) = entries.iter().find(|entry| location["id"].as_str() == Some(entry.id.as_str())) {
-                    location["exists"] = json!(entry.exists);
-                    location["bytes"] = json!(entry.bytes);
-                    location["path"] = json!("Encrypted application container");
-                    let label = match entry.id.as_str() {
-                        "sessions" => "Saved site profiles (managed keys are retained)",
-                        "hostkeys" => "Cached SSH server host keys",
-                        "workspaces" => "Named Commander workspaces",
-                        "bookmarks" => "Directory bookmarks",
-                        "commands" => "Custom Explorer commands",
-                        "preferences" => "Commander preferences",
-                        "presets" => "Transfer settings presets",
-                        "sync_state" => "Two-way synchronization baselines",
-                        "monitor" => "Server monitor settings",
-                        "auto_reconnect" => "Auto-reconnect session state",
-                        _ => return Err("Unexpected container cleanup category".into()),
-                    };
-                    location["label"] = json!(label);
-                }
-            }
+        let mut locations = Vec::new();
+        for entry in self.secret_vault.cleanup_catalog(cfg).map_err(|e| e.to_string())? {
+            let label = match entry.id.as_str() {
+                "sessions" => "Saved site profiles (managed keys are retained)",
+                "hostkeys" => "Cached SSH server host keys",
+                "workspaces" => "Named Commander workspaces",
+                "bookmarks" => "Directory bookmarks",
+                "commands" => "Custom Explorer commands",
+                "preferences" => "Commander preferences",
+                "presets" => "Transfer settings presets",
+                "sync_state" => "Two-way synchronization baselines",
+                "monitor" => "Server monitor settings",
+                "auto_reconnect" => "Auto-reconnect session state",
+                _ => return Err("Unexpected container cleanup category".into()),
+            };
+            locations.push(json!({"id": entry.id, "label": label, "path": VAULT_LOCATION, "exists": entry.exists, "bytes": entry.bytes}));
         }
+        locations.extend(ops::list_cleanup_locations(cfg));
         Ok(locations)
     }
 
@@ -1830,58 +1792,51 @@ impl CommanderService {
         let Some(ids) = raw_ids.iter().map(|value| value.as_str().map(str::to_string)).collect::<Option<Vec<_>>>() else { return api_error(400, "Invalid cleanup selection."); };
         if ids.is_empty() { return api_error(400, "Select at least one item to remove."); }
         let cfg = self.config_root();
-        if self.secret_vault.supports_session_material_transactions() {
-            let _guard = self.session_key_lock.lock().expect("session key lock");
-            let locations = match self.cleanup_locations(&cfg) { Ok(value) => value, Err(error) => return api_error(500, error) };
-            if ids.iter().any(|id| !locations.iter().any(|item| item["id"].as_str() == Some(id))) {
-                return api_error(400, "Unknown or unsupported cleanup target; no items were removed.");
-            }
-            let protected = ids.iter().any(|id| is_container_cleanup_target(id));
-            if protected && ids.iter().any(|id| !is_container_cleanup_target(id)) {
-                return api_error(400, "Clean encrypted settings and temporary files in separate requests; no items were removed.");
-            }
-            if protected {
-                if let Err(error) = self.ensure_full_restore_quiescent() { return api_error(409, error); }
-                let removed = match self.secret_vault.container_cleanup(&cfg, &ids) {
-                    Ok(Some(value)) => value,
-                    Ok(None) => return api_error(500, "Container cleanup is unavailable."),
-                    Err(error) => {
-                        // Publication can have succeeded before a durability error.
-                        // Do not retain cached settings that may now be stale.
-                        let _ = self.secret_vault.lock();
-                        self.queue.set_xml_log_path(None);
-                        let mut state = self.state.lock().expect("state mutex");
-                        state.preferences = UserPreferences::default();
-                        state.auto_retry_at.clear();
-                        state.auto_suspended.clear();
-                        return api_error(500, format!("Container cleanup could not be confirmed: {error}. The vault was locked; unlock it and inspect the settings before retrying."));
-                    },
-                };
-                if ids.iter().any(|id| id == "preferences") {
+        let _guard = self.session_key_lock.lock().expect("session key lock");
+        let locations = match self.cleanup_locations(&cfg) { Ok(value) => value, Err(error) => return api_error(500, error) };
+        if ids.iter().any(|id| !locations.iter().any(|item| item["id"].as_str() == Some(id))) {
+            return api_error(400, "Unknown or unsupported cleanup target; no items were removed.");
+        }
+        let in_vault = |id: &String| locations.iter().any(|item| item["id"].as_str() == Some(id) && item["path"].as_str() == Some(VAULT_LOCATION));
+        let protected = ids.iter().any(in_vault);
+        if protected && !ids.iter().all(in_vault) {
+            return api_error(400, "Clean encrypted settings and temporary files in separate requests; no items were removed.");
+        }
+        if protected {
+            if let Err(error) = self.ensure_full_restore_quiescent() { return api_error(409, error); }
+            let removed = match self.secret_vault.cleanup(&cfg, &ids) {
+                Ok(value) => value,
+                Err(error) => {
+                    // Publication can have succeeded before a durability error.
+                    // Do not retain cached settings that may now be stale.
+                    let _ = self.secret_vault.lock();
                     self.queue.set_xml_log_path(None);
-                    self.state.lock().expect("state mutex").preferences = UserPreferences::default();
-                }
-                if ids.iter().any(|id| id == "auto_reconnect") {
                     let mut state = self.state.lock().expect("state mutex");
+                    state.preferences = UserPreferences::default();
                     state.auto_retry_at.clear();
                     state.auto_suspended.clear();
-                }
-                let removed: Vec<Value> = removed.into_iter().map(|item| {
-                    let label = locations.iter().find(|entry| entry["id"].as_str() == Some(item.id.as_str())).map(|entry| entry["label"].clone()).unwrap_or(Value::Null);
-                    json!({"id": item.id, "label": label, "path": "Encrypted application container", "removed": item.exists, "error": ""})
-                }).collect();
-                let locations = match self.cleanup_locations(&cfg) { Ok(value) => value, Err(error) => return api_error(500, format!("Cleanup completed but its updated catalog could not be read: {error}")) };
-                return ApiReply { status: 200, payload: json!({"success": true, "removed": removed, "locations": locations}) };
+                    return api_error(500, format!("Container cleanup could not be confirmed: {error}. The vault was locked; unlock it and inspect the settings before retrying."));
+                },
+            };
+            if ids.iter().any(|id| id == "preferences") {
+                self.queue.set_xml_log_path(None);
+                self.state.lock().expect("state mutex").preferences = UserPreferences::default();
             }
+            if ids.iter().any(|id| id == "auto_reconnect") {
+                let mut state = self.state.lock().expect("state mutex");
+                state.auto_retry_at.clear();
+                state.auto_suspended.clear();
+            }
+            let removed: Vec<Value> = removed.into_iter().map(|item| {
+                let label = locations.iter().find(|entry| entry["id"].as_str() == Some(item.id.as_str())).map(|entry| entry["label"].clone()).unwrap_or(Value::Null);
+                json!({"id": item.id, "label": label, "path": VAULT_LOCATION, "removed": item.exists, "error": ""})
+            }).collect();
+            let locations = match self.cleanup_locations(&cfg) { Ok(value) => value, Err(error) => return api_error(500, format!("Cleanup completed but its updated catalog could not be read: {error}")) };
+            return ApiReply { status: 200, payload: json!({"success": true, "removed": removed, "locations": locations}) };
         }
         if ids.iter().any(|id| id == "external_edit") {
             let drained: Vec<ExternalEditSession> = self.state.lock().expect("m").external_edits.drain().map(|(_, e)| e).collect();
             for entry in drained { entry.closed.store(true, std::sync::atomic::Ordering::Release); }
-        }
-        if ids.iter().any(|id| id == "auto_reconnect") {
-            let mut g = self.state.lock().expect("m");
-            g.auto_retry_at.clear();
-            g.auto_suspended.clear();
         }
         match ops::execute_cleanup(&cfg, &ids) {
             Ok(removed) => match self.cleanup_locations(&cfg) {
@@ -2507,7 +2462,7 @@ impl CommanderService {
                 "name": leaf,
                 "remote_dir": created.rsplit_once('/').map(|(parent, _)| parent.to_string()).unwrap_or_default(),
             });
-            let reply = self.mkdir_remote_async_with_base(request).await;
+            let reply = self.mkdir_remote_async(request).await;
             let ok = reply.payload.get("success").and_then(Value::as_bool).unwrap_or(false);
             // "Already exists" proves the folder is there, which is all a
             // merge into an existing tree needs.
@@ -2816,8 +2771,8 @@ impl CommanderService {
                 } else {
                     None
                 };
-                let clean_url = tabs::format_session_url(&spec, dir_override);
-                let url = tabs::format_session_url_with_options(&spec, dir_override, include_password);
+                let clean_url = tabs::format_session_url(&spec, dir_override, false);
+                let url = tabs::format_session_url(&spec, dir_override, include_password);
                 let escaped_url = url.replace('"', "%22");
                 let hk = spec.session.hostkey.trim();
                 let hostkey_switch = if !hk.is_empty() && !hk.contains('"') && !hk.chars().any(char::is_control) {
@@ -3018,16 +2973,14 @@ impl CommanderService {
     // The panel's own mutation calls arrive through `dispatch_async`, which
     // has the session; only a local tab reaches this table, and a local tab
     // has no server-side permissions to change.
-    pub(crate) fn handle_remote_chmod(&self, body: Value) -> ApiReply { self.handle_local_chmod_for_other_pane(body) }
-
-    pub(crate) fn handle_local_chmod_for_other_pane(&self, body: Value) -> ApiReply {
+    pub(crate) fn handle_remote_chmod(&self, body: Value) -> ApiReply {
         let tab_id = body.get("tab").and_then(|v| if v.is_number() { v.as_u64() } else { v.as_str().and_then(|s| s.parse().ok()) });
         let tab = tab_id.and_then(|id| self.state.lock().expect("m").tabs.get(&id).cloned());
         match tab {
             Some(tab) if tab.is_local => {
                 // A local tab's "remote" side is the other local directory.
                 let names = remote_names(&body);
-                let perm = body.get("permissions").or_else(|| body.get("mode"))
+                let perm = body.get("permissions")
                     .and_then(|v| v.as_str()).unwrap_or("").to_string();
                 let recursive = body.get("recursive").and_then(Value::as_bool).unwrap_or(false);
                 self.apply_local_chmod_in_dir(&tab.other_local_dir, names, &perm, recursive)
@@ -3043,7 +2996,6 @@ impl CommanderService {
         if !tab.is_local { return Self::not_implemented(); }
         self.local_properties_for_base(&tab.other_local_dir, &body)
     }
-    pub(crate) fn handle_remote_rights(&self, body: Value) -> ApiReply { self.handle_remote_chmod(body) }
     pub(crate) fn handle_remote_touch(&self, body: Value) -> ApiReply {
         let tab_id = tabs::parse_tab_id_value(body.get("tab"));
         let tab = tab_id.and_then(|id| self.state.lock().expect("m").tabs.get(&id).cloned());
@@ -3093,30 +3045,6 @@ impl CommanderService {
             Err(error) => return api_error(400, error),
         };
         self.compute_local_checksums_in_dir(&checked_base, &body)
-    }
-    // The editor's remote save is answered in `dispatch_async`, while a
-    // dual-local tab resolves its right pane synchronously.
-    pub(crate) fn handle_remote_save(&self, body: Value) -> ApiReply {
-        let Some(id) = tabs::parse_tab_id_value(body.get("tab")) else {
-            return api_error(400, "Not connected");
-        };
-        let Some(tab) = self.state.lock().expect("m").tabs.get(&id).cloned() else {
-            return api_error(400, "Not connected");
-        };
-        if !tab.connected || !tab.is_local {
-            return api_error(400, "Not connected");
-        }
-        let raw_path = body.get("path").and_then(Value::as_str).unwrap_or("");
-        let resolved = match resolve_editor_local_path(&tab.other_local_dir, raw_path) {
-            Ok(resolved) => resolved,
-            Err(error) => return api_error(400, error),
-        };
-        let mut local_body = body;
-        local_body["path"] = json!(resolved);
-        if let Some(obj) = local_body.as_object_mut() {
-            obj.remove("tab");
-        }
-        self.handle_local_save(local_body)
     }
     pub(crate) fn handle_local_copy(&self, body: Value) -> ApiReply {
         let tab_id = tabs::parse_tab_id_value(body.get("tab"));
@@ -3279,35 +3207,6 @@ impl CommanderService {
             Err(error) => api_error(400, error.to_string()),
         }
     }
-    pub(crate) fn handle_remote_link(&self, body: Value) -> ApiReply {
-        let Some(id) = tabs::parse_tab_id_value(body.get("tab")) else {
-            return api_error(400, "Not connected");
-        };
-        let Some(tab) = self.state.lock().expect("m").tabs.get(&id).cloned() else {
-            return api_error(400, "Not connected");
-        };
-        if !tab.connected {
-            return api_error(400, "Not connected");
-        }
-        if tab.is_local {
-            let target = body.get("target").and_then(Value::as_str).unwrap_or("");
-            let name = body.get("name").and_then(Value::as_str).unwrap_or("");
-            return match create_local_link(&tab.other_local_dir, target, name) {
-                Ok(()) => ApiReply { status: 200, payload: json!({"success": true}) },
-                Err(error) => api_error(400, error),
-            };
-        }
-        api_error(501, "Symbolic links can be created only over SFTP or SCP/SSH.")
-    }
-    pub(crate) fn handle_sync_preview(&self, _body: Value) -> ApiReply { ApiReply{ status:400, payload: json!({"success": false, "error": "Not connected"})}}
-    pub(crate) fn handle_sync_run(&self, _body: Value) -> ApiReply { ApiReply{ status:400, payload: json!({"success": false, "error": "Not connected"})}}
-    pub(crate) fn handle_transfer_upload(&self, _body: Value) -> ApiReply { Self::not_implemented() }
-    pub(crate) fn handle_transfer_download(&self, _body: Value) -> ApiReply { Self::not_implemented() }
-    pub(crate) fn handle_transfer_move(&self, _body: Value) -> ApiReply { Self::not_implemented() }
-    // Answered in `dispatch_async`: asking the queue to watch a directory is
-    // what the synchronous table cannot do. A local tab has no server.
-    pub(crate) fn handle_keepuptodate(&self, _body: Value) -> ApiReply { api_error(400, "Not connected") }
-    pub(crate) fn handle_remote_transfer(&self, _body: Value) -> ApiReply { Self::not_implemented() }
     pub(crate) fn handle_queue_pause(&self) -> ApiReply { self.queue.pause(); ApiReply{ status:200, payload: json!({"success": true})}}
     pub(crate) fn handle_queue_resume(&self) -> ApiReply { self.queue.resume(); ApiReply{ status:200, payload: json!({"success": true})}}
     pub(crate) fn handle_queue_cancel(&self, body: Value) -> ApiReply {
@@ -3321,12 +3220,10 @@ impl CommanderService {
     }
     pub(crate) fn handle_queue_retry(&self, body: Value) -> ApiReply {
         let _guard = self.session_key_lock.lock().expect("session key lock");
-        if self.secret_vault.supports_session_material_transactions() {
-            match self.secret_vault.status(&self.config_root()) {
-                Ok("unlocked") => {},
-                Ok(_) => return api_error(409, "Unlock the vault before retrying queued work."),
-                Err(error) => return api_error(500, error.to_string()),
-            }
+        match self.secret_vault.status(&self.config_root()) {
+            Ok("unlocked") => {},
+            Ok(_) => return api_error(409, "Unlock the vault before retrying queued work."),
+            Err(error) => return api_error(500, error.to_string()),
         }
         let req = parse_api_request::<QueueRetryRequest>(body);
         if req.all {
@@ -3365,7 +3262,7 @@ impl CommanderService {
         let cfg = self.state.lock().expect("m").config_root.clone();
         match action {
             "list" => {
-                let cmds = match ops::read_custom_commands_with_vault(&cfg, self.secret_vault.as_ref()) { Ok(value) => value, Err(error) => return api_error(500, error) };
+                let cmds = match sshboss_engine::custom_commands::load(&cfg, self.secret_vault.as_ref()) { Ok(value) => value, Err(error) => return api_error(500, error) };
                 let enriched = commander_logic::enrich_custom_commands_list(cmds);
                 ApiReply{ status:200, payload: json!({"success": true, "commands": enriched})}
             },
@@ -3373,10 +3270,10 @@ impl CommanderService {
                 let tmpl = ops::normalize_custom_command(&body);
                 if tmpl.is_none() { return ApiReply{ status:400, payload: json!({"success": false, "error": "A name and a one-line command are required."})}; }
                 let tmpl = tmpl.unwrap();
-                let mut cmds = match ops::read_custom_commands_with_vault(&cfg, self.secret_vault.as_ref()) { Ok(value) => value, Err(error) => return api_error(500, error) };
+                let mut cmds = match sshboss_engine::custom_commands::load(&cfg, self.secret_vault.as_ref()) { Ok(value) => value, Err(error) => return api_error(500, error) };
                 cmds.retain(|c| c.get("name").and_then(|v| v.as_str()) != tmpl.get("name").and_then(|v| v.as_str()));
                 cmds.push(tmpl);
-                if let Err(e) = ops::write_custom_commands_with_vault(&cfg, self.secret_vault.as_ref(), &cmds) {
+                if let Err(e) = sshboss_engine::custom_commands::save(&cfg, self.secret_vault.as_ref(), &cmds) {
                     return ApiReply{ status:500, payload: json!({"success": false, "error": e})};
                 }
                 let enriched = commander_logic::enrich_custom_commands_list(cmds);
@@ -3384,30 +3281,18 @@ impl CommanderService {
             },
             "delete" => {
                 let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                let mut cmds = match ops::read_custom_commands_with_vault(&cfg, self.secret_vault.as_ref()) { Ok(value) => value, Err(error) => return api_error(500, error) };
+                let mut cmds = match sshboss_engine::custom_commands::load(&cfg, self.secret_vault.as_ref()) { Ok(value) => value, Err(error) => return api_error(500, error) };
                 let before = cmds.len();
                 cmds.retain(|c| c.get("name").and_then(|v| v.as_str()) != Some(name));
                 if cmds.len()==before { return ApiReply{ status:404, payload: json!({"success": false, "error": format!("There is no command '{name}'")})}; }
-                if let Err(e) = ops::write_custom_commands_with_vault(&cfg, self.secret_vault.as_ref(), &cmds) {
+                if let Err(e) = sshboss_engine::custom_commands::save(&cfg, self.secret_vault.as_ref(), &cmds) {
                     return ApiReply{ status:500, payload: json!({"success": false, "error": e})};
                 }
                 let enriched = commander_logic::enrich_custom_commands_list(cmds);
                 ApiReply{ status:200, payload: json!({"success": true, "commands": enriched})}
             },
-            // The async handler answers `run`; a caller that reached this table
-            // asked a shell-less page for a command, so say why it cannot.
-            "run" => api_error(400, "Running a command needs the asynchronous service entry point."),
             _ => ApiReply{ status:400, payload: json!({"success": false, "error": format!("Unknown action '{action}'")})},
         }
-    }
-    pub(crate) fn handle_command_exec(&self, body: Value) -> ApiReply {
-        let req = parse_api_request::<CommandExecRequest>(body);
-        let cmd = req.command.as_str();
-        if cmd.is_empty() { return ApiReply{ status:400, payload: json!({"success": false, "error": "Empty command"})}; }
-        if cmd.contains('\n') || cmd.contains('\r') { return ApiReply{ status:400, payload: json!({"success": false, "error": "A command with a newline is never written"})}; }
-        // The panel's console runs through `exec_cli_command_async`; a caller
-        // that reached the synchronous table still gets a real answer.
-        api_error(501, "The console needs the asynchronous service entry point.")
     }
 
 }

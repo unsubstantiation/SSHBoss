@@ -76,39 +76,9 @@ impl ParsedListingEntry {
     }
 }
 
-/// Converts civil `(year, month 1..=12, day 1..=31)` in UTC to days since
-/// `1970-01-01` (Howard Hinnant's algorithm, pure integer arithmetic).
-pub fn days_from_civil(year: i32, month: u32, day: u32) -> Option<i64> {
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || !(1970..=9999).contains(&year) {
-        return None;
-    }
-    let is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
-    let max_day = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            if is_leap {
-                29
-            } else {
-                28
-            }
-        }
-        _ => return None,
-    };
-    if day > max_day {
-        return None;
-    }
-    let y = year as i64 - if month <= 2 { 1 } else { 0 };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = (y - era * 400) as u64;
-    let m = month as u64;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day as u64 - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    Some(era * 146097 + doe as i64 - 719468)
-}
+pub use sshboss_types::date::{civil_from_days, days_from_civil};
 
-pub use sshboss_platform::terminal::civil_from_days;
-
+/// Unix seconds of a UTC time in 1970..=9999.
 pub fn utc_ymdhms_to_unix(
     year: i32,
     month: u32,
@@ -117,7 +87,7 @@ pub fn utc_ymdhms_to_unix(
     minute: u32,
     second: u32,
 ) -> Option<i64> {
-    if hour > 23 || minute > 59 || second > 60 {
+    if hour > 23 || minute > 59 || second > 60 || !(1970..=9999).contains(&year) {
         return None;
     }
     let days = days_from_civil(year, month, day)?;
@@ -170,10 +140,6 @@ fn split_long_listing_into(line: &str, limit: usize) -> Option<Vec<&str>> {
     }
     fields.push(rest);
     Some(fields)
-}
-
-pub fn split_long_listing(line: &str) -> Option<Vec<String>> {
-    split_long_listing_into(line, 9).map(|v| v.into_iter().map(str::to_string).collect())
 }
 
 pub fn looks_like_permissions(text: &str) -> bool {

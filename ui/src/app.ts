@@ -3057,8 +3057,6 @@ function syncForegroundService() {
       getBridge: foregroundService,
       transferTitle: count => t("Transfer Queue ({count})", {count}),
       terminalTitle: kind => kind === 'mosh' ? t('Mosh Terminal') : t('Terminal'),
-      tunnelKeepaliveRunning: () => typeof isAndroidDesktopTunnelKeepaliveRunning === 'function' &&
-        isAndroidDesktopTunnelKeepaliveRunning(),
     });
   }
   const terminal = embeddedTerminal && embeddedTerminal.view
@@ -3251,13 +3249,12 @@ async function refreshQueue() {
     if (status === 'Running' || status === 'Queued') {
       addQueueAction('Cancel', '', false, () => { void cancelTask(task.id); });
     }
-    if ((status === 'Failed' || status === 'Cancelled') && task.retryable !== false) {
+    if ((status === 'Failed' || status === 'Cancelled') && task.retryable) {
       addQueueAction('Retry', '', false, () => { void retryTask(task.id); });
     }
-    // Explain explicit server refusals without treating API codes as prose
-    // or changing compatibility with older snapshots lacking retryable.
+    // Explain server refusals without treating API codes as prose.
     let retryBlocked = '';
-    if ((status === 'Failed' || status === 'Cancelled') && task.retryable === false) {
+    if ((status === 'Failed' || status === 'Cancelled') && !task.retryable) {
       switch (task.retry_blocked_reason) {
         case 'captured_upload_requires_review':
           retryBlocked = t('Captured upload cannot be retried automatically. Inspect its publication state.');
@@ -4838,7 +4835,6 @@ const {
   saveCustomRemoteDesktopScript, resetCustomRemoteDesktopScript,
   copyRemoteDesktopScript, connectBuiltinRdp, closeBuiltinRdp,
   showRdpKeyboard, toggleRdpRightClickMode, toggleRdpScrollMode,
-  isAndroidDesktopTunnelKeepaliveRunning,
   refreshX2GoSessions, closeX2GoViewer, suspendX2GoViewer,
   fitX2GoViewer, sendX2GoClipboard, terminateSelectedX2GoSession,
 } = Object.assign(window, window.SSHBossCore.createRemoteDesktopController({

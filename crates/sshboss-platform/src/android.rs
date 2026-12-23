@@ -4,15 +4,8 @@
 #[path = "android_host.rs"]
 pub mod host;
 
-#[cfg(not(unix))]
-use std::fs::{File, OpenOptions};
-#[cfg(not(unix))]
-use std::io::Write;
 // The SAF bridge is compiled on every host so a desktop build can test the
-// `content://` paths. On Unix hosts its owner-only filesystem mechanics are
-// shared with the Linux backend; portable host-test fallbacks follow below.
-#[cfg(not(unix))]
-use std::path::Path;
+// `content://` paths; the filesystem backend below it is Unix only.
 use std::path::PathBuf;
 
 use sshboss_types::{FileEntry, LocalRootEntry};
@@ -203,9 +196,9 @@ pub trait ForegroundServiceBridge: Send + Sync {
     fn is_running(&self) -> bool;
 }
 
-/// Hardware-backed `AndroidKeyStore` AES-256-GCM key wrapper for binding the
-/// local vault envelope (`SSHBKST1`) to the device keystore so offline copies
-/// of `sessions.key` cannot be attacked outside AndroidKeyStore.
+/// Hardware-backed AES-256-GCM key wrapper (`AndroidKeyStore`) that binds the
+/// application container to this device, so a copy of `sshboss.dat` cannot be
+/// attacked anywhere else.
 pub trait KeystoreBridge: Send + Sync {
     fn wrap_key(&self, plaintext: &[u8]) -> Result<Vec<u8>, PlatformError>;
     fn unwrap_key(&self, wrapped: &[u8]) -> Result<zeroize::Zeroizing<Vec<u8>>, PlatformError>;
@@ -255,116 +248,6 @@ pub use crate::unix_fs::{
     ensure_private_dir, file_identity, format_permissions, open_private_temp_file,
     open_regular_file_no_follow, set_mode, sync_directory,
 };
-
-#[cfg(not(unix))]
-fn private_options() -> OpenOptions {
-    // The app-private directory is the guard where POSIX modes do not apply.
-    OpenOptions::new()
-}
-
-#[cfg(not(unix))]
-pub fn format_permissions(meta: &std::fs::Metadata) -> String {
-    if meta.permissions().readonly() {
-        "r--r--r--".to_string()
-    } else {
-        "rw-rw-rw-".to_string()
-    }
-}
-
-#[cfg(not(unix))]
-pub fn set_mode(path: &Path, mode: u32) -> Result<(), PlatformError> {
-    let mut perms = std::fs::metadata(path)?.permissions();
-    perms.set_readonly((mode & 0o200) == 0);
-    std::fs::set_permissions(path, perms)?;
-    Ok(())
-}
-
-#[cfg(not(unix))]
-pub fn ensure_private_dir(dir: &Path) -> Result<(), PlatformError> {
-    std::fs::create_dir_all(dir)?;
-    Ok(())
-}
-
-#[cfg(not(unix))]
-pub fn open_private_temp_file(path: &Path) -> Result<File, PlatformError> {
-    Ok(private_options()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(path)?)
-}
-
-#[cfg(not(unix))]
-pub fn create_exclusive_private_file(path: &Path, content: &[u8]) -> Result<(), PlatformError> {
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)?;
-    }
-    let mut file = private_options()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|err| {
-            if err.kind() == std::io::ErrorKind::AlreadyExists {
-                PlatformError::AlreadyExists(path.display().to_string())
-            } else {
-                PlatformError::Io(err)
-            }
-        })?;
-    if let Err(err) = file.write_all(content).and_then(|()| file.sync_all()) {
-        let _ = std::fs::remove_file(path);
-        return Err(PlatformError::Io(err));
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-pub fn open_regular_file_no_follow(path: &Path) -> Option<File> {
-    // No `O_NOFOLLOW` here, so the link count is checked after the open the way
-    // the Windows backend does it.
-    let file = OpenOptions::new().read(true).write(true).open(path).ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
-    }
-    Some(file)
-}
-
-#[cfg(target_os = "windows")]
-pub fn file_identity(file: &File, pin: bool) -> Option<((u64, u64, u64), Option<File>)> {
-    crate::windows::file_identity(file, pin)
-}
-
-#[cfg(not(any(unix, target_os = "windows")))]
-pub fn file_identity(_file: &File, _pin: bool) -> Option<((u64, u64, u64), Option<File>)> {
-    None
-}
-
-#[cfg(not(unix))]
-pub fn create_fifo(_path: &Path) -> Result<(), PlatformError> {
-    Err(PlatformError::Unsupported(
-        "this host cannot create a FIFO".to_string(),
-    ))
-}
-
-#[cfg(not(unix))]
-pub fn create_private_file(path: &Path) -> Result<File, PlatformError> {
-    Ok(private_options()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(path)?)
-}
-
-#[cfg(not(unix))]
-pub fn sync_directory(path: &Path) -> Result<(), PlatformError> {
-    File::open(path)?.sync_all()?;
-    Ok(())
-}
-
-#[cfg(not(unix))]
-pub fn atomic_replace(temp_path: &Path, target_path: &Path) -> Result<(), PlatformError> {
-    std::fs::rename(temp_path, target_path)?;
-    Ok(())
-}
 
 pub fn ssh_agent_missing_reason() -> Option<&'static str> {
     Some(crate::SSH_AGENT_MISSING_MESSAGE)

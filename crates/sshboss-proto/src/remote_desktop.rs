@@ -44,15 +44,6 @@ pub struct DesktopOptions {
 }
 
 impl DesktopOptions {
-    /// Prefer an explicitly configured session; otherwise use a recognized
-    /// remote desktop, never an arbitrary command supplied by the server.
-    pub fn use_detected_x2go_desktop(&mut self, detected: Option<&str>) {
-        if self.x2go_session_type.is_none() && self.x2go_command.is_none() {
-            self.x2go_session_type = detected.filter(|name| matches!(*name, "XFCE" | "MATE" | "LXDE"))
-                .map(str::to_string);
-        }
-    }
-
     pub fn from_raw_fields(raw: &BTreeMap<String, String>) -> Self {
         let mut opts = Self::default();
         for (k, v) in raw {
@@ -476,10 +467,9 @@ mod tests {
         assert_eq!(opts.color_depth, Some(24));
     }
     #[tokio::test]
-    async fn non_desktop_protocols_cannot_connect_or_advertise_desktop_capability() {
+    async fn non_desktop_protocols_cannot_connect() {
         for scheme in [ProtocolScheme::Sftp, ProtocolScheme::Ftp] {
             assert!(RemoteDesktopKind::from_scheme(scheme).is_none());
-            assert!(!crate::capabilities_for(scheme).remote_desktop);
             let cfg = RemoteDesktopConnectConfig {
                 scheme,
                 kind: RemoteDesktopKind::Rdp,
@@ -510,24 +500,6 @@ mod tests {
         let session = RemoteDesktopSession::connect(config, None, 0).await.unwrap();
         session.probe_endpoint("").await.unwrap();
         assert!(tokio::time::timeout(std::time::Duration::from_millis(100), listener.accept()).await.is_err());
-    }
-
-    #[test]
-    fn detected_x2go_desktop_does_not_override_explicit_selection() {
-        let mut opts = DesktopOptions::default();
-        opts.use_detected_x2go_desktop(Some("MATE"));
-        assert_eq!(opts.x2go_session_type.as_deref(), Some("MATE"));
-        let mut configured = DesktopOptions::default();
-        configured.x2go_session_type = Some("LXDE".into());
-        configured.use_detected_x2go_desktop(Some("MATE"));
-        assert_eq!(configured.x2go_session_type.as_deref(), Some("LXDE"));
-        let mut custom = DesktopOptions::default();
-        custom.x2go_command = Some("my-session".into());
-        custom.use_detected_x2go_desktop(Some("MATE"));
-        assert!(custom.x2go_session_type.is_none());
-        let mut invalid = DesktopOptions::default();
-        invalid.use_detected_x2go_desktop(Some("unrecognized"));
-        assert!(invalid.x2go_session_type.is_none());
     }
 
     #[test]

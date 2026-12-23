@@ -19,6 +19,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 sshboss-platform.workspace = true
+sshboss-types.workspace = true
 url.workspace = true
 zeroize.workspace = true
 

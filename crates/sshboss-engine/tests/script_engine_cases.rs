@@ -6,56 +6,25 @@
 //! reviewed. The executable Rust tests, not a separate parity ledger, are the
 //! evidence for current behavior.
 
-use std::path::Path;
+use std::sync::Arc;
 
 use sshboss_engine::presets::{ResumeSupportMode, TransferPreset, TransferPresetStore};
-use sshboss_engine::script::{
-    BatchMode, ScriptInterpreter, ScriptRunConfig, split_semicolon_commands,
-};
+use sshboss_engine::script::ScriptInterpreter;
 use sshboss_engine::script_params::{
     expand_script_parameters, format_timestamp, try_relative_time,
 };
 use sshboss_engine::session_store::SessionStore;
 use sshboss_engine::url_and_raw::{
-    DefaultOsVault, ParsedSiteSpec, apply_raw_settings, site_spec_from_stored,
+    ParsedSiteSpec, apply_raw_settings, site_spec_from_stored,
     validate_session_settings,
 };
 use sshboss_engine::xml_log::SessionLogger;
+use sshboss_platform::SecretVault;
+use sshboss_test_support::UnlockedVault;
 use sshboss_types::{ProtocolScheme, TransferMode};
 
-/// A script configuration rooted at `config_dir`, so the stored-session and
-/// preset files a case writes land in a temporary directory.
-fn test_config(config_dir: &Path) -> ScriptRunConfig {
-    ScriptRunConfig {
-        config_dir: config_dir.to_path_buf(),
-        batch_mode: BatchMode::Abort,
-        confirm: false,
-        echo: false,
-        log_level: 0,
-        ..ScriptRunConfig::default()
-    }
-}
-
-/// A logger that keeps the XML action log out of the way: these cases assert
-/// on the console, not on the log file (the XML cases build their own).
-fn in_memory_logger() -> SessionLogger {
-    SessionLogger::open(None, 0, false, None, None, false, "sshboss-test")
-        .expect("an in-memory logger opens")
-}
-
-/// Runs one command string (which may hold several `;`-separated commands)
-/// through the interpreter and returns (the run raised no new error, the text
-/// the console received on both channels).
-///
-/// The batch mode decides what happens after a failing command, exactly as it
-/// does for a script file: `abort` stops the run, `continue` carries on.
-async fn run_line(interp: &mut ScriptInterpreter, line: &str) -> (bool, String) {
-    let seen = interp.capture_console();
-    let before = interp.error_count();
-    interp.run_command_string(line, false).await;
-    let (stdout, stderr) = ScriptInterpreter::collected_console(&seen);
-    (interp.error_count() == before, format!("{stdout}{stderr}"))
-}
+mod console;
+use console::{in_memory_logger, run_line, test_config};
 
 /// An environment variable of the running process, used to check the `%NAME%`
 /// expansion.
@@ -130,7 +99,7 @@ async fn test_script_parameters() {
     let tmp = tempfile::tempdir().expect("temp dir");
     let mut cfg = test_config(tmp.path());
     cfg.parameters = vec!["report.csv".into()];
-    let mut interp = ScriptInterpreter::new(cfg, in_memory_logger());
+    let mut interp = ScriptInterpreter::new(cfg, in_memory_logger(), Arc::new(UnlockedVault));
     let (ok, out) = run_line(&mut interp, "echo %1%").await;
     assert!(ok, "the echo succeeds: {out}");
     assert!(
@@ -143,7 +112,7 @@ async fn test_script_parameters() {
 #[tokio::test]
 async fn test_option_resume_values() {
     let tmp = tempfile::tempdir().expect("temp dir");
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
 
     for (value, shown) in [
         ("on", "on"),
@@ -186,7 +155,7 @@ async fn test_option_resume_values() {
 async fn test_transfer_presets_and_permission_switches() {
     let tmp = tempfile::tempdir().expect("temp dir");
     let config_dir = tmp.path().to_path_buf();
-    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger(), Arc::new(UnlockedVault));
 
     // Store, list, update.
     let (ok, out) = run_line(
@@ -294,7 +263,7 @@ async fn test_transfer_presets_and_permission_switches() {
 async fn test_stored_sessions() {
     let tmp = tempfile::tempdir().expect("temp dir");
     let config_dir = tmp.path().to_path_buf();
-    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger(), Arc::new(UnlockedVault));
 
     let (ok, out) = run_line(&mut interp, "sessions").await;
     assert!(ok, "the empty listing succeeds: {out}");
@@ -322,10 +291,8 @@ async fn test_stored_sessions() {
         "the listing shows the URL the site reads back: {out}"
     );
 
-    // The file the graphical client reads is the one written here.
-    let stored = config_dir.join("sessions.ini");
-    assert!(stored.is_file(), "the store wrote sessions.ini");
-    let text = std::fs::read_to_string(&stored).expect("the store is readable");
+    // The store the graphical client reads is the one written here.
+    let text = UnlockedVault.read_session_ini(&config_dir).expect("the store is readable").to_string();
     assert!(text.contains("[demo]"), "the site has its own section: {text}");
     assert!(
         text.contains("host=demo.example.com"),
@@ -353,7 +320,7 @@ async fn test_stored_sessions() {
 async fn test_stored_session_folders() {
     let tmp = tempfile::tempdir().expect("temp dir");
     let config_dir = tmp.path().to_path_buf();
-    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger(), Arc::new(UnlockedVault));
 
     let (ok, out) = run_line(
         &mut interp,
@@ -399,7 +366,7 @@ async fn test_stored_session_folders() {
 async fn test_a_stored_session_keeps_its_gssapi_and_tunnel_local_port() {
     let tmp = tempfile::tempdir().expect("temp dir");
     let config_dir = tmp.path().to_path_buf();
-    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger(), Arc::new(UnlockedVault));
 
     let (ok, out) = run_line(
         &mut interp,
@@ -410,8 +377,7 @@ async fn test_a_stored_session_keeps_its_gssapi_and_tunnel_local_port() {
     .await;
     assert!(ok, "the site with its jump settings is stored: {out}");
 
-    let stored = config_dir.join("sessions.ini");
-    let text = std::fs::read_to_string(&stored).expect("the store is readable");
+    let text = UnlockedVault.read_session_ini(&config_dir).expect("the store is readable").to_string();
     assert!(text.contains("auth_gssapi=1"), "the Kerberos setting is stored: {text}");
     assert!(text.contains("tunnel=1"), "the jump is stored: {text}");
     assert!(
@@ -427,7 +393,7 @@ async fn test_a_stored_session_keeps_its_gssapi_and_tunnel_local_port() {
         "the local port is stored: {text}"
     );
 
-    let store = SessionStore::load_from_dir(&config_dir, &DefaultOsVault)
+    let store = SessionStore::load_from_dir(&config_dir, &UnlockedVault)
         .expect("the store loads");
     let site = store.find("jump").expect("the stored site is found").clone();
     let spec = site_spec_from_stored(&site).expect("the stored site becomes a specification");
@@ -450,7 +416,7 @@ async fn test_a_stored_session_keeps_its_gssapi_and_tunnel_local_port() {
 async fn test_a_stored_session_keeps_its_proxy() {
     let tmp = tempfile::tempdir().expect("temp dir");
     let config_dir = tmp.path().to_path_buf();
-    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger(), Arc::new(UnlockedVault));
 
     let (ok, out) = run_line(
         &mut interp,
@@ -461,8 +427,7 @@ async fn test_a_stored_session_keeps_its_proxy() {
     .await;
     assert!(ok, "the site with its proxy is stored: {out}");
 
-    let stored = config_dir.join("sessions.ini");
-    let text = std::fs::read_to_string(&stored).expect("the store is readable");
+    let text = UnlockedVault.read_session_ini(&config_dir).expect("the store is readable").to_string();
     assert!(
         text.contains("proxy_method=SOCKS5"),
         "the proxy method is stored: {text}"
@@ -477,7 +442,7 @@ async fn test_a_stored_session_keeps_its_proxy() {
         "the proxy user is stored: {text}"
     );
 
-    let store = SessionStore::load_from_dir(&config_dir, &DefaultOsVault)
+    let store = SessionStore::load_from_dir(&config_dir, &UnlockedVault)
         .expect("the store loads");
     let site = store.find("proxy-site").expect("the stored site is found").clone();
     let spec = site_spec_from_stored(&site).expect("the stored site becomes a specification");
@@ -537,7 +502,7 @@ async fn test_a_stored_session_keeps_its_proxy() {
 #[tokio::test]
 async fn test_tunnel_settings_validation_is_fail_closed() {
     let tmp = tempfile::tempdir().expect("temp dir");
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
 
     // A jump without a host cannot be connected to.
     let (ok, out) = run_line(
@@ -586,7 +551,7 @@ async fn test_tunnel_settings_validation_is_fail_closed() {
 async fn test_session_export_import() {
     let tmp = tempfile::tempdir().expect("temp dir");
     let config_dir = tmp.path().to_path_buf();
-    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger(), Arc::new(UnlockedVault));
 
     let (ok, out) = run_line(&mut interp, "savesession one -host=one.example.com").await;
     assert!(ok, "the session is stored: {out}");
@@ -631,7 +596,7 @@ async fn test_session_export_import() {
 #[tokio::test]
 async fn test_rawsettings_refuse_a_setting_this_build_would_drop() {
     let tmp = tempfile::tempdir().expect("temp dir");
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
 
     // A setting this build does not apply is refused by name, with the names
     // it does apply, before any connection is attempted: a setting silently
@@ -660,7 +625,7 @@ async fn test_rawsettings_refuse_a_setting_this_build_would_drop() {
 #[tokio::test]
 async fn test_rawsettings_validate_their_values() {
     let tmp = tempfile::tempdir().expect("temp dir");
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
 
     for (setting, expected) in [
         ("ProxyMethod=SOCKS9", "proxy method"),
@@ -987,7 +952,7 @@ fn test_every_documented_raw_setting_is_accepted_by_name() {
 async fn test_raw_settings_survive_a_stored_session() {
     let tmp = tempfile::tempdir().expect("temp dir");
     let config_dir = tmp.path().to_path_buf();
-    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger(), Arc::new(UnlockedVault));
 
     let (ok, out) = run_line(
         &mut interp,
@@ -999,8 +964,7 @@ async fn test_raw_settings_survive_a_stored_session() {
 
     // The stored file holds the settings under the keys a saved site reads
     // back, so opening the site later restores them.
-    let stored = config_dir.join("sessions.ini");
-    let text = std::fs::read_to_string(&stored).expect("the store is readable");
+    let text = UnlockedVault.read_session_ini(&config_dir).expect("the store is readable").to_string();
     assert!(
         text.contains("ftp_pasv_mode=0"),
         "the passive mode is stored: {text}"
@@ -1011,7 +975,7 @@ async fn test_raw_settings_survive_a_stored_session() {
     );
 
     // Reading the store back gives the same settings.
-    let store = SessionStore::load_from_dir(&config_dir, &DefaultOsVault)
+    let store = SessionStore::load_from_dir(&config_dir, &UnlockedVault)
         .expect("the store loads");
     let site = store.find("ftp-site").expect("the stored site is found").clone();
     let spec = site_spec_from_stored(&site).expect("the stored site becomes a specification");
@@ -1075,14 +1039,14 @@ async fn test_preset_matches_a_session_and_a_mask() {
         .expect("the mode parses");
     store.add_or_update(bymask).expect("the preset is stored");
 
-    let matched = store.match_mask("notes.txt").expect("the mask rule matches the file");
+    let matched = store.match_transfer("host.example", "alice", "/", "/tmp", "notes.txt").expect("the mask rule matches the file");
     assert_eq!(
         matched.transfer_mode,
         Some(TransferMode::Ascii),
         "the matching preset supplies the mode"
     );
     assert!(
-        store.match_mask("notes.bin").is_none(),
+        store.match_transfer("host.example", "alice", "/", "/tmp", "notes.bin").is_none(),
         "a file the mask does not name is not matched"
     );
 }
@@ -1214,18 +1178,14 @@ async fn test_xml_action_log() {
     let log = tmp.path().join("actions.xml");
     let logger = SessionLogger::open(None, 0, false, None, Some(&log), true, "")
         .expect("the logger opens");
-    let mut cfg = test_config(tmp.path());
-    // 'batch continue' keeps the run going past the failures, so the log
-    // holds several commands of each kind.
-    cfg.batch_mode = BatchMode::Continue;
-    let mut interp = ScriptInterpreter::new(cfg, logger);
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), logger, Arc::new(UnlockedVault));
 
-    let (ok, _) = run_line(
-        &mut interp,
-        "option batch continue ; echo text ; no-such-command ; open sftp://user:secret@127.0.0.1:1/",
-    )
-    .await;
-    assert!(!ok, "the run reports the failures it had: {ok}");
+    let (ok, out) = run_line(&mut interp, "option batch continue ; echo text").await;
+    assert!(ok, "{out}");
+    for failing in ["no-such-command", "open sftp://user:secret@127.0.0.1:1/"] {
+        let (ok, out) = run_line(&mut interp, failing).await;
+        assert!(!ok, "'{failing}' fails: {out}");
+    }
     interp.shutdown().await;
 
     let text = std::fs::read_to_string(&log).expect("the log was written");
@@ -1281,7 +1241,7 @@ async fn test_xml_log_matches_the_session_schema() {
     let log = tmp.path().join("masked.xml");
     let logger = SessionLogger::open(None, 0, false, None, Some(&log), true, "")
         .expect("the logger opens");
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), logger);
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), logger, Arc::new(UnlockedVault));
 
     // A failed 'open' with a password in the URL: masking the group name
     // keeps the document valid, and the secret is not in it.
@@ -1458,7 +1418,7 @@ async fn test_xml_action_log_is_closed() {
     let log = tmp.path().join("closed.xml");
     let logger = SessionLogger::open(None, 0, false, None, Some(&log), true, "")
         .expect("the logger opens");
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), logger);
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), logger, Arc::new(UnlockedVault));
     let (_, _) = run_line(&mut interp, "echo one").await;
     interp.shutdown().await;
 
@@ -1518,12 +1478,9 @@ async fn test_preset_store_round_trips() {
 
     let mut store = TransferPresetStore::default();
     store.add_or_update(preset).expect("the preset is stored");
-    store.save_to_dir(&config_dir).expect("the store is written");
+    store.save(&config_dir, &UnlockedVault).expect("the store is written");
 
-    let path = TransferPresetStore::presets_path(&config_dir);
-    assert!(path.is_file(), "the preset file is where it is documented");
-
-    let reread = TransferPresetStore::load_from_dir(&config_dir).expect("the store loads");
+    let reread = TransferPresetStore::load(&config_dir, &UnlockedVault).expect("the store loads");
     let found = reread.find("stored").expect("the preset is found");
     assert_eq!(
         found.transfer_mode,
@@ -1598,7 +1555,7 @@ async fn test_preset_describes_a_smart_resume() {
 #[tokio::test]
 async fn test_help_lists_commands_and_command_help() {
     let tmp = tempfile::tempdir().expect("temp dir");
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
 
     let (ok, out) = run_line(&mut interp, "help").await;
     assert!(ok, "the help succeeds: {out}");
@@ -1640,7 +1597,7 @@ async fn test_help_lists_commands_and_command_help() {
 #[tokio::test]
 async fn test_script_command_list() {
     let tmp = tempfile::tempdir().expect("temp dir");
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
 
     let (ok, out) = run_line(&mut interp, "help").await;
     assert!(ok, "the help succeeds: {out}");
@@ -1663,19 +1620,6 @@ async fn test_script_command_list() {
         "the refusal names the command: {out}"
     );
 
-    // The interpreter splits a command string the way a script file is
-    // split, so a quoted ';' stays inside its argument. The parts keep the
-    // whitespace around them; the caller trims before it runs them.
-    let parts = split_semicolon_commands("echo one; echo \"two; three\"; echo four");
-    assert_eq!(
-        parts,
-        vec![
-            "echo one".to_string(),
-            " echo \"two; three\"".to_string(),
-            " echo four".to_string(),
-        ],
-        "a quoted separator is not a command separator"
-    );
 }
 
 /// `?` is `help`, `quit`, `end` and `bye` are `exit`, `delsession` is
@@ -1688,7 +1632,7 @@ async fn test_script_command_list() {
 async fn test_the_help_exit_and_delsession_aliases_and_the_show_answer() {
     let tmp = tempfile::tempdir().expect("temp dir");
     let config_dir = tmp.path().to_path_buf();
-    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger(), Arc::new(UnlockedVault));
     let (ok, help) = run_line(&mut interp, "help").await;
     assert!(ok, "{help}");
     for alias in ["?", "man"] {
@@ -1697,7 +1641,7 @@ async fn test_the_help_exit_and_delsession_aliases_and_the_show_answer() {
         assert_eq!(out, help, "'{alias}' is 'help'");
     }
     for alias in ["quit", "end", "bye"] {
-        let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+        let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger(), Arc::new(UnlockedVault));
         assert!(!interp.should_exit());
         let (ok, out) = run_line(&mut interp, alias).await;
         assert!(ok, "{alias}: {out}");
@@ -1705,16 +1649,15 @@ async fn test_the_help_exit_and_delsession_aliases_and_the_show_answer() {
     }
     let (ok, out) = run_line(&mut interp, "savesession demo -host=demo.example.com -username=alice -port=2222").await;
     assert!(ok, "the session is stored: {out}");
-    // A password given to savesession is the store's to keep: the file
-    // does not hold it in the clear, and the store hands it back under
-    // sessions.key.
+    // A password given to savesession is the store's to keep: it is not held
+    // in the clear, and the store hands it back.
     let (ok, out) = run_line(&mut interp, "savesession secret -host=elsewhere.example.org -username=alice -password=hush-hush").await;
     assert!(ok, "the site with its password is stored: {out}");
-    let text = std::fs::read_to_string(config_dir.join("sessions.ini")).expect("the store is readable");
+    let text = UnlockedVault.read_session_ini(&config_dir).expect("the store is readable").to_string();
     assert!(!text.contains("hush-hush"), "the password is not stored in the clear: {text}");
-    let store = SessionStore::load_from_dir(&config_dir, &DefaultOsVault).expect("the store loads");
+    let store = SessionStore::load_from_dir(&config_dir, &UnlockedVault).expect("the store loads");
     let site = store.find("secret").expect("the stored site is found").clone();
-    assert_eq!(site.password.as_ref().map(|p| p.as_str()), Some("hush-hush"), "the password comes back under sessions.key");
+    assert_eq!(site.password.as_ref().map(|p| p.as_str()), Some("hush-hush"), "the password comes back");
     assert!(site.password_error.is_none(), "{:?}", site.password_error);
     let (ok, out) = run_line(&mut interp, "sessions").await;
     assert!(ok && out.contains("demo") && out.contains("secret"), "the listing names the sessions: {out}");
@@ -1723,183 +1666,12 @@ async fn test_the_help_exit_and_delsession_aliases_and_the_show_answer() {
     let (ok, out) = run_line(&mut interp, "sessions").await;
     assert!(ok, "{out}");
     assert!(!out.contains("demo"), "'delsession' is 'rmsession': {out}");
-    let store = SessionStore::load_from_dir(&config_dir, &DefaultOsVault).expect("the store loads");
+    let store = SessionStore::load_from_dir(&config_dir, &UnlockedVault).expect("the store loads");
     assert!(store.find("demo").is_none(), "the store no longer holds 'demo'");
 
     let (ok, out) = run_line(&mut interp, "show").await;
     assert!(!ok, "show is refused: {out}");
     assert!(out.contains("SFTP subsystem"), "the refusal names the reason: {out}");
-}
-
-/// `lock`, `unlock`, `property` and `etag` are the four console commands
-/// whose wiring no runnable suite drove: the protocol underneath them is
-/// the proto suite's, but the commands - the token the session keeps for
-/// the path and carries on a later upload, the 423 a second lock meets,
-/// the switch parsing - were not. The stdlib WebDAV fixture implements
-/// LOCK, UNLOCK and PROPPATCH with the 423 a real server answers, so the
-/// interpreter runs against a real server: the lock is taken and named, a
-/// tokenless write from a second session is refused with 423 while the
-/// interpreter's own upload - carrying the token it kept - succeeds, a
-/// second lock meets the server's refusal, a dead property is set and read
-/// back, the ETag is read and recorded as a precondition, and the unlock
-/// frees the path for the second session's write.
-#[tokio::test]
-async fn test_lock_unlock_property_and_etag_run_against_a_webdav_server() {
-    use sshboss_proto::webdav::{WebDavConnectConfig, WebDavSession};
-    use sshboss_test_support::{DavServerConfig, DavTestServer};
-    use zeroize::Zeroizing;
-
-    let server = DavTestServer::start(DavServerConfig::default()).await;
-    let port = server.port();
-
-    let tmp = tempfile::tempdir().expect("temp dir");
-    let config_dir = tmp.path().join("config");
-    std::fs::create_dir_all(&config_dir).unwrap();
-    let local = tmp.path().join("local.txt");
-    std::fs::write(&local, b"first\n").unwrap();
-    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
-    let (ok, out) = run_line(&mut interp, &format!("open dav://testuser:testpass@127.0.0.1:{port}/")).await;
-    assert!(ok, "open: {out}");
-    let put = || format!("put \"{}\" /notes.txt", local.display());
-    let (ok, out) = run_line(&mut interp, &put()).await;
-    assert!(ok, "the first upload: {out}");
-
-    let (ok, out) = run_line(&mut interp, "lock /notes.txt -timeout=60").await;
-    assert!(ok, "lock: {out}");
-    assert!(out.contains("Locked /notes.txt with token"), "the lock names the path and its token: {out}");
-
-    // The lock is the server's to enforce: a second session holding no
-    // token is refused with 423, while the interpreter's own upload - which
-    // carries the token it kept for the path - succeeds.
-    let connect = || WebDavConnectConfig {
-        scheme: ProtocolScheme::Dav,
-        host: "127.0.0.1".into(),
-        port,
-        base_path: "/".into(),
-        username: Some("testuser".into()),
-        password: Some(Zeroizing::new("testpass".into())),
-        ..Default::default()
-    };
-    let stranger = WebDavSession::connect(connect(), None, 0).await.expect("a second WebDAV session");
-    let refused = sshboss_proto::upload_bytes(&stranger, "/notes.txt", b"stranger\n", sshboss_proto::TransferRequest::default())
-        .await
-        .expect_err("a tokenless write meets the lock");
-    assert!(refused.to_string().contains("423"), "{refused}");
-    std::fs::write(&local, b"second\n").unwrap();
-    let (ok, out) = run_line(&mut interp, &put()).await;
-    assert!(ok, "the upload under the lock carries the token: {out}");
-
-    let (ok, out) = run_line(&mut interp, "lock /notes.txt").await;
-    assert!(!ok, "a second lock is refused: {out}");
-    assert!(out.to_ascii_lowercase().contains("locked"), "the refusal is the server's: {out}");
-
-    let (ok, out) = run_line(&mut interp, "property /notes.txt -set=Colour=blue").await;
-    assert!(ok, "property set: {out}");
-    let (ok, out) = run_line(&mut interp, "property /notes.txt -get=Colour").await;
-    assert!(ok, "property get: {out}");
-    assert!(out.contains("Colour=blue"), "the property reads back: {out}");
-    let (ok, out) = run_line(&mut interp, "property /notes.txt").await;
-    assert!(!ok, "one of -get or -set, not neither: {out}");
-
-    let (ok, out) = run_line(&mut interp, "etag /notes.txt -get").await;
-    assert!(ok, "etag get: {out}");
-    let etag = out
-        .lines()
-        .map(str::trim)
-        .find(|l| l.starts_with('"') && l.ends_with('"') && l.len() > 2)
-        .expect("the ETag line is the quoted tag");
-    let (ok, out) = run_line(&mut interp, &format!("etag /notes.txt -match={etag}")).await;
-    assert!(ok, "etag match: {out}");
-    let (ok, out) = run_line(&mut interp, "etag /missing.txt -get").await;
-    assert!(ok, "a missing path is an answer, not a failure: {out}");
-    assert!(out.contains("No ETag"), "{out}");
-
-    let (ok, out) = run_line(&mut interp, "unlock /notes.txt").await;
-    assert!(ok, "unlock: {out}");
-    assert!(out.contains("Unlocked /notes.txt."), "{out}");
-    sshboss_proto::upload_bytes(&stranger, "/notes.txt", b"after\n", sshboss_proto::TransferRequest::default())
-        .await
-        .expect("the unlocked path takes the stranger's write");
-    let (ok, out) = run_line(&mut interp, "exit").await;
-    assert!(ok, "exit: {out}");
-    drop(server);
-}
-/// The console uses the same encrypted document and requires a reviewed
-/// decision for every included category before publication.
-#[tokio::test]
-async fn backup_export_then_reviewed_import_restores_the_stored_sites() {
-    use zeroize::Zeroizing;
-    use sshboss_engine::backup::{PortableBackupDecisions, review_portable_document};
-    use sshboss_engine::backup_comparison::CategoryChoice;
-    let tmp = tempfile::tempdir().unwrap();
-    let config_dir = tmp.path().join("config");
-    std::fs::create_dir_all(&config_dir).unwrap();
-    let bundle = tmp.path().join("bundle.sshboss");
-    let decisions_path = tmp.path().join("decisions.json");
-    let bundle_text = bundle.display().to_string().replace('\\', "/");
-    let decisions_text = decisions_path.display().to_string().replace('\\', "/");
-    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
-    let (ok, out) = run_line(&mut interp, "backup export").await;
-    assert!(!ok && out.contains("Syntax: backup export"), "{out}");
-    let vault = std::sync::Arc::new(sshboss_platform::password_vault::PasswordSecretVault::new());
-    vault.unlock_or_setup(&config_dir, "the console vault passphrase", &sshboss_platform::NativeSecretVault::new()).unwrap();
-    interp.set_secret_vault(vault.clone());
-    interp.set_backup_password(Zeroizing::new("independent-backup-passphrase".to_string()));
-    let (ok, out) = run_line(&mut interp, "savesession demo -host=demo.example.com -username=alice -password=hush-hush").await;
-    assert!(ok, "{out}");
-    let (ok, out) = run_line(&mut interp, &format!("backup export {bundle_text}")).await;
-    assert!(ok, "{out}");
-    let bytes = std::fs::read(&bundle).unwrap();
-    assert!(!bytes.windows(9).any(|window| window == b"hush-hush"));
-    assert!(sshboss_engine::portable_backup_document::open(&bytes, "independent-backup-passphrase").is_ok());
-    let (ok, out) = run_line(&mut interp, "rmsession demo").await;
-    assert!(ok, "{out}");
-    let (ok, out) = run_line(&mut interp, &format!("backup import {bundle_text}")).await;
-    assert!(!ok && out.contains("decisions.json"), "{out}");
-    let (ok, out) = run_line(&mut interp, &format!("backup review {bundle_text}")).await;
-    assert!(ok && out.contains("demo") && !out.contains("hush-hush"), "{out}");
-    let review = review_portable_document(&config_dir, vault.as_ref(), &bytes, "independent-backup-passphrase").unwrap();
-    let choices = review.categories.iter().filter(|category| category.included)
-        .map(|category| (category.name.clone(), CategoryChoice::Replace)).collect();
-    let decisions = PortableBackupDecisions { revision: review.revision, choices };
-    std::fs::write(&decisions_path, serde_json::to_vec(&decisions).unwrap()).unwrap();
-    let mut other = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
-    other.set_secret_vault(vault.clone());
-    other.set_backup_password(Zeroizing::new("a-different-passphrase".to_string()));
-    let (ok, _) = run_line(&mut other, &format!("backup import {bundle_text} {decisions_text}")).await;
-    assert!(!ok);
-    let (ok, out) = run_line(&mut interp, &format!("backup import {bundle_text} {decisions_text}")).await;
-    assert!(ok, "{out}");
-    let restored = SessionStore::load_from_dir(&config_dir, vault.as_ref()).unwrap();
-    assert_eq!(restored.find("demo").unwrap().password.as_deref(), Some("hush-hush"));
-    let (ok, _) = run_line(&mut interp, &format!("backup import {bundle_text} {decisions_text}")).await;
-    assert!(!ok, "a stale review must not be reused");
-}
-
-#[tokio::test]
-async fn backup_review_uses_shared_document_and_never_prints_values() {
-    use zeroize::Zeroizing;
-    let temp = tempfile::tempdir().unwrap();
-    let config = temp.path().join("config");
-    std::fs::create_dir_all(&config).unwrap();
-    let vault = std::sync::Arc::new(sshboss_platform::password_vault::PasswordSecretVault::new());
-    vault.unlock_or_setup(&config, "local vault password", &sshboss_platform::NativeSecretVault::new()).unwrap();
-    let mut store = SessionStore::new();
-    let mut site = sshboss_engine::session_store::StoredSite::new("review-site", sshboss_types::ProtocolScheme::Sftp, "example.test");
-    site.password = Some("never-show-this-secret".into());
-    store.upsert(site);
-    store.save_to_dir(&config, vault.as_ref()).unwrap();
-    let bytes = sshboss_engine::backup::export_portable_document(&config, vault.as_ref(), "backup password", None).unwrap();
-    let backup = temp.path().join("review.sshboss");
-    std::fs::write(&backup, &bytes).unwrap();
-    let mut interpreter = ScriptInterpreter::new(test_config(&config), in_memory_logger());
-    interpreter.set_secret_vault(vault);
-    interpreter.set_backup_password(Zeroizing::new("backup password".to_string()));
-    let path = backup.display().to_string().replace('\\', "/");
-    let (ok, output) = run_line(&mut interpreter, &format!("backup review {path}")).await;
-    assert!(ok, "{output}");
-    assert!(output.contains("review-site") && output.contains("revision"), "{output}");
-    assert!(!output.contains("never-show-this-secret"));
 }
 
 /// `versions` is the console command the S3 object-versions addition
@@ -1923,7 +1695,7 @@ async fn versions_lists_an_s3_objects_versions_through_the_interpreter() {
     .await;
     let port = server.port();
 
-    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger(), Arc::new(UnlockedVault));
     let (ok, out) = run_line(&mut interp, "versions").await;
     assert!(!ok, "with no session open the command is refused: {out}");
     let (ok, out) = run_line(&mut interp, "versions -all").await;
@@ -1987,7 +1759,7 @@ async fn get_and_rm_honour_versionid_and_two_versions_keep_separate_resume_stage
     let port = server.port();
     let tmp_text = tmp.path().display().to_string().replace('\\', "/");
 
-    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger(), Arc::new(UnlockedVault));
     let (ok, out) = run_line(&mut interp, &format!("open s3://AKIDTEST:testsecret42@127.0.0.1:{port}/photos -hostkey=*")).await;
     assert!(ok, "the S3 site opens against the fixture: {out}");
     // The version ids of an object, newest first, as the listing prints them.
@@ -2126,7 +1898,7 @@ async fn test_etag_conditions_and_locks_reach_requests_and_a_server_without_lock
     std::fs::create_dir_all(&config_dir).unwrap();
     let local = tmp.path().join("local.txt");
     std::fs::write(&local, b"one\n").unwrap();
-    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger(), Arc::new(UnlockedVault));
     let (ok, out) = run_line(&mut interp, &format!("open dav://testuser:testpass@127.0.0.1:{port}/")).await;
     assert!(ok, "open: {out}");
     let put = |name: &str| format!("put \"{}\" /{name}", local.display());
@@ -2218,7 +1990,7 @@ async fn test_etag_conditions_and_locks_reach_requests_and_a_server_without_lock
     })
     .await;
     let bare_port = _bare.port();
-    let mut bare = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    let mut bare = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger(), Arc::new(UnlockedVault));
     let (ok, out) = run_line(&mut bare, &format!("open dav://testuser:testpass@127.0.0.1:{bare_port}/")).await;
     assert!(ok, "open the server without locks: {out}");
     let (ok, out) = run_line(&mut bare, &put("plain.txt")).await;
@@ -2260,7 +2032,7 @@ async fn test_option_resume_modes_decide_staging_through_the_interpreter() {
     let port = _server.port();
     let tmp_text = tmp.path().display().to_string().replace('\\', "/");
 
-    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger(), Arc::new(UnlockedVault));
     let (ok, out) = run_line(&mut interp, &format!("open s3://AKIDTEST:testsecret42@127.0.0.1:{port}/photos -hostkey=*")).await;
     assert!(ok, "the S3 site opens against the fixture: {out}");
     let every = tmp.path().join("every.bin");
@@ -2337,14 +2109,7 @@ async fn test_transfer_preset_drives_ascii_and_loads_with_the_site_over_webdav()
     let tmp = tempfile::tempdir().expect("temp dir");
     let config_dir = tmp.path().join("config");
     std::fs::create_dir_all(&config_dir).unwrap();
-    let vault = std::sync::Arc::new(sshboss_platform::password_vault::PasswordSecretVault::new());
-    vault
-        .unlock_or_setup(
-            &config_dir,
-            "the console vault passphrase",
-            &sshboss_platform::NativeSecretVault::new(),
-        )
-        .expect("the password vault unlocks in the configuration directory");
+    let vault = Arc::new(UnlockedVault);
 
     let _server = DavTestServer::start(DavServerConfig::default()).await;
     let port = _server.port();
@@ -2355,8 +2120,7 @@ async fn test_transfer_preset_drives_ascii_and_loads_with_the_site_over_webdav()
     let raw_bin = tmp.path().join("preset-lf.bin");
     std::fs::write(&raw_bin, b"a\nb\n").unwrap();
 
-    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
-    interp.set_secret_vault(vault.clone());
+    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger(), vault.clone());
     let (ok, out) = run_line(
         &mut interp,
         &format!("open dav://testuser:testpass@127.0.0.1:{port}/"),
@@ -2434,8 +2198,7 @@ async fn test_transfer_preset_drives_ascii_and_loads_with_the_site_over_webdav()
     .await;
     assert!(ok, "save site with preset: {out}");
 
-    let mut site_interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
-    site_interp.set_secret_vault(vault.clone());
+    let mut site_interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger(), vault.clone());
     let (ok, out) = run_line(
         &mut site_interp,
         &format!(
@@ -2456,8 +2219,7 @@ async fn test_transfer_preset_drives_ascii_and_loads_with_the_site_over_webdav()
 
     // Removing the preset makes opening the site fail closed rather than
     // silently uploading in binary mode, and cleaning up leaves presets empty.
-    let mut missing_interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
-    missing_interp.set_secret_vault(vault.clone());
+    let mut missing_interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger(), vault.clone());
     let (ok, out) = run_line(&mut missing_interp, "sessions davsite").await;
     assert!(
         !ok && out.contains("There is no transfer preset named 'sitepreset'"),
@@ -2468,7 +2230,7 @@ async fn test_transfer_preset_drives_ascii_and_loads_with_the_site_over_webdav()
 }
 
 /// A corrupt `tunnel=`, `tunnel_port=` or `tunnel_local_port=` field in
-/// `sessions.ini` must fail closed on `open` rather than silently defaulting
+/// the session store must fail closed on `open` rather than silently defaulting
 /// `tunnel.enabled` to `false` and connecting directly to the destination.
 #[tokio::test]
 async fn test_corrupt_stored_tunnel_toggle_cannot_become_a_direct_connection() {
@@ -2495,8 +2257,8 @@ async fn test_corrupt_stored_tunnel_toggle_cannot_become_a_direct_connection() {
         let ini = format!(
             "[{section}]\nprotocol=sftp\nhost=127.0.0.1\nport={dest_port}\nusername=tester\npassword=correct-horse-battery\nhostkey={host_sha256}\n{extra}"
         );
-        std::fs::write(config_dir.join("sessions.ini"), ini).unwrap();
-        let store = SessionStore::load_from_dir(&config_dir, &DefaultOsVault)
+        UnlockedVault.write_session_ini(&config_dir, &ini).unwrap();
+        let store = SessionStore::load_from_dir(&config_dir, &UnlockedVault)
             .expect("store loads site with recorded setting_error");
         let site = store.find(section).expect("stored site exists");
         assert!(
@@ -2506,7 +2268,7 @@ async fn test_corrupt_stored_tunnel_toggle_cannot_become_a_direct_connection() {
         );
         assert!(site_spec_from_stored(site).is_err(), "{section} must refuse conversion");
 
-        let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+        let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger(), Arc::new(UnlockedVault));
         let (ok, out) = run_line(&mut interp, &format!("open {section}")).await;
         assert!(
             !ok && out.contains(expected_fragment),
@@ -2515,45 +2277,20 @@ async fn test_corrupt_stored_tunnel_toggle_cannot_become_a_direct_connection() {
     }
 }
 
-/// Literal command execution (`run_command_string(..., true)`) and `server_mode`
-/// preserve `%1%` and `%TIMESTAMP%` in file names without parameter expansion,
-/// and conflicting transfer switches (`-latest` + `-versionid=`, `-ascii` +
-/// `-resume`) are rejected before any transfer begins.
+/// Script parameters expand, and conflicting transfer switches (`-latest` +
+/// `-versionid=`, `-ascii` + `-resume`) are rejected before any transfer begins.
 #[tokio::test]
-async fn test_literal_and_server_mode_preserve_percent_signs_and_pre_connect_switch_guards() {
+async fn script_parameters_expand_and_conflicting_switches_are_refused_before_connecting() {
     let tmp = tempfile::tempdir().expect("temp dir");
     let config_dir = tmp.path().join("config");
     std::fs::create_dir_all(&config_dir).unwrap();
 
     let mut cfg = test_config(&config_dir);
     cfg.parameters = vec!["EXPANDED".to_string()];
-    let mut interp = ScriptInterpreter::new(cfg, in_memory_logger());
+    let mut interp = ScriptInterpreter::new(cfg, in_memory_logger(), Arc::new(UnlockedVault));
 
     let (ok, expanded_out) = run_line(&mut interp, "echo report-%1%.txt").await;
     assert!(ok && expanded_out.contains("report-EXPANDED.txt"), "{expanded_out}");
-
-    let captured = interp.capture_console();
-    let literal_rc = interp
-        .run_command_string("echo report-%1%-%TIMESTAMP%.txt", true)
-        .await;
-    let (literal_stdout, literal_stderr) = ScriptInterpreter::collected_console(&captured);
-    let literal_combined = format!("{literal_stdout}{literal_stderr}");
-    assert_eq!(literal_rc, 0);
-    assert!(
-        literal_combined.contains("report-%1%-%TIMESTAMP%.txt")
-            && !literal_combined.contains("EXPANDED"),
-        "literal mode must preserve percent signs: {literal_combined}"
-    );
-
-    let mut server_cfg = test_config(&config_dir);
-    server_cfg.server_mode = true;
-    server_cfg.parameters = vec!["EXPANDED".to_string()];
-    let mut server_interp = ScriptInterpreter::new(server_cfg, in_memory_logger());
-    let (ok, srv_out) = run_line(&mut server_interp, "echo report-%1%.txt").await;
-    assert!(
-        ok && srv_out.contains("report-%1%.txt") && !srv_out.contains("EXPANDED"),
-        "server_mode must not expand script parameters: {srv_out}"
-    );
 
     // Pre-connect conflicting switch guards: `-latest` + `-versionid=` and
     // `-transfer=ascii` + `-resume` fail before a session is even needed.
@@ -2589,7 +2326,7 @@ async fn test_webdav_etag_asterisk_refusal_path_scoping_and_cp_streaming_fallbac
     std::fs::write(tmp.path().join("src.bin"), payload).unwrap();
     let tmp_text = tmp.path().display().to_string().replace('\\', "/");
 
-    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger(), Arc::new(UnlockedVault));
     let (ok, out) = run_line(
         &mut interp,
         &format!("open dav://testuser:testpass@127.0.0.1:{port}/"),

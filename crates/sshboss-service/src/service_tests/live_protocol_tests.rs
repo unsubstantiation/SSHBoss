@@ -25,7 +25,7 @@ async fn saved_ftp_session_tries_alternate_after_primary_refuses_connection() {
         }
     });
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let svc = container_service(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
     let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -64,7 +64,7 @@ async fn saved_ftp_session_tries_alternate_after_primary_refuses_connection() {
 fn s3_secrets_are_not_returned_or_saved_as_plaintext() {
     let root = std::env::temp_dir().join(format!("sshboss-s3-secrets-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    let svc = CommanderService::new(root.clone(), Arc::new(NativeLocalFs::new()));
+    let svc = container_service(root.clone(), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
     let body = json!({"name": "s3-test", "session": {"protocol": "s3", "host": "example.test", "s3_access_key": "access", "s3_secret_key": "secret", "s3_session_token": "token"}});
     let (spec, clean) = tabs::parse_gui_session_spec(&body["session"], None, &root, svc.secret_vault.as_ref()).unwrap();
@@ -75,7 +75,7 @@ fn s3_secrets_are_not_returned_or_saved_as_plaintext() {
     let reply = svc.dispatch(ApiEnvelope { method: "POST".into(), path: "/api/sessions/save".into(), body });
     assert_eq!(reply.status, 200, "{}", reply.payload);
     let mut site = tabs::build_stored_site_for_save("old", &spec);
-    site.extra_fields.insert("s3_secret_key".into(), "legacy secret".into());
+    site.extra_fields.insert("s3_secret_key".into(), "stored secret".into());
     let view = tabs::stored_site_to_gui_json(&site);
     assert!(view.get("s3_secret_key").is_none());
     assert!(view.get("s3_session_token").is_none());
@@ -89,7 +89,7 @@ fn s3_secrets_are_not_returned_or_saved_as_plaintext() {
 fn saved_s3_session_token_round_trips_and_clears_explicitly() {
     let root = std::env::temp_dir().join(format!("sshboss-s3-token-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    let svc = CommanderService::new(root.clone(), Arc::new(NativeLocalFs::new()));
+    let svc = container_service(root.clone(), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
     let save = |token: Option<&str>| {
         let mut session = json!({"protocol": "s3", "host": "example.test",
@@ -132,7 +132,7 @@ fn saved_s3_session_token_round_trips_and_clears_explicitly() {
 fn invalid_s3_session_tokens_are_refused_before_anything_is_stored() {
     let root = std::env::temp_dir().join(format!("sshboss-s3-token-bad-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    let svc = CommanderService::new(root.clone(), Arc::new(NativeLocalFs::new()));
+    let svc = container_service(root.clone(), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
     let save = |protocol: &str, token: &str| {
         svc.dispatch(ApiEnvelope { method: "POST".into(), path: "/api/sessions/save".into(),
@@ -163,7 +163,7 @@ async fn live_s3_editor_conditional_save_rejects_changed_object() {
     .await;
     let port = server.port();
     let ca_file = server.write_ca_cert(tmp.path());
-    let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     let post = |path: &str, body: Value| ApiEnvelope { method:"POST".into(), path:path.into(), body };
     let open = svc.dispatch_async(post("/api/tabs/open", json!({"session":{"protocol":"s3", "host":"127.0.0.1", "port":port, "s3_access_key":"AKIDTEST", "s3_secret_key":"testsecret42", "s3_region":"us-east-1", "tls_ca_file":ca_file, "local_dir":tmp.path(), "initial_dir":"/photos"}}))).await;
     assert_eq!(open.status, 200, "{}", open.payload);
@@ -200,7 +200,7 @@ async fn live_s3_resume_recovery() {
     .await;
     let port = server.port();
     let ca_file = server.write_ca_cert(&tmp);
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": ca_file, "local_dir": local, "initial_dir": "/photos"}}))).await;
     assert_eq!(open.status, 200, "{}", open.payload);
@@ -249,7 +249,7 @@ async fn live_s3_remote_copy() {
     let ca_file = s3.write_ca_cert(&tmp);
     let dav = DavTestServer::start(DavServerConfig::default()).await;
     let dav_port = dav.port();
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     let source_tab = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": s3_port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": ca_file, "local_dir": tmp, "initial_dir": "/photos"}}))).await;
     assert_eq!(source_tab.status, 200, "{}", source_tab.payload);
@@ -358,7 +358,7 @@ async fn live_s3_verified_resume() {
     .await;
     let port = server.port();
     let ca_file = server.write_ca_cert(&tmp);
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(open.status, 200, "{}", open.payload);
@@ -518,7 +518,7 @@ async fn live_s3_gui_download() {
     .await;
     let port = server.port();
     let ca_file = server.write_ca_cert(&tmp);
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(open.status, 200, "{}", open.payload);
@@ -688,11 +688,11 @@ async fn live_s3_gui_download() {
     let stalled = tokio::time::timeout(std::time::Duration::from_secs(12), sshboss_engine::transfer::upload_single_file(session.as_ref(), &multipart_path, "/photos/multipart-abort-stall.bin", &multipart_flags, &mut logger, Some(&stop))).await.expect("stalled S3 abort hung cancellation").unwrap_err();
     assert!(stalled.contains("abort timed out") && stalled.contains("not confirmed"), "{stalled}");
     assert!(session.stat("/photos/multipart-abort-stall.bin").await.unwrap().is_none());
-    let journal_dir = tmp.join("config/s3-conditional-cleanup");
-    assert!(std::fs::read_dir(&journal_dir).unwrap().any(|entry| std::fs::metadata(entry.unwrap().path()).unwrap().len() > 0), "unconfirmed abort must remain journaled");
+    let journaled = || svc.secret_vault.list_protected_domains(&svc.config_root(), "s3-cleanup:").unwrap();
+    assert_eq!(journaled().len(), 1, "unconfirmed abort must remain journaled");
     let retried = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(retried.status, 200, "{}", retried.payload);
-    assert!(std::fs::read_dir(&journal_dir).unwrap().all(|entry| std::fs::metadata(entry.unwrap().path()).unwrap().len() == 0), "reconnection should resolve the timed-out abort");
+    assert!(journaled().is_empty(), "reconnection should resolve the timed-out abort");
     // If abort fails, report the upload ID for later inspection instead of
     // claiming cleanup succeeded or deleting the destination pathname.
     let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -703,35 +703,23 @@ async fn live_s3_gui_download() {
     assert!(failed_abort.contains("abort was not confirmed"), "{failed_abort}");
     assert!(failed_abort.contains("upload ID"), "{failed_abort}");
     assert!(session.stat("/photos/multipart-abort-failure.bin").await.unwrap().is_none());
-    let journal_dir = tmp.join("config/s3-conditional-cleanup");
-    let mut records = Vec::new();
-    for entry in std::fs::read_dir(&journal_dir).unwrap() {
-        let path = entry.unwrap().path();
-        let data = std::fs::read(path).unwrap();
-        if !data.is_empty() { records.push(data); }
-    }
-    assert_eq!(records.len(), 1, "failed abort must be recorded exactly once");
-    let journal_text = String::from_utf8(records[0].clone()).unwrap();
+    let failed = journaled();
+    assert_eq!(failed.len(), 1, "failed abort must be recorded exactly once");
+    let record = svc.secret_vault.read_protected(&svc.config_root(), &failed[0]).unwrap().unwrap();
+    let journal_text = String::from_utf8(record.to_vec()).unwrap();
     assert!(!journal_text.contains("testsecret42") && !journal_text.contains("AKIDTEST"));
+    // Every record is owned through its lock file, as another client's is.
+    let add_record = |id: char, change: &dyn Fn(&mut Value)| {
+        let id = id.to_string().repeat(32);
+        let mut value: Value = serde_json::from_slice(&record).unwrap();
+        change(&mut value);
+        std::fs::write(svc.config_root().join(format!("s3-conditional-cleanup/upload-{id}.lock")), b"").unwrap();
+        let domain = format!("s3-cleanup:{id}");
+        svc.secret_vault.write_protected(&svc.config_root(), &domain, &serde_json::to_vec(&value).unwrap()).unwrap();
+        domain
+    };
     // A record for a different endpoint identity must never be retried.
-    let mut foreign: Value = serde_json::from_slice(&records[0]).unwrap();
-    foreign["endpoint"] = json!("different-endpoint");
-    let foreign_bytes = serde_json::to_vec(&foreign).unwrap();
-    let foreign_path = journal_dir.join("upload-foreign.json");
-    std::fs::write(&foreign_path, &foreign_bytes).unwrap();
-    // A forged journal pathname must not cause an unrelated local file to
-    // be opened and truncated, even when its content looks legitimate.
-    {
-        let target = tmp.join("unrelated-journal-content");
-        std::fs::write(&target, &records[0]).unwrap();
-        // Symlink creation is a platform helper (Windows needs the
-        // file/directory distinction); this test only cares that a journal
-        // path which is a link is never opened and truncated.
-        gui_os::create_local_symlink(&target.to_string_lossy(), &journal_dir.join("upload-symlink.json")).unwrap();
-        // A volume without hard links cannot build this fixture; the
-        // symlink below still proves a linked journal path is refused.
-        let _ = std::fs::hard_link(&target, journal_dir.join("upload-hardlink.json"));
-    }
+    let foreign = add_record('a', &|value| value["endpoint"] = json!("different-endpoint"));
     // Seed another client's upload for the same destination key. Only our
     // journaled upload ID may be aborted on reconnect.
     server.seed_unrelated_upload();
@@ -739,31 +727,20 @@ async fn live_s3_gui_download() {
     // allows the abort. Existing destination objects remain untouched.
     let reopened = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(reopened.status, 200, "{}", reopened.payload);
-    assert_eq!(std::fs::read(&foreign_path).unwrap(), foreign_bytes, "other endpoints must not be touched");
-    assert_eq!(std::fs::read(tmp.join("unrelated-journal-content")).unwrap(), records[0], "linked paths must not be modified");
-    let nonempty_owned_records = std::fs::read_dir(&journal_dir).unwrap().filter_map(Result::ok).filter(|entry| {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        !matches!(name.as_ref(), "upload-foreign.json" | "upload-symlink.json" | "upload-hardlink.json") && std::fs::metadata(entry.path()).unwrap().len() != 0
-    }).count();
-    assert_eq!(nonempty_owned_records, 0, "resolved upload must be marked clean");
+    assert_eq!(journaled(), [foreign.clone()], "only this endpoint's upload is resolved");
     let state = server.state();
     assert_eq!(state["active_uploads"], 1, "reconnect must only abort the recorded upload: {state}");
     assert_eq!(state["active_upload_ids"], json!(["test-unrelated-upload"]), "unrelated upload was modified: {state}");
     assert_eq!(sshboss_proto::download_bytes(session.as_ref(), "/photos/multipart-conflict.bin", Default::default()).await.unwrap(), b"other actor");
     // The upload was already aborted. A later retry must accept the explicit
     // NoSuchUpload response, but not treat an unrelated 404 as confirmation.
-    let expired_path = journal_dir.join("upload-expired.json");
-    std::fs::write(&expired_path, &records[0]).unwrap();
-    let mut other_error: Value = serde_json::from_slice(&records[0]).unwrap();
-    other_error["upload_id"] = json!("test-other-not-found");
-    let other_bytes = serde_json::to_vec(&other_error).unwrap();
-    let other_path = journal_dir.join("upload-other-error.json");
-    std::fs::write(&other_path, &other_bytes).unwrap();
+    add_record('b', &|_| ());
+    let other = add_record('c', &|value| value["upload_id"] = json!("test-other-not-found"));
     let reopened = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(reopened.status, 200, "{}", reopened.payload);
-    assert_eq!(std::fs::metadata(&expired_path).unwrap().len(), 0, "NoSuchUpload should resolve the journal");
-    assert_eq!(std::fs::read(&other_path).unwrap(), other_bytes, "unrelated 404 must remain unresolved");
+    let mut unresolved = journaled();
+    unresolved.sort();
+    assert_eq!(unresolved, [foreign, other], "NoSuchUpload resolves a record, an unrelated 404 does not");
     // Enforce the supported upper bound (5 TiB S3 object limit) without an unconditional fallback.
     std::fs::OpenOptions::new().write(true).open(local.join("upload.txt")).unwrap().set_len(5u64 * 1024 * 1024 * 1024 * 1024 + 1).unwrap();
     let conflict = svc.dispatch_async(request("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/photos", "names": ["upload.txt"]}))).await;
@@ -827,7 +804,7 @@ async fn live_ftpes_gui_download() {
     .await;
     let port = server.port();
     let ca_file = server.write_ca_cert(&tmp);
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "ftpes", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "tls_ca_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(open.status, 200, "{}", open.payload);
@@ -890,7 +867,7 @@ async fn live_ftps_implicit_gui_upload() {
     .await;
     let port = server.port();
     let ca_file = server.write_ca_cert(&tmp);
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let request = |body: Value| ApiEnvelope { method: "POST".into(), path: "/api/tabs/open".into(), body };
     let open = svc.dispatch_async(request(json!({"session": {"protocol": "ftps", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "tls_ca_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(open.status, 200, "{}", open.payload);
@@ -924,7 +901,7 @@ async fn live_ftp_reconnect_close_race() {
     })
     .await;
     let port = server.port();
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     let opened = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "ftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": tmp, "initial_dir": "/"}}))).await;
     assert_eq!(opened.status, 200, "{}", opened.payload);
@@ -959,7 +936,6 @@ async fn live_ftp_reconnect_close_race() {
     assert!(!state.pending_connections.contains(&id), "the close left a pending connection behind");
     assert!(!state.pending_sites.contains_key(&id), "the close left a pending site behind");
     assert!(!state.challenges.contains_key(&id), "the close left a host-key challenge behind");
-    assert!(!state.desktop_tunnels.values().any(|tunnel| tunnel.owner == Some(id)), "the close left a tunnel behind");
     assert!(!state.x2go.contains_key(&id), "the close left a remote-desktop viewer behind");
     assert!(!state.auto_pending.contains(&id), "the close left an automatic reconnect pending");
     assert!(!state.x2go_pending.contains(&id), "the close left a remote-desktop start pending");
@@ -988,7 +964,7 @@ async fn live_ftp_gui_download() {
     })
     .await;
     let port = server.port();
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "ftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(open.status, 200, "{}", open.payload);
@@ -1099,7 +1075,7 @@ async fn live_webdav_cross_server_trees() {
     std::fs::create_dir_all(&tmp).unwrap();
     let server = DavTestServer::start(DavServerConfig::default()).await;
     let port = server.port();
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let open = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/tabs/open".into(), body: json!({"session": {"protocol": "dav", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": tmp, "initial_dir": "/"}}) }).await;
     assert_eq!(open.status, 200, "{}", open.payload);
     let id = open.payload["tab"]["id"].as_u64().unwrap();
@@ -1124,7 +1100,7 @@ async fn live_sftp_connection_hostkey_upload_download() {
     })
     .await;
     let port = server.port();
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     let open = svc.dispatch_async(request("/api/tabs/open", json!({"name": "live", "session": {"protocol": "sftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(open.status, 409, "{}", open.payload);
@@ -1136,7 +1112,7 @@ async fn live_sftp_connection_hostkey_upload_download() {
     let connected = svc.dispatch_async(request("/api/tabs/verify", json!({"tab": id, "role": "destination", "fingerprint": fingerprint, "remember": false}))).await;
     assert_eq!(connected.status, 200, "{}", connected.payload);
     assert!(connected.payload["tab"]["session"].get("password").is_none());
-    assert!(!tmp.join("config/sshhostkeys").exists());
+    assert!(svc.secret_vault.read_protected(&svc.config_root(), "ssh-host-keys").unwrap().is_none());
     Box::pin(exercise_remote_mkdir(&svc, id)).await;
     let previous = svc.state.lock().unwrap().tabs.get(&id).unwrap().remote.as_ref().unwrap().clone();
     let reconnected = svc.dispatch_async(request("/api/tabs/reconnect", json!({"tab": id}))).await;
@@ -1229,7 +1205,7 @@ async fn live_sftp_connection_hostkey_upload_download() {
     assert!(downloaded.join("large.bin.filepart").exists());
     cancel.store(false, std::sync::atomic::Ordering::SeqCst);
     cancelling.no_clobber = false;
-    // The legacy unguarded upload route must fail before it can adopt or
+    // An unguarded upload must fail before it can adopt or
     // remove a stage that belongs to another client.
     std::fs::write(remote.join("cancelled.bin.filepart"), b"unrelated partial").unwrap();
     let cancelled_upload = sshboss_engine::transfer::upload_single_file(session.as_ref(), &local.join("large.bin"), "/cancelled.bin", &cancelling, &mut logger, Some(&cancel_on_progress)).await;
@@ -1771,7 +1747,7 @@ async fn live_sftp_session_connects_with_the_client_key_raw_setting_in_force() {
     })
     .await;
     let port = _server.port();
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     // The wrong password is the control. The host-key challenge comes
     // before any authentication, so the keyless open answers 409 like any
     // first connect; the password is judged only once the key is verified,
@@ -1830,7 +1806,7 @@ async fn live_sftp_terminal_relays_a_real_shell_end_to_end() {
     })
     .await;
     let port = _server.port();
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     let open = svc.dispatch_async(request("/api/tabs/open", json!({"name": "shell", "session": {"protocol": "sftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "initial_dir": "/"}}))).await;
     assert_eq!(open.status, 409, "{}", open.payload);
@@ -1914,7 +1890,7 @@ async fn live_sftp_queued_download_retries_on_the_reconnected_session() {
     })
     .await;
     let port = _server.port();
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     let open = svc.dispatch_async(request("/api/tabs/open", json!({"name": "drop-read", "session": {"protocol": "sftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass"}}))).await;
     assert_eq!(open.status, 409, "{}", open.payload);
@@ -1959,7 +1935,7 @@ async fn live_sftp_queued_download_retries_on_the_reconnected_session() {
 #[tokio::test]
 async fn an_sftp_directory_moves_within_its_session_by_a_no_replace_server_rename() {
     let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     let session = Arc::new(MockSession::new());
     session.set_scheme(ProtocolScheme::Sftp);
     session.add_dir("/tree");
@@ -2065,7 +2041,7 @@ async fn saf_s3_version_download_requires_publication_risk_consent() {
     let _leak_lock = SAF_STAGE_LEAK_LOCK.lock().expect("saf stage lock");
     let tmp = tempfile::tempdir().unwrap();
     let bridge = Arc::new(MockBridge::with_file("seed.txt", b"seed"));
-    let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::with_saf(bridge.clone())));
+    let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::with_saf(bridge.clone())));
     let session = Arc::new(MockSession::new());
     session.set_scheme(ProtocolScheme::S3);
     session.s3_versions.lock().unwrap().insert(("/version.txt".into(), "v1".into()), b"version bytes".to_vec());
@@ -2085,78 +2061,10 @@ async fn saf_s3_version_download_requires_publication_risk_consent() {
 }
 
 #[tokio::test]
-async fn s3_dav_x2go_and_desktop_tunnel_routes_validate_and_track_state() {
+async fn s3_dav_and_x2go_routes_validate_and_track_state() {
     let temp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let svc = container_service(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
-
-    // Active desktop tunnels start empty and tunnel-close is idempotent.
-    let tunnels = svc
-        .dispatch_async(ApiEnvelope {
-            method: "GET".into(),
-            path: "/api/desktop/tunnels".into(),
-            body: json!({}),
-        })
-        .await;
-    assert_eq!(tunnels.status, 200);
-    assert_eq!(tunnels.payload["tunnels"], json!([]));
-
-    let close_none = svc
-        .dispatch_async(ApiEnvelope {
-            method: "POST".into(),
-            path: "/api/desktop/tunnel-close".into(),
-            body: json!({"tab": 1, "kind": "rdp"}),
-        })
-        .await;
-    assert_eq!(close_none.status, 200);
-    assert_eq!(close_none.payload["closed"], false);
-
-    // Register a live loopback forwarder under tunnel_id 1 (tab 1) and verify listing + close.
-    let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let upstream_addr = upstream.local_addr().unwrap();
-    let relay = sshboss_proto::tunnel::start_local_forward_relay_with_connector(
-        std::time::Duration::from_secs(60),
-        move || async move {
-            let stream = tokio::net::TcpStream::connect(upstream_addr)
-                .await
-                .map_err(|e| sshboss_proto::ProtoError::Transport(e.to_string()))?;
-            let boxed: Box<dyn sshboss_platform::AsyncStream> = Box::new(stream);
-            Ok(boxed)
-        },
-    )
-    .await
-    .unwrap();
-    let bound_port = relay.local_port();
-    svc.state
-        .lock()
-        .unwrap()
-        .desktop_tunnels
-        .insert(1, DesktopTunnelState { owner: Some(1), relays: vec![relay] });
-
-    let listed = svc
-        .dispatch_async(ApiEnvelope {
-            method: "GET".into(),
-            path: "/api/desktop/tunnels".into(),
-            body: json!({}),
-        })
-        .await;
-    assert_eq!(listed.status, 200);
-    assert_eq!(listed.payload["tunnels"].as_array().unwrap().len(), 1);
-    assert_eq!(
-        listed.payload["tunnels"][0]["local_endpoint"],
-        format!("127.0.0.1:{bound_port}")
-    );
-    let closed = svc
-        .dispatch_async(ApiEnvelope {
-            method: "POST".into(),
-            path: "/api/desktop/tunnel-close".into(),
-            body: json!({"tab": 1, "kind": "rdp"}),
-        })
-        .await;
-    assert_eq!(closed.status, 200);
-    assert_eq!(closed.payload["closed"], true);
-    assert!(svc.state.lock().unwrap().desktop_tunnels.is_empty(),
-            "closing the tunnel left a relay behind");
 
     // S3 versioning, WebDAV lock/property, and X2Go session/suspend/clipboard routes
     // fail closed when disconnected or on a local tab.
@@ -2187,7 +2095,7 @@ async fn s3_dav_x2go_and_desktop_tunnel_routes_validate_and_track_state() {
 #[tokio::test]
 async fn sftp_resume_requires_explicit_per_request_risk_approval() {
     let temp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
     let session = Arc::new(MockSshInstallSession { executed: Mutex::new(Vec::new()) });
     let tab = TabRuntime { id: 42, name: "test".into(), site_name: None, is_local: false, connected: true,
         local_dir: temp.path().to_string_lossy().into_owned(), remote_dir: "/".into(), other_local_dir: String::new(),
@@ -2219,7 +2127,7 @@ async fn dual_local_sync_s3_restore_dav_property_remove_and_last_used_round_trip
     std::fs::write(left_dir.join("nested").join("alpha.txt"), b"alpha-v1").unwrap();
     std::fs::write(right_dir.join("beta.txt"), b"beta-v1").unwrap();
 
-    let svc = CommanderService::new(cfg_dir.clone(), Arc::new(NativeLocalFs::new()));
+    let svc = container_service(cfg_dir.clone(), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
 
     // 1. Saved local site connection stamps `last_used` and `/api/sessions` exposes it.

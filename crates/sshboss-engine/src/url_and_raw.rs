@@ -1,10 +1,8 @@
-//! Strict session URL parser, `-rawsettings` validator, SSH host-key stdout/cache
-//! policy (`HOSTKEY`, `TUNNELHOSTKEY`, `HOSTKEYSTATE` backed by `<config_dir>/sshhostkeys`),
+//! Strict session URL parser, `-rawsettings` validator, SSH host-key policy,
 //! TLS certificate/SPKI-pin loader, Kerberos V5 `dlopen` GSSAPI adapter, and
-//! protocol session dialer (`connect_site_spec`, `connect_ssh_for_shell`).
+//! protocol session dialer (`connect_site_spec`).
 
-use std::collections::{BTreeMap, HashSet};
-use std::sync::{Mutex, OnceLock};
+use std::collections::BTreeMap;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -37,24 +35,6 @@ use sshboss_types::TunnelConfig;
 use zeroize::Zeroizing;
 #[cfg(test)]
 use crate::hostkeys::HostKeyCache;
-
-static EMITTED_WILDCARD_HOSTKEYS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-
-fn should_emit_wildcard_hostkey(tag: &str, host: &str, port: u16, fp: &str) -> bool {
-    let set = EMITTED_WILDCARD_HOSTKEYS.get_or_init(|| Mutex::new(HashSet::new()));
-    let mut guard = set.lock().unwrap_or_else(|e| e.into_inner());
-    guard.insert(format!("{tag}|{host}:{port}|{fp}"))
-}
-
-fn cache_pinned_hostkeys_enabled() -> bool {
-    match std::env::var("SSHBOSS_CACHE_PINNED_HOSTKEYS") {
-        Ok(val) => !matches!(
-            val.trim().to_ascii_lowercase().as_str(),
-            "0" | "false" | "no" | "off"
-        ),
-        Err(_) => true,
-    }
-}
 
 /// Checks whether `observed` matches a semicolon-separated list of SSH host key pins,
 /// supporting `SHA256:<b64>`, `MD5:<colon-hex>`, 64-char SHA-256 hex, `sha256//<b64>`,
@@ -146,11 +126,6 @@ pub fn matches_extended_ssh_pin(pin_list: &str, observed: &ObservedServerHostKey
 
 fn hex_decode(hex: &str) -> Result<Vec<u8>, ()> {
     sshboss_crypto::digests::hex_decode(hex).ok_or(())
-}
-
-pub fn looks_like_legacy_cert_fingerprint(pin: &str) -> bool {
-    let stripped: String = pin.chars().filter(|&c| c != ':' && c != '-').collect();
-    matches!(stripped.len(), 32 | 40 | 64) && stripped.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn is_valid_spki_pin_list(spec: &str) -> bool {
@@ -411,7 +386,7 @@ fn parse_strict_port(port_str: &str) -> Result<u16, String> {
     Ok(p)
 }
 
-/// Converts a `StoredSite` loaded from `sessions.ini` into a `ParsedSiteSpec`,
+/// Converts a `StoredSite` from the store into a `ParsedSiteSpec`,
 /// failing immediately if any stored secret or toggle was corrupt/unreadable.
 pub fn site_spec_from_stored(site: &StoredSite) -> Result<ParsedSiteSpec, String> {
     if let Some(ref err) = site.setting_error {
@@ -438,64 +413,13 @@ pub fn site_spec_from_stored(site: &StoredSite) -> Result<ParsedSiteSpec, String
         }
     }
 
-    let mut spec = ParsedSiteSpec {
-        session: site.to_session_config(),
-        raw_fields: site.extra_fields.clone(),
-        explicit_port: site.port != 0,
-        preset_name: site.preset.clone(),
-        session_label: site.name.clone(),
-        explicit_session_name: None,
-        passphrase: site.key_passphrase.clone(),
-        timeout_secs: 30,
-    };
-
-    if !site.proxy_method.is_empty() {
-        spec.raw_fields
-            .insert("proxy_method".to_string(), site.proxy_method.clone());
-    }
-    if !site.proxy_host.is_empty() {
-        spec.raw_fields
-            .insert("proxy_host".to_string(), site.proxy_host.clone());
-    }
-    if site.proxy_port != 0 {
-        spec.raw_fields
-            .insert("proxy_port".to_string(), site.proxy_port.to_string());
-    }
-    if !site.proxy_username.is_empty() {
-        spec.raw_fields
-            .insert("proxy_username".to_string(), site.proxy_username.clone());
-    }
-    if let Some(ref ppw) = site.proxy_password {
-        spec.raw_fields
-            .insert("proxy_password".to_string(), ppw.clone());
-    }
-    if !site.proxy_command.is_empty() {
-        spec.raw_fields
-            .insert("proxy_command".to_string(), site.proxy_command.clone());
-    }
-    if !site.proxy_exclude.is_empty() {
-        spec.raw_fields
-            .insert("proxy_exclude".to_string(), site.proxy_exclude.clone());
-    }
-    if !site.proxy_dns.is_empty() {
-        spec.raw_fields
-            .insert("proxy_dns".to_string(), site.proxy_dns.clone());
-    }
-    if site.proxy_localhost {
-        spec.raw_fields
-            .insert("proxy_localhost".to_string(), "1".to_string());
-    }
-    if let Some(ref tp) = site.tunnel_passphrase {
-        spec.raw_fields
-            .insert("tunnel_passphrase".to_string(), tp.clone());
-    }
-
+    let spec = ParsedSiteSpec { passphrase: site.key_passphrase.clone(), ..site_spec_from_stored_for_resave(site) };
     validate_stored_extra_fields(&spec.raw_fields)?;
     Ok(spec)
 }
 
 /// Converts an existing `StoredSite` into a baseline `ParsedSiteSpec` for `savesession`
-/// updates without failing on unreadable encrypted secrets (`sessions.key` missing),
+/// updates without failing on unreadable encrypted secrets,
 /// so unrelated `savesession` edits preserve opaque ciphertexts via `SessionStore::upsert`.
 pub fn site_spec_from_stored_for_resave(site: &StoredSite) -> ParsedSiteSpec {
     let mut spec = ParsedSiteSpec {
@@ -603,21 +527,20 @@ pub fn is_desktop_scheme(p: ProtocolScheme) -> bool {
 mod tests {
     #[test]
     fn cli_host_key_callback_uses_virtual_vault_and_fails_closed() {
-        use crate::container_credentials::{ContainerSessionVault, CredentialContainer};
+        use crate::container_credentials::ContainerSessionVault;
+        use sshboss_platform::ServiceSecretVault;
         use std::sync::Arc;
         let dir = tempfile::tempdir().unwrap();
-        let file = CredentialContainer::acquire(&dir.path().join("vault.dat")).unwrap();
-        file.create("test password").unwrap();
-        let vault = Arc::new(ContainerSessionVault::new(dir.path(), file.unlock("test password").ok().unwrap()).unwrap());
+        let vault = Arc::new(ContainerSessionVault::new_locked(dir.path(), &dir.path().join("vault.dat")).unwrap());
+        vault.unlock_or_setup(dir.path(), "test password").unwrap();
         let mut cache = super::HostKeyCache::new();
         cache.upsert("example.test", 22, "ssh-ed25519", "SHA256:cached").unwrap();
-        cache.save_protected(&dir.path().join("sshhostkeys"), vault.as_ref()).unwrap();
-        let callback = super::make_ssh_host_key_callback(false, String::new(), dir.path().to_path_buf(), false, "en".into(), Some(vault.clone()));
+        cache.save(dir.path(), vault.as_ref()).unwrap();
+        let callback = super::make_ssh_host_key_callback(false, String::new(), dir.path().to_path_buf(), false, "en".into(), vault.clone(), Default::default());
         let mut observed = sshboss_proto::ssh::ObservedServerHostKey { role: "destination".into(), host: "example.test".into(), port: 22, key_type: "ssh-ed25519".into(), sha256_fingerprint: "SHA256:cached".into(), md5_fingerprint: String::new(), pubkey_base64: String::new() };
         assert!(callback(&observed).is_ok());
         observed.sha256_fingerprint = "SHA256:changed".into();
         assert!(callback(&observed).is_err());
-        assert!(!dir.path().join("sshhostkeys").exists());
         vault.lock().unwrap();
         assert!(callback(&observed).is_err());
     }
@@ -971,7 +894,7 @@ mod tests {
         std::fs::write(other_dir.join("ca.pem"), &other.ca_cert_pem).unwrap();
         let config_dir = root.path().join("config");
         std::fs::create_dir(&config_dir).unwrap();
-        let vault: Arc<dyn sshboss_platform::SecretVault> = Arc::new(DefaultOsVault);
+        let vault: Arc<dyn sshboss_platform::SecretVault> = Arc::new(sshboss_test_support::UnlockedVault);
 
         async fn open(
             raw: Option<&str>,
@@ -983,7 +906,7 @@ mod tests {
             if let Some(raw) = raw {
                 apply_raw_settings(&mut spec, &[raw.to_string()]).expect("the raw setting applies");
             }
-            connect_gui_site_spec(&spec, config_dir, false, "en", None, vault).await
+            connect_site_spec(&spec, config_dir, false, "en", None, vault).await
         }
 
         for (label, raw) in [

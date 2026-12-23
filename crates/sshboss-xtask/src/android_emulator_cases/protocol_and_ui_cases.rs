@@ -78,7 +78,7 @@ pub fn verifyAndroidIncomingShareIntent(cdp: &mut CdpSession) -> Result<Value, S
         cdp,
         "POST",
         "/api/tabs/local",
-        json!({ "local_dir": parent, "remote_dir": root }),
+        json!({ "local_dir": parent, "other_local_dir": root }),
     )?;
     let local_id = local["tab"]["id"]
         .as_i64()
@@ -401,7 +401,7 @@ pub fn verifyAndroidWebDavResumeRefusals(
                 cdp,
                 "POST",
                 "/api/tabs/local",
-                json!({ "local_dir": dir_path, "remote_dir": root }),
+                json!({ "local_dir": dir_path, "other_local_dir": root }),
             )?["tab"]["id"]
                 .as_i64()
                 .ok_or_else(|| "missing checkpoint tab".to_string())?;
@@ -637,7 +637,7 @@ pub fn verifyAndroidSftpResume(
         cdp,
         "POST",
         "/api/tabs/local",
-        json!({ "local_dir": good_dir, "remote_dir": root }),
+        json!({ "local_dir": good_dir, "other_local_dir": root }),
     )?["tab"]["id"]
         .as_i64()
         .ok_or_else(|| "missing good_tab".to_string())?;
@@ -689,7 +689,7 @@ pub fn verifyAndroidSftpResume(
         cdp,
         "POST",
         "/api/tabs/local",
-        json!({ "local_dir": stale_dir, "remote_dir": root }),
+        json!({ "local_dir": stale_dir, "other_local_dir": root }),
     )?["tab"]["id"]
         .as_i64()
         .ok_or_else(|| "missing stale_tab".to_string())?;
@@ -713,7 +713,7 @@ pub fn verifyAndroidLocalSymlinks(cdp: &mut CdpSession, root: &str) -> Result<()
         cdp,
         "POST",
         "/api/tabs/local",
-        json!({ "local_dir": root, "remote_dir": root }),
+        json!({ "local_dir": root, "other_local_dir": root }),
     )?["tab"]["id"]
         .as_i64()
         .ok_or_else(|| "missing symlink base_tab".to_string())?;
@@ -728,7 +728,7 @@ pub fn verifyAndroidLocalSymlinks(cdp: &mut CdpSession, root: &str) -> Result<()
         cdp,
         "POST",
         "/api/tabs/local",
-        json!({ "local_dir": sym_dir, "remote_dir": root }),
+        json!({ "local_dir": sym_dir, "other_local_dir": root }),
     )?["tab"]["id"]
         .as_i64()
         .ok_or_else(|| "missing sym_tab".to_string())?;
@@ -783,7 +783,7 @@ pub fn verifyAndroidLocalSymlinks(cdp: &mut CdpSession, root: &str) -> Result<()
             cdp,
             "POST",
             "/api/local/properties",
-            json!({ "path": sym_dir, "name": name }),
+            json!({ "local_dir": sym_dir, "name": name }),
         )?;
         let target = props
             .get("properties")
@@ -1799,7 +1799,7 @@ pub(super) fn run_fixture_initial(cdp: &mut CdpSession, ctx: &PhaseContext<'_>) 
         cdp,
         "POST",
         "/api/tabs/local",
-        json!({ "local_dir": format!("{root}/smoke-resume"), "remote_dir": root }),
+        json!({ "local_dir": format!("{root}/smoke-resume"), "other_local_dir": root }),
     )?["tab"]["id"]
         .as_i64()
         .ok_or_else(|| "missing resumed_tab".to_string())?;
@@ -1821,7 +1821,7 @@ pub(super) fn run_fixture_initial(cdp: &mut CdpSession, ctx: &PhaseContext<'_>) 
         cdp,
         "POST",
         "/api/tabs/local",
-        json!({ "local_dir": dl_dir, "remote_dir": root }),
+        json!({ "local_dir": dl_dir, "other_local_dir": root }),
     )?["tab"]["id"]
         .as_i64()
         .ok_or_else(|| "missing dl local tab".to_string())?;

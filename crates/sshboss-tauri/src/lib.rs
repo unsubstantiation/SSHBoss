@@ -26,21 +26,16 @@ pub struct TauriBridge {
     share_handoff: std::sync::Arc<std::sync::Mutex<()>>,
 }
 
+/// The desktop window's bridge. Android builds its own in the setup hook, where
+/// the application directories and the keystore are known.
+#[cfg(not(target_os = "android"))]
 impl Default for TauriBridge {
-    /// Only the desktop window permits external editor processes.
     fn default() -> Self {
-        #[cfg(not(target_os = "android"))]
-        {
-            let application_dir = std::env::current_exe()
-                .map_err(|error| error.to_string())
-                .and_then(|path| path.parent().map(std::path::Path::to_path_buf).ok_or_else(|| "Executable has no parent directory".to_string()));
-            Self::for_desktop_window(CommanderService::desktop_application(
-                sshboss_platform::config_dir(), std::sync::Arc::new(sshboss_platform::NativeLocalFs::new()), application_dir))
-        }
-        #[cfg(target_os = "android")]
-        {
-            Self::new(CommanderService::default()).for_no_viewer()
-        }
+        let application_dir = std::env::current_exe()
+            .map_err(|error| error.to_string())
+            .and_then(|path| path.parent().map(std::path::Path::to_path_buf).ok_or_else(|| "Executable has no parent directory".to_string()));
+        Self::for_desktop_window(CommanderService::application(
+            sshboss_platform::config_dir(), std::sync::Arc::new(sshboss_platform::NativeLocalFs::new()), application_dir, None))
     }
 }
 
@@ -763,9 +758,6 @@ fn build_native_app_with_bridge(
             .on_navigation(|_webview, url| navigation::allow_webview_navigation(url.as_str()))
             .build(),
     );
-    // The desktop window can show what it launches; the Android app cannot. The
-    // bridge's `Default` already knows which of the two this build is, so a future
-    // host cannot forget to say it (A1 was exactly that kind of omission).
     #[cfg(not(target_os = "android"))]
     let builder = builder
         .manage(desktop_bridge.unwrap_or_default())
@@ -805,7 +797,7 @@ fn build_native_app_with_bridge(
                     move |envelope| {
                         let service = automation.service.clone();
                         tauri::async_runtime::block_on(async move {
-                            service.dispatch_automation_async(envelope).await
+                            service.dispatch_automation(envelope).await
                         })
                     },
                 ) {
@@ -836,11 +828,12 @@ fn build_native_app_with_bridge(
         let service = SHARED_ANDROID_SERVICE
             .get_or_init(|| {
                 let filesystem = sshboss_platform::NativeLocalFs::with_saf(state.clone());
-                CommanderService::new(
+                CommanderService::application(
                     sshboss_platform::default_config_dir(),
                     std::sync::Arc::new(filesystem),
+                    Ok(files),
+                    Some(state.clone()),
                 )
-                .with_keystore_bridge(state.clone())
             })
             .clone();
         let _ = service.retry_config_lock();
@@ -1042,9 +1035,26 @@ mod tests {
         assert_eq!(acknowledged, pending);
     }
 
+    /// A directory removed when the case ends.
+    struct Scratch(std::path::PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+
+    /// A bridge whose configuration and vault are in a directory of its own.
+    fn scratch_bridge(filesystem: sshboss_platform::NativeLocalFs) -> (Scratch, TauriBridge) {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("sshboss-tauri-{}-{number}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let service = CommanderService::application(root.join("config"), std::sync::Arc::new(filesystem), Ok(root.clone()), None);
+        (Scratch(root), TauriBridge::new(service))
+    }
+
     #[test]
     fn launch_url_queue_is_bounded_and_rejects_untrusted_schemes() {
-        let bridge = TauriBridge::new(CommanderService::default());
+        let (_root, bridge) = scratch_bridge(sshboss_platform::NativeLocalFs::new());
         assert!(!bridge.enqueue_launch_url("https://example.test".into()));
         for i in 0..16 { assert!(bridge.enqueue_launch_url(format!("sftp://host/{i}"))); }
         assert!(!bridge.enqueue_launch_url("sftp://host/overflow".into()));
@@ -1161,9 +1171,7 @@ mod tests {
 
     #[test]
     fn tauri_bridge_routes_status_without_network_socket() {
-        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("sshboss-tauri-status-{}-{nonce}", std::process::id()));
-        let bridge = TauriBridge::new(CommanderService::new(root.clone(), std::sync::Arc::new(sshboss_platform::NativeLocalFs::new())));
+        let (_root, bridge) = scratch_bridge(sshboss_platform::NativeLocalFs::new());
         let reply = bridge.invoke(ApiEnvelope {
             method: "GET".to_string(),
             path: "/api/status".to_string(),
@@ -1171,8 +1179,6 @@ mod tests {
         });
         assert_eq!(reply.status, 200);
         assert!(reply.payload.get("local_roots").is_some());
-        drop(bridge);
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -1242,14 +1248,7 @@ mod tests {
 
     #[test]
     fn host_capability_endpoint_reports_the_compiled_platform_and_fails_closed_without_android_bridges() {
-        let root = std::env::temp_dir().join(format!(
-            "sshboss-tauri-capabilities-{}",
-            std::process::id()
-        ));
-        let bridge = TauriBridge::new(CommanderService::new(
-            root.clone(),
-            std::sync::Arc::new(sshboss_platform::NativeLocalFs::new()),
-        ));
+        let (_root, bridge) = scratch_bridge(sshboss_platform::NativeLocalFs::new());
         let reply = bridge.invoke(ApiEnvelope {
             method: "GET".to_string(),
             path: "/api/host/capabilities".to_string(),
@@ -1265,21 +1264,11 @@ mod tests {
             ))
             .unwrap()
         );
-        drop(bridge);
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
     fn granted_tree_is_a_local_root_and_serves_the_same_listing_api() {
-        let config = std::env::temp_dir().join(format!(
-            "sshboss-tauri-saf-{}",
-            std::process::id()
-        ));
-        let filesystem = sshboss_platform::NativeLocalFs::with_saf(std::sync::Arc::new(MemorySaf::default()));
-        let bridge = TauriBridge::new(CommanderService::new(
-            config,
-            std::sync::Arc::new(filesystem),
-        ));
+        let (_root, bridge) = scratch_bridge(sshboss_platform::NativeLocalFs::with_saf(std::sync::Arc::new(MemorySaf::default())));
         let tree = "content://com.example/tree/primary%3ADocuments";
 
         let roots = bridge.invoke(ApiEnvelope {
@@ -1311,17 +1300,13 @@ mod tests {
     #[cfg(not(target_os = "android"))]
     #[test]
     fn desktop_window_bridge_may_spawn_an_editor() {
-        for bridge in [
-            TauriBridge::for_desktop_window(CommanderService::default()),
-            TauriBridge::default(),
-        ] {
-            assert!(
-                bridge.service.desktop_spawn_allowed(),
-                "the desktop window must be allowed to start an editor"
-            );
-        }
         assert!(
-            !CommanderService::default().desktop_spawn_allowed(),
+            TauriBridge::default().service.desktop_spawn_allowed(),
+            "the desktop window must be allowed to start an editor"
+        );
+        let (_root, bridge) = scratch_bridge(sshboss_platform::NativeLocalFs::new());
+        assert!(
+            !bridge.service.desktop_spawn_allowed(),
             "a service that was never told where it runs must not spawn editors"
         );
     }

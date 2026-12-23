@@ -46,7 +46,7 @@ async fn a_script_runs_through_the_same_dispatch_as_the_page() {
     let local = tmp.path().join("local dir");
     std::fs::create_dir_all(&local).unwrap();
     std::fs::write(local.join("note.txt"), b"scripted").unwrap();
-    let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = container_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
     let run = |lines: Vec<String>| {
         let svc = svc.clone();
@@ -92,7 +92,7 @@ async fn a_script_runs_through_the_same_dispatch_as_the_page() {
 }
 
 /// Audit 376d5f5, O11: every named action in `automation_script::ACTIONS`
-/// runs through `dispatch_automation_async` -> `POST /api/automation/run`
+/// runs through `dispatch_automation` -> `POST /api/automation/run`
 /// against its real backing state (including a live loopback WebDAV server
 /// for `open-tab`, `list-remote`, queued transfer control and `close-tab`)
 /// and asserts the route's own answer.
@@ -114,7 +114,7 @@ async fn every_named_automation_action_runs_against_its_fixture_and_answers_its_
         .expect("pending shell manifest");
     let manifest_id = manifest["id"].as_str().expect("manifest id").to_string();
 
-    let svc = CommanderService::new(config_dir.clone(), Arc::new(NativeLocalFs::new()));
+    let svc = container_service(config_dir.clone(), Arc::new(NativeLocalFs::new()));
     let mut seen_actions: BTreeSet<String> = BTreeSet::new();
     let run_lines = |svc: CommanderService, lines: Vec<String>| async move {
         let wire = serde_json::to_string(&ApiEnvelope {
@@ -123,7 +123,7 @@ async fn every_named_automation_action_runs_against_its_fixture_and_answers_its_
             body: json!({ "lines": lines }),
         })
         .unwrap();
-        let (status, raw) = svc.dispatch_automation_async(&wire).await;
+        let (status, raw) = svc.dispatch_automation(&wire).await;
         assert_eq!(status, 200, "{raw}");
         let outer: Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(outer["status"], 200, "{outer}");
@@ -618,7 +618,7 @@ async fn live_webdav_sync_encoding_and_interrupted_delete() {
     })
     .await;
     let port = _server.port();
-    let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     let post = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     let open = svc.dispatch_async(post("/api/tabs/open", json!({"session": {"protocol": "dav", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(open.status, 200, "{}", open.payload);
@@ -738,7 +738,7 @@ async fn live_webdav_gui_upload_download() {
     })
     .await;
     let port = server.port();
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     // Export a real GUI action log for independent XSD validation when
     // explicitly requested by CI. Never write it on ordinary test runs.
@@ -1433,7 +1433,7 @@ async fn exercise_locked_webdav_upload_cleanup(local: &Path) {
         })
         .await;
         let port = server.port();
-        let svc = CommanderService::new(local.join(format!("lock-config-{replacement}")), Arc::new(NativeLocalFs::new()));
+        let svc = unlocked_service(local.join(format!("lock-config-{replacement}")), Arc::new(NativeLocalFs::new()));
         let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
         let opened = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "dav", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": local, "initial_dir": "/"}}))).await;
         assert_eq!(opened.status, 200, "{}", opened.payload);
@@ -1609,7 +1609,7 @@ async fn live_sftp_monitor_reads_this_machine_through_the_exec_channel() {
     })
     .await;
     let port = _server.port();
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "sftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(open.status, 409, "{}", open.payload);
@@ -1713,7 +1713,7 @@ async fn live_proxy_sessions_are_carried_through_socks5_and_http_connect() {
     })
     .await;
     let http_port = http.port();
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     for (method, proxy_port, proxy) in [("socks5", socks_port, &socks), ("http", http_port, &http)] {
         // A wrong proxy credential is refused by the proxy itself: no
@@ -1784,7 +1784,7 @@ async fn live_proxy_sessions_are_carried_through_socks4_and_socks4a() {
     })
     .await;
     let socks_port = socks.port();
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     // (the tab's host, the name the proxy's report must show)
     for (host, reported) in [("localhost", "localhost"), ("127.0.0.1", "127.0.0.1")] {

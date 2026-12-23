@@ -93,10 +93,6 @@ impl SftpPacketWriter {
         }
     }
 
-    pub fn push_u8(&mut self, v: u8) {
-        self.buf.push(v);
-    }
-
     pub fn push_u32(&mut self, v: u32) {
         self.buf.extend_from_slice(&v.to_be_bytes());
     }

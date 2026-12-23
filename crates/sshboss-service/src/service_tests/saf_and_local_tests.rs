@@ -11,7 +11,7 @@ async fn local_file_copy_is_queued_and_conflicts_are_not_overwritten() {
     std::fs::create_dir_all(&left).unwrap();
     std::fs::create_dir_all(&right).unwrap();
     std::fs::write(left.join("data.txt"), b"test content").unwrap();
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let open = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/tabs/open".into(), body: json!({"session": {"protocol": "local", "local_dir": left, "other_local_dir": right}}) }).await;
     assert_eq!(open.status, 200);
     let id = open.payload["tab"]["id"].as_u64().unwrap();
@@ -82,10 +82,10 @@ async fn local_file_copy_is_queued_and_conflicts_are_not_overwritten() {
 async fn automation_envelopes_reach_the_local_api_and_nothing_else() {
     let tmp = std::env::temp_dir().join(format!("sshboss-automation-envelope-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = container_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
 
-    let (status, payload) = svc.dispatch_automation(r#"{"method":"GET","path":"/api/status"}"#);
+    let (status, payload) = svc.dispatch_automation(r#"{"method":"GET","path":"/api/status"}"#).await;
     assert_eq!(status, 200, "{payload}");
     assert_eq!(serde_json::from_str::<Value>(&payload).unwrap()["status"], 200);
 
@@ -95,7 +95,7 @@ async fn automation_envelopes_reach_the_local_api_and_nothing_else() {
         (r#"{"path":"/api/status"}"#, 400),
         ("not json", 400),
     ] {
-        let (status, payload) = svc.dispatch_automation(envelope);
+        let (status, payload) = svc.dispatch_automation(envelope).await;
         assert_eq!(status, expected, "{envelope}: {payload}");
         assert!(payload.contains(r#""success":false"#), "{envelope}: {payload}");
     }
@@ -105,7 +105,7 @@ async fn automation_envelopes_reach_the_local_api_and_nothing_else() {
         r#"{{"method":"POST","path":"/api/status","body":"{}"}}"#,
         "a".repeat(CommanderService::AUTOMATION_MAX_ENVELOPE)
     );
-    assert_eq!(svc.dispatch_automation(&huge).0, 413);
+    assert_eq!(svc.dispatch_automation(&huge).await.0, 413);
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -123,7 +123,7 @@ async fn local_delete_reports_each_failure_by_name() {
     let right = tmp.join("right");
     std::fs::create_dir_all(&left).unwrap();
     std::fs::create_dir_all(&right).unwrap();
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let open = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/tabs/open".into(), body: json!({"session": {"protocol": "local", "local_dir": left, "other_local_dir": right}}) }).await;
     assert_eq!(open.status, 200, "{}", open.payload);
     let id = open.payload["tab"]["id"].as_u64().unwrap();
@@ -154,7 +154,7 @@ async fn local_rename_overwrite_keeps_the_destination_when_the_move_fails() {
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
     std::fs::write(tmp.join("keep.txt"), b"keep me").unwrap();
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let open = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/tabs/open".into(), body: json!({"session": {"protocol": "local", "local_dir": tmp, "other_local_dir": tmp}}) }).await;
     assert_eq!(open.status, 200, "{}", open.payload);
     let id = open.payload["tab"]["id"].as_u64().unwrap();
@@ -180,7 +180,7 @@ async fn local_rename_overwrite_replaces_and_leaves_nothing_parked() {
     std::fs::create_dir_all(&tmp).unwrap();
     std::fs::write(tmp.join("source.txt"), b"new content").unwrap();
     std::fs::write(tmp.join("target.txt"), b"old content").unwrap();
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let open = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/tabs/open".into(), body: json!({"session": {"protocol": "local", "local_dir": tmp, "other_local_dir": tmp}}) }).await;
     assert_eq!(open.status, 200, "{}", open.payload);
     let id = open.payload["tab"]["id"].as_u64().unwrap();
@@ -206,7 +206,7 @@ async fn local_moves_are_atomic_no_replace() {
     std::fs::create_dir_all(left.join("tree")).unwrap(); std::fs::create_dir_all(&right).unwrap();
     std::fs::write(left.join("tree/data"), b"directory data").unwrap();
     std::fs::write(left.join("later"), b"move source").unwrap();
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let open = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/tabs/open".into(), body: json!({"session": {"protocol": "local", "local_dir": left, "other_local_dir": right}}) }).await;
     assert_eq!(open.status, 200, "{}", open.payload);
     let id = open.payload["tab"]["id"].as_u64().unwrap();
@@ -260,13 +260,13 @@ async fn local_console_commands_update_local_tab_and_reply_cwd() {
     let temp = tempfile::tempdir().unwrap();
     let work = temp.path().join("workspace");
     std::fs::create_dir_all(&work).unwrap();
-    let svc = CommanderService::new(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     let opened = svc.dispatch(ApiEnvelope {
         method: "POST".into(),
         path: "/api/tabs/local".into(),
         body: json!({
             "local_dir": work.to_string_lossy(),
-            "remote_dir": work.to_string_lossy(),
+            "other_local_dir": work.to_string_lossy(),
         }),
     });
     assert_eq!(opened.status, 200, "{}", opened.payload);
@@ -324,7 +324,7 @@ async fn saf_editor_reads_and_saves_through_the_bridge() {
     std::fs::create_dir_all(tmp.join("other")).unwrap();
     let bridge = Arc::new(MockBridge::with_file("note.txt", b"granted text\n"));
     let fs = NativeLocalFs::with_saf(bridge.clone());
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(fs));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(fs));
     let open = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/tabs/open".into(), body: json!({"session": {"protocol": "local", "local_dir": SAF_GRANTED_DIR, "other_local_dir": tmp.join("other")}}) }).await;
     assert_eq!(open.status, 200, "{}", open.payload);
     let id = open.payload["tab"]["id"].as_u64().unwrap();
@@ -356,7 +356,7 @@ async fn saf_editor_refuses_outside_the_active_pane() {
     let nested = format!("{inside}/document/sub/document/deep.txt");
     bridge.add_dir(&inside);
     bridge.add_file(&child, b"inside");
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::with_saf(bridge.clone())));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::with_saf(bridge.clone())));
     let open = |left: String, right: String| ApiEnvelope { method: "POST".into(), path: "/api/tabs/open".into(), body: json!({"session": {"protocol": "local", "local_dir": left, "other_local_dir": right}}) };
     let plain = tmp.join("plain").to_string_lossy().into_owned();
     let left = svc.dispatch_async(open(inside.clone(), plain.clone())).await;
@@ -393,7 +393,7 @@ async fn saf_other_pane_edits_and_reads_properties() {
     std::fs::create_dir_all(tmp.join("left")).unwrap();
     let bridge = Arc::new(MockBridge::with_file("note.txt", b"other text\n"));
     let fs = NativeLocalFs::with_saf(bridge.clone());
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(fs));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(fs));
     let open = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/tabs/open".into(), body: json!({"session": {"protocol": "local", "local_dir": tmp.join("left"), "other_local_dir": SAF_GRANTED_DIR}}) }).await;
     assert_eq!(open.status, 200, "{}", open.payload);
     let id = open.payload["tab"]["id"].as_u64().unwrap();
@@ -422,7 +422,7 @@ async fn saf_chmod_still_refuses_granted_folders() {
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(tmp.join("left")).unwrap();
     std::fs::create_dir_all(tmp.join("right")).unwrap();
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let open = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/tabs/open".into(), body: json!({"session": {"protocol": "local", "local_dir": SAF_GRANTED_DIR, "other_local_dir": tmp.join("right")}}) }).await;
     assert_eq!(open.status, 200, "{}", open.payload);
     let id = open.payload["tab"]["id"].as_u64().unwrap();
@@ -452,7 +452,7 @@ async fn saf_local_copy_moves_bytes_through_the_bridge() {
     let bridge = Arc::new(MockBridge::with_file("note.txt", b"granted bytes"));
     bridge.add_dir(&format!("{SAF_GRANTED_DIR}/document/folder"));
     let fs = NativeLocalFs::with_saf(bridge.clone());
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(fs));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(fs));
     let open = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/tabs/open".into(), body: json!({"session": {"protocol": "local", "local_dir": SAF_GRANTED_DIR, "other_local_dir": right}}) }).await;
     assert_eq!(open.status, 200, "{}", open.payload);
     let id = open.payload["tab"]["id"].as_u64().unwrap();
@@ -527,7 +527,7 @@ async fn saf_local_moves_refuse_before_queueing_and_preserve_sources() {
     let bridge = Arc::new(MockBridge::with_file("source.txt", b"provider source"));
     bridge.add_dir(&MockBridge::doc_uri("folder"));
     bridge.add_file(&format!("{}/document/leaf.txt", MockBridge::doc_uri("folder")), b"provider leaf");
-    let svc = CommanderService::new(tmp.path().join("config"), Arc::new(NativeLocalFs::with_saf(bridge.clone())));
+    let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::with_saf(bridge.clone())));
     let native = plain.to_string_lossy().into_owned();
     for (left, right, direction, name) in [
         (SAF_GRANTED_DIR, native.as_str(), "upload", "source.txt"),
@@ -565,7 +565,7 @@ async fn drop_staging_preserves_protocol_refusals_without_orphaning_batch() {
     let cfg = tmp.path().join("config");
     let local = tmp.path().join("local");
     std::fs::create_dir_all(&local).unwrap();
-    let svc = CommanderService::new(cfg.clone(), Arc::new(NativeLocalFs::new()));
+    let svc = container_service(cfg.clone(), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
     let session = Arc::new(MockSession::new());
     let tab = insert_remote_tab(&svc, session.clone(), &local.to_string_lossy());
@@ -591,7 +591,7 @@ async fn saf_sync_checksum_criteria_reads_through_the_bridge() {
     let _ = std::fs::remove_dir_all(&tmp);
     let bridge = Arc::new(MockBridge::with_file("a.txt", b"aaa"));
     let fs = NativeLocalFs::with_saf(bridge.clone());
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(fs));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(fs));
     let session = Arc::new(MockSession::new());
     session.add_file("/a.txt", b"bbb");
     let id = insert_remote_tab(&svc, session.clone(), SAF_GRANTED_DIR);
@@ -631,7 +631,7 @@ async fn saf_opaque_ids_and_a_revoked_grant_name_the_document_and_never_empty_th
     // both shape and escaping.
     let opaque = bridge.add_opaque_file("1a2B3c4D5e6F", "budget #1.xlsx", b"spreadsheet bytes");
     let fs: Arc<dyn LocalFs> = Arc::new(NativeLocalFs::with_saf(bridge.clone()));
-    let svc = CommanderService::new(tmp.join("config"), fs.clone());
+    let svc = unlocked_service(tmp.join("config"), fs.clone());
     let session = Arc::new(MockSession::new());
     session.add_file("/small.txt", b"small");
     session.add_file("/budget #1.xlsx", b"different bytes");
@@ -698,7 +698,7 @@ async fn saf_bidirectional_preview_leaves_a_peer_it_cannot_date_alone() {
     let _ = std::fs::remove_dir_all(&tmp);
     let bridge = Arc::new(MockBridge::with_file("small.txt", b"small"));
     let fs: Arc<dyn LocalFs> = Arc::new(NativeLocalFs::with_saf(bridge.clone()));
-    let svc = CommanderService::new(tmp.join("config"), fs.clone());
+    let svc = unlocked_service(tmp.join("config"), fs.clone());
     let session = Arc::new(MockSession::new());
     session.add_file("/small.txt", b"small");
     assert_eq!(session.mtime_of("/small.txt"), Some(0), "the host reports no modification time");
@@ -755,7 +755,7 @@ async fn saf_keep_up_to_date_polls_a_granted_folder() {
     let _ = std::fs::remove_dir_all(&tmp);
     let bridge = Arc::new(MockBridge::with_file("watch.txt", b"watch me"));
     let fs = NativeLocalFs::with_saf(bridge.clone());
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(fs));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(fs));
     let session = Arc::new(MockSession::new());
     let id = insert_remote_tab(&svc, session.clone(), SAF_GRANTED_DIR);
     let watch = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/transfer/keepuptodate".into(), body: json!({"tab": id, "local_dir": SAF_GRANTED_DIR, "remote_dir": "/", "count": 1}) }).await;
@@ -803,7 +803,7 @@ async fn saf_keep_up_to_date_cancels_during_poll_wait() {
     let tmp = tempfile::tempdir().unwrap();
     let bridge = Arc::new(MockBridge::with_file("first.txt", b"first"));
     let fs = NativeLocalFs::with_saf(bridge.clone());
-    let svc = CommanderService::new(tmp.path().join("config"), Arc::new(fs));
+    let svc = unlocked_service(tmp.path().join("config"), Arc::new(fs));
     let session = Arc::new(MockSession::new());
     let id = insert_remote_tab(&svc, session.clone(), SAF_GRANTED_DIR);
     let reply = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/transfer/keepuptodate".into(), body: json!({"tab": id, "local_dir": SAF_GRANTED_DIR, "remote_dir": "/", "interval": 60, "count": 0}) }).await;
@@ -832,7 +832,7 @@ async fn local_symlink_validation_refuses_bad_names() {
     let left = tmp.join("left"); let right = tmp.join("right");
     std::fs::create_dir_all(&left).unwrap(); std::fs::create_dir_all(&right).unwrap();
     std::fs::write(left.join("taken.txt"), b"occupied").unwrap();
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let open = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/tabs/open".into(), body: json!({"session": {"protocol": "local", "local_dir": left, "other_local_dir": right}}) }).await;
     assert_eq!(open.status, 200, "{}", open.payload);
     let id = open.payload["tab"]["id"].as_u64().unwrap();
@@ -870,7 +870,7 @@ async fn local_symlink_creation_links_leaves() {
     std::fs::create_dir_all(&left).unwrap(); std::fs::create_dir_all(&right).unwrap();
     std::fs::write(left.join("real.txt"), b"target").unwrap();
     std::fs::write(right.join("other.txt"), b"other target").unwrap();
-    let svc = CommanderService::new(tmp.join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
     let open = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/tabs/open".into(), body: json!({"session": {"protocol": "local", "local_dir": left, "other_local_dir": right}}) }).await;
     assert_eq!(open.status, 200, "{}", open.payload);
     let id = open.payload["tab"]["id"].as_u64().unwrap();
@@ -899,7 +899,7 @@ async fn skipped_moves_keep_sources_keepuptodate_cancels_and_saf_special_chars_c
     let local_dir = tmp.path().join("local");
     std::fs::create_dir_all(&local_dir).unwrap();
 
-    let svc = CommanderService::new(tmp.path().join("cfg"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().join("cfg"), Arc::new(NativeLocalFs::new()));
     let session = Arc::new(MockSession::new());
     session.add_file("/keep_remote.txt", b"remote line\r\n");
     let tab_id = insert_remote_tab(&svc, session.clone(), &local_dir.to_string_lossy());
@@ -1050,7 +1050,7 @@ async fn skipped_moves_keep_sources_keepuptodate_cancels_and_saf_special_chars_c
         b"existing saf file",
     );
     let saf_fs: Arc<dyn LocalFs> = Arc::new(NativeLocalFs::with_saf(saf_bridge.clone()));
-    let saf_svc = CommanderService::new(tmp.path().join("saf_cfg"), saf_fs);
+    let saf_svc = unlocked_service(tmp.path().join("saf_cfg"), saf_fs);
     let saf_copy_id = saf_svc.queue.enqueue(
         None,
         "local_copy",
@@ -1133,7 +1133,7 @@ async fn local_and_dual_local_checksum_multi_chmod_properties_and_copy() {
     std::fs::write(right_dir.join("r1.sh"), b"echo 1\n").unwrap();
     std::fs::write(right_dir.join("r2.sh"), b"echo 2\n").unwrap();
 
-    let svc = CommanderService::new(tmp.path().join("cfg"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(tmp.path().join("cfg"), Arc::new(NativeLocalFs::new()));
     let opened = svc.dispatch_async(ApiEnvelope {
         method: "POST".into(),
         path: "/api/tabs/open".into(),
@@ -1173,14 +1173,14 @@ async fn local_and_dual_local_checksum_multi_chmod_properties_and_copy() {
     let l_chmod = svc.dispatch(ApiEnvelope {
         method: "POST".into(),
         path: "/api/local/chmod".into(),
-        body: json!({"tab": tab_id, "local_dir": left_dir, "names": ["alpha.bin", "beta.sh"], "mode": "750"}),
+        body: json!({"tab": tab_id, "local_dir": left_dir, "names": ["alpha.bin", "beta.sh"], "permissions": "750"}),
     });
     assert_eq!(l_chmod.status, 200, "{}", l_chmod.payload);
-    let r_chmod = svc.dispatch(ApiEnvelope {
+    let r_chmod = svc.dispatch_async(ApiEnvelope {
         method: "POST".into(),
         path: "/api/remote/rights".into(),
-        body: json!({"tab": tab_id, "names": ["r1.sh", "r2.sh"], "mode": "750"}),
-    });
+        body: json!({"tab": tab_id, "names": ["r1.sh", "r2.sh"], "permissions": "750"}),
+    }).await;
     assert_eq!(r_chmod.status, 200, "{}", r_chmod.payload);
     if cfg!(unix) {
         assert_eq!(gui_os::stat_extended(&left_dir.join("alpha.bin")).unwrap().mode & 0o777, 0o750);
@@ -1205,27 +1205,27 @@ async fn local_and_dual_local_checksum_multi_chmod_properties_and_copy() {
     }
 
     // 5. Dual-local `/api/remote/copy` duplicates files by relative leaf and into existing directories, refusing overwrites.
-    let r_copy_leaf = svc.dispatch(ApiEnvelope {
+    let r_copy_leaf = svc.dispatch_async(ApiEnvelope {
         method: "POST".into(),
         path: "/api/remote/copy".into(),
         body: json!({"tab": tab_id, "source": "r1.sh", "destination": "r1.sh.copy"}),
-    });
+    }).await;
     assert_eq!(r_copy_leaf.status, 200, "{}", r_copy_leaf.payload);
     assert_eq!(std::fs::read(right_dir.join("r1.sh.copy")).unwrap(), b"echo 1\n");
 
-    let r_copy_dir = svc.dispatch(ApiEnvelope {
+    let r_copy_dir = svc.dispatch_async(ApiEnvelope {
         method: "POST".into(),
         path: "/api/remote/copy".into(),
         body: json!({"tab": tab_id, "source": "r1.sh", "destination": right_dir.join("dest_folder")}),
-    });
+    }).await;
     assert_eq!(r_copy_dir.status, 200, "{}", r_copy_dir.payload);
     assert_eq!(std::fs::read(right_dir.join("dest_folder/r1.sh")).unwrap(), b"echo 1\n");
 
-    let r_copy_dup = svc.dispatch(ApiEnvelope {
+    let r_copy_dup = svc.dispatch_async(ApiEnvelope {
         method: "POST".into(),
         path: "/api/remote/copy".into(),
         body: json!({"tab": tab_id, "source": "r2.sh", "destination": "r1.sh.copy"}),
-    });
+    }).await;
     assert_eq!(r_copy_dup.status, 400);
     assert_eq!(std::fs::read(right_dir.join("r1.sh.copy")).unwrap(), b"echo 1\n");
 }
@@ -1240,7 +1240,7 @@ async fn drop_batch_isolation_saf_source_uri_and_external_editor_close_and_teard
     let local_dir = tmp.path().join("local");
     std::fs::create_dir_all(&local_dir).unwrap();
 
-    let svc = CommanderService::new(cfg_dir.clone(), Arc::new(NativeLocalFs::new()));
+    let svc = container_service(cfg_dir.clone(), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
     let session = Arc::new(MockSession::new());
     session.add_dir("/app1");
@@ -1325,7 +1325,7 @@ async fn drop_batch_isolation_saf_source_uri_and_external_editor_close_and_teard
     let saf_leaf = "invoice #42.pdf";
     let saf_bridge = Arc::new(MockBridge::with_file(saf_leaf, b"saf-pdf-bytes"));
     let saf_fs: Arc<dyn LocalFs> = Arc::new(NativeLocalFs::with_saf(saf_bridge));
-    let saf_svc = CommanderService::new(tmp.path().join("saf_drop_cfg"), saf_fs);
+    let saf_svc = container_service(tmp.path().join("saf_drop_cfg"), saf_fs);
     let saf_local_drop = saf_svc.dispatch(ApiEnvelope {
         method: "POST".into(),
         path: "/api/local/drop".into(),
@@ -1510,7 +1510,7 @@ async fn local_and_saf_search_prune_excluded_subtrees_and_dav_rename_logs_mv_xml
     std::fs::write(search_root.join("src").join("keep.txt"), b"first\nmagic needle here\n").unwrap();
     std::fs::write(search_root.join("ignored").join("skip.txt"), b"magic needle in excluded dir\n").unwrap();
 
-    let svc = CommanderService::new(cfg_dir.clone(), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(cfg_dir.clone(), Arc::new(NativeLocalFs::new()));
     let base_prefs = svc
         .dispatch(ApiEnvelope { method: "GET".into(), path: "/api/preferences".into(), body: json!({}) })
         .payload["preferences"]
@@ -1569,7 +1569,7 @@ async fn local_and_saf_search_prune_excluded_subtrees_and_dav_rename_logs_mv_xml
         b"header\nsaf secret token\n",
     );
     let saf_fs: Arc<dyn LocalFs> = Arc::new(NativeLocalFs::with_saf(saf_bridge));
-    let saf_svc = CommanderService::new(tmp.path().join("saf_search_cfg"), saf_fs);
+    let saf_svc = unlocked_service(tmp.path().join("saf_search_cfg"), saf_fs);
 
     let saf_local = saf_svc.dispatch(ApiEnvelope {
         method: "POST".into(),
@@ -1643,7 +1643,7 @@ async fn touch_local_copy_session_rename_workspaces_sync_perms_and_cleanup_work(
     std::fs::create_dir_all(&left_dir).unwrap();
     std::fs::create_dir_all(&right_dir).unwrap();
 
-    let svc = CommanderService::new(cfg.clone(), Arc::new(NativeLocalFs::new()));
+    let svc = container_service(cfg.clone(), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
 
     // 1. Local file duplicate (`/api/local/copy`) works offline without an active tab and refuses overwrites.
@@ -1898,7 +1898,7 @@ async fn sha384_sha512_dual_local_keepuptodate_known_hosts_and_url_snippets() {
     std::fs::create_dir_all(&right_dir).unwrap();
     std::fs::write(left_dir.join("abc.txt"), b"abc").unwrap();
 
-    let svc = CommanderService::new(cfg_dir.clone(), Arc::new(NativeLocalFs::new()));
+    let svc = container_service(cfg_dir.clone(), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
 
     // 1. SHA-384 & SHA-512 local & remote checksums.
@@ -2054,7 +2054,7 @@ async fn drop_staging_bounds_search_filters_custom_prompts_and_bookmark_reorder(
     std::fs::create_dir_all(&local_dir).unwrap();
     std::fs::create_dir_all(&drop_src).unwrap();
 
-    let svc = CommanderService::new(cfg_dir.clone(), Arc::new(NativeLocalFs::new()))
+    let svc = unlocked_service(cfg_dir.clone(), Arc::new(NativeLocalFs::new()))
         .with_drop_staging_limits(2, 1024, 2);
     let session = Arc::new(MockSession::new());
     session.add_dir("/srv");
@@ -2226,7 +2226,7 @@ async fn drop_staging_bounds_search_filters_custom_prompts_and_bookmark_reorder(
         method: "POST".into(),
         path: "/api/local/search".into(),
         body: json!({
-            "local_dir": local_dir,
+            "path": local_dir,
             "pattern": "*",
             "min_size": 1000,
             "max_size": 500,
@@ -2238,7 +2238,7 @@ async fn drop_staging_bounds_search_filters_custom_prompts_and_bookmark_reorder(
         method: "POST".into(),
         path: "/api/local/search".into(),
         body: json!({
-            "local_dir": local_dir,
+            "path": local_dir,
             "pattern": "*.log;*.txt",
             "min_size": 200,
             "max_size": 1000,
@@ -2288,7 +2288,7 @@ async fn drop_staging_bounds_search_filters_custom_prompts_and_bookmark_reorder(
 
     // 3. Custom Commands interactive prompt values (`!?prompt?default!`) & `!*` group token.
     assert_eq!(
-        svc.dispatch(ApiEnvelope {
+        svc.dispatch_async(ApiEnvelope {
             method: "POST".into(),
             path: "/api/custom-commands".into(),
             body: json!({
@@ -2297,12 +2297,12 @@ async fn drop_staging_bounds_search_filters_custom_prompts_and_bookmark_reorder(
                 "command": "mkdir !?Folder name?fallback-dir!",
                 "scope": "remote",
             }),
-        })
+        }).await
         .status,
         200
     );
     assert_eq!(
-        svc.dispatch(ApiEnvelope {
+        svc.dispatch_async(ApiEnvelope {
             method: "POST".into(),
             path: "/api/custom-commands".into(),
             body: json!({
@@ -2311,7 +2311,7 @@ async fn drop_staging_bounds_search_filters_custom_prompts_and_bookmark_reorder(
                 "command": "chmod 600 !*",
                 "scope": "remote",
             }),
-        })
+        }).await
         .status,
         200
     );
@@ -2406,7 +2406,7 @@ async fn drop_staging_bounds_search_filters_custom_prompts_and_bookmark_reorder(
 #[tokio::test]
 async fn force_close_waits_for_an_active_external_editor_operation() {
     let config = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(config.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(config.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     let stage = config.path().join("stage");
     std::fs::create_dir(&stage).unwrap();
     let path = stage.join("file");
@@ -2420,9 +2420,6 @@ async fn force_close_waits_for_an_active_external_editor_operation() {
         closed: Arc::new(std::sync::atomic::AtomicBool::new(false)), operation_lock: Arc::clone(&lock),
     });
     let held = lock.lock().await;
-    let sync_close = svc.handle_external_editor_close(json!({"id": "active", "force": true}));
-    assert_eq!(sync_close.status, 409);
-    assert_eq!(std::fs::read(&path).unwrap(), b"edited");
     let svc_clone = svc.clone();
     let mut closing = tokio::spawn(async move {
         svc_clone.close_external_editor_async(json!({"id": "active", "force": true})).await
@@ -2449,7 +2446,7 @@ fn failed_dropped_folder_replacement_keeps_existing_tree() {
     let old = destination.join("folder");
     std::fs::create_dir(&old).unwrap();
     std::fs::write(old.join("important"), b"old data").unwrap();
-    let svc = CommanderService::new(root.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let svc = unlocked_service(root.path().join("config"), Arc::new(NativeLocalFs::new()));
     let reply = svc.save_dropped_paths(&destination.to_string_lossy(), &[source.to_string_lossy().into_owned()], &json!({"overwrite":"overwrite"}));
     assert_ne!(reply.status, 200, "{}", reply.payload);
     assert_eq!(std::fs::read(old.join("important")).unwrap(), b"old data");
@@ -2462,7 +2459,7 @@ async fn granted_folder_rename_restores_destination_if_source_rename_fails() {
     let bridge = Arc::new(MockBridge::with_file("source.txt", b"source"));
     bridge.add_file(&MockBridge::doc_uri("target.txt"), b"target");
     *bridge.fail_rename_from.lock().unwrap() = Some(MockBridge::doc_uri("source.txt"));
-    let svc = CommanderService::new(root.path().join("config"), Arc::new(NativeLocalFs::with_saf(bridge.clone())));
+    let svc = unlocked_service(root.path().join("config"), Arc::new(NativeLocalFs::with_saf(bridge.clone())));
     let open = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/tabs/open".into(), body: json!({"session": {"protocol":"local", "local_dir":SAF_GRANTED_DIR, "other_local_dir":root.path()}}) }).await;
     assert_eq!(open.status, 200, "{}", open.payload);
     let id = open.payload["tab"]["id"].as_u64().unwrap();

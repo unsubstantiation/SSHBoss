@@ -73,7 +73,7 @@ export type TransferMode = 'binary' | 'ascii' | 'automatic';
 
 export interface UserPreferences {
   preset: string;
-  preset_overrides?: string[];
+  preset_overrides: string[];
   transfer: TransferMode;
   filemask: string;
   speed: number;
@@ -305,7 +305,6 @@ export interface StatusResponse {
   paused: boolean;
   vault: string;
   preferences: UserPreferences;
-  sessions_file: string;
   gssapi_available: boolean;
   supported_encodings: string[];
   external_editor_supported: boolean;
@@ -324,8 +323,6 @@ export interface ApiReply<T = unknown> {
 }
 
 export interface TransportEventMap {
-  'transfers:updated': { transfers: TransferQueueItem[] };
-  'terminal:output': { tab_id: number; data: string };
   'native:file-drop': { paths: string[] };
 }
 

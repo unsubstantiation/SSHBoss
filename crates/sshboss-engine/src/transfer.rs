@@ -1030,7 +1030,7 @@ pub async fn upload_single_file(
         return Err("Resume requires binary transfer mode; ASCII conversion cannot safely resume.".to_string());
     }
 
-    // The legacy unguarded staging path can unlink or replace a pathname
+    // Unguarded staging can unlink or replace a pathname
     // another client has substituted. It is not an ownership proof and must
     // not be used for SFTP/FTP cleanup or publication.
     if staged_publish_for(session.scheme()).is_some()

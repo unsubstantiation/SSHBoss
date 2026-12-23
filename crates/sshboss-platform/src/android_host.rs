@@ -21,10 +21,8 @@ use rand::TryRng;
 use sshboss_types::{FileEntry, LocalRootEntry};
 use zeroize::Zeroizing;
 
-use super::{
-    create_private_file, ensure_private_dir, open_private_temp_file, set_mode, KeystoreBridge,
-    SafBridge, SAF_CHUNK_BYTES,
-};
+use super::{KeystoreBridge, SafBridge, SAF_CHUNK_BYTES};
+use crate::sys::{create_private_file, ensure_private_dir, open_private_temp_file, set_mode};
 use crate::{encode_saf_segment, gui_os::format_listing_date, parse_saf_document_uri, percent_decode, PlatformError};
 
 pub const MAX_EXPORT_FILES: usize = 32;
@@ -1185,10 +1183,6 @@ impl BiometricCredentialStore {
         }
     }
 
-    pub fn credential_path(&self) -> &Path {
-        &self.credential_file
-    }
-
     fn acquire_busy(&self) -> Result<BusyReset<'_>, PlatformError> {
         if self
             .busy
@@ -1295,7 +1289,7 @@ impl BiometricCredentialStore {
 }
 
 // ---------------------------------------------------------------------------
-// 7. Keystore AES-GCM envelope framing (`SSHBKST1`)
+// 7. Keystore AES-GCM envelope framing
 // ---------------------------------------------------------------------------
 
 pub trait RawKeystoreCipher: Send + Sync {
@@ -1894,7 +1888,7 @@ mod tests {
         );
 
         // Corrupted short envelope is rejected.
-        std::fs::write(bio.credential_path(), [0u8; 10]).unwrap();
+        std::fs::write(&bio.credential_file, [0u8; 10]).unwrap();
         assert!(bio.unlock(&MockBio).is_err());
         bio.disable(&MockBio).unwrap();
         assert_eq!(bio.status(&MockBio), (true, false));

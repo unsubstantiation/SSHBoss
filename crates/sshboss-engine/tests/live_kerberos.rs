@@ -1,9 +1,10 @@
 //! Explicit, isolated Linux MIT KDC/OpenSSH fixture; see crates/sshboss-xtask/src/live_kerberos_ci.rs.
 #![cfg(target_os = "linux")]
-use sshboss_engine::url_and_raw::{connect_ssh_for_shell, parse_site_url, ParsedSiteSpec};
+use sshboss_engine::url_and_raw::{connect_ssh, parse_site_url, ParsedSiteSpec};
+use sshboss_test_support::UnlockedVault;
 use std::path::Path;
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 fn env_lock() -> &'static tokio::sync::Mutex<()> {
     static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
@@ -30,18 +31,18 @@ async fn live_kerberos_authentication_and_delegation() {
     let missing = format!("{cache}.missing");
     std::env::remove_var("SSH_AUTH_SOCK");
     std::env::set_var("KRB5CCNAME", &missing);
-    assert!(connect_ssh_for_shell(&spec, Path::new("."), false, false, "en", 0, None).await.is_err(), "missing credentials must not authenticate");
+    assert!(connect_ssh(&spec, Path::new("."), Arc::new(UnlockedVault)).await.is_err(), "missing credentials must not authenticate");
     std::env::set_var("KRB5CCNAME", &cache);
     let mut wrong = spec.clone();
     wrong.raw_fields.insert("logical_host".into(), "wrong.invalid".into());
-    assert!(connect_ssh_for_shell(&wrong, Path::new("."), false, false, "en", 0, None).await.is_err(), "wrong service principal must not authenticate");
+    assert!(connect_ssh(&wrong, Path::new("."), Arc::new(UnlockedVault)).await.is_err(), "wrong service principal must not authenticate");
     for (delegate, expected) in [(false, "no"), (true, "yes")] {
         if delegate {
             spec.raw_fields.insert("gssapi_fwd_tgt".into(), "1".into());
         } else {
             spec.raw_fields.remove("gssapi_fwd_tgt");
         }
-        let (conn, _) = connect_ssh_for_shell(&spec, Path::new("."), false, false, "en", 0, None)
+        let (conn, _) = connect_ssh(&spec, Path::new("."), Arc::new(UnlockedVault))
             .await.unwrap_or_else(|error| panic!("Kerberos connect (delegation={delegate}): {error}"));
         let result = conn.exec_command("if [ -n \"$KRB5CCNAME\" ] && klist -s; then echo yes; else echo no; fi").await.unwrap();
         if String::from_utf8_lossy(&result.stdout).trim() != expected {
@@ -71,11 +72,11 @@ async fn live_kerberos_expired_ticket_and_cross_realm_trust() {
     );
     std::env::set_var("KRB5CCNAME", &expired);
     assert!(
-        connect_ssh_for_shell(&spec, Path::new("."), false, false, "en", 0, None).await.is_err(),
+        connect_ssh(&spec, Path::new("."), Arc::new(UnlockedVault)).await.is_err(),
         "expired credentials must not authenticate"
     );
     std::env::set_var("KRB5CCNAME", &cache);
-    let (healthy, _) = connect_ssh_for_shell(&spec, Path::new("."), false, false, "en", 0, None)
+    let (healthy, _) = connect_ssh(&spec, Path::new("."), Arc::new(UnlockedVault))
         .await.expect("valid credentials still authenticate after expired refusal");
     healthy.disconnect().await.unwrap();
 
@@ -85,7 +86,7 @@ async fn live_kerberos_expired_ticket_and_cross_realm_trust() {
     );
     std::env::set_var("KRB5CCNAME", &untrusted);
     assert!(
-        connect_ssh_for_shell(&spec, Path::new("."), false, false, "en", 0, None).await.is_err(),
+        connect_ssh(&spec, Path::new("."), Arc::new(UnlockedVault)).await.is_err(),
         "foreign realm without a shared krbtgt trust key must not authenticate"
     );
 
@@ -95,7 +96,7 @@ async fn live_kerberos_expired_ticket_and_cross_realm_trust() {
     );
     std::env::set_var("KRB5CCNAME", &partner_unmapped);
     assert!(
-        connect_ssh_for_shell(&spec, Path::new("."), false, false, "en", 0, None).await.is_err(),
+        connect_ssh(&spec, Path::new("."), Arc::new(UnlockedVault)).await.is_err(),
         "unmapped principal of a trusted realm must not authenticate"
     );
 
@@ -108,7 +109,7 @@ async fn live_kerberos_expired_ticket_and_cross_realm_trust() {
             spec.raw_fields.remove("gssapi_fwd_tgt");
             "if [ -n \"$KRB5CCNAME\" ] && klist -s; then echo yes; else echo no; fi"
         };
-        let (conn, _) = connect_ssh_for_shell(&spec, Path::new("."), false, false, "en", 0, None)
+        let (conn, _) = connect_ssh(&spec, Path::new("."), Arc::new(UnlockedVault))
             .await.unwrap_or_else(|error| panic!("cross-realm Kerberos connect (delegation={delegate}): {error}"));
         let result = conn.exec_command(probe).await.unwrap();
         if String::from_utf8_lossy(&result.stdout).trim() != expected {
@@ -152,13 +153,13 @@ async fn live_kerberos_jump_authentication_and_independent_delegation() {
     });
     spec.raw_fields.insert("tunnel_auth_gssapi".into(), "1".into());
     spec.raw_fields.insert("tunnel_logical_host".into(), "wrong.invalid".into());
-    assert!(connect_ssh_for_shell(&spec, Path::new("."), false, false, "en", 0, None).await.is_err(),
+    assert!(connect_ssh(&spec, Path::new("."), Arc::new(UnlockedVault)).await.is_err(),
         "a wrong jump service principal must fail before reaching the destination");
     spec.raw_fields.insert("tunnel_logical_host".into(), "sshboss-fixture.invalid".into());
     for delegate_jump in [false, true] {
         spec.raw_fields.insert("tunnel_gssapi_fwd_tgt".into(), if delegate_jump { "1" } else { "0" }.into());
         spec.raw_fields.insert("gssapi_fwd_tgt".into(), "0".into());
-        let (conn, jump) = connect_ssh_for_shell(&spec, Path::new("."), false, false, "en", 0, None)
+        let (conn, jump) = connect_ssh(&spec, Path::new("."), Arc::new(UnlockedVault))
             .await.unwrap_or_else(|e| panic!("jump GSSAPI (delegation={delegate_jump}): {e}"));
         let result = conn.exec_command("if [ -n \"$KRB5CCNAME\" ] && klist -s; then echo yes; else echo no; fi").await.unwrap();
         assert_eq!(String::from_utf8_lossy(&result.stdout).trim(), "no", "jump delegation must not delegate to destination");
@@ -172,13 +173,13 @@ async fn live_kerberos_jump_authentication_and_independent_delegation() {
         "auth_gssapi": true, "logical_host": "wrong.invalid"
     }]);
     spec.raw_fields.insert("tunnel_prior_hops".into(), prior.to_string());
-    assert!(connect_ssh_for_shell(&spec, Path::new("."), false, false, "en", 0, None).await.is_err(),
+    assert!(connect_ssh(&spec, Path::new("."), Arc::new(UnlockedVault)).await.is_err(),
         "a wrong preceding-hop Kerberos service must stop the chain");
     prior[0]["logical_host"] = serde_json::json!("sshboss-fixture.invalid");
     prior[0]["gssapi_fwd_tgt"] = serde_json::json!(true);
     spec.raw_fields.insert("tunnel_prior_hops".into(), prior.to_string());
     spec.raw_fields.insert("tunnel_gssapi_fwd_tgt".into(), "0".into());
-    let (conn, jump) = connect_ssh_for_shell(&spec, Path::new("."), false, false, "en", 0, None).await.unwrap();
+    let (conn, jump) = connect_ssh(&spec, Path::new("."), Arc::new(UnlockedVault)).await.unwrap();
     let command = "if [ -n \"$KRB5CCNAME\" ] && klist -s; then echo yes; else echo no; fi";
     let intermediate = jump.as_ref().unwrap().connection().exec_command(command).await.unwrap();
     assert_eq!(String::from_utf8_lossy(&intermediate.stdout).trim(), "no", "delegation to a preceding hop must not delegate to the next jump");

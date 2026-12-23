@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod api;
+pub mod date;
 pub use api::*;
 
 /// Supported transport schemes, keeping explicit (`ftpes`) and implicit
@@ -99,11 +100,6 @@ impl ProtocolScheme {
             self,
             Self::Rdp | Self::X2Go
         )
-    }
-
-    /// True for desktop sessions that are transported over SSH (X2Go) vs direct TCP (RDP).
-    pub const fn desktop_over_ssh(self) -> bool {
-        matches!(self, Self::X2Go)
     }
 
     /// True for the SSH-family file protocols (SFTP, SCP, SSH shell).
@@ -262,36 +258,6 @@ pub struct ImportReport {
     pub skipped: Vec<SkippedImportEntry>,
 }
 
-/// Saved directory bookmark pair (`bookmarks.json`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BookmarkEntry {
-    pub name: String,
-    #[serde(default)]
-    pub session_name: String,
-    #[serde(default)]
-    pub remote_dir: String,
-    #[serde(default)]
-    pub local_dir: String,
-}
-
-/// Saved tab inside a multi-session workspace (`workspaces.json`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkspaceTabSnapshot {
-    pub session_name: String,
-    #[serde(default)]
-    pub remote_dir: String,
-    #[serde(default)]
-    pub local_dir: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkspaceSnapshot {
-    pub name: String,
-    pub tabs: Vec<WorkspaceTabSnapshot>,
-    #[serde(default)]
-    pub active_index: usize,
-}
-
 /// File or directory entry returned to either Commander panel.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileEntry {
@@ -337,15 +303,16 @@ pub enum TransferMode {
     Automatic,
 }
 
-/// Persisted Commander user preferences (`preferences.json` shape).
+/// Persisted Commander user preferences.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserPreferences {
     /// Empty selects site/rule matching; "off" disables presets.
     #[serde(default)]
     pub preset: String,
-    /// Explicit manual overrides; absent in preferences written before this field existed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub preset_overrides: Option<Vec<String>>,
+    /// Settings chosen by hand, which an automatically matched preset does not
+    /// replace.
+    #[serde(default)]
+    pub preset_overrides: Vec<String>,
     pub transfer: TransferMode,
     pub filemask: String,
     pub speed: u32,
@@ -379,7 +346,7 @@ impl Default for UserPreferences {
     fn default() -> Self {
         Self {
             preset: String::new(),
-            preset_overrides: None,
+            preset_overrides: Vec::new(),
             transfer: TransferMode::Binary,
             filemask: String::new(),
             speed: 0,

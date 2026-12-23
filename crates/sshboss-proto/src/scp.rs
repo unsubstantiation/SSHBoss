@@ -11,7 +11,7 @@ use sshboss_platform::terminal::LocalMetadataInfo;
 use sshboss_types::{FileEntry, ProtocolScheme};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use crate::listing::{civil_from_days, parse_full_time_columns, parse_unix_listing_line};
+use crate::listing::{civil_from_days, parse_unix_listing_line};
 use crate::ssh::{SshConnectConfig, SshConnection};
 use crate::tunnel::{connect_ssh_with_optional_jump, SshJumpTunnel};
 use crate::{ProgressCallback, ProtoError, RateLimiter, RemoteSession, TransferRequest};
@@ -221,10 +221,6 @@ pub fn scp_touch_stamp(seconds_since_epoch: i64) -> String {
     let minute = (rem % 3600) / 60;
     let second = rem % 60;
     format!("{year:04}{month:02}{day:02}{hour:02}{minute:02}.{second:02}")
-}
-
-pub fn scp_parse_full_time(date_text: &str, time_text: &str, offset_text: &str) -> Option<i64> {
-    parse_full_time_columns(date_text, time_text, offset_text)
 }
 
 pub fn scp_says_missing(stderr_text: &str) -> bool {

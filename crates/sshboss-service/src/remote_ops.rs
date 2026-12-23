@@ -11,14 +11,10 @@ fn valid_safe_remote_name(name: &str) -> bool {
 }
 
 impl CommanderService {
-    pub(crate) async fn mkdir_remote_async(&self, body: Value) -> ApiReply {
-        self.mkdir_remote_async_with_base(body).await
-    }
-
     /// Creates one directory below `remote_dir` (default: the tab's current
     /// directory). A dropped folder tree is built segment by segment through
     /// this, so each level is confirmed before the next one is attempted.
-    pub(crate) async fn mkdir_remote_async_with_base(&self, body: Value) -> ApiReply {
+    pub(crate) async fn mkdir_remote_async(&self, body: Value) -> ApiReply {
         let id = match tabs::parse_tab_id_value(body.get("tab")) { Some(id) => id, None => return api_error(400, "Not connected") };
         let tab = match self.state.lock().expect("state mutex").tabs.get(&id).cloned() {
             Some(tab) if tab.connected => tab, _ => return api_error(400, "Not connected"),
@@ -158,8 +154,7 @@ impl CommanderService {
     pub(crate) async fn open_workspace_async(&self, body: Value) -> ApiReply {
         let name = body.get("name").and_then(Value::as_str).unwrap_or("");
         let close_existing = body.get("close_existing").and_then(Value::as_bool).unwrap_or(false);
-        let path = self.config_root().join("workspaces.json");
-        let data = match self.read_workspace_store(&path) {
+        let data = match self.read_workspace_store() {
             Ok(data) => data, Err(error) => return api_error(500, error),
         };
         let workspace = match data.get("workspaces").and_then(|w| w.get(name)) { Some(entry) => entry, None => return api_error(400, format!("No workspace named \"{name}\" exists.")) };
@@ -243,10 +238,10 @@ impl CommanderService {
                     return api_error(400, "Invalid host-key fingerprint");
                 }
             };
-            let path = self.config_root().join("sshhostkeys");
-            let result = sshboss_engine::hostkeys::HostKeyCache::load_protected(&path, self.secret_vault.as_ref()).and_then(|mut cache| {
+            let config_root = self.config_root();
+            let result = sshboss_engine::hostkeys::HostKeyCache::load(&config_root, self.secret_vault.as_ref()).and_then(|mut cache| {
                 cache.upsert(challenge["host"].as_str().unwrap_or(""), challenge["port"].as_u64().unwrap_or(22) as u16, kind, key)?;
-                cache.save_protected(&path, self.secret_vault.as_ref())
+                cache.save(&config_root, self.secret_vault.as_ref())
             });
             if let Err(error) = result {
                 self.state.lock().expect("state mutex").challenges.insert(id, tab);
@@ -605,7 +600,6 @@ impl CommanderService {
         // Validate all leaf names and the mode specification before touching any entry.
         let raw_mode = body
             .get("permissions")
-            .or_else(|| body.get("mode"))
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim();
@@ -1118,7 +1112,6 @@ impl CommanderService {
         };
         let delete_obsolete = body
             .get("delete")
-            .or_else(|| body.get("delete_obsolete"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let continue_on_error = body
@@ -1419,16 +1412,8 @@ impl CommanderService {
                 if d_it.next().is_some() || !(1..=9999).contains(&year) {
                     return Err("Invalid timestamp date.".to_string());
                 }
-                let is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
-                let max_day = match month {
-                    1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-                    4 | 6 | 9 | 11 => 30,
-                    2 => if is_leap { 29 } else { 28 },
-                    _ => 31,
-                };
-                if day > max_day {
-                    return Err("Invalid calendar day in timestamp.".to_string());
-                }
+                let days = sshboss_types::date::days_from_civil(year, month, day)
+                    .ok_or_else(|| "Invalid calendar day in timestamp.".to_string())?;
                 let time_main = time_part.split('.').next().unwrap_or(time_part);
                 let mut t_it = time_main.split(':');
                 let hour: u32 = t_it.next().and_then(|v| v.parse().ok()).filter(|&h| h <= 23).ok_or_else(|| "Invalid timestamp hour.".to_string())?;
@@ -1440,14 +1425,6 @@ impl CommanderService {
                 if t_it.next().is_some() {
                     return Err("Invalid timestamp time.".to_string());
                 }
-                // Howard Hinnant's civil-to-days (days from 1970-01-01 UTC).
-                let y = i64::from(year) - if month <= 2 { 1 } else { 0 };
-                let era = if y >= 0 { y } else { y - 399 } / 400;
-                let yoe = (y - era * 400) as u64;
-                let mp = if month > 2 { u64::from(month - 3) } else { u64::from(month + 9) };
-                let doy = (153 * mp + 2) / 5 + u64::from(day) - 1;
-                let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-                let days = era * 146_097 + (doe as i64) - 719_468;
                 let secs = days * 86_400 + i64::from(hour) * 3_600 + i64::from(minute) * 60 + i64::from(second);
                 check_bounds(secs)
             }
@@ -1755,7 +1732,7 @@ impl CommanderService {
         let case_sensitive = body.get("case_sensitive").and_then(Value::as_bool).unwrap_or(false);
         let encoding = body.get("encoding").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
         // A name search also matches directories; a content search only files.
-        match ops::search_remote_bounded_with_encoding(session.as_ref(), &root, &mask,
+        match ops::search_remote_bounded(session.as_ref(), &root, &mask,
             if contents { Some(query.as_str()) } else { None }, case_sensitive, encoding, 500).await
         {
             Ok(stats) => ApiReply { status: 200, payload: json!({

@@ -1,20 +1,17 @@
-//! Full SSHBoss script interpreter, interactive REPL, `-server` automation loop
-//! (`SSHBOSS-SERVER 1 ready` / `SSHBOSS-RESULT 0|1`), and interactive SSH PTY `-shell`
-//! runner (`xterm-256color`, `SIGWINCH`, strict `EOF` + `exit-status` check).
+//! The command interpreter behind the console panel and custom commands.
 
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use zeroize::Zeroizing;
 use sshboss_i18n::{CatalogDomain, translate, translate_with};
 use sshboss_platform::SecretVault;
-use sshboss_platform::terminal::{expand_tilde, stdin_is_terminal};
+use sshboss_platform::terminal::expand_tilde;
 use sshboss_proto::RemoteSession;
 use sshboss_types::TransferMode;
 use crate::filemask::{FileMask, resolve_remote_path};
 use crate::presets::{ResumeSupportMode, TransferPresetStore};
 use crate::script_params::{PrefixMatch, expand_script_parameters, resolve_prefixed_name, tokenize_script_line};
-use crate::url_and_raw::{DefaultOsVault, ParsedSiteSpec, apply_env_credential_fallbacks, apply_raw_settings, connect_site_spec_with_vault, is_desktop_scheme, is_ssh_scheme};
+use crate::url_and_raw::{GuiConnectError, ParsedSiteSpec, connect_site_spec, is_desktop_scheme, is_ssh_scheme};
 use crate::xml_log::SessionLogger;
 
 mod commands_remote;
@@ -24,7 +21,6 @@ mod switches_and_format;
 
 pub use switches_and_format::{
     apply_open_switches, normalize_switch_prefix, parse_open_switch_bool,
-    run_mosh_shell_session, run_pty_shell_session, split_semicolon_commands,
 };
 use switches_and_format::{canonical_alias, slot_display_name_from_spec, xml_session_name};
 
@@ -291,7 +287,7 @@ const SCRIPT_COMMAND_HELPS: &[(&str, &str)] = &[
     ),
     (
         "terminal",
-        "terminal\n  Opens an interactive shell terminal on the server.",
+        "terminal -desktop\n  Opens an SSH shell on the server in the desktop's own terminal.",
     ),
     (
         "unlock",
@@ -320,14 +316,6 @@ impl BatchMode {
             Self::Continue => "continue",
         }
     }
-
-    pub fn aborts_script(self) -> bool {
-        matches!(self, Self::On | Self::Abort)
-    }
-
-    pub fn is_non_interactive(self) -> bool {
-        !matches!(self, Self::Off)
-    }
 }
 
 struct ConnectedSlot {
@@ -339,35 +327,13 @@ struct ConnectedSlot {
     remote_cwd: String,
 }
 
-/// Session defaults passed on the top-level CLI (`-hostkey=`, `-privatekey=`,
-/// `-timeout=`, `-rawsettings`, etc.) that apply to every `open` in `-script` /
-/// `-command` / `-server` unless overridden by `open`'s own arguments.
-#[derive(Debug, Clone, Default)]
-pub struct CliSessionDefaults {
-    pub hostkey: Option<String>,
-    pub password: Option<String>,
-    pub privatekey: Option<String>,
-    pub passphrase: Option<String>,
-    pub username: Option<String>,
-    pub port: Option<u16>,
-    pub timeout_secs: Option<u64>,
-    pub clientcert: Option<String>,
-    pub sessionname: Option<String>,
-    pub ftps_mode: Option<u8>,
-    pub ftp_pasv_mode: Option<bool>,
-    pub raw_pairs: Vec<String>,
-}
-
 pub struct ScriptRunConfig {
     pub config_dir: PathBuf,
     pub locale: String,
     pub batch_mode: BatchMode,
     pub confirm: bool,
     pub echo: bool,
-    pub log_level: i32,
-    pub server_mode: bool,
     pub parameters: Vec<String>,
-    pub cli_defaults: CliSessionDefaults,
 }
 
 impl Default for ScriptRunConfig {
@@ -378,10 +344,7 @@ impl Default for ScriptRunConfig {
             batch_mode: BatchMode::Off,
             confirm: true,
             echo: false,
-            log_level: 0,
-            server_mode: false,
             parameters: Vec::new(),
-            cli_defaults: CliSessionDefaults::default(),
         }
     }
 }
@@ -393,10 +356,7 @@ pub type ScriptConsoleSink = Arc<dyn Fn(&str, bool) + Send + Sync>;
 pub struct ScriptInterpreter {
     cfg: ScriptRunConfig,
     logger: SessionLogger,
-    secret_vault: Option<Arc<dyn SecretVault>>,
-    /// The backup password an embedder set with `set_backup_password`;
-    /// `backup` falls back to `SSHBOSS_BACKUP_PASSWORD` when it is None.
-    backup_password: Option<Zeroizing<String>>,
+    vault: Arc<dyn SecretVault>,
     console: Option<ScriptConsoleSink>,
     /// The slot this interpreter adopted from a tab the user already opened,
     /// so `ls` on the active tab lists that tab's directory, not the
@@ -427,13 +387,14 @@ pub struct ScriptInterpreter {
 }
 
 impl ScriptInterpreter {
-    pub fn new(cfg: ScriptRunConfig, logger: SessionLogger) -> Self {
+    /// `vault` is the application's vault; stored-session commands fail while
+    /// it is locked.
+    pub fn new(cfg: ScriptRunConfig, logger: SessionLogger, vault: Arc<dyn SecretVault>) -> Self {
         let local_cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         Self {
             cfg,
             logger,
-            secret_vault: None,
-            backup_password: None,
+            vault,
             console: None,
             adopted_slot: None,
             local_cwd,
@@ -455,22 +416,6 @@ impl ScriptInterpreter {
             errors: 0,
             should_exit: false,
         }
-    }
-
-    /// Uses the Commander process's already-unlocked vault for saved-session
-    /// commands instead of attempting to read the password-wrapped key with
-    /// the standalone OS vault implementation.
-    pub fn set_secret_vault(&mut self, vault: Arc<dyn SecretVault>) {
-        self.secret_vault = Some(vault);
-    }
-
-    /// Sets the independent backup password `backup export`/`import` uses
-    /// instead of `SSHBOSS_BACKUP_PASSWORD`. An embedder that already holds
-    /// the password in memory - a GUI that asked for it, or a case that would
-    /// otherwise race every other test in the binary through the process
-    /// environment - passes it here.
-    pub fn set_backup_password(&mut self, password: Zeroizing<String>) {
-        self.backup_password = Some(password);
     }
 
     pub fn set_console(&mut self, sink: ScriptConsoleSink) {
@@ -625,15 +570,11 @@ impl ScriptInterpreter {
 
     fn emit_status(&self, msg: &str) {
         if let Some(console) = self.console.as_ref() {
-            if self.cfg.log_level >= 0 {
-                console(&format!("{msg}\n"), false);
-            }
+            console(&format!("{msg}\n"), false);
             return;
         }
-        if self.cfg.log_level >= 0 {
-            println!("{msg}");
-            let _ = std::io::stdout().flush();
-        }
+        println!("{msg}");
+        let _ = std::io::stdout().flush();
     }
 
     /// Writes a command's normal output to whoever consumes it: the GUI's
@@ -665,21 +606,7 @@ impl ScriptInterpreter {
         }
     }
 
-    /// Progress output for a transfer: the panel when one is attached, and
-    /// the terminal's own progress meter when not. A free function because
-    /// the progress callback runs inside a `move` closure that must not hold
-    /// the whole interpreter.
-    fn progress_to(console: Option<&ScriptConsoleSink>, message: &str) {
-        match console {
-            Some(console) => console(message, false),
-            None => {
-                print!("{message}");
-                let _ = std::io::stdout().flush();
-            }
-        }
-    }
-
-    /// Writes part of a line (progress bars, prompts) with no trailing newline.
+    /// Writes part of a line with no trailing newline.
     fn out_raw(&self, message: &str) {
         match self.console.as_ref() {
             Some(console) => console(message, false),
@@ -701,91 +628,6 @@ impl ScriptInterpreter {
         }
     }
 
-    fn is_interactive_confirm(&self) -> bool {
-        !self.cfg.server_mode
-            && !self.cfg.batch_mode.is_non_interactive()
-            && self.cfg.confirm
-            && stdin_is_terminal()
-    }
-
-    fn is_interactive_auth(&self) -> bool {
-        !self.cfg.server_mode
-            && !self.cfg.batch_mode.is_non_interactive()
-            && stdin_is_terminal()
-    }
-
-    fn apply_cli_defaults(&self, spec: &mut ParsedSiteSpec) -> Result<(), String> {
-        let d = &self.cfg.cli_defaults;
-        if let Some(hk) = d.hostkey.as_deref().filter(|s| !s.is_empty()) {
-            if spec.session.hostkey.is_empty() {
-                spec.session.hostkey = hk.to_string();
-            }
-        }
-        if let Some(ref pw) = d.password {
-            if spec.session.password.is_none() {
-                spec.session.password = Some(pw.clone());
-            }
-        }
-        if let Some(ref pk) = d.privatekey {
-            if spec.session.keyfile.is_none() {
-                spec.session.keyfile = Some(expand_tilde(pk));
-            }
-        }
-        if let Some(ref pp) = d.passphrase {
-            if spec.passphrase.is_none() {
-                spec.passphrase = Some(pp.clone());
-            }
-        }
-        if let Some(ref u) = d.username {
-            if spec.session.username.is_empty() {
-                spec.session.username = u.clone();
-            }
-        }
-        if let Some(p) = d.port {
-            if !spec.explicit_port {
-                spec.session.port = p;
-                spec.explicit_port = true;
-            }
-        }
-        if let Some(t) = d.timeout_secs {
-            spec.timeout_secs = t;
-        }
-        if let Some(ref cc) = d.clientcert {
-            spec.raw_fields
-                .entry("tls_certificate_file".to_string())
-                .or_insert_with(|| expand_tilde(cc));
-        }
-        if let Some(ftps) = d.ftps_mode {
-            spec.raw_fields
-                .entry("ftps".to_string())
-                .or_insert_with(|| ftps.to_string());
-        }
-        if let Some(pasv) = d.ftp_pasv_mode {
-            spec.raw_fields
-                .entry("ftp_pasv_mode".to_string())
-                .or_insert_with(|| (if pasv { "1" } else { "0" }).to_string());
-        }
-        if let Some(ref sn) = d.sessionname {
-            if !sn.is_empty() && spec.explicit_session_name.is_none() {
-                spec.session_label = sn.clone();
-                spec.explicit_session_name = Some(sn.clone());
-            }
-        }
-        if !d.raw_pairs.is_empty() {
-            apply_raw_settings(spec, &d.raw_pairs)?;
-        }
-        Ok(())
-    }
-
-    pub async fn connect_initial_site(&mut self, mut spec: ParsedSiteSpec) -> Result<(), String> {
-        apply_env_credential_fallbacks(&mut spec);
-        let log_res = self.open_slot_from_spec(spec).await;
-        if let Err(ref e) = log_res {
-            self.emit_error(e);
-        }
-        log_res
-    }
-
     async fn open_slot_from_spec(&mut self, mut spec: ParsedSiteSpec) -> Result<(), String> {
         if !spec.session.local_dir.is_empty() {
             let expanded = PathBuf::from(expand_tilde(&spec.session.local_dir));
@@ -798,16 +640,14 @@ impl ScriptInterpreter {
                 self.active_preset_name = None;
                 self.presets_disabled = true;
             } else {
-                let preset_store = TransferPresetStore::load_with_vault(
+                let preset_store = TransferPresetStore::load(
                     &self.cfg.config_dir,
-                    self.secret_vault.as_deref().unwrap_or(&DefaultOsVault),
+                    self.vault.as_ref(),
                 )?;
                 let Some(found) = preset_store.find(&spec.preset_name) else {
-                    let p = TransferPresetStore::presets_path(&self.cfg.config_dir);
-                    let p_str = p.display().to_string();
                     return Err(self.trp(
-                        "There is no transfer preset named '{name}' in '{path}'.",
-                        &[("name", &spec.preset_name), ("path", &p_str)],
+                        "There is no transfer preset named '{name}'.",
+                        &[("name", &spec.preset_name)],
                     ));
                 };
                 self.active_preset_name = Some(found.name.clone());
@@ -834,18 +674,15 @@ impl ScriptInterpreter {
         // Keep the stored spec unchanged; temporary plaintext paths exist only
         // until the connection attempt completes, including on error.
         let mut dial_spec = spec.clone();
-        let default_vault = DefaultOsVault;
-        let vault: &dyn SecretVault = self.secret_vault.as_deref().unwrap_or(&default_vault);
+        let vault = self.vault.as_ref();
         let _temporary_keys = crate::vault_material::materialize_vault_key_paths(&mut dial_spec, &self.cfg.config_dir, vault)?;
-        let connect_res = connect_site_spec_with_vault(
+        let connect_res = connect_site_spec(
             &dial_spec,
             &self.cfg.config_dir,
-            self.is_interactive_confirm(),
-            self.is_interactive_auth(),
+            true,
             &self.cfg.locale,
-            self.cfg.log_level,
             Some(ssh_sink),
-            self.secret_vault.clone(),
+            self.vault.clone(),
         )
         .await;
 
@@ -858,9 +695,15 @@ impl ScriptInterpreter {
         }
 
         let session = connect_res.map_err(|err| {
+            let reason = match &err {
+                GuiConnectError::HostKeyChallenge(key) if !key.changed => {
+                    format!("{err} To accept it, pass -hostkey=\"{}\".", key.sha256_fingerprint)
+                }
+                _ => err.to_string(),
+            };
             self.trp(
                 "Cannot open session to {host}: {reason}",
-                &[("host", &spec.session.host), ("reason", &err)],
+                &[("host", &spec.session.host), ("reason", &reason)],
             )
         })?;
 
@@ -931,162 +774,18 @@ impl ScriptInterpreter {
         })
     }
 
-    /// Executes `-command=...` splitting unquoted `;` into individual commands.
-    pub async fn run_command_string(&mut self, command_text: &str, literal: bool) -> i32 {
-        let parts = split_semicolon_commands(command_text);
-        for part in parts {
-            let trimmed = part.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                continue;
-            }
-            let ok = self.execute_line_with_mode(trimmed, literal).await;
-            if self.should_exit {
-                break;
-            }
-            if !ok && self.cfg.batch_mode.aborts_script() {
-                break;
-            }
-        }
-        if self.errors == 0 { 0 } else { 1 }
-    }
-
-    /// Streams and executes a script line-by-line from any `BufRead` (`-script=FILE`
-    /// including `/dev/stdin` / `-`).
-    pub async fn run_reader<R: BufRead>(&mut self, mut reader: R) -> i32 {
-        let mut raw = String::new();
-        loop {
-            raw.clear();
-            let n = match reader.read_line(&mut raw) {
-                Ok(n) => n,
-                Err(_) => break,
-            };
-            if n == 0 {
-                break;
-            }
-            let trimmed = raw.trim_end_matches(['\r', '\n']).trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
-                continue;
-            }
-            let ok = self.execute_line_with_mode(trimmed, false).await;
-            if self.should_exit {
-                return if self.errors == 0 { 0 } else { 1 };
-            }
-            if !ok && self.cfg.batch_mode.aborts_script() {
-                return if self.errors == 0 { 0 } else { 1 };
-            }
-        }
-        if self.errors == 0 { 0 } else { 1 }
-    }
-
-    /// Executes a script file's lines (`-script=...`).
-    pub async fn run_lines(&mut self, lines: &[String]) -> i32 {
-        for raw in lines {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
-                continue;
-            }
-            let ok = self.execute_line_with_mode(trimmed, false).await;
-            if self.should_exit {
-                return if self.errors == 0 { 0 } else { 1 };
-            }
-            if !ok && self.cfg.batch_mode.aborts_script() {
-                return if self.errors == 0 { 0 } else { 1 };
-            }
-        }
-        if self.errors == 0 { 0 } else { 1 }
-    }
-
-    /// Runs the interactive `sftp> ` prompt loop on stdin.
-    pub async fn run_interactive_repl(&mut self) -> i32 {
-        let stdin = std::io::stdin();
-        let mut reader = stdin.lock();
-        let mut line = String::new();
-        loop {
-            if stdin_is_terminal() {
-                print!("sftp> ");
-                let _ = std::io::stdout().flush();
-            }
-            line.clear();
-            match reader.read_line(&mut line) {
-                Ok(0) => break,
-                Ok(_) => {}
-                Err(_) => break,
-            }
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
-                continue;
-            }
-            let ok = self.execute_line_with_mode(trimmed, false).await;
-            if self.should_exit {
-                break;
-            }
-            if !ok && self.cfg.batch_mode.aborts_script() {
-                break;
-            }
-        }
-        if self.errors == 0 { 0 } else { 1 }
-    }
-
-    /// Runs the `-server` automation protocol (`SSHBOSS-SERVER 1 ready` -> `SSHBOSS-RESULT 0|1`).
-    pub async fn run_server_loop(&mut self) -> i32 {
-        println!("SSHBOSS-SERVER 1 ready");
-        let _ = std::io::stdout().flush();
-
-        let stdin = std::io::stdin();
-        let mut reader = stdin.lock();
-        let mut line = String::new();
-        let mut any_failed = self.errors > 0;
-
-        loop {
-            line.clear();
-            match reader.read_line(&mut line) {
-                Ok(0) => break,
-                Ok(_) => {}
-                Err(_) => break,
-            }
-            let trimmed = line.trim_end_matches(['\r', '\n']).trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                println!("SSHBOSS-RESULT 0");
-                let _ = std::io::stdout().flush();
-                continue;
-            }
-            let errs_before = self.errors;
-            let ok = self.execute_line_with_mode(trimmed, true).await;
-            let cmd_failed = !ok || self.errors > errs_before;
-            if cmd_failed {
-                any_failed = true;
-            }
-            let _ = std::io::stderr().flush();
-            println!("SSHBOSS-RESULT {}", if cmd_failed { 1 } else { 0 });
-            let _ = std::io::stdout().flush();
-            if self.should_exit {
-                break;
-            }
-        }
-        if any_failed { 1 } else { 0 }
-    }
-
     pub async fn execute_line(&mut self, raw_line: &str) -> bool {
-        let literal = self.cfg.server_mode;
-        self.execute_line_with_mode(raw_line, literal).await
-    }
-
-    async fn execute_line_with_mode(&mut self, raw_line: &str, literal: bool) -> bool {
-        let effective_line = if literal || self.cfg.server_mode {
-            raw_line.to_string()
-        } else {
-            match expand_script_parameters(raw_line, &self.cfg.parameters) {
-                Ok(s) => s,
-                Err(err) => {
-                    self.logger.begin_command_group(raw_line);
-                    self.emit_error(&err);
-                    self.logger.end_command_group();
-                    return false;
-                }
+        let effective_line = match expand_script_parameters(raw_line, &self.cfg.parameters) {
+            Ok(s) => s,
+            Err(err) => {
+                self.logger.begin_command_group(raw_line);
+                self.emit_error(&err);
+                self.logger.end_command_group();
+                return false;
             }
         };
 
-        if self.cfg.echo && !self.cfg.server_mode {
+        if self.cfg.echo {
             self.out(&crate::script_params::censored_for_log(&effective_line));
             let _ = std::io::stdout().flush();
         }
@@ -1171,7 +870,8 @@ impl ScriptInterpreter {
             "savepreset" => self.cmd_savepreset(args),
             "rmspreset" => self.cmd_rmspreset(args),
             "sessions" => self.cmd_sessions(args).await,
-            "backup" => self.cmd_backup(args).await,
+            // The application owns the configuration this command replaces.
+            "backup" => Err("The backup command runs only in the console panel.".into()),
             "savesession" => self.cmd_savesession(args),
             "rmsession" => self.cmd_rmsession(args),
             "session" => self.cmd_session(args),
@@ -1202,7 +902,7 @@ impl ScriptInterpreter {
             "unlock" => self.cmd_unlock(args).await,
             "property" => self.cmd_property(args).await,
             "versions" => self.cmd_versions(args).await,
-            "terminal" => self.cmd_terminal(args).await,
+            "terminal" => self.cmd_terminal(args),
             "show" => Err(self
                 .tr("Not available in this build: the connection runs the SFTP subsystem, so remote shell commands cannot be shown.")
                 .to_string()),
@@ -1228,26 +928,24 @@ mod console_sink_tests {
 
     #[test]
     fn container_script_savesession_imports_key_atomically() {
-        use crate::container_credentials::{ContainerSessionVault, CredentialContainer};
+        use crate::container_credentials::ContainerSessionVault;
+        use sshboss_platform::{ServiceSecretVault as _, VaultMaterialKind};
         let dir = tempfile::tempdir().unwrap();
         let source = tempfile::tempdir().unwrap();
         let key = source.path().join("id_test");
         std::fs::write(&key, b"script private key").unwrap();
         let path = dir.path().join("vault.dat");
-        let file = CredentialContainer::acquire(&path).unwrap();
-        file.create("test password").unwrap();
-        let vault = Arc::new(ContainerSessionVault::new(dir.path(), file.unlock("test password").ok().unwrap()).unwrap());
+        let vault = Arc::new(ContainerSessionVault::new_locked(dir.path(), &path).unwrap());
+        vault.unlock_or_setup(dir.path(), "test password").unwrap();
         let cfg = ScriptRunConfig { config_dir: dir.path().to_path_buf(), ..ScriptRunConfig::default() };
         let logger = SessionLogger::open(None, 0, false, None, None, false, "").unwrap();
-        let mut interpreter = ScriptInterpreter::new(cfg, logger);
-        interpreter.set_secret_vault(vault.clone());
+        let mut interpreter = ScriptInterpreter::new(cfg, logger, vault.clone());
         interpreter.cmd_savesession(&["site".into(), "sftp://alice@example.test".into(), format!("-privatekey={}", key.display())]).unwrap();
         let store = SessionStore::load_from_dir(dir.path(), vault.as_ref()).unwrap();
         let reference = store.find("site").unwrap().private_key.as_deref().unwrap();
         let id = reference.strip_prefix("vaultkey://").unwrap();
-        assert_eq!(vault.read_ssh_key(id).unwrap().as_slice(), b"script private key");
-        assert!(!dir.path().join("sessions.ini").exists());
-        assert!(!dir.path().join("keys").exists());
+        let stored = vault.read_material(dir.path(), VaultMaterialKind::SshPrivate, id).unwrap().expect("missing key");
+        assert_eq!(stored.as_slice(), b"script private key");
         let before = std::fs::read(&path).unwrap();
         assert!(interpreter.cmd_savesession(&["bad".into(), "sftp://example.test".into(), format!("-privatekey={}", source.path().join("missing").display())]).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
@@ -1257,12 +955,11 @@ mod console_sink_tests {
         let cfg = ScriptRunConfig {
             batch_mode: BatchMode::Abort,
             echo: false,
-            log_level: 0,
             ..ScriptRunConfig::default()
         };
         let logger = SessionLogger::open(None, 0, false, None, None, false, "")
             .expect("an in-memory logger opens");
-        ScriptInterpreter::new(cfg, logger)
+        ScriptInterpreter::new(cfg, logger, Arc::new(sshboss_test_support::UnlockedVault))
     }
 
     fn collector() -> (Arc<Mutex<Vec<(String, bool)>>>, ScriptInterpreter) {

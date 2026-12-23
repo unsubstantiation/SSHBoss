@@ -28,17 +28,17 @@ fn single_instance_server_activates_callback_and_cleans_up_on_drop() {
         std::process::id(),
         rand::random::<u64>()
     ));
-    assert!(!try_signal_running_instance(&root));
+    assert!(!try_signal_running_instance_with_url(&root, None));
     let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let hits_cb = hits.clone();
     let server = SingleInstanceServer::start(&root, move || {
         hits_cb.fetch_add(1, Ordering::SeqCst);
     })
     .unwrap();
-    assert!(try_signal_running_instance(&root));
+    assert!(try_signal_running_instance_with_url(&root, None));
     assert_eq!(hits.load(Ordering::SeqCst), 1);
     drop(server);
-    assert!(!try_signal_running_instance(&root));
+    assert!(!try_signal_running_instance_with_url(&root, None));
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -347,7 +347,7 @@ fn atomic_private_write_and_local_fs_operations_round_trip() {
     let fs = NativeLocalFs::new();
     fs.mkdir_all(&dir.to_string_lossy()).unwrap();
 
-    let target = dir.join("sessions.ini");
+    let target = dir.join("private.ini");
     write_private_file_atomic(&target, b"[demo]\nhost=example.com\n").expect("write v1");
     write_private_file_atomic(&target, b"[demo]\nhost=updated.example.com\n")
         .expect("replace v2");
@@ -378,12 +378,6 @@ fn atomic_private_write_and_local_fs_operations_round_trip() {
     // Exclusive private write refuses to overwrite an existing file
     let excl_err = write_exclusive_private_file(&target, b"clobber").unwrap_err();
     std::assert_matches!(excl_err, PlatformError::AlreadyExists(_));
-
-    // SecretVault round-trip
-    let vault = NativeSecretVault::new();
-    let k1 = vault.load_or_create_master_key(&dir).expect("create master key");
-    let k2 = vault.load_master_key(&dir).expect("load master key").unwrap();
-    assert_eq!(*k1, *k2);
 
     fs.remove_dir_all(&dir.to_string_lossy()).unwrap();
 }

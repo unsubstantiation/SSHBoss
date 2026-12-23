@@ -14,7 +14,6 @@ mod xml_log_reporting {
         // so every record the task writes is dropped.
         std::fs::write(tmp.path().join("blocker"), b"not a directory").unwrap();
         let queue = QueueManager::new(
-            tokio::sync::broadcast::channel(4).0,
             Arc::new(sshboss_platform::NativeLocalFs::new()),
         );
         let broken = tmp.path().join("blocker").join("actions.xml");
@@ -172,15 +171,12 @@ mod transfer_safety_tests {
     fn sync_failure_reports_partial_work_and_baseline_save_errors() {
         let dir = tempfile::tempdir().unwrap();
         let state = SyncState::default();
-        let saved = sync_apply_failure("transfer interrupted", state.save(&dir.path().join("state")));
+        let saved = sync_apply_failure("transfer interrupted", state.save(dir.path(), "saved", &sshboss_test_support::UnlockedVault));
         assert!(saved.contains("transfer interrupted"));
         assert!(saved.contains("some file operations may have already completed"));
         assert!(!saved.contains("baseline save failed"));
-        // A directory at the state path makes atomic replacement fail even
-        // under a privileged test runner, without relying on chmod.
-        let blocked = dir.path().join("blocked");
-        std::fs::create_dir(&blocked).unwrap();
-        let failed = sync_apply_failure("Synchronization cancelled.", state.save(&blocked));
+        let locked = sshboss_test_support::RecordVault { locked: true.into(), ..Default::default() };
+        let failed = sync_apply_failure("Synchronization cancelled.", state.save(dir.path(), "blocked", &locked));
         assert!(failed.starts_with("Synchronization baseline save failed"), "{failed}");
         assert!(failed.contains("Synchronization cancelled."));
         assert!(failed.contains("Baseline error:"));
@@ -203,7 +199,7 @@ mod transfer_safety_tests {
 
     #[test]
     fn unfinished_work_includes_queued_tasks_and_worker_cleanup() {
-        let queue = QueueManager::new(tokio::sync::broadcast::channel(4).0, Arc::new(sshboss_platform::NativeLocalFs::new()));
+        let queue = QueueManager::new(Arc::new(sshboss_platform::NativeLocalFs::new()));
         assert!(!queue.has_unfinished_work());
         // This synchronous test has no Tokio runtime, so the task stays queued.
         let id = queue.enqueue(None, "local", "fixture".into(), "source".into(), "target".into(), 0, false,
@@ -239,7 +235,7 @@ mod transfer_safety_tests {
                 std::fs::write(&target_for_callback, b"concurrent data").unwrap();
             }
         };
-        assert!(execute_local_item(&source, &target, false, ConflictPolicy::Ask, &AtomicBool::new(false), &progress).is_err());
+        assert!(execute_local_item(&source, &target, false, ConflictPolicy::Ask, &TransferFlags::default(), &AtomicBool::new(false), &progress).is_err());
         assert_eq!(std::fs::read(&target).unwrap(), b"concurrent data");
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -255,12 +251,12 @@ mod transfer_safety_tests {
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&cancel);
         let progress = move |_: u64, _: u64| flag.store(true, Ordering::SeqCst);
-        assert!(execute_local_item(&source, &target, false, ConflictPolicy::Ask, &cancel, &progress).is_err());
+        assert!(execute_local_item(&source, &target, false, ConflictPolicy::Ask, &TransferFlags::default(), &cancel, &progress).is_err());
         assert!(!target.exists());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         std::fs::write(&target, b"original").unwrap();
         cancel.store(false, Ordering::SeqCst);
-        assert!(execute_local_item(&source, &target, false, ConflictPolicy::Overwrite, &cancel, &progress).is_err());
+        assert!(execute_local_item(&source, &target, false, ConflictPolicy::Overwrite, &TransferFlags::default(), &cancel, &progress).is_err());
         assert_eq!(std::fs::read(&target).unwrap(), b"original");
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -302,21 +298,16 @@ mod transfer_safety_tests {
         let from = source.to_string_lossy().into_owned();
         let to = target.to_string_lossy().into_owned();
         for policy in [ConflictPolicy::Ask, ConflictPolicy::Overwrite, ConflictPolicy::Skip, ConflictPolicy::Rename] {
-            let error = execute_local_item_fs(&fs, &from, &to, false, policy, &cancel, &progress)
+            let error = execute_local_item_fs(&fs, &from, &to, policy, &TransferFlags::default(), &cancel, &progress)
                 .expect_err("an unchecked destination was read as an empty one");
             assert!(error.contains("Cannot check whether"), "{policy:?}: {error}");
         }
-        // The move is the version that costs data on both sides: it refuses
-        // before the copy starts, so the source is still there afterwards.
-        let move_error = execute_local_item_fs(&fs, &from, &to, true, ConflictPolicy::Ask, &cancel, &progress)
-            .expect_err("a move replaced a destination it could not check");
-        assert!(move_error.contains("Cannot check whether"), "{move_error}");
         assert_eq!(std::fs::read(&source).unwrap(), b"payload");
         assert_eq!(std::fs::read(&blocker).unwrap(), b"not a directory");
         // The OS-path copy runs its own checks - `execute_local_item`'s policy
         // gate and then `local_copy_recursive`'s file branch - and both used to
         // read this as an empty destination.
-        let plain_error = execute_local_item(&source, &target, false, ConflictPolicy::Ask, &cancel, &progress)
+        let plain_error = execute_local_item(&source, &target, false, ConflictPolicy::Ask, &TransferFlags::default(), &cancel, &progress)
             .expect_err("an unchecked destination was read as an empty one");
         assert!(plain_error.contains("Cannot check whether"), "{plain_error}");
         // The preflight the `Ask` policy is supposed to raise a question from
@@ -359,20 +350,15 @@ mod transfer_safety_tests {
         let from = source.to_string_lossy().into_owned();
         let to = target.to_string_lossy().into_owned();
         for policy in [ConflictPolicy::Ask, ConflictPolicy::Overwrite, ConflictPolicy::Skip, ConflictPolicy::Rename] {
-            let error = execute_local_item_fs(&fs, &from, &to, false, policy, &cancel, &progress)
+            let error = execute_local_item_fs(&fs, &from, &to, policy, &TransferFlags::default(), &cancel, &progress)
                 .expect_err("an unchecked destination was read as an empty one");
             assert!(error.contains("Cannot check whether"), "{policy:?}: {error} - a name Windows refuses stopped answering as anything but NotFound, so this arm has to assert that the copy fails instead, and the guard's unreachability belongs in the ledger's queue-destination rows");
         }
-        // The move is the version that costs data on both sides: it refuses
-        // before the copy starts, so the source is still there afterwards.
-        let move_error = execute_local_item_fs(&fs, &from, &to, true, ConflictPolicy::Ask, &cancel, &progress)
-            .expect_err("a move replaced a destination it could not check");
-        assert!(move_error.contains("Cannot check whether"), "{move_error}");
         assert_eq!(std::fs::read(&source).unwrap(), b"payload");
         // The OS-path copy runs its own checks - `execute_local_item`'s policy
         // gate and then `local_copy_recursive`'s file branch - and both used to
         // read this as an empty destination.
-        let plain_error = execute_local_item(&source, &target, false, ConflictPolicy::Ask, &cancel, &progress)
+        let plain_error = execute_local_item(&source, &target, false, ConflictPolicy::Ask, &TransferFlags::default(), &cancel, &progress)
             .expect_err("an unchecked destination was read as an empty one");
         assert!(plain_error.contains("Cannot check whether"), "{plain_error}");
         assert_eq!(std::fs::read(&source).unwrap(), b"payload");
@@ -389,7 +375,7 @@ mod transfer_safety_tests {
         let blocker = dir.join("blocker");
         std::fs::write(&blocker, b"not a directory").unwrap();
         let under_a_file = blocker.join("target.txt").to_string_lossy().into_owned();
-        let blind = execute_local_item_fs(&fs, &from, &under_a_file, false, ConflictPolicy::Ask, &cancel, &progress)
+        let blind = execute_local_item_fs(&fs, &from, &under_a_file, ConflictPolicy::Ask, &TransferFlags::default(), &cancel, &progress)
             .expect_err("a copy whose destination sits under a regular file succeeded");
         assert!(!blind.is_empty(), "the copy failed without saying why");
         assert!(!blocker.join("target.txt").exists(), "the copy published a file under a regular file");
@@ -418,7 +404,7 @@ mod transfer_safety_tests {
         for policy in [ConflictPolicy::Ask, ConflictPolicy::Overwrite, ConflictPolicy::Skip, ConflictPolicy::Rename] {
             let _ = std::fs::remove_file(&target);
             execute_local_item_fs(&fs, &source.to_string_lossy(), &target.to_string_lossy(),
-                false, policy, &cancel, &progress)
+                policy, &TransferFlags::default(), &cancel, &progress)
                 .unwrap_or_else(|error| panic!("{policy:?} refused a destination nothing was in: {error}"));
             assert_eq!(std::fs::read(&target).unwrap(), b"payload", "{policy:?}");
         }
@@ -429,12 +415,12 @@ mod transfer_safety_tests {
         std::fs::write(tree.join("nested").join("leaf.txt"), b"leaf").unwrap();
         let copied_tree = dir.join("tree-copy");
         execute_local_item_fs(&fs, &tree.to_string_lossy(), &copied_tree.to_string_lossy(),
-            false, ConflictPolicy::Ask, &cancel, &progress)
+            ConflictPolicy::Ask, &TransferFlags::default(), &cancel, &progress)
             .unwrap_or_else(|error| panic!("a directory copy refused a destination nothing was in: {error}"));
         assert_eq!(std::fs::read(copied_tree.join("nested").join("leaf.txt")).unwrap(), b"leaf");
         // Same on the OS-path copy, whose checks are a separate set of arms.
         let plain_target = dir.join("plain-target.txt");
-        execute_local_item(&source, &plain_target, false, ConflictPolicy::Ask, &cancel, &progress)
+        execute_local_item(&source, &plain_target, false, ConflictPolicy::Ask, &TransferFlags::default(), &cancel, &progress)
             .unwrap_or_else(|error| panic!("an OS-path copy refused a destination nothing was in: {error}"));
         assert_eq!(std::fs::read(&plain_target).unwrap(), b"payload");
         // And its preflight reports no conflict for a destination that is free.
@@ -772,7 +758,7 @@ mod transfer_safety_tests {
         let cancel = AtomicBool::new(false);
         let progress = |_: u64, _: u64| {};
         let mut copied = 0u64;
-        let error = local_copy_recursive_with_flags(
+        let error = local_copy_recursive(
             &source, &target, ConflictPolicy::Ask, &flags, &cancel, &mut copied, 1, &progress,
         )
         .expect_err("a copy applied a filter it could not evaluate");
@@ -806,7 +792,7 @@ mod transfer_safety_tests {
         let cancel = AtomicBool::new(false);
         let progress = |_: u64, _: u64| {};
         let mut copied = 0u64;
-        let error = local_copy_recursive_with_flags(
+        let error = local_copy_recursive(
             &source, &target, ConflictPolicy::Ask, &flags, &cancel, &mut copied, 1, &progress,
         )
         .expect_err("a copy applied a filter it could not evaluate");
@@ -958,7 +944,7 @@ mod transfer_safety_tests {
     /// retry after a drop ran on the session the job was queued with.
     #[test]
     fn a_reconnect_rebinds_every_side_of_the_tabs_jobs() {
-        let queue = QueueManager::new(tokio::sync::broadcast::channel(4).0, Arc::new(sshboss_platform::NativeLocalFs::new()));
+        let queue = QueueManager::new(Arc::new(sshboss_platform::NativeLocalFs::new()));
         let double = || -> Arc<dyn RemoteSession> { Arc::new(StatOnlySession { stat: Mutex::new(Ok(None)) }) };
         let (dead_a, dead_b, live_a, live_b) = (double(), double(), double(), double());
         // This synchronous test has no Tokio runtime, so both tasks stay queued.
@@ -997,7 +983,6 @@ mod transfer_safety_tests {
 async fn enqueue_and_resume_retain_wakeups_before_worker_waits() {
     use super::*;
     let queue = QueueManager::new(
-        tokio::sync::broadcast::channel(4).0,
         Arc::new(sshboss_platform::NativeLocalFs::new()),
     );
     // Model the worker just after inspecting an empty queue, but before it
@@ -1027,14 +1012,14 @@ fn local_link_copy_preserves_source_target_and_non_unicode_link_text() {
     symlink(&destination_of_link, &source).unwrap();
     let progress = |_: u64, _: u64| {};
     let cancel = AtomicBool::new(false);
-    assert!(execute_local_item(&source, &source, false, ConflictPolicy::Overwrite, &cancel, &progress).is_err());
+    assert!(execute_local_item(&source, &source, false, ConflictPolicy::Overwrite, &TransferFlags::default(), &cancel, &progress).is_err());
     assert_eq!(std::fs::read_link(&source).unwrap(), destination_of_link);
     let target = root.path().join("target");
     std::fs::write(&target, b"previous").unwrap();
     let mut flags = TransferFlags::default();
     flags.permissions = sshboss_engine::presets::PresetPermissions::Mode(0o600);
     flags.preserve_time = false;
-    execute_local_item_with_flags(&source, &target, false, ConflictPolicy::Overwrite, &flags, &cancel, &progress).unwrap();
+    execute_local_item(&source, &target, false, ConflictPolicy::Overwrite, &flags, &cancel, &progress).unwrap();
     assert_eq!(std::fs::read_link(&target).unwrap(), destination_of_link);
     assert_eq!(std::fs::metadata(&destination_of_link).unwrap().permissions().mode() & 0o777, 0o644);
     assert_eq!(std::fs::read(destination_of_link).unwrap(), b"outside");
@@ -1055,9 +1040,9 @@ fn local_copy_attributes_follow_the_copied_name_and_not_skipped_files() {
     let progress = |_: u64, _: u64| {};
     let cancel = AtomicBool::new(false);
     let mut copied = 0;
-    local_copy_recursive_with_flags(&source, &target, ConflictPolicy::Skip, &flags, &cancel, &mut copied, 3, &progress).unwrap();
+    local_copy_recursive(&source, &target, ConflictPolicy::Skip, &flags, &cancel, &mut copied, 3, &progress).unwrap();
     assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o644);
-    local_copy_recursive_with_flags(&source, &target, ConflictPolicy::Rename, &flags, &cancel, &mut copied, 3, &progress).unwrap();
+    local_copy_recursive(&source, &target, ConflictPolicy::Rename, &flags, &cancel, &mut copied, 3, &progress).unwrap();
     assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o644);
     let renamed = root.path().join("target (1)");
     assert_eq!(std::fs::read(&renamed).unwrap(), b"new");

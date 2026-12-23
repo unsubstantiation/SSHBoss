@@ -2,8 +2,6 @@
 //! verifier, `authorized_keys` public-line exporter, and OpenSSH private-key
 //! converter (`openssh-key-v1`).
 
-use std::path::Path;
-
 use aes::cipher::{Array, BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
 use aes::{Aes128, Aes192, Aes256};
 use argon2::{Algorithm, Argon2, Params, Version};
@@ -13,7 +11,6 @@ use ed25519_dalek::SigningKey as Ed25519SigningKey;
 use hmac::{Hmac, Mac};
 use md5::Md5;
 use num_bigint::BigUint;
-use pbkdf2::pbkdf2_hmac;
 use rand::TryRng;
 use sha1::{Digest as _, Sha1};
 use sha2::Sha256;
@@ -67,18 +64,6 @@ pub struct ParsedPpk {
     pub public_blob: Vec<u8>,
     private_blob: Zeroizing<Vec<u8>>,
     pub mac: Vec<u8>,
-}
-
-/// Checks whether `content` begins with a `PuTTY-User-Key-File-` header.
-pub fn is_ppk_bytes(content: &[u8]) -> bool {
-    content.starts_with(PPK_HEADER_PREFIX.as_bytes())
-}
-
-/// Checks whether `path` starts with a `PuTTY-User-Key-File-` header.
-pub fn is_ppk_file(path: &Path) -> bool {
-    std::fs::read(path)
-        .map(|b| is_ppk_bytes(&b))
-        .unwrap_or(false)
 }
 
 fn parse_header_line(line: &str) -> Result<(&str, &str), PpkError> {
@@ -526,7 +511,6 @@ enum ValidatedPpkKey {
     },
     Ecdsa {
         algorithm: String,
-        curve: String,
         curve_bytes: Vec<u8>,
         point: Vec<u8>,
         scalar: Zeroizing<Vec<u8>>,
@@ -714,7 +698,6 @@ fn validate_ppk_key(ppk: &ParsedPpk, plain: &[u8]) -> Result<ValidatedPpkKey, Pp
 
             ValidatedPpkKey::Ecdsa {
                 algorithm: alg.to_string(),
-                curve: curve.to_string(),
                 curve_bytes: curve_bytes.to_vec(),
                 point: point_bytes.to_vec(),
                 scalar: Zeroizing::new(scalar_be.to_vec()),
@@ -814,25 +797,6 @@ pub fn ppk_authorized_keys_line(ppk_text: &str, passphrase: &str) -> Result<Stri
     Ok(line)
 }
 
-/// Converts raw PuTTY `.ppk` v2/v3 bytes into an unencrypted OpenSSH PEM string
-/// (or validates and passes through UTF-8 OpenSSH/PEM private key text).
-pub fn convert_private_key_to_openssh(
-    raw: &[u8],
-    input_passphrase: Option<&str>,
-) -> Result<Zeroizing<String>, PpkError> {
-    let text = std::str::from_utf8(raw)
-        .map_err(|_| PpkError::InvalidFormat("Key file is not valid UTF-8 text".to_string()))?;
-    if is_ppk_bytes(raw) {
-        ppk_to_openssh_pem(text, input_passphrase.unwrap_or(""), None)
-    } else if text.contains("-----BEGIN ") {
-        Ok(Zeroizing::new(text.to_string()))
-    } else {
-        Err(PpkError::InvalidFormat(
-            "Input is not a PuTTY .ppk v2/v3 private key".to_string(),
-        ))
-    }
-}
-
 /// Converts `.ppk` text into an OpenSSH `-----BEGIN OPENSSH PRIVATE KEY-----`
 /// PEM string. When `output_passphrase` is `Some(non_empty)`, encrypts the
 /// private section with `aes256-ctr` + `bcrypt` KDF.
@@ -903,46 +867,6 @@ pub fn ppk_to_openssh_pem(
     Ok(pem)
 }
 
-fn der_tlv(tag: u8, body: &[u8]) -> Vec<u8> {
-    let len = body.len();
-    let mut out = Vec::with_capacity(6 + len);
-    out.push(tag);
-    if len < 0x80 {
-        out.push(len as u8);
-    } else if len <= 0xff {
-        out.push(0x81);
-        out.push(len as u8);
-    } else if len <= 0xffff {
-        out.push(0x82);
-        out.push((len >> 8) as u8);
-        out.push((len & 0xff) as u8);
-    } else {
-        out.push(0x83);
-        out.push((len >> 16) as u8);
-        out.push(((len >> 8) & 0xff) as u8);
-        out.push((len & 0xff) as u8);
-    }
-    out.extend_from_slice(body);
-    out
-}
-
-fn der_int_be(be_bytes: &[u8]) -> Vec<u8> {
-    let stripped = match be_bytes.iter().position(|&b| b != 0) {
-        Some(idx) => &be_bytes[idx..],
-        None => &[0u8],
-    };
-    let mut body = Vec::with_capacity(stripped.len() + 1);
-    if (stripped[0] & 0x80) != 0 {
-        body.push(0x00);
-    }
-    body.extend_from_slice(stripped);
-    der_tlv(0x02, &body)
-}
-
-fn der_int_u32(val: u32) -> Vec<u8> {
-    der_int_be(&val.to_be_bytes())
-}
-
 fn aes_cbc_decrypt_blocks<C>(key: &[u8], iv: &[u8; 16], ciphertext: &[u8]) -> Zeroizing<Vec<u8>>
 where
     C: BlockCipherDecrypt<BlockSize = aes::cipher::consts::U16> + KeyInit,
@@ -967,29 +891,6 @@ where
     plain
 }
 
-fn aes256_cbc_encrypt_pkcs7(key: &[u8; 32], iv: &[u8; 16], plain: &[u8]) -> Vec<u8> {
-    let cipher = Aes256::new_from_slice(key).expect("32-byte AES-256 key");
-    let pad_len = 16 - (plain.len() % 16);
-    let mut padded = Zeroizing::new(Vec::with_capacity(plain.len() + pad_len));
-    padded.extend_from_slice(plain);
-    padded.extend(std::iter::repeat_n(pad_len as u8, pad_len));
-
-    let mut prev = *iv;
-    let mut out = Vec::with_capacity(padded.len());
-    for chunk in padded.as_chunks::<16>().0 {
-        let mut xored = [0u8; 16];
-        for ((dst, &p), &iv_b) in xored.iter_mut().zip(chunk.iter()).zip(prev.iter()) {
-            *dst = p ^ iv_b;
-        }
-        let mut block = Array::from(xored);
-        cipher.encrypt_block(&mut block);
-        prev.copy_from_slice(&block);
-        out.extend_from_slice(&block);
-    }
-    prev.zeroize();
-    out
-}
-
 fn wrap_pem_64(label: &str, der: &[u8]) -> Zeroizing<String> {
     let b64 = Zeroizing::new(BASE64.encode(der));
     let mut pem = Zeroizing::new(String::with_capacity(b64.len() + label.len() * 2 + 40));
@@ -1004,168 +905,6 @@ fn wrap_pem_64(label: &str, der: &[u8]) -> Zeroizing<String> {
     pem.push_str(label);
     pem.push_str("-----\n");
     pem
-}
-
-/// Converts `.ppk` text into an OpenSSL-compatible PKCS#8 PEM private key:
-/// - `-----BEGIN PRIVATE KEY-----` when `output_passphrase` is `None` or empty
-/// - `-----BEGIN ENCRYPTED PRIVATE KEY-----` (PBES2 + PBKDF2-HMAC-SHA256 + AES-256-CBC)
-///   when `output_passphrase` is `Some(non_empty)`, matching `PpkKey.cpp`.
-pub fn ppk_to_pkcs8_pem(
-    ppk_text: &str,
-    input_passphrase: &str,
-    output_passphrase: Option<&str>,
-) -> Result<Zeroizing<String>, PpkError> {
-    let ppk = parse_ppk_str(ppk_text)?;
-    let plain = decrypt_and_verify_ppk(&ppk, input_passphrase)?;
-    let validated = validate_ppk_key(&ppk, &plain)?;
-
-    let pkcs8_der: Zeroizing<Vec<u8>> = match validated {
-        ValidatedPpkKey::Rsa {
-            e,
-            n,
-            d,
-            p,
-            q,
-            iqmp,
-            ..
-        } => {
-            let one = BigUint::from(1u32);
-            let d_int = BigUint::from_bytes_be(&d);
-            let p_int = BigUint::from_bytes_be(&p);
-            let q_int = BigUint::from_bytes_be(&q);
-            let dmp1 = (&d_int % (&p_int - &one)).to_bytes_be();
-            let dmq1 = (&d_int % (&q_int - &one)).to_bytes_be();
-
-            let mut rsa_seq = Vec::new();
-            rsa_seq.extend_from_slice(&der_int_u32(0));
-            rsa_seq.extend_from_slice(&der_int_be(&n));
-            rsa_seq.extend_from_slice(&der_int_be(&e));
-            rsa_seq.extend_from_slice(&der_int_be(&d));
-            rsa_seq.extend_from_slice(&der_int_be(&p));
-            rsa_seq.extend_from_slice(&der_int_be(&q));
-            rsa_seq.extend_from_slice(&der_int_be(&dmp1));
-            rsa_seq.extend_from_slice(&der_int_be(&dmq1));
-            rsa_seq.extend_from_slice(&der_int_be(&iqmp));
-            let rsa_der = Zeroizing::new(der_tlv(0x30, &rsa_seq));
-            rsa_seq.zeroize();
-
-            let mut alg_id = der_tlv(0x06, &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01]);
-            alg_id.extend_from_slice(&[0x05, 0x00]);
-            let mut pki = Vec::new();
-            pki.extend_from_slice(&der_int_u32(0));
-            pki.extend_from_slice(&der_tlv(0x30, &alg_id));
-            pki.extend_from_slice(&der_tlv(0x04, &rsa_der));
-            let out = Zeroizing::new(der_tlv(0x30, &pki));
-            pki.zeroize();
-            out
-        }
-        ValidatedPpkKey::Ed25519 { seed, .. } => {
-            let curve_priv = Zeroizing::new(der_tlv(0x04, &*seed));
-            let alg_id = der_tlv(0x06, &[0x2b, 0x65, 0x70]);
-            let mut pki = Vec::new();
-            pki.extend_from_slice(&der_int_u32(0));
-            pki.extend_from_slice(&der_tlv(0x30, &alg_id));
-            pki.extend_from_slice(&der_tlv(0x04, &curve_priv));
-            let out = Zeroizing::new(der_tlv(0x30, &pki));
-            pki.zeroize();
-            out
-        }
-        ValidatedPpkKey::Ecdsa {
-            curve,
-            point,
-            scalar,
-            ..
-        } => {
-            let (scalar_len, curve_oid): (usize, &[u8]) = match curve.as_str() {
-                "nistp256" => (32, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07]),
-                "nistp384" => (48, &[0x2b, 0x81, 0x04, 0x00, 0x22]),
-                "nistp521" => (66, &[0x2b, 0x81, 0x04, 0x00, 0x23]),
-                _ => return Err(PpkError::UnsupportedAlgorithm(ppk.algorithm.clone())),
-            };
-            let padded_scalar =
-                left_pad_scalar(&scalar, scalar_len).ok_or(PpkError::InvalidKeyComponents)?;
-
-            let mut bit_str_body = Vec::with_capacity(1 + point.len());
-            bit_str_body.push(0x00);
-            bit_str_body.extend_from_slice(&point);
-            let pub_bit_str = der_tlv(0x03, &bit_str_body);
-
-            let mut ec_seq = Vec::new();
-            ec_seq.extend_from_slice(&der_int_u32(1));
-            ec_seq.extend_from_slice(&der_tlv(0x04, &padded_scalar));
-            ec_seq.extend_from_slice(&der_tlv(0xa1, &pub_bit_str));
-            let ec_der = Zeroizing::new(der_tlv(0x30, &ec_seq));
-            ec_seq.zeroize();
-
-            let mut alg_id = der_tlv(0x06, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01]);
-            alg_id.extend_from_slice(&der_tlv(0x06, curve_oid));
-            let mut pki = Vec::new();
-            pki.extend_from_slice(&der_int_u32(0));
-            pki.extend_from_slice(&der_tlv(0x30, &alg_id));
-            pki.extend_from_slice(&der_tlv(0x04, &ec_der));
-            let out = Zeroizing::new(der_tlv(0x30, &pki));
-            pki.zeroize();
-            out
-        }
-        ValidatedPpkKey::Dsa { p, q, g, x, .. } => {
-            let mut dsa_params = Vec::new();
-            dsa_params.extend_from_slice(&der_int_be(&p));
-            dsa_params.extend_from_slice(&der_int_be(&q));
-            dsa_params.extend_from_slice(&der_int_be(&g));
-
-            let mut alg_id = der_tlv(0x06, &[0x2a, 0x86, 0x48, 0xce, 0x38, 0x04, 0x01]);
-            alg_id.extend_from_slice(&der_tlv(0x30, &dsa_params));
-
-            let x_der = Zeroizing::new(der_int_be(&x));
-            let mut pki = Vec::new();
-            pki.extend_from_slice(&der_int_u32(0));
-            pki.extend_from_slice(&der_tlv(0x30, &alg_id));
-            pki.extend_from_slice(&der_tlv(0x04, &x_der));
-            let out = Zeroizing::new(der_tlv(0x30, &pki));
-            pki.zeroize();
-            out
-        }
-    };
-
-    let Some(pw) = output_passphrase.filter(|s| !s.is_empty()) else {
-        return Ok(wrap_pem_64("PRIVATE KEY", &pkcs8_der));
-    };
-
-    let mut salt = [0u8; 16];
-    let mut iv = [0u8; 16];
-    rand::rngs::SysRng
-        .try_fill_bytes(&mut salt)
-        .and_then(|_| rand::rngs::SysRng.try_fill_bytes(&mut iv))
-        .map_err(|_| PpkError::RandomnessUnavailable)?;
-
-    const PBES2_ITERS: u32 = 2048;
-    let mut dk = Zeroizing::new([0u8; 32]);
-    pbkdf2_hmac::<Sha256>(pw.as_bytes(), &salt, PBES2_ITERS, &mut *dk);
-    let ciphertext = aes256_cbc_encrypt_pkcs7(&dk, &iv, &pkcs8_der);
-
-    let mut prf_seq = der_tlv(0x06, &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x02, 0x09]);
-    prf_seq.extend_from_slice(&[0x05, 0x00]);
-    let mut pbkdf2_params = der_tlv(0x04, &salt);
-    pbkdf2_params.extend_from_slice(&der_int_u32(PBES2_ITERS));
-    pbkdf2_params.extend_from_slice(&der_tlv(0x30, &prf_seq));
-
-    let mut kdf_func = der_tlv(0x06, &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, 0x0c]);
-    kdf_func.extend_from_slice(&der_tlv(0x30, &pbkdf2_params));
-
-    let mut enc_scheme = der_tlv(0x06, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x01, 0x2a]);
-    enc_scheme.extend_from_slice(&der_tlv(0x04, &iv));
-
-    let mut pbes2_params = der_tlv(0x30, &kdf_func);
-    pbes2_params.extend_from_slice(&der_tlv(0x30, &enc_scheme));
-
-    let mut enc_alg = der_tlv(0x06, &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, 0x0d]);
-    enc_alg.extend_from_slice(&der_tlv(0x30, &pbes2_params));
-
-    let mut epki = der_tlv(0x30, &enc_alg);
-    epki.extend_from_slice(&der_tlv(0x04, &ciphertext));
-    let epki_der = der_tlv(0x30, &epki);
-
-    Ok(wrap_pem_64("ENCRYPTED PRIVATE KEY", &epki_der))
 }
 
 fn evp_bytes_to_key_md5(passphrase: &[u8], salt8: &[u8; 8], key_len: usize) -> Zeroizing<Vec<u8>> {
@@ -1312,6 +1051,7 @@ pub fn decrypt_legacy_encrypted_pem(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     use crate::digests::hex_encode;
 
     const ED25519_V3_NONE: &str = "\
@@ -1483,23 +1223,19 @@ Private-MAC: 1459a716b2ebdea871aa101e3a6fe0801798df2f
     }
 
     #[test]
-    fn ppk_to_pkcs8_pem_and_legacy_encrypted_pem_round_trip() {
-        let plain_pkcs8 = ppk_to_pkcs8_pem(ED25519_V3_NONE, "", None).expect("ed25519 pkcs8");
-        assert!(plain_pkcs8.starts_with("-----BEGIN PRIVATE KEY-----\n"));
-        assert!(plain_pkcs8.ends_with("-----END PRIVATE KEY-----\n"));
-
-        let enc_pkcs8 = ppk_to_pkcs8_pem(ED25519_V2_ENCRYPTED, "secret-ppk", Some("new-pass"))
-            .expect("ed25519 encrypted pkcs8");
-        assert!(enc_pkcs8.starts_with("-----BEGIN ENCRYPTED PRIVATE KEY-----\n"));
-        assert!(enc_pkcs8.ends_with("-----END ENCRYPTED PRIVATE KEY-----\n"));
-
+    fn encrypted_rfc_1421_pem_decrypts_and_refuses_a_wrong_password() {
         // Construct an RFC 1421 `Proc-Type: 4,ENCRYPTED` `AES-256-CBC` PEM and decrypt it
-        let dummy_der = der_tlv(0x30, &[0x02, 0x01, 0x00]);
+        let dummy_der = [0x30, 0x03, 0x02, 0x01, 0x00];
         let iv = [0x11u8; 16];
         let salt8: [u8; 8] = iv[..8].try_into().unwrap();
         let dk = evp_bytes_to_key_md5(b"pem-pass", &salt8, 32);
         let aes_key: &[u8; 32] = (&dk[..32]).try_into().unwrap();
-        let ct = aes256_cbc_encrypt_pkcs7(aes_key, &iv, &dummy_der);
+        // One PKCS#7-padded CBC block.
+        let mut block = [11u8; 16];
+        block[..5].copy_from_slice(&dummy_der);
+        for (byte, iv_byte) in block.iter_mut().zip(iv) { *byte ^= iv_byte; }
+        let mut ct = Array::from(block);
+        Aes256::new_from_slice(aes_key).unwrap().encrypt_block(&mut ct);
         let legacy_pem = format!(
             "-----BEGIN RSA PRIVATE KEY-----\n\
              Proc-Type: 4,ENCRYPTED\n\

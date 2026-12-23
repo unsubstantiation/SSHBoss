@@ -1,4 +1,4 @@
-//! Directory tree comparison, persistent two-way state (`<config_dir>/sync/<hash>.state`),
+//! Directory tree comparison, persistent two-way state in the vault,
 //! conflict resolution (`-conflict=skip|local|remote|newer`), and execution of
 //! `synchronize local|remote|both`.
 
@@ -9,8 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use sshboss_crypto::digests::sha256_hex;
 use sshboss_platform::terminal::stat_local_path;
-use sshboss_platform::write_private_file_atomic;
-use sshboss_platform::{saf_document_too_large, LocalFs, MAX_SAF_DOCUMENT_BYTES};
+use sshboss_platform::{saf_document_too_large, LocalFs, SecretVault, MAX_SAF_DOCUMENT_BYTES};
 use sshboss_proto::{ProtoError, RemoteSession};
 use sshboss_types::{FileEntry, ProtocolScheme, TransferMode};
 
@@ -273,7 +272,7 @@ pub struct SyncStateEntry {
     pub size: u64,
 }
 
-/// Persistent baseline for `synchronize both`, compatible with `<config_dir>/sync/<hash>.state`.
+/// Persistent baseline for `synchronize both`, a vault record per target.
 #[derive(Debug, Clone, Default)]
 pub struct SyncState {
     entries: BTreeMap<String, SyncStateEntry>,
@@ -294,11 +293,7 @@ impl SyncState {
         format!("{hash:016x}")
     }
 
-    pub fn state_path(config_dir: &Path, key: &str) -> PathBuf {
-        config_dir
-            .join("sync")
-            .join(format!("{}.state", Self::hash_key(key)))
-    }
+    fn domain(key: &str) -> String { format!("sync:{}", Self::hash_key(key)) }
 
     pub fn lookup(&self, rel_path: &str) -> Option<SyncStateEntry> {
         self.entries.get(rel_path).copied()
@@ -312,21 +307,20 @@ impl SyncState {
         self.entries.remove(rel_path);
     }
 
-    pub fn load(path: &Path) -> Result<Self, String> {
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(e) => {
-                return Err(format!(
-                    "Cannot read synchronization state '{}': {e}",
-                    path.display()
-                ));
-            }
-        };
-        Self::parse(&text, path)
+    pub fn load(config_dir: &Path, key: &str, vault: &dyn SecretVault) -> Result<Self, String> {
+        match crate::protected_file::read_store(config_dir, &Self::domain(key), vault)? {
+            None => Ok(Self::default()),
+            Some(bytes) => Self::parse(std::str::from_utf8(&bytes).map_err(|e| format!("Invalid synchronization state: {e}"))?),
+        }
     }
 
-    fn parse(text: &str, path: &Path) -> Result<Self, String> {
+    pub fn save(&self, config_dir: &Path, key: &str, vault: &dyn SecretVault) -> Result<(), String> {
+        let out = zeroize::Zeroizing::new(self.render());
+        crate::protected_file::write_store(config_dir, &Self::domain(key), vault, out.as_bytes())
+            .map_err(|e| format!("Cannot write the synchronization state: {e}"))
+    }
+
+    fn parse(text: &str) -> Result<Self, String> {
         let mut state = Self::default();
         for raw in text.lines() {
             let line = raw.trim_end_matches('\r');
@@ -335,10 +329,10 @@ impl SyncState {
             }
             let fields: Vec<&str> = line.split('\t').collect();
             if fields.len() != 4 || fields[0].is_empty() {
-                return Err(format!("Invalid synchronization state '{}': malformed record", path.display()));
+                return Err("Invalid synchronization state: malformed record".into());
             }
             let rel = unescape_state_value(fields[0]);
-            let invalid = || format!("Invalid synchronization state '{}': malformed number", path.display());
+            let invalid = || "Invalid synchronization state: malformed number".to_string();
             let local_time = fields[1].parse::<u64>().map_err(|_| invalid())?;
             let remote_time = fields[2].parse::<u64>().map_err(|_| invalid())?;
             let size = fields[3].parse::<u64>().map_err(|_| invalid())?;
@@ -352,29 +346,6 @@ impl SyncState {
             );
         }
         Ok(state)
-    }
-
-    pub fn load_with_vault(path: &Path, vault: &dyn sshboss_platform::SecretVault) -> Result<Self, String> {
-        if !vault.supports_session_material_transactions() { return Self::load(path); }
-        let domain = Self::protected_domain(path)?;
-        match crate::protected_file::read(path, &domain, vault)? {
-            None => Ok(Self::default()),
-            Some(bytes) => Self::parse(std::str::from_utf8(&bytes).map_err(|e| format!("Invalid synchronization state '{}': {e}", path.display()))?, path),
-        }
-    }
-
-    fn protected_domain(path: &Path) -> Result<String, String> {
-        let hash = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".state"))
-            .filter(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
-            .ok_or("Invalid synchronization state filename")?;
-        Ok(format!("sync:{hash}"))
-    }
-
-    pub fn save_with_vault(&self, path: &Path, vault: &dyn sshboss_platform::SecretVault) -> Result<(), String> {
-        if !vault.supports_session_material_transactions() { return self.save(path); }
-        let domain = Self::protected_domain(path)?;
-        let out = zeroize::Zeroizing::new(self.render());
-        crate::protected_file::write(path, &domain, vault, out.as_bytes())
     }
 
     fn render(&self) -> String {
@@ -393,12 +364,6 @@ impl SyncState {
             ));
         }
         out
-    }
-
-    pub fn save(&self, path: &Path) -> Result<(), String> {
-        let out = zeroize::Zeroizing::new(self.render());
-        write_private_file_atomic(path, out.as_bytes())
-            .map_err(|e| format!("Cannot write the synchronization state '{}': {e}", path.display()))
     }
 }
 
@@ -1993,21 +1958,20 @@ mod tests {
     #[test]
     fn corrupt_sync_state_is_not_an_empty_baseline() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("history");
-        assert!(SyncState::load(&file).is_ok());
-        std::fs::write(&file, "file\tbad\t10\t20\n").unwrap();
-        assert!(SyncState::load(&file).is_err());
-        std::fs::write(&file, "truncated\n").unwrap();
-        assert!(SyncState::load(&file).is_err());
+        let vault = sshboss_test_support::UnlockedVault;
+        assert!(SyncState::load(dir.path(), "history", &vault).is_ok());
+        for corrupt in ["file\tbad\t10\t20\n", "truncated\n"] {
+            crate::protected_file::write_store(dir.path(), &SyncState::domain("history"), &vault, corrupt.as_bytes()).unwrap();
+            assert!(SyncState::load(dir.path(), "history", &vault).is_err());
+        }
     }
 
     #[test]
     fn sync_state_hash_and_tsv_match_cpp_planner() {
         let key = SyncState::make_key("example.com:22", "/local", "/remote");
         assert_eq!(SyncState::hash_key(&key).len(), 16);
-        let tmp_dir =
-            std::env::temp_dir().join(format!("sshboss_syncstate_dir_{}", std::process::id()));
-        let tmp = tmp_dir.join("sync.state");
+        let dir = tempfile::tempdir().unwrap();
+        let vault = sshboss_test_support::UnlockedVault;
         let mut st = SyncState::default();
         st.update(
             "dir/a\tb.txt".to_string(),
@@ -2017,9 +1981,8 @@ mod tests {
                 size: 42,
             },
         );
-        st.save(&tmp).unwrap();
-        let loaded = SyncState::load(&tmp).unwrap();
-        let _ = std::fs::remove_dir_all(&tmp_dir);
+        st.save(dir.path(), "history", &vault).unwrap();
+        let loaded = SyncState::load(dir.path(), "history", &vault).unwrap();
         assert_eq!(loaded.lookup("dir/a\tb.txt").unwrap().size, 42);
     }
 }

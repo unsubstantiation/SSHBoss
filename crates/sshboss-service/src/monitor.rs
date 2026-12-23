@@ -9,7 +9,6 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use sshboss_platform::write_private_file_atomic;
 use sshboss_proto::ssh::SshConnection;
 use sshboss_types::{
     MonitorCpu, MonitorCpuCore, MonitorCpuThread, MonitorCustomMetric, MonitorCustomReading,
@@ -80,29 +79,8 @@ pub fn config_key_for_session(site: Option<&str>, host: &str, port: u16) -> Stri
     }
 }
 
-pub fn load_settings(config_root: &Path) -> Result<MonitorSettingsDocument, String> {
-    let path = config_root.join("monitor.json");
-    let raw = match std::fs::read_to_string(&path) {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(MonitorSettingsDocument::default()),
-        Err(error) => return Err(format!("Cannot read monitor settings: {error}")),
-    };
-    let doc = serde_json::from_str::<MonitorSettingsDocument>(&raw)
-        .map_err(|error| format!("Invalid monitor settings: {error}"))?;
-    validate_settings(doc)
-}
-
-pub fn save_settings(config_root: &Path, doc: MonitorSettingsDocument) -> Result<MonitorSettingsDocument, String> {
-    let doc = validate_settings(doc)?;
-    let mut rendered = serde_json::to_vec_pretty(&doc).map_err(|e| e.to_string())?;
-    rendered.push(b'\n');
-    write_private_file_atomic(&config_root.join("monitor.json"), &rendered).map_err(|e| e.to_string())?;
-    Ok(doc)
-}
-
-pub fn load_settings_with_vault(config_root: &Path, vault: &dyn sshboss_platform::SecretVault) -> Result<MonitorSettingsDocument, String> {
-    if !vault.supports_session_material_transactions() { return load_settings(config_root); }
-    match sshboss_engine::protected_file::read(&config_root.join("monitor.json"), "monitor", vault)? {
+pub fn load_settings(config_root: &Path, vault: &dyn sshboss_platform::SecretVault) -> Result<MonitorSettingsDocument, String> {
+    match sshboss_engine::protected_file::read_store(config_root, "monitor", vault)? {
         None => Ok(MonitorSettingsDocument::default()),
         Some(bytes) => {
             let doc = serde_json::from_slice(&bytes).map_err(|e| format!("Invalid monitor settings: {e}"))?;
@@ -111,11 +89,10 @@ pub fn load_settings_with_vault(config_root: &Path, vault: &dyn sshboss_platform
     }
 }
 
-pub fn save_settings_with_vault(config_root: &Path, vault: &dyn sshboss_platform::SecretVault, doc: MonitorSettingsDocument) -> Result<MonitorSettingsDocument, String> {
-    if !vault.supports_session_material_transactions() { return save_settings(config_root, doc); }
+pub fn save_settings(config_root: &Path, vault: &dyn sshboss_platform::SecretVault, doc: MonitorSettingsDocument) -> Result<MonitorSettingsDocument, String> {
     let doc = validate_settings(doc)?;
     let bytes = zeroize::Zeroizing::new(serde_json::to_vec(&doc).map_err(|e| e.to_string())?);
-    sshboss_engine::protected_file::write(&config_root.join("monitor.json"), "monitor", vault, &bytes)?;
+    sshboss_engine::protected_file::write_store(config_root, "monitor", vault, &bytes)?;
     Ok(doc)
 }
 
@@ -1045,7 +1022,7 @@ fn populate_snapshot_derived_metrics(snapshot: &mut MonitorSnapshot) {
 
 #[cfg(test)]
 mod tests {
-    use super::*; use sshboss_types::MonitorHostConfig;
+    use super::*; use sshboss_platform::SecretVault; use sshboss_types::MonitorHostConfig;
     use serde_json::json;
 
     const STAT: &str = "cpu 100 0 100 800 0 0 0 0\n\ncpu0 50 0 50 400 0 0 0 0\n\ncpu1 50 0 50 400 0 0 0 0\nintr 1\n";
@@ -1330,6 +1307,7 @@ mod tests {
     fn monitor_settings_validate_and_round_trip_privately() {
         let root = std::env::temp_dir().join(format!("sshboss-monitor-settings-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
+        let vault = sshboss_test_support::UnlockedVault;
         std::fs::create_dir_all(&root).unwrap();
         let mut doc = MonitorSettingsDocument::default();
         doc.hosts.insert("site:test".into(), MonitorHostConfig {
@@ -1341,13 +1319,13 @@ mod tests {
             paused: false,
             ..Default::default()
         });
-        let saved = save_settings(&root, doc).unwrap();
+        let saved = save_settings(&root, &vault, doc).unwrap();
         assert_eq!(saved.hosts["site:test"].enabled_metrics, vec!["cpu", "net"]);
-        assert_eq!(load_settings(&root).unwrap(), saved);
+        assert_eq!(load_settings(&root, &vault).unwrap(), saved);
         let original = b"{broken json";
-        std::fs::write(root.join("monitor.json"), original).unwrap();
-        assert!(load_settings(&root).is_err());
-        assert_eq!(std::fs::read(root.join("monitor.json")).unwrap(), original);
+        vault.write_protected(&root, "monitor", original).unwrap();
+        assert!(load_settings(&root, &vault).is_err());
+        assert_eq!(vault.read_protected(&root, "monitor").unwrap().unwrap().as_slice(), original);
         let mut bad_threshold = saved.clone();
         bad_threshold.hosts.get_mut("site:test").unwrap().resource_alerts.cpu_percent = Some(101.0);
         assert!(validate_settings(bad_threshold).is_err());
@@ -1358,7 +1336,7 @@ mod tests {
         bad.hosts.get_mut("site:test").unwrap().custom_metrics[0].command = "rm -rf /".into();
         // Commands are user-approved, but empty/NUL/oversized definitions are refused.
         bad.hosts.get_mut("site:test").unwrap().custom_metrics[0].command = String::new();
-        assert!(save_settings(&root, bad).is_err());
+        assert!(save_settings(&root, &vault, bad).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -11,6 +11,7 @@
 
 
 use sshboss_test_support as common;
+use sshboss_test_support::RecordVault;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -21,7 +22,7 @@ use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
 use sshboss_crypto::digests::{compute_digest_hex, DigestAlgorithm};
-use sshboss_proto::s3::{MultipartResumeStore, S3ConnectConfig, S3Session};
+use sshboss_proto::s3::{ConditionalCleanup, MultipartResumeStore, S3ConnectConfig, S3Session};
 use sshboss_proto::tls::{TlsSettings, TlsVersion};
 use sshboss_proto::webdav::{DavEtagPrecondition, WebDavConnectConfig, WebDavSession};
 use sshboss_proto::{
@@ -492,9 +493,10 @@ async fn webdavs_spki_pinning_locks_etags_and_properties_round_trip() {
         .await
         .unwrap();
     let current_etag = dav
-        .get_etag("project/spec.txt")
+        .dav_get_etag("project/spec.txt")
         .await
         .unwrap()
+        .0
         .expect("etag present");
 
     dav.set_etag_precondition(
@@ -538,9 +540,10 @@ async fn webdavs_spki_pinning_locks_etags_and_properties_round_trip() {
     // If-None-Match writes where the version differs and is refused where it
     // does not: that is the opposite of If-Match.
     let written_etag = dav
-        .get_etag("project/spec.txt")
+        .dav_get_etag("project/spec.txt")
         .await
         .unwrap()
+        .0
         .expect("etag present");
     dav.set_etag_precondition(
         "project/spec.txt",
@@ -1901,14 +1904,14 @@ async fn s3_a_truncated_listing_without_a_usable_continuation_token_is_an_error(
     s3.close().await.unwrap();
 }
 
-/// An interrupted multipart upload keeps the parts it finished in a local
-/// sidecar, so a later run resumes instead of starting over. A failure the
+/// An interrupted multipart upload records the parts it finished in the
+/// vault, so a later run resumes instead of starting over. A failure the
 /// server hides inside a successful status still fails the upload, and the
 /// checkpoint is retained and cannot be replayed automatically. A copy of an object
 /// over the threshold goes through multipart `UploadPartCopy`, so the bytes
 /// never travel through this client.
 #[tokio::test]
-async fn s3_multipart_resumes_from_its_sidecar_and_refuses_a_hidden_completion_failure() {
+async fn s3_multipart_resumes_from_its_checkpoint_and_refuses_a_hidden_completion_failure() {
     let pki = common::generate_test_tls_pki(8);
     let state = Arc::new(Mutex::new(MockS3State::new()));
     let router = Router::new()
@@ -1917,7 +1920,9 @@ async fn s3_multipart_resumes_from_its_sidecar_and_refuses_a_hidden_completion_f
     let port = spawn_https_router(router, &pki).await;
 
     let dir = tempfile::tempdir().expect("temp dir");
-    let sidecar_path = dir.path().join("resume.json");
+    let vault = Arc::new(RecordVault::default());
+    let vault_store = || MultipartResumeStore::with_vault(dir.path().into(), vault.clone());
+    let records = || vault.records.lock().unwrap().clone();
 
     let connect_with = |store: Arc<MultipartResumeStore>, key: &'static str| {
         let ca_cert_pem = pki.ca_cert_pem.clone();
@@ -1976,32 +1981,19 @@ async fn s3_multipart_resumes_from_its_sidecar_and_refuses_a_hidden_completion_f
 
     let payload: Vec<u8> = (0..(20 * 1024)).map(|i| (i % 251) as u8).collect();
 
-    // First-use regression: lease acquisition must accept absent checkpoint
-    // data, but never treat an existing unsafe entry as an empty checkpoint.
-    assert!(!sidecar_path.exists());
-    let store = MultipartResumeStore::with_sidecar_file(sidecar_path.clone());
+    let store = vault_store();
     let s3 = connect_with(Arc::clone(&store), "AKIAIOSFODNN7EXAMPLE")
         .await
         .expect("connect");
+    // A checkpoint that cannot be read must never be treated as an absent one.
     let before_mutations = state.lock().await.mutation_requests.load(Ordering::SeqCst);
-    std::fs::create_dir(&sidecar_path).unwrap();
+    vault.locked.store(true, Ordering::SeqCst);
     assert!(upload_bytes(&s3, "/alpha-bucket/releases/bundle.bin", &payload,
         TransferRequest::default()).await.is_err());
-    assert!(sidecar_path.is_dir());
-    std::fs::remove_dir(&sidecar_path).unwrap();
-    #[cfg(unix)]
-    {
-        let missing_target = dir.path().join("missing-sidecar-target");
-        std::os::unix::fs::symlink(&missing_target, &sidecar_path).unwrap();
-        assert!(upload_bytes(&s3, "/alpha-bucket/releases/bundle.bin", &payload,
-            TransferRequest::default()).await.is_err());
-        assert!(std::fs::symlink_metadata(&sidecar_path).unwrap().file_type().is_symlink());
-        assert!(!missing_target.exists());
-        std::fs::remove_file(&sidecar_path).unwrap();
-    }
+    vault.locked.store(false, Ordering::SeqCst);
     assert_eq!(state.lock().await.mutation_requests.load(Ordering::SeqCst), before_mutations,
-        "unsafe sidecar refusals must precede initiate/part/complete/abort requests");
-    assert!(!sidecar_path.exists());
+        "a refused checkpoint must precede initiate/part/complete/abort requests");
+    assert!(records().is_empty());
     // An ambiguous initiation may have created a remote upload, but must not
     // authorize any part, completion or automatic abort using an unowned ID.
     state.lock().await.ambiguous_initiation.store(true, Ordering::SeqCst);
@@ -2009,9 +2001,9 @@ async fn s3_multipart_resumes_from_its_sidecar_and_refuses_a_hidden_completion_f
         TransferRequest::default()).await.unwrap_err();
     assert!(error.to_string().contains("no upload ID was adopted"));
     assert_eq!(state.lock().await.mutation_requests.load(Ordering::SeqCst), before_mutations + 1);
-    assert!(!sidecar_path.exists(), "ambiguous ID must not become a persisted checkpoint");
-    // The same store must now acquire the lease and reach real UploadPart,
-    // proving failed adoption released its guard without a fixture workaround.
+    assert!(records().is_empty(), "ambiguous ID must not become a persisted checkpoint");
+    // The same store must now reach real UploadPart, proving failed adoption
+    // released its guard without a fixture workaround.
     let interrupted = upload_bytes(
         &s3,
         "/alpha-bucket/releases/bundle.bin",
@@ -2026,12 +2018,12 @@ async fn s3_multipart_resumes_from_its_sidecar_and_refuses_a_hidden_completion_f
         "the first part was uploaded once"
     );
     assert!(
-        sidecar_path.exists(),
-        "the finished part must be kept in a local sidecar"
+        !records().is_empty(),
+        "the finished part must be recorded"
     );
 
-    // A later run, with a store built over that sidecar, resumes the upload.
-    let resumed_store = MultipartResumeStore::with_sidecar_file(sidecar_path.clone());
+    // A later run, with a new store over the same vault, resumes the upload.
+    let resumed_store = vault_store();
     let resumed = connect_with(Arc::clone(&resumed_store), "AKIAIOSFODNN7EXAMPLE")
         .await
         .expect("connect");
@@ -2057,22 +2049,6 @@ async fn s3_multipart_resumes_from_its_sidecar_and_refuses_a_hidden_completion_f
     .unwrap();
     assert_eq!(reassembled, payload);
 
-    // An older, hashless checkpoint must reupload its part after restart.
-    state.lock().await.fail_part_2_once.store(true, Ordering::SeqCst);
-    let target = "/alpha-bucket/releases/hashless.bin";
-    let before = state.lock().await.part_1_uploads.load(Ordering::SeqCst);
-    assert!(upload_bytes(&resumed, target, &payload, TransferRequest::default()).await.is_err());
-    let mut sidecar: serde_json::Value = serde_json::from_slice(&std::fs::read(&sidecar_path).unwrap()).unwrap();
-    for checkpoint in sidecar.as_object_mut().unwrap().values_mut() {
-        checkpoint.as_object_mut().unwrap().remove("completed_part_sha256");
-    }
-    std::fs::write(&sidecar_path, serde_json::to_vec(&sidecar).unwrap()).unwrap();
-    let legacy = connect_with(MultipartResumeStore::with_sidecar_file(sidecar_path.clone()), "AKIAIOSFODNN7EXAMPLE").await.unwrap();
-    upload_bytes(&legacy, target, &payload, TransferRequest::default()).await.unwrap();
-    assert_eq!(state.lock().await.part_1_uploads.load(Ordering::SeqCst), before + 2,
-        "hashless parts must not be silently reused");
-    assert_eq!(download_bytes(&legacy, target, TransferRequest::default()).await.unwrap(), payload);
-
     // A failure the server reports inside a successful status still fails.
     state.lock().await.complete_reports_error.store(true, Ordering::SeqCst);
     let hidden = upload_bytes(
@@ -2088,15 +2064,15 @@ async fn s3_multipart_resumes_from_its_sidecar_and_refuses_a_hidden_completion_f
     );
     assert!(!state.lock().await.multiparts.is_empty(),
         "unconfirmed completion must not automatically abort its retained upload");
-    let before_retry = std::fs::read(&sidecar_path).unwrap();
+    let before_retry = records();
     let mutations = state.lock().await.mutation_requests.load(Ordering::SeqCst);
-    let reopened = connect_with(MultipartResumeStore::with_sidecar_file(sidecar_path.clone()), "AKIAIOSFODNN7EXAMPLE").await.unwrap();
+    let reopened = connect_with(vault_store(), "AKIAIOSFODNN7EXAMPLE").await.unwrap();
     let retry = upload_bytes(&reopened, "/alpha-bucket/releases/hidden-failure.bin", &payload,
         TransferRequest::default()).await.unwrap_err();
     assert!(retry.to_string().contains("completion is unresolved"), "{retry}");
     assert_eq!(state.lock().await.mutation_requests.load(Ordering::SeqCst), mutations,
         "blocked replay must send no initiate/part/complete/abort request");
-    assert_eq!(std::fs::read(&sidecar_path).unwrap(), before_retry);
+    assert_eq!(records(), before_retry);
 
     // Actual publication followed by an unusable success response is not a
     // safe signal to retry: the destination already contains this attempt.
@@ -2104,9 +2080,9 @@ async fn s3_multipart_resumes_from_its_sidecar_and_refuses_a_hidden_completion_f
     let uncertain_target = "/alpha-bucket/releases/published-unconfirmed.bin";
     assert!(upload_bytes(&resumed, uncertain_target, &payload, TransferRequest::default()).await.is_err());
     assert_eq!(download_bytes(&resumed, uncertain_target, TransferRequest::default()).await.unwrap(), payload);
-    let before_retry = std::fs::read(&sidecar_path).unwrap();
+    let before_retry = records();
     let mutations = state.lock().await.mutation_requests.load(Ordering::SeqCst);
-    let reopened = connect_with(MultipartResumeStore::with_sidecar_file(sidecar_path.clone()), "AKIAIOSFODNN7EXAMPLE").await.unwrap();
+    let reopened = connect_with(vault_store(), "AKIAIOSFODNN7EXAMPLE").await.unwrap();
     let small_retry = upload_bytes(&reopened, uncertain_target, b"changed source", TransferRequest::default()).await.unwrap_err();
     assert!(small_retry.to_string().contains("completion is unresolved"), "{small_retry}");
     // Changing the multipart source length must not enter stale-ID abort.
@@ -2114,7 +2090,7 @@ async fn s3_multipart_resumes_from_its_sidecar_and_refuses_a_hidden_completion_f
     let retry = upload_bytes(&reopened, uncertain_target, &changed_payload, TransferRequest::default()).await.unwrap_err();
     assert!(retry.to_string().contains("completion is unresolved"), "{retry}");
     assert_eq!(state.lock().await.mutation_requests.load(Ordering::SeqCst), mutations);
-    assert_eq!(std::fs::read(&sidecar_path).unwrap(), before_retry);
+    assert_eq!(records(), before_retry);
     assert_eq!(download_bytes(&resumed, uncertain_target, TransferRequest::default()).await.unwrap(), payload);
 
     // A copy of an object over the threshold is a server-side multipart copy.
@@ -2150,38 +2126,13 @@ async fn s3_multipart_resumes_from_its_sidecar_and_refuses_a_hidden_completion_f
     resumed.close().await.unwrap();
 }
 
-#[derive(Default)]
-struct S3TestRecordVault {
-    records: std::sync::Mutex<BTreeMap<String, Vec<u8>>>,
-}
-impl sshboss_platform::SecretVault for S3TestRecordVault {
-    fn load_master_key(&self, _: &std::path::Path) -> Result<Option<Zeroizing<[u8; 32]>>, sshboss_platform::PlatformError> { Ok(None) }
-    fn load_or_create_master_key(&self, _: &std::path::Path) -> Result<Zeroizing<[u8; 32]>, sshboss_platform::PlatformError> { Ok(Zeroizing::new([0; 32])) }
-    fn supports_session_material_transactions(&self) -> bool { true }
-    fn read_protected_file(&self, _: &std::path::Path, domain: &str) -> Result<sshboss_platform::ProtectedFileRead, sshboss_platform::PlatformError> {
-        Ok(match self.records.lock().unwrap().get(domain) {
-            Some(v) => sshboss_platform::ProtectedFileRead::Plaintext(Zeroizing::new(v.clone())),
-            None => sshboss_platform::ProtectedFileRead::Missing,
-        })
-    }
-    fn write_protected_file(&self, _: &std::path::Path, domain: &str, value: &[u8]) -> Result<bool, sshboss_platform::PlatformError> {
-        self.records.lock().unwrap().insert(domain.to_string(), value.to_vec()); Ok(true)
-    }
-    fn remove_protected_file(&self, _: &std::path::Path, domain: &str) -> Result<bool, sshboss_platform::PlatformError> {
-        self.records.lock().unwrap().remove(domain); Ok(true)
-    }
-    fn list_protected_domains(&self, _: &std::path::Path, prefix: &str) -> Result<Option<Vec<String>>, sshboss_platform::PlatformError> {
-        Ok(Some(self.records.lock().unwrap().keys().filter(|key| key.starts_with(prefix)).cloned().collect()))
-    }
-}
-
 #[tokio::test]
-async fn s3_vault_checkpoint_resumes_across_connections_without_sidecar() {
+async fn s3_vault_checkpoint_resumes_across_connections() {
     let pki = common::generate_test_tls_pki(2);
     let state = Arc::new(Mutex::new(MockS3State::new()));
     let port = spawn_https_router(Router::new().fallback(handle_mock_s3).with_state(state.clone()), &pki).await;
     let root = tempfile::tempdir().unwrap();
-    let vault = Arc::new(S3TestRecordVault::default());
+    let vault = Arc::new(RecordVault::default());
     let connect = || S3ConnectConfig {
         use_https: true, host: "localhost".into(), port,
         region: Some("us-east-1".into()), access_key_id: "AKIAIOSFODNN7EXAMPLE".into(),
@@ -2189,8 +2140,7 @@ async fn s3_vault_checkpoint_resumes_across_connections_without_sidecar() {
         path_style: true, multipart_threshold: 16 * 1024, min_part_size: 8 * 1024,
         abort_multipart_on_error: false,
         resume_store: MultipartResumeStore::with_vault(root.path().into(), vault.clone()),
-        conditional_cleanup_dir: Some(root.path().join("s3-conditional-cleanup")),
-        conditional_cleanup_vault: Some(vault.clone()),
+        conditional_cleanup: Some(ConditionalCleanup { config_dir: root.path().into(), vault: vault.clone() }),
         tls: TlsSettings { pinned_public_key: Some(pki.server_spki_pin.clone()), ca_cert_pem: Some(pki.ca_cert_pem.clone()), ..Default::default() },
         ..Default::default()
     };
@@ -2198,7 +2148,6 @@ async fn s3_vault_checkpoint_resumes_across_connections_without_sidecar() {
     let first = S3Session::connect(connect(), None, 0).await.unwrap();
     assert!(upload_bytes(&first, "/alpha-bucket/releases/vault.bin", &data, TransferRequest::default()).await.is_err());
     assert_eq!(vault.records.lock().unwrap().len(), 1);
-    assert!(!root.path().join("s3_multipart_resume.json").exists());
     drop(first);
     let next = S3Session::connect(connect(), None, 0).await.unwrap();
     state.lock().await.fail_abort.store(true, Ordering::SeqCst);
@@ -2220,7 +2169,7 @@ async fn s3_vault_cleanup_skips_live_owner_and_recovers_abandoned_upload() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("s3-conditional-cleanup");
     std::fs::create_dir(&dir).unwrap();
-    let vault = Arc::new(S3TestRecordVault::default());
+    let vault = Arc::new(RecordVault::default());
     let id = "a".repeat(32);
     let domain = format!("s3-cleanup:{id}");
     let path = dir.join(format!("upload-{id}.lock"));
@@ -2235,7 +2184,7 @@ async fn s3_vault_cleanup_skips_live_owner_and_recovers_abandoned_upload() {
         use_https: true, host: "localhost".into(), port,
         region: Some("us-east-1".into()), access_key_id: "AKIAIOSFODNN7EXAMPLE".into(),
         secret_access_key: Zeroizing::new("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".into()),
-        path_style: true, conditional_cleanup_dir: Some(dir.clone()), conditional_cleanup_vault: Some(vault.clone()),
+        path_style: true, conditional_cleanup: Some(ConditionalCleanup { config_dir: root.path().into(), vault: vault.clone() }),
         tls: TlsSettings { pinned_public_key: Some(pki.server_spki_pin.clone()), ca_cert_pem: Some(pki.ca_cert_pem.clone()), ..Default::default() },
         ..Default::default()
     };

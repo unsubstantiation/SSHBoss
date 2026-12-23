@@ -892,12 +892,6 @@ impl WebDavSession {
         Ok(())
     }
 
-    /// Queries the current `DAV:getetag` of `remote_path` via `PROPFIND` `Depth: 0`.
-    pub async fn get_etag(&self, remote_path: &str) -> Result<Option<String>, ProtoError> {
-        let (_, etag_opt) = self.propfind_single(remote_path).await?;
-        Ok(etag_opt)
-    }
-
     /// Queries `(etag, path_missing)` for `etag <file> -get`.
     pub async fn get_etag_with_existence(
         &self,
@@ -953,7 +947,10 @@ impl WebDavSession {
         name: &str,
         value: &str,
     ) -> Result<(), ProtoError> {
-        let body = dav_property_update_body(name, value)?;
+        self.proppatch(remote_path, dav_property_update_body(name, value)?).await
+    }
+
+    async fn proppatch(&self, remote_path: &str, body: String) -> Result<(), ProtoError> {
         let method = Method::from_bytes(b"PROPPATCH")
             .map_err(|e| ProtoError::Transport(format!("Invalid PROPPATCH method: {e}")))?;
         let mut req = self
@@ -1015,27 +1012,7 @@ impl WebDavSession {
         remote_path: &str,
         name: &str,
     ) -> Result<(), ProtoError> {
-        let body = dav_property_remove_body(name)?;
-        let method = Method::from_bytes(b"PROPPATCH")
-            .map_err(|e| ProtoError::Transport(format!("Invalid PROPPATCH method: {e}")))?;
-        let mut req = self
-            .apply_auth(self.client.request(method, self.url_for(remote_path, false)))
-            .header("Content-Type", "application/xml; charset=utf-8")
-            .body(body);
-        if let Some(if_hdr) = self.if_header_for(remote_path).await {
-            req = req.header("If", if_hdr);
-        }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| ProtoError::Transport(format!("WebDAV PROPPATCH failed: {e}")))?;
-        if !resp.status().is_success() {
-            return Err(ProtoError::Transport(format!(
-                "WebDAV PROPPATCH '{remote_path}' failed with HTTP {}.",
-                resp.status()
-            )));
-        }
-        Ok(())
+        self.proppatch(remote_path, dav_property_remove_body(name)?).await
     }
 
     async fn propfind_raw(

@@ -128,7 +128,7 @@ pub fn execute_saf_smoke_session(cdp: &mut CdpSession) -> Result<SafSmokeOutcome
         "POST",
         "/api/tabs/local",
         None,
-        json!({ "local_dir": tree_uri, "remote_dir": tree_uri }),
+        json!({ "local_dir": tree_uri, "other_local_dir": tree_uri }),
     )?;
     let tab_reply = match tab_attempt {
         AttemptOutcome::Ok(reply) => reply,
@@ -349,7 +349,7 @@ pub fn execute_saf_smoke_session(cdp: &mut CdpSession) -> Result<SafSmokeOutcome
         "POST",
         "/api/tabs/local",
         None,
-        json!({ "local_dir": nested_dir, "remote_dir": tree_uri }),
+        json!({ "local_dir": nested_dir, "other_local_dir": tree_uri }),
     )?;
     match nested_tab {
         AttemptOutcome::Refused(err) => {

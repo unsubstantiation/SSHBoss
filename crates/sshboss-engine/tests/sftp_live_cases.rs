@@ -22,32 +22,19 @@ use std::sync::Arc;
 
 use sshboss_engine::filemask::mode_from_permissions_str;
 use sshboss_engine::text_mode::EolStyle;
-use sshboss_engine::script::{BatchMode, ScriptInterpreter, ScriptRunConfig};
+use sshboss_engine::script::ScriptInterpreter;
 use sshboss_engine::url_and_raw::ParsedSiteSpec;
-use sshboss_engine::xml_log::SessionLogger;
+use sshboss_platform::SecretVault;
 use sshboss_proto::proxy::{ProxyConfig, ProxyKind};
 use sshboss_proto::sftp::SftpClientSession;
 use sshboss_proto::ssh::SshConnectConfig;
 use sshboss_proto::{download_bytes, upload_bytes, RemoteSession, TransferRequest};
-use sshboss_test_support::{generate_ed25519_ssh_key, start_mock_ssh_server_with, MemFs};
+use sshboss_test_support::{generate_ed25519_ssh_key, start_mock_ssh_server_with, MemFs, UnlockedVault};
 use sshboss_types::ProtocolScheme;
 use zeroize::Zeroizing;
 
-fn test_config(config_dir: &Path) -> ScriptRunConfig {
-    ScriptRunConfig {
-        config_dir: config_dir.to_path_buf(),
-        batch_mode: BatchMode::Abort,
-        confirm: false,
-        echo: false,
-        log_level: 0,
-        ..ScriptRunConfig::default()
-    }
-}
-
-fn in_memory_logger() -> SessionLogger {
-    SessionLogger::open(None, 0, false, None, None, false, "sshboss-test")
-        .expect("an in-memory logger opens")
-}
+mod console;
+use console::{in_memory_logger, run_line, test_config};
 
 /// Connects to a fresh mock SSH/SFTP server (seeded with caller-chosen host
 /// and key seeds) and returns the session plus the pinned host fingerprint.
@@ -108,62 +95,6 @@ fn adopt(interp: &mut ScriptInterpreter, sftp: Arc<SftpClientSession>, local_dir
     );
 }
 
-/// Splits a line on unquoted semicolons, matching how `-command=...`
-/// separates commands. Quote-aware, like the script tokenizer.
-fn split_semicolons(line: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut in_single = false;
-    let mut in_double = false;
-    for ch in line.chars() {
-        match ch {
-            '\'' if !in_double => {
-                in_single = !in_single;
-                cur.push(ch);
-            }
-            '"' if !in_single => {
-                in_double = !in_double;
-                cur.push(ch);
-            }
-            ';' if !in_single && !in_double => out.push(std::mem::take(&mut cur)),
-            _ => cur.push(ch),
-        }
-    }
-    out.push(cur);
-    out
-}
-
-/// Runs a multi-line script against the adopted session, honouring the
-/// batch-abort semantics of a real run: a failed command stops the rest of
-/// the script. Returns (every command succeeded, captured console text).
-async fn run_script(interp: &mut ScriptInterpreter, script: &str) -> (bool, String) {
-    let seen = interp.capture_console();
-    let mut ok = true;
-    'outer: for raw in script.lines() {
-        for part in split_semicolons(raw) {
-            let part = part.trim();
-            if part.is_empty() || part.starts_with('#') {
-                continue;
-            }
-            if !interp.execute_line(part).await {
-                ok = false;
-                break 'outer;
-            }
-            if interp.should_exit() {
-                break 'outer;
-            }
-        }
-    }
-    let (stdout, stderr) = ScriptInterpreter::collected_console(&seen);
-    (ok, format!("{stdout}{stderr}"))
-}
-
-/// Runs one line (which may hold several `;`-separated commands) and returns
-/// (success, captured text).
-async fn run_line_captured(interp: &mut ScriptInterpreter, line: &str) -> (bool, String) {
-    run_script(interp, line).await
-}
-
 /// Writes `data` to the remote path and pins its mtime when asked.
 async fn seed_remote(sftp: &SftpClientSession, path: &str, data: &[u8], mtime: Option<i64>) {
     upload_bytes(sftp, path, data, TransferRequest::default())
@@ -204,10 +135,10 @@ async fn test_chmod_symbolic_mode_recurses_over_directories_and_files() {
         .expect("link stat");
     assert!(link_before.is_symlink, "the fixture link is a symlink");
 
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
     adopt(&mut interp, Arc::clone(&sftp), tmp.path());
 
-    let (ok, out) = run_line_captured(
+    let (ok, out) = run_line(
         &mut interp,
         "chmod -recursive g+w /home/tester/modedir",
     )
@@ -229,7 +160,7 @@ async fn test_chmod_symbolic_mode_recurses_over_directories_and_files() {
     assert_eq!(mode_of(&link) & 0o7777, mode_of(&link_before) & 0o7777, "the symlink kept its mode");
 
     // A mode the parser refuses is reported as a failure and changes nothing.
-    let (ok, out) = run_line_captured(
+    let (ok, out) = run_line(
         &mut interp,
         "chmod -recursive bogus-mode /home/tester/modedir",
     )
@@ -256,10 +187,10 @@ async fn test_ln_symlink_and_recursive_chmod() {
         .await;
     sftp.chmod("/home/tester/chmod-tree/nested/script.sh", 0o600).await.unwrap();
 
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
     adopt(&mut interp, Arc::clone(&sftp), tmp.path());
 
-    let (ok, out) = run_line_captured(
+    let (ok, out) = run_line(
         &mut interp,
         "ln /home/tester/target.txt /home/tester/link1.txt ; symlink /home/tester/target.txt /home/tester/link2.txt ; chmod u+x,go+r /home/tester/chmod-tree/nested/script.sh ; chmod -r 750 /home/tester/chmod-tree ; exit",
     )
@@ -308,7 +239,7 @@ async fn test_cp_multiple_sources_and_recursive_tree() {
     seed_remote(&sftp, "/copy-input/second.bin", &second, None).await;
     seed_remote(&sftp, "/copy-input/sub/nested.bin", &nested, None).await;
 
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
     adopt(&mut interp, Arc::clone(&sftp), tmp.path());
 
     let cp = format!(
@@ -320,7 +251,7 @@ async fn test_cp_multiple_sources_and_recursive_tree() {
          get /whole-copy/sub/nested.bin {0}/nested-copy.bin",
         tmp.path().display()
     );
-    let (ok, out) = run_line_captured(&mut interp, &cp).await;
+    let (ok, out) = run_line(&mut interp, &cp).await;
     assert!(ok, "the multi-source and tree copy runs: {out}");
     assert!(
         out.contains("copying through this client"),
@@ -357,10 +288,10 @@ async fn test_timestamps_survive_in_both_directions() {
         local_stamp.display(),
         local_up.display()
     );
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
     adopt(&mut interp, Arc::clone(&sftp), tmp.path());
 
-    let (ok, out) = run_line_captured(&mut interp, &script).await;
+    let (ok, out) = run_line(&mut interp, &script).await;
     assert!(ok, "both halves run: {out}");
     let downloaded = fs::metadata(&local_stamp).unwrap();
     assert_eq!(
@@ -412,7 +343,7 @@ async fn test_transfer_speed_append_and_preservetime_all() {
     sshboss_platform::terminal::set_local_file_mtime(&src_dir, fixed_mtime).unwrap();
     let dated_out = tmp.path().join("dated-out");
 
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
     adopt(&mut interp, Arc::clone(&sftp), tmp.path());
 
     let script = format!(
@@ -424,7 +355,7 @@ async fn test_transfer_speed_append_and_preservetime_all() {
         src_dir.display(),
         dated_out.display()
     );
-    let (ok, out) = run_script(&mut interp, &script).await;
+    let (ok, out) = run_line(&mut interp, &script).await;
     assert!(ok, "the download halves and the tree round-trip run: {out}");
     assert_eq!(fs::read(&local_log).unwrap(), b"local-head\nremote-tail\n");
     let remote_dir = sftp.stat("/dated-dir").await.unwrap().expect("the tree landed");
@@ -444,7 +375,7 @@ async fn test_transfer_speed_append_and_preservetime_all() {
 
     // The upstream `put -append` is not offered: the acknowledged staged
     // publish replaces atomically, it does not extend end-of-file.
-    let (ok, out) = run_line_captured(
+    let (ok, out) = run_line(
         &mut interp,
         &format!("put -append -speed=1024 {} /remote-log.txt", tail.display()),
     )
@@ -484,7 +415,7 @@ async fn test_ascii_and_automatic_downloads_convert_line_endings() {
     let automatic_out = tmp.path().join("automatic.txt");
     let automatic_other_out = tmp.path().join("automatic.out");
 
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
     adopt(&mut interp, Arc::clone(&sftp), tmp.path());
 
     let script = format!(
@@ -497,7 +428,7 @@ async fn test_ascii_and_automatic_downloads_convert_line_endings() {
         automatic_out.display(),
         automatic_other_out.display()
     );
-    let (ok, out) = run_script(&mut interp, &script).await;
+    let (ok, out) = run_line(&mut interp, &script).await;
     assert!(ok, "the downloads run: {out}");
 
     assert_eq!(
@@ -656,10 +587,10 @@ async fn test_a_staged_download_publishes_only_the_whole_file() {
     let dest = tmp.path().join("whole.bin");
     let stage = tmp.path().join("whole.bin.filepart");
 
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
     adopt(&mut interp, Arc::clone(&sftp), tmp.path());
 
-    let (ok, out) = run_script(
+    let (ok, out) = run_line(
         &mut interp,
         &format!("get -resumesupport=on /whole.bin {}", dest.display()),
     )
@@ -686,7 +617,7 @@ async fn test_a_staged_download_publishes_only_the_whole_file() {
 async fn sftp_resume_support_off_and_size_threshold_control_staging() {
     let tmp = tempfile::tempdir().unwrap();
     let (sftp, _) = connect_mock(0x86, 0x87).await;
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
     adopt(&mut interp, Arc::clone(&sftp), tmp.path());
     let sentinel = b"someone else's partial";
     for (name, size, option, expect_direct) in [
@@ -703,7 +634,7 @@ async fn sftp_resume_support_off_and_size_threshold_control_staging() {
         let stage = tmp.path().join(format!("{name}.filepart"));
         fs::write(&stage, sentinel).unwrap();
         let command = format!("{option} {remote} \"{}\"", dest.display());
-        let (ok, output) = run_script(&mut interp, &command).await;
+        let (ok, output) = run_line(&mut interp, &command).await;
         assert_eq!(ok, expect_direct, "{name}: {output}");
         assert_eq!(fs::read(&stage).unwrap(), sentinel, "existing checkpoint must remain untouched for {name}");
         if expect_direct {
@@ -738,10 +669,10 @@ async fn test_synchronize_filemask_prunes_excluded_subtrees() {
     seed_remote(&sftp, "/home/tester/sync-exclusion/skip/old.txt", b"must survive -delete\n", None)
         .await;
 
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
     adopt(&mut interp, Arc::clone(&sftp), tmp.path());
 
-    let (ok, preview) = run_line_captured(
+    let (ok, preview) = run_line(
         &mut interp,
         "synchronize remote -filemask=|skip/ -delete -preview ./sync-exclusion /home/tester/sync-exclusion",
     )
@@ -753,7 +684,7 @@ async fn test_synchronize_filemask_prunes_excluded_subtrees() {
 
     // Without the acknowledgment the run aborts at the upload naming the
     // refusal; the excluded subtree is untouched either way.
-    let (ok, out) = run_script(
+    let (ok, out) = run_line(
         &mut interp,
         "option confirm off ; synchronize remote -filemask=|skip/ -delete ./sync-exclusion /home/tester/sync-exclusion ; exit",
     )
@@ -773,7 +704,7 @@ async fn test_synchronize_filemask_prunes_excluded_subtrees() {
     // With the acknowledgment the full upstream flow runs: keep.txt lands,
     // the excluded source stays local and the excluded remote file survives
     // the delete phase.
-    let (ok, out) = run_script(
+    let (ok, out) = run_line(
         &mut interp,
         "option sftpriskypublish on ; option confirm off ; synchronize remote -filemask=|skip/ -delete ./sync-exclusion /home/tester/sync-exclusion ; exit",
     )
@@ -829,10 +760,10 @@ async fn test_synchronize_by_checksum_sees_what_the_timestamp_hides() {
     .unwrap();
     sshboss_platform::terminal::set_local_file_mtime(&local_copy, stamp).unwrap();
 
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
     adopt(&mut interp, Arc::clone(&sftp), tmp.path());
 
-    let (ok, out) = run_line_captured(
+    let (ok, out) = run_line(
         &mut interp,
         "synchronize local -criteria=time -preview ./hidden /home/tester/hidden",
     )
@@ -841,7 +772,7 @@ async fn test_synchronize_by_checksum_sees_what_the_timestamp_hides() {
     assert!(out.contains("criteria=time"), "the preview names the criteria: {out}");
     assert!(!out.contains("download\tdata.bin"), "time criteria sees nothing: {out}");
 
-    let (ok, out) = run_line_captured(
+    let (ok, out) = run_line(
         &mut interp,
         "synchronize local -criteria=checksum -preview ./hidden /home/tester/hidden",
     )
@@ -851,7 +782,7 @@ async fn test_synchronize_by_checksum_sees_what_the_timestamp_hides() {
     assert!(out.contains("download\tdata.bin"), "the checksum sees the file: {out}");
     assert!(out.contains("contents differ"), "the preview says why: {out}");
 
-    let (ok, out) = run_line_captured(
+    let (ok, out) = run_line(
         &mut interp,
         "synchronize local -criteria=time,size,checksum ./hidden /home/tester/hidden",
     )
@@ -859,7 +790,7 @@ async fn test_synchronize_by_checksum_sees_what_the_timestamp_hides() {
     assert!(ok, "the real run converges: {out}");
     assert_eq!(fs::read(&local_copy).unwrap(), payload, "the local copy is whole again");
 
-    let (ok, out) = run_line_captured(
+    let (ok, out) = run_line(
         &mut interp,
         "synchronize local -criteria=checksum -preview ./hidden /home/tester/hidden",
     )
@@ -894,12 +825,12 @@ async fn test_synchronize_conflict_policy_and_keepuptodate() {
     fs::write(&local_doc, b"v1\n").unwrap();
     stamp(&local_doc, 1_700_000_000);
 
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
     adopt(&mut interp, Arc::clone(&sftp), tmp.path());
 
     // Baseline bidirectional sync records the state file. The acknowledgment
     // is on for the whole run: it is what the upload halves below go through.
-    let (baseline_ok, baseline) = run_script(
+    let (baseline_ok, baseline) = run_line(
         &mut interp,
         "option sftpriskypublish on ; synchronize both ./local /home/tester/sync-both",
     )
@@ -913,7 +844,7 @@ async fn test_synchronize_conflict_policy_and_keepuptodate() {
     seed_remote(&sftp, "/home/tester/sync-both/doc.txt", b"remote-v2-longer\n", Some(1_700_000_200)).await;
 
     // The default policy (skip) reports the conflict and the script fails.
-    let (conflict_ok, conflict) = run_script(
+    let (conflict_ok, conflict) = run_line(
         &mut interp,
         "synchronize both ./local /home/tester/sync-both",
     )
@@ -927,7 +858,7 @@ async fn test_synchronize_conflict_policy_and_keepuptodate() {
     assert_eq!(fs::read(&local_doc).unwrap(), b"local-v2\n", "the local file was left unchanged");
 
     // -conflict=newer resolves in favour of the newer remote side.
-    let (resolved_ok, resolved) = run_script(
+    let (resolved_ok, resolved) = run_line(
         &mut interp,
         "synchronize both -conflict=newer ./local /home/tester/sync-both",
     )
@@ -941,7 +872,7 @@ async fn test_synchronize_conflict_policy_and_keepuptodate() {
     fs::write(&local_doc, b"local-v3-longer-than-remote\n").unwrap();
     stamp(&local_doc, 1_800_000_300);
     seed_remote(&sftp, "/home/tester/sync-both/doc.txt", b"remote-v3\n", Some(1_800_000_250)).await;
-    let (upload_ok, upload_out) = run_script(
+    let (upload_ok, upload_out) = run_line(
         &mut interp,
         "synchronize both -conflict=newer ./local /home/tester/sync-both",
     )
@@ -960,7 +891,7 @@ async fn test_synchronize_conflict_policy_and_keepuptodate() {
     fs::write(watch.join("fresh.txt"), b"watched\n").unwrap();
     sftp.mkdir("/home/tester/watch").await.expect("watch root");
     seed_remote(&sftp, "/home/tester/watch/stale.txt", b"remove-me\n", None).await;
-    let (kept_ok, kept) = run_script(
+    let (kept_ok, kept) = run_line(
         &mut interp,
         "option confirm off ; keepuptodate -count=1 -delete ./watch /home/tester/watch ; exit",
     )
@@ -992,16 +923,14 @@ async fn test_keepuptodate_wakes_on_a_local_change() {
     let (sftp, _fp) = connect_mock(0x71, 0x72).await;
     sftp.mkdir("/home/tester/woken").await.expect("watch root");
 
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
     adopt(&mut interp, Arc::clone(&sftp), tmp.path());
     let seen = interp.capture_console();
 
-    let script = format!(
-        "option confirm off ; option sftpriskypublish on ; \
-         keepuptodate -count=2 -interval=120 {} /home/tester/woken ; exit",
-        watch.display()
-    );
-    let handle = tokio::spawn(async move { interp.run_command_string(&script, false).await });
+    let watch_command = format!("keepuptodate -count=2 -interval=120 {} /home/tester/woken", watch.display());
+    let handle = tokio::spawn(async move {
+        interp.execute_line("option sftpriskypublish on").await && interp.execute_line(&watch_command).await
+    });
 
     // The change is made after the first pass, so the watcher has to see it.
     let first_pass = std::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -1043,7 +972,7 @@ async fn test_keepuptodate_wakes_on_a_local_change() {
         "the arrival woke the watcher before the interval expired"
     );
 
-    let _ = handle.await;
+    assert!(handle.await.unwrap(), "both passes succeed");
     sftp.close().await.unwrap();
 }
 
@@ -1063,10 +992,10 @@ async fn test_keepuptodate_reports_the_unguarded_sftp_upload_by_name() {
     sftp.mkdir("/home/tester/keepuptodate").await.expect("watch root");
     seed_remote(&sftp, "/home/tester/keepuptodate/stale.txt", b"remove-me\n", None).await;
 
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
     adopt(&mut interp, Arc::clone(&sftp), tmp.path());
 
-    let (ok, out) = run_script(
+    let (ok, out) = run_line(
         &mut interp,
         "option confirm off ; keepuptodate -count=1 -delete ./watch /home/tester/keepuptodate ; exit",
     )
@@ -1094,16 +1023,16 @@ async fn test_etag_names_a_protocol_that_has_no_etags() {
     let (sftp, _fp) = connect_mock(0x5d, 0x5e).await;
     seed_remote(&sftp, "/home/tester/config.ini", b"[global]\n", None).await;
 
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
     adopt(&mut interp, Arc::clone(&sftp), tmp.path());
 
-    let (asked_ok, asked) = run_script(&mut interp, "etag /config.ini -get ; echo ASKED").await;
+    let (asked_ok, asked) = run_line(&mut interp, "etag /config.ini -get ; echo ASKED").await;
     assert!(asked_ok, "the -get action succeeds: {asked}");
     assert!(asked.contains("ETag not available"), "the answer names the protocol: {asked}");
     assert!(asked.contains("ASKED"), "the script kept running: {asked}");
 
     for switch in ["-match=\"abc\"", "-nomatch=abc", "-clear"] {
-        let (refused_ok, refused) = run_script(
+        let (refused_ok, refused) = run_line(
             &mut interp,
             &format!("etag /config.ini {switch} ; echo SHOULD_NOT_RUN"),
         )
@@ -1116,7 +1045,7 @@ async fn test_etag_names_a_protocol_that_has_no_etags() {
     // Nothing was recorded on the way, so a plain remote copy of the path
     // succeeds exactly as it would have before the refusals: no precondition
     // is waiting for a version that will never come.
-    let (cp_ok, cp_out) = run_line_captured(&mut interp, "cp /home/tester/config.ini /home/tester/config-copy.ini").await;
+    let (cp_ok, cp_out) = run_line(&mut interp, "cp /home/tester/config.ini /home/tester/config-copy.ini").await;
     assert!(cp_ok, "the copy after the refusals runs: {cp_out}");
     let copied = download_bytes(&*sftp, "/home/tester/config-copy.ini", TransferRequest::default())
         .await
@@ -1127,7 +1056,7 @@ async fn test_etag_names_a_protocol_that_has_no_etags() {
     // unchanged, through the acknowledged staged publish.
     let source = tmp.path().join("etag-refused.txt");
     fs::write(&source, b"written with no precondition\n").unwrap();
-    let (put_ok, put_out) = run_script(
+    let (put_ok, put_out) = run_line(
         &mut interp,
         &format!(
             "option sftpriskypublish on ; option confirm off ; put {} /etag-refused.txt ; echo WROTE",
@@ -1205,12 +1134,12 @@ async fn test_synchronize_preserves_masked_files_in_deleted_dirs_and_skips_symli
     .await
     .unwrap();
 
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
     adopt(&mut interp, Arc::clone(&sftp), tmp.path());
 
     // 1. `synchronize local -filemask=|*.env -delete`: deletes `local_only_sub/obsolete.txt`
     //    without wiping `local_only_sub/secret.env` or looping on symlinks.
-    let (ok_loc, out_loc) = run_script(
+    let (ok_loc, out_loc) = run_line(
         &mut interp,
         "option confirm off ; synchronize local -filemask=|*.env -delete ./sync-mask-local /home/tester/sync-mask-local ; exit",
     )
@@ -1228,9 +1157,9 @@ async fn test_synchronize_preserves_masked_files_in_deleted_dirs_and_skips_symli
 
     // 2. `synchronize remote -filemask=|*.env -delete`: deletes `remote_only_sub/stale.txt`
     //    without attempting `rmdir` on `remote_only_sub` (which still holds `secret.env`).
-    let mut interp2 = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp2 = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
     adopt(&mut interp2, Arc::clone(&sftp), tmp.path());
-    let (ok_rem, out_rem) = run_script(
+    let (ok_rem, out_rem) = run_line(
         &mut interp2,
         "option sftpriskypublish on ; option confirm off ; synchronize remote -filemask=|*.env -delete ./sync-mask-remote /home/tester/sync-mask-remote ; exit",
     )
@@ -1462,7 +1391,7 @@ async fn test_verified_resume_refuses_a_changed_sftp_prefix() {
     sftp.close().await.unwrap();
 }
 
-/// Legacy SFTP resume must compare a local prefix before modifying a stage
+/// SFTP resume must compare a local prefix before modifying a stage
 /// or adopting a partial destination, even when remote metadata matches.
 #[tokio::test]
 async fn test_ordinary_sftp_resume_refuses_stale_local_prefixes() {
@@ -1484,7 +1413,7 @@ async fn test_ordinary_sftp_resume_refuses_stale_local_prefixes() {
     assert_eq!(fs::read(&dest).unwrap(), b"old final");
     assert_eq!(fs::read(&stage).unwrap(), b"old-data");
 
-    // When no stage exists, the legacy path may adopt the destination as a
+    // When no stage exists, a resume may adopt the destination as a
     // partial. A mismatch must be detected before it is renamed or changed.
     let adopted = tmp.path().join("adopted.bin");
     let adopted_stage = tmp.path().join("adopted.bin.filepart");
@@ -1602,9 +1531,9 @@ async fn test_an_sftp_session_runs_through_a_local_command_proxy() {
     };
     sftp.mkdir("/home/tester/by-command").await.expect("mkdir through the command");
     seed_remote(&sftp, "/home/tester/by-command/through-the-command.txt", b"listed\n", None).await;
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
     adopt(&mut interp, Arc::clone(&sftp), tmp.path());
-    let (ok, out) = run_line_captured(&mut interp, "ls /home/tester/by-command").await;
+    let (ok, out) = run_line(&mut interp, "ls /home/tester/by-command").await;
     let _ = std::fs::remove_file(&script);
     assert!(ok, "ls through the command failed: {out}");
     assert!(out.contains("through-the-command.txt"), "the listing through the command names the file: {out}");
@@ -1621,30 +1550,30 @@ async fn test_the_md_del_and_sync_aliases_and_attr_run_against_a_server() {
     let tmp = tempfile::tempdir().expect("temp dir");
     let (sftp, _fp) = connect_mock(0x61, 0x62).await;
     seed_remote(&sftp, "/home/tester/gone.txt", b"0123456789", None).await;
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
     adopt(&mut interp, Arc::clone(&sftp), tmp.path());
 
-    let (ok, out) = run_line_captured(&mut interp, "md /home/tester/made-by-alias").await;
+    let (ok, out) = run_line(&mut interp, "md /home/tester/made-by-alias").await;
     assert!(ok, "md makes the directory: {out}");
     assert!(sftp.stat("/home/tester/made-by-alias").await.unwrap().expect("the alias made the directory").is_dir);
 
-    let (ok, out) = run_line_captured(&mut interp, "attr /home/tester/gone.txt").await;
+    let (ok, out) = run_line(&mut interp, "attr /home/tester/gone.txt").await;
     assert!(ok, "attr reads the block: {out}");
     for needle in ["Path:        /home/tester/gone.txt", "Size:        10", "SizeBytes:   10", "Permissions: "] {
         assert!(out.contains(needle), "the attribute block has '{needle}': {out}");
     }
 
-    let (ok, out) = run_line_captured(&mut interp, "del /home/tester/gone.txt").await;
+    let (ok, out) = run_line(&mut interp, "del /home/tester/gone.txt").await;
     assert!(ok, "del removes the file: {out}");
     assert!(sftp.stat("/home/tester/gone.txt").await.unwrap().is_none(), "the alias removed the file");
 
     fs::create_dir_all(tmp.path().join("alias-sync")).unwrap();
     fs::write(tmp.path().join("alias-sync").join("new.txt"), b"by alias\n").unwrap();
     sftp.mkdir("/home/tester/alias-sync").await.expect("remote sync root");
-    let (ok, canonical) = run_line_captured(&mut interp, "synchronize remote -preview ./alias-sync /home/tester/alias-sync").await;
+    let (ok, canonical) = run_line(&mut interp, "synchronize remote -preview ./alias-sync /home/tester/alias-sync").await;
     assert!(ok, "the canonical preview runs: {canonical}");
     assert!(canonical.contains("new.txt"), "the preview names the file: {canonical}");
-    let (ok, alias) = run_line_captured(&mut interp, "sync remote -preview ./alias-sync /home/tester/alias-sync").await;
+    let (ok, alias) = run_line(&mut interp, "sync remote -preview ./alias-sync /home/tester/alias-sync").await;
     assert!(ok, "the alias preview runs: {alias}");
     assert_eq!(alias, canonical, "'sync' is 'synchronize'");
     sftp.close().await.unwrap();
@@ -1670,23 +1599,23 @@ async fn test_open_by_name_resolves_a_stored_site_to_the_mock_server() {
         /* copy_data */ true,
     )
     .await;
-    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger());
-    let (ok, out) = run_line_captured(
+    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger(), Arc::new(UnlockedVault));
+    let (ok, out) = run_line(
         &mut interp,
         &format!("savesession mock sftp://tester@127.0.0.1:{port}/ -password=correct-horse-battery"),
     )
     .await;
     assert!(ok, "the site is stored: {out}");
-    let text = fs::read_to_string(config_dir.join("sessions.ini")).expect("the store is readable");
+    let text = UnlockedVault.read_session_ini(&config_dir).expect("the store is readable").to_string();
     assert!(!text.contains("correct-horse-battery"), "the password is not stored in the clear: {text}");
 
-    let (ok, out) = run_line_captured(&mut interp, &format!("open mock -hostkey={host_sha256}")).await;
+    let (ok, out) = run_line(&mut interp, &format!("open mock -hostkey={host_sha256}")).await;
     assert!(ok, "open by name resolves the stored site: {out}");
-    let (ok, out) = run_line_captured(&mut interp, "ls /home/tester").await;
+    let (ok, out) = run_line(&mut interp, "ls /home/tester").await;
     assert!(ok, "the listing runs through the stored site: {out}");
-    let (ok, out) = run_line_captured(&mut interp, "open nowhere").await;
+    let (ok, out) = run_line(&mut interp, "open nowhere").await;
     assert!(!ok, "a name nothing stored is refused: {out}");
-    let (ok, out) = run_line_captured(&mut interp, "exit").await;
+    let (ok, out) = run_line(&mut interp, "exit").await;
     assert!(ok, "exit: {out}");
 }
 
@@ -1708,7 +1637,7 @@ async fn test_copyid_installs_public_key_once_with_private_permissions() {
     let second_arg = second_path.display().to_string().replace('\\', "/");
     let missing_arg = tmp.path().join("missing_key").display().to_string().replace('\\', "/");
 
-    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger());
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
     adopt(&mut interp, Arc::clone(&sftp), tmp.path());
 
     // Without a session key or explicit path, and with unknown switches or a
@@ -1718,13 +1647,13 @@ async fn test_copyid_installs_public_key_once_with_private_permissions() {
         format!("copyid -unknown=1 {first_arg}"),
         format!("copyid {missing_arg}"),
     ] {
-        let (ok, out) = run_line_captured(&mut interp, &bad).await;
+        let (ok, out) = run_line(&mut interp, &bad).await;
         assert!(!ok, "'{bad}' must be refused: {out}");
     }
     assert!(sftp.stat("/home/tester/.ssh").await.unwrap().is_none());
 
     // First install creates `.ssh` (0700) and `authorized_keys` (0600).
-    let (ok, out) = run_line_captured(&mut interp, &format!("copyid {first_arg}")).await;
+    let (ok, out) = run_line(&mut interp, &format!("copyid {first_arg}")).await;
     assert!(ok, "first copyid succeeds: {out}");
     let ssh_dir = sftp.stat("/home/tester/.ssh").await.unwrap().expect(".ssh created");
     assert!(ssh_dir.is_dir);
@@ -1737,7 +1666,7 @@ async fn test_copyid_installs_public_key_once_with_private_permissions() {
     assert_eq!(mode_from_permissions_str(&ak_entry.permissions) & 0o777, 0o600);
 
     // Repeating `copyid` with the same key is idempotent (exactly one line).
-    let (ok, out) = run_line_captured(&mut interp, &format!("copyid {first_arg}")).await;
+    let (ok, out) = run_line(&mut interp, &format!("copyid {first_arg}")).await;
     assert!(ok && out.contains("already installed"), "idempotent second copyid: {out}");
     let content_once = String::from_utf8(
         download_bytes(&*sftp, "/home/tester/.ssh/authorized_keys", TransferRequest::default())
@@ -1749,7 +1678,7 @@ async fn test_copyid_installs_public_key_once_with_private_permissions() {
     assert!(content_once.contains("first@sshboss"), "{content_once}");
 
     // Installing a second distinct key preserves the first and keeps 0600 mode.
-    let (ok, out) = run_line_captured(&mut interp, &format!("copyid {second_arg}")).await;
+    let (ok, out) = run_line(&mut interp, &format!("copyid {second_arg}")).await;
     assert!(ok, "second key install succeeds: {out}");
     let content_both = String::from_utf8(
         download_bytes(&*sftp, "/home/tester/.ssh/authorized_keys", TransferRequest::default())
@@ -1779,10 +1708,10 @@ async fn test_copyid_installs_public_key_once_with_private_permissions() {
         format!("copyid {enc_arg}"),
         format!("copyid -passphrase=wrong-passphrase {enc_arg}"),
     ] {
-        let (ok, out) = run_line_captured(&mut interp, &bad_enc).await;
+        let (ok, out) = run_line(&mut interp, &bad_enc).await;
         assert!(!ok, "encrypted key without valid passphrase must fail: {out}");
     }
-    let (ok, out) = run_line_captured(
+    let (ok, out) = run_line(
         &mut interp,
         &format!("copyid -passphrase=test-only-passphrase {enc_arg}"),
     )
@@ -1812,7 +1741,7 @@ async fn test_s3_version_switches_and_batch_cp_overwrite_are_enforced_on_sftp() 
 
     let mut cfg = test_config(tmp.path());
     cfg.confirm = true;
-    let mut interp = ScriptInterpreter::new(cfg, in_memory_logger());
+    let mut interp = ScriptInterpreter::new(cfg, in_memory_logger(), Arc::new(UnlockedVault));
     adopt(&mut interp, Arc::clone(&sftp), tmp.path());
 
     let local_out = tmp.path().join("must-not-exist.bin");
@@ -1821,7 +1750,7 @@ async fn test_s3_version_switches_and_batch_cp_overwrite_are_enforced_on_sftp() 
         format!("get -versionid=opaque /home/tester/versioned.bin {local_arg}"),
         "rm -versionid=opaque /home/tester/versioned.bin".to_string(),
     ] {
-        let (ok, out) = run_line_captured(&mut interp, &cmd).await;
+        let (ok, out) = run_line(&mut interp, &cmd).await;
         assert!(
             !ok && out.contains("'-versionid' is available only for S3"),
             "'{cmd}' must be refused on SFTP: {out}"
@@ -1838,9 +1767,9 @@ async fn test_s3_version_switches_and_batch_cp_overwrite_are_enforced_on_sftp() 
     // Default confirm=true in non-interactive batch mode refuses overwriting
     // an existing remote target on `cp`.
     let (ok, out) =
-        run_line_captured(&mut interp, "cp /home/tester/copy-src.bin /home/tester/copy-dst.bin")
+        run_line(&mut interp, "cp /home/tester/copy-src.bin /home/tester/copy-dst.bin")
             .await;
-    assert!(!ok && out.contains("option confirm off"), "unconfirmed cp overwrite must fail: {out}");
+    assert!(!ok && out.contains("already exists"), "unconfirmed cp overwrite must fail: {out}");
     assert_eq!(
         download_bytes(&*sftp, "/home/tester/copy-dst.bin", TransferRequest::default())
             .await
@@ -1849,7 +1778,7 @@ async fn test_s3_version_switches_and_batch_cp_overwrite_are_enforced_on_sftp() 
     );
 
     // Explicit `option confirm off` permits the overwrite.
-    let (ok, out) = run_line_captured(
+    let (ok, out) = run_line(
         &mut interp,
         "option confirm off ; cp /home/tester/copy-src.bin /home/tester/copy-dst.bin",
     )

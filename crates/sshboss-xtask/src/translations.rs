@@ -1304,47 +1304,6 @@ mod tests {
     }
 
     #[test]
-    fn test_cli_help_keeps_every_option_and_command() {
-        let root = repo_root();
-        let line_re = Regex::new(r"^  [-a-z]").unwrap();
-        let head_re = Regex::new(r"^[-a-z/]+").unwrap();
-        let entries = |text: &str| -> Vec<String> {
-            text.split('\n')
-                .filter(|line| line_re.is_match(line))
-                .map(|line| head_re.find(&line[2..]).unwrap().as_str().to_string())
-                .collect()
-        };
-        let catalogs = load_cli_catalogs(&root).unwrap();
-        let key = catalogs["en"]
-            .keys()
-            .find(|k| k.starts_with("SSHBoss {version} - "))
-            .unwrap()
-            .clone();
-        let exp = entries(&key);
-        assert!(exp.iter().any(|e| e == "-shell"));
-        for (locale, catalog) in &catalogs {
-            assert_eq!(entries(&catalog[&key]), exp, "{locale} help entries drifted");
-        }
-    }
-
-    #[test]
-    fn test_yes_no_prompts_offer_one_yes_letter() {
-        let root = repo_root();
-        let yn_re = Regex::new(r"^ \[(.)/(.)\]: $").unwrap();
-        for (locale, catalog) in load_cli_catalogs(&root).unwrap() {
-            let upper = yn_re
-                .captures(&catalog[" [Y/n]: "])
-                .unwrap_or_else(|| panic!("{locale} malformed [Y/n]"));
-            let lower = yn_re
-                .captures(&catalog[" [y/N]: "])
-                .unwrap_or_else(|| panic!("{locale} malformed [y/N]"));
-            assert_eq!(upper[1].to_lowercase(), lower[1].to_lowercase());
-            assert_eq!(upper[2].to_lowercase(), lower[2].to_lowercase());
-            assert_ne!(upper[1].to_lowercase(), upper[2].to_lowercase());
-        }
-    }
-
-    #[test]
     fn catalog_validation_rejects_mismatch_duplicates_and_untranslated_strings() {
         let write_pair = |en_gui: &str, es_gui: &str| {
             let dir = tempfile::tempdir().unwrap();

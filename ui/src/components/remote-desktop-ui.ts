@@ -264,24 +264,10 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     sel.appendChild(freshOpt);
   }
 
-  let androidDesktopTunnelKeepalive: {
-    isRunning?: boolean;
-    start?(label: string, count: number): Promise<unknown>;
-    stop?(): Promise<unknown>;
-  } | null = null;
-  let activeDesktopTunnel: {
-    tunnel_id: string | null;
-    tab: number | null;
-    kind: string;
-  } | null = null;
   let x2goViewerRun: X2GoViewerRun | null = null;
   let rdpTouchScrollMode = false;
   let rdpTouchRightClickMode = false;
   let rdpViewerRun: { tab: number; host: string; port: number; viaSsh: boolean; viewer: { close(): void; readonly supportsKeyboard: boolean; showKeyboard(): void; setTouchScrollMode(enabled: boolean): void; setTouchRightClickMode(enabled: boolean): void } | null } | null = null;
-
-  function isAndroidDesktopTunnelKeepaliveRunning(): boolean {
-    return !!(androidDesktopTunnelKeepalive && androidDesktopTunnelKeepalive.isRunning);
-  }
 
   function openRemoteDesktop(requestedTab: number | string | null = null): void {
     const d = getDoc();
@@ -367,29 +353,6 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     if (installStatusEl) installStatusEl.textContent = '';
     openModal('remoteDesktopModal');
     remoteDesktopKindChanged();
-  }
-
-  async function refreshActiveDesktopTunnels(): Promise<void> {
-    try {
-      const res = await apiGet<{
-        success?: boolean;
-        tunnels?: Array<{ tunnel_id: string; tab?: number }>;
-      }>('/api/desktop/tunnels');
-      if (!res || !res.success || !Array.isArray(res.tunnels)) return;
-      const selectedTab = parseInt($('remoteDesktopTab')?.value || '', 10) || null;
-      const match = res.tunnels.find(item => !selectedTab || item.tab === selectedTab) || res.tunnels[0] || null;
-      const closeBtn = $('remoteDesktopCloseTunnelBtn');
-      if (match) {
-        activeDesktopTunnel = {
-          tunnel_id: match.tunnel_id,
-          tab: match.tab || selectedTab,
-          kind: $('remoteDesktopKind')?.value || 'rdp',
-        };
-        if (closeBtn) closeBtn.style.display = 'inline-block';
-      } else if (!activeDesktopTunnel && closeBtn) {
-        closeBtn.style.display = 'none';
-      }
-    } catch (_) { /* ignore */ }
   }
 
   function activeRemoteDesktopScriptInfo(): {
@@ -667,7 +630,6 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
       resetX2GoSessionPicker();
       syncRemoteDesktopControls(kind, tab);
       resetRemoteDesktopCheckState();
-      void refreshActiveDesktopTunnels();
       if (parseInt(nextTabVal, 10)) void checkRemoteDesktop();
       return;
     }
@@ -811,20 +773,6 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     } catch (e) {
       if (statusEl) statusEl.textContent = t('Cannot reach the SSHBoss backend: {error}', { error: String(e) });
     }
-  }
-
-  async function closeRemoteDesktopTunnel(): Promise<void> {
-    const tunnel = activeDesktopTunnel;
-    activeDesktopTunnel = null;
-    const closeBtn = $('remoteDesktopCloseTunnelBtn');
-    if (closeBtn) closeBtn.style.display = 'none';
-    if (androidDesktopTunnelKeepalive && typeof androidDesktopTunnelKeepalive.stop === 'function') {
-      try { await androidDesktopTunnelKeepalive.stop(); } catch (_) { /* ignore */ }
-      androidDesktopTunnelKeepalive = null;
-    }
-    if (!tunnel) return;
-    await apiPost('/api/desktop/tunnel-close', { tunnel_id: tunnel.tunnel_id, tab: tunnel.tab, kind: tunnel.kind });
-    toast(t('Closed the SSH desktop tunnel.'));
   }
 
   async function refreshX2GoSessions(): Promise<void> {
@@ -1382,9 +1330,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
   }
 
   return {
-    isAndroidDesktopTunnelKeepaliveRunning,
     openRemoteDesktop,
-    refreshActiveDesktopTunnels,
     activeRemoteDesktopScriptInfo,
     updateRemoteDesktopScriptToolbarState,
     onRemoteDesktopScriptInput,
@@ -1395,7 +1341,6 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     remoteDesktopKindChanged,
     updateRemoteDesktopScript,
     checkRemoteDesktop,
-    closeRemoteDesktopTunnel,
     refreshX2GoSessions,
     terminateSelectedX2GoSession,
     launchRemoteDesktop,

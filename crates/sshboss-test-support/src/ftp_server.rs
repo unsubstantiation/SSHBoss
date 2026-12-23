@@ -253,15 +253,6 @@ fn format_compact_utc(secs: i64) -> String {
     crate::http1::format_ftp_compact_utc(secs.max(0))
 }
 
-fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
-    let y = y as i64 - if m <= 2 { 1 } else { 0 };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = (y - era * 400) as u32;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146097 + doe as i64 - 719468
-}
-
 fn parse_compact_utc(s: &str) -> Option<i64> {
     let digits = s.split('.').next().unwrap_or(s);
     if digits.len() != 14 || !digits.bytes().all(|b| b.is_ascii_digit()) {
@@ -273,10 +264,10 @@ fn parse_compact_utc(s: &str) -> Option<i64> {
     let h: i64 = digits[8..10].parse().ok()?;
     let mi: i64 = digits[10..12].parse().ok()?;
     let se: i64 = digits[12..14].parse().ok()?;
-    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || se > 60 {
+    if h > 23 || mi > 59 || se > 60 {
         return None;
     }
-    Some(days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + se)
+    Some(sshboss_platform::terminal::days_from_civil(y, mo, d)? * 86_400 + h * 3600 + mi * 60 + se)
 }
 
 fn metadata_mtime_secs(meta: &std::fs::Metadata) -> i64 {

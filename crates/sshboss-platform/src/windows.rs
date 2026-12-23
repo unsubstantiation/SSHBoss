@@ -140,7 +140,7 @@ pub fn set_mode(path: &Path, mode: u32) -> Result<(), PlatformError> {
 /// their own owner-only ACE. The inherit flags are the point on Windows:
 /// `SeChangeNotifyPrivilege` ("bypass traverse checking") is held by everyone,
 /// so a file reached by direct path is governed by *its* DACL, not the
-/// directory's — a directory-only ACE would leave `sessions.ini` readable.
+/// directory's — a directory-only ACE would leave them readable.
 const OWNER_ONLY_DACL_SDDL: &str = "D:P(A;OICI;FA;;;OW)";
 
 /// SDDL for a private *file*: protected (`P`, nothing inherited) with one ACE
@@ -239,8 +239,8 @@ pub fn apply_owner_only_dacl(dir: &Path) -> Result<(), PlatformError> {
 pub fn ensure_private_dir(dir: &Path) -> Result<(), PlatformError> {
     let ext = to_extended_length_path(dir);
     std::fs::create_dir_all(&ext)?;
-    // Every call, not just creation: a configuration directory written before
-    // this fix carries an inherited DACL until it is replaced.
+    // Every call, not just creation: a directory that something else created
+    // carries an inherited DACL until it is replaced.
     apply_owner_only_dacl(&ext)?;
     Ok(())
 }
@@ -1270,9 +1270,10 @@ mod tests {
         let path = dir.join("vault.dat");
         let container = crate::container_file::ContainerFile::try_acquire(&path).unwrap();
         container.create("test password", b"first").unwrap();
+        let (mut session, _) = container.unlock("test password").ok().unwrap();
         for expected in [b"first".as_slice(), b"second".as_slice()] {
-            if expected == b"second" { container.save("test password", expected).unwrap(); }
-            assert_eq!(container.open("test password").unwrap().as_slice(), expected);
+            if expected == b"second" { session.save(expected).unwrap(); }
+            assert_eq!(session.open().unwrap().as_slice(), expected);
             let (count, kind, flags, mask) = dacl_summary(&path).unwrap();
             assert_eq!(count, 1, "no inherited or additional ACEs");
             assert_eq!(kind, ACCESS_ALLOWED_ACE_TYPE);
@@ -1283,7 +1284,7 @@ mod tests {
             assert!(owner_rights, "the sole ACE must be the owner-rights SID");
             assert_eq!(container_acl_details(&dir).0, parent_before, "parent DACL must not change");
         }
-        drop(container);
+        drop(session);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1328,9 +1329,8 @@ mod tests {
     fn a_private_dir_carries_only_the_owner_ace() {
         let dir = std::env::temp_dir().join(format!("sshboss-acl-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        // Pre-create it bare so the test covers the upgrade path too: a
-        // configuration directory written before this fix carries an inherited
-        // DACL until `ensure_private_dir` replaces it.
+        // Pre-create it bare: a directory that something else created carries
+        // an inherited DACL until `ensure_private_dir` replaces it.
         std::fs::create_dir_all(&dir).expect("scratch dir");
         ensure_private_dir(&dir).expect("owner-only DACL applies");
         let (count, ace_type, ace_flags, mask) =
@@ -1346,7 +1346,7 @@ mod tests {
         // The child is what actually holds secrets, and bypass-traverse
         // checking means the directory's own ACE is not what protects it: the
         // file must carry the inherited owner-only ACE itself.
-        let child = dir.join("sessions.ini");
+        let child = dir.join("secret");
         std::fs::write(&child, b"pretend secret").expect("child writes");
         let (child_count, _, _, child_mask) =
             dacl_summary(&child).expect("the child DACL reads back");

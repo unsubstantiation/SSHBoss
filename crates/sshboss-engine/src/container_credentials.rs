@@ -1,15 +1,16 @@
 //! Session records, key material and protected application state inside the
-//! encrypted desktop container and portable backup adaptation.
+//! encrypted application container, and portable backup adaptation.
 use std::collections::{BTreeMap, BTreeSet};
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use sshboss_crypto::SessionMasterKey;
+use sshboss_platform::VaultMaterialImport;
 use sshboss_platform::container_file::{ContainerFile, UnlockedContainer};
 use rand::TryRng;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::{session_store::SessionStore, vault_keys};
+use crate::{backup_comparison::SecretSnapshot, session_store::SessionStore, vault_keys};
 
 const MAX_KEYS: usize = 2000;
 const MAX_KEY_BYTES: usize = 1024 * 1024;
@@ -59,11 +60,8 @@ struct Document {
     session_key_b64: String,
     sessions_ini: String,
     keys: Vec<KeyRecord>,
-    #[serde(default)]
     tls: Vec<TlsRecord>,
-    #[serde(default)]
     public_keys: Vec<PublicKeyRecord>,
-    #[serde(default)]
     protected: BTreeMap<String, String>,
 }
 
@@ -85,6 +83,10 @@ fn valid_s3_cleanup_domain(domain: &str) -> bool {
 
 fn valid_sync_domain(domain: &str) -> bool {
     domain.strip_prefix("sync:").is_some_and(|hash| hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+}
+
+fn valid_domain(domain: &str) -> bool {
+    crate::protected_file::STORES.contains(&domain) || valid_sync_domain(domain) || valid_s3_resume_domain(domain) || valid_s3_cleanup_domain(domain)
 }
 
 const CLEANUP_CATEGORIES: &[(&str, &str)] = &[
@@ -132,21 +134,6 @@ impl Document {
         Ok(entries)
     }
 
-    fn strip_remote_local_folders(&mut self) -> Result<(), String> {
-        let key = self.session_key()?;
-        let mut store = SessionStore::parse_ini(&self.sessions_ini, Some(&key))?;
-        if store.strip_remote_local_folders() {
-            self.sessions_ini.zeroize();
-            self.sessions_ini = store.serialize_ini(Some(&key))?;
-        }
-        Ok(())
-    }
-
-    fn strip_device_state(&mut self) {
-        let domains: Vec<_> = self.protected.keys().filter(|key| key.as_str() == "auto-reconnect" || valid_sync_domain(key) || valid_s3_resume_domain(key) || valid_s3_cleanup_domain(key)).cloned().collect();
-        for domain in domains { if let Some(mut value) = self.protected.remove(&domain) { value.zeroize(); } }
-    }
-
     fn master_bytes(&self) -> Result<Zeroizing<[u8; 32]>, String> {
         let raw = Zeroizing::new(BASE64.decode(&self.session_key_b64).map_err(|_| "Invalid session key encoding")?);
         let mut key = Zeroizing::new([0u8; 32]);
@@ -163,7 +150,7 @@ impl Document {
     fn validate(&self) -> Result<(), String> {
         if self.version != 1 { return Err("Unsupported credential container version".into()); }
         for (domain, encoded) in &self.protected {
-            if !matches!(domain.as_str(), "workspaces" | "ssh-host-keys" | "auto-reconnect" | "preferences" | "bookmarks" | "transfer-presets" | "monitor" | "custom-commands" | "accounts" | "explorer-commands") && !valid_sync_domain(domain) && !valid_s3_resume_domain(domain) && !valid_s3_cleanup_domain(domain) { return Err("Unknown protected container domain".into()); }
+            if !valid_domain(domain) { return Err("Unknown protected container domain".into()); }
             if encoded.len() > (MAX_PROTECTED_BYTES + 2) / 3 * 4 { return Err("Protected container data is too large".into()); }
             let value = Zeroizing::new(BASE64.decode(encoded).map_err(|_| "Invalid protected container data")?);
             if value.len() > MAX_PROTECTED_BYTES { return Err("Protected container data is too large".into()); }
@@ -242,139 +229,9 @@ impl Document {
     }
 }
 
-/// Input for an atomic session/key import; key material is borrowed, not logged.
-pub struct NewSshKey<'a> {
-    pub id: &'a str,
-    pub private: &'a [u8],
-    pub label: &'a str,
-    pub public_key: &'a str,
-}
-
-/// TLS material is held encrypted in the container and borrowed during import.
-pub struct NewTlsMaterial<'a> {
-    pub id: &'a str,
-    pub data: &'a [u8],
-}
-
-/// Public-only key material (not accompanied by an SSH private key).
-pub struct NewPublicKey<'a> {
-    pub id: &'a str,
-    pub public_key: &'a str,
-}
-
-/// Public metadata returned by a key listing; private bytes are excluded.
-#[derive(Debug, PartialEq, Eq)]
-pub struct SshKeyInfo {
-    pub id: String,
-    pub label: String,
-    pub public_key: String,
-}
-
-/// Storage operations hold the platform lock for their whole transaction.
-/// This API does not retain the password or key after a call.
-pub struct CredentialContainer {
-    file: ContainerFile,
-}
-
-impl CredentialContainer {
-    pub fn acquire(path: &std::path::Path) -> Result<Self, String> {
-        Ok(Self { file: ContainerFile::try_acquire(path).map_err(|e| e.to_string())? })
-    }
-
-    pub fn create(&self, password: &str) -> Result<(), String> {
-        let document = Document::fresh()?;
-        let bytes = Zeroizing::new(serde_json::to_vec(&document).map_err(|e| e.to_string())?);
-        self.file.create(password, &bytes).map_err(|e| e.to_string())
-    }
-
-    fn read(&self, password: &str) -> Result<Document, String> {
-        let bytes = self.file.open(password).map_err(|e| e.to_string())?;
-        Document::decode(&bytes)
-    }
-
-    fn write(&self, password: &str, document: &Document) -> Result<(), String> {
-        let bytes = document.encoded()?;
-        self.file.save(password, &bytes).map_err(|e| e.to_string())
-    }
-
-    /// Validate both encryption and document before retaining an unlocked session.
-    pub fn unlock(self, password: &str) -> Result<UnlockedCredentialContainer, String> {
-        let (file, plaintext) = self.file.unlock(password).map_err(|e| e.to_string())?;
-        Document::decode(&plaintext)?;
-        Ok(UnlockedCredentialContainer { file })
-    }
-
-    pub fn load_sessions(&self, password: &str) -> Result<SessionStore, String> {
-        let document = self.read(password)?;
-        SessionStore::parse_ini(&document.sessions_ini, Some(&document.session_key()?))
-    }
-
-    pub fn save_sessions(&self, password: &str, sessions: &SessionStore) -> Result<(), String> {
-        let mut document = self.read(password)?;
-        let updated = sessions.serialize_ini(Some(&document.session_key()?))?;
-        document.sessions_ini.zeroize();
-        document.sessions_ini = updated;
-        self.write(password, &document)
-    }
-
-    /// Commit session changes and imported keys as one encrypted replacement.
-    /// Conflicts or dangling references abort before any new bytes are published.
-    pub fn save_sessions_with_keys(&self, password: &str, sessions: &SessionStore, keys: &[NewSshKey<'_>]) -> Result<(), String> {
-        let mut document = self.read(password)?;
-        for key in keys {
-            if !vault_keys::valid_id(key.id) || document.keys.iter().any(|existing| existing.id.eq_ignore_ascii_case(key.id)) {
-                return Err("Invalid or duplicate container key ID".into());
-            }
-            if key.private.is_empty() || key.private.len() > MAX_KEY_BYTES {
-                return Err("Invalid container key size".into());
-            }
-            document.keys.push(KeyRecord { id: key.id.to_ascii_lowercase(), private_b64: BASE64.encode(key.private), label: key.label.to_owned(), public_key: key.public_key.to_owned() });
-        }
-        let updated = sessions.serialize_ini(Some(&document.session_key()?))?;
-        document.sessions_ini.zeroize();
-        document.sessions_ini = updated;
-        self.write(password, &document)
-    }
-
-    /// Store a new SSH private key under an explicitly supplied, unique ID.
-    /// Existing records are never silently overwritten.
-    pub fn add_ssh_key(&self, password: &str, id: &str, private: &[u8], label: &str, public_key: &str) -> Result<(), String> {
-        let mut document = self.read(password)?;
-        if !vault_keys::valid_id(id) || document.keys.iter().any(|key| key.id.eq_ignore_ascii_case(id)) {
-            return Err("Invalid or duplicate container key ID".into());
-        }
-        if private.is_empty() || private.len() > MAX_KEY_BYTES { return Err("Invalid container key size".into()); }
-        document.keys.push(KeyRecord { id: id.to_ascii_lowercase(), private_b64: BASE64.encode(private), label: label.to_owned(), public_key: public_key.to_owned() });
-        self.write(password, &document)
-    }
-
-    /// List key metadata without returning private bytes.
-    pub fn list_ssh_keys(&self, password: &str) -> Result<Vec<SshKeyInfo>, String> {
-        let document = self.read(password)?;
-        Ok(document.keys.iter().map(|key| SshKeyInfo {
-            id: key.id.clone(), label: key.label.clone(), public_key: key.public_key.clone(),
-        }).collect())
-    }
-
-    /// Refuse deletion while any saved session or tunnel references the key.
-    pub fn remove_ssh_key(&self, password: &str, id: &str) -> Result<(), String> {
-        let mut document = self.read(password)?;
-        let index = document.keys.iter().position(|key| key.id.eq_ignore_ascii_case(id)).ok_or("Container key not found")?;
-        document.keys.remove(index);
-        // Validation before publication rejects now-dangling session references.
-        self.write(password, &document)
-    }
-
-    pub fn read_ssh_key(&self, password: &str, id: &str) -> Result<Zeroizing<Vec<u8>>, String> {
-        let document = self.read(password)?;
-        let record = document.keys.iter().find(|key| key.id.eq_ignore_ascii_case(id)).ok_or("Container key not found")?;
-        Ok(Zeroizing::new(BASE64.decode(&record.private_b64).map_err(|_| "Invalid container key encoding")?))
-    }
-}
-
 /// Unlocked credential session; dropping it zeroizes the container encryption
 /// key and releases its process lock. No password is retained in this object.
-pub struct UnlockedCredentialContainer {
+struct UnlockedCredentialContainer {
     file: UnlockedContainer,
 }
 
@@ -389,23 +246,9 @@ impl UnlockedCredentialContainer {
         self.file.save(&bytes).map_err(|e| e.to_string())
     }
 
-    pub fn load_sessions(&self) -> Result<SessionStore, String> {
-        let document = self.read()?;
-        SessionStore::parse_ini(&document.sessions_ini, Some(&document.session_key()?))
-    }
-
-    /// All session and key modifications are committed in a single replacement.
-    pub fn save_sessions_with_keys(&mut self, sessions: &SessionStore, keys: &[NewSshKey<'_>]) -> Result<(), String> {
-        self.save_sessions_with_materials(sessions, keys, &[], &[])
-    }
-
-    /// Atomically commit sessions, private SSH keys, public-only keys and TLS
-    /// material. Any conflict or dangling reference aborts the whole update.
-    pub fn save_sessions_with_materials(&mut self, sessions: &SessionStore, keys: &[NewSshKey<'_>], tls: &[NewTlsMaterial<'_>], public_keys: &[NewPublicKey<'_>]) -> Result<(), String> {
-        self.save_transaction(sessions, keys, tls, public_keys, &[])
-    }
-
-    fn save_transaction(&mut self, sessions: &SessionStore, keys: &[NewSshKey<'_>], tls: &[NewTlsMaterial<'_>], public_keys: &[NewPublicKey<'_>], protected: &[sshboss_platform::VaultProtectedChange<'_>]) -> Result<(), String> {
+    /// Atomically commit sessions, imported materials and protected settings.
+    /// Any conflict or dangling reference aborts the whole update.
+    fn save_transaction(&mut self, sessions: &SessionStore, materials: &[VaultMaterialImport<'_>], protected: &[sshboss_platform::VaultProtectedChange<'_>]) -> Result<(), String> {
         let mut document = self.read()?;
         let mut seen = BTreeSet::new();
         for change in protected {
@@ -428,328 +271,113 @@ impl UnlockedCredentialContainer {
             }
             if let Some(mut old) = document.protected.insert(change.domain.into(), BASE64.encode(change.value)) { old.zeroize(); }
         }
-        if keys.len() > MAX_KEYS.saturating_sub(document.keys.len()) || tls.len() > MAX_KEYS.saturating_sub(document.tls.len()) || public_keys.len() > MAX_KEYS.saturating_sub(document.public_keys.len()) {
-            return Err("Too many container materials".into());
-        }
-        for key in keys {
-            if !vault_keys::valid_id(key.id) || document.public_keys.iter().any(|existing| existing.id.eq_ignore_ascii_case(key.id)) || document.keys.iter().any(|existing| existing.id.eq_ignore_ascii_case(key.id)) {
-                return Err("Invalid or duplicate container key ID".into());
-            }
-            if key.private.is_empty() || key.private.len() > MAX_KEY_BYTES {
-                return Err("Invalid container key size".into());
-            }
-            document.keys.push(KeyRecord { id: key.id.to_ascii_lowercase(), private_b64: BASE64.encode(key.private), label: key.label.to_owned(), public_key: key.public_key.to_owned() });
-        }
-        for blob in tls {
-            if !vault_keys::valid_id(blob.id) || document.tls.iter().any(|existing| existing.id.eq_ignore_ascii_case(blob.id)) {
-                return Err("Invalid or duplicate container TLS ID".into());
-            }
-            if blob.data.is_empty() || blob.data.len() > MAX_TLS_BYTES { return Err("Invalid TLS material size".into()); }
-            document.tls.push(TlsRecord { id: blob.id.to_ascii_lowercase(), data_b64: BASE64.encode(blob.data) });
-        }
-        for public in public_keys {
-            if !vault_keys::valid_id(public.id) || document.keys.iter().any(|existing| existing.id.eq_ignore_ascii_case(public.id)) || document.public_keys.iter().any(|existing| existing.id.eq_ignore_ascii_case(public.id)) {
-                return Err("Invalid or duplicate container public key ID".into());
-            }
-            if public.public_key.is_empty() || public.public_key.len() > MAX_METADATA_BYTES { return Err("Invalid public key size".into()); }
-            document.public_keys.push(PublicKeyRecord { id: public.id.to_ascii_lowercase(), public_key: public.public_key.to_owned() });
-        }
+        for material in materials { document.add_material(material)?; }
         let updated = sessions.serialize_ini(Some(&document.session_key()?))?;
         document.sessions_ini.zeroize();
         document.sessions_ini = updated;
         self.write(&document)
     }
+}
 
-    pub fn list_ssh_keys(&self) -> Result<Vec<SshKeyInfo>, String> {
-        let document = self.read()?;
-        Ok(document.keys.iter().map(|key| SshKeyInfo {
-            id: key.id.clone(), label: key.label.clone(), public_key: key.public_key.clone(),
-        }).collect())
-    }
+/// Normalize an encoded container document for comparison and export.
+pub(crate) fn normalized_backup(bytes: &[u8]) -> Result<SecretSnapshot, String> {
+    Document::decode(bytes)?.normalized_backup()
+}
 
-    pub fn read_ssh_key(&self, id: &str) -> Result<Zeroizing<Vec<u8>>, String> {
-        let document = self.read()?;
-        let record = document.keys.iter().find(|key| key.id.eq_ignore_ascii_case(id)).ok_or("Container key not found")?;
-        Ok(Zeroizing::new(BASE64.decode(&record.private_b64).map_err(|_| "Invalid container key encoding")?))
-    }
-
-    pub fn read_tls_material(&self, id: &str) -> Result<Zeroizing<Vec<u8>>, String> {
-        let document = self.read()?;
-        let record = document.tls.iter().find(|record| record.id.eq_ignore_ascii_case(id)).ok_or("Container TLS material not found")?;
-        Ok(Zeroizing::new(BASE64.decode(&record.data_b64).map_err(|_| "Invalid TLS encoding")?))
-    }
-
-    pub fn read_public_key(&self, id: &str) -> Result<String, String> {
-        let document = self.read()?;
-        if let Some(key) = document.keys.iter().find(|key| key.id.eq_ignore_ascii_case(id) && !key.public_key.is_empty()) {
-            return Ok(key.public_key.clone());
+impl Document {
+    /// The document's portable categories. Device-local operational state is
+    /// not a settings store and is never part of the result.
+    fn normalized_backup(&self) -> Result<SecretSnapshot, String> {
+        let mut snapshot = crate::backup_comparison::normalized_session_ini(&self.sessions_ini, Some(&self.session_key()?))?;
+        for category in ["ssh_keys", "public_keys", "tls_material"] { snapshot.include_category(category); }
+        for record in &self.keys {
+            snapshot.insert_material("ssh_keys", &record.id, serde_json::json!({
+                "private_b64": record.private_b64, "label": record.label, "public_key": record.public_key,
+            }))?;
         }
-        document.public_keys.iter().find(|key| key.id.eq_ignore_ascii_case(id))
-            .map(|key| key.public_key.clone()).ok_or_else(|| "Container public key not found".into())
-    }
-
-    /// Delete only when validation confirms no saved session references it.
-    pub fn remove_tls_material(&mut self, id: &str) -> Result<(), String> {
-        let mut document = self.read()?;
-        let index = document.tls.iter().position(|record| record.id.eq_ignore_ascii_case(id)).ok_or("Container TLS material not found")?;
-        document.tls.remove(index);
-        self.write(&document)
-    }
-
-    pub fn remove_public_key(&mut self, id: &str) -> Result<(), String> {
-        let mut document = self.read()?;
-        let index = document.public_keys.iter().position(|record| record.id.eq_ignore_ascii_case(id)).ok_or("Container public-only key not found")?;
-        document.public_keys.remove(index);
-        self.write(&document)
-    }
-
-    pub fn remove_ssh_key(&mut self, id: &str) -> Result<(), String> {
-        let mut document = self.read()?;
-        let index = document.keys.iter().position(|key| key.id.eq_ignore_ascii_case(id)).ok_or("Container key not found")?;
-        document.keys.remove(index);
-        self.write(&document)
-    }
-
-    /// Erase the unlocked key while retaining the process lock.
-    pub fn lock(self) -> CredentialContainer {
-        CredentialContainer { file: self.file.lock() }
-    }
-}
-
-/// Prepare a new container document from a fully resolved core snapshot.
-/// This is an internal transaction-preparation step, not an export or a
-/// publication operation. The caller must hold writer exclusion, recheck the
-/// review revision against a fresh complete destination, validate service-level
-/// settings, and atomically publish the returned bytes. Unsupported categories
-/// are rejected rather than silently ignored.
-pub fn prepare_resolved_container_snapshot(
-    current: &[u8],
-    resolved: &crate::backup_comparison::SecretSnapshot,
-) -> Result<Zeroizing<Vec<u8>>, String> {
-    prepare_resolved_container_snapshot_inner(current, resolved, None)
-}
-
-fn prepare_resolved_container_snapshot_inner(
-    current: &[u8],
-    resolved: &crate::backup_comparison::SecretSnapshot,
-    baseline: Option<&crate::backup_comparison::SecretSnapshot>,
-) -> Result<Zeroizing<Vec<u8>>, String> {
-    use crate::backup_comparison::{encode_resolved_bookmarks, encode_resolved_custom_commands, encode_resolved_host_keys, encode_resolved_monitor, encode_resolved_preferences, encode_resolved_transfer_presets, encode_resolved_workspaces, validate_resolved_material_references, validate_resolved_preset_order};
-    const SUPPORTED: &[&str] = crate::portable_backup_document::CATEGORIES;
-    let categories = resolved.categories();
-    if categories.keys().any(|name| !SUPPORTED.contains(&name.as_str())) {
-        return Err("A resolved backup category is not supported by container preparation yet.".into());
-    }
-    for name in ["sessions", "ssh_keys", "public_keys", "tls_material"] {
-        if !categories.contains_key(name) { return Err("Complete resolved sessions and material categories are required.".into()); }
-    }
-    validate_resolved_preset_order(categories)?;
-    if let Some(baseline) = baseline {
-        crate::backup_comparison::validate_resolved_with_current(resolved, baseline)?;
-    } else {
-        validate_resolved_material_references(categories)?;
-    }
-    let hostkeys = encode_resolved_host_keys(resolved)?;
-    let presets = encode_resolved_transfer_presets(resolved)?;
-    let preferences = encode_resolved_preferences(resolved)?;
-    let workspaces = encode_resolved_workspaces(resolved)?;
-    let bookmarks = encode_resolved_bookmarks(resolved)?;
-    let commands = encode_resolved_custom_commands(resolved)?;
-    let monitor = encode_resolved_monitor(resolved)?;
-    let accounts = crate::backup_comparison::encode_resolved_legacy_accounts(resolved)?;
-    let explorer = crate::backup_comparison::encode_resolved_explorer_commands(resolved)?;
-    let mut document = Document::decode(current)?;
-    let ini = match baseline {
-        Some(baseline) => crate::portable_session_validation::encode_resolved_sessions_with_current(resolved, baseline, &document.session_key()?)?,
-        None => crate::portable_session_validation::encode_resolved_sessions(resolved, &document.session_key()?)?,
-    };
-    document.sessions_ini.zeroize();
-    document.sessions_ini = ini.to_string();
-    document.keys.clear();
-    for (id, value) in &categories["ssh_keys"] {
-        let field = |name: &str| value.get(name).and_then(serde_json::Value::as_str).ok_or("Invalid resolved SSH key");
-        document.keys.push(KeyRecord { id: id.clone(), private_b64: field("private_b64")?.to_owned(), label: field("label")?.to_owned(), public_key: field("public_key")?.to_owned() });
-    }
-    document.public_keys.clear();
-    for (id, value) in &categories["public_keys"] {
-        document.public_keys.push(PublicKeyRecord { id: id.clone(), public_key: value.as_str().ok_or("Invalid resolved public key")?.to_owned() });
-    }
-    document.tls.clear();
-    for (id, value) in &categories["tls_material"] {
-        document.tls.push(TlsRecord { id: id.clone(), data_b64: value.as_str().ok_or("Invalid resolved TLS material")?.to_owned() });
-    }
-    for (domain, value) in [("ssh-host-keys", hostkeys.as_ref().map(|v| v.as_bytes())), ("transfer-presets", presets.as_ref().map(|v| v.as_bytes())), ("preferences", preferences.as_ref().map(|v| v.as_slice())), ("workspaces", workspaces.as_ref().map(|v| v.as_slice())), ("bookmarks", bookmarks.as_ref().map(|v| v.as_slice())), ("custom-commands", commands.as_ref().map(|v| v.as_slice())), ("monitor", monitor.as_ref().map(|v| v.as_slice())), ("accounts", accounts.as_ref().map(|v| v.as_bytes())), ("explorer-commands", explorer.as_ref().map(|v| v.as_slice()))] {
-        if let Some(value) = value {
-            if let Some(mut old) = document.protected.insert(domain.into(), BASE64.encode(value)) { old.zeroize(); }
+        for record in &self.public_keys {
+            snapshot.insert_material("public_keys", &record.id, serde_json::Value::String(record.public_key.clone()))?;
         }
-    }
-    document.encoded()
-}
-
-/// Parsed settings used to validate a portable container backup before publication.
-pub struct ContainerBackupPreview {
-    pub preferences: sshboss_types::UserPreferences,
-    pub monitor: Option<sshboss_types::MonitorSettingsDocument>,
-}
-
-/// Validates the complete credential schema, references, and persistent settings.
-/// Device-local state is never accepted from a portable backup.
-pub fn validate_container_snapshot(bytes: &[u8]) -> Result<ContainerBackupPreview, String> {
-    let document = Document::decode(bytes)?;
-    let mut preferences = sshboss_types::UserPreferences::default();
-    let mut monitor = None;
-    for (domain, encoded) in &document.protected {
-        if domain == "auto-reconnect" || valid_sync_domain(domain) || valid_s3_resume_domain(domain) || valid_s3_cleanup_domain(domain) {
-            return Err("Portable backup contains device-local operational state".into());
+        for record in &self.tls {
+            snapshot.insert_material("tls_material", &record.id, serde_json::Value::String(record.data_b64.clone()))?;
         }
-        let bytes = Zeroizing::new(BASE64.decode(encoded).map_err(|_| "Invalid backup settings encoding")?);
-        match domain.as_str() {
-            "preferences" => {
-                preferences = serde_json::from_slice(&bytes).map_err(|e| format!("Invalid backup preferences: {e}"))?;
-                crate::config_stores::sanitize_custom_install_scripts_map(&preferences.custom_install_scripts)?;
-            }
-            "monitor" => monitor = Some(serde_json::from_slice(&bytes).map_err(|e| format!("Invalid backup monitor settings: {e}"))?),
-            "ssh-host-keys" => crate::hostkeys::HostKeyCache::validate(std::str::from_utf8(&bytes).map_err(|e| e.to_string())?)?,
-            "transfer-presets" => { crate::presets::TransferPresetStore::parse_ini(std::str::from_utf8(&bytes).map_err(|e| e.to_string())?, "backup presets")?; },
-            "workspaces" => {
-                let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| format!("Invalid backup workspaces: {e}"))?;
-                if value.is_array() {
-                    let entries: Vec<sshboss_types::WorkspaceSnapshot> = serde_json::from_value(value).map_err(|e| format!("Invalid backup workspaces: {e}"))?;
-                    let mut names = BTreeSet::new();
-                    if entries.iter().any(|entry| !names.insert(&entry.name)) { return Err("Duplicate backup workspace name".into()); }
-                } else if !value.get("workspaces").is_some_and(serde_json::Value::is_object) { return Err("Invalid backup workspace structure".into()); }
-            }
-            "bookmarks" => {
-                let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| format!("Invalid backup bookmarks: {e}"))?;
-                if !["local", "remote"].iter().all(|key| value.get(*key).is_some_and(serde_json::Value::is_array)) || !value.get("both").is_none_or(serde_json::Value::is_array) { return Err("Invalid backup bookmark structure".into()); }
-            }
-            "explorer-commands" => {
-                let mut value = serde_json::from_slice(&bytes).map_err(|_| "Invalid backup explorer commands")?;
-                let mut snapshot = crate::backup_comparison::SecretSnapshot::from_categories(BTreeMap::new());
-                let result = crate::backup_comparison::add_explorer_commands(&mut snapshot, &value);
-                crate::backup_comparison::scrub_json(&mut value);
-                result?;
-            }
-            "accounts" => {
-                let text = std::str::from_utf8(&bytes).map_err(|_| "Invalid backup accounts")?;
-                let mut snapshot = crate::backup_comparison::SecretSnapshot::from_categories(BTreeMap::new());
-                crate::backup_comparison::add_legacy_accounts(&mut snapshot, text)?;
-            }
-            "custom-commands" => {
-                let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| format!("Invalid backup custom commands: {e}"))?;
-                if !value.is_array() && !value.get("commands").is_some_and(serde_json::Value::is_array) { return Err("Invalid backup custom command structure".into()); }
-            }
-            _ => return Err("Unsupported backup settings domain".into()),
+        crate::backup_comparison::add_settings(&mut snapshot, |domain| {
+            self.protected.get(domain).map(|value| BASE64.decode(value).map(Zeroizing::new)).transpose()
+                .map_err(|_| "Invalid protected container data".into())
+        })?;
+        Ok(snapshot)
+    }
+
+    /// Add one imported record; an ID already in use is never overwritten.
+    fn add_material(&mut self, material: &VaultMaterialImport<'_>) -> Result<(), String> {
+        let (id, count, size, limit) = match material {
+            VaultMaterialImport::Ssh { id, private, .. } => (*id, self.keys.len(), private.len(), MAX_KEY_BYTES),
+            VaultMaterialImport::Tls { id, data } => (*id, self.tls.len(), data.len(), MAX_TLS_BYTES),
+            VaultMaterialImport::PublicKey { id, public_key } => (*id, self.public_keys.len(), public_key.len(), MAX_METADATA_BYTES),
+        };
+        let taken = |existing: &str| existing.eq_ignore_ascii_case(id);
+        let duplicate = if matches!(material, VaultMaterialImport::Tls { .. }) {
+            self.tls.iter().any(|record| taken(&record.id))
+        } else {
+            self.keys.iter().any(|record| taken(&record.id)) || self.public_keys.iter().any(|record| taken(&record.id))
+        };
+        if !vault_keys::valid_id(id) || duplicate { return Err("Invalid or duplicate container material ID".into()); }
+        if count >= MAX_KEYS { return Err("Too many container materials".into()); }
+        if size == 0 || size > limit { return Err("Invalid container material size".into()); }
+        let id = id.to_ascii_lowercase();
+        match material {
+            VaultMaterialImport::Ssh { private, label, public_key, .. } => self.keys.push(KeyRecord { id, private_b64: BASE64.encode(private), label: (*label).to_owned(), public_key: (*public_key).to_owned() }),
+            VaultMaterialImport::Tls { data, .. } => self.tls.push(TlsRecord { id, data_b64: BASE64.encode(data) }),
+            VaultMaterialImport::PublicKey { public_key, .. } => self.public_keys.push(PublicKeyRecord { id, public_key: (*public_key).to_owned() }),
         }
+        Ok(())
     }
-    Ok(ContainerBackupPreview { preferences, monitor })
-}
 
-/// Convert validated container-backup sessions into the same logical category
-/// as legacy full backups. This is comparison only: referenced material and
-/// all other categories must also be validated before publication.
-pub fn normalized_backup_sessions(bytes: &[u8]) -> Result<crate::backup_comparison::SecretSnapshot, String> {
-    validate_container_snapshot(bytes)?;
-    let document = Document::decode(bytes)?;
-    let key = document.session_key()?;
-    crate::backup_comparison::normalized_session_ini(&document.sessions_ini, Some(&key))
-}
-
-/// Normalize sessions and managed key material from a validated container
-/// snapshot. The returned values are private and must never be exposed in a
-/// preview. Settings and reference-safe publication remain separate work.
-pub fn normalized_backup_materials(bytes: &[u8]) -> Result<crate::backup_comparison::SecretSnapshot, String> {
-    validate_container_snapshot(bytes)?;
-    let document = Document::decode(bytes)?;
-    let key = document.session_key()?;
-    let mut snapshot = crate::backup_comparison::normalized_session_ini(&document.sessions_ini, Some(&key))?;
-    for category in ["ssh_keys", "public_keys", "tls_material"] { snapshot.include_category(category); }
-    for record in &document.keys {
-        let mut value = serde_json::Map::new();
-        value.insert("private_b64".into(), serde_json::Value::String(record.private_b64.clone()));
-        value.insert("label".into(), serde_json::Value::String(record.label.clone()));
-        value.insert("public_key".into(), serde_json::Value::String(record.public_key.clone()));
-        snapshot.insert_material("ssh_keys", &record.id, serde_json::Value::Object(value))?;
-    }
-    for record in &document.public_keys {
-        snapshot.insert_material("public_keys", &record.id, serde_json::Value::String(record.public_key.clone()))?;
-    }
-    for record in &document.tls {
-        snapshot.insert_material("tls_material", &record.id, serde_json::Value::String(record.data_b64.clone()))?;
-    }
-    Ok(snapshot)
-}
-
-/// Normalize sessions, materials, preferences, host keys and presets using the
-/// same category identities as legacy full backups. Other domains are not yet
-/// normalized and this result cannot be used to publish a restore by itself.
-pub fn normalized_backup_settings(bytes: &[u8]) -> Result<crate::backup_comparison::SecretSnapshot, String> {
-    let preview = validate_container_snapshot(bytes)?;
-    let document = Document::decode(bytes)?;
-    let mut snapshot = normalized_backup_materials(bytes)?;
-    crate::backup_comparison::add_preferences(&mut snapshot, &preview.preferences)?;
-    if let Some(encoded) = document.protected.get("explorer-commands") {
-        let bytes = Zeroizing::new(BASE64.decode(encoded).map_err(|_| "Invalid backup explorer command encoding")?);
-        let mut value = serde_json::from_slice(&bytes).map_err(|_| "Invalid backup explorer commands")?;
-        let result = crate::backup_comparison::add_explorer_commands(&mut snapshot, &value);
-        crate::backup_comparison::scrub_json(&mut value);
-        result?;
-    }
-    if let Some(encoded) = document.protected.get("accounts") {
-        let bytes = Zeroizing::new(BASE64.decode(encoded).map_err(|_| "Invalid backup account encoding")?);
-        let text = std::str::from_utf8(&bytes).map_err(|_| "Invalid backup accounts")?;
-        crate::backup_comparison::add_legacy_accounts(&mut snapshot, text)?;
-    }
-    if let Some(monitor) = preview.monitor { crate::backup_comparison::add_monitor(&mut snapshot, monitor)?; }
-    let workspace_value = match document.protected.get("workspaces") {
-        Some(encoded) => {
-            let bytes = Zeroizing::new(BASE64.decode(encoded).map_err(|_| "Invalid backup workspace encoding")?);
-            serde_json::from_slice(&bytes).map_err(|_| "Invalid backup workspaces")?
+    /// Replace the portable contents with a fully resolved snapshot. The
+    /// session key and device-local state are kept, apart from reconnect
+    /// intentions for sessions that changed.
+    fn apply_resolved(&mut self, resolved: &SecretSnapshot, baseline: &SecretSnapshot) -> Result<(), String> {
+        let ini = crate::portable_session_validation::encode_resolved_sessions(resolved, baseline, &self.session_key()?)?;
+        let mut settings = crate::backup_comparison::encode_resolved_settings(resolved)?;
+        if let Some(encoded) = self.protected.get("auto-reconnect") {
+            let bytes = Zeroizing::new(BASE64.decode(encoded).map_err(|_| "Invalid reconnect state encoding")?);
+            if let Some(updated) = crate::backup_comparison::retain_unchanged_reconnects(&bytes, baseline, resolved)? {
+                settings.push(("auto-reconnect", updated));
+            }
         }
-        None => serde_json::json!({"workspaces": {}}),
-    };
-    crate::backup_comparison::add_workspaces(&mut snapshot, &workspace_value)?;
-    let bookmark_value = match document.protected.get("bookmarks") {
-        Some(encoded) => {
-            let bytes = Zeroizing::new(BASE64.decode(encoded).map_err(|_| "Invalid backup bookmark encoding")?);
-            serde_json::from_slice(&bytes).map_err(|_| "Invalid backup bookmarks")?
+        let categories = resolved.categories();
+        self.sessions_ini.zeroize();
+        self.sessions_ini.push_str(&ini);
+        self.keys.clear();
+        for (id, value) in &categories["ssh_keys"] {
+            let field = |name: &str| value.get(name).and_then(serde_json::Value::as_str).map(str::to_owned).ok_or("Invalid resolved SSH key");
+            self.keys.push(KeyRecord { id: id.clone(), private_b64: field("private_b64")?, label: field("label")?, public_key: field("public_key")? });
         }
-        None => serde_json::json!({"local": [], "remote": []}),
-    };
-    crate::backup_comparison::add_bookmarks(&mut snapshot, &bookmark_value)?;
-    if let Some(encoded) = document.protected.get("custom-commands") {
-        let bytes = Zeroizing::new(BASE64.decode(encoded).map_err(|_| "Invalid backup command encoding")?);
-        let value = serde_json::from_slice(&bytes).map_err(|_| "Invalid backup custom commands")?;
-        crate::backup_comparison::add_custom_commands(&mut snapshot, &value)?;
+        self.public_keys.clear();
+        for (id, value) in &categories["public_keys"] {
+            self.public_keys.push(PublicKeyRecord { id: id.clone(), public_key: value.as_str().ok_or("Invalid resolved public key")?.to_owned() });
+        }
+        self.tls.clear();
+        for (id, value) in &categories["tls_material"] {
+            self.tls.push(TlsRecord { id: id.clone(), data_b64: value.as_str().ok_or("Invalid resolved TLS material")?.to_owned() });
+        }
+        for (domain, value) in settings {
+            if let Some(mut old) = self.protected.insert(domain.into(), BASE64.encode(&*value)) { old.zeroize(); }
+        }
+        self.validate()
     }
-    if let Some(encoded) = document.protected.get("ssh-host-keys") {
-        let bytes = Zeroizing::new(BASE64.decode(encoded).map_err(|_| "Invalid backup host keys")?);
-        let text = std::str::from_utf8(&bytes).map_err(|_| "Invalid backup host key text")?;
-        crate::backup_comparison::add_host_keys(&mut snapshot, text)?;
-    }
-    if let Some(encoded) = document.protected.get("transfer-presets") {
-        let bytes = Zeroizing::new(BASE64.decode(encoded).map_err(|_| "Invalid backup transfer presets")?);
-        let text = std::str::from_utf8(&bytes).map_err(|_| "Invalid backup transfer preset text")?;
-        crate::backup_comparison::add_transfer_presets(&mut snapshot, text)?;
-    }
-    Ok(snapshot)
 }
 
-/// Container-backed session, secret material and protected-domain storage.
-/// Desktop services use this bridge for encrypted container-backed storage.
+/// The application vault: sessions, secret material and protected records in
+/// one encrypted container.
 pub struct ContainerSessionVault {
     root: std::path::PathBuf,
     path: std::path::PathBuf,
+    keystore: Option<std::sync::Arc<dyn sshboss_platform::android::KeystoreBridge>>,
     unlocked: std::sync::Mutex<Option<UnlockedCredentialContainer>>,
 }
 
 impl ContainerSessionVault {
-    pub fn new(root: &std::path::Path, unlocked: UnlockedCredentialContainer) -> Result<Self, String> {
-        let root = std::fs::canonicalize(root).map_err(|e| e.to_string())?;
-        let path = unlocked.file.path().to_path_buf();
-        Ok(Self { root, path, unlocked: std::sync::Mutex::new(Some(unlocked)) })
-    }
-
     /// Prepare a locked backend at a specified location; it does not create or
     /// overwrite a container until explicitly unlocked or set up.
     pub fn new_locked(root: &std::path::Path, path: &std::path::Path) -> Result<Self, String> {
@@ -759,30 +387,13 @@ impl ContainerSessionVault {
         let name = path.file_name().ok_or("Container requires a filename")?;
         let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
         let path = std::fs::canonicalize(parent).map_err(|e| e.to_string())?.join(name);
-        Ok(Self { root, path, unlocked: std::sync::Mutex::new(None) })
+        Ok(Self { root, path, keystore: None, unlocked: std::sync::Mutex::new(None) })
     }
 
-    /// Atomically update sessions and newly imported key materials under the
-    /// same mutex used by the SessionStore adapter.
-    pub fn save_sessions_with_materials(&self, sessions: &SessionStore, keys: &[NewSshKey<'_>], tls: &[NewTlsMaterial<'_>], public_keys: &[NewPublicKey<'_>]) -> Result<(), String> {
-        let mut guard = self.unlocked.lock().map_err(|_| "Container session is unavailable")?;
-        let session = guard.as_mut().ok_or("Vault is locked")?;
-        session.save_sessions_with_materials(sessions, keys, tls, public_keys)
-    }
-
-    pub fn read_ssh_key(&self, id: &str) -> Result<Zeroizing<Vec<u8>>, String> {
-        let guard = self.unlocked.lock().map_err(|_| "Container session is unavailable")?;
-        guard.as_ref().ok_or("Vault is locked")?.read_ssh_key(id)
-    }
-
-    pub fn read_tls_material(&self, id: &str) -> Result<Zeroizing<Vec<u8>>, String> {
-        let guard = self.unlocked.lock().map_err(|_| "Container session is unavailable")?;
-        guard.as_ref().ok_or("Vault is locked")?.read_tls_material(id)
-    }
-
-    pub fn read_public_key(&self, id: &str) -> Result<String, String> {
-        let guard = self.unlocked.lock().map_err(|_| "Container session is unavailable")?;
-        guard.as_ref().ok_or("Vault is locked")?.read_public_key(id)
+    /// Bind the container to this device's hardware keystore, if it has one.
+    pub fn bound_to(mut self, keystore: Option<std::sync::Arc<dyn sshboss_platform::android::KeystoreBridge>>) -> Self {
+        self.keystore = keystore;
+        self
     }
 
     /// Drop the derived encryption key and release the file lock.
@@ -800,52 +411,9 @@ impl ContainerSessionVault {
         Ok(())
     }
 
-    fn check_protected_path(&self, path: &std::path::Path, domain: &str) -> Result<(), sshboss_platform::PlatformError> {
-        if valid_s3_cleanup_domain(domain) {
-            let id = domain.strip_prefix("s3-cleanup:").expect("validated domain");
-            if path.file_name().and_then(|name| name.to_str()) != Some(format!("upload-{id}.lock").as_str()) {
-                return Err(Self::error("S3 cleanup lock name does not match its domain"));
-            }
-            let dir = path.parent().ok_or_else(|| Self::error("Invalid S3 cleanup path"))?;
-            if dir.file_name() != Some(std::ffi::OsStr::new("s3-conditional-cleanup")) {
-                return Err(Self::error("Invalid S3 cleanup directory"));
-            }
-            return self.check_root(dir.parent().ok_or_else(|| Self::error("Invalid S3 cleanup root"))?);
-        }
-        if valid_s3_resume_domain(domain) {
-            let hash = domain.strip_prefix("s3-resume:").expect("validated domain");
-            if path.file_name().and_then(|name| name.to_str()) != Some(format!("s3-resume-{hash}.record").as_str()) {
-                return Err(Self::error("S3 checkpoint name does not match its domain"));
-            }
-            return self.check_root(path.parent().ok_or_else(|| Self::error("Invalid S3 checkpoint root"))?);
-        }
-        if valid_sync_domain(domain) {
-            let hash = domain.strip_prefix("sync:").expect("validated domain");
-            if path.file_name().and_then(|name| name.to_str()) != Some(format!("{hash}.state").as_str()) {
-                return Err(Self::error("Synchronization state name does not match its domain"));
-            }
-            let sync_dir = path.parent().ok_or_else(|| Self::error("Invalid synchronization state path"))?;
-            if sync_dir.file_name() != Some(std::ffi::OsStr::new("sync")) {
-                return Err(Self::error("Invalid synchronization state directory"));
-            }
-            return self.check_root(sync_dir.parent().ok_or_else(|| Self::error("Invalid synchronization state root"))?);
-        }
-        let expected = match domain {
-            "workspaces" => "workspaces.json",
-            "ssh-host-keys" => "sshhostkeys",
-            "auto-reconnect" => "auto-reconnect.json",
-            "preferences" => "preferences.json",
-            "bookmarks" => "bookmarks.json",
-            "transfer-presets" => "transfer-presets.ini",
-            "monitor" => "monitor.json",
-            "custom-commands" => "custom-commands.json",
-            _ => return Err(Self::error("Unsupported container protected-file domain")),
-        };
-        if path.file_name() != Some(std::ffi::OsStr::new(expected)) {
-            return Err(Self::error("Protected-file name does not match its domain"));
-        }
-        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
-        self.check_root(parent)
+    fn check_domain(&self, root: &std::path::Path, domain: &str) -> Result<(), sshboss_platform::PlatformError> {
+        self.check_root(root)?;
+        if valid_domain(domain) { Ok(()) } else { Err(Self::error("Unknown protected container domain")) }
     }
 
     fn error(message: impl ToString) -> sshboss_platform::PlatformError {
@@ -854,72 +422,43 @@ impl ContainerSessionVault {
 }
 
 impl sshboss_platform::SecretVault for ContainerSessionVault {
-    fn protects_session_store(&self) -> bool { true }
-    fn supports_session_material_transactions(&self) -> bool { true }
-    fn supports_legacy_full_backup(&self) -> bool { false }
-
-    fn write_session_ini_with_materials(&self, config_dir: &std::path::Path, text: &str, materials: &[sshboss_platform::VaultMaterialImport<'_>], protected: &[sshboss_platform::VaultProtectedChange<'_>]) -> Result<bool, sshboss_platform::PlatformError> {
+    fn write_session_ini_with_materials(&self, config_dir: &std::path::Path, text: &str, materials: &[VaultMaterialImport<'_>], protected: &[sshboss_platform::VaultProtectedChange<'_>]) -> Result<(), sshboss_platform::PlatformError> {
         self.check_root(config_dir)?;
         let mut guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
         let session = guard.as_mut().ok_or_else(|| Self::error("Vault is locked"))?;
         let document = session.read().map_err(Self::error)?;
         let sessions = SessionStore::parse_ini(text, Some(&document.session_key().map_err(Self::error)?)).map_err(Self::error)?;
-        let mut keys = Vec::new();
-        let mut tls = Vec::new();
-        let mut public = Vec::new();
-        for material in materials {
-            match material {
-                sshboss_platform::VaultMaterialImport::Ssh { id, private, label, public_key } => keys.push(NewSshKey { id, private, label, public_key }),
-                sshboss_platform::VaultMaterialImport::Tls { id, data } => tls.push(NewTlsMaterial { id, data }),
-                sshboss_platform::VaultMaterialImport::PublicKey { id, public_key } => public.push(NewPublicKey { id, public_key }),
-            }
-        }
-        session.save_transaction(&sessions, &keys, &tls, &public, protected).map_err(Self::error)?;
-        Ok(true)
+        session.save_transaction(&sessions, materials, protected).map_err(Self::error)
     }
 
-    fn load_master_key(&self, config_dir: &std::path::Path) -> Result<Option<Zeroizing<[u8; 32]>>, sshboss_platform::PlatformError> {
+    fn master_key(&self, config_dir: &std::path::Path) -> Result<Zeroizing<[u8; 32]>, sshboss_platform::PlatformError> {
         self.check_root(config_dir)?;
         let guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
         let session = guard.as_ref().ok_or_else(|| Self::error("Vault is locked"))?;
         let document = session.read().map_err(Self::error)?;
-        Ok(Some(document.master_bytes().map_err(Self::error)?))
+        document.master_bytes().map_err(Self::error)
     }
 
-    fn load_or_create_master_key(&self, config_dir: &std::path::Path) -> Result<Zeroizing<[u8; 32]>, sshboss_platform::PlatformError> {
-        self.load_master_key(config_dir)?.ok_or_else(|| Self::error("Vault is locked"))
+    fn seal_local_blob(&self, plaintext: &[u8]) -> Result<Vec<u8>, sshboss_platform::PlatformError> {
+        sshboss_platform::local_blob::seal(plaintext, &*self.master_key(&self.root)?)
     }
 
-    fn seal_session_store(&self, plaintext: &[u8]) -> Result<Vec<u8>, sshboss_platform::PlatformError> {
-        let master = self.load_or_create_master_key(&self.root)?;
-        sshboss_platform::password_vault::seal_blob_with_master_key(plaintext, &master)
+    fn open_local_blob(&self, encrypted: &[u8]) -> Result<Zeroizing<Vec<u8>>, sshboss_platform::PlatformError> {
+        sshboss_platform::local_blob::open(encrypted, &*self.master_key(&self.root)?)
     }
 
-    fn open_session_store(&self, encrypted: &[u8]) -> Result<Zeroizing<Vec<u8>>, sshboss_platform::PlatformError> {
-        let master = self.load_or_create_master_key(&self.root)?;
-        sshboss_platform::password_vault::open_blob_with_master_key(encrypted, &master)
-    }
-
-    fn list_vault_ssh_keys(&self, config_dir: &std::path::Path) -> Result<Option<Vec<sshboss_platform::VaultSshKeyInfo>>, sshboss_platform::PlatformError> {
+    fn list_ssh_keys(&self, config_dir: &std::path::Path) -> Result<Vec<sshboss_platform::VaultSshKeyInfo>, sshboss_platform::PlatformError> {
         self.check_root(config_dir)?;
         let guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
         let session = guard.as_ref().ok_or_else(|| Self::error("Vault is locked"))?;
         let document = session.read().map_err(Self::error)?;
-        Ok(Some(document.keys.iter().map(|key| sshboss_platform::VaultSshKeyInfo {
+        Ok(document.keys.iter().map(|key| sshboss_platform::VaultSshKeyInfo {
             id: key.id.clone(),
             label: if key.label.is_empty() { format!("SSH key {}", &key.id[..8]) } else { key.label.clone() },
-        }).collect()))
+        }).collect())
     }
 
-    fn list_vault_public_keys(&self, config_dir: &std::path::Path) -> Result<Option<Vec<String>>, sshboss_platform::PlatformError> {
-        self.check_root(config_dir)?;
-        let guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
-        let session = guard.as_ref().ok_or_else(|| Self::error("Vault is locked"))?;
-        let document = session.read().map_err(Self::error)?;
-        Ok(Some(document.public_keys.iter().map(|record| record.id.clone()).collect()))
-    }
-
-    fn import_vault_ssh_key(&self, config_dir: &std::path::Path, id: &str, private: &[u8], label: &str, public: &str) -> Result<Option<sshboss_platform::VaultSshKeyImport>, sshboss_platform::PlatformError> {
+    fn import_ssh_key(&self, config_dir: &std::path::Path, id: &str, private: &[u8], label: &str, public: &str) -> Result<sshboss_platform::VaultSshKeyImport, sshboss_platform::PlatformError> {
         self.check_root(config_dir)?;
         if !vault_keys::valid_id(id) || private.is_empty() || private.len() > MAX_KEY_BYTES || label.len() > 512 || public.len() > MAX_METADATA_BYTES {
             return Err(Self::error("Invalid SSH key or metadata"));
@@ -937,7 +476,7 @@ impl sshboss_platform::SecretVault for ContainerSessionVault {
                 let existing_id = record.id.clone();
                 let existing_label = if record.label.is_empty() { format!("SSH key {}", &existing_id[..8]) } else { record.label.clone() };
                 if changed { session.write(&document).map_err(Self::error)?; }
-                return Ok(Some(sshboss_platform::VaultSshKeyImport { id: existing_id, label: existing_label, deduplicated: true }));
+                return Ok(sshboss_platform::VaultSshKeyImport { id: existing_id, label: existing_label, deduplicated: true });
             }
         }
         if document.keys.len() >= MAX_KEYS || document.keys.iter().any(|record| record.id.eq_ignore_ascii_case(id)) || document.public_keys.iter().any(|record| record.id.eq_ignore_ascii_case(id)) {
@@ -946,24 +485,24 @@ impl sshboss_platform::SecretVault for ContainerSessionVault {
         let label = if label.is_empty() { format!("SSH key {}", &id[..8]) } else { label.to_owned() };
         document.keys.push(KeyRecord { id: id.to_ascii_lowercase(), private_b64: BASE64.encode(private), label: label.clone(), public_key: public.to_owned() });
         session.write(&document).map_err(Self::error)?;
-        Ok(Some(sshboss_platform::VaultSshKeyImport { id: id.to_ascii_lowercase(), label, deduplicated: false }))
+        Ok(sshboss_platform::VaultSshKeyImport { id: id.to_ascii_lowercase(), label, deduplicated: false })
     }
 
-    fn delete_vault_ssh_key(&self, config_dir: &std::path::Path, id: &str) -> Result<Option<bool>, sshboss_platform::PlatformError> {
+    fn delete_ssh_key(&self, config_dir: &std::path::Path, id: &str) -> Result<bool, sshboss_platform::PlatformError> {
         self.check_root(config_dir)?;
         if !vault_keys::valid_id(id) { return Err(Self::error("Invalid SSH key ID")); }
         let mut guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
         let session = guard.as_mut().ok_or_else(|| Self::error("Vault is locked"))?;
         let mut document = session.read().map_err(Self::error)?;
-        let Some(index) = document.keys.iter().position(|key| key.id.eq_ignore_ascii_case(id)) else { return Ok(Some(false)); };
+        let Some(index) = document.keys.iter().position(|key| key.id.eq_ignore_ascii_case(id)) else { return Ok(false); };
         document.keys.remove(index);
         // Validation refuses deletion if any saved private or public reference
         // would become dangling, before publishing the modified container.
         session.write(&document).map_err(Self::error)?;
-        Ok(Some(true))
+        Ok(true)
     }
 
-    fn read_vault_material(&self, config_dir: &std::path::Path, kind: sshboss_platform::VaultMaterialKind, id: &str) -> Result<sshboss_platform::VaultMaterialRead, sshboss_platform::PlatformError> {
+    fn read_material(&self, config_dir: &std::path::Path, kind: sshboss_platform::VaultMaterialKind, id: &str) -> Result<Option<Zeroizing<Vec<u8>>>, sshboss_platform::PlatformError> {
         self.check_root(config_dir)?;
         if !vault_keys::valid_id(id) { return Err(Self::error("Invalid vault material ID")); }
         let guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
@@ -981,36 +520,29 @@ impl sshboss_platform::SecretVault for ContainerSessionVault {
                 .map(|key| key.public_key.as_bytes().to_vec())
                 .or_else(|| document.public_keys.iter().find(|key| key.id.eq_ignore_ascii_case(id)).map(|key| key.public_key.as_bytes().to_vec())),
         };
-        Ok(match result {
-            Some(bytes) => sshboss_platform::VaultMaterialRead::Plaintext(Zeroizing::new(bytes)),
-            None => sshboss_platform::VaultMaterialRead::Missing,
-        })
+        Ok(result.map(Zeroizing::new))
     }
 
-    fn read_protected_file(&self, path: &std::path::Path, domain: &str) -> Result<sshboss_platform::ProtectedFileRead, sshboss_platform::PlatformError> {
-        self.check_protected_path(path, domain)?;
+    fn read_protected(&self, root: &std::path::Path, domain: &str) -> Result<Option<Zeroizing<Vec<u8>>>, sshboss_platform::PlatformError> {
+        self.check_domain(root, domain)?;
         let guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
         let session = guard.as_ref().ok_or_else(|| Self::error("Vault is locked"))?;
         let document = session.read().map_err(Self::error)?;
-        match document.protected.get(domain) {
-            Some(value) => Ok(sshboss_platform::ProtectedFileRead::Plaintext(Zeroizing::new(BASE64.decode(value).map_err(Self::error)?))),
-            None => Ok(sshboss_platform::ProtectedFileRead::Missing),
-        }
+        document.protected.get(domain).map(|value| BASE64.decode(value).map(Zeroizing::new).map_err(Self::error)).transpose()
     }
 
-    fn write_protected_file(&self, path: &std::path::Path, domain: &str, value: &[u8]) -> Result<bool, sshboss_platform::PlatformError> {
-        self.check_protected_path(path, domain)?;
+    fn write_protected(&self, root: &std::path::Path, domain: &str, value: &[u8]) -> Result<(), sshboss_platform::PlatformError> {
+        self.check_domain(root, domain)?;
         if value.len() > MAX_PROTECTED_BYTES { return Err(Self::error("Protected container data is too large")); }
         let mut guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
         let session = guard.as_mut().ok_or_else(|| Self::error("Vault is locked"))?;
         let mut document = session.read().map_err(Self::error)?;
         if let Some(mut previous) = document.protected.insert(domain.to_string(), BASE64.encode(value)) { previous.zeroize(); }
-        session.write(&document).map_err(Self::error)?;
-        Ok(true)
+        session.write(&document).map_err(Self::error)
     }
 
-    fn remove_protected_file(&self, path: &std::path::Path, domain: &str) -> Result<bool, sshboss_platform::PlatformError> {
-        self.check_protected_path(path, domain)?;
+    fn remove_protected(&self, root: &std::path::Path, domain: &str) -> Result<(), sshboss_platform::PlatformError> {
+        self.check_domain(root, domain)?;
         let mut guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
         let session = guard.as_mut().ok_or_else(|| Self::error("Vault is locked"))?;
         let mut document = session.read().map_err(Self::error)?;
@@ -1018,26 +550,26 @@ impl sshboss_platform::SecretVault for ContainerSessionVault {
             value.zeroize();
             session.write(&document).map_err(Self::error)?;
         }
-        Ok(true)
+        Ok(())
     }
 
-    fn list_protected_domains(&self, root: &std::path::Path, prefix: &str) -> Result<Option<Vec<String>>, sshboss_platform::PlatformError> {
+    fn list_protected_domains(&self, root: &std::path::Path, prefix: &str) -> Result<Vec<String>, sshboss_platform::PlatformError> {
         self.check_root(root)?;
         if prefix != "s3-cleanup:" { return Err(Self::error("Unsupported protected domain listing")); }
         let guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
         let session = guard.as_ref().ok_or_else(|| Self::error("Vault is locked"))?;
         let document = session.read().map_err(Self::error)?;
-        Ok(Some(document.protected.keys().filter(|key| valid_s3_cleanup_domain(key)).cloned().collect()))
+        Ok(document.protected.keys().filter(|key| valid_s3_cleanup_domain(key)).cloned().collect())
     }
 
-    fn container_cleanup_catalog(&self, root: &std::path::Path) -> Result<Option<Vec<sshboss_platform::ContainerCleanupEntry>>, sshboss_platform::PlatformError> {
+    fn cleanup_catalog(&self, root: &std::path::Path) -> Result<Vec<sshboss_platform::ContainerCleanupEntry>, sshboss_platform::PlatformError> {
         self.check_root(root)?;
         let guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
         let document = guard.as_ref().ok_or_else(|| Self::error("Vault is locked"))?.read().map_err(Self::error)?;
-        Ok(Some(document.cleanup_catalog().map_err(Self::error)?))
+        document.cleanup_catalog().map_err(Self::error)
     }
 
-    fn container_cleanup(&self, root: &std::path::Path, ids: &[String]) -> Result<Option<Vec<sshboss_platform::ContainerCleanupEntry>>, sshboss_platform::PlatformError> {
+    fn cleanup(&self, root: &std::path::Path, ids: &[String]) -> Result<Vec<sshboss_platform::ContainerCleanupEntry>, sshboss_platform::PlatformError> {
         self.check_root(root)?;
         let mut guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
         let session = guard.as_mut().ok_or_else(|| Self::error("Vault is locked"))?;
@@ -1061,63 +593,39 @@ impl sshboss_platform::SecretVault for ContainerSessionVault {
             }
         }
         if removed.iter().any(|entry| entry.exists) { session.write(&document).map_err(Self::error)?; }
-        Ok(Some(removed))
+        Ok(removed)
     }
 
-    fn export_container_snapshot(&self, root: &std::path::Path) -> Result<Option<Zeroizing<Vec<u8>>>, sshboss_platform::PlatformError> {
+    fn export_snapshot(&self, root: &std::path::Path) -> Result<Zeroizing<Vec<u8>>, sshboss_platform::PlatformError> {
         self.check_root(root)?;
         let guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
-        let mut document = guard.as_ref().ok_or_else(|| Self::error("Vault is locked"))?.read().map_err(Self::error)?;
-        document.strip_device_state();
-        document.strip_remote_local_folders().map_err(Self::error)?;
-        let bytes = document.encoded().map_err(Self::error)?;
-        validate_container_snapshot(&bytes).map_err(Self::error)?;
-        Ok(Some(bytes))
+        let document = guard.as_ref().ok_or_else(|| Self::error("Vault is locked"))?.read().map_err(Self::error)?;
+        document.encoded().map_err(Self::error)
     }
 
-    fn publish_portable_restore(&self, root: &std::path::Path, incoming: &[u8], revision: &str, choices: &[u8]) -> Result<bool, sshboss_platform::PlatformError> {
+    fn publish_portable_restore(&self, root: &std::path::Path, incoming: &[u8], revision: &str, choices: &[u8]) -> Result<(), sshboss_platform::PlatformError> {
         self.check_root(root)?;
         if choices.len() > 1024 * 1024 { return Err(Self::error("Backup choices are too large")); }
         let incoming = crate::portable_backup_document::decode(incoming).map_err(Self::error)?;
         let choices: BTreeMap<String, crate::backup_comparison::CategoryChoice> = serde_json::from_slice(choices).map_err(|_| Self::error("Invalid backup choices"))?;
         let mut guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
         let session = guard.as_mut().ok_or_else(|| Self::error("Vault is locked"))?;
-        let current = session.read().map_err(Self::error)?;
-        let master = current.session_key().map_err(Self::error)?;
-        let raw = current.encoded().map_err(Self::error)?;
-        let mut portable = Document::decode(&raw).map_err(Self::error)?;
-        portable.strip_device_state();
-        portable.strip_remote_local_folders().map_err(Self::error)?;
-        let portable = portable.encoded().map_err(Self::error)?;
-        let baseline = normalized_backup_settings(&portable).map_err(Self::error)?;
+        let mut document = session.read().map_err(Self::error)?;
+        let master = document.session_key().map_err(Self::error)?;
+        let baseline = document.normalized_backup().map_err(Self::error)?;
         let resolved = crate::backup_comparison::resolve_reviewed(&baseline, &incoming, &master, revision, &choices).map_err(Self::error)?;
-        let prepared = prepare_resolved_container_snapshot_inner(&raw, &resolved, Some(&baseline)).map_err(Self::error)?;
-        let mut prepared = Document::decode(&prepared).map_err(Self::error)?;
-        // Never allow a previously approved reconnect intention to silently
-        // connect a replaced or deleted session. Keep unrelated intentions.
-        let old = baseline.categories().get("sessions").ok_or_else(|| Self::error("Missing current sessions"))?;
-        let new = resolved.categories().get("sessions").ok_or_else(|| Self::error("Missing resolved sessions"))?;
-        let changed: BTreeSet<String> = old.iter().filter_map(|(id, value)| (new.get(id) != Some(value)).then_some(id.clone())).collect();
-        if !changed.is_empty() {
-            if let Some(encoded) = prepared.protected.get("auto-reconnect") {
-                let bytes = Zeroizing::new(BASE64.decode(encoded).map_err(|_| Self::error("Invalid reconnect state encoding"))?);
-                let mut intentions: BTreeMap<String, serde_json::Value> = serde_json::from_slice(&bytes).map_err(|_| Self::error("Invalid reconnect state"))?;
-                intentions.retain(|name, _| !changed.contains(&name.to_ascii_lowercase()));
-                let updated = Zeroizing::new(serde_json::to_vec(&intentions).map_err(|_| Self::error("Invalid reconnect state"))?);
-                if let Some(mut old) = prepared.protected.insert("auto-reconnect".into(), BASE64.encode(&*updated)) { old.zeroize(); }
-            }
-        }
-        if let Err(error) = session.write(&prepared) {
+        document.apply_resolved(&resolved, &baseline).map_err(Self::error)?;
+        if let Err(error) = session.write(&document) {
             // A failed durability barrier can follow publication. Drop the
             // derived key and force the caller to unlock and inspect the
             // actual container before attempting any further operations.
             *guard = None;
             return Err(Self::error(format!("{error}. The vault was locked; unlock and inspect it before retrying")));
         }
-        Ok(true)
+        Ok(())
     }
 
-    fn validate_container_export_destination(&self, path: &std::path::Path) -> Result<(), sshboss_platform::PlatformError> {
+    fn validate_export_destination(&self, path: &std::path::Path) -> Result<(), sshboss_platform::PlatformError> {
         // Compare canonical existing paths: the live container and its stable
         // lock always exist while unlocked, including through parent symlinks.
         if let Ok(target) = std::fs::canonicalize(path) {
@@ -1131,35 +639,34 @@ impl sshboss_platform::SecretVault for ContainerSessionVault {
         Ok(())
     }
 
-    fn read_session_ini(&self, config_dir: &std::path::Path) -> Result<sshboss_platform::SessionIniRead, sshboss_platform::PlatformError> {
+    fn read_session_ini(&self, config_dir: &std::path::Path) -> Result<Zeroizing<String>, sshboss_platform::PlatformError> {
         self.check_root(config_dir)?;
         let guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
         let session = guard.as_ref().ok_or_else(|| Self::error("Vault is locked"))?;
         let document = session.read().map_err(Self::error)?;
-        Ok(sshboss_platform::SessionIniRead::Plaintext(Zeroizing::new(document.sessions_ini.clone())))
+        Ok(Zeroizing::new(document.sessions_ini.clone()))
     }
 
-    fn write_session_ini(&self, config_dir: &std::path::Path, text: &str) -> Result<bool, sshboss_platform::PlatformError> {
+    fn write_session_ini(&self, config_dir: &std::path::Path, text: &str) -> Result<(), sshboss_platform::PlatformError> {
         self.check_root(config_dir)?;
         let mut guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
         let session = guard.as_mut().ok_or_else(|| Self::error("Vault is locked"))?;
         let mut document = session.read().map_err(Self::error)?;
         document.sessions_ini.zeroize();
         document.sessions_ini.push_str(text);
-        session.write(&document).map_err(Self::error)?;
-        Ok(true)
+        session.write(&document).map_err(Self::error)
     }
 }
 
 impl sshboss_platform::ServiceSecretVault for ContainerSessionVault {
-    fn inspect_container_stages(&self, config_dir: &std::path::Path) -> Result<Vec<sshboss_platform::container_file::ContainerStageCandidate>, sshboss_platform::PlatformError> {
+    fn inspect_stages(&self, config_dir: &std::path::Path) -> Result<Vec<sshboss_platform::container_file::ContainerStageCandidate>, sshboss_platform::PlatformError> {
         self.check_root(config_dir)?;
         let guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
         let session = guard.as_ref().ok_or_else(|| Self::error("Unlock the vault before inspecting recovery stages"))?;
         session.file.inspect_recovery_stages()
     }
 
-    fn remove_container_duplicate_stage(&self, config_dir: &std::path::Path, name: &str) -> Result<(), sshboss_platform::PlatformError> {
+    fn remove_duplicate_stage(&self, config_dir: &std::path::Path, name: &str) -> Result<(), sshboss_platform::PlatformError> {
         self.check_root(config_dir)?;
         let guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
         let session = guard.as_ref().ok_or_else(|| Self::error("Unlock the vault before removing a duplicate stage"))?;
@@ -1178,7 +685,7 @@ impl sshboss_platform::ServiceSecretVault for ContainerSessionVault {
         }
     }
 
-    fn unlock_or_setup(&self, config_dir: &std::path::Path, password: &str, _legacy: &dyn sshboss_platform::SecretVault) -> Result<(), sshboss_platform::PlatformError> {
+    fn unlock_or_setup(&self, config_dir: &std::path::Path, password: &str) -> Result<(), sshboss_platform::PlatformError> {
         self.check_root(config_dir)?;
         let mut guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
         if let Some(session) = guard.as_ref() {
@@ -1187,14 +694,19 @@ impl sshboss_platform::ServiceSecretVault for ContainerSessionVault {
             return Ok(());
         }
         // Acquire the stable lock before deciding whether setup is required.
-        let file = CredentialContainer::acquire(&self.path).map_err(Self::error)?;
+        let file = ContainerFile::try_acquire(&self.path)?.bound_to(self.keystore.clone());
         match std::fs::symlink_metadata(&self.path) {
             Ok(meta) if meta.file_type().is_file() => {},
             Ok(_) => return Err(Self::error("Container path is not an ordinary file")),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => file.create(password).map_err(Self::error)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let document = Document::fresh().and_then(|document| document.encoded()).map_err(Self::error)?;
+                file.create(password, &document)?;
+            }
             Err(e) => return Err(e.into()),
         }
-        *guard = Some(file.unlock(password).map_err(Self::error)?);
+        let (file, plaintext) = file.unlock(password)?;
+        Document::decode(&plaintext).map_err(Self::error)?;
+        *guard = Some(UnlockedCredentialContainer { file });
         Ok(())
     }
 
@@ -1224,83 +736,83 @@ impl sshboss_platform::ServiceSecretVault for ContainerSessionVault {
 mod tests {
     use super::*;
     use crate::session_store::StoredSite;
+    use sshboss_platform::{SecretVault, ServiceSecretVault, VaultMaterialKind};
     use sshboss_types::ProtocolScheme;
+
+    /// Unlock `vault.dat` in `dir`, setting it up when absent.
+    fn open(dir: &std::path::Path, password: &str) -> Result<ContainerSessionVault, String> {
+        let vault = ContainerSessionVault::new_locked(dir, &dir.join("vault.dat"))?;
+        vault.unlock_or_setup(dir, password).map_err(|error| error.to_string())?;
+        Ok(vault)
+    }
+
+    fn material(vault: &ContainerSessionVault, kind: VaultMaterialKind, id: &str) -> Option<Vec<u8>> {
+        vault.read_material(&vault.root, kind, id).unwrap().map(|bytes| bytes.to_vec())
+    }
 
     #[test]
     fn portable_publication_rechecks_revision_and_clears_replaced_reconnects() {
-        use sshboss_platform::SecretVault;
         use crate::backup_comparison::{CategoryChoice, review_revision};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("vault.dat");
-        let file = CredentialContainer::acquire(&path).unwrap();
-        file.create("test password").unwrap();
-        let bridge = ContainerSessionVault::new(dir.path(), file.unlock("test password").ok().unwrap()).unwrap();
+        let bridge = open(dir.path(), "test password").unwrap();
         let mut existing = SessionStore::new();
         existing.upsert(StoredSite::new("saved", ProtocolScheme::Sftp, "old.test"));
         existing.save_to_dir(dir.path(), &bridge).unwrap();
-        let reconnect_path = dir.path().join("auto-reconnect.json");
-        bridge.write_protected_file(&reconnect_path, "auto-reconnect", br#"{"saved":{},"unrelated":{}}"#).unwrap();
-        let current = bridge.export_container_snapshot(dir.path()).unwrap().unwrap();
-        let baseline = normalized_backup_settings(&current).unwrap();
+        bridge.write_protected(dir.path(), "auto-reconnect", br#"{"saved":{},"unrelated":{}}"#).unwrap();
+        let current = bridge.export_snapshot(dir.path()).unwrap();
+        let baseline = normalized_backup(&current).unwrap();
         let mut imported = SessionStore::new();
         imported.upsert(StoredSite::new("saved", ProtocolScheme::Sftp, "new.test"));
         let incoming = crate::backup_comparison::normalized_sessions(&imported).unwrap();
-        let key = SessionMasterKey::from_array(*bridge.load_master_key(dir.path()).unwrap().unwrap());
+        let key = SessionMasterKey::from_array(*bridge.master_key(dir.path()).unwrap());
         let revision = review_revision(&baseline, &incoming, &key).unwrap();
         let payload = crate::portable_backup_document::encode(&incoming).unwrap();
         let choices = serde_json::to_vec(&BTreeMap::from([("sessions", CategoryChoice::Replace)])).unwrap();
         let before = std::fs::read(&path).unwrap();
         assert!(bridge.publish_portable_restore(dir.path(), &payload, "invalid", &choices).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
-        assert!(bridge.publish_portable_restore(dir.path(), &payload, &revision, &choices).unwrap());
+        bridge.publish_portable_restore(dir.path(), &payload, &revision, &choices).unwrap();
         assert_eq!(SessionStore::load_from_dir(dir.path(), &bridge).unwrap().find("saved").unwrap().host, "new.test");
-        match bridge.read_protected_file(&reconnect_path, "auto-reconnect").unwrap() {
-            sshboss_platform::ProtectedFileRead::Plaintext(bytes) => {
-                let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-                assert!(value.get("saved").is_none());
-                assert!(value.get("unrelated").is_some());
-            }
-            _ => panic!("missing reconnect state"),
-        }
+        let reconnect = bridge.read_protected(dir.path(), "auto-reconnect").unwrap().expect("missing reconnect state");
+        let value: serde_json::Value = serde_json::from_slice(&reconnect).unwrap();
+        assert!(value.get("saved").is_none());
+        assert!(value.get("unrelated").is_some());
         assert!(bridge.publish_portable_restore(dir.path(), &payload, &revision, &choices).is_err());
     }
 
     #[test]
-    fn resolved_core_container_preparation_preserves_device_state_and_key() {
-        let mut current = Document::fresh().unwrap();
-        current.protected.insert("auto-reconnect".into(), BASE64.encode(b"{}"));
-        let current_key = current.session_key_b64.clone();
-        let bytes = current.encoded().unwrap();
+    fn resolved_snapshot_replaces_contents_and_preserves_device_state_and_key() {
+        let mut document = Document::fresh().unwrap();
+        document.protected.insert("auto-reconnect".into(), BASE64.encode(b"{}"));
+        let key = document.session_key_b64.clone();
+        let baseline = document.normalized_backup().unwrap();
         let mut sessions = SessionStore::new();
         let mut site = StoredSite::new("remote", ProtocolScheme::Sftp, "example.test");
         site.password = Some("private password".into());
         sessions.upsert(site);
         let mut resolved = crate::backup_comparison::normalized_sessions(&sessions).unwrap();
         for name in ["ssh_keys", "public_keys", "tls_material"] { resolved.include_category(name); }
-        let prepared = prepare_resolved_container_snapshot(&bytes, &resolved).unwrap();
-        assert!(!prepared.windows(b"private password".len()).any(|window| window == b"private password"));
-        let decoded = Document::decode(&prepared).unwrap();
-        assert_eq!(decoded.session_key_b64, current_key);
-        assert!(decoded.protected.contains_key("auto-reconnect"));
-        let restored = SessionStore::parse_ini(&decoded.sessions_ini, Some(&decoded.session_key().unwrap())).unwrap();
+        document.apply_resolved(&resolved, &baseline).unwrap();
+        assert!(!document.sessions_ini.contains("private password"));
+        assert_eq!(document.session_key_b64, key);
+        assert!(document.protected.contains_key("auto-reconnect"));
+        let restored = SessionStore::parse_ini(&document.sessions_ini, Some(&document.session_key().unwrap())).unwrap();
         assert_eq!(restored.find("remote").unwrap().password.as_deref(), Some("private password"));
         resolved.include_category("unsupported_category");
-        assert!(prepare_resolved_container_snapshot(&bytes, &resolved).is_err());
+        assert!(document.apply_resolved(&resolved, &baseline).is_err());
     }
 
     #[test]
     fn protected_transaction_checks_snapshot_before_publishing() {
-        use sshboss_platform::{SecretVault, VaultProtectedChange};
+        use sshboss_platform::VaultProtectedChange;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("vault.dat");
-        let file = CredentialContainer::acquire(&path).unwrap();
-        file.create("test password").unwrap();
-        let bridge = ContainerSessionVault::new(dir.path(), file.unlock("test password").ok().unwrap()).unwrap();
-        let host_path = dir.path().join("sshhostkeys");
+        let bridge = open(dir.path(), "test password").unwrap();
         let old = b"host@22 ssh-ed25519 SHA256:old\n";
         let newer = b"host@22 ssh-ed25519 SHA256:new\n";
-        bridge.write_protected_file(&host_path, "ssh-host-keys", old).unwrap();
-        bridge.write_protected_file(&host_path, "ssh-host-keys", newer).unwrap();
+        bridge.write_protected(dir.path(), "ssh-host-keys", old).unwrap();
+        bridge.write_protected(dir.path(), "ssh-host-keys", newer).unwrap();
         let before = std::fs::read(&path).unwrap();
         let mut sessions = SessionStore::new();
         sessions.upsert(StoredSite::new("saved", ProtocolScheme::Sftp, "host"));
@@ -1311,20 +823,14 @@ mod tests {
         let good = [VaultProtectedChange { domain: "ssh-host-keys", expected: Some(newer), value: old }];
         sessions.save_with_materials_and_protected(dir.path(), &bridge, &[], &good).unwrap();
         assert!(SessionStore::load_from_dir(dir.path(), &bridge).unwrap().find("saved").is_some());
-        match bridge.read_protected_file(&host_path, "ssh-host-keys").unwrap() {
-            sshboss_platform::ProtectedFileRead::Plaintext(value) => assert_eq!(value.as_slice(), old),
-            _ => panic!("missing hostkeys"),
-        }
+        assert_eq!(bridge.read_protected(dir.path(), "ssh-host-keys").unwrap().expect("missing hostkeys").as_slice(), old);
     }
 
     #[test]
     fn service_transaction_publishes_materials_and_sessions_together() {
-        use sshboss_platform::{SecretVault, VaultMaterialImport};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("vault.dat");
-        let file = CredentialContainer::acquire(&path).unwrap();
-        file.create("test password").unwrap();
-        let bridge = ContainerSessionVault::new(dir.path(), file.unlock("test password").ok().unwrap()).unwrap();
+        let bridge = open(dir.path(), "test password").unwrap();
         let vault: &dyn SecretVault = &bridge;
         let key_id = "11111111111111111111111111111111";
         let tls_id = "22222222222222222222222222222222";
@@ -1342,36 +848,32 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), before);
         sessions.save_with_materials(dir.path(), vault, &materials).unwrap();
         assert_eq!(SessionStore::load_from_dir(dir.path(), vault).unwrap().find("saved").unwrap().private_key.as_deref(), Some(format!("vaultkey://{key_id}").as_str()));
-        assert_eq!(bridge.read_ssh_key(key_id).unwrap().as_slice(), b"private");
-        assert_eq!(bridge.read_tls_material(tls_id).unwrap().as_slice(), b"tls private");
+        assert_eq!(material(&bridge, VaultMaterialKind::SshPrivate, key_id).unwrap(), b"private");
+        assert_eq!(material(&bridge, VaultMaterialKind::Tls, tls_id).unwrap(), b"tls private");
         let committed = std::fs::read(&path).unwrap();
         assert!(sessions.save_with_materials(dir.path(), vault, &materials).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), committed);
         bridge.lock().unwrap();
         assert!(sessions.save_with_materials(dir.path(), vault, &[]).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), committed);
-        assert!(!dir.path().join("sessions.ini").exists());
-        assert!(!dir.path().join("keys").exists());
     }
 
     #[test]
     fn lifecycle_setup_lock_unlock_and_wrong_password_preserve_data() {
-        use sshboss_platform::ServiceSecretVault;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("vault.dat");
         let bridge = ContainerSessionVault::new_locked(dir.path(), &path).unwrap();
-        let legacy = sshboss_platform::password_vault::PasswordSecretVault::new();
         assert_eq!(bridge.status(dir.path()).unwrap(), "setup_required");
-        bridge.unlock_or_setup(dir.path(), "test password", &legacy).unwrap();
+        bridge.unlock_or_setup(dir.path(), "test password").unwrap();
         assert_eq!(bridge.status(dir.path()).unwrap(), "unlocked");
         let before = std::fs::read(&path).unwrap();
-        assert!(bridge.unlock_or_setup(dir.path(), "wrong password", &legacy).is_err());
+        assert!(bridge.unlock_or_setup(dir.path(), "wrong password").is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
         bridge.lock().unwrap();
         assert_eq!(bridge.status(dir.path()).unwrap(), "locked");
-        assert!(bridge.unlock_or_setup(dir.path(), "wrong password", &legacy).is_err());
+        assert!(bridge.unlock_or_setup(dir.path(), "wrong password").is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
-        bridge.unlock_or_setup(dir.path(), "test password", &legacy).unwrap();
+        bridge.unlock_or_setup(dir.path(), "test password").unwrap();
         assert_eq!(bridge.status(dir.path()).unwrap(), "unlocked");
         let other = tempfile::tempdir().unwrap();
         assert!(bridge.status(other.path()).is_err());
@@ -1379,49 +881,42 @@ mod tests {
 
     #[test]
     fn vault_ssh_key_hooks_deduplicate_and_guard_references() {
-        use sshboss_platform::SecretVault;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("vault.dat");
-        let vault = CredentialContainer::acquire(&path).unwrap();
-        vault.create("test password").unwrap();
-        let unlocked = vault.unlock("test password").ok().unwrap();
-        let bridge = ContainerSessionVault::new(dir.path(), unlocked).unwrap();
+        let bridge = open(dir.path(), "test password").unwrap();
         let backend: &dyn SecretVault = &bridge;
         let id = "11111111111111111111111111111111";
         let alternate = "22222222222222222222222222222222";
-        let created = backend.import_vault_ssh_key(dir.path(), id, b"private-material", "first", "public").unwrap().unwrap();
+        let created = backend.import_ssh_key(dir.path(), id, b"private-material", "first", "public").unwrap();
         assert_eq!(created.id, id);
         assert!(!created.deduplicated);
-        let duplicate = backend.import_vault_ssh_key(dir.path(), alternate, b"private-material", "second", "public").unwrap().unwrap();
+        let duplicate = backend.import_ssh_key(dir.path(), alternate, b"private-material", "second", "public").unwrap();
         assert_eq!(duplicate.id, id);
         assert!(duplicate.deduplicated);
         assert_eq!(duplicate.label, "first");
-        assert_eq!(backend.list_vault_ssh_keys(dir.path()).unwrap().unwrap().len(), 1);
+        assert_eq!(backend.list_ssh_keys(dir.path()).unwrap().len(), 1);
         let mut sessions = SessionStore::new();
         let mut site = StoredSite::new("saved", ProtocolScheme::Sftp, "example.test");
         site.private_key = Some(format!("vaultkey://{id}"));
         sessions.upsert(site);
         sessions.save_to_dir(dir.path(), backend).unwrap();
         let before = std::fs::read(&path).unwrap();
-        assert!(backend.delete_vault_ssh_key(dir.path(), id).is_err());
+        assert!(backend.delete_ssh_key(dir.path(), id).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
         SessionStore::new().save_to_dir(dir.path(), backend).unwrap();
-        assert_eq!(backend.delete_vault_ssh_key(dir.path(), id).unwrap(), Some(true));
-        assert_eq!(backend.delete_vault_ssh_key(dir.path(), id).unwrap(), Some(false));
-        assert!(!dir.path().join("keys").exists());
+        assert!(backend.delete_ssh_key(dir.path(), id).unwrap());
+        assert!(!backend.delete_ssh_key(dir.path(), id).unwrap());
         let wrong = tempfile::tempdir().unwrap();
-        assert!(backend.list_vault_ssh_keys(wrong.path()).is_err());
+        assert!(backend.list_ssh_keys(wrong.path()).is_err());
         bridge.lock().unwrap();
-        assert!(backend.list_vault_ssh_keys(dir.path()).is_err());
+        assert!(backend.list_ssh_keys(dir.path()).is_err());
     }
 
     #[test]
     fn atomic_import_covers_tls_and_public_only_keys() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("vault.dat");
-        let vault = CredentialContainer::acquire(&path).unwrap();
-        vault.create("test password").unwrap();
-        let mut unlocked = vault.unlock("test password").ok().unwrap();
+        let bridge = open(dir.path(), "test password").unwrap();
         let tls_id = "11111111111111111111111111111111";
         let pub_id = "22222222222222222222222222222222";
         let mut sessions = SessionStore::new();
@@ -1430,146 +925,99 @@ mod tests {
         site.extra_fields.insert("sshboss_public_key_file".into(), format!("vaultpub://{pub_id}"));
         sessions.upsert(site);
         let before = std::fs::read(&path).unwrap();
-        assert!(unlocked.save_sessions_with_materials(&sessions, &[], &[], &[]).is_err());
+        assert!(sessions.save_to_dir(dir.path(), &bridge).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
-        let tls = NewTlsMaterial { id: tls_id, data: b"private TLS material" };
-        let public = NewPublicKey { id: pub_id, public_key: "ssh-ed25519 public" };
-        unlocked.save_sessions_with_materials(&sessions, &[], &[tls], &[public]).unwrap();
-        assert_eq!(unlocked.read_tls_material(tls_id).unwrap().as_slice(), b"private TLS material");
-        assert_eq!(unlocked.read_public_key(pub_id).unwrap(), "ssh-ed25519 public");
+        sessions.save_with_materials(dir.path(), &bridge, &[
+            VaultMaterialImport::Tls { id: tls_id, data: b"private TLS material" },
+            VaultMaterialImport::PublicKey { id: pub_id, public_key: "ssh-ed25519 public" },
+        ]).unwrap();
+        assert_eq!(material(&bridge, VaultMaterialKind::Tls, tls_id).unwrap(), b"private TLS material");
+        assert_eq!(material(&bridge, VaultMaterialKind::SshPublic, pub_id).unwrap(), b"ssh-ed25519 public");
         let committed = std::fs::read(&path).unwrap();
-        assert!(unlocked.remove_tls_material(tls_id).is_err());
-        assert!(unlocked.remove_public_key(pub_id).is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), committed);
         assert!(!committed.windows(b"private TLS material".len()).any(|part| part == b"private TLS material"));
-        unlocked.save_sessions_with_materials(&SessionStore::new(), &[], &[], &[]).unwrap();
-        unlocked.remove_tls_material(tls_id).unwrap();
-        unlocked.remove_public_key(pub_id).unwrap();
     }
 
     #[test]
     fn protected_workspace_and_hostkeys_live_inside_container() {
-        use sshboss_platform::SecretVault;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("vault.dat");
-        let vault = CredentialContainer::acquire(&path).unwrap();
-        vault.create("test password").unwrap();
-        let unlocked = vault.unlock("test password").ok().unwrap();
-        let bridge = ContainerSessionVault::new(dir.path(), unlocked).unwrap();
-        let workspace = dir.path().join("workspaces.json");
-        let hostkeys = dir.path().join("sshhostkeys");
-        assert!(crate::protected_file::read(&workspace, "workspaces", &bridge).unwrap().is_none());
-        crate::protected_file::write(&workspace, "workspaces", &bridge, b"private workspace").unwrap();
-        crate::protected_file::migrate(&workspace, "workspaces", &bridge, |value| {
-            assert_eq!(value, b"private workspace"); Ok(())
-        }).unwrap();
+        let bridge = open(dir.path(), "test password").unwrap();
+        assert!(crate::protected_file::read_store(dir.path(), "workspaces", &bridge).unwrap().is_none());
+        crate::protected_file::write_store(dir.path(), "workspaces", &bridge, b"private workspace").unwrap();
         let mut cache = crate::hostkeys::HostKeyCache::new();
         cache.upsert("example.test", 22, "ssh-ed25519", "SHA256:test").unwrap();
-        cache.save_protected(&hostkeys, &bridge).unwrap();
-        assert_eq!(crate::hostkeys::HostKeyCache::load_protected(&hostkeys, &bridge).unwrap().lookup("example.test", 22, "ssh-ed25519"), Some("SHA256:test"));
-        assert!(!workspace.exists() && !hostkeys.exists());
-        assert!(crate::protected_file::read(&workspace, "ssh-host-keys", &bridge).is_err());
-        assert!(crate::protected_file::write(&dir.path().join("other"), "workspaces", &bridge, b"x").is_err());
-        let blob = bridge.seal_session_store(b"protected blob").unwrap();
-        assert_eq!(bridge.open_session_store(&blob).unwrap().as_slice(), b"protected blob");
+        cache.save(dir.path(), &bridge).unwrap();
+        assert_eq!(crate::hostkeys::HostKeyCache::load(dir.path(), &bridge).unwrap().lookup("example.test", 22, "ssh-ed25519"), Some("SHA256:test"));
+        assert!(crate::protected_file::write_store(dir.path(), "other", &bridge, b"x").is_err());
+        let blob = bridge.seal_local_blob(b"protected blob").unwrap();
+        assert_eq!(bridge.open_local_blob(&blob).unwrap().as_slice(), b"protected blob");
         let disk = std::fs::read(&path).unwrap();
         assert!(!disk.windows(b"private workspace".len()).any(|w| w == b"private workspace"));
         bridge.lock().unwrap();
-        assert!(crate::protected_file::read(&workspace, "workspaces", &bridge).is_err());
-        assert!(bridge.open_session_store(&blob).is_err());
-        let reopened = CredentialContainer::acquire(&path).unwrap().unlock("test password").ok().unwrap();
-        let bridge = ContainerSessionVault::new(dir.path(), reopened).unwrap();
-        assert_eq!(crate::protected_file::read(&workspace, "workspaces", &bridge).unwrap().unwrap().as_slice(), b"private workspace");
-        assert_eq!(bridge.open_session_store(&blob).unwrap().as_slice(), b"protected blob");
+        assert!(crate::protected_file::read_store(dir.path(), "workspaces", &bridge).is_err());
+        assert!(bridge.open_local_blob(&blob).is_err());
+        let bridge = open(dir.path(), "test password").unwrap();
+        assert_eq!(crate::protected_file::read_store(dir.path(), "workspaces", &bridge).unwrap().unwrap().as_slice(), b"private workspace");
+        assert_eq!(bridge.open_local_blob(&blob).unwrap().as_slice(), b"protected blob");
     }
 
     #[test]
-    fn existing_session_store_api_uses_container_without_legacy_files() {
+    fn existing_session_store_api_uses_the_container() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("vault.dat");
-        let vault = CredentialContainer::acquire(&path).unwrap();
-        vault.create("test password").unwrap();
-        let unlocked = vault.unlock("test password").ok().unwrap();
-        let bridge = ContainerSessionVault::new(dir.path(), unlocked).unwrap();
+        let bridge = open(dir.path(), "test password").unwrap();
         let mut sessions = SessionStore::load_from_dir(dir.path(), &bridge).unwrap();
         let mut site = StoredSite::new("sample", ProtocolScheme::Sftp, "example.test");
         site.password = Some("secret".into());
         sessions.upsert(site);
         sessions.save_to_dir(dir.path(), &bridge).unwrap();
         let id = "33333333333333333333333333333333";
-        let key = NewSshKey { id, private: b"private", label: "key", public_key: "public" };
-        bridge.save_sessions_with_materials(&sessions, &[key], &[], &[]).unwrap();
-        assert_eq!(bridge.read_ssh_key(id).unwrap().as_slice(), b"private");
-        assert_eq!(bridge.read_public_key(id).unwrap(), "public");
-        SessionStore::protect_existing(dir.path(), &bridge).unwrap();
+        let key = VaultMaterialImport::Ssh { id, private: b"private", label: "key", public_key: "public" };
+        sessions.save_with_materials(dir.path(), &bridge, &[key]).unwrap();
+        assert_eq!(material(&bridge, VaultMaterialKind::SshPrivate, id).unwrap(), b"private");
+        assert_eq!(material(&bridge, VaultMaterialKind::SshPublic, id).unwrap(), b"public");
         assert_eq!(SessionStore::load_from_dir(dir.path(), &bridge).unwrap().find("sample").unwrap().password.as_deref(), Some("secret"));
-        assert!(!dir.path().join("sessions.ini").exists());
-        assert!(!dir.path().join("sessions.key").exists());
         let other = tempfile::tempdir().unwrap();
         assert!(SessionStore::load_from_dir(other.path(), &bridge).is_err());
         bridge.lock().unwrap();
-        assert!(bridge.read_ssh_key(id).is_err());
+        assert!(bridge.read_material(dir.path(), VaultMaterialKind::SshPrivate, id).is_err());
         assert!(SessionStore::load_from_dir(dir.path(), &bridge).is_err());
         assert!(sessions.save_to_dir(dir.path(), &bridge).is_err());
-        assert!(!dir.path().join("sessions.ini").exists());
-        let reopened = CredentialContainer::acquire(&path).unwrap().unlock("test password").ok().unwrap();
-        assert_eq!(reopened.load_sessions().unwrap().find("sample").unwrap().password.as_deref(), Some("secret"));
+        let reopened = open(dir.path(), "test password").unwrap();
+        assert_eq!(SessionStore::load_from_dir(dir.path(), &reopened).unwrap().find("sample").unwrap().password.as_deref(), Some("secret"));
     }
 
     #[test]
-    fn unlocked_session_keeps_lock_and_commits_without_password() {
+    fn unlocked_session_holds_the_lock_until_locked() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("vault.dat");
-        let vault = CredentialContainer::acquire(&path).unwrap();
-        vault.create("test password").unwrap();
-        let mut unlocked = vault.unlock("test password").ok().unwrap();
-        assert!(CredentialContainer::acquire(&path).is_err());
+        let bridge = open(dir.path(), "test password").unwrap();
+        assert!(open(dir.path(), "test password").is_err());
         let id = "0123456789abcdef0123456789abcdef";
-        let mut sessions = SessionStore::new();
-        let mut site = StoredSite::new("sample", ProtocolScheme::Sftp, "example.test");
-        site.private_key = Some(format!("vaultkey://{id}"));
-        site.password = Some("secret".into());
-        sessions.upsert(site);
-        let key = NewSshKey { id, private: b"private", label: "key", public_key: "public" };
-        unlocked.save_sessions_with_keys(&sessions, &[key]).unwrap();
-        assert_eq!(unlocked.load_sessions().unwrap().find("sample").unwrap().password.as_deref(), Some("secret"));
-        assert_eq!(unlocked.read_ssh_key(id).unwrap().as_slice(), b"private");
-        assert!(unlocked.remove_ssh_key(id).is_err());
-        let locked = unlocked.lock();
-        assert!(CredentialContainer::acquire(&path).is_err());
-        drop(locked);
-        assert!(CredentialContainer::acquire(&path).unwrap().unlock("wrong password").is_err());
-        let reopened = CredentialContainer::acquire(&path).unwrap().unlock("test password").ok().unwrap();
-        assert_eq!(reopened.list_ssh_keys().unwrap().len(), 1);
+        bridge.import_ssh_key(dir.path(), id, b"private", "key", "public").unwrap();
+        bridge.lock().unwrap();
+        assert!(open(dir.path(), "wrong password").is_err());
+        let reopened = open(dir.path(), "test password").unwrap();
+        assert_eq!(reopened.list_ssh_keys(dir.path()).unwrap().len(), 1);
     }
 
     #[test]
-    fn transaction_import_and_key_deletion_are_fail_closed() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("vault.dat");
-        let vault = CredentialContainer::acquire(&path).unwrap();
-        let password = "test password";
-        vault.create(password).unwrap();
+    fn material_imports_are_fail_closed() {
+        let mut document = Document::fresh().unwrap();
         let id = "0123456789abcdef0123456789abcdef";
-        let mut sessions = SessionStore::new();
-        let mut site = StoredSite::new("sample", ProtocolScheme::Sftp, "example.test");
-        site.private_key = Some(format!("vaultkey://{id}"));
-        sessions.upsert(site);
-        let original = std::fs::read(&path).unwrap();
-        assert!(vault.save_sessions(password, &sessions).is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), original);
-        let key = NewSshKey { id, private: b"private-key", label: "key", public_key: "public" };
-        vault.save_sessions_with_keys(password, &sessions, &[key]).unwrap();
-        let before = std::fs::read(&path).unwrap();
-        assert_eq!(vault.list_ssh_keys(password).unwrap()[0].id, id);
-        assert!(vault.remove_ssh_key(password, id).is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), before);
-        let dupe = NewSshKey { id, private: b"different", label: "", public_key: "" };
-        assert!(vault.save_sessions_with_keys(password, &SessionStore::new(), &[dupe]).is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), before);
-        vault.save_sessions(password, &SessionStore::new()).unwrap();
-        vault.remove_ssh_key(password, id).unwrap();
-        assert!(vault.read_ssh_key(password, id).is_err());
+        let upper = id.to_ascii_uppercase();
+        document.add_material(&VaultMaterialImport::Ssh { id, private: b"private", label: "", public_key: "" }).unwrap();
+        for refused in [
+            VaultMaterialImport::Ssh { id: &upper, private: b"different", label: "", public_key: "" },
+            VaultMaterialImport::PublicKey { id: &upper, public_key: "public" },
+            VaultMaterialImport::Tls { id: "not-an-id", data: b"tls" },
+            VaultMaterialImport::Tls { id, data: b"" },
+            VaultMaterialImport::Tls { id, data: &[0; MAX_TLS_BYTES + 1] },
+        ] {
+            assert!(document.add_material(&refused).is_err());
+        }
+        assert_eq!((document.keys.len(), document.public_keys.len(), document.tls.len()), (1, 0, 0));
+        // TLS material has its own ID namespace.
+        document.add_material(&VaultMaterialImport::Tls { id, data: b"tls" }).unwrap();
+        assert_eq!(document.tls.len(), 1);
     }
 
     #[test]
@@ -1588,33 +1036,28 @@ mod tests {
     #[test]
     fn sessions_and_ssh_keys_round_trip_in_one_encrypted_file() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("vault.dat");
-        let vault = CredentialContainer::acquire(&path).unwrap();
-        vault.create("test password").unwrap();
+        let bridge = open(dir.path(), "test password").unwrap();
         let mut sessions = SessionStore::new();
         let mut site = StoredSite::new("sample", ProtocolScheme::Sftp, "example.test");
         site.password = Some("secret-password".into());
         sessions.upsert(site);
-        vault.save_sessions("test password", &sessions).unwrap();
         let id = "0123456789abcdef0123456789abcdef";
-        vault.add_ssh_key("test password", id, b"private-key-material", "test", "public").unwrap();
-        assert!(vault.add_ssh_key("test password", id, b"other", "", "").is_err());
-        assert!(vault.load_sessions("wrong password").is_err());
-        let disk = std::fs::read(&path).unwrap();
+        let key = VaultMaterialImport::Ssh { id, private: b"private-key-material", label: "test", public_key: "public" };
+        sessions.save_with_materials(dir.path(), &bridge, &[key]).unwrap();
+        let disk = std::fs::read(dir.path().join("vault.dat")).unwrap();
         assert!(!disk.windows(b"secret-password".len()).any(|part| part == b"secret-password"));
         assert!(!disk.windows(b"private-key-material".len()).any(|part| part == b"private-key-material"));
-        drop(vault);
-        let reopened = CredentialContainer::acquire(&path).unwrap();
-        assert_eq!(reopened.load_sessions("test password").unwrap().find("sample").unwrap().password.as_deref(), Some("secret-password"));
-        assert_eq!(reopened.read_ssh_key("test password", id).unwrap().as_slice(), b"private-key-material");
+        drop(bridge);
+        let reopened = open(dir.path(), "test password").unwrap();
+        assert_eq!(SessionStore::load_from_dir(dir.path(), &reopened).unwrap().find("sample").unwrap().password.as_deref(), Some("secret-password"));
+        assert_eq!(material(&reopened, VaultMaterialKind::SshPrivate, id).unwrap(), b"private-key-material");
     }
 
     /// The sidecar lock is released the moment its guard drops, so the next
-    /// acquire never waits. One Debian run of this module's
-    /// `unlocked_session_keeps_lock_and_commits_without_password` found its
+    /// acquire never waits. One Debian run found an unlock/lock sequence's
     /// last re-acquire blocked with no holder anywhere in the tree (audit
     /// 49700ea, L6); this measures instead of guessing. Every thread runs
-    /// that test's sequence once and then cycles the guard two thousand
+    /// that sequence once and then cycles the guard two thousand
     /// times, each vault in its own directory, and a release that needed a
     /// second attempt is reported with the attempts and the delay it took.
     #[test]
@@ -1628,23 +1071,19 @@ mod tests {
                 scope.spawn(move || {
                     let dir = tempfile::tempdir().unwrap();
                     let path = dir.path().join(format!("vault-{thread}.dat"));
-                    let vault = CredentialContainer::acquire(&path).unwrap();
-                    vault.create("test password").unwrap();
-                    let unlocked = vault.unlock("test password").ok().unwrap();
-                    let locked = unlocked.lock();
-                    assert!(CredentialContainer::acquire(&path).is_err(), "a held lock excludes a second acquire");
-                    drop(locked);
-                    assert!(CredentialContainer::acquire(&path).unwrap().unlock("wrong password").is_err());
+                    let held = ContainerFile::try_acquire(&path).unwrap();
+                    held.create("test password", b"contents").unwrap();
+                    assert!(ContainerFile::try_acquire(&path).is_err(), "a held lock excludes a second acquire");
+                    drop(held);
+                    assert!(ContainerFile::try_acquire(&path).unwrap().unlock("wrong password").is_err());
                     // The sequence the Debian run failed on: acquire, right
                     // after a wrong-password unlock dropped its own guard.
-                    let reopened = CredentialContainer::acquire(&path).unwrap().unlock("test password").ok().unwrap();
-                    let locked = reopened.lock();
-                    drop(locked);
+                    drop(ContainerFile::try_acquire(&path).unwrap().unlock("test password").ok().unwrap());
                     let acquire = || {
                         let started = std::time::Instant::now();
                         let mut attempts = 1usize;
                         let held = loop {
-                            match CredentialContainer::acquire(&path) {
+                            match ContainerFile::try_acquire(&path) {
                                 Ok(held) => break held,
                                 Err(_error) if attempts < 500 => {
                                     attempts += 1;

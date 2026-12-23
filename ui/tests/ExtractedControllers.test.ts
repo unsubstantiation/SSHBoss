@@ -69,7 +69,7 @@ test('createWorkspacesBookmarksController opens bookmarks, filters rows, and reo
     automaticChallenges: [],
     showNextAutomaticChallenge: () => {},
     apiGet: async (url): Promise<any> => {
-      if (url === '/api/workspaces') return { success: true, file: '/tmp/workspaces.json', workspaces };
+      if (url === '/api/workspaces') return { success: true, workspaces };
       return { success: true, bookmarks };
     },
     apiPost: async (url, body): Promise<any> => {
@@ -665,7 +665,6 @@ test('createRemoteDesktopController and createVaultAndBackupController validate 
   });
   rd.openRemoteDesktop(4);
   assert.equal(doc.getElementById('remoteDesktopPort').value, '3389');
-  assert.equal(rd.isAndroidDesktopTunnelKeepaliveRunning(), false);
 
   // Regression: Android X2Go port & session synchronization when activeTab is
   // non-SSH/local, when switching sessions, or when switching from RDP to X2Go.
@@ -812,7 +811,6 @@ test('createSiteManagerController, createTransferAndPreferencesController, and c
     sessions: [],
     selectedSite: null,
     protocolDefaultPorts: { sftp: 22, ftp: 21, ftps: 990, dav: 80, webdav: 443, s3: 443, rdp: 3389, x2go: 22 },
-    sessionsFile: '',
     tabs: [],
     activeTab: 1,
     explorer: false,
@@ -843,7 +841,6 @@ test('createSiteManagerController, createTransferAndPreferencesController, and c
     openRemoteDesktop: () => {},
     showHostKeyChallenge: () => {},
     apiGet: async (): Promise<any> => ({
-      file: '/tmp/sessions.ini',
       sessions: [
         { name: 'Alpha', protocol: 'sftp', host: 'alpha.test', port: 22, last_used: 100 },
         { name: 'Beta', protocol: 's3', host: 's3.amazonaws.com', port: 443, last_used: 500 },

@@ -18,7 +18,7 @@ const MAX_BUFFER: usize = MAX_MESSAGE + 64 * 1024;
 const MAX_SELECTION: usize = 2 * 1024 * 1024;
 const MAX_LIST: usize = 65_536;
 const MAX_REGIONS: usize = 64;
-const MAX_DIMENSION: u32 = 8192;
+pub(crate) const MAX_DIMENSION: u32 = 8192;
 const MAX_PIXELS: u64 = 16_777_216;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,7 +43,7 @@ fn u32le(bytes: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes([bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]])
 }
 fn i32le(bytes: &[u8], offset: usize) -> i32 { u32le(bytes, offset) as i32 }
-fn valid_size(width: u32, height: u32) -> bool {
+pub(crate) fn valid_size(width: u32, height: u32) -> bool {
     width != 0 && height != 0 && width <= MAX_DIMENSION && height <= MAX_DIMENSION &&
         u64::from(width) * u64::from(height) <= MAX_PIXELS
 }

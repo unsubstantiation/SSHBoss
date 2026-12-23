@@ -23,7 +23,6 @@ publish = false
 
 [workspace.dependencies]
 sshboss-types = { path = "crates/sshboss-types" }
-sshboss-i18n = { path = "crates/sshboss-i18n" }
 sshboss-crypto = { path = "crates/sshboss-crypto" }
 sshboss-platform = { path = "crates/sshboss-platform" }
 sshboss-proto = { path = "crates/sshboss-proto" }
@@ -41,11 +40,9 @@ base64 = "0.23"
 bcrypt-pbkdf = "0.11"
 bytes = "1.7"
 crc32fast = "1.4"
-data-encoding = "2.6"
 ed25519-dalek = "3.0"
 encoding_rs = "0.8"
 flate2 = "1.0"
-filetime = "0.2"
 futures-core = "0.3"
 hmac = "0.13"
 http = "1.1"
@@ -55,7 +52,6 @@ num-bigint = "0.5"
 p256 = "0.14"
 p384 = "0.14"
 p521 = "0.14.1"
-pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
 rand = "0.10"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "stream", "socks"] }
@@ -68,7 +64,6 @@ russh = { version = "0.66.1", default-features = false, features = [
     "key-encryption", "hash-sha1",
 ] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
-rustls-pki-types = { version = "1.9", features = ["std"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha1 = "0.11"

@@ -4,7 +4,7 @@
 
 #[cfg(not(windows))]
 use crate::is_executable_file;
-use std::io::{BufRead, IsTerminal, Read, Write};
+use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::{Child, Command, Stdio};
@@ -18,16 +18,10 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use crate::{AsyncStream, PlatformError};
 
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
-static WINCH_PENDING: AtomicBool = AtomicBool::new(false);
 
 #[cfg(unix)]
 extern "C" fn handle_interrupt_signal(_sig: libc::c_int) {
     INTERRUPTED.store(true, Ordering::SeqCst);
-}
-
-#[cfg(unix)]
-extern "C" fn handle_winch_signal(_sig: libc::c_int) {
-    WINCH_PENDING.store(true, Ordering::SeqCst);
 }
 
 #[cfg(windows)]
@@ -42,66 +36,8 @@ unsafe extern "system" fn windows_ctrl_handler(ctrl_type: u32) -> i32 {
     0
 }
 
-/// Restores `SIG_DFL` on `SIGINT` / `SIGTERM` if a parent supervisor process
-/// spawned `sshboss` with `SIG_IGN`, while keeping fatal default termination
-/// active for ordinary commands and transfers.
-///
-/// Returns one sentence per disposition that could not be restored. They cannot
-/// be reported from here - this runs before any output channel exists - so the
-/// caller decides where they belong.
-///
-/// No shipped entry point calls this, and that is a decision rather than an
-/// oversight. The distribution is `sshboss-gui`: a window plus the one-shot actions
-/// a file manager or desktop definition runs (see `crates/sshboss-tauri/src/main.rs`),
-/// and none of those runs ordinary commands and transfers in a terminal.
-/// Wiring it into the window would also be the wrong call on its own
-/// terms: `SIG_DFL` for `SIGTERM` means dying at once when the session logs out,
-/// which beats ignoring the signal but loses state, and saving state first belongs
-/// to the window's own lifecycle, not to a platform helper. So it stays, with the
-/// case in `tests/signal_handling.rs` that pins the helper's behavior for a
-/// process spawned by a supervisor with `SIG_IGN`.
-pub fn ensure_default_sigint() -> Vec<String> {
-    INTERRUPTED.store(false, Ordering::SeqCst);
-    // Windows inherits no ignored disposition to reset, so this stays empty there.
-    #[allow(unused_mut)]
-    let mut problems: Vec<String> = Vec::new();
-    #[cfg(unix)]
-    // SAFETY: Queries current signal dispositions with `sigaction` and resets
-    // `SIG_IGN` to `SIG_DFL` using valid zeroed `sigaction` structs.
-    unsafe {
-        for (sig, name) in [(libc::SIGINT, "SIGINT"), (libc::SIGTERM, "SIGTERM")] {
-            let mut old: libc::sigaction = std::mem::zeroed();
-            if libc::sigaction(sig, std::ptr::null(), &mut old) == 0
-                && old.sa_sigaction == libc::SIG_IGN
-            {
-                let mut dfl: libc::sigaction = std::mem::zeroed();
-                dfl.sa_sigaction = libc::SIG_DFL;
-                libc::sigemptyset(&mut dfl.sa_mask);
-                if libc::sigaction(sig, &dfl, std::ptr::null_mut()) != 0 {
-                    problems.push(format!(
-                        "{name} is ignored by this process and could not be reset to its \
-                         default action ({}), so it will not terminate sshboss.",
-                        last_os_problem()
-                    ));
-                }
-            }
-        }
-        let mut sa_winch: libc::sigaction = std::mem::zeroed();
-        sa_winch.sa_sigaction = handle_winch_signal as *const () as libc::sighandler_t;
-        libc::sigemptyset(&mut sa_winch.sa_mask);
-        sa_winch.sa_flags = libc::SA_RESTART;
-        if libc::sigaction(libc::SIGWINCH, &sa_winch, std::ptr::null_mut()) != 0 {
-            problems.push(format!(
-                "Terminal size changes will not be noticed ({}).",
-                last_os_problem()
-            ));
-        }
-    }
-    problems
-}
-
-/// Installs process-wide `SIGINT` / `SIGTERM` (and `SIGWINCH` on Unix,
-/// `SetConsoleCtrlHandler` on Windows) handlers for long-running watch loops
+/// Installs process-wide `SIGINT` / `SIGTERM` (`SetConsoleCtrlHandler` on
+/// Windows) handlers for long-running watch loops
 /// (`keepuptodate`, `edit -monitor`), explicitly overriding any inherited `SIG_IGN`.
 ///
 /// Which shipped path reaches this: an `edit -monitor` typed into the GUI's
@@ -136,17 +72,6 @@ pub fn install_cli_signal_handlers() -> Vec<String> {
                     last_os_problem()
                 ));
             }
-        }
-
-        let mut sa_winch: libc::sigaction = std::mem::zeroed();
-        sa_winch.sa_sigaction = handle_winch_signal as *const () as libc::sighandler_t;
-        libc::sigemptyset(&mut sa_winch.sa_mask);
-        sa_winch.sa_flags = libc::SA_RESTART;
-        if libc::sigaction(libc::SIGWINCH, &sa_winch, std::ptr::null_mut()) != 0 {
-            problems.push(format!(
-                "Terminal size changes will not be noticed ({}).",
-                last_os_problem()
-            ));
         }
     }
 
@@ -257,206 +182,8 @@ pub fn clear_interrupted() {
     INTERRUPTED.store(false, Ordering::SeqCst);
 }
 
-pub fn take_window_resized() -> bool {
-    WINCH_PENDING.swap(false, Ordering::SeqCst)
-}
-
-pub fn stdin_is_terminal() -> bool {
+fn stdin_is_terminal() -> bool {
     std::io::stdin().is_terminal()
-}
-
-pub fn stdout_is_terminal() -> bool {
-    std::io::stdout().is_terminal()
-}
-
-/// Returns `(columns, rows)` of the attached terminal, or `(80, 24)` when unavailable.
-pub fn terminal_size() -> (u32, u32) {
-    #[cfg(unix)]
-    // SAFETY: `TIOCGWINSZ` writes into a stack-allocated `libc::winsize`.
-    unsafe {
-        for fd in [libc::STDOUT_FILENO, libc::STDIN_FILENO, libc::STDERR_FILENO] {
-            let mut ws: libc::winsize = std::mem::zeroed();
-            if libc::ioctl(fd, libc::TIOCGWINSZ, &mut ws) == 0 && ws.ws_col > 0 && ws.ws_row > 0 {
-                return (u32::from(ws.ws_col), u32::from(ws.ws_row));
-            }
-        }
-    }
-
-    #[cfg(windows)]
-    // SAFETY: Queries standard output handle screen buffer dimensions.
-    unsafe {
-        use windows_sys::Win32::System::Console::{
-            GetConsoleScreenBufferInfo, GetStdHandle, CONSOLE_SCREEN_BUFFER_INFO,
-            STD_OUTPUT_HANDLE,
-        };
-        let handle = GetStdHandle(STD_OUTPUT_HANDLE);
-        let mut info: CONSOLE_SCREEN_BUFFER_INFO = std::mem::zeroed();
-        if GetConsoleScreenBufferInfo(handle, &mut info) != 0 {
-            let cols = (info.srWindow.Right - info.srWindow.Left + 1).max(1) as u32;
-            let rows = (info.srWindow.Bottom - info.srWindow.Top + 1).max(1) as u32;
-            return (cols, rows);
-        }
-    }
-
-    let cols = std::env::var("COLUMNS")
-        .ok()
-        .and_then(|s| s.parse::<u32>().ok())
-        .filter(|&n| n > 0)
-        .unwrap_or(80);
-    let rows = std::env::var("LINES")
-        .ok()
-        .and_then(|s| s.parse::<u32>().ok())
-        .filter(|&n| n > 0)
-        .unwrap_or(24);
-    (cols, rows)
-}
-
-/// RAII guard placing an interactive terminal into raw mode for `-shell` and
-/// restoring the original attributes on `Drop`.
-///
-/// `enter` answers `(guard, problems)`: the guard is `None` both when there is no
-/// terminal to put into raw mode - a piped or scripted shell, which is fine and
-/// silent - and when the terminal refused, which is not fine, so `problems` names
-/// the refusal and what it costs. A cooked terminal under an interactive shell
-/// means the local line discipline eats what the remote shell should see: Ctrl+C
-/// stops this process instead of reaching the remote job, and arrow keys and tab
-/// completion send escape sequences nobody interprets.
-pub struct RawTerminalGuard {
-    #[cfg(unix)]
-    saved: libc::termios,
-    /// Held as `isize` rather than as the raw `HANDLE`, so the guard is `Send`.
-    ///
-    /// The interactive shell holds this guard across the SSH channel awaits, and
-    /// the command that runs it is spawned as a boxed `Send` future; a raw
-    /// pointer in the guard made that future `!Send` on Windows alone, which
-    /// silently made every caller that awaits it, up to the axum handler,
-    /// unusable there. The value is only passed back to `SetConsoleMode`, which
-    /// acts on the console rather than on the calling thread.
-    #[cfg(windows)]
-    saved_in: (isize, u32),
-}
-
-// The property the async command chain depends on, asserted where it broke.
-#[cfg(windows)]
-const _: () = {
-    const fn assert_send<T: Send>() {}
-    assert_send::<RawTerminalGuard>();
-};
-
-impl RawTerminalGuard {
-    pub fn enter() -> (Option<Self>, Vec<String>) {
-        if !stdin_is_terminal() {
-            return (None, Vec::new());
-        }
-        #[cfg(unix)]
-        // SAFETY: Reads and sets `termios` on `STDIN_FILENO` after verifying TTY.
-        unsafe {
-            let mut saved: libc::termios = std::mem::zeroed();
-            if libc::tcgetattr(libc::STDIN_FILENO, &mut saved) != 0 {
-                return (
-                    None,
-                    vec![format!(
-                        "the terminal's settings could not be read ({}), so the interactive \
-                         shell runs with local line editing on: Ctrl+C stops this process \
-                         instead of reaching the remote shell, and arrow keys and tab \
-                         completion send escapes nobody interprets",
-                        last_os_problem()
-                    )],
-                );
-            }
-            let mut raw = saved;
-            libc::cfmakeraw(&mut raw);
-            if libc::tcsetattr(libc::STDIN_FILENO, libc::TCSADRAIN, &raw) != 0 {
-                return (
-                    None,
-                    vec![format!(
-                        "the terminal could not be put into raw mode ({}), so the interactive \
-                         shell runs with local line editing on: Ctrl+C stops this process \
-                         instead of reaching the remote shell, and arrow keys and tab \
-                         completion send escapes nobody interprets",
-                        last_os_problem()
-                    )],
-                );
-            }
-            (Some(Self { saved }), Vec::new())
-        }
-
-        #[cfg(windows)]
-        // SAFETY: Reads and updates Win32 console input mode on `STD_INPUT_HANDLE`.
-        unsafe {
-            use windows_sys::Win32::System::Console::{
-                GetConsoleMode, GetStdHandle, SetConsoleMode, ENABLE_ECHO_INPUT,
-                ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT, STD_INPUT_HANDLE,
-            };
-            let h_in = GetStdHandle(STD_INPUT_HANDLE);
-            let mut mode = 0u32;
-            let refusal = |what: &str, reason: String| -> (Option<Self>, Vec<String>) {
-                (
-                    None,
-                    vec![format!(
-                        "the console could not {what} ({reason}), so the interactive shell runs \
-                         with local line input on: Ctrl+C stops this process instead of reaching \
-                         the remote shell, and arrow keys and tab completion send escapes nobody \
-                         interprets"
-                    )],
-                )
-            };
-            if GetConsoleMode(h_in, &mut mode) == 0 {
-                return refusal("read its input mode", last_os_problem());
-            }
-            let raw_mode = mode & !(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT);
-            if SetConsoleMode(h_in, raw_mode) == 0 {
-                return refusal("be put into raw mode", last_os_problem());
-            }
-            (
-                Some(Self {
-                    saved_in: (h_in as isize, mode),
-                }),
-                Vec::new(),
-            )
-        }
-    }
-}
-
-impl Drop for RawTerminalGuard {
-    fn drop(&mut self) {
-        #[cfg(unix)]
-        // SAFETY: Restores the `termios` captured in `RawTerminalGuard::enter`.
-        let problem = unsafe {
-            if libc::tcsetattr(libc::STDIN_FILENO, libc::TCSADRAIN, &self.saved) == 0 {
-                None
-            } else {
-                Some(last_os_problem())
-            }
-        };
-        #[cfg(windows)]
-        // SAFETY: Restores the Win32 console mode captured in `enter`.
-        let problem = unsafe {
-            if windows_sys::Win32::System::Console::SetConsoleMode(
-                self.saved_in.0 as windows_sys::Win32::Foundation::HANDLE,
-                self.saved_in.1,
-            ) == 0
-            {
-                Some(last_os_problem())
-            } else {
-                None
-            }
-        };
-        if let Some(problem) = problem {
-            // Outlives this process: the terminal is left in raw mode, so the
-            // shell the user lands back in echoes nothing and buffers nothing.
-            eprintln!(
-                "Warning: the terminal could not be returned to its normal mode ({problem}); run \
-                 `reset` before typing anything else, because it is still in raw mode."
-            );
-        }
-    }
-}
-
-/// Reads a single non-blocking chunk of bytes from standard input when driving
-/// `-shell`, returning `Ok(Some(vec))` on data, `Ok(None)` on EOF, or `Err` on I/O error.
-pub fn read_stdin_chunk(buf: &mut [u8]) -> std::io::Result<usize> {
-    std::io::stdin().read(buf)
 }
 
 /// Reads a password/passphrase from standard input with terminal echo disabled.
@@ -885,93 +612,7 @@ pub fn apply_local_file_mtime(path: &Path, mtime: i64) {
     }
 }
 
-/// One durable record this process could not keep: a write that was refused, or
-/// a file that could not be read back.
-///
-/// The operation the record belonged to still did what the user asked - an S3
-/// multipart upload whose checkpoint sidecar could not be written uploads its
-/// object anyway - so what is lost is what the record was *for*: resuming that
-/// upload after an interruption, or aborting it by its id. That loss is not this
-/// operation's outcome, and returning it as an error would fail a transfer that
-/// succeeded. Recorded here instead, for the host to say in whatever channel the
-/// user actually reads - and since the application log has only info, success and
-/// error, it lands as an error line about a transfer that worked, which is what
-/// the wording has to make unmistakable.
-///
-/// A record that is simply not there yet is not a loss and is never recorded:
-/// `NotFound` is the ordinary first answer, and reporting it would put a line in
-/// the log for every connection that has not uploaded anything yet.
-///
-/// Kept apart from [`UnappliedAttribute`] because the two reports promise
-/// different things: that one says the file is complete and only an attribute is
-/// missing, this one says the operation is complete and only its recovery record
-/// is.
-#[derive(Debug)]
-pub struct LostRecord {
-    pub path: PathBuf,
-    /// What the record was for and which way it was lost, as the caller named
-    /// it: `S3 multipart resume`, `S3 multipart resume, reading it back`.
-    pub kind: String,
-    /// The operating system's own reason, or the encoder's.
-    pub reason: String,
-}
-
-/// How many losses one report names; the reasoning is `UNAPPLIED_EXAMPLE_LIMIT`'s.
-const LOST_RECORD_EXAMPLE_LIMIT: usize = 4;
-
-/// Losses this process has not reported yet, and how many there were in all.
-///
-/// Process-wide for the reason the attribute slot is: the write happens inside a
-/// protocol crate's transfer loop, many frames from anything that can show a
-/// message, and that crate has no channel to the host's log.
-static LOST_RECORDS: Mutex<(Vec<LostRecord>, usize)> = Mutex::new((Vec::new(), 0));
-
-/// Records a durable record that could not be kept.
-///
-/// Public because the callers are in the protocol crates, which cannot reach a
-/// host log and must not fail an operation that succeeded. Callers decide what
-/// counts as a loss, which is why `NotFound` is not filtered here: only the
-/// caller knows whether the record was expected to exist.
-pub fn note_lost_record(path: &Path, kind: &str, reason: &str) {
-    let mut slot = LOST_RECORDS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    slot.1 += 1;
-    if slot.0.len() < LOST_RECORD_EXAMPLE_LIMIT {
-        slot.0.push(LostRecord {
-            path: path.to_path_buf(),
-            kind: kind.to_string(),
-            reason: reason.to_string(),
-        });
-    }
-}
-
-/// Takes every recorded loss with the total count, and empties the slot.
-///
-/// The count can be larger than the list, for `UNAPPLIED_EXAMPLE_LIMIT`'s reason.
-pub fn take_lost_records() -> (Vec<LostRecord>, usize) {
-    std::mem::take(
-        &mut *LOST_RECORDS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()),
-    )
-}
-
-/// Howard Hinnant's `civil_from_days`: converts days since 1970-01-01 into
-/// `(year, month 1..=12, day 1..=31)`.
-pub fn civil_from_days(z: i64) -> (i32, u32, u32) {
-    let z = z + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = (yoe as i64) + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    (year as i32, m as u32, d as u32)
-}
+pub use sshboss_types::date::{civil_from_days, days_from_civil};
 
 /// Formats the nine `rwxr-xr-x` permission characters (setuid/setgid/sticky
 /// included) for a POSIX mode, without the leading file-type character.
@@ -1102,14 +743,7 @@ pub fn mktime_local_ymdhms(
         y -= 1;
         m += 12;
     }
-    let y_adj = if m <= 2 { y - 1 } else { y };
-    let era = y_adj.div_euclid(400);
-    let yoe = (y_adj - era * 400) as u64;
-    let m_adj = if m > 2 { (m - 3) as u64 } else { (m + 9) as u64 };
-    let doy = (153 * m_adj + 2) / 5;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let jan1_or_month1_days = era * 146_097 + doe as i64 - 719_468;
-    let days = jan1_or_month1_days + (day as i64 - 1);
+    let days = days_from_civil(i32::try_from(y).ok()?, m as u32, 1)? + (day as i64 - 1);
     days.checked_mul(86_400)?
         .checked_add(hour as i64 * 3_600)?
         .checked_add(min as i64 * 60)?
@@ -1487,47 +1121,6 @@ mod attribute_reporting_tests {
 }
 
 #[cfg(test)]
-mod lost_record_tests {
-    /// A record kept for a later resume is not the operation it belongs to, so a
-    /// write that fails is recorded with what the record was for and drained by
-    /// the host - never returned, which would fail a transfer that succeeded.
-    #[test]
-    fn a_record_that_cannot_be_kept_is_recorded_counted_and_drained() {
-        // This case is the only recorder of these in this test binary, so the
-        // counts are its own; draining first keeps a leftover out of them.
-        super::take_lost_records();
-        let sidecar = std::env::temp_dir()
-            .join(format!("sshboss-lost-record-{}", std::process::id()))
-            .join("s3_multipart_resume.json");
-        // A transfer that checkpoints every part records the same path once per
-        // part, and the application log is a ring.
-        for _ in 0..6 {
-            super::note_lost_record(&sidecar, "S3 multipart resume", "Read-only file system (os error 30)");
-        }
-        let other = sidecar.with_file_name("other.json");
-        super::note_lost_record(&other, "S3 multipart resume", "No space left on device (os error 28)");
-        // The read side loses the same record a different way, and the kind is
-        // what tells the two apart in the report.
-        super::note_lost_record(&other, "S3 multipart resume, reading it back", "Permission denied (os error 13)");
-
-        let (examples, total) = super::take_lost_records();
-        assert_eq!(total, 8, "{examples:?}");
-        assert_eq!(examples.len(), super::LOST_RECORD_EXAMPLE_LIMIT, "{examples:?}");
-        assert!(
-            examples.iter().all(|item| item.kind.starts_with("S3 multipart resume") && !item.reason.is_empty()),
-            "{examples:?}"
-        );
-        assert!(
-            examples.iter().any(|item| item.path == sidecar),
-            "the path the record was going to is not named: {examples:?}"
-        );
-        // Taking the record is what keeps the report to one line per batch.
-        let (_, total_after) = super::take_lost_records();
-        assert_eq!(total_after, 0, "taking the slot did not empty it");
-    }
-}
-
-#[cfg(test)]
 mod terminal_mode_reporting_tests {
     /// A secret prompt that cannot stop echoing has to say so, in terms a user can
     /// act on: what is exposed, where, and how to back out. The sentence is the
@@ -1548,21 +1141,6 @@ mod terminal_mode_reporting_tests {
         // One line: a multi-line warning between the prompt and the typed secret
         // reads as part of the prompt.
         assert!(!warning.contains('\n'), "{warning}");
-    }
-
-    /// A shell with nothing on standard input has no echo to take over and no
-    /// refusal to report; warning there would be noise on every scripted run.
-    #[test]
-    fn a_piped_shell_has_no_terminal_refusal_to_report() {
-        if super::stdin_is_terminal() {
-            // Running this in a real terminal would put that terminal into raw
-            // mode, so the case only runs where stdin is piped, as it is under
-            // `cargo test` in CI.
-            return;
-        }
-        let (guard, problems) = super::RawTerminalGuard::enter();
-        assert!(guard.is_none());
-        assert!(problems.is_empty(), "{problems:?}");
     }
 }
 

@@ -116,7 +116,6 @@
         "install": "echo install"
       }
     },
-    "sessions_file": "/tmp/sessions.ini",
     "gssapi_available": false,
     "supported_encodings": ["utf-8"],
     "external_editor_supported": true,

@@ -36,12 +36,8 @@ pub fn is_inline_pinned_public_key_token(raw_item: &str) -> bool {
             .is_ok_and(|b| b.len() == 32)
 }
 
-pub fn validate_imported_site(site: &StoredSite) -> Result<(), String> {
-    validate_imported_site_with_jump_keys(site, false)
-}
-
 /// Only a local OpenSSH file import may supply paths to be staged locally.
-pub fn validate_imported_site_with_jump_keys(
+pub fn validate_imported_site(
     site: &StoredSite,
     allow_jump_keys: bool,
 ) -> Result<(), String> {
@@ -209,36 +205,24 @@ impl Drop for SecretSessionStore {
 }
 
 /// Convert the resolved sessions category to INI encrypted with the destination
-/// vault key. This prepares data only: the caller must still publish sessions,
-/// materials and all selected settings together in a single transaction.
-pub fn encode_resolved_sessions(
-    snapshot: &crate::backup_comparison::SecretSnapshot,
-    destination_key: &sshboss_crypto::SessionMasterKey,
-) -> Result<zeroize::Zeroizing<String>, String> {
-    encode_resolved_sessions_inner(snapshot, None, destination_key)
-}
-
-/// Preserve existing local material paths only when the complete session is
-/// unchanged from the current, revision-checked destination.
-pub(crate) fn encode_resolved_sessions_with_current(
+/// vault key. Existing local material paths are kept only when the complete
+/// session is unchanged from the revision-checked destination. This prepares
+/// data only: the caller must still publish sessions, materials and settings
+/// together in a single transaction.
+pub(crate) fn encode_resolved_sessions(
     snapshot: &crate::backup_comparison::SecretSnapshot,
     current: &crate::backup_comparison::SecretSnapshot,
     destination_key: &sshboss_crypto::SessionMasterKey,
 ) -> Result<zeroize::Zeroizing<String>, String> {
-    encode_resolved_sessions_inner(snapshot, Some(current), destination_key)
-}
-
-fn encode_resolved_sessions_inner(
-    snapshot: &crate::backup_comparison::SecretSnapshot,
-    current: Option<&crate::backup_comparison::SecretSnapshot>,
-    destination_key: &sshboss_crypto::SessionMasterKey,
-) -> Result<zeroize::Zeroizing<String>, String> {
-    crate::backup_comparison::validate_resolved_preset_order(snapshot.categories())?;
-    if let Some(current) = current {
-        crate::backup_comparison::validate_resolved_with_current(snapshot, current)?;
-    } else {
-        crate::backup_comparison::validate_resolved_material_references(snapshot.categories())?;
+    let categories = snapshot.categories();
+    if categories.keys().any(|name| !crate::portable_backup_document::CATEGORIES.contains(&name.as_str())) {
+        return Err("Unknown resolved backup category.".into());
     }
+    if ["sessions", "ssh_keys", "public_keys", "tls_material"].iter().any(|name| !categories.contains_key(*name)) {
+        return Err("Complete resolved sessions and material categories are required.".into());
+    }
+    crate::backup_comparison::validate_resolved_preset_order(categories)?;
+    crate::backup_comparison::validate_resolved_with_current(snapshot, current)?;
     let sessions = snapshot
         .categories()
         .get("sessions")
@@ -332,7 +316,7 @@ pub fn validate_normalized_site(value: &serde_json::Value) -> Result<(), String>
         serde::Deserialize::deserialize(value)
             .map_err(|_| "Invalid resolved session schema".to_string())?,
     );
-    validate_imported_site_with_jump_keys(&site.0, true)
+    validate_imported_site(&site.0, true)
 }
 
 #[cfg(test)]
@@ -347,9 +331,11 @@ mod tests {
         site.password = Some("unique-session-secret".into());
         site.local_directory = "/source/device".into();
         store.upsert(site);
-        let snapshot = crate::backup_comparison::normalized_sessions(&store).unwrap();
+        let mut snapshot = crate::backup_comparison::normalized_sessions(&store).unwrap();
+        for category in ["ssh_keys", "public_keys", "tls_material"] { snapshot.include_category(category); }
+        let current = crate::backup_comparison::normalized_sessions(&crate::session_store::SessionStore::new()).unwrap();
         let key = sshboss_crypto::SessionMasterKey::from_array([4; 32]);
-        let ini = encode_resolved_sessions(&snapshot, &key).unwrap();
+        let ini = encode_resolved_sessions(&snapshot, &current, &key).unwrap();
         assert!(!ini.contains("unique-session-secret"));
         let restored = crate::session_store::SessionStore::parse_ini(&ini, Some(&key)).unwrap();
         assert_eq!(
@@ -374,30 +360,30 @@ mod tests {
         }
         let mut site = StoredSite::new("remote", sshboss_types::ProtocolScheme::Sftp, "example.test");
         site.extra_fields.insert("pinned_public_key".into(), "sha256//abcd".into());
-        assert!(validate_imported_site(&site).is_err());
+        assert!(validate_imported_site(&site, false).is_err());
         site.extra_fields.insert("pinned_public_key".into(), format!("sha256//{digest}"));
-        assert!(validate_imported_site(&site).is_ok());
+        assert!(validate_imported_site(&site, false).is_ok());
     }
 
     #[test]
     fn shared_validator_rejects_unsafe_fields_and_preserves_jump_policy() {
         let mut site = StoredSite::new("test", ProtocolScheme::Sftp, "example.test");
-        assert!(validate_imported_site(&site).is_ok());
+        assert!(validate_imported_site(&site, false).is_ok());
         site.hostkey = Some("*".into());
         assert_eq!(
-            validate_imported_site(&site).unwrap_err(),
+            validate_imported_site(&site, false).unwrap_err(),
             WILDCARD_SSH_HOST_KEYS_UNSUPPORTED
         );
         site.hostkey = None;
         site.extra_fields.insert("alt_port".into(), "0".into());
-        assert!(validate_imported_site(&site).is_err());
+        assert!(validate_imported_site(&site, false).is_err());
         site.extra_fields.remove("alt_port");
         site.extra_fields.insert(
             "tunnel_prior_hops".into(),
             r#"[{"host":"jump","keyfile":"vaultkey://11111111111111111111111111111111"}]"#.into(),
         );
-        assert!(validate_imported_site(&site).is_err());
-        assert!(validate_imported_site_with_jump_keys(&site, true).is_ok());
+        assert!(validate_imported_site(&site, false).is_err());
+        assert!(validate_imported_site(&site, true).is_ok());
         let value = serde_json::to_value(&site).unwrap();
         assert!(validate_normalized_site(&value).is_ok());
         let mut unexpected = value.clone();
@@ -406,6 +392,6 @@ mod tests {
         assert!(validate_normalized_site(&serde_json::json!({"name":"incomplete"})).is_err());
         site.extra_fields
             .insert("invalid key".into(), "value".into());
-        assert!(validate_imported_site_with_jump_keys(&site, true).is_err());
+        assert!(validate_imported_site(&site, true).is_err());
     }
 }

@@ -5,10 +5,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use sshboss_crypto::SessionMasterKey;
 use sshboss_engine::session_store::{SessionStore, StoredSite};
 use sshboss_engine::url_and_raw::{
-    apply_env_credential_fallbacks, connect_gui_site_spec, parse_site_url, site_spec_from_stored,
+    apply_env_credential_fallbacks, connect_site_spec, site_spec_from_stored,
     stored_site_from_spec, validate_session_settings, validate_ssh_gssapi_policy, GuiConnectError,
     GuiHostKeyChallenge, ParsedSiteSpec,
 };
@@ -146,18 +145,6 @@ pub fn session_is_local(session: &Value) -> bool {
             .get("is_local")
             .and_then(Value::as_bool)
             .unwrap_or(false)
-}
-
-pub fn load_or_create_master_key(
-    config_root: &Path,
-    vault: &dyn SecretVault,
-) -> Result<SessionMasterKey, String> {
-    let bytes = vault
-        .load_or_create_master_key(config_root)
-        .map_err(|e| e.to_string())?;
-    let mut arr = [0u8; 32];
-    arr.copy_from_slice(&*bytes);
-    Ok(SessionMasterKey::from_array(arr))
 }
 
 pub fn stored_site_to_gui_json(site: &StoredSite) -> Value {
@@ -646,7 +633,6 @@ pub fn parse_gui_session_spec(
     spec.session.keyfile = keyfile.clone();
     spec.passphrase = match session
         .get("key_passphrase")
-        .or_else(|| session.get("passphrase"))
         .and_then(Value::as_str)
     {
         Some(pp) if !pp.is_empty() => Some(pp.to_string()),
@@ -816,8 +802,8 @@ pub fn parse_gui_session_spec(
             spec.raw_fields.insert("proxy_password".into(), password.clone());
         }
     }
-    // The site form uses descriptive values, whereas the engine stores the
-    // legacy-compatible numeric mode. Never let an unknown value silently
+    // The site form uses descriptive values, whereas the engine stores a
+    // numeric mode. Never let an unknown value silently
     // downgrade an FTP connection to plaintext.
     if let Some(mode) = session.get("ftps").and_then(Value::as_str) {
         match mode.trim().to_ascii_lowercase().as_str() {
@@ -1216,10 +1202,6 @@ pub fn effective_site_alt_port(site: &StoredSite) -> u16 {
     })
 }
 
-pub fn site_matches_host(site: &StoredSite, host: &str) -> bool {
-    site.host == host || site.extra_fields.get("alt_hostname").is_some_and(|alt| alt == host && valid_alternate_hostname(alt))
-}
-
 pub fn site_matches_endpoint(site: &StoredSite, host: &str, port: u16) -> bool {
     let primary_port = if site.port == 0 {
         site.protocol.default_port()
@@ -1276,59 +1258,13 @@ pub fn select_alternate(spec: &mut ParsedSiteSpec) -> Result<(), String> {
     Ok(())
 }
 
-/// Converts a `ParsedSiteSpec` into a `StoredSite` ready to write into `sessions.ini`.
+/// Converts a `ParsedSiteSpec` into a `StoredSite` ready to store.
 pub fn build_stored_site_for_save(name: &str, spec: &ParsedSiteSpec) -> StoredSite {
     stored_site_from_spec(name, spec)
 }
 
-/// Parses a desktop URI (`sftp://user@host:2222/path`, `ftps://...`, `s3://...`, `davs://...`),
-/// rejecting embedded passwords in desktop URIs with a clear security message when requested.
-pub fn parse_desktop_uri(raw_url: &str, forbid_embedded_secrets: bool) -> Result<(ParsedSiteSpec, Value), String> {
-    let trimmed = raw_url.trim();
-    if trimmed.is_empty() {
-        return Err("Empty session URL.".to_string());
-    }
-    if forbid_embedded_secrets {
-        if let Some((scheme_split, rest)) = trimmed.split_once("://") {
-            let authority = rest.split('/').next().unwrap_or(rest);
-            if let Some((userinfo, _)) = authority.rsplit_once('@') {
-                if userinfo.contains(':') || userinfo.contains(';') {
-                    return Err(format!(
-                        "Refusing {scheme_split}:// desktop URI with embedded credentials or options in authority."
-                    ));
-                }
-            }
-        }
-    }
-    let mut spec = parse_site_url(trimmed)?;
-    if matches!(
-        spec.session.protocol,
-        ProtocolScheme::Sftp | ProtocolScheme::Scp | ProtocolScheme::Ssh
-    ) && spec.session.username.is_empty()
-    {
-        spec.session.username = default_os_username();
-    }
-    let view = json!({
-        "protocol": spec.session.protocol.as_str(),
-        "host": spec.session.host,
-        "port": if spec.session.port == 0 { spec.session.protocol.default_port() } else { spec.session.port },
-        "username": spec.session.username,
-        "user": spec.session.username,
-        "has_password": spec.session.password.as_ref().is_some_and(|p| !p.is_empty()),
-        "remote_dir": spec.session.initial_dir,
-        "local_dir": spec.session.local_dir,
-        "hostkey": spec.session.hostkey,
-    });
-    Ok((spec, view))
-}
-
-/// Formats a clean shareable session URL without passwords (`sftp://user@host:2222/dir`).
-pub fn format_session_url(spec: &ParsedSiteSpec, remote_dir_override: Option<&str>) -> String {
-    format_session_url_with_options(spec, remote_dir_override, false)
-}
-
 /// Formats a session URL, optionally including the stored password when explicitly requested.
-pub fn format_session_url_with_options(
+pub fn format_session_url(
     spec: &ParsedSiteSpec,
     remote_dir_override: Option<&str>,
     include_password: bool,
@@ -1421,7 +1357,7 @@ pub async fn dial_gui_tab_session(
     log_sink: Option<sshboss_proto::ssh::SshEventLogger>,
     vault: Arc<dyn SecretVault>,
 ) -> Result<(Arc<dyn RemoteSession>, String, String), GuiConnectError> {
-    let session = connect_gui_site_spec(spec, config_root, cache_pinned_hostkeys, locale, log_sink.clone(), vault).await?;
+    let session = connect_site_spec(spec, config_root, cache_pinned_hostkeys, locale, log_sink.clone(), vault).await?;
     if let Some(log) = &log_sink { log("Connected; determining the initial remote directory."); }
     let resolved_dir = if spec.session.initial_dir.trim().is_empty()
         || spec.session.initial_dir.trim() == "~"
@@ -1473,7 +1409,7 @@ mod tests {
     #[test]
     fn alternate_host_settings_round_trip_and_never_reuse_primary_host_key() {
         let dir = tempfile::tempdir().unwrap();
-        let vault = sshboss_platform::NativeSecretVault::new();
+        let vault = sshboss_test_support::UnlockedVault;
         let (mut spec, _) = parse_gui_session_spec(&json!({
             "protocol": "sftp", "host": "primary.example", "port": 22, "username": "user",
             "hostkey": "ssh-ed25519 SHA256:primary", "alt_hostname": "backup.example", "alt_port": 2222, "alt_fallback": true,
@@ -1490,11 +1426,10 @@ mod tests {
         assert!(spec.session.hostkey.is_empty());
         assert_eq!(spec.raw_fields["sshboss_primary_port"], "22");
         assert_eq!(spec.raw_fields["sshboss_primary_hostkey"], "ssh-ed25519 SHA256:primary");
-        assert!(site_matches_host(&saved, &spec.session.host));
         assert!(site_matches_endpoint(&saved, "backup.example", 2222));
         assert!(!site_matches_endpoint(&saved, "backup.example", 22));
         assert!(site_matches_endpoint(&saved, "primary.example", 22));
-        assert!(!site_matches_host(&saved, "other.example"));
+        assert!(!site_matches_endpoint(&saved, "other.example", 22));
         assert!(!valid_alternate_hostname("https://host/"));
         assert!(!valid_alternate_hostname("host:22"));
         assert!(!valid_alternate_hostname("user@host"));
@@ -1517,7 +1452,7 @@ mod tests {
     #[test]
     fn gui_ftps_and_tls_fields_are_translated_and_fail_closed() {
         let dir = test_config_dir("tls-options");
-        let vault = sshboss_platform::NativeSecretVault::new();
+        let vault = sshboss_test_support::UnlockedVault;
         let session = json!({"protocol":"ftp", "host":"example.test", "ftps":"explicit",
             "min_tls_version":"1.2", "max_tls_version":"1.3", "tls_certificate_file":"client.pem",
             "ca_certificate_file":"ca.pem", "pinned_pubkey":"sha256//pin"});
@@ -1536,7 +1471,7 @@ mod tests {
     #[test]
     fn gui_s3_ftp_and_tls_extended_fields_round_trip_and_validate() {
         let dir = test_config_dir("s3-ftp-tls-extended");
-        let vault = sshboss_platform::NativeSecretVault::new();
+        let vault = sshboss_test_support::UnlockedVault;
         let s3_session = json!({
             "protocol": "s3",
             "host": "s3.example.test",
@@ -1598,7 +1533,7 @@ mod tests {
     #[test]
     fn missing_saved_site_does_not_connect_with_stale_settings() {
         let dir = test_config_dir("missing-site");
-        let vault = sshboss_platform::NativeSecretVault::new();
+        let vault = sshboss_test_support::UnlockedVault;
         assert!(parse_gui_session_spec(&json!({"host":"old.example"}), Some("deleted"), &dir, &vault).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1606,7 +1541,7 @@ mod tests {
     #[test]
     fn unsupported_protocol_is_rejected() {
         let dir = test_config_dir("unsupported-protocol");
-        let vault = sshboss_platform::NativeSecretVault::new();
+        let vault = sshboss_test_support::UnlockedVault;
         let session = json!({"protocol": "unsupported", "host": "host.example"});
         assert!(parse_gui_session_spec(&session, None, &dir, &vault).is_err());
         let _ = std::fs::remove_dir_all(dir);
@@ -1615,7 +1550,7 @@ mod tests {
     #[test]
     fn gui_sudo_opt_in_round_trips_without_exposing_password() {
         let dir = test_config_dir("sudo-option");
-        let vault = sshboss_platform::NativeSecretVault::new();
+        let vault = sshboss_test_support::UnlockedVault;
         let session = json!({"protocol": "sftp", "host": "host.example", "username": "alice",
             "password": "secret", "sudo_password_auto": true});
         let (spec, clean) = parse_gui_session_spec(&session, None, &dir, &vault).unwrap();
@@ -1641,7 +1576,7 @@ mod tests {
         // Kerberos section is decorative. Try-only settings validate on every
         // build, so this asserts on all hosts.
         let dir = test_config_dir("keep");
-        let vault = sshboss_platform::NativeSecretVault::new();
+        let vault = sshboss_test_support::UnlockedVault;
         let session = json!({
             "protocol": "sftp",
             "host": "kerberos.example",
@@ -1674,7 +1609,7 @@ mod tests {
     #[test]
     fn gui_jump_chain_persists_and_requires_explicit_hostkey_pins() {
         let dir = test_config_dir("jump-chain");
-        let vault = sshboss_platform::NativeSecretVault::new();
+        let vault = sshboss_test_support::UnlockedVault;
         let hops = r#"[{"host":"first.example","port":22,"username":"alice","hostkey":"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}]"#;
         let mut session = json!({"protocol":"sftp", "host":"target.example", "tunnel":true,
             "tunnel_host":"last.example", "tunnel_prior_hops":hops});
@@ -1692,7 +1627,7 @@ mod tests {
     #[test]
     fn jump_host_kerberos_is_independent_and_validated_for_all_protocols() {
         let dir = test_config_dir("jump-gssapi");
-        let vault = sshboss_platform::NativeSecretVault::new();
+        let vault = sshboss_test_support::UnlockedVault;
         for protocol in ["sftp", "s3"] {
             let mut session = json!({
                 "protocol": protocol, "host": "target.example",
@@ -1734,7 +1669,7 @@ mod tests {
             ("logical_host", json!("kerberos.example")),
         ] {
             let dir = test_config_dir("refuse");
-            let vault = sshboss_platform::NativeSecretVault::new();
+            let vault = sshboss_test_support::UnlockedVault;
             let mut session = json!({
                 "protocol": "sftp",
                 "host": "kerberos.example",
@@ -1758,7 +1693,7 @@ mod tests {
         }
         // Key exchange is refused on every build, with or without Kerberos.
         let dir = test_config_dir("kex");
-        let vault = sshboss_platform::NativeSecretVault::new();
+        let vault = sshboss_test_support::UnlockedVault;
         let session = json!({
             "protocol": "sftp",
             "host": "kerberos.example",
@@ -1779,7 +1714,7 @@ mod tests {
     #[test]
     fn gui_s3_advanced_options_and_preset_round_trip() {
         let dir = test_config_dir("s3-options");
-        let vault = sshboss_platform::NativeSecretVault::new();
+        let vault = sshboss_test_support::UnlockedVault;
         let session = json!({
             "protocol": "s3",
             "host": "s3.amazonaws.com",
@@ -1833,7 +1768,7 @@ mod tests {
     #[test]
     fn gui_desktop_options_and_metadata_round_trip() {
         let dir = test_config_dir("desktop-options");
-        let vault = sshboss_platform::NativeSecretVault::new();
+        let vault = sshboss_test_support::UnlockedVault;
         let session = json!({
             "protocol": "rdp",
             "host": "winbox.example.test",
@@ -1879,7 +1814,7 @@ mod tests {
         // settings object, so the redacted tab must still carry these defaults.
         let mut store = SessionStore::new();
         store.upsert(site);
-        std::fs::write(dir.join("sessions.ini"), store.serialize_ini(None).unwrap()).unwrap();
+        store.save_to_dir(&dir, &vault).unwrap();
         let (_, saved_view) = parse_gui_session_spec(&json!({}), Some("corp-rdp"), &dir, &vault).unwrap();
         assert_eq!(saved_view["rdp_domain"], "CORP");
         assert_eq!(saved_view["rdp_width"], "1920");
@@ -1895,11 +1830,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            format_session_url(&parsed, Some("/srv/releases")),
+            format_session_url(&parsed, Some("/srv/releases"), false),
             "sftp://deploy@prod.example.test:2222/srv/releases"
         );
         assert_eq!(
-            format_session_url_with_options(&parsed, Some("/srv/releases"), true),
+            format_session_url(&parsed, Some("/srv/releases"), true),
             "sftp://deploy:secret%20word@prod.example.test:2222/srv/releases"
         );
         let gui = parsed_spec_to_gui_json(&parsed);

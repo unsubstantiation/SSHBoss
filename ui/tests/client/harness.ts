@@ -101,7 +101,6 @@ const responses: JsonBody = {
     }],
     active_tab: 1, paused: false, binary: '/usr/bin/sshboss-gui',
     local_dir: '/tmp/slowlocal', remote_dir: '/tmp/slowremote',
-    sessions_file: '/tmp/cfg/sessions.ini',
     protocol_default_ports: {
       sftp: 22, scp: 22, ssh: 22, ftp: 21, ftpes: 21, ftps: 990,
       dav: 80, davs: 443, webdav: 443, webdavs: 443, s3: 443, local: 0, rdp: 3389, x2go: 22,
@@ -113,13 +112,13 @@ const responses: JsonBody = {
     transfers: [
       { id: 1, type: 'Download', status: 'Running', source: '/r/a.txt', destination: '/l/a.txt',
         bytes_done: 5, bytes_total: 10, percent: 50, detail: '' },
-      { id: 2, type: 'Synchronize (both)', status: 'Failed', source: '/l', destination: '/r',
+      { id: 2, type: 'Synchronize (both)', status: 'Failed', retryable: true, source: '/l', destination: '/r',
         bytes_done: 0, bytes_total: 0, percent: 0, detail: 'boom', error: 'connection lost' }
     ],
     paused: false
   },
   '/api/preferences': {
-    success: true, file: '/tmp/cfg/preferences.json', defaults: {},
+    success: true, defaults: {},
     preferences: { transfer: 'binary', filemask: '*.txt', speed: 0,
       resumesupport: '', resume: true, preserve_time: true, newer_only: false,
       append: false, no_permissions: false, priority: false,
@@ -128,10 +127,10 @@ const responses: JsonBody = {
   '/api/cleanup': {
     success: true, any: true,
     locations: [
-      { id: 'sessions', label: 'Stored sessions (sites, user names and host keys)',
-        path: '/tmp/cfg/sessions.ini', kind: 'file', exists: true, bytes: 2048 },
-      { id: 'bookmarks', label: 'Saved bookmarks',
-        path: '/tmp/cfg/bookmarks.json', kind: 'file', exists: false, bytes: 0 }
+      { id: 'sessions', label: 'Saved site profiles (managed keys are retained)',
+        path: 'Encrypted application container', exists: true, bytes: 2048 },
+      { id: 'bookmarks', label: 'Directory bookmarks',
+        path: 'Encrypted application container', exists: false, bytes: 0 }
     ]
   },
   '/api/remote/transfer/targets': {
@@ -145,7 +144,6 @@ const responses: JsonBody = {
   },
   '/api/logs': { logs: [{ time: '07:00', level: 'info', text: 'Connected' }] },
   '/api/sessions': {
-    file: '/tmp/cfg/sessions.ini',
     sessions: [{ name: 'GUI/test', protocol: 'sftp', host: '127.0.0.1', port: 2222,
       username: 'user', keyfile: '/tmp/key', hostkey: '*', initial_dir: '/tmp/slowremote',
       local_dir: '/tmp/slowlocal', last_used: 1791876426 }]
@@ -173,19 +171,19 @@ const responses: JsonBody = {
   '/api/remote/search': { success: true, matches: [
     { path: '/tmp/slowremote/keep.txt', name: 'keep.txt', is_dir: false, size: 22,
       date: 'Oct 13 07:07', permissions: '-rw-r--r--' }], truncated: false },
-  '/api/workspaces': { success: true, file: '/tmp/cfg/workspaces.json',
+  '/api/workspaces': { success: true,
     workspaces: [
       { name: 'stored', tab_count: 2, active: 1, tabs: [
         { name: 'one', kind: 'local', local_dir: '/tmp/slowlocal', remote_dir: '/tmp/slowremote' },
         { name: 'two', kind: 'sftp', site: 'GUI/test' }] }
     ] },
   '/api/command/exec': { success: true, exit_code: 0, stdout: '/tmp/slowremote\n', stderr: '' },
-  '/api/bookmarks': { success: true, file: '/tmp/cfg/bookmarks.json', bookmarks: {
+  '/api/bookmarks': { success: true, bookmarks: {
     local: [{ name: 'home', path: '/tmp/slowlocal' },
             { name: 'scratch', path: '/tmp' }],
     remote: [{ name: 'logs', path: '/var/log' }] } },
-  '/api/bookmarks/save': { success: true, file: '/tmp/cfg/bookmarks.json' },
-  '/api/bookmarks/delete': { success: true, file: '/tmp/cfg/bookmarks.json' },
+  '/api/bookmarks/save': { success: true },
+  '/api/bookmarks/delete': { success: true },
   '/api/sessions/import': { success: true, sources: [{
     source: 'openssh', path: '/home/user/.ssh/config', exists: true,
     fingerprint: 'fixture-digest', error: '', skipped: [{ name: '*', reason: 'Only a Host line with one plain alias is imported.' }],
@@ -340,7 +338,7 @@ function preferencesBody(options: StubRequest) {
   try { request = JSON.parse(options.body || '{}'); } catch (error) {}
   const values = request.action === 'reset' ? stored
     : Object.assign({}, stored, request.preferences || {});
-  return { success: true, file: '/tmp/cfg/preferences.json', preferences: values };
+  return { success: true, preferences: values };
 }
 
 function cleanupBody(options: StubRequest) {
@@ -480,12 +478,6 @@ function commanderLogicBody(path: string, options?: StubRequest) {
 function vaultBackupBody(path: string, options?: StubRequest) {
   let request: JsonBody = {};
   try { request = JSON.parse((options && options.body) || '{}'); } catch (error) {}
-  if (path === '/api/vault/inspect-backup') {
-    const raw = Buffer.from(String(request.data_base64 || ''), 'base64');
-    const magic = Buffer.from('sshboss-', 'ascii');
-    const encrypted = raw.length >= magic.length && raw.subarray(0, magic.length).equals(magic);
-    return { success: true, encrypted };
-  }
   if (path === '/api/vault/summarize-sessions') {
     const sessions = (request.sessions || []).map((site: JsonBody) => Object.assign({}, site, {
       subline: mockSiteSubline(site),
@@ -517,35 +509,6 @@ function vaultBackupBody(path: string, options?: StubRequest) {
     ] }] };
   }
   if (path === '/api/backup/commit') return { success: true };
-  if (path === '/api/backup/import') return { success: true };
-  if (path === '/api/vault/export') {
-    const filename = 'keys-26-11-15-00.sshboss';
-    const out: JsonBody = { success: true,
-      filename: filename,
-      data_base64: 'W10=',
-      entry_count: (request.sessions || []).length };
-    if (request.save_dir) out.saved_path = request.save_dir.replace(/\/+$/, '') + '/' + filename;
-    return out;
-  }
-  if (path === '/api/vault/scan') {
-    if (mockState.keyOnlyScan) return { success: true, encrypted: true, fingerprint: 'b'.repeat(64), destination_revision: 'c'.repeat(64), ignored_entries: 0, entry_count: 0, vault_key_count: 1, entries: [] };
-    return { success: true, encrypted: true, fingerprint: 'b'.repeat(64), destination_revision: 'c'.repeat(64), ignored_entries: 1,
-      entry_count: 2,
-      entries: [
-        { name: 'GUI/test', protocol: 'sftp', host: '127.0.0.1', port: 2222,
-          username: 'user', subline: 'sftp://user@127.0.0.1:2222',
-          has_password: true, has_key_passphrase: true,
-          has_ssh_key: false, exists_in_store: true },
-        { name: 'backup/restored', protocol: 'webdavs', host: 'dav.example.test', port: 443,
-          username: 'build', subline: 'webdavs://build@dav.example.test:443',
-          has_password: false, has_key_passphrase: false,
-          has_ssh_key: true, exists_in_store: false }
-      ] };
-  }
-  if (path === '/api/vault/import') {
-    return { success: true, imported: (request.sessions || []).length,
-      skipped_existing: 0, ignored_entries: 1 };
-  }
   return undefined;
 }
 
@@ -689,7 +652,7 @@ const dom = new JSDOM(html, {
       if (path === '/api/bookmarks') {
         const side = /[?&]side=([a-z]+)/.exec(String(url));
         const stored = responses['/api/bookmarks'].bookmarks;
-        body = { success: true, file: '/tmp/cfg/bookmarks.json',
+        body = { success: true,
           bookmarks: side ? stored[side[1]] : stored };
       }
       if (path === '/api/session/url' && !responses['/api/session/url']) {
@@ -711,8 +674,7 @@ const dom = new JSDOM(html, {
         try { request = JSON.parse(options.body || '{}'); } catch (error) {}
         body = { success: true, source: request.source, path: '/home/user/.ssh/config',
           imported: request.names || [], skipped: [],
-          sessions: (responses['/api/sessions'] || {}).sessions || [],
-          file: '/tmp/cfg/sessions.ini' };
+          sessions: (responses['/api/sessions'] || {}).sessions || [] };
       }
       const vaultBody = vaultBackupBody(path, options);
       if (vaultBody !== undefined) { body = vaultBody; }

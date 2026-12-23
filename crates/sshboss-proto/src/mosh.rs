@@ -20,7 +20,7 @@ use tokio::sync::mpsc;
 use zeroize::Zeroizing;
 
 use crate::ssh::SshConnection;
-use crate::{ProtoError, RemoteSession};
+use crate::ProtoError;
 
 pub const MOSH_PROTOCOL_VERSION: u32 = 2;
 pub const MOSH_DEFAULT_PORT_RANGE: &str = "60000:61000";
@@ -96,16 +96,6 @@ impl MoshPortSpec {
             Self::Range { low, high } => format!("{low}:{high}"),
         }
     }
-}
-
-/// Probes whether `mosh-server` is installed on an authenticated SSH session.
-pub async fn check_mosh_via_ssh(session: &dyn RemoteSession) -> Result<bool, ProtoError> {
-    let ssh = session.ssh_connection().ok_or_else(|| {
-        ProtoError::Transport(
-            "Mosh server check requires an active SSH-backed session (SFTP or SCP).".to_string(),
-        )
-    })?;
-    check_mosh_on_ssh_connection(&ssh).await
 }
 
 /// Probes whether `mosh-server` is installed using an `SshConnection` directly.

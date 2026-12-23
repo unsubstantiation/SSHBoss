@@ -38,11 +38,6 @@ impl CommanderService {
     /// Reads the request a `sync/preview` or `sync/run` call carries into the
     /// planner's options. The page's three-way `mode` is the console's
     /// `-direction`, and the criteria string is `-criteria`.
-    #[cfg(test)]
-    pub(crate) fn sync_options_from(body: &Value) -> Result<(std::path::PathBuf, String, sshboss_engine::sync_planner::SyncOptions), String> {
-        Self::sync_options_for_tab(body, false)
-    }
-
     pub(crate) fn sync_options_for_tab(
         body: &Value,
         is_local_tab: bool,
@@ -212,7 +207,6 @@ impl CommanderService {
     ) -> Result<(sshboss_types::TransferMode, bool, Option<u64>), String> {
         let transfer_raw = body
             .get("transfer")
-            .or_else(|| body.get("transfer_mode"))
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim();
@@ -277,7 +271,7 @@ impl CommanderService {
     pub(crate) fn sync_target(
         &self,
         body: &Value,
-    ) -> Result<(Arc<dyn sshboss_proto::RemoteSession>, u64, String, String, String, bool), ApiReply> {
+    ) -> Result<(Arc<dyn sshboss_proto::RemoteSession>, u64, String, bool), ApiReply> {
         let id = match tabs::parse_tab_id_value(body.get("tab")) {
             Some(id) => id,
             None => return Err(api_error(400, "No active tab")),
@@ -302,9 +296,8 @@ impl CommanderService {
                     Arc::clone(&self.local_fs),
                 ),
             );
-            let host_key = json!(["sync-v2", "local", &right_checked]).to_string();
-            let legacy_host_key = format!("local:{right_checked}");
-            return Ok((session, id, host_key, legacy_host_key, right_checked, true));
+            let host_key = json!(["sync", "local", &right_checked]).to_string();
+            return Ok((session, id, host_key, true));
         }
         let session = match tab.remote {
             Some(session) => session,
@@ -317,7 +310,7 @@ impl CommanderService {
             .as_ref()
             .map(|spec| {
                 json!([
-                    "sync-v2",
+                    "sync",
                     spec.session.protocol.as_str(),
                     spec.session.username,
                     spec.session.host,
@@ -326,34 +319,20 @@ impl CommanderService {
                 .to_string()
             })
             .unwrap_or_else(|| format!("tab:{id}"));
-        let legacy_host_key = tab
-            .spec
-            .as_ref()
-            .map(|spec| format!("{}:{}", spec.session.host, spec.session.port))
-            .unwrap_or_else(|| format!("tab:{id}"));
-        Ok((session, id, host_key, legacy_host_key, tab.remote_dir.clone(), false))
+        Ok((session, id, host_key, false))
     }
 
-    pub(crate) fn sync_state_path(config_root: &Path, host_key: &str, legacy_host: &str, local: &Path, remote: &str) -> Result<PathBuf, String> {
+    fn load_sync_state(&self, host_key: &str, local: &Path, remote: &str) -> Result<sshboss_engine::sync_planner::SyncState, String> {
         use sshboss_engine::sync_planner::SyncState;
-        let local = local.to_string_lossy();
-        let path = SyncState::state_path(config_root, &SyncState::make_key(host_key, &local, remote));
-        let legacy = SyncState::state_path(config_root, &SyncState::make_key(legacy_host, &local, remote));
-        if !path.try_exists().map_err(|e| format!("Cannot inspect synchronization state: {e}"))?
-            && legacy.try_exists().map_err(|e| format!("Cannot inspect synchronization state: {e}"))? {
-            return Err(format!("An older synchronization baseline at '{}' does not identify the remote account. Back it up and remove it only after reviewing the previous history; then preview synchronization again.", legacy.display()));
-        }
-        Ok(path)
+        SyncState::load(&self.config_root(), &SyncState::make_key(host_key, &local.to_string_lossy(), remote), self.secret_vault.as_ref())
     }
 
     pub(crate) async fn sync_preview_async(&self, body: Value) -> ApiReply {
-        use sshboss_engine::sync_planner::{plan_synchronization, SyncState};
-        let (session, _id, host_key, legacy_host, _dir, is_local_tab) = match self.sync_target(&body) { Ok(t) => t, Err(reply) => return reply };
+        use sshboss_engine::sync_planner::plan_synchronization;
+        let (session, _id, host_key, is_local_tab) = match self.sync_target(&body) { Ok(t) => t, Err(reply) => return reply };
         let (local_root, remote_root_raw, opts) = match Self::sync_options_for_tab(&body, is_local_tab) { Ok(t) => t, Err(error) => return api_error(400, error) };
         let planner_remote_root = if is_local_tab { "/".to_string() } else { remote_root_raw };
-        let config_root = self.state.lock().expect("state mutex").config_root.clone();
-        let state_file = match Self::sync_state_path(&config_root, &host_key, &legacy_host, &local_root, &planner_remote_root) { Ok(path) => path, Err(error) => return api_error(409, error) };
-        let state = match SyncState::load_with_vault(&state_file, self.secret_vault.as_ref()) { Ok(state) => state, Err(error) => return api_error(500, error) };
+        let state = match self.load_sync_state(&host_key, &local_root, &planner_remote_root) { Ok(state) => state, Err(error) => return api_error(500, error) };
         let saf_fs = if is_saf_path(&local_root.to_string_lossy()) { Some(self.local_fs.as_ref()) } else { None };
         match plan_synchronization(session.as_ref(), &local_root, &planner_remote_root, &opts, &state, saf_fs).await {
             Ok(items) => ApiReply { status: 200, payload: json!({"success": true, "plan": sync_plan_json(&items)}) },
@@ -364,7 +343,7 @@ impl CommanderService {
     /// Queues a synchronization as one task, so the queue's pause, cancel and
     /// progress apply to it exactly as they do to a transfer.
     pub(crate) async fn sync_run_async(&self, body: Value) -> ApiReply {
-        let (session, id, host_key, legacy_host, _dir, is_local_tab) = match self.sync_target(&body) { Ok(t) => t, Err(reply) => return reply };
+        let (session, id, host_key, is_local_tab) = match self.sync_target(&body) { Ok(t) => t, Err(reply) => return reply };
         let (local_root, remote_root_raw, mut opts) = match Self::sync_options_for_tab(&body, is_local_tab) { Ok(t) => t, Err(error) => return api_error(400, error) };
         let planner_remote_root = if is_local_tab { "/".to_string() } else { remote_root_raw.clone() };
         // The shared reader above defaults to preview-only so a preview can
@@ -373,7 +352,6 @@ impl CommanderService {
         opts.preview_only = false;
         // The same options a preview used, so what the user saw is what runs.
         let config_root = self.state.lock().expect("state mutex").config_root.clone();
-        if let Err(error) = Self::sync_state_path(&config_root, &host_key, &legacy_host, &local_root, &planner_remote_root) { return api_error(409, error); }
         let local_is_dir = if is_saf_path(&local_root.to_string_lossy()) {
             self.local_fs.stat(&local_root.to_string_lossy()).is_ok_and(|info| info.is_dir && !info.is_symlink)
         } else {
@@ -435,10 +413,8 @@ impl CommanderService {
             }
         }
         let _guard = self.session_key_lock.lock().expect("session key lock");
-        if self.secret_vault.supports_session_material_transactions() {
-            if let Err(error) = sshboss_engine::sync_planner::SyncState::load_with_vault(&Self::sync_state_path(&config_root, &host_key, &legacy_host, &local_root, &planner_remote_root).expect("checked state path"), self.secret_vault.as_ref()) {
-                return api_error(500, error);
-            }
+        if let Err(error) = self.load_sync_state(&host_key, &local_root, &planner_remote_root) {
+            return api_error(500, error);
         }
         let job = crate::queue::QueueJob::SyncRun {
             session,
@@ -474,7 +450,7 @@ impl CommanderService {
         let preset_store = if presets_disabled {
             sshboss_engine::presets::TransferPresetStore::default()
         } else {
-            match sshboss_engine::presets::TransferPresetStore::load_with_vault(&self.config_root(), self.secret_vault.as_ref()) {
+            match sshboss_engine::presets::TransferPresetStore::load(&self.config_root(), self.secret_vault.as_ref()) {
                 Ok(store) => store,
                 Err(error) => return api_error(500, format!("Cannot load transfer presets: {error}")),
             }

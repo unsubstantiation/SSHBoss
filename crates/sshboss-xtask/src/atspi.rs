@@ -354,10 +354,6 @@ impl DbusWriter {
         self.buf.push(v);
     }
 
-    pub fn write_bool(&mut self, v: bool) {
-        self.write_u32(u32::from(v));
-    }
-
     pub fn write_i32(&mut self, v: i32) {
         self.align(4);
         self.buf.extend_from_slice(&v.to_le_bytes());

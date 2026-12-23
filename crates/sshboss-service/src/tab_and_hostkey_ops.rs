@@ -364,7 +364,6 @@ impl CommanderService {
             if let Some(name) = tab.site_name.as_ref() { state.pending_sites.insert(id, name.clone()); }
             if body.get("automatic").and_then(Value::as_bool) == Some(true) { state.auto_pending.insert(id); }
             if let Some(current) = state.tabs.get_mut(&id) { current.connected = false; current.remote = None; current.error.clear(); }
-            state.desktop_tunnels.retain(|_, tunnel| tunnel.owner != Some(id));
             let ended_viewer = state.x2go.remove(&id);
             state.close_rdp_for_tab(id);
             (tab, ended_viewer)
@@ -564,8 +563,7 @@ impl CommanderService {
             Ok(_) => return api_error(423, "Unlock the local vault before managing SSH host keys."),
             Err(error) => return api_error(500, error.to_string()),
         }
-        let path = config_root.join("sshhostkeys");
-        match sshboss_engine::hostkeys::HostKeyCache::load_protected(&path, self.secret_vault.as_ref()) {
+        match sshboss_engine::hostkeys::HostKeyCache::load(&config_root, self.secret_vault.as_ref()) {
             Ok(cache) => ApiReply {
                 status: 200,
                 payload: json!({"success": true, "entries": Self::hostkey_entries_json(&cache)}),
@@ -582,8 +580,7 @@ impl CommanderService {
             Ok(_) => return api_error(423, "Unlock the local vault before managing SSH host keys."),
             Err(error) => return api_error(500, error.to_string()),
         }
-        let path = config_root.join("sshhostkeys");
-        let mut cache = match sshboss_engine::hostkeys::HostKeyCache::load_protected(&path, self.secret_vault.as_ref()) {
+        let mut cache = match sshboss_engine::hostkeys::HostKeyCache::load(&config_root, self.secret_vault.as_ref()) {
             Ok(cache) => cache,
             Err(error) => return api_error(500, error),
         };
@@ -643,7 +640,7 @@ impl CommanderService {
                 if let Err(error) = cache.upsert(host, port, &key_type, fingerprint) {
                     return api_error(400, error);
                 }
-                if let Err(error) = cache.save_protected(&path, self.secret_vault.as_ref()) {
+                if let Err(error) = cache.save(&config_root, self.secret_vault.as_ref()) {
                     return api_error(500, error);
                 }
                 ApiReply {
@@ -678,7 +675,7 @@ impl CommanderService {
                 if !cache.remove(&host_port, key_type) {
                     return api_error(404, "Cached SSH host key not found.");
                 }
-                if let Err(error) = cache.save_protected(&path, self.secret_vault.as_ref()) {
+                if let Err(error) = cache.save(&config_root, self.secret_vault.as_ref()) {
                     return api_error(500, error);
                 }
                 ApiReply {
@@ -688,7 +685,7 @@ impl CommanderService {
             }
             "clear" => {
                 cache.clear();
-                if let Err(error) = cache.save_protected(&path, self.secret_vault.as_ref()) {
+                if let Err(error) = cache.save(&config_root, self.secret_vault.as_ref()) {
                     return api_error(500, error);
                 }
                 ApiReply {
@@ -734,7 +731,7 @@ impl CommanderService {
                     Err(error) => return api_error(400, error),
                 };
                 if imported > 0 {
-                    if let Err(error) = cache.save_protected(&path, self.secret_vault.as_ref()) {
+                    if let Err(error) = cache.save(&config_root, self.secret_vault.as_ref()) {
                         return api_error(500, error);
                     }
                 }
@@ -811,7 +808,6 @@ impl CommanderService {
             // request waits on this mutex.
             let ended = tab.remote.take();
             state.auto_retry_at.insert(format!("tab:{tab_id}"), std::time::Instant::now());
-            state.desktop_tunnels.retain(|_, tunnel| tunnel.owner != Some(tab_id));
             let ended_viewer = state.x2go.remove(&tab_id);
             state.close_rdp_for_tab(tab_id);
             (format!("[Session] {name}: {}", REASON.to_lowercase()), ended, ended_viewer)
@@ -842,7 +838,6 @@ impl CommanderService {
                 .unwrap_or("locked")
                 .to_string(),
             preferences: g.preferences.clone(),
-            sessions_file: g.config_root.join("sessions.ini").to_string_lossy().into_owned(),
             gssapi_available: sshboss_platform::gssapi_sys::is_system_gssapi_available(),
             supported_encodings: sshboss_engine::text_mode::SUPPORTED_ENCODINGS
                 .iter()
@@ -933,31 +928,28 @@ impl CommanderService {
             Ok(p) => p,
             Err(e) => return ApiReply{ status: 400, payload: json!({"success": false, "error": e})},
         };
-        let encoding_opt = query.get("encoding").map(String::as_str);
-        let stat_only = query.get("stat").is_some_and(|v| v == "1");
-        // A granted document reads through the bridge; a plain path keeps the
-        // direct reader.
-        if is_saf_path(&resolved) {
-            if stat_only {
-                return match ops::stat_local_text_file_via_fs(self.local_fs.as_ref(), &resolved) {
-                    Ok(info) => ApiReply{ status: 200, payload: json!({"success": true, "path": resolved, "info": info})},
-                    Err(error) => ApiReply{ status: 400, payload: json!({"success": false, "error": error})},
-                };
+        self.read_local_editor_file(&resolved, query)
+    }
+
+    /// The editor's view of a local file, or only its metadata with `stat=1`. A
+    /// granted document reads through the bridge; a plain path is read directly.
+    fn read_local_editor_file(&self, resolved: &str, query: &BTreeMap<String, String>) -> ApiReply {
+        let encoding = query.get("encoding").map(String::as_str);
+        let saf = is_saf_path(resolved);
+        let answer = if query.get("stat").is_some_and(|v| v == "1") {
+            if saf { ops::stat_local_text_file_via_fs(self.local_fs.as_ref(), resolved) } else { ops::stat_local_text_file(Path::new(resolved)) }
+                .map(|info| json!({"success": true, "path": resolved, "info": info}))
+        } else {
+            if saf {
+                ops::read_local_text_file_via_fs_encoded(self.local_fs.as_ref(), resolved, ops::MAX_GUI_EDIT_BYTES, encoding)
+            } else {
+                ops::read_local_text_file_encoded(Path::new(resolved), ops::MAX_GUI_EDIT_BYTES, encoding)
             }
-            return match ops::read_local_text_file_via_fs_encoded(self.local_fs.as_ref(), &resolved, ops::MAX_GUI_EDIT_BYTES, encoding_opt) {
-                Ok((content, info)) => ApiReply{ status: 200, payload: json!({"success": true, "path": resolved, "content": content, "info": info})},
-                Err(error) => ApiReply{ status: 400, payload: json!({"success": false, "error": error})},
-            };
-        }
-        if stat_only {
-            return match ops::stat_local_text_file(Path::new(&resolved)) {
-                Ok(info) => ApiReply{ status: 200, payload: json!({"success": true, "path": resolved, "info": info})},
-                Err(e) => ApiReply{ status: 400, payload: json!({"success": false, "error": e})},
-            };
-        }
-        match ops::read_local_text_file_encoded(Path::new(&resolved), ops::MAX_GUI_EDIT_BYTES, encoding_opt) {
-            Ok((content, info)) => ApiReply{ status: 200, payload: json!({"success": true, "path": resolved, "content": content, "info": info})},
-            Err(e) => ApiReply{ status: 400, payload: json!({"success": false, "error": e})},
+            .map(|(content, info)| json!({"success": true, "path": resolved, "content": content, "info": info}))
+        };
+        match answer {
+            Ok(payload) => ApiReply { status: 200, payload },
+            Err(error) => api_error(400, error),
         }
     }
 
@@ -1008,30 +1000,7 @@ impl CommanderService {
             let resolved = match resolve_editor_local_path(&tab.other_local_dir, &path) {
                 Ok(p) => p, Err(e) => return ApiReply{ status: 400, payload: json!({"success": false, "error": e})},
             };
-            let encoding_opt = query.get("encoding").map(String::as_str);
-            let stat_only = query.get("stat").is_some_and(|v| v == "1");
-            if is_saf_path(&resolved) {
-                if stat_only {
-                    return match ops::stat_local_text_file_via_fs(self.local_fs.as_ref(), &resolved) {
-                        Ok(info) => ApiReply{ status: 200, payload: json!({"success": true, "path": resolved, "info": info})},
-                        Err(error) => ApiReply{ status: 400, payload: json!({"success": false, "error": error})},
-                    };
-                }
-                return match ops::read_local_text_file_via_fs_encoded(self.local_fs.as_ref(), &resolved, ops::MAX_GUI_EDIT_BYTES, encoding_opt) {
-                    Ok((content, info)) => ApiReply{ status: 200, payload: json!({"success": true, "path": resolved, "content": content, "info": info})},
-                    Err(error) => ApiReply{ status: 400, payload: json!({"success": false, "error": error})},
-                };
-            }
-            if stat_only {
-                return match ops::stat_local_text_file(Path::new(&resolved)) {
-                    Ok(info) => ApiReply{ status: 200, payload: json!({"success": true, "path": resolved, "info": info})},
-                    Err(e) => ApiReply{ status: 400, payload: json!({"success": false, "error": e})},
-                };
-            }
-            match ops::read_local_text_file_encoded(Path::new(&resolved), ops::MAX_GUI_EDIT_BYTES, encoding_opt) {
-                Ok((c,i)) => ApiReply{ status: 200, payload: json!({"success": true, "path": resolved, "content": c, "info": i})},
-                Err(e) => ApiReply{ status: 400, payload: json!({"success": false, "error": e})},
-            }
+            self.read_local_editor_file(&resolved, query)
         } else {
             ApiReply{ status: 400, payload: json!({"success": false, "error": "Remote edit not connected"})}
         }
@@ -1042,14 +1011,14 @@ impl CommanderService {
 
     pub(crate) fn handle_open_local_tab(&self, body: Value) -> ApiReply {
         let req = parse_api_request::<OpenLocalTabRequest>(body);
-        self.create_local_tab(req.resolved_left(), req.resolved_right())
+        self.create_local_tab(req.local_dir, req.other_local_dir)
     }
 
     pub(crate) fn handle_tabs_open(&self, body: Value) -> ApiReply {
         let session = body.get("session").cloned().unwrap_or(json!({}));
         if session_is_local(&session) {
             let left = session.get("local_dir").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let right = session.get("other_local_dir").or_else(|| session.get("remote_dir")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let right = session.get("other_local_dir").and_then(|v| v.as_str()).unwrap_or("").to_string();
             return self.create_local_tab(left, right);
         }
         // Remote tabs not yet implemented asynchronously – return hostkey challenge placeholder
@@ -1139,7 +1108,6 @@ impl CommanderService {
         // A terminal lives in a tab's connection; closing the tab must not
         // leave the shell running with no window to show it.
         g.terminals.close_for_tab(tab_id);
-        g.desktop_tunnels.retain(|_, tunnel| tunnel.owner != Some(tab_id));
         let ended_viewer = g.x2go.remove(&tab_id);
         g.close_rdp_for_tab(tab_id);
         g.x2go_pending.remove(&tab_id);
@@ -1174,18 +1142,6 @@ impl CommanderService {
         let mut g = self.state.lock().expect("m");
         if let Some(id) = tab_id {
             if g.tabs.contains_key(&id) { g.active_tab_id = Some(id); return ApiReply{ status: 200, payload: json!({"success": true, "tab": g.tabs.get(&id).unwrap().describe()})}; }
-        }
-        ApiReply{ status: 400, payload: json!({"success": false, "error": "No such tab"})}
-    }
-    pub(crate) fn handle_tabs_verify(&self, _body: Value) -> ApiReply {
-        ApiReply{ status: 400, payload: json!({"success": false, "error": "No host key given"})}
-    }
-    pub(crate) fn handle_tabs_reconnect(&self, body: Value) -> ApiReply {
-        let tab_id = parse_api_request::<TabIdRequest>(body).tab.unwrap_or(0);
-        let g = self.state.lock().expect("m");
-        if let Some(tab) = g.tabs.get(&tab_id) {
-            if tab.is_local { return ApiReply{ status: 200, payload: json!({"success": true, "tab": tab.describe()})}; }
-            return api_error(501, "Remote reconnect requires asynchronous dispatch.");
         }
         ApiReply{ status: 400, payload: json!({"success": false, "error": "No such tab"})}
     }

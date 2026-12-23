@@ -13,6 +13,7 @@ use std::fmt;
 use std::collections::BTreeMap;
 use zeroize::Zeroize;
 use zeroize::Zeroizing;
+use sshboss_platform::terminal::civil_from_days;
 use crate::backup_comparison::{SecretSnapshot, Snapshot};
 
 const SCHEMA_VERSION: u32 = 1;
@@ -23,12 +24,11 @@ const MAX_NAME_BYTES: usize = 1_024;
 // Names describe data domains, not backup types or destination builds. Every
 // backend and both export modes use the same names; selective exports simply
 // omit categories outside the user's selection.
-/// Every resolved-backup category name the portable document and its legacy
-/// vault and container publications support.
+/// Every backup category name.
 pub const CATEGORIES: &[&str] = &[
     "sessions", "ssh_keys", "public_keys", "tls_material", "ssh_host_keys",
     "transfer_presets", "transfer_preset_order", "preferences", "workspaces", "bookmarks", "bookmark_order",
-    "custom_commands", "custom_command_order", "monitor", "accounts", "explorer_commands", "explorer_command_order",
+    "custom_commands", "custom_command_order", "monitor",
 ];
 
 #[derive(Serialize)]
@@ -212,9 +212,15 @@ pub fn seal(snapshot: &SecretSnapshot, password: &str) -> Result<Vec<u8>, String
 /// domain-specific validation and use a transactional backend for publication.
 pub fn open(bytes: &[u8], password: &str) -> Result<SecretSnapshot, String> {
     let plaintext = crate::portable_backup_envelope::open(bytes, password, MAX_DOCUMENT_BYTES)?;
-    let mut snapshot = decode(&plaintext)?;
-    snapshot.strip_remote_local_folders();
-    Ok(snapshot)
+    decode(&plaintext)
+}
+
+/// Shared backup filename, in UTC with an hour-resolution timestamp.
+pub fn timestamped_filename(unix_seconds: u64) -> String {
+    let days = (unix_seconds / 86_400) as i64;
+    let (year, month, day) = civil_from_days(days);
+    let hour = (unix_seconds % 86_400) / 3_600;
+    format!("keys-{:02}-{month:02}-{day:02}-{hour:02}.sshboss", year % 100)
 }
 
 #[cfg(test)]
@@ -223,6 +229,12 @@ mod tests {
     use crate::backup_comparison::{compare, normalized_sessions, ChangeKind};
     use crate::session_store::{SessionStore, StoredSite};
     use sshboss_types::ProtocolScheme;
+
+    #[test]
+    fn backup_filenames_use_utc_hours() {
+        assert_eq!(timestamped_filename(0), "keys-70-01-01-00.sshboss");
+        assert_eq!(timestamped_filename(1_796_150_400), "keys-26-12-01-18.sshboss");
+    }
 
     #[test]
     fn encrypted_document_preserves_categories_and_hides_secrets() {
@@ -244,26 +256,6 @@ mod tests {
         let mut tampered = sealed.clone();
         tampered[crate::portable_backup_envelope::HEADER_LEN] ^= 1;
         assert!(open(&tampered, "backup password").is_err());
-    }
-
-    #[test]
-    fn older_remote_folders_are_silently_removed_on_open() {
-        let mut store = SessionStore::new();
-        store.upsert(StoredSite::new("remote", ProtocolScheme::Sftp, "example.test"));
-        let mut local = StoredSite::new("local", ProtocolScheme::Local, "");
-        local.local_directory = "/local".into();
-        local.extra_fields.insert("other_local_dir".into(), "/other-local".into());
-        store.upsert(local);
-        let original = normalized_sessions(&store).unwrap();
-        let mut old = original.categories().clone();
-        let remote = old.get_mut("sessions").unwrap().get_mut("remote").unwrap();
-        remote["local_directory"] = "/old-device".into();
-        remote["extra_fields"]["other_local_dir"] = "/old-other".into();
-        let legacy = SecretSnapshot::from_categories(old);
-        let bytes = seal(&legacy, "backup password").unwrap();
-        let reopened = open(&bytes, "backup password").unwrap();
-        assert_eq!(reopened.categories(), original.categories());
-        assert_eq!(reopened.categories()["sessions"]["local"]["extra_fields"]["other_local_dir"], "/other-local");
     }
 
     #[test]

@@ -76,9 +76,8 @@ impl SecretSnapshot {
         Ok(())
     }
 
-    /// Remove device-local pane paths from remote sessions. Older portable
-    /// documents may contain them; local-to-local sessions retain both paths.
-    /// Malformed fields are left intact for the domain validator to reject.
+    /// Remove device-local pane paths from remote sessions; local-to-local
+    /// sessions retain both paths.
     pub(crate) fn strip_remote_local_folders(&mut self) {
         use zeroize::Zeroize;
         let Some(sessions) = self.categories.get_mut("sessions") else { return; };
@@ -161,7 +160,6 @@ pub(crate) fn add_preferences(snapshot: &mut SecretSnapshot, preferences: &sshbo
     let Value::Object(mut fields) = serde_json::to_value(preferences).map_err(|_| "Cannot normalize preferences")? else {
         return Err("Invalid preferences structure".into());
     };
-    fields.entry("preset_overrides".to_string()).or_insert(Value::Null);
     fields.entry("xml_log_path".to_string()).or_insert(Value::String(String::new()));
     fields.entry("custom_install_scripts".to_string()).or_insert(Value::Object(Default::default()));
     snapshot.include_category("preferences");
@@ -204,172 +202,16 @@ pub(crate) fn add_transfer_presets(snapshot: &mut SecretSnapshot, text: &str) ->
     Ok(())
 }
 
-/// Split the legacy account INI into independently comparable account records.
-/// The service is currently single-user, but these historical records can
-/// contain password hashes and must not be discarded or shown in a preview.
-/// Ambiguous section names and malformed preambles fail closed.
-pub(crate) fn add_legacy_accounts(snapshot: &mut SecretSnapshot, text: &str) -> Result<(), String> {
-    if text.len() > 8 * 1024 * 1024 || text.contains('\0') {
-        return Err("Invalid legacy account data.".into());
-    }
-    snapshot.include_category("accounts");
-    let mut preamble = zeroize::Zeroizing::new(String::new());
-    let mut current: Option<(String, zeroize::Zeroizing<String>)> = None;
-    fn finish(snapshot: &mut SecretSnapshot, section: Option<(String, zeroize::Zeroizing<String>)>) -> Result<(), String> {
-        if let Some((name, body)) = section {
-            let id = format!("account:{}", name.to_ascii_lowercase());
-            snapshot.insert_item("accounts", &id, serde_json::json!({"name":name,"body":body.as_str()}))?;
-        }
-        Ok(())
-    }
-    for original in text.split_inclusive('\n') {
-        let line = original.strip_suffix('\n').unwrap_or(original);
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') {
-            let name = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')).ok_or("Invalid legacy account section")?;
-            if name.is_empty() || name.trim() != name || name.len() > 1000 || name.contains(']') || name.chars().any(char::is_control) {
-                return Err("Invalid legacy account name.".into());
-            }
-            finish(snapshot, current.take())?;
-            current = Some((name.to_owned(), zeroize::Zeroizing::new(String::new())));
-        } else if let Some((_, body)) = current.as_mut() {
-            if line.chars().any(|c| c.is_control() && c != '\t') { return Err("Invalid legacy account record.".into()); }
-            body.push_str(line);
-            body.push('\n');
-        } else {
-            if !trimmed.is_empty() && !trimmed.starts_with('#') && !trimmed.starts_with(';') { return Err("Invalid legacy account preamble.".into()); }
-            preamble.push_str(line);
-            preamble.push('\n');
-        }
-    }
-    finish(snapshot, current)?;
-    if !preamble.is_empty() {
-        snapshot.insert_item("accounts", "metadata:preamble", Value::String(preamble.to_string()))?;
-    }
-    Ok(())
-}
-
-/// Rebuild validated account records. Returned bytes may contain password
-/// hashes and stay in a zeroizing buffer until transactional publication.
-pub fn encode_resolved_legacy_accounts(snapshot: &SecretSnapshot) -> Result<Option<zeroize::Zeroizing<String>>, String> {
-    let Some(items) = snapshot.categories().get("accounts") else { return Ok(None); };
-    let mut rendered = zeroize::Zeroizing::new(String::new());
-    if let Some(value) = items.get("metadata:preamble") {
-        let text = value.as_str().ok_or("Invalid account preamble")?;
-        for line in text.lines() {
-            let trimmed = line.trim();
-            if !trimmed.is_empty() && !trimmed.starts_with('#') && !trimmed.starts_with(';') { return Err("Invalid account preamble.".into()); }
-            if line.chars().any(|c| c.is_control() && c != '\t') { return Err("Invalid account preamble.".into()); }
-        }
-        if !text.is_empty() && !text.ends_with('\n') { return Err("Invalid account preamble.".into()); }
-        if text.len() > 8 * 1024 * 1024 { return Err("Resolved accounts are too large.".into()); }
-        rendered.push_str(text);
-    }
-    for (identity, value) in items {
-        if identity == "metadata:preamble" { continue; }
-        let object = value.as_object().ok_or("Invalid account record")?;
-        if object.len() != 2 { return Err("Invalid account record.".into()); }
-        let name = object.get("name").and_then(Value::as_str).ok_or("Invalid account name")?;
-        let body = object.get("body").and_then(Value::as_str).ok_or("Invalid account record")?;
-        if name.is_empty() || name.trim() != name || name.len() > 1000 || name.contains(']') || name.chars().any(char::is_control)
-            || identity != &format!("account:{}", name.to_ascii_lowercase())
-            || (!body.is_empty() && !body.ends_with('\n'))
-            || body.lines().any(|line| line.trim_start().starts_with('[') || line.chars().any(|c| c.is_control() && c != '\t')) {
-            return Err("Invalid account record.".into());
-        }
-        rendered.push('['); rendered.push_str(name); rendered.push_str("]\n"); rendered.push_str(body);
-        if rendered.len() > 8 * 1024 * 1024 { return Err("Resolved accounts are too large.".into()); }
-    }
-    Ok(Some(rendered))
-}
-
-/// Preserve historical explorer-command JSON, comparing named array entries
-/// individually. Unrecognized JSON shapes remain one opaque document item.
-pub(crate) fn add_explorer_commands(snapshot: &mut SecretSnapshot, value: &Value) -> Result<(), String> {
-    snapshot.include_category("explorer_commands");
-    snapshot.include_category("explorer_command_order");
-    let named = value.as_array().filter(|items| items.iter().all(|item| {
-        item.get("name").and_then(Value::as_str).is_some_and(|name| !name.trim().is_empty() && name.len() <= 1000 && !name.chars().any(char::is_control))
-    }));
-    let mut order = Vec::new();
-    if let Some(items) = named {
-        for item in items {
-            let name = item["name"].as_str().expect("validated name");
-            let identity = format!("command:{name}");
-            snapshot.insert_item("explorer_commands", &identity, item.clone())?;
-            order.push(Value::String(identity));
-        }
-    } else {
-        snapshot.insert_item("explorer_commands", "document", value.clone())?;
-        order.push(Value::String("document".into()));
-    }
-    snapshot.insert_item("explorer_command_order", "order", Value::Array(order))
-}
-
-pub fn encode_resolved_explorer_commands(snapshot: &SecretSnapshot) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, String> {
-    let (items, orders) = match (snapshot.categories().get("explorer_commands"), snapshot.categories().get("explorer_command_order")) {
-        (None, None) => return Ok(None),
-        (Some(items), Some(orders)) => (items, orders),
-        _ => return Err("Explorer commands and their order must be resolved together.".into()),
-    };
-    if orders.len() != 1 { return Err("Invalid explorer command order.".into()); }
-    let order = orders.get("order").and_then(Value::as_array).ok_or("Invalid explorer command order")?;
-    let mut seen = BTreeSet::new();
-    let mut commands = Vec::new();
-    for identity in order {
-        let identity = identity.as_str().ok_or("Invalid explorer command identity")?;
-        if !seen.insert(identity) { return Err("Duplicate explorer command order entry.".into()); }
-        let item = items.get(identity).ok_or("Explorer command order references a missing item")?;
-        if identity == "document" {
-            if items.len() != 1 || order.len() != 1 { return Err("Opaque explorer data cannot be combined with commands.".into()); }
-            let bytes = zeroize::Zeroizing::new(serde_json::to_vec(item).map_err(|_| "Invalid explorer data")?);
-            if bytes.len() > 8 * 1024 * 1024 { return Err("Explorer data is too large.".into()); }
-            return Ok(Some(bytes));
-        }
-        let name = identity.strip_prefix("command:").ok_or("Invalid explorer command identity")?;
-        if name.trim().is_empty() || name.len() > 1000 || name.chars().any(char::is_control) || item.get("name").and_then(Value::as_str) != Some(name) {
-            return Err("Explorer command identity does not match its contents.".into());
-        }
-        commands.push(item);
-    }
-    if seen.len() != items.len() { return Err("Explorer command order does not match resolved items.".into()); }
-    let bytes = zeroize::Zeroizing::new(serde_json::to_vec(&commands).map_err(|_| "Invalid explorer commands")?);
-    if bytes.len() > 8 * 1024 * 1024 { return Err("Explorer data is too large.".into()); }
-    Ok(Some(bytes))
-}
-
-/// Normalize both persisted workspace representations to individually named
-/// Commander workspaces. Names follow the workspace store's exact matching
+/// Normalize saved workspaces to individually named items. Names follow the workspace store's exact matching
 /// rules; workspace tab order and device-local tab folders are preserved.
 pub(crate) fn add_workspaces(snapshot: &mut SecretSnapshot, value: &Value) -> Result<(), String> {
     snapshot.include_category("workspaces");
-    if let Some(items) = value.as_array() {
-        for item in items {
-            let legacy: sshboss_types::WorkspaceSnapshot = serde::Deserialize::deserialize(item)
-                .map_err(|_| "Invalid legacy backup workspace")?;
-            let tabs: Vec<Value> = legacy.tabs.into_iter().map(|tab| serde_json::json!({
-                "name": tab.session_name, "kind": "remote", "site": tab.session_name,
-                "local_dir": tab.local_dir, "remote_dir": tab.remote_dir
-            })).collect();
-            let entry = serde_json::json!({"tabs": tabs, "active": legacy.active_index, "updated": 0});
-            validate_workspace(&legacy.name, &entry)?;
-            snapshot.insert_item("workspaces", &legacy.name, entry)?;
-        }
-    } else {
-        let root = value.as_object().ok_or("Invalid backup workspaces")?;
-        if root.len() != 1 { return Err("Unsupported workspace metadata".into()); }
-        let items = root.get("workspaces").and_then(Value::as_object).ok_or("Invalid backup workspaces")?;
-        for (name, entry) in items {
-            let mut entry = entry.clone();
-            let fields = entry.as_object_mut().ok_or("Invalid workspace")?;
-            // The workspace service accepts older records without these fields
-            // and presents both as zero. Preserve that compatibility in backups.
-            fields.entry("active").or_insert(Value::from(0));
-            fields.entry("updated").or_insert(Value::from(0));
-            validate_workspace(name, &entry)?;
-            snapshot.insert_item("workspaces", name, entry)?;
-        }
+    let root = value.as_object().ok_or("Invalid backup workspaces")?;
+    if root.len() != 1 { return Err("Unsupported workspace metadata".into()); }
+    let items = root.get("workspaces").and_then(Value::as_object).ok_or("Invalid backup workspaces")?;
+    for (name, entry) in items {
+        validate_workspace(name, entry)?;
+        snapshot.insert_item("workspaces", name, entry.clone())?;
     }
     Ok(())
 }
@@ -401,27 +243,18 @@ pub fn encode_resolved_workspaces(snapshot: &SecretSnapshot) -> Result<Option<ze
 }
 
 /// Normalize bookmarks by side and name while retaining an explicit order for
-/// each side. Legacy paired bookmark records are expanded just as full restore
-/// already expands them into the Commander local/remote representation.
+/// each side.
 pub(crate) fn add_bookmarks(snapshot: &mut SecretSnapshot, value: &Value) -> Result<(), String> {
     snapshot.include_category("bookmarks");
     snapshot.include_category("bookmark_order");
     let mut groups: BTreeMap<&str, Vec<Value>> = BTreeMap::from([("local", Vec::new()), ("remote", Vec::new()), ("both", Vec::new())]);
-    if let Some(items) = value.as_array() {
-        for value in items {
-            let item: sshboss_types::BookmarkEntry = serde::Deserialize::deserialize(value).map_err(|_| "Invalid legacy bookmark")?;
-            if !item.local_dir.is_empty() { groups.get_mut("local").unwrap().push(serde_json::json!({"name":item.name,"path":item.local_dir,"session_name":item.session_name})); }
-            if !item.remote_dir.is_empty() { groups.get_mut("remote").unwrap().push(serde_json::json!({"name":item.name,"path":item.remote_dir,"session_name":item.session_name})); }
-        }
-    } else {
-        let object = value.as_object().ok_or("Invalid bookmarks")?;
-        if object.keys().any(|key| !matches!(key.as_str(), "local" | "remote" | "both")) { return Err("Unsupported bookmark metadata.".into()); }
-        for side in ["local", "remote", "both"] {
-            match object.get(side) {
-                Some(Value::Array(entries)) => *groups.get_mut(side).unwrap() = entries.clone(),
-                None if side == "both" => {},
-                _ => return Err("Invalid bookmark side.".into()),
-            }
+    let object = value.as_object().ok_or("Invalid bookmarks")?;
+    if object.keys().any(|key| !matches!(key.as_str(), "local" | "remote" | "both")) { return Err("Unsupported bookmark metadata.".into()); }
+    for side in ["local", "remote", "both"] {
+        match object.get(side) {
+            Some(Value::Array(entries)) => *groups.get_mut(side).unwrap() = entries.clone(),
+            None if side == "both" => {},
+            _ => return Err("Invalid bookmark side.".into()),
         }
     }
     for (side, entries) in groups {
@@ -479,15 +312,8 @@ pub fn encode_resolved_bookmarks(snapshot: &SecretSnapshot) -> Result<Option<zer
 }
 
 /// Normalize custom commands into named items and a separate display order.
-/// Both persisted array and versioned object forms use the same categories.
 pub(crate) fn add_custom_commands(snapshot: &mut SecretSnapshot, value: &Value) -> Result<(), String> {
-    let commands = if let Some(items) = value.as_array() { items } else {
-        let object = value.as_object().ok_or("Invalid custom commands")?;
-        if object.keys().any(|key| !matches!(key.as_str(), "version" | "commands")) || object.get("version").is_some_and(|v| v.as_u64() != Some(1)) {
-            return Err("Unsupported custom command metadata.".into());
-        }
-        object.get("commands").and_then(Value::as_array).ok_or("Invalid custom commands")?
-    };
+    let commands = crate::custom_commands::commands(value)?;
     snapshot.include_category("custom_commands");
     snapshot.include_category("custom_command_order");
     let mut order = Vec::with_capacity(commands.len());
@@ -595,6 +421,76 @@ pub fn encode_resolved_monitor(snapshot: &SecretSnapshot) -> Result<Option<zeroi
     Ok(Some(bytes))
 }
 
+/// Add every saved settings store. `read` returns a store's current contents,
+/// or `None` when it has never been written.
+pub(crate) fn add_settings(
+    snapshot: &mut SecretSnapshot,
+    read: impl Fn(&str) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, String>,
+) -> Result<(), String> {
+    fn parse<T: serde::de::DeserializeOwned>(domain: &str, bytes: &[u8]) -> Result<T, String> {
+        serde_json::from_slice(bytes).map_err(|_| format!("Invalid saved {domain}."))
+    }
+    let preferences: sshboss_types::UserPreferences = match read("preferences")? {
+        Some(bytes) => parse("preferences", &bytes)?,
+        None => Default::default(),
+    };
+    crate::config_stores::sanitize_custom_install_scripts_map(&preferences.custom_install_scripts)?;
+    add_preferences(snapshot, &preferences)?;
+    let mut add_json = |domain: &str, missing: Option<Value>, add: fn(&mut SecretSnapshot, &Value) -> Result<(), String>| -> Result<(), String> {
+        let mut value = match (read(domain)?, missing) {
+            (Some(bytes), _) => parse(domain, &bytes)?,
+            (None, Some(missing)) => missing,
+            (None, None) => return Ok(()),
+        };
+        let result = add(snapshot, &value);
+        scrub_json(&mut value);
+        result
+    };
+    add_json("workspaces", Some(serde_json::json!({"workspaces": {}})), add_workspaces)?;
+    add_json("bookmarks", Some(serde_json::json!({"local": [], "remote": []})), add_bookmarks)?;
+    add_json("custom-commands", None, add_custom_commands)?;
+    if let Some(bytes) = read("monitor")? { add_monitor(snapshot, parse("monitor", &bytes)?)?; }
+    for (domain, add) in [
+        ("ssh-host-keys", add_host_keys as fn(&mut SecretSnapshot, &str) -> Result<(), String>),
+        ("transfer-presets", add_transfer_presets),
+    ] {
+        if let Some(bytes) = read(domain)? {
+            add(snapshot, std::str::from_utf8(&bytes).map_err(|_| format!("Invalid saved {domain}."))?)?;
+        }
+    }
+    Ok(())
+}
+
+/// Validate and encode every resolved settings store, by storage domain.
+pub(crate) fn encode_resolved_settings(snapshot: &SecretSnapshot) -> Result<Vec<(&'static str, zeroize::Zeroizing<Vec<u8>>)>, String> {
+    let bytes = |text: Option<zeroize::Zeroizing<String>>| text.map(|text| zeroize::Zeroizing::new(text.as_bytes().to_vec()));
+    let stores = [
+        ("ssh-host-keys", bytes(encode_resolved_host_keys(snapshot)?)),
+        ("transfer-presets", bytes(encode_resolved_transfer_presets(snapshot)?)),
+        ("preferences", encode_resolved_preferences(snapshot)?),
+        ("workspaces", encode_resolved_workspaces(snapshot)?),
+        ("bookmarks", encode_resolved_bookmarks(snapshot)?),
+        ("custom-commands", encode_resolved_custom_commands(snapshot)?),
+        ("monitor", encode_resolved_monitor(snapshot)?),
+    ];
+    Ok(stores.into_iter().filter_map(|(domain, value)| value.map(|value| (domain, value))).collect())
+}
+
+/// Drop reconnect intentions for sessions a restore changes or removes, so an
+/// earlier approval never connects a replaced session. `None` means no change.
+pub(crate) fn retain_unchanged_reconnects(bytes: &[u8], current: &SecretSnapshot, resolved: &SecretSnapshot) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, String> {
+    let old = current.categories().get("sessions").ok_or("Missing current sessions")?;
+    let new = resolved.categories().get("sessions").ok_or("Missing resolved sessions")?;
+    let mut intentions: Category = serde_json::from_slice(bytes).map_err(|_| "Invalid reconnect state")?;
+    let before = intentions.len();
+    intentions.retain(|name, _| {
+        let id = name.to_ascii_lowercase();
+        old.get(&id).is_none_or(|site| new.get(&id) == Some(site))
+    });
+    if intentions.len() == before { return Ok(None); }
+    serde_json::to_vec(&intentions).map(|bytes| Some(zeroize::Zeroizing::new(bytes))).map_err(|_| "Cannot encode reconnect state".into())
+}
+
 /// Normalize an encrypted or plaintext session INI after opening it with the
 /// corresponding source key. The key never appears in the comparison snapshot.
 pub fn normalized_session_ini(ini: &str, source_key: Option<&sshboss_crypto::SessionMasterKey>) -> Result<SecretSnapshot, String> {
@@ -609,23 +505,16 @@ pub fn normalized_session_ini(ini: &str, source_key: Option<&sshboss_crypto::Ses
 /// selective export, must explicitly describe empty/default destination data.
 pub fn complete_supported_full_backup(mut snapshot: SecretSnapshot) -> Result<SecretSnapshot, String> {
     if !snapshot.categories().contains_key("ssh_host_keys") { snapshot.include_category("ssh_host_keys"); }
-    if !snapshot.categories().contains_key("accounts") { snapshot.include_category("accounts"); }
-    if !snapshot.categories().contains_key("explorer_commands") && !snapshot.categories().contains_key("explorer_command_order") {
-        add_explorer_commands(&mut snapshot, &Value::Array(Vec::new()))?;
-    }
     if !snapshot.categories().contains_key("transfer_presets") && !snapshot.categories().contains_key("transfer_preset_order") {
         add_transfer_presets(&mut snapshot, "")?;
     }
     if !snapshot.categories().contains_key("custom_commands") && !snapshot.categories().contains_key("custom_command_order") {
-        let defaults: Value = serde_json::from_str(include_str!("../../../ui/explorer-commands.json")).map_err(|_| "Invalid bundled custom commands")?;
-        add_custom_commands(&mut snapshot, &defaults)?;
+        add_custom_commands(&mut snapshot, &crate::custom_commands::default_document())?;
     }
     if !snapshot.categories().contains_key("monitor") { add_monitor(&mut snapshot, sshboss_types::MonitorSettingsDocument::default())?; }
     validate_resolved_preset_order(snapshot.categories())?;
     validate_resolved_material_references(snapshot.categories())?;
-    drop(encode_resolved_host_keys(&snapshot)?);
-    drop(encode_resolved_custom_commands(&snapshot)?);
-    drop(encode_resolved_monitor(&snapshot)?);
+    drop(encode_resolved_settings(&snapshot)?);
     Ok(snapshot)
 }
 
@@ -1022,8 +911,7 @@ pub fn select_backup_contents(
         ("transfer_presets", &["transfer_presets", "transfer_preset_order"]),
         ("workspaces", &["workspaces"]), ("bookmarks", &["bookmarks", "bookmark_order"]),
         ("custom_commands", &["custom_commands", "custom_command_order"]),
-        ("monitor", &["monitor"]), ("accounts", &["accounts"]),
-        ("explorer_commands", &["explorer_commands", "explorer_command_order"]),
+        ("monitor", &["monitor"]),
         ("public_keys", &["public_keys"]), ("tls_material", &["tls_material"]),
     ];
     if categories.is_empty() { return Err("Select something to include in the backup.".into()); }
@@ -1130,7 +1018,6 @@ fn public_order(snapshot: &Snapshot, category: &str, side: &str) -> Option<Vec<S
     let (item_category, order_key) = match category {
         "transfer_preset_order" => ("transfer_presets", "order"),
         "custom_command_order" => ("custom_commands", "order"),
-        "explorer_command_order" => ("explorer_commands", "order"),
         "bookmark_order" => ("bookmarks", side),
         _ => return None,
     };
@@ -1168,7 +1055,7 @@ pub fn compare<'a>(current: &'a Snapshot, incoming: &'a Snapshot) -> Comparison<
             ItemChange { name: key.clone(), kind }
         }).collect();
         let sides: &[&str] = match name.as_str() {
-            "transfer_preset_order" | "custom_command_order" | "explorer_command_order" => &["order"],
+            "transfer_preset_order" | "custom_command_order" => &["order"],
             "bookmark_order" => &["local", "remote", "both"],
             _ => &[],
         };
@@ -1202,7 +1089,7 @@ pub fn resolve(
     // Validate all choices before cloning any secret-bearing values; otherwise
     // a later invalid category could leave partially built copies on error.
     for (name, imported) in incoming {
-        if matches!(choices.get(name), Some(CategoryChoice::SetOrder { .. })) && !matches!(name.as_str(), "transfer_preset_order" | "custom_command_order" | "explorer_command_order") {
+        if matches!(choices.get(name), Some(CategoryChoice::SetOrder { .. })) && !matches!(name.as_str(), "transfer_preset_order" | "custom_command_order") {
             return Err("Explicit order is only valid for ordered categories.".into());
         }
         if matches!(choices.get(name), Some(CategoryChoice::SetOrders { .. })) && name != "bookmark_order" {
@@ -1570,16 +1457,9 @@ pub fn resolve_secret(
     let result = SecretSnapshot { categories: resolve(current.categories(), incoming.categories(), expected, choices)? };
     validate_resolved_preset_order(result.categories())?;
     validate_resolved_with_current(&result, current)?;
-    // Fail before returning a plan containing a host-key cache that would be
-    // parsed differently or contain injected records during publication.
-    drop(encode_resolved_host_keys(&result)?);
-    drop(encode_resolved_preferences(&result)?);
-    drop(encode_resolved_workspaces(&result)?);
-    drop(encode_resolved_legacy_accounts(&result)?);
-    drop(encode_resolved_explorer_commands(&result)?);
-    drop(encode_resolved_bookmarks(&result)?);
-    drop(encode_resolved_custom_commands(&result)?);
-    drop(encode_resolved_monitor(&result)?);
+    // Fail before returning a plan containing settings that would be parsed
+    // differently or contain injected records during publication.
+    drop(encode_resolved_settings(&result)?);
     Ok(result)
 }
 
@@ -1698,7 +1578,7 @@ mod tests {
         assert_eq!(resolved.categories()["sessions"]["existing"]["private_key"], "/device/key");
         assert!(validate_resolved_material_references(resolved.categories()).is_err());
         let key = sshboss_crypto::SessionMasterKey::from_array([1; 32]);
-        assert!(crate::portable_session_validation::encode_resolved_sessions_with_current(&resolved, &current, &key).is_ok());
+        assert!(crate::portable_session_validation::encode_resolved_sessions(&resolved, &current, &key).is_ok());
         let mut changed = SecretSnapshot::from_categories(resolved.categories().clone());
         changed.categories.get_mut("sessions").unwrap().get_mut("existing").unwrap()["private_key"] = json!("/different/key");
         assert!(validate_resolved_with_current(&changed, &current).is_err());
@@ -1728,53 +1608,6 @@ mod tests {
         let mut order = data.categories.remove("transfer_preset_order").unwrap();
         for value in order.values_mut() { scrub_json(value); }
         assert!(validate_resolved_preset_order(data.categories()).is_err());
-    }
-
-    #[test]
-    fn explorer_commands_merge_by_name_and_keep_unknown_documents() {
-        let mut current = SecretSnapshot::from_categories(BTreeMap::new());
-        let mut incoming = SecretSnapshot::from_categories(BTreeMap::new());
-        add_explorer_commands(&mut current, &json!([{"name":"One","command":"old secret"},{"name":"Other"}])).unwrap();
-        add_explorer_commands(&mut incoming, &json!([{"name":"One","command":"new secret"},{"name":"New"}])).unwrap();
-        let preview = compare(current.categories(), incoming.categories());
-        assert!(!serde_json::to_string(&preview.categories).unwrap().contains("secret"));
-        let choices = BTreeMap::from([
-            ("explorer_commands".into(), CategoryChoice::Merge { conflicts: BTreeMap::from([("command:One".into(), ConflictChoice::UseImported)]) }),
-            ("explorer_command_order".into(), CategoryChoice::SetOrder { items: vec!["command:New".into(), "command:Other".into(), "command:One".into()] }),
-        ]);
-        let merged = resolve_secret(&current, &incoming, &preview, &choices).unwrap();
-        let value: Value = serde_json::from_slice(&encode_resolved_explorer_commands(&merged).unwrap().unwrap()).unwrap();
-        assert_eq!(value, json!([{"name":"New"},{"name":"Other"},{"name":"One","command":"new secret"}]));
-        let mut opaque = SecretSnapshot::from_categories(BTreeMap::new());
-        let original = json!({"legacy": [1,2]});
-        add_explorer_commands(&mut opaque, &original).unwrap();
-        assert_eq!(serde_json::from_slice::<Value>(&encode_resolved_explorer_commands(&opaque).unwrap().unwrap()).unwrap(), original);
-        let mut duplicate = SecretSnapshot::from_categories(BTreeMap::new());
-        assert!(add_explorer_commands(&mut duplicate, &json!([{"name":"a"},{"name":"a"}])).is_err());
-    }
-
-    #[test]
-    fn legacy_accounts_compare_individually_without_exposing_hashes() {
-        let mut current = SecretSnapshot::from_categories(BTreeMap::new());
-        let mut incoming = SecretSnapshot::from_categories(BTreeMap::new());
-        add_legacy_accounts(&mut current, "; local\n[Alice]\nhash=old-secret\n[Bob]\nhash=bob\n").unwrap();
-        add_legacy_accounts(&mut incoming, "[Alice]\nhash=new-secret\n[Carol]\nhash=carol\n").unwrap();
-        let preview = compare(current.categories(), incoming.categories());
-        let json = serde_json::to_string(&preview.categories).unwrap();
-        assert!(!json.contains("old-secret") && !json.contains("new-secret"));
-        let choices = BTreeMap::from([("accounts".into(), CategoryChoice::Merge {
-            conflicts: BTreeMap::from([("account:alice".into(), ConflictChoice::UseImported)]),
-        })]);
-        let result = SecretSnapshot::from_categories(resolve(current.categories(), incoming.categories(), &preview, &choices).unwrap());
-        let text = encode_resolved_legacy_accounts(&result).unwrap().unwrap();
-        assert!(text.contains("hash=new-secret") && text.contains("[Bob]") && text.contains("[Carol]"));
-        assert!(!text.contains("old-secret"));
-        assert!(add_legacy_accounts(&mut SecretSnapshot::from_categories(BTreeMap::new()), "[Name]\nx=1\n[name]\nx=2\n").is_err());
-        assert!(add_legacy_accounts(&mut SecretSnapshot::from_categories(BTreeMap::new()), "bad preamble\n").is_err());
-        let mut malformed = SecretSnapshot::from_categories(BTreeMap::new());
-        malformed.include_category("accounts");
-        malformed.insert_item("accounts", "account:a", json!({"name":"a","body":"x=1\n[other]\ny=2\n"})).unwrap();
-        assert!(encode_resolved_legacy_accounts(&malformed).is_err());
     }
 
     #[test]
@@ -1927,7 +1760,7 @@ mod tests {
     fn custom_commands_compare_items_and_preserve_merged_order() {
         let mut current = SecretSnapshot::from_categories(BTreeMap::new());
         let mut incoming = SecretSnapshot::from_categories(BTreeMap::new());
-        add_custom_commands(&mut current, &json!([{"name":"One","command":"echo one"}])).unwrap();
+        add_custom_commands(&mut current, &json!({"version":1,"commands":[{"name":"One","command":"echo one"}]})).unwrap();
         add_custom_commands(&mut incoming, &json!({"version":1,"commands":[{"name":"Two","command":"echo two"}]})).unwrap();
         let preview = compare(current.categories(), incoming.categories());
         let order = preview.categories.iter().find(|c| c.name == "custom_command_order").unwrap();
@@ -1943,18 +1776,14 @@ mod tests {
         assert_eq!(value["commands"][1]["name"], "One");
         choices.insert("custom_command_order".into(), CategoryChoice::SetOrder { items: vec!["Two".into()] });
         assert!(resolve_secret(&current, &incoming, &preview, &choices).is_err());
-        assert!(add_custom_commands(&mut SecretSnapshot::from_categories(BTreeMap::new()), &json!([{"name":"bad","command":"one\ntwo"}])).is_err());
+        assert!(add_custom_commands(&mut SecretSnapshot::from_categories(BTreeMap::new()), &json!({"version":1,"commands":[{"name":"bad","command":"one\ntwo"}]})).is_err());
     }
 
     #[test]
-    fn bookmarks_converge_and_merged_order_is_explicit() {
-        let legacy = json!([{"name":"A","local_dir":"/local","remote_dir":"/remote","session_name":"site"}]);
-        let modern = json!({"local":[{"name":"A","path":"/local","session_name":"site"}],"remote":[{"name":"A","path":"/remote","session_name":"site"}]});
+    fn bookmarks_merge_with_an_explicit_order() {
         let mut current = SecretSnapshot::from_categories(BTreeMap::new());
-        let mut equivalent = SecretSnapshot::from_categories(BTreeMap::new());
-        add_bookmarks(&mut current, &legacy).unwrap();
-        add_bookmarks(&mut equivalent, &modern).unwrap();
-        assert_eq!(current.categories(), equivalent.categories());
+        add_bookmarks(&mut current, &json!({"local":[{"name":"A","path":"/local","session_name":"site"}],"remote":[{"name":"A","path":"/remote","session_name":"site"}]})).unwrap();
+        assert!(add_bookmarks(&mut SecretSnapshot::from_categories(BTreeMap::new()), &json!([])).is_err());
         let mut incoming = SecretSnapshot::from_categories(BTreeMap::new());
         add_bookmarks(&mut incoming, &json!({"local":[{"name":"B","path":"/two"}],"remote":[]})).unwrap();
         let preview = compare(current.categories(), incoming.categories());
@@ -1974,20 +1803,15 @@ mod tests {
     }
 
     #[test]
-    fn workspace_normalization_converges_and_preserves_tab_data() {
-        let legacy = json!([{"name":"Dev","tabs":[{"session_name":"prod","local_dir":"/local","remote_dir":"/remote"}],"active_index":0}]);
-        let modern = json!({"workspaces":{"Dev":{"tabs":[{"name":"prod","kind":"remote","site":"prod","local_dir":"/local","remote_dir":"/remote"}],"active":0,"updated":0}}});
-        let mut left = SecretSnapshot::from_categories(BTreeMap::new());
-        let mut right = SecretSnapshot::from_categories(BTreeMap::new());
-        add_workspaces(&mut left, &legacy).unwrap();
-        add_workspaces(&mut right, &modern).unwrap();
-        assert_eq!(left.categories(), right.categories());
-        let encoded = encode_resolved_workspaces(&left).unwrap().unwrap();
-        assert_eq!(serde_json::from_slice::<Value>(&encoded).unwrap(), modern);
-        let mut missing_metadata = SecretSnapshot::from_categories(BTreeMap::new());
-        add_workspaces(&mut missing_metadata, &json!({"workspaces":{"Old":{"tabs":[]}}})).unwrap();
-        assert_eq!(missing_metadata.categories()["workspaces"]["Old"]["active"], 0);
-        assert_eq!(missing_metadata.categories()["workspaces"]["Old"]["updated"], 0);
+    fn workspace_normalization_preserves_tab_data() {
+        let saved = json!({"workspaces":{"Dev":{"tabs":[{"name":"prod","kind":"remote","site":"prod","local_dir":"/local","remote_dir":"/remote"}],"active":0,"updated":0}}});
+        let mut snapshot = SecretSnapshot::from_categories(BTreeMap::new());
+        add_workspaces(&mut snapshot, &saved).unwrap();
+        let encoded = encode_resolved_workspaces(&snapshot).unwrap().unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&encoded).unwrap(), saved);
+        for invalid in [json!([]), json!({"workspaces":{"Dev":{"tabs":[]}}})] {
+            assert!(add_workspaces(&mut SecretSnapshot::from_categories(BTreeMap::new()), &invalid).is_err());
+        }
         assert!(add_workspaces(&mut SecretSnapshot::from_categories(BTreeMap::new()), &json!({"workspaces":{"Bad": {"tabs":"wrong","active":0,"updated":0}}})).is_err());
     }
 

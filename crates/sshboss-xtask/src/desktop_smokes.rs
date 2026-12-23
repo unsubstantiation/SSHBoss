@@ -301,9 +301,6 @@ fn run_container_smoke_inside_xvfb(
     if after_unlock != before_bytes {
         return Err("unlock altered vault bytes".to_string());
     }
-    if config_dir.join("sessions.key").exists() || config_dir.join("sessions.ini").exists() {
-        return Err("unexpected legacy sessions.key or sessions.ini in config dir".to_string());
-    }
 
     // Exercise the packaged window's `.instance-ipc` automation channel and script runner.
     let ipc_file = config_dir.join(".instance-ipc");

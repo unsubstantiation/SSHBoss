@@ -122,7 +122,7 @@ export function renderPortableBackupReview(
             items[side] = lines(input);
           }
           result[control.preview.name] = { action: 'set_orders', items };
-        } else if (action === 'order' && ['transfer_preset_order', 'custom_command_order', 'explorer_command_order'].includes(control.preview.name)) {
+        } else if (action === 'order' && ['transfer_preset_order', 'custom_command_order'].includes(control.preview.name)) {
           const input = control.orders.get('order');
           if (!input) throw new Error(t('The merged order is incomplete.'));
           result[control.preview.name] = { action: 'set_order', items: lines(input) };

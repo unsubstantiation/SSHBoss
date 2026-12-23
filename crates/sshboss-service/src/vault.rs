@@ -1,34 +1,29 @@
 //! Vault lifecycle and SSH key-management endpoints.
-//!
-//! Backup/interchange handlers and shared key helpers remain in the parent
-//! module until their separate extraction, so this move preserves behavior.
 use super::*;
 
-// Startup errors must never silently select the legacy backend.
+/// Stands in for a container that cannot be opened: every request reports why.
 pub(super) struct UnavailableContainerVault(pub String);
+impl UnavailableContainerVault {
+    fn refuse<T>(&self) -> Result<T, sshboss_platform::PlatformError> {
+        Err(sshboss_platform::PlatformError::SecretVault(self.0.clone()))
+    }
+}
 impl SecretVault for UnavailableContainerVault {
-    fn load_master_key(&self, _: &Path) -> Result<Option<zeroize::Zeroizing<[u8; 32]>>, sshboss_platform::PlatformError> {
-        Err(sshboss_platform::PlatformError::SecretVault(self.0.clone()))
-    }
-    fn load_or_create_master_key(&self, _: &Path) -> Result<zeroize::Zeroizing<[u8; 32]>, sshboss_platform::PlatformError> {
-        Err(sshboss_platform::PlatformError::SecretVault(self.0.clone()))
-    }
-    fn supports_legacy_full_backup(&self) -> bool { false }
+    fn master_key(&self, _: &Path) -> Result<zeroize::Zeroizing<[u8; 32]>, sshboss_platform::PlatformError> { self.refuse() }
 }
 impl sshboss_platform::ServiceSecretVault for UnavailableContainerVault {
-    fn status(&self, _: &Path) -> Result<&'static str, sshboss_platform::PlatformError> {
-        Err(sshboss_platform::PlatformError::SecretVault(self.0.clone()))
-    }
-    fn unlock_or_setup(&self, _: &Path, _: &str, _: &dyn SecretVault) -> Result<(), sshboss_platform::PlatformError> {
-        Err(sshboss_platform::PlatformError::SecretVault(self.0.clone()))
-    }
+    fn status(&self, _: &Path) -> Result<&'static str, sshboss_platform::PlatformError> { self.refuse() }
+    fn unlock_or_setup(&self, _: &Path, _: &str) -> Result<(), sshboss_platform::PlatformError> { self.refuse() }
     fn lock(&self) -> Result<(), sshboss_platform::PlatformError> { Ok(()) }
+    fn change_password(&self, _: &Path, _: &str, _: &str) -> Result<(), sshboss_platform::PlatformError> { self.refuse() }
+    fn inspect_stages(&self, _: &Path) -> Result<Vec<sshboss_platform::container_file::ContainerStageCandidate>, sshboss_platform::PlatformError> { self.refuse() }
+    fn remove_duplicate_stage(&self, _: &Path, _: &str) -> Result<(), sshboss_platform::PlatformError> { self.refuse() }
 }
 
 impl CommanderService {
     pub(super) fn handle_vault_stage_inspect(&self) -> ApiReply {
         use sshboss_platform::container_file::ContainerStageStatus;
-        match self.secret_vault.inspect_container_stages(&self.config_root()) {
+        match self.secret_vault.inspect_stages(&self.config_root()) {
             Ok(stages) => ApiReply { status: 200, payload: json!({"success": true, "stages": stages.into_iter().map(|stage| json!({
                 "name": stage.name,
                 "status": match stage.status {
@@ -48,7 +43,7 @@ impl CommanderService {
         let Some(name) = body.get("name").and_then(Value::as_str) else {
             return api_error(400, "Select one recovery stage.");
         };
-        match self.secret_vault.remove_container_duplicate_stage(&self.config_root(), name) {
+        match self.secret_vault.remove_duplicate_stage(&self.config_root(), name) {
             Ok(()) => ApiReply { status: 200, payload: json!({"success": true}) },
             Err(error) => api_error(400, error.to_string()),
         }
@@ -64,8 +59,6 @@ impl CommanderService {
     pub(super) fn handle_vault_status(&self) -> ApiReply {
         let config_root = self.config_root();
         match self.secret_vault.status(&config_root) {
-            Ok("setup_required") if matches!(sshboss_engine::backup::restore_recovery_required(&config_root), Ok(true)) =>
-                api_error(503, crate::RESTORE_WITHOUT_THE_WRAPPED_VAULT_KEY_UNRECOVERABLE),
             Ok(status) => ApiReply { status: 200, payload: json!({"success": true, "vault": status}) },
             Err(error) => api_error(500, error.to_string()),
         }
@@ -74,21 +67,9 @@ impl CommanderService {
     pub(super) fn handle_vault_unlock(&self, mut body: Value) -> ApiReply {
         let _guard = self.session_key_lock.lock().expect("session key lock");
         let config_root = self.config_root();
-        let pending = match sshboss_engine::backup::restore_recovery_required(&config_root) {
-            Ok(pending) => pending,
-            Err(error) => return api_error(503, error),
-        };
-        if pending && !self.secret_vault.supports_legacy_full_backup() {
-            if let Some(Value::String(password)) = body.get_mut("password") { zeroize::Zeroize::zeroize(password); }
-            return api_error(503, "An interrupted legacy restore cannot be recovered with the application container.");
-        }
-        if pending && !matches!(self.secret_vault.status(&config_root), Ok("locked" | "unlocked")) {
-            if let Some(Value::String(password)) = body.get_mut("password") { zeroize::Zeroize::zeroize(password); }
-            return api_error(503, crate::RESTORE_WITHOUT_THE_WRAPPED_VAULT_KEY_UNRECOVERABLE);
-        }
         let unlock_result = {
             let password = body.get("password").and_then(Value::as_str).unwrap_or("");
-            self.secret_vault.unlock_or_setup(&config_root, password, self.legacy_secret_vault.as_ref())
+            self.secret_vault.unlock_or_setup(&config_root, password)
         };
         if let Some(Value::String(password)) = body.get_mut("password") {
             zeroize::Zeroize::zeroize(password);
@@ -96,70 +77,18 @@ impl CommanderService {
         if let Err(error) = unlock_result {
             return api_error(400, error.to_string());
         }
-        if pending {
-            let lock_guard = self.config_lock.lock().expect("config lock mutex");
-            let lock = match lock_guard.as_ref() {
-                Ok(lock) => lock,
-                Err(error) => {
-                    let msg = error.clone();
-                    drop(lock_guard);
-                    let _ = self.secret_vault.lock();
-                    return api_error(503, msg);
-                }
-            };
-            match sshboss_engine::backup::recover_interrupted_restore(&config_root, self.secret_vault.as_ref(), lock) {
-                Ok(true) => {}
-                Ok(false) => { let _ = self.secret_vault.lock(); return api_error(503, "Restore journal disappeared during recovery."); },
-                Err(error) => { let _ = self.secret_vault.lock(); return api_error(503, format!("Restore recovery failed: {error}")); },
-            }
-        }
-        if let Err(error) = SessionStore::protect_existing(&config_root, self.secret_vault.as_ref())
-            .and_then(|_| auto_reconnect::protect_existing(&config_root, self.secret_vault.as_ref()))
-            .and_then(|_| sshboss_engine::protected_file::migrate(&config_root.join("sshhostkeys"), "ssh-host-keys", self.secret_vault.as_ref(), |bytes| {
-                let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
-                sshboss_engine::hostkeys::HostKeyCache::validate(text)
-            }))
-            .and_then(|_| sshboss_engine::protected_file::migrate(&config_root.join("workspaces.json"), "workspaces", self.secret_vault.as_ref(), |bytes| {
-                let value: Value = serde_json::from_slice(bytes).map_err(|e| format!("Invalid workspace file: {e}"))?;
-                // Older engine versions used an array; preserve it for compatibility.
-                if value.is_array() || value.get("workspaces").is_some_and(Value::is_object) { Ok(()) } else { Err("Invalid workspace structure".into()) }
-            })) {
-            let _ = self.secret_vault.lock();
-            return api_error(500, format!("Could not protect existing session data: {error}"));
-        }
-        // Drop device-specific folders from remote sessions once the vault is
-        // unlocked, including sessions created by older versions. Preserve
-        // local-only sessions and avoid rewriting an unchanged store.
-        let cleanup = (|| -> Result<(), String> {
-            let mut store = SessionStore::load_from_dir(&config_root, self.secret_vault.as_ref())?;
-            if store.strip_remote_local_folders() {
-                if store.sites().iter().any(|site| site.setting_error.is_some()) {
-                    return Err("Cannot normalize saved folders while a session has invalid settings.".into());
-                }
-                store.save_to_dir(&config_root, self.secret_vault.as_ref())?;
-            }
-            Ok(())
-        })();
-        if let Err(error) = cleanup {
-            let _ = self.secret_vault.lock();
-            return api_error(500, format!("Could not remove saved remote local folders: {error}"));
-        }
-        if self.secret_vault.supports_session_material_transactions() || self.recovery_gate.load(std::sync::atomic::Ordering::Acquire) {
-            let preferences = match PreferencesStore::load_with_vault(&config_root, self.secret_vault.as_ref()) {
-                Ok(value) => value,
-                Err(error) => { let _ = self.secret_vault.lock(); return api_error(500, format!("Could not load preferences: {error}")); }
-            };
-            let log_path = match Self::resolve_xml_log_path(&config_root, &preferences) {
-                Ok(path) => path,
-                Err(error) => { let _ = self.secret_vault.lock(); return api_error(500, format!("Invalid saved preferences: {error}")); }
-            };
-            self.queue.set_xml_log_path(log_path);
-            self.state.lock().expect("state mutex").preferences = preferences;
-            self.recovery_gate.store(false, std::sync::atomic::Ordering::Release);
-        }
+        let preferences = match PreferencesStore::load(&config_root, self.secret_vault.as_ref()) {
+            Ok(value) => value,
+            Err(error) => { let _ = self.secret_vault.lock(); return api_error(500, format!("Could not load preferences: {error}")); }
+        };
+        let log_path = match Self::resolve_xml_log_path(&config_root, &preferences) {
+            Ok(path) => path,
+            Err(error) => { let _ = self.secret_vault.lock(); return api_error(500, format!("Invalid saved preferences: {error}")); }
+        };
+        self.queue.set_xml_log_path(log_path);
+        self.state.lock().expect("state mutex").preferences = preferences;
         let _ = sshboss_platform::create_private_dir(&config_root.join("shell-manifests"));
-        // Recover only stages protected by the cross-process owner protocol;
-        // PID-only legacy directories cannot safely be assumed abandoned.
+        // Recover only stages protected by the cross-process owner protocol.
         if let Err(error) = sshboss_engine::vault_material::recover_abandoned_vault_material(&config_root) {
             let _ = self.secret_vault.lock();
             return api_error(500, format!("Cannot recover temporary credential files: {error}"));
@@ -187,7 +116,7 @@ impl CommanderService {
     pub(super) fn handle_vault_lock(&self) -> ApiReply {
         let _guard = self.session_key_lock.lock().expect("session key lock");
         // Background synchronization must persist its baseline before the key is erased.
-        if self.secret_vault.supports_session_material_transactions() && self.queue.has_unfinished_work() {
+        if self.queue.has_unfinished_work() {
             return api_error(409, "Wait for queued transfers and synchronization to finish or cancel them before locking the vault.");
         }
         // Do not discard unsynchronized external edits while disconnecting.
@@ -211,11 +140,9 @@ impl CommanderService {
         if let Err(error) = self.secret_vault.lock() {
             return api_error(500, error.to_string());
         }
-        if self.secret_vault.supports_session_material_transactions() {
-            self.queue.set_xml_log_path(None);
-        }
+        self.queue.set_xml_log_path(None);
         let mut state = self.state.lock().expect("state mutex");
-        if self.secret_vault.supports_session_material_transactions() { state.preferences = UserPreferences::default(); }
+        state.preferences = UserPreferences::default();
         let tab_ids: Vec<u64> = state.tabs.keys().copied().collect();
         for tab_id in tab_ids {
             self.queue.cancel_for_tab(tab_id);
@@ -223,7 +150,6 @@ impl CommanderService {
             state.monitors.forget(tab_id);
         }
         self.queue.clear_finished();
-        let drained_tunnels: Vec<_> = state.desktop_tunnels.drain().collect();
         let drained_x2go: Vec<_> = state.x2go.drain().collect();
         for (_, pending) in state.rdp_pending.drain() { pending.cancel.send_replace(true); }
         let drained_rdp: Vec<_> = state.rdp.drain().collect();
@@ -240,7 +166,6 @@ impl CommanderService {
         state.active_tab_id = None;
         wipe_logs(&mut state.logs);
         drop(state);
-        drop(drained_tunnels);
         drop(drained_x2go);
         drop(drained_rdp);
         for edit in drained_edits {
@@ -259,40 +184,16 @@ impl CommanderService {
             Ok(_) => return api_error(423, "Unlock the local vault before choosing an SSH key."),
             Err(error) => return api_error(500, error.to_string()),
         }
-        match self.secret_vault.list_vault_ssh_keys(&config_root) {
-            Ok(Some(entries)) => {
+        match self.secret_vault.list_ssh_keys(&config_root) {
+            Ok(entries) => {
                 let mut keys: Vec<Value> = entries.into_iter().map(|entry| json!({
                     "reference": format!("{LOCAL_VAULT_KEY_PREFIX}{}", entry.id), "label": entry.label,
                 })).collect();
                 keys.sort_by(|left, right| left["label"].as_str().cmp(&right["label"].as_str()));
-                return ApiReply { status: 200, payload: json!({"success": true, "keys": keys}) };
+                ApiReply { status: 200, payload: json!({"success": true, "keys": keys}) }
             }
-            Ok(None) => {},
-            Err(error) => return api_error(500, format!("Cannot list vault keys: {error}")),
+            Err(error) => api_error(500, format!("Cannot list vault keys: {error}")),
         }
-        let key_dir = config_root.join("keys");
-        let entries = match std::fs::read_dir(&key_dir) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return ApiReply { status: 200, payload: json!({"success": true, "keys": []}) };
-            }
-            Err(error) => return api_error(500, format!("Cannot list vault keys: {error}")),
-        };
-        let mut keys = Vec::new();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !entry.file_type().map(|kind| kind.is_file()).unwrap_or(false) { continue; }
-            let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else { continue; };
-            let Some(id) = file_name.strip_suffix(".key.vault") else { continue; };
-            if !valid_vault_key_id(id) { continue; }
-            let label = read_vault_key_label(&key_dir, id);
-            keys.push(json!({
-                "reference": format!("{LOCAL_VAULT_KEY_PREFIX}{id}"),
-                "label": label,
-            }));
-        }
-        keys.sort_by(|left, right| left["label"].as_str().cmp(&right["label"].as_str()));
-        ApiReply { status: 200, payload: json!({"success": true, "keys": keys}) }
     }
 
     /// Remove only one explicitly confirmed vault key and its metadata. Saved
@@ -335,44 +236,12 @@ impl CommanderService {
         if !users.is_empty() {
             return api_error(409, format!("Cannot delete this key: stored sessions use it: {}. Change or delete those sessions first.", users.join(", ")));
         }
-        match self.secret_vault.delete_vault_ssh_key(&config_root, id) {
-            Ok(Some(true)) => return ApiReply { status: 200, payload: json!({"success": true, "deleted": true}) },
-            Ok(Some(false)) => return api_error(404, "SSH key is no longer in the vault."),
-            Ok(None) => {},
-            Err(error) if error.to_string().contains("references a missing container") => return api_error(409, error.to_string()),
-            Err(error) => return api_error(500, format!("Could not delete encrypted SSH key: {error}")),
+        match self.secret_vault.delete_ssh_key(&config_root, id) {
+            Ok(true) => ApiReply { status: 200, payload: json!({"success": true, "deleted": true}) },
+            Ok(false) => api_error(404, "SSH key is no longer in the vault."),
+            Err(error) if error.to_string().contains("references a missing container") => api_error(409, error.to_string()),
+            Err(error) => api_error(500, format!("Could not delete encrypted SSH key: {error}")),
         }
-        let key_dir = config_root.join("keys");
-        // Never traverse a symlink masquerading as the vault key directory.
-        match std::fs::symlink_metadata(&key_dir) {
-            Ok(metadata) if metadata.file_type().is_dir() => {}
-            Ok(_) => return api_error(400, "Invalid vault key directory."),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return api_error(404, "SSH key is no longer in the vault."),
-            Err(error) => return api_error(500, format!("Cannot inspect vault keys: {error}")),
-        }
-        let private_path = key_dir.join(format!("{id}.key.vault"));
-        match std::fs::symlink_metadata(&private_path) {
-            Ok(metadata) if metadata.file_type().is_file() => {}
-            Ok(_) => return api_error(400, "Invalid encrypted SSH key file."),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return api_error(404, "SSH key is no longer in the vault."),
-            Err(error) => return api_error(500, format!("Cannot inspect encrypted SSH key: {error}")),
-        }
-        if let Err(error) = std::fs::remove_file(&private_path) {
-            return api_error(500, format!("Could not delete the encrypted SSH key: {error}"));
-        }
-        // Metadata cleanup is best effort, but report partial failure honestly.
-        // remove_file removes a symlink itself, never the target.
-        let mut metadata_failed = false;
-        for extension in ["label", "pub"] {
-            if let Err(error) = std::fs::remove_file(key_dir.join(format!("{id}.{extension}"))) {
-                if error.kind() != std::io::ErrorKind::NotFound { metadata_failed = true; }
-            }
-        }
-        if metadata_failed {
-            return ApiReply { status: 500, payload: json!({"success": false, "deleted": true,
-                "error": "The encrypted SSH key was deleted, but some metadata could not be removed."}) };
-        }
-        ApiReply { status: 200, payload: json!({"success": true, "deleted": true}) }
     }
 
     /// Points one stored session at an encrypted SSH key the vault already holds.
@@ -434,9 +303,8 @@ impl CommanderService {
         let mut updated = site;
         updated.private_key = Some(reference.clone());
         store.upsert(updated);
-        // A vault that is locked leaves every site's secret as the raw ciphertext
-        // it was read as, and serialization writes that back untouched, so a
-        // one-field edit cannot wipe a password it was never able to decrypt.
+        // A secret that could not be decrypted is written back untouched, so a
+        // one-field edit cannot wipe it.
         if let Err(error) = store.save_to_dir(&config_root, self.secret_vault.as_ref()) {
             return api_error(500, format!("Cannot save stored sessions: {error}"));
         }
@@ -481,91 +349,12 @@ impl CommanderService {
         }
         let candidate = random.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
         let label = derive_vault_key_label(&name, &derived_public, &candidate);
-        match self.secret_vault.import_vault_ssh_key(&config_root, &candidate, &plaintext, &label, &derived_public) {
-            Ok(Some(result)) => return ApiReply { status: 200, payload: json!({
+        match self.secret_vault.import_ssh_key(&config_root, &candidate, &plaintext, &label, &derived_public) {
+            Ok(result) => ApiReply { status: 200, payload: json!({
                 "success": true, "reference": format!("{LOCAL_VAULT_KEY_PREFIX}{}", result.id),
                 "label": result.label, "deduplicated": result.deduplicated,
             }) },
-            Ok(None) => {},
-            Err(error) => return api_error(400, error.to_string()),
+            Err(error) => api_error(400, error.to_string()),
         }
-        let encryption_result = self.secret_vault.seal_local_blob(&plaintext);
-        let encrypted = match encryption_result {
-            Ok(encrypted) => encrypted,
-            Err(error) => return api_error(400, error.to_string()),
-        };
-        let key_dir = config_root.join("keys");
-        if let Err(error) = sshboss_platform::create_private_dir(&key_dir) {
-            return api_error(500, error.to_string());
-        }
-        if let Some(existing_id) = find_existing_vault_key_id(&key_dir, &plaintext, self.secret_vault.as_ref()) {
-            backfill_vault_key_metadata(
-                &key_dir,
-                &existing_id,
-                (!name.is_empty()).then_some(name.as_str()),
-                &derived_public,
-                false,
-            );
-            let label = read_vault_key_label(&key_dir, &existing_id);
-            return ApiReply { status: 200, payload: json!({
-                "success": true,
-                "reference": format!("{LOCAL_VAULT_KEY_PREFIX}{existing_id}"),
-                "label": label,
-                "deduplicated": true,
-            }) };
-        }
-        for _ in 0..8 {
-            let mut random = [0u8; 16];
-            if let Err(error) = rand::rngs::SysRng.try_fill_bytes(&mut random) {
-                return api_error(500, format!("Secure randomness unavailable: {error}"));
-            }
-            let id = random.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-            let encrypted_path = key_dir.join(format!("{id}.key.vault"));
-            match write_exclusive_private_file(&encrypted_path, &encrypted) {
-                Ok(()) => {}
-                Err(sshboss_platform::PlatformError::AlreadyExists(_)) => continue,
-                Err(error) => {
-                    let _ = std::fs::remove_file(&encrypted_path);
-                    return api_error(500, error.to_string());
-                }
-            }
-            let label = derive_vault_key_label(&name, &derived_public, &id);
-            let label_path = key_dir.join(format!("{id}.label"));
-            match write_exclusive_private_file(&label_path, label.as_bytes()) {
-                Ok(()) => {}
-                Err(sshboss_platform::PlatformError::AlreadyExists(_)) => {
-                    let _ = std::fs::remove_file(&encrypted_path);
-                    continue;
-                }
-                Err(error) => {
-                    let _ = std::fs::remove_file(&encrypted_path);
-                    return api_error(500, error.to_string());
-                }
-            }
-            if !derived_public.is_empty() {
-                let public_path = key_dir.join(format!("{id}.pub"));
-                match write_exclusive_private_file(&public_path, derived_public.as_bytes()) {
-                    Ok(()) => {}
-                    Err(sshboss_platform::PlatformError::AlreadyExists(_)) => {
-                        let _ = std::fs::remove_file(&label_path);
-                        let _ = std::fs::remove_file(&encrypted_path);
-                        continue;
-                    }
-                    Err(error) => {
-                        let _ = std::fs::remove_file(&public_path);
-                        let _ = std::fs::remove_file(&label_path);
-                        let _ = std::fs::remove_file(&encrypted_path);
-                        return api_error(500, error.to_string());
-                    }
-                }
-            }
-            return ApiReply { status: 200, payload: json!({
-                "success": true,
-                "reference": format!("{LOCAL_VAULT_KEY_PREFIX}{id}"),
-                "label": label,
-            }) };
-        }
-        api_error(500, crate::UNIQUE_ENCRYPTED_SSH_KEY_FILE_UNAVAILABLE)
     }
-
 }

@@ -7,7 +7,7 @@
 
 use rand::TryRng;
 use sshboss_crypto::kdf_aead::{
-    aes256gcm_open, aes256gcm_seal, argon2id_key_32, Argon2idParams,
+    aes256gcm_open, aes256gcm_seal, argon2id_key_32,
 };
 use zeroize::Zeroizing;
 
@@ -31,7 +31,7 @@ pub fn has_header(bytes: &[u8]) -> bool {
 
 fn key(password: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>, String> {
     sshboss_platform::password_policy::validate_new_password(password).map_err(str::to_string)?;
-    argon2id_key_32(password.as_bytes(), salt, Argon2idParams::SSHBOSS_V1)
+    argon2id_key_32(password.as_bytes(), salt, b"")
         .map_err(|_| "Cannot derive backup key".to_string())
 }
 

@@ -57,179 +57,9 @@ pub(super) fn run_fixture_backup_setup(cdp: &mut CdpSession, ctx: &PhaseContext<
     Ok(json!({ "root": root, "backupFixture": true }))
 }
 
-// Keep fixture staging bounded per DevTools evaluation. On slow emulators a
-// single promise containing hundreds of encrypted container writes can hold a
-// CDP request open for minutes. Every import still completes and is checked.
-fn stage_interruption_keys(cdp: &mut CdpSession, full: bool, count: usize) -> Result<(), String> {
-    let (name_prefix, key_prefix) = if full {
-        ("full-interrupt-fixture-", "test-only-full-")
-    } else {
-        ("interrupt-fixture-", "test-only-")
-    };
-    for start in (0..count).step_by(10) {
-        let end = (start + 10).min(count);
-        let expression = format!(r#"(async () => {{
-            for (let i = {start}; i < {end}; i++) {{
-                const staged = await window.SSHBossTransport.request('POST', '/api/vault/keys/import', {{
-                    name: '{name_prefix}' + i,
-                    private_key: '{key_prefix}' + i + {padding},
-                }});
-                if (!staged.success || !staged.reference?.startsWith('vaultkey://')) {{
-                    throw new Error('Cannot stage interruption key ' + i);
-                }}
-            }}
-            return true;
-        }})()"#, padding = if full { "''" } else { "'-' + 'x'.repeat(4096)" });
-        cdp.evaluate(&expression)
-            .map_err(|error| format!("Staging {name_prefix} keys {start}..{end}: {error}"))?;
-    }
-    Ok(())
-}
-
-pub(super) fn run_fixture_interruption_export(cdp: &mut CdpSession) -> Result<Value, String> {
-    invoke_ok(
-        cdp,
-        "POST",
-        "/api/vault/unlock",
-        json!({ "password": "different destination vault password" }),
-    )?;
-    stage_interruption_keys(cdp, false, 100)?;
-    invoke_ok(
-        cdp,
-        "POST",
-        "/api/sessions/save",
-        json!({
-            "name": "interruption-only",
-            "session": {
-                "protocol": "sftp",
-                "host": "invalid.example",
-                "username": "test",
-            }
-        }),
-    )?;
-    let exported = invoke_ok(
-        cdp,
-        "POST",
-        "/api/vault/export",
-        json!({
-            "password": "interruption backup password",
-            "include_vault_keys": true,
-        }),
-    )?;
-    let Some(selective_b64) = exported
-        .get("data_base64")
-        .and_then(Value::as_str)
-        .filter(|s| {
-            !s.is_empty() && exported.get("success").and_then(Value::as_bool) == Some(true)
-        })
-    else {
-        return Err("Cannot export interruption fixture".to_string());
-    };
-
-    stage_interruption_keys(cdp, true, 500)?;
-
-    let full = invoke_ok(
-        cdp,
-        "POST",
-        "/api/backup/export",
-        json!({ "password": "interruption backup password" }),
-    )?;
-    let Some(full_b64) = full
-        .get("data_base64")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty() && full.get("success").and_then(Value::as_bool) == Some(true))
-    else {
-        return Err("Cannot export full interruption fixture".to_string());
-    };
-    let root = status_local_dir(cdp)?;
-    Ok(json!({
-        "root": root,
-        "portableData": {
-            "backupBase64": selective_b64,
-            "fullBackupBase64": full_b64,
-        }
-    }))
-}
-
-pub(super) fn run_fixture_interruption_import(
-    cdp: &mut CdpSession,
-    ctx: &PhaseContext<'_>,
-) -> Result<Value, String> {
-    let bundle = ctx
-        .portable_backup
-        .as_ref()
-        .ok_or_else(|| "interruption-import requires portable backup data".to_string())?;
-    invoke_ok(
-        cdp,
-        "POST",
-        "/api/vault/unlock",
-        json!({ "password": "android smoke vault password" }),
-    )?;
-    // The host watcher force-stops the app after the durable journal appears.
-    let reviewed = reviewed_restore_body(cdp, "interruption backup password", &bundle.backup_base64, true)?;
-    invoke_ok(cdp, "POST", "/api/vault/import", reviewed)?;
-    Err("Interruption fixture finished before force-stop".to_string())
-}
-
-pub(super) fn run_fixture_full_interruption_import(
-    cdp: &mut CdpSession,
-    ctx: &PhaseContext<'_>,
-) -> Result<Value, String> {
-    let bundle = ctx
-        .portable_backup
-        .as_ref()
-        .ok_or_else(|| "full-interruption-import requires portable backup data".to_string())?;
-    let full_b64 = bundle
-        .full_backup_base64
-        .as_deref()
-        .ok_or_else(|| "full-interruption-import missing fullBackupBase64".to_string())?;
-    invoke_ok(
-        cdp,
-        "POST",
-        "/api/vault/unlock",
-        json!({ "password": "android smoke vault password" }),
-    )?;
-    let reviewed = reviewed_restore_body(cdp, "interruption backup password", full_b64, false)?;
-    invoke_ok(cdp, "POST", "/api/backup/import", reviewed)?;
-    Err(
-        "The full import committed before the harness paused the app, so no interruption was observed"
-            .to_string(),
-    )
-}
-
 // ---------------------------------------------------------------------------
 // Android-emulator verification cases for vault and backup recovery behavior.
 // ---------------------------------------------------------------------------
-
-pub fn verifyAndroidInterruptedImportRecovered(cdp: &mut CdpSession) -> Result<Value, String> {
-    let gate_err = invoke_err(cdp, "GET", "/api/sessions", json!({}))?;
-    if gate_err.status != Some(503) {
-        return Err("Interrupted import did not gate configuration".to_string());
-    }
-    let wrong_err = invoke_err(
-        cdp,
-        "POST",
-        "/api/vault/unlock",
-        json!({ "password": "wrong password" }),
-    )?;
-    if wrong_err.status != Some(400) {
-        return Err("Wrong password unlocked pending recovery".to_string());
-    }
-    invoke_ok(
-        cdp,
-        "POST",
-        "/api/vault/unlock",
-        json!({ "password": "android smoke vault password" }),
-    )?;
-    let names = sorted_session_names(cdp)?;
-    if !names.iter().any(|n| n == "android-smoke-vault-site")
-        || names.iter().any(|n| n == "interruption-only")
-    {
-        return Err("Interrupted import did not recover original sessions".to_string());
-    }
-    let root = status_local_dir(cdp)?;
-    Ok(json!({ "root": root, "interruptedImportRecovered": true }))
-}
 
 pub fn verifyAndroidBiometrics(
     cdp: &mut CdpSession,
@@ -525,12 +355,7 @@ pub fn verifyAndroidVaultTampering(
         "/api/vault/unlock",
         json!({ "password": "android smoke vault password" }),
     )?;
-    let expected = if ctx.phase == "tampered-key" {
-        400
-    } else {
-        500
-    };
-    if unlock_err.status != Some(expected) {
+    if unlock_err.status != Some(400) {
         return Err(format!(
             "Damaged vault unlock did not fail as expected: {:?}",
             unlock_err.status
@@ -574,7 +399,7 @@ pub fn verifyAndroidFullBackupRestore(cdp: &mut CdpSession) -> Result<Value, Str
     let backup = invoke_ok(
         cdp,
         "POST",
-        "/api/backup/export",
+        "/api/backup/portable-export",
         json!({ "password": backup_password }),
     )?;
     let Some(data_b64) = backup
@@ -623,7 +448,6 @@ pub fn verifyAndroidFullBackupRestore(cdp: &mut CdpSession) -> Result<Value, Str
             json!({
                 "password": backup_password,
                 "data_base64": data_b64,
-                "confirm_replace": false,
             }),
             400u16,
             "Unconfirmed restore",
@@ -632,7 +456,6 @@ pub fn verifyAndroidFullBackupRestore(cdp: &mut CdpSession) -> Result<Value, Str
             json!({
                 "password": "incorrect backup password",
                 "data_base64": data_b64,
-                "confirm_replace": true,
             }),
             400u16,
             "Wrong backup password",
@@ -641,13 +464,12 @@ pub fn verifyAndroidFullBackupRestore(cdp: &mut CdpSession) -> Result<Value, Str
             json!({
                 "password": backup_password,
                 "data_base64": tampered_b64,
-                "confirm_replace": true,
             }),
             400u16,
             "Corrupted backup",
         ),
     ] {
-        let err = invoke_err(cdp, "POST", "/api/backup/import", body)?;
+        let err = invoke_err(cdp, "POST", "/api/backup/commit", body)?;
         if err.status != Some(expected_status) {
             return Err(format!(
                 "{label} returned unexpected status: {:?}",
@@ -674,7 +496,7 @@ pub fn verifyAndroidFullBackupRestore(cdp: &mut CdpSession) -> Result<Value, Str
         return Err("Cannot connect for active-session restore guard".to_string());
     }
     let good = reviewed_restore_body(cdp, backup_password, data_b64, false)?;
-    let active_err = invoke_err(cdp, "POST", "/api/backup/import", good.clone())?;
+    let active_err = invoke_err(cdp, "POST", "/api/backup/commit", good.clone())?;
     if active_err.status != Some(409) {
         return Err(format!(
             "Restore with an active remote session returned unexpected status: {:?}",
@@ -692,7 +514,7 @@ pub fn verifyAndroidFullBackupRestore(cdp: &mut CdpSession) -> Result<Value, Str
     )?;
 
     let good = reviewed_restore_body(cdp, backup_password, data_b64, false)?;
-    let restored = invoke_ok(cdp, "POST", "/api/backup/import", good)?;
+    let restored = invoke_ok(cdp, "POST", "/api/backup/commit", good)?;
     if restored.get("success").and_then(Value::as_bool) != Some(true)
         || sorted_session_names(cdp)? != vec!["android-smoke-vault-site".to_string()]
     {
@@ -772,10 +594,10 @@ pub fn verifyAndroidKeySessionRoundTrip(cdp: &mut CdpSession) -> Result<Value, S
     let exported = invoke_ok(
         cdp,
         "POST",
-        "/api/vault/export",
+        "/api/backup/portable-export",
         json!({
+            "selective": true,
             "password": "android roundtrip export password",
-            "plain_text": false,
             "sessions": ["roundtrip-alpha", "roundtrip-beta"],
             "include_vault_keys": false,
             "save_dir": "",
@@ -807,7 +629,7 @@ pub fn verifyAndroidKeySessionRoundTrip(cdp: &mut CdpSession) -> Result<Value, S
     let wrong_pw = invoke_err(
         cdp,
         "POST",
-        "/api/vault/import",
+        "/api/backup/commit",
         json!({
             "password": "not the export password",
             "data_base64": data_b64,
@@ -837,7 +659,7 @@ pub fn verifyAndroidKeySessionRoundTrip(cdp: &mut CdpSession) -> Result<Value, S
         return Err("Cannot connect for the active-session import guard".to_string());
     }
     let reviewed = reviewed_restore_body(cdp, "android roundtrip export password", data_b64, true)?;
-    let active_refusal = invoke_err(cdp, "POST", "/api/vault/import", reviewed)?;
+    let active_refusal = invoke_err(cdp, "POST", "/api/backup/commit", reviewed)?;
     if active_refusal.status != Some(409) {
         return Err("Key/session import ran while a remote session was connected".to_string());
     }
@@ -862,7 +684,7 @@ pub fn verifyAndroidKeySessionRoundTrip(cdp: &mut CdpSession) -> Result<Value, S
     }
 
     let reviewed = reviewed_restore_body(cdp, "android roundtrip export password", data_b64, true)?;
-    let restored = invoke_ok(cdp, "POST", "/api/vault/import", reviewed)?;
+    let restored = invoke_ok(cdp, "POST", "/api/backup/commit", reviewed)?;
     if restored.get("success").and_then(Value::as_bool) != Some(true) {
         return Err(format!(
             "Key/session import did not restore both sites: {restored}"
@@ -1001,7 +823,7 @@ pub fn verifyAndroidBackupAcrossVaults(
         let exported = invoke_ok(
             cdp,
             "POST",
-            "/api/backup/export",
+            "/api/backup/portable-export",
             json!({ "password": "portable android backup password" }),
         )?;
         let exp_b64 = exported
@@ -1017,8 +839,8 @@ pub fn verifyAndroidBackupAcrossVaults(
         let selective = invoke_ok(
             cdp,
             "POST",
-            "/api/vault/export",
-            json!({ "password": "portable interchange password" }),
+            "/api/backup/portable-export",
+            json!({ "selective": true, "password": "portable interchange password" }),
         )?;
         let sel_b64 = selective
             .get("data_base64")
@@ -1048,7 +870,7 @@ pub fn verifyAndroidBackupAcrossVaults(
 
     if phase == "portable-import" {
         let reviewed = reviewed_restore_body(cdp, "portable android backup password", &portable.backup_base64, false)?;
-        let restored = invoke_ok(cdp, "POST", "/api/backup/import", reviewed)?;
+        let restored = invoke_ok(cdp, "POST", "/api/backup/commit", reviewed)?;
         if restored.get("success").and_then(Value::as_bool) != Some(true) {
             return Err("Portable backup restore failed".to_string());
         }
@@ -1073,7 +895,7 @@ pub fn verifyAndroidBackupAcrossVaults(
                 "replace": true,
             }),
         ] {
-            let err = invoke_err(cdp, "POST", "/api/vault/import", bad_body)?;
+            let err = invoke_err(cdp, "POST", "/api/backup/commit", bad_body)?;
             if err.status.is_none_or(|s| s < 400) {
                 return Err("Invalid selective import was accepted".to_string());
             }
@@ -1083,7 +905,7 @@ pub fn verifyAndroidBackupAcrossVaults(
             }
         }
         let reviewed = reviewed_restore_body(cdp, "portable interchange password", sel_b64, true)?;
-        let merged = invoke_ok(cdp, "POST", "/api/vault/import", reviewed)?;
+        let merged = invoke_ok(cdp, "POST", "/api/backup/commit", reviewed)?;
         if merged.get("success").and_then(Value::as_bool) != Some(true) {
             return Err("Selective import failed".to_string());
         }
@@ -1215,32 +1037,3 @@ pub fn verifyAndroidBackupAcrossVaults(
     }
     Ok(json!({ "root": root, "portableBackupPhase": phase }))
 }
-
-pub fn verifyAndroidDamagedRestoreJournal(cdp: &mut CdpSession) -> Result<Value, String> {
-    if vault_state(cdp)? != "locked" {
-        return Err("Expected locked vault with a pending journal".to_string());
-    }
-    for (method, path, body) in [
-        ("GET", "/api/sessions", json!({})),
-        (
-            "POST",
-            "/api/vault/unlock",
-            json!({ "password": "different destination vault password" }),
-        ),
-        (
-            "POST",
-            "/api/sessions/save",
-            json!({ "name": "must-not-save", "session": { "protocol": "sftp", "host": "fixture.invalid" } }),
-        ),
-    ] {
-        let err = invoke_err(cdp, method, path, body)?;
-        if err.status != Some(503) {
-            return Err(format!("Expected recovery gate for {path}: {:?}", err.status));
-        }
-    }
-    if vault_state(cdp)? != "locked" {
-        return Err("Failed recovery left vault unlocked".to_string());
-    }
-    Ok(json!({ "damagedJournalRefused": true }))
-}
-

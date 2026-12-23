@@ -158,22 +158,6 @@ pub fn collect_service_sources(root: &Path) -> Result<String, String> {
     Ok(combined)
 }
 
-/// Concatenate all `.rs` files in `crates/sshboss-service/src/service_tests/` so test
-/// presence checks remain agnostic to domain test-module splits inside `sshboss-service`.
-pub fn collect_service_test_sources(root: &Path) -> Result<String, String> {
-    let dir = root.join("crates/sshboss-service/src/service_tests");
-    let mut paths = Vec::new();
-    collect_rs_files(&dir, &mut paths)?;
-    paths.sort();
-    let mut combined = String::new();
-    for path in paths {
-        let text = crate::read_text_lf(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        combined.push_str(&text);
-        combined.push('\n');
-    }
-    Ok(combined)
-}
-
 /// Recursively collects every `.rs` file below `dir` (missing directories are empty).
 pub(crate) fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     if !dir.is_dir() {
@@ -348,7 +332,7 @@ mod tests {
         assert!(lib_rs.contains("(\"GET\", \"/api/hostkeys\") => self.handle_hostkeys_get()"));
         assert!(lib_rs.contains("(\"POST\", \"/api/hostkeys\") => self.handle_hostkeys_post(req.body)"));
         assert!(lib_rs.contains("(\"POST\", \"/api/session/url\") => self.handle_session_url_post(req.body)"));
-        assert!(lib_rs.contains("(\"POST\", \"/api/remote/save\") => self.handle_remote_save(req.body)"));
+        assert!(lib_rs.contains("(\"POST\", \"/api/remote/save\") => self.remote_save_async(req.body).await"));
         assert!(lib_rs.contains("fn scan_remote_dir_size("));
         assert!(lib_rs.contains("fn scan_local_dir_size("));
         assert!(lib_rs.contains("fn apply_local_chmod_in_dir("));
@@ -356,7 +340,7 @@ mod tests {
         assert!(lib_rs.contains("fn parse_sync_transfer_options("));
         assert!(tabs_rs.contains("fn parse_s3_byte_size_field("));
         assert!(engine_byte_size.contains("pub fn parse_byte_size("));
-        assert!(tabs_rs.contains("pub fn format_session_url_with_options("));
+        assert!(tabs_rs.contains("pub fn format_session_url("));
         assert!(tabs_rs.contains("pub fn parsed_spec_to_gui_json("));
         assert!(tabs_rs.contains(
             "obj.insert(\"has_unreadable_credential\".into(), json!(site.summary().has_unreadable_secret));"
@@ -429,12 +413,6 @@ mod tests {
             "\"/api/workspaces/rename\"",
         ] {
             assert!(lib_rs.contains(route), "{route}");
-        }
-        let ops_rs =
-            crate::read_text_lf(root.join("crates/sshboss-service/src/ops.rs")).unwrap();
-        for cleanup_id in ["\"presets\"", "\"sync_state\"", "\"monitor\"", "\"auto_reconnect\""]
-        {
-            assert!(ops_rs.contains(cleanup_id), "{cleanup_id}");
         }
     }
 

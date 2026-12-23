@@ -2,13 +2,12 @@
 
 use std::io::Write;
 use std::path::Path;
-use sshboss_platform::SecretVault;
 use sshboss_platform::terminal::expand_tilde;
 use sshboss_proto::TransferRequest;
 use sshboss_proto::ssh::extract_openssh_public_key_line;
 use sshboss_types::{FileEntry, ProtocolScheme};
 use crate::filemask::{format_ls_time, format_permissions_10, has_wildcard, join_remote_path, matches_wildcard, mode_from_permissions_str, parse_permissions_expr, remote_parent_and_name, resolve_remote_path};
-use crate::url_and_raw::{DefaultOsVault, ParsedSiteSpec, is_ssh_scheme, is_webdav_scheme, prompt_yes_no_tty};
+use crate::url_and_raw::{ParsedSiteSpec, is_ssh_scheme, is_webdav_scheme};
 use super::ScriptInterpreter;
 use super::switches_and_format::{is_slash_switch, normalize_switch_prefix, format_listing_line, ssh_key_identity};
 
@@ -484,35 +483,21 @@ impl ScriptInterpreter {
             .map_err(|e| e.to_string())
     }
 
-    pub(super) async fn confirm_overwrite_remote(&self, dest_path: &str) -> Result<bool, String> {
-        if !self.cfg.confirm || self.cfg.server_mode {
-            return Ok(true);
+    /// The console cannot ask, so by default it does not replace a file.
+    pub(super) async fn ensure_overwrite_allowed(&self, dest_path: &str) -> Result<(), String> {
+        if !self.cfg.confirm {
+            return Ok(());
         }
-        let exists = self.slots[self.active_slot]
+        let existing = self.slots[self.active_slot]
             .session
             .stat(dest_path)
             .await
-            .map_err(|e| self.remote_error("inspect target", dest_path, &e.to_string()))?
-            .is_some();
-        if !exists {
-            return Ok(true);
+            .map_err(|e| self.remote_error("inspect target", dest_path, &e.to_string()))?;
+        if existing.is_none() {
+            return Ok(());
         }
-        if !self.is_interactive_confirm() {
-            return Err(self
-                .tr("Cannot confirm this action without a terminal; run interactively or use 'option confirm off' in a trusted script.")
-                .to_string());
-        }
-        let q = self.trp(
-            "Overwrite remote file '{path}'?",
-            &[("path", dest_path)],
-        );
-        let yn = self.tr(" [y/N]: ");
-        if prompt_yes_no_tty(&format!("{q}{yn}"), &self.cfg.locale) {
-            Ok(true)
-        } else {
-            self.emit_status(self.tr("Cancelled."));
-            Ok(false)
-        }
+        Err(self
+            .trp("'{path}' already exists and the console cannot ask before it replaces a file. Use the file panels, or remove it first.", &[("path", dest_path)]))
     }
 
     pub(super) async fn copy_remote_one_file(
@@ -521,9 +506,7 @@ impl ScriptInterpreter {
         src_entry: &FileEntry,
         dest_path: &str,
     ) -> Result<(), String> {
-        if !self.confirm_overwrite_remote(dest_path).await? {
-            return Ok(());
-        }
+        self.ensure_overwrite_allowed(dest_path).await?;
         match self.slots[self.active_slot]
             .session
             .copy_file(src_path, dest_path)
@@ -689,9 +672,7 @@ impl ScriptInterpreter {
             if is_copy {
                 self.copy_remote_tree(&src_path, &src_entry, &dest_path).await?;
             } else {
-                if !self.confirm_overwrite_remote(&dest_path).await? {
-                    continue;
-                }
+                self.ensure_overwrite_allowed(&dest_path).await?;
                 match self.slots[self.active_slot]
                     .session
                     .rename(&src_path, &dest_path)
@@ -1094,8 +1075,7 @@ impl ScriptInterpreter {
 
         let mut materialized = ParsedSiteSpec::default();
         materialized.session.keyfile = Some(key_path.clone());
-        let default_vault = DefaultOsVault;
-        let vault: &dyn SecretVault = self.secret_vault.as_deref().unwrap_or(&default_vault);
+        let vault = self.vault.as_ref();
         let _temporary_keys = crate::vault_material::materialize_vault_key_paths(&mut materialized, &self.cfg.config_dir, vault)?;
         let key_path = materialized.session.keyfile.as_deref().ok_or("No SSH key is configured")?;
         let raw_key = zeroize::Zeroizing::new(std::fs::read_to_string(key_path)

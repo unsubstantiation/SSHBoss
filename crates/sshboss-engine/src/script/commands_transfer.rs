@@ -1,11 +1,7 @@
 //! File transfer (`get`/`put`), `synchronize`, `keepuptodate`, editor, WebDAV/S3, and terminal script commands.
 
-use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use sshboss_platform::SecretVault;
 use sshboss_platform::terminal::{expand_tilde, launch_desktop_ssh_terminal, stat_local_path};
-use sshboss_proto::ProgressCallback;
 use sshboss_proto::webdav::{DavEtagPrecondition, dav_entity_tag};
 use sshboss_types::{FileEntry, ProtocolScheme, TransferMode};
 use crate::editor::{EditOptions, edit_remote_file};
@@ -16,9 +12,9 @@ use crate::script_params::{PrefixMatch, resolve_prefixed_name};
 use crate::sync_planner::{SyncAction, SyncConflictPolicy, SyncCriteria, SyncMode, SyncOptions, SyncState, apply_sync_plan, plan_synchronization};
 use crate::text_mode::{EolStyle, parse_transfer_mode};
 use crate::transfer::{TransferFlags, download_directory_recursive, download_single_file, safe_tree_name, upload_directory_recursive, upload_single_file};
-use crate::url_and_raw::{DefaultOsVault, connect_ssh_for_shell_with_vault, is_ssh_scheme, is_webdav_scheme};
-use super::{BatchMode, ScriptInterpreter};
-use super::switches_and_format::{run_pty_shell_session, run_mosh_shell_session, apply_raw_transfer_pair, is_slash_switch, normalize_switch_prefix, resolve_local_against};
+use crate::url_and_raw::{is_ssh_scheme, is_webdav_scheme};
+use super::ScriptInterpreter;
+use super::switches_and_format::{apply_raw_transfer_pair, is_slash_switch, normalize_switch_prefix, resolve_local_against};
 
 impl ScriptInterpreter {
     pub(super) fn base_transfer_flags(&self, sample_filename: Option<&str>) -> Result<TransferFlags, String> {
@@ -37,17 +33,15 @@ impl ScriptInterpreter {
         };
 
         if !self.presets_disabled {
-            let store = TransferPresetStore::load_with_vault(
+            let store = TransferPresetStore::load(
                 &self.cfg.config_dir,
-                self.secret_vault.as_deref().unwrap_or(&DefaultOsVault),
+                self.vault.as_ref(),
             )?;
             if let Some(ref explicit_name) = self.active_preset_name {
                 let Some(p) = store.find(explicit_name) else {
-                    let p = TransferPresetStore::presets_path(&self.cfg.config_dir);
-                    let p_str = p.display().to_string();
                     return Err(self.trp(
-                        "There is no transfer preset named '{name}' in '{path}'.",
-                        &[("name", explicit_name), ("path", &p_str)],
+                        "There is no transfer preset named '{name}'.",
+                        &[("name", explicit_name)],
                     ));
                 };
                 flags.apply_preset(p);
@@ -169,9 +163,6 @@ impl ScriptInterpreter {
                 }
             }
         }
-        let show_tty_progress = !self.cfg.server_mode
-            && self.cfg.batch_mode == BatchMode::Off
-            && std::io::stdout().is_terminal();
 
         for (rpath, rentry) in matched_items {
             let (mut item_flags, _) =
@@ -240,35 +231,6 @@ impl ScriptInterpreter {
                 } else {
                     Some(&rentry)
                 };
-                let draw_prog = show_tty_progress && local_dest != Path::new("-");
-                if draw_prog && !is_synthetic_missing {
-                    self.out_raw(&format!("{}", rentry.name));
-                    if rentry.size > 0 {
-                        let pad = 24usize.saturating_sub(rentry.name.len()).max(1);
-                        self.out_raw(&format!("{:pad$}|          0.0%", "", pad = pad));
-                    }
-                    let _ = std::io::stdout().flush();
-                }
-                let last_permille = Arc::new(std::sync::atomic::AtomicU64::new(0));
-                // The callback cannot borrow the interpreter: it is held by the
-                // transfer. A console handle is all the progress output needs.
-                let progress_console = self.console.clone();
-                let prog_fn = move |done: u64, tot: u64| {
-                    if !draw_prog || tot == 0 {
-                        return;
-                    }
-                    let permille = ((done.saturating_mul(1000)) / tot).min(1000);
-                    let prev = last_permille.swap(permille, std::sync::atomic::Ordering::Relaxed);
-                    if permille != prev {
-                        Self::progress_to(progress_console.as_ref(), &format!("\r|  {:3}.{}%    ", permille / 10, permille % 10));
-                        let _ = std::io::stdout().flush();
-                    }
-                };
-                let prog_ref: Option<&ProgressCallback> = if draw_prog {
-                    Some(&prog_fn as &ProgressCallback)
-                } else {
-                    None
-                };
                 let dl_res = download_single_file(
                     self.slots[self.active_slot].session.as_ref(),
                     &rpath,
@@ -276,19 +238,11 @@ impl ScriptInterpreter {
                     &local_dest,
                     &item_flags,
                     &mut self.logger,
-                    prog_ref,
+                    None,
                 )
                 .await;
-                if draw_prog && !is_synthetic_missing {
-                    if dl_res.is_ok() {
-                        self.out_raw(&format!("\r|  100.0%    \n"));
-                    } else {
-                        self.out("");
-                    }
-                    let _ = std::io::stdout().flush();
-                }
                 let downloaded = dl_res.map_err(|e| self.transfer_failed(&rpath, &e))?;
-                if downloaded && !self.cfg.server_mode && local_dest != Path::new("-") {
+                if downloaded && local_dest != Path::new("-") {
                     let dst_disp = local_dest.display().to_string();
                     let sz = stat_local_path(&local_dest).size;
                     let suffix = self.trp(" [{size} bytes]", &[("size", &sz.to_string())]);
@@ -387,9 +341,6 @@ impl ScriptInterpreter {
             true
         };
         let multi_source = local_items.len() > 1 || sources.len() > 1;
-        let show_tty_progress = !self.cfg.server_mode
-            && self.cfg.batch_mode == BatchMode::Off
-            && std::io::stdout().is_terminal();
 
         for (lpath, lname, _, is_dir, sz) in local_items {
             let sample = if lpath == Path::new("-") { None } else { Some(lname.as_str()) };
@@ -420,54 +371,17 @@ impl ScriptInterpreter {
                 .await
                 .map_err(|e| self.transfer_failed(&src_disp, &e))?;
             } else {
-                let draw_prog = show_tty_progress && lpath != Path::new("-");
-                if draw_prog {
-                    self.out_raw(&format!("{lname}"));
-                    if sz > 0 {
-                        let pad = 24usize.saturating_sub(lname.len()).max(1);
-                        self.out_raw(&format!("{:pad$}|          0.0%", "", pad = pad));
-                    }
-                    let _ = std::io::stdout().flush();
-                }
-                let last_permille = Arc::new(std::sync::atomic::AtomicU64::new(0));
-                // The callback cannot borrow the interpreter: it is held by the
-                // transfer. A console handle is all the progress output needs.
-                let progress_console = self.console.clone();
-                let prog_fn = move |done: u64, tot: u64| {
-                    if !draw_prog || tot == 0 {
-                        return;
-                    }
-                    let permille = ((done.saturating_mul(1000)) / tot).min(1000);
-                    let prev = last_permille.swap(permille, std::sync::atomic::Ordering::Relaxed);
-                    if permille != prev {
-                        Self::progress_to(progress_console.as_ref(), &format!("\r|  {:3}.{}%    ", permille / 10, permille % 10));
-                        let _ = std::io::stdout().flush();
-                    }
-                };
-                let prog_ref: Option<&ProgressCallback> = if draw_prog {
-                    Some(&prog_fn as &ProgressCallback)
-                } else {
-                    None
-                };
                 let up_res = upload_single_file(
                     self.slots[self.active_slot].session.as_ref(),
                     &lpath,
                     &rdest,
                     &item_flags,
                     &mut self.logger,
-                    prog_ref,
+                    None,
                 )
                 .await;
-                if draw_prog {
-                    if up_res.is_ok() {
-                        self.out_raw(&format!("\r|  100.0%    \n"));
-                    } else {
-                        self.out("");
-                    }
-                    let _ = std::io::stdout().flush();
-                }
                 let uploaded = up_res.map_err(|e| self.transfer_failed(&src_disp, &e))?;
-                if uploaded && !self.cfg.server_mode {
+                if uploaded {
                     let suffix = self.trp(" [{size} bytes]", &[("size", &sz.to_string())]);
                     self.emit_status(&format!("{rdest}{suffix}"));
                 }
@@ -659,7 +573,7 @@ impl ScriptInterpreter {
                 }
                 _ if low.starts_with("-preset=") => {
                     let v = &norm["-preset=".len()..];
-                    let store = TransferPresetStore::load_with_vault(&self.cfg.config_dir, self.secret_vault.as_deref().unwrap_or(&DefaultOsVault))?;
+                    let store = TransferPresetStore::load(&self.cfg.config_dir, self.vault.as_ref())?;
                     let Some(p) = store.find(v) else {
                         return Err(format!("There is no transfer preset named '{v}'."));
                     };
@@ -885,8 +799,7 @@ impl ScriptInterpreter {
 
         let state_key =
             SyncState::make_key(&hostport, &local_root.display().to_string(), &remote_root);
-        let state_file = SyncState::state_path(&self.cfg.config_dir, &state_key);
-        let mut state = SyncState::load_with_vault(&state_file, self.secret_vault.as_deref().unwrap_or(&DefaultOsVault))?;
+        let mut state = SyncState::load(&self.cfg.config_dir, &state_key, self.vault.as_ref())?;
 
         let plan = plan_synchronization(
             self.slots[self.active_slot].session.as_ref(),
@@ -962,7 +875,7 @@ impl ScriptInterpreter {
         // File operations may already have succeeded when a later operation
         // fails. Preserve that partial baseline before reporting the failure.
         let save_result = if !opts.preview_only && opts.mode == SyncMode::Both {
-            state.save_with_vault(&state_file, self.secret_vault.as_deref().unwrap_or(&DefaultOsVault))
+            state.save(&self.cfg.config_dir, &state_key, self.vault.as_ref())
         } else { Ok(()) };
         let (applied, conflicts) = match (applied_result, save_result) {
             (Ok(result), Ok(())) => result,
@@ -1098,7 +1011,6 @@ impl ScriptInterpreter {
         } else {
             remote_cwd
         };
-        let verbose = self.cfg.log_level >= 0;
         let console = self.console.clone();
         run_keep_up_to_date(
             self.slots[self.active_slot].session.as_ref(),
@@ -1110,11 +1022,7 @@ impl ScriptInterpreter {
             // The callback cannot borrow the whole interpreter while the
             // logger inside it is mutably borrowed; a console handle is
             // enough to report progress.
-            |msg| {
-                if verbose {
-                    Self::status_to(console.as_ref(), msg);
-                }
-            },
+            |msg| Self::status_to(console.as_ref(), msg),
         )
         .await?;
         Ok(())
@@ -1124,7 +1032,6 @@ impl ScriptInterpreter {
         let mut opts = EditOptions {
             editor: self.editor_cmd.clone(),
             max_size: self.edit_max_size,
-            confirm_upload: self.is_interactive_confirm(),
             // Saving over SFTP is a publish of an existing path: it needs the
             // same acknowledgement a `put` does, and without it the upload
             // guard refuses with the line that says so.
@@ -1177,7 +1084,6 @@ impl ScriptInterpreter {
         }
         let cwd = self.active_slot()?.remote_cwd.clone();
         let remote_path = resolve_remote_path(&cwd, &paths[0]);
-        let verbose = self.cfg.log_level >= 0;
         let console = self.console.clone();
         edit_remote_file(
             self.slots[self.active_slot].session.as_ref(),
@@ -1187,11 +1093,7 @@ impl ScriptInterpreter {
             // The callback cannot borrow the whole interpreter while the
             // logger inside it is mutably borrowed; a console handle is
             // enough to report progress.
-            |msg| {
-                if verbose {
-                    Self::status_to(console.as_ref(), msg);
-                }
-            },
+            |msg| Self::status_to(console.as_ref(), msg),
         )
         .await
     }
@@ -1535,104 +1437,21 @@ impl ScriptInterpreter {
         Ok(())
     }
 
-    pub(super) async fn cmd_terminal(&mut self, args: &[String]) -> Result<(), String> {
-        let mut desktop = false;
-        let mut mosh_override: Option<bool> = None;
-        for a in args {
-            if a.eq_ignore_ascii_case("-desktop") {
-                desktop = true;
-            } else if a.eq_ignore_ascii_case("-mosh") {
-                mosh_override = Some(true);
-            } else if a.eq_ignore_ascii_case("-ssh") {
-                mosh_override = Some(false);
-            } else {
-                return Err("Syntax: terminal [-desktop] [-mosh | -ssh]".to_string());
-            }
+    pub(super) fn cmd_terminal(&self, args: &[String]) -> Result<(), String> {
+        if !matches!(args, [only] if only.eq_ignore_ascii_case("-desktop")) {
+            return Err("Syntax: terminal -desktop. The Terminal button opens a shell in SSHBoss itself.".to_string());
         }
-        let spec = self.active_slot()?.spec.clone();
-        if !is_ssh_scheme(spec.session.protocol) {
+        let slot = self.active_slot()?;
+        let session = &slot.spec.session;
+        if !is_ssh_scheme(session.protocol) {
             return Err("'terminal' requires an SSH/SFTP/SCP session.".to_string());
         }
-        if desktop {
-            let user = if spec.session.username.is_empty() {
-                sshboss_platform::terminal::current_username()
-            } else {
-                spec.session.username.clone()
-            };
-            return launch_desktop_ssh_terminal(
-                &spec.session.host,
-                spec.session.port,
-                &user,
-                &self.slots[self.active_slot].remote_cwd,
-            );
-        }
-        let use_mosh = mosh_override
-            .unwrap_or_else(|| spec.raw_fields.get("mosh").is_some_and(|v| v == "1"));
-        if use_mosh {
-            if let Some(reason) = crate::url_and_raw::mosh_direct_udp_incompatibility(&spec) {
-                return Err(reason);
-            }
-        }
-        let mosh_port = sshboss_proto::mosh::MoshPortSpec::parse_optional(
-            spec.raw_fields.get("mosh_port").map_or("", String::as_str),
-        )?;
-
-        let mut dial_spec = spec.clone();
-        let default_vault = DefaultOsVault;
-        let vault: &dyn SecretVault = self.secret_vault.as_deref().unwrap_or(&default_vault);
-        let _temporary_keys = crate::vault_material::materialize_vault_key_paths(&mut dial_spec, &self.cfg.config_dir, vault)?;
-        let (conn, jump) = connect_ssh_for_shell_with_vault(
-            &dial_spec,
-            &self.cfg.config_dir,
-            self.is_interactive_confirm(),
-            self.is_interactive_auth(),
-            &self.cfg.locale,
-            self.cfg.log_level,
-            None,
-            self.secret_vault.clone(),
-        )
-        .await?;
-
-        if use_mosh {
-            let installed = sshboss_proto::mosh::check_mosh_on_ssh_connection(&conn)
-                .await
-                .map_err(|e| e.to_string())?;
-            if !installed {
-                let prefs =
-                    crate::PreferencesStore::load_with_vault(&self.cfg.config_dir, self.secret_vault.as_deref().unwrap_or(&DefaultOsVault))?;
-                let script = crate::resolve_install_script(&prefs, "mosh")
-                    .map(|(eff, _, _)| eff)
-                    .unwrap_or_else(sshboss_proto::mosh::mosh_install_script);
-                let _ = conn.disconnect().await;
-                if let Some(j) = jump {
-                    let _ = j.close().await;
-                }
-                return Err(format!(
-                    "Mosh server (mosh-server) was not detected on '{}'.\n\
-                     Review the automated installer script below and run it in an interactive SSH session (`terminal -ssh`), then retry `terminal -mosh`:\n\
-                     --- begin mosh installer script ---\n\
-                     {script}\
-                     --- end mosh installer script ---",
-                    spec.session.host
-                ));
-            }
-            let res = run_mosh_shell_session(&conn, &spec.session.host, mosh_port).await;
-            let _ = conn.disconnect().await;
-            if let Some(j) = jump {
-                let _ = j.close().await;
-            }
-            return res;
-        }
-
-        let code = run_pty_shell_session(&conn).await?;
-        let _ = conn.disconnect().await;
-        if let Some(j) = jump {
-            let _ = j.close().await;
-        }
-        if code != 0 {
-            return Err(format!("Remote shell exited with status {code}."));
-        }
-        Ok(())
+        let user = if session.username.is_empty() {
+            sshboss_platform::terminal::current_username()
+        } else {
+            session.username.clone()
+        };
+        launch_desktop_ssh_terminal(&session.host, session.port, &user, &slot.remote_cwd)
     }
 
     pub(super) async fn expand_remote_pattern(

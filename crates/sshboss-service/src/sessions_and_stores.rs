@@ -6,30 +6,30 @@ impl CommanderService {
     pub(crate) fn handle_get_preferences(&self) -> ApiReply {
         let _guard = self.session_key_lock.lock().expect("session key lock");
         let cfg = self.config_root();
-        if let Err(error) = PreferencesStore::load_with_vault(&cfg, self.secret_vault.as_ref()) {
+        if let Err(error) = PreferencesStore::load(&cfg, self.secret_vault.as_ref()) {
             return api_error(500, format!("Cannot read saved preferences: {error}"));
         }
         let g = self.state.lock().expect("m");
-        ApiReply{ status: 200, payload: json!({"success": true, "preferences": g.preferences, "defaults": UserPreferences::default(), "file": g.config_root.join("preferences.json").to_string_lossy()})}
+        ApiReply{ status: 200, payload: json!({"success": true, "preferences": g.preferences, "defaults": UserPreferences::default()})}
     }
     pub(crate) fn handle_save_preferences(&self, body: Value) -> ApiReply {
         let _guard = self.session_key_lock.lock().expect("session key lock");
         let reset = body.get("action").and_then(Value::as_str) == Some("reset");
         let cfg = self.config_root();
         if !reset {
-            if let Err(error) = PreferencesStore::load_with_vault(&cfg, self.secret_vault.as_ref()) {
+            if let Err(error) = PreferencesStore::load(&cfg, self.secret_vault.as_ref()) {
                 return api_error(500, format!("Cannot read saved preferences; they were not replaced: {error}"));
             }
         }
         let parsed = if reset {
             UserPreferences::default()
         } else {
-            let prefs_val = body.get("preferences").cloned().unwrap_or(body.clone());
+            let Some(prefs_val) = body.get("preferences").cloned() else {
+                return api_error(400, "Preferences are required.");
+            };
             let has_custom_scripts_field = prefs_val
                 .as_object()
                 .is_some_and(|m| m.contains_key("custom_install_scripts"));
-            let has_preset_overrides_field = prefs_val
-                .as_object().is_some_and(|m| m.contains_key("preset_overrides"));
             let parsed: Result<UserPreferences, _> = serde_json::from_value(prefs_val);
             let mut parsed = match parsed {
                 Ok(p) => p,
@@ -40,9 +40,6 @@ impl CommanderService {
                     }
                 }
             };
-            if !has_preset_overrides_field {
-                parsed.preset_overrides = self.state.lock().expect("m").preferences.preset_overrides.clone();
-            }
             if has_custom_scripts_field {
                 match sshboss_engine::sanitize_custom_install_scripts_map(
                     &parsed.custom_install_scripts,
@@ -91,7 +88,7 @@ impl CommanderService {
                 };
             }
         };
-        if let Err(e) = PreferencesStore::save_with_vault(&cfg, self.secret_vault.as_ref(), &parsed) {
+        if let Err(e) = PreferencesStore::save(&cfg, self.secret_vault.as_ref(), &parsed) {
             return ApiReply{ status: 500, payload: json!({"success": false, "error": e})};
         }
         self.queue.set_xml_log_path(resolved_xml);
@@ -107,7 +104,7 @@ impl CommanderService {
             Ok(store) => {
                 let sites: Vec<Value> = store.sites().iter().map(|s| stored_site_to_gui_json(s)).collect();
                 let folders = collect_session_folders(&sites);
-                ApiReply{ status: 200, payload: json!({"success": true, "sessions": sites, "file": cfg.join("sessions.ini").to_string_lossy(), "folders": folders})}
+                ApiReply{ status: 200, payload: json!({"success": true, "sessions": sites, "folders": folders})}
             },
             Err(e) => ApiReply{ status: 500, payload: json!({"success": false, "error": e})},
         }
@@ -254,30 +251,16 @@ impl CommanderService {
                 stored.extra_fields.insert(key.into(), value.clone());
             }
         }
-        let mut protected_key_files = Vec::new();
-        let transactional = self.secret_vault.supports_session_material_transactions();
         let mut staged_keys = Vec::new();
         let mut staged_tls = Vec::new();
-        let protection = if transactional {
-            stage_session_ssh_keys(&mut stored, &mut staged_keys).and_then(|_| stage_session_tls_material(&mut stored, &mut staged_tls))
-        } else {
-            protect_stored_ssh_keys(&mut stored, &cfg_root, self.secret_vault.as_ref(), &mut protected_key_files)
-        };
-        if let Err(error) = protection {
-            for path in protected_key_files { let _ = std::fs::remove_file(path); }
+        if let Err(error) = stage_session_ssh_keys(&mut stored, &mut staged_keys).and_then(|_| stage_session_tls_material(&mut stored, &mut staged_tls)) {
             return api_error(400, error);
         }
         store.upsert(stored);
-        let saved = if transactional {
-            let mut materials: Vec<_> = staged_keys.iter().map(StagedSessionKey::as_import).collect();
-            materials.extend(staged_tls.iter().map(StagedTlsMaterial::as_import));
-            store.save_with_materials(&cfg_root, self.secret_vault.as_ref(), &materials)
-        } else {
-            store.save_to_dir(&cfg_root, self.secret_vault.as_ref())
-        };
-        if let Err(e) = saved {
-            for path in protected_key_files { let _ = std::fs::remove_file(path); }
-            return ApiReply{ status: 500, payload: json!({"success": false, "error": e})};
+        let mut materials: Vec<_> = staged_keys.iter().map(StagedSessionKey::as_import).collect();
+        materials.extend(staged_tls.iter().map(StagedTlsMaterial::as_import));
+        if let Err(error) = store.save_with_materials(&cfg_root, self.secret_vault.as_ref(), &materials) {
+            return api_error(500, error);
         }
         {
             let mut state = self.state.lock().expect("state mutex");
@@ -335,12 +318,10 @@ impl CommanderService {
         let _guard = self.session_key_lock.lock().expect("session key lock");
         let old_raw = body
             .get("old_name")
-            .or_else(|| body.get("source"))
             .and_then(Value::as_str)
             .unwrap_or("");
         let new_raw = body
             .get("new_name")
-            .or_else(|| body.get("name"))
             .and_then(Value::as_str)
             .unwrap_or("");
         let folder = match body.get("folder") {
@@ -410,8 +391,7 @@ impl CommanderService {
             Ok(value) => value,
             Err(error) => return api_error(500, format!("Cannot read reconnect state before rename: {error}")),
         };
-        let ws_path = cfg.join("workspaces.json");
-        let mut ws_data = match self.read_workspace_store(&ws_path) {
+        let mut ws_data = match self.read_workspace_store() {
             Ok(value) => value,
             Err(error) => return api_error(500, format!("Cannot read workspaces before rename: {error}")),
         };
@@ -465,7 +445,7 @@ impl CommanderService {
             }
         }
         if ws_changed {
-            if let Err(error) = self.write_workspace_store(&ws_path, &ws_data) {
+            if let Err(error) = self.write_workspace_store(&ws_data) {
                 rename_warnings.push(format!("workspaces: {error}"));
             }
         }
@@ -631,9 +611,7 @@ impl CommanderService {
         let mut imported = Vec::new();
         let mut skipped = Vec::new();
         let mut omitted_keys = Vec::new();
-        let mut created = Vec::new();
         let mut staged_keys = Vec::new();
-        let transactional = self.secret_vault.supports_session_material_transactions();
         let result: Result<(), String> = (|| {
             for mut candidate in report.imported.into_iter().filter(|site| selection.contains(&site.name)) {
                 if !unique.insert(candidate.name.to_ascii_lowercase()) {
@@ -674,31 +652,25 @@ impl CommanderService {
                     site.proxy_method = "CMD".to_string();
                     site.proxy_command = pc;
                 }
-                validate_imported_site_with_jump_keys(&site, source == "openssh" && !has_content)?;
+                validate_imported_site(&site, source == "openssh" && !has_content)?;
                 if let Some(raw) = site.extra_fields.get("tunnel_prior_hops") {
                     if sshboss_engine::jump_keys::jump_keyfiles(raw)?.iter().any(|path| std::path::Path::new(path).extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("pub"))) {
                         return Err("A preceding jump identity must be a private key, not a public key file.".into());
                     }
                 }
-                if transactional { stage_session_ssh_keys(&mut site, &mut staged_keys)?; }
-                else { protect_stored_ssh_keys(&mut site, &cfg, self.secret_vault.as_ref(), &mut created)?; }
+                stage_session_ssh_keys(&mut site, &mut staged_keys)?;
                 if let Some(existing) = existing { store.remove(&existing); }
                 imported.push(site.name.clone());
                 store.upsert(site);
             }
             if found != selection { return Err("Some selected sessions are no longer in the import source.".to_string()); }
             if !imported.is_empty() {
-                if transactional {
-                    let materials: Vec<_> = staged_keys.iter().map(StagedSessionKey::as_import).collect();
-                    store.save_with_materials(&cfg, self.secret_vault.as_ref(), &materials)?;
-                } else { store.save_to_dir(&cfg, self.secret_vault.as_ref())?; }
+                let materials: Vec<_> = staged_keys.iter().map(StagedSessionKey::as_import).collect();
+                store.save_with_materials(&cfg, self.secret_vault.as_ref(), &materials)?;
             }
             Ok(())
         })();
-        if let Err(error) = result {
-            for file in created { let _ = std::fs::remove_file(file); }
-            return api_error(400, error);
-        }
+        if let Err(error) = result { return api_error(400, error); }
         ApiReply { status: 200, payload: json!({"success":true, "path":display_path, "imported":imported, "skipped":skipped, "omitted_keys":omitted_keys}) }
     }
 
@@ -716,84 +688,49 @@ impl CommanderService {
         }
     }
 
-    // Missing files are new stores; unreadable or malformed files are not.
-    pub(crate) fn read_json_store(path: &Path, default: Value, kind: &str) -> Result<Value, String> {
-        let text = match std::fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(default),
-            Err(e) => return Err(format!("Cannot read {}: {e}", path.display())),
-        };
-        let value: Value = serde_json::from_str(&text)
-            .map_err(|e| format!("Invalid {}: {e}", path.display()))?;
-        let valid = match kind {
-            "bookmarks" => {
-                value.is_object()
-                    && ["local", "remote"]
-                        .iter()
-                        .all(|key| value.get(*key).is_some_and(Value::is_array))
-                    && value.get("both").is_none_or(Value::is_array)
-            }
-            "workspaces" => value.is_object() && value.get("workspaces").is_some_and(Value::is_object),
-            _ => false,
-        };
-        if !valid { return Err(format!("Invalid {} structure", path.display())); }
-        Ok(value)
-    }
-
-    pub(crate) fn read_bookmark_store(&self, path: &Path) -> Result<Value, String> {
-        if !self.secret_vault.supports_session_material_transactions() {
-            return Self::read_json_store(path, json!({"local": [], "remote": []}), "bookmarks");
-        }
-        let Some(bytes) = sshboss_engine::protected_file::read(path, "bookmarks", self.secret_vault.as_ref())? else {
+    pub(crate) fn read_bookmark_store(&self) -> Result<Value, String> {
+        let Some(bytes) = sshboss_engine::protected_file::read_store(&self.config_root(), "bookmarks", self.secret_vault.as_ref())? else {
             return Ok(json!({"local": [], "remote": []}));
         };
         let value: Value = serde_json::from_slice(&bytes).map_err(|e| format!("Invalid bookmarks: {e}"))?;
-        if !value.is_object() || !["local", "remote"].iter().all(|key| value.get(*key).is_some_and(Value::is_array)) || !value.get("both").is_none_or(Value::is_array) {
-            return Err("Invalid bookmarks structure".into());
-        }
+        if !Self::valid_bookmarks(&value) { return Err("Invalid bookmarks structure".into()); }
         Ok(value)
     }
 
-    pub(crate) fn write_bookmark_store(&self, path: &Path, bytes: &[u8]) -> Result<(), String> {
-        if self.secret_vault.supports_session_material_transactions() {
-            sshboss_engine::protected_file::write(path, "bookmarks", self.secret_vault.as_ref(), bytes)
-        } else {
-            write_private_file_atomic(path, bytes).map_err(|e| e.to_string())
-        }
+    fn valid_bookmarks(value: &Value) -> bool {
+        ["local", "remote"].iter().all(|side| value.get(*side).is_some_and(Value::is_array))
+            && value.get("both").is_none_or(Value::is_array)
+    }
+
+    pub(crate) fn write_bookmark_store(&self, value: &Value) -> Result<(), String> {
+        let bytes = zeroize::Zeroizing::new(serde_json::to_vec(value).map_err(|e| e.to_string())?);
+        sshboss_engine::protected_file::write_store(&self.config_root(), "bookmarks", self.secret_vault.as_ref(), &bytes)
     }
 
     pub(crate) fn handle_get_bookmarks(&self, query: &BTreeMap<String,String>) -> ApiReply {
-        let cfg = self.state.lock().expect("m").config_root.clone();
-        let path = cfg.join("bookmarks.json");
-        let data = match self.read_bookmark_store(&path) { Ok(data) => data, Err(e) => return api_error(500, e) };
+        let data = match self.read_bookmark_store() { Ok(data) => data, Err(e) => return api_error(500, e) };
         if let Some(side) = query.get("side") {
             if !matches!(side.as_str(), "local" | "remote" | "both") {
                 return ApiReply{ status: 400, payload: json!({"success": false, "error": "side must be local, remote or both"})};
             }
             let arr = data.get(side).cloned().unwrap_or(json!([]));
-            ApiReply{ status: 200, payload: json!({"success": true, "bookmarks": arr, "file": path.to_string_lossy()})}
+            ApiReply{ status: 200, payload: json!({"success": true, "bookmarks": arr})}
         } else {
-            ApiReply{ status: 200, payload: json!({"success": true, "bookmarks": data, "file": path.to_string_lossy()})}
+            ApiReply{ status: 200, payload: json!({"success": true, "bookmarks": data})}
         }
     }
     pub(crate) fn handle_save_bookmarks(&self, body: Value) -> ApiReply {
         let _guard = self.session_key_lock.lock().expect("session key lock");
         // POST /api/bookmarks with raw bookmarks object
-        let cfg = self.state.lock().expect("m").config_root.clone();
         let next = body.get("bookmarks").cloned().unwrap_or(body.clone());
-        let path = cfg.join("bookmarks.json");
-        if let Err(e) = self.read_bookmark_store(&path) { return api_error(500, e); }
-        if !next.is_object()
-            || !["local", "remote"].iter().all(|key| next.get(*key).is_some_and(Value::is_array))
-            || !next.get("both").is_none_or(Value::is_array)
-        {
+        if let Err(e) = self.read_bookmark_store() { return api_error(500, e); }
+        if !Self::valid_bookmarks(&next) {
             return api_error(400, "Invalid bookmarks structure.");
         }
-        let bytes = serde_json::to_vec_pretty(&next).unwrap_or_default();
-        if let Err(e) = self.write_bookmark_store(&path, &bytes) {
+        if let Err(e) = self.write_bookmark_store(&next) {
             return ApiReply{ status: 500, payload: json!({"success": false, "error": e.to_string()})};
         }
-        ApiReply{ status: 200, payload: json!({"success": true, "file": path.to_string_lossy()})}
+        ApiReply{ status: 200, payload: json!({"success": true})}
     }
     pub(crate) fn handle_bookmarks_save(&self, body: Value) -> ApiReply {
         let _guard = self.session_key_lock.lock().expect("session key lock");
@@ -829,10 +766,7 @@ impl CommanderService {
             }
             json!({"name": name, "path": bm_path})
         };
-        let cfg = self.state.lock().expect("m").config_root.clone();
-        let file = cfg.join("bookmarks.json");
-        let mut data = match self.read_bookmark_store(&file) { Ok(data) => data, Err(e) => return api_error(500, e) };
-        if !data.is_object() { data = json!({"local": [], "remote": []}); }
+        let mut data = match self.read_bookmark_store() { Ok(data) => data, Err(e) => return api_error(500, e) };
         if data.get(&side).is_none() {
             if let Some(obj) = data.as_object_mut() {
                 obj.insert(side.clone(), json!([]));
@@ -856,11 +790,10 @@ impl CommanderService {
                 a.push(entry_json.clone());
             }
         }
-        let bytes = serde_json::to_vec_pretty(&data).unwrap_or_default();
-        if let Err(e) = self.write_bookmark_store(&file, &bytes) {
+        if let Err(e) = self.write_bookmark_store(&data) {
             return ApiReply{ status: 500, payload: json!({"success": false, "error": e.to_string()})};
         }
-        ApiReply{ status: 200, payload: json!({"success": true, "bookmark": entry_json, "file": file.to_string_lossy()})}
+        ApiReply{ status: 200, payload: json!({"success": true, "bookmark": entry_json})}
     }
     pub(crate) fn handle_bookmarks_reorder(&self, body: Value) -> ApiReply {
         let _guard = self.session_key_lock.lock().expect("session key lock");
@@ -890,9 +823,7 @@ impl CommanderService {
                 payload: json!({"success": false, "error": "direction must be up or down"}),
             };
         }
-        let cfg = self.state.lock().expect("m").config_root.clone();
-        let file = cfg.join("bookmarks.json");
-        let mut data = match self.read_bookmark_store(&file) {
+        let mut data = match self.read_bookmark_store() {
             Ok(data) => data,
             Err(e) => return api_error(500, e),
         };
@@ -911,13 +842,12 @@ impl CommanderService {
             arr.swap(idx, idx + 1);
         }
         let updated = arr.clone();
-        let bytes = serde_json::to_vec_pretty(&data).unwrap_or_default();
-        if let Err(e) = self.write_bookmark_store(&file, &bytes) {
+        if let Err(e) = self.write_bookmark_store(&data) {
             return api_error(500, e.to_string());
         }
         ApiReply {
             status: 200,
-            payload: json!({"success": true, "bookmarks": updated, "file": file.to_string_lossy()}),
+            payload: json!({"success": true, "bookmarks": updated}),
         }
     }
 
@@ -928,47 +858,30 @@ impl CommanderService {
             return ApiReply{ status: 400, payload: json!({"success": false, "error": "side must be local, remote or both"})};
         }
         let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let cfg = self.state.lock().expect("m").config_root.clone();
-        let file = cfg.join("bookmarks.json");
-        let mut data = match self.read_bookmark_store(&file) { Ok(data) => data, Err(e) => return api_error(500, e) };
+        let mut data = match self.read_bookmark_store() { Ok(data) => data, Err(e) => return api_error(500, e) };
         if let Some(a) = data.get_mut(&side).and_then(|v| v.as_array_mut()) {
             a.retain(|e| e.get("name").and_then(|v| v.as_str()).unwrap_or("") != name);
         }
-        let bytes = serde_json::to_vec_pretty(&data).unwrap_or_default();
-        if let Err(e) = self.write_bookmark_store(&file, &bytes) { return api_error(500, e.to_string()); }
-        ApiReply{ status: 200, payload: json!({"success": true, "file": file.to_string_lossy()})}
+        if let Err(e) = self.write_bookmark_store(&data) { return api_error(500, e.to_string()); }
+        ApiReply{ status: 200, payload: json!({"success": true})}
     }
 
-    pub(crate) fn read_workspace_store(&self, path: &Path) -> Result<Value, String> {
-        let Some(bytes) = sshboss_engine::protected_file::read(path, "workspaces", self.secret_vault.as_ref())? else {
+    pub(crate) fn read_workspace_store(&self) -> Result<Value, String> {
+        let Some(bytes) = sshboss_engine::protected_file::read_store(&self.config_root(), "workspaces", self.secret_vault.as_ref())? else {
             return Ok(json!({"workspaces": {}}));
         };
         let value: Value = serde_json::from_slice(&bytes).map_err(|e| format!("Invalid workspace file: {e}"))?;
-        if value.is_array() {
-            let old: Vec<sshboss_types::WorkspaceSnapshot> = serde_json::from_value(value).map_err(|e| format!("Invalid legacy workspace file: {e}"))?;
-            let mut workspaces = serde_json::Map::new();
-            for item in old {
-                if workspaces.contains_key(&item.name) { return Err("Duplicate legacy workspace name".into()); }
-                let tabs: Vec<Value> = item.tabs.into_iter().map(|tab| json!({"name": tab.session_name, "kind": "remote", "site": tab.session_name, "local_dir": tab.local_dir, "remote_dir": tab.remote_dir})).collect();
-                workspaces.insert(item.name, json!({"tabs": tabs, "active": item.active_index, "updated": 0}));
-            }
-            return Ok(json!({"workspaces": workspaces}));
-        }
-        if !value.is_object() || !value.get("workspaces").is_some_and(Value::is_object) {
-            return Err("Invalid workspace structure".into());
-        }
+        if !value.get("workspaces").is_some_and(Value::is_object) { return Err("Invalid workspace structure".into()); }
         Ok(value)
     }
 
-    pub(crate) fn write_workspace_store(&self, path: &Path, value: &Value) -> Result<(), String> {
+    pub(crate) fn write_workspace_store(&self, value: &Value) -> Result<(), String> {
         let bytes = zeroize::Zeroizing::new(serde_json::to_vec(value).map_err(|e| e.to_string())?);
-        sshboss_engine::protected_file::write(path, "workspaces", self.secret_vault.as_ref(), &bytes)
+        sshboss_engine::protected_file::write_store(&self.config_root(), "workspaces", self.secret_vault.as_ref(), &bytes)
     }
 
     pub(crate) fn handle_get_workspaces(&self) -> ApiReply {
-        let cfg = self.state.lock().expect("m").config_root.clone();
-        let path = cfg.join("workspaces.json");
-        let data = match self.read_workspace_store(&path) { Ok(data) => data, Err(e) => return api_error(500, e) };
+        let data = match self.read_workspace_store() { Ok(data) => data, Err(e) => return api_error(500, e) };
         let mut workspaces: Vec<Value> = data
             .get("workspaces")
             .and_then(Value::as_object)
@@ -995,17 +908,15 @@ impl CommanderService {
             })
             .unwrap_or_default();
         workspaces.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-        ApiReply{ status: 200, payload: json!({"success": true, "workspaces": workspaces, "file": path.to_string_lossy()})}
+        ApiReply{ status: 200, payload: json!({"success": true, "workspaces": workspaces})}
     }
     pub(crate) fn handle_save_workspaces(&self, body: Value) -> ApiReply {
-        let cfg = self.state.lock().expect("m").config_root.clone();
         let next = if body.get("workspaces").is_some_and(|value| value.get("workspaces").is_some_and(Value::is_object)) {
             body.get("workspaces").cloned().unwrap_or_default()
         } else { body };
-        let path = cfg.join("workspaces.json");
-        if let Err(e) = self.read_workspace_store(&path) { return api_error(500, e); }
+        if let Err(e) = self.read_workspace_store() { return api_error(500, e); }
         if !next.is_object() || !next.get("workspaces").is_some_and(Value::is_object) { return api_error(400, "Invalid workspace structure."); }
-        if let Err(e) = self.write_workspace_store(&path, &next) {
+        if let Err(e) = self.write_workspace_store(&next) {
             return ApiReply{ status: 500, payload: json!({"success": false, "error": e.to_string()})};
         }
         ApiReply{ status: 200, payload: json!({"success": true})}
@@ -1013,7 +924,6 @@ impl CommanderService {
     pub(crate) fn handle_workspaces_save(&self, body: Value) -> ApiReply {
         let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
         if name.is_empty() { return ApiReply{ status: 400, payload: json!({"success": false, "error": "workspace name required"})}; }
-        let cfg = self.state.lock().expect("m").config_root.clone();
         let (tabs, active) = {
             let g = self.state.lock().expect("m");
             let mut ordered: Vec<&TabRuntime> = g.tabs.values().collect();
@@ -1027,11 +937,7 @@ impl CommanderService {
         };
         if tabs.is_empty() { return ApiReply{ status: 400, payload: json!({"success": false, "error": "There are no open tabs to save."})}; }
         if tabs.len() > 100 { return api_error(400, "A workspace can contain at most 100 tabs."); }
-        let path = cfg.join("workspaces.json");
-        let mut data = match self.read_workspace_store(&path) { Ok(data) => data, Err(e) => return api_error(500, e) };
-        if !data.is_object() { data = json!({}); }
-        if data.get("workspaces").is_none() { data["workspaces"] = json!({}); }
-        if !data["workspaces"].is_object() { return api_error(400, "Invalid workspace file."); }
+        let mut data = match self.read_workspace_store() { Ok(data) => data, Err(e) => return api_error(500, e) };
         let overw = body.get("overwrite").and_then(|v| v.as_bool()).unwrap_or(false);
         if data["workspaces"].get(&name).is_some() && !overw {
             return ApiReply{ status: 409, payload: json!({"success": false, "error": format!("A workspace named \"{name}\" already exists."), "exists": true})};
@@ -1041,7 +947,7 @@ impl CommanderService {
             .map(|d| d.as_secs())
             .unwrap_or(0);
         data["workspaces"][&name] = json!({"tabs": tabs, "active": active, "updated": updated});
-        if let Err(e) = self.write_workspace_store(&path, &data) {
+        if let Err(e) = self.write_workspace_store(&data) {
             return ApiReply{ status: 500, payload: json!({"success": false, "error": e.to_string()})};
         }
         ApiReply{ status: 200, payload: json!({"success": true, "workspace": json!({"name": name, "updated": updated})})}
@@ -1049,14 +955,12 @@ impl CommanderService {
     pub(crate) fn handle_workspaces_rename(&self, body: Value) -> ApiReply {
         let old_name = body
             .get("old_name")
-            .or_else(|| body.get("source"))
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim()
             .to_string();
         let new_name = body
             .get("new_name")
-            .or_else(|| body.get("name"))
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim()
@@ -1071,9 +975,7 @@ impl CommanderService {
             return api_error(400, "The new workspace name must be different from the current name.");
         }
         let overwrite = body.get("overwrite").and_then(Value::as_bool).unwrap_or(false);
-        let cfg = self.state.lock().expect("m").config_root.clone();
-        let path = cfg.join("workspaces.json");
-        let mut data = match self.read_workspace_store(&path) {
+        let mut data = match self.read_workspace_store() {
             Ok(data) => data,
             Err(e) => return api_error(500, e),
         };
@@ -1104,7 +1006,7 @@ impl CommanderService {
             entry["updated"] = json!(updated);
         }
         workspaces.insert(new_name.clone(), entry);
-        if let Err(e) = self.write_workspace_store(&path, &data) {
+        if let Err(e) = self.write_workspace_store(&data) {
             return api_error(500, e);
         }
         ApiReply {
@@ -1114,14 +1016,12 @@ impl CommanderService {
     }
     pub(crate) fn handle_workspaces_delete(&self, body: Value) -> ApiReply {
         let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let cfg = self.state.lock().expect("m").config_root.clone();
-        let path = cfg.join("workspaces.json");
-        let mut data = match self.read_workspace_store(&path) { Ok(data) => data, Err(e) => return api_error(500, e) };
+        let mut data = match self.read_workspace_store() { Ok(data) => data, Err(e) => return api_error(500, e) };
         if data.get("workspaces").and_then(|w| w.get(&name)).is_none() {
             return ApiReply{ status: 400, payload: json!({"success": false, "error": format!("No workspace named \"{name}\" exists.")})};
         }
         if let Some(obj) = data.get_mut("workspaces").and_then(|v| v.as_object_mut()) { obj.remove(&name); }
-        if let Err(e) = self.write_workspace_store(&path, &data) { return api_error(500, e.to_string()); }
+        if let Err(e) = self.write_workspace_store(&data) { return api_error(500, e.to_string()); }
         ApiReply{ status: 200, payload: json!({"success": true})}
     }
 

@@ -110,17 +110,6 @@ impl SshAgentConnector for SystemSshAgentConnector {
     }
 }
 
-/// Interactive responder for RFC 4256 `keyboard-interactive` prompts.
-#[async_trait]
-pub trait KeyboardInteractiveResponder: Send + Sync {
-    async fn respond(
-        &self,
-        name: &str,
-        instructions: &str,
-        prompts: &[(String, bool)],
-    ) -> Result<Vec<String>, ProtoError>;
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObservedServerHostKey {
     pub role: String,
@@ -152,9 +141,9 @@ pub struct SshConnectConfig {
     pub key_passphrase: Option<Zeroizing<String>>,
     /// Explicit `-hostkey` pin (`SHA256:...`, `MD5:...`, or `<alg> [bits] <fp>`).
     pub pinned_host_key: Option<String>,
-    /// Existing cached `sshhostkeys` fingerprint for `(host, port, key_type)`.
+    /// Existing cached fingerprint for `(host, port, key_type)`.
     pub known_host_key: Option<String>,
-    /// Explicit CLI `-hostkey=*` override (never cached, keeps `evaluate_host_key` fail-closed).
+    /// Explicit CLI `-hostkey=*` override (never cached, keeps `evaluate_host_key_extended` fail-closed).
     pub danger_accept_any_host_key: bool,
     /// Optional custom host-key verifier invoked during `check_server_key` before userauth.
     pub host_key_decision: Option<HostKeyDecisionCallback>,
@@ -163,7 +152,6 @@ pub struct SshConnectConfig {
     /// destination restrictions and is disabled unless explicitly requested.
     pub allow_unbound_ssh_agent: bool,
     pub agent_connector: Option<Arc<dyn SshAgentConnector>>,
-    pub keyboard_interactive: Option<Arc<dyn KeyboardInteractiveResponder>>,
     /// Attempt `gssapi-with-mic` opportunistically when the server advertises it (`AuthGSSAPI=1`).
     pub try_gssapi: bool,
     pub request_gssapi: bool,
@@ -195,7 +183,6 @@ impl Default for SshConnectConfig {
             try_agent: false,
             allow_unbound_ssh_agent: false,
             agent_connector: None,
-            keyboard_interactive: None,
             try_gssapi: false,
             request_gssapi: false,
             request_gssapi_kex: false,
@@ -498,7 +485,7 @@ impl SshConnection {
         }
 
         let russh_cfg = Arc::new(build_russh_client_config());
-        let handshake_timeout = if cfg.host_key_decision.is_some() || cfg.keyboard_interactive.is_some() {
+        let handshake_timeout = if cfg.host_key_decision.is_some() {
             cfg.connect_timeout.max(Duration::from_secs(120))
         } else {
             cfg.connect_timeout.max(Duration::from_secs(5))
@@ -770,8 +757,8 @@ impl SshConnection {
             last_error = Some("Server rejected password authentication.".to_string());
         }
 
-        // 5. Keyboard-interactive authentication (responder or password fallback)
-        if cfg.keyboard_interactive.is_some() || cfg.password.is_some() {
+        // 5. Keyboard-interactive authentication, answering with the password
+        if let Some(password) = &cfg.password {
             if let Some(log) = &cfg.event_logger { log("Trying keyboard-interactive authentication."); }
             if let Ok(mut step) = handle
                 .authenticate_keyboard_interactive_start(&cfg.username, None::<String>)
@@ -789,24 +776,8 @@ impl SshConnection {
                             );
                             break;
                         }
-                        KeyboardInteractiveAuthResponse::InfoRequest {
-                            name,
-                            instructions,
-                            prompts,
-                        } => {
-                            let answers = if let Some(responder) = &cfg.keyboard_interactive {
-                                let pairs: Vec<(String, bool)> = prompts
-                                    .into_iter()
-                                    .map(|p| (p.prompt, p.echo))
-                                    .collect();
-                                responder.respond(&name, &instructions, &pairs).await?
-                            } else if prompts.is_empty() {
-                                Vec::new()
-                            } else if let Some(pw) = cfg.password.as_deref() {
-                                vec![pw.as_str().to_string(); prompts.len()]
-                            } else {
-                                break;
-                            };
+                        KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. } => {
+                            let answers = vec![password.as_str().to_string(); prompts.len()];
                             step = handle
                                 .authenticate_keyboard_interactive_respond(answers)
                                 .await

@@ -6,8 +6,6 @@ use sshboss_platform::constant_time_bytes_eq;
 use crate::session_store::StoredSite;
 use crate::vault_keys::valid_id as valid_vault_key_id;
 const LOCAL_VAULT_KEY_PREFIX: &str = "vaultkey://";
-pub const OFFLINEOTP_SSH_SUFFIX: &str = " [SSHBoss SSH key]";
-pub const OFFLINEOTP_TUNNEL_SUFFIX: &str = " [SSHBoss jump-host key]";
 
 /// How many examples of unrecorded key metadata are kept for the report. Every
 /// refusal is counted, so "and N more" is honest, while the log line stays short
@@ -128,12 +126,7 @@ pub fn derive_public_ssh_key_or_note(subject: &str, raw_key_text: &str) -> Strin
 }
 
 pub fn sanitize_vault_key_label(raw: &str) -> String {
-    let without_suffix = raw
-        .strip_suffix(OFFLINEOTP_SSH_SUFFIX)
-        .or_else(|| raw.strip_suffix(OFFLINEOTP_TUNNEL_SUFFIX))
-        .unwrap_or(raw);
-    without_suffix
-        .chars()
+    raw.chars()
         .filter(|character| !character.is_control())
         .collect::<String>()
         .trim()
@@ -311,8 +304,9 @@ pub fn stage_session_tls_material(site: &mut StoredSite, staged: &mut Vec<Staged
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::container_credentials::{ContainerSessionVault, CredentialContainer};
+    use crate::container_credentials::ContainerSessionVault;
     use crate::session_store::SessionStore;
+    use sshboss_platform::{SecretVault, ServiceSecretVault, VaultMaterialKind};
     use sshboss_types::ProtocolScheme;
 
     #[test]
@@ -356,11 +350,11 @@ mod tests {
             &format!("{marker}-one"),
             "reading the public half without a passphrase failed (PPK integrity check failed)",
         );
-        // The same key losing both sidecars is two refusals, which is why the
+        // The same key failing in two ways is two refusals, which is why the
         // report counts refusals rather than keys.
         note_unrecorded_key_metadata(
             &format!("{marker}-one"),
-            "writing the label file '/cfg/keys/ab.label': Read-only file system (os error 30)",
+            "reading the label failed",
         );
         for index in 0..5 {
             note_unrecorded_key_metadata(
@@ -384,7 +378,7 @@ mod tests {
         );
         assert!(
             examples.iter().any(|(subject, reason)| {
-                subject == &format!("{marker}-one") && reason.contains("writing the label file")
+                subject == &format!("{marker}-one") && reason.contains("reading the label failed")
             }),
             "{examples:?}"
         );
@@ -407,9 +401,8 @@ mod tests {
         let pem = source.path().join("client.pem");
         std::fs::write(&pem, b"private certificate material").unwrap();
         let path = root.path().join("app.dat");
-        let file = CredentialContainer::acquire(&path).unwrap();
-        file.create("test password").unwrap();
-        let vault = ContainerSessionVault::new(root.path(), file.unlock("test password").ok().unwrap()).unwrap();
+        let vault = ContainerSessionVault::new_locked(root.path(), &path).unwrap();
+        vault.unlock_or_setup(root.path(), "test password").unwrap();
         let mut site = StoredSite::new("tls", ProtocolScheme::Ftps, "example.test");
         site.extra_fields.insert("tls_certificate_file".into(), pem.to_string_lossy().into_owned());
         site.extra_fields.insert("tls_certificate_key_file".into(), pem.to_string_lossy().into_owned());
@@ -421,9 +414,9 @@ mod tests {
         let mut store = SessionStore::new();
         store.upsert(site);
         store.save_with_materials(root.path(), &vault, &[staged[0].as_import()]).unwrap();
-        assert_eq!(vault.read_tls_material(id).unwrap().as_slice(), b"private certificate material");
+        let stored = vault.read_material(root.path(), VaultMaterialKind::Tls, id).unwrap().expect("missing TLS material");
+        assert_eq!(stored.as_slice(), b"private certificate material");
         assert_eq!(SessionStore::load_from_dir(root.path(), &vault).unwrap().find("tls").unwrap().extra_fields["tls_certificate_file"], reference);
-        assert!(!root.path().join("keys").exists());
         let before = std::fs::read(&path).unwrap();
         let mut invalid = StoredSite::new("bad", ProtocolScheme::Ftps, "example.test");
         invalid.extra_fields.insert("tls_certificate_key_file".into(), source.path().join("missing").to_string_lossy().into_owned());
@@ -438,8 +431,7 @@ mod label_tests {
 
     #[test]
     fn labels_remove_suffix_and_controls_and_limit_characters() {
-        assert_eq!(sanitize_vault_key_label("  ca\u{0}fé [SSHBoss SSH key]"), "café");
-        assert_eq!(sanitize_vault_key_label(" jump [SSHBoss jump-host key]"), "jump");
+        assert_eq!(sanitize_vault_key_label("  ca\u{0}fé "), "café");
         assert_eq!(sanitize_vault_key_label(&"é".repeat(130)), "é".repeat(128));
     }
 
