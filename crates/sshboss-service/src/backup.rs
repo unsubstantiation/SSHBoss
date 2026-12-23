@@ -246,27 +246,4 @@ impl CommanderService {
         }
         Ok(dest)
     }
-
-    /// Summarizes session objects for the export tick-list (`subline`,
-    /// `export_has_password`, `export_has_key_passphrase`, `export_has_ssh_key`).
-    pub(super) fn handle_summarize_vault_sessions(&self, body: Value) -> ApiReply {
-        let sessions = body
-            .get("sessions")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let summarized: Vec<Value> = sessions
-            .into_iter()
-            .map(crate::commander_logic::enrich_gui_session_export_summary)
-            .collect();
-        ApiReply {
-            status: 200,
-            payload: json!({
-                "success": true,
-                "sessions": summarized,
-            }),
-        }
-    }
-
 }
-

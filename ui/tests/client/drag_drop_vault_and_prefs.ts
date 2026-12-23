@@ -363,7 +363,7 @@ export default async function runSuite(ctx: ClientHarness) {
   const oldStatus = responses['/api/status'];
   const oldReconnect = responses['/api/tabs/reconnect'];
   const rdpTab = {id: 77, name: 'RDP test', connected: true,
-    session: {protocol: 'rdp', host: 'desktop.example', port: 3389, tunnel_enabled: true},
+    session: {protocol: 'rdp', host: 'desktop.example', port: 3389, tunnel: true},
     local_dir: '/tmp/slowlocal', remote_dir: '/'};
   responses['/api/status'] = {...oldStatus, tabs: [rdpTab], active_tab: 77};
   responses['/api/tabs/verify'] = {success: true, tab: rdpTab};

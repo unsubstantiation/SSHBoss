@@ -56,7 +56,7 @@ export interface RemoteDesktopTabLike {
     rdp_domain?: string;
     rdp_width?: number | string;
     rdp_height?: number | string;
-    tunnel_enabled?: boolean;
+    tunnel?: boolean;
   };
 }
 
@@ -318,7 +318,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     const selectedProto = tabProtocol(selected);
     const tunnel = $('remoteDesktopTunnel');
     if (tunnel) {
-      const required = selectedProto === 'rdp' && selected?.session?.tunnel_enabled === true;
+      const required = selectedProto === 'rdp' && selected?.session?.tunnel === true;
       tunnel.checked = required;
       tunnel.disabled = required;
     }
@@ -617,7 +617,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
       const proto = tabProtocol(tab);
       const tunnel = $('remoteDesktopTunnel');
       if (tunnel) {
-        const required = proto === 'rdp' && tab?.session?.tunnel_enabled === true;
+        const required = proto === 'rdp' && tab?.session?.tunnel === true;
         tunnel.checked = required;
         tunnel.disabled = required;
       }

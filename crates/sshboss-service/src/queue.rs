@@ -200,7 +200,7 @@ fn failure_requires_attention(error: &str) -> bool {
 fn cancellation_message(job: &QueueJob, error: &str) -> String {
     let warning = match job {
         QueueJob::RemoteDownload { session, .. } | QueueJob::RemoteUpload { session, .. }
-            if matches!(session.scheme(), ProtocolScheme::Ftp | ProtocolScheme::Ftps | ProtocolScheme::Ftpes) =>
+            if session.scheme().is_ftp() =>
                 " Reconnect the FTP session before further transfers. A partial or completed destination or temporary file may remain; inspect it before retrying.",
         QueueJob::SyncRun { .. } | QueueJob::KeepUpToDate { .. } =>
                 " Some synchronization operations may already have completed; inspect both sides before retrying.",
@@ -354,7 +354,7 @@ async fn download_staged_remote_tree(
         if item.is_symlink { return Err(crate::REMOTE_SYMLINK_TRANSFER_REFUSED.to_string()); }
         let from = join_remote_path(remote, &item.name);
         let to = local.join(&item.name);
-        let is_dav = matches!(session.scheme(), ProtocolScheme::Dav | ProtocolScheme::Davs | ProtocolScheme::Webdav | ProtocolScheme::Webdavs);
+        let is_dav = session.scheme().is_webdav();
         let is_s3 = session.scheme() == ProtocolScheme::S3;
         let (current, child_etag) = if is_dav {
             let (entry, etag) = session.dav_stat_with_etag(&from).await.map_err(|e| e.to_string())?;
@@ -571,12 +571,7 @@ fn task_supports_cancellation(job: &QueueJob) -> bool {
         | QueueJob::StagedRemoteTransfer { .. }
         | QueueJob::KeepUpToDate { .. }
         | QueueJob::SyncRun { .. } => true,
-        QueueJob::RemoteDownload { session, .. } => {
-            matches!(session.scheme(), ProtocolScheme::Sftp | ProtocolScheme::Scp | ProtocolScheme::Ssh | ProtocolScheme::Dav | ProtocolScheme::Davs | ProtocolScheme::Webdav | ProtocolScheme::Webdavs | ProtocolScheme::S3 | ProtocolScheme::Ftp | ProtocolScheme::Ftps | ProtocolScheme::Ftpes)
-        }
-        QueueJob::RemoteUpload { session, .. } => {
-            matches!(session.scheme(), ProtocolScheme::Sftp | ProtocolScheme::Scp | ProtocolScheme::Ssh | ProtocolScheme::Dav | ProtocolScheme::Davs | ProtocolScheme::Webdav | ProtocolScheme::Webdavs | ProtocolScheme::S3 | ProtocolScheme::Ftp | ProtocolScheme::Ftps | ProtocolScheme::Ftpes)
-        }
+        QueueJob::RemoteDownload { session, .. } | QueueJob::RemoteUpload { session, .. } => session.scheme().transfers_files(),
         _ => false,
     }
 }
@@ -648,7 +643,7 @@ impl QueuedTransferTask {
     pub fn as_json(&self) -> Value {
         // Compute once: do not probe owned staging twice per snapshot.
         let retry_blocked_reason = self.retry_blocked_reason();
-        let progress = if self.status == "completed" {
+        let percent = if self.status == "completed" {
             100.0
         } else if self.bytes_total > 0 {
             ((self.bytes_done as f64 / self.bytes_total as f64) * 100.0).clamp(0.0, 100.0)
@@ -699,12 +694,9 @@ impl QueuedTransferTask {
             "local_path": local_path,
             "remote_path": remote_path,
             "status": match self.status.as_str() { "queued" => "Queued", "running" => "Running", "completed" => "Completed", "failed" => "Failed", "cancelled" => "Cancelled", other => other },
-            "type": self.direction,
-            "percent": progress,
+            "percent": percent,
             "bytes_done": self.bytes_done,
-            "bytes_transferred": self.bytes_done,
             "bytes_total": self.bytes_total,
-            "progress": progress,
             "speed_bps": self.speed_bps,
             "error": self.error,
             "cleanup_error": self.cleanup_error,
@@ -1602,14 +1594,7 @@ impl QueueManager {
                         if task.cancel_flag.load(Ordering::SeqCst) {
                             return Err("Move incomplete: local file was published, but cancellation left the remote source intact.".to_string());
                         }
-                        let supports_if_match = matches!(
-                            session.scheme(),
-                            ProtocolScheme::S3
-                                | ProtocolScheme::Dav
-                                | ProtocolScheme::Davs
-                                | ProtocolScheme::Webdav
-                                | ProtocolScheme::Webdavs
-                        );
+                        let supports_if_match = super::keeps_etags(session.scheme());
                         if let Some(etag) = f.source_etag.as_deref().filter(|_| supports_if_match) {
                             session.remove_if_match(remote_path, etag).await.map_err(|e| format!("Move incomplete: local file was published, but remote source deletion could not be confirmed; the source may or may not exist: {e}"))?;
                         } else {
@@ -1682,7 +1667,7 @@ impl QueueManager {
                 f.delete_source = false;
                 f.cancel_flag = Some(Arc::clone(&task.cancel_flag));
                 f.no_clobber = !*allow_overwrite && !f.append && !f.ftp_risky_publish;
-                if *allow_overwrite && !f.append && matches!(session.scheme(), ProtocolScheme::Sftp | ProtocolScheme::Scp | ProtocolScheme::Ssh) {
+                if *allow_overwrite && !f.append && session.scheme().is_ssh() {
                     f.sftp_risky_publish = true;
                     f.no_clobber = false;
                 }

@@ -110,9 +110,9 @@ const responses: JsonBody = {
   '/api/remote/list': { success: true, path: '/tmp/slowremote', entries: REMOTE_ENTRIES },
   '/api/transfers': {
     transfers: [
-      { id: 1, type: 'Download', status: 'Running', source: '/r/a.txt', destination: '/l/a.txt',
+      { id: 1, direction: 'download', status: 'Running', source: '/r/a.txt', destination: '/l/a.txt',
         bytes_done: 5, bytes_total: 10, percent: 50, detail: '' },
-      { id: 2, type: 'Synchronize (both)', status: 'Failed', retryable: true, source: '/l', destination: '/r',
+      { id: 2, direction: 'sync', status: 'Failed', retryable: true, source: '/l', destination: '/r',
         bytes_done: 0, bytes_total: 0, percent: 0, detail: 'boom', error: 'connection lost' }
     ],
     paused: false
@@ -360,22 +360,9 @@ function propertiesBody(options: StubRequest) {
   try { request = JSON.parse(options.body || '{}'); } catch (error) {}
   const names: string[] = request.names || (request.name ? [request.name] : []);
   return { success: true, properties: names.map(name => ({
-    name: name, path: '/tmp/slowremote/' + name, is_dir: false, is_link: false,
+    name: name, path: '/tmp/slowremote/' + name, is_dir: false, is_symlink: false,
     size: 22, mtime: 1791875271, permissions: '-rw-r--r--', mode: 420,
     owner: '1000', group: '1000' })) };
-}
-
-function mockSiteSubline(site: JsonBody) {
-  const proto = site.protocol || 'sftp';
-  if (proto === 'local') {
-    const left = site.local_dir || '';
-    const right = site.other_local_dir || '';
-    return left && right ? 'local · ' + left + ' ↔ ' + right : (left ? 'local · ' + left : 'local');
-  }
-  const host = site.host || '';
-  const port = site.port ? ':' + site.port : '';
-  const user = site.username ? site.username + '@' : '';
-  return host ? proto + '://' + user + host + port : proto;
 }
 
 function commanderLogicBody(path: string, options?: StubRequest) {
@@ -478,22 +465,6 @@ function commanderLogicBody(path: string, options?: StubRequest) {
 function vaultBackupBody(path: string, options?: StubRequest) {
   let request: JsonBody = {};
   try { request = JSON.parse((options && options.body) || '{}'); } catch (error) {}
-  if (path === '/api/vault/summarize-sessions') {
-    const sessions = (request.sessions || []).map((site: JsonBody) => Object.assign({}, site, {
-      subline: mockSiteSubline(site),
-      export_has_password: !!(site.has_password || site.has_proxy_password || site.has_tunnel_password),
-      export_has_key_passphrase: !!(site.has_key_passphrase || site.has_tunnel_passphrase),
-      export_has_ssh_key: !!(
-        site.private_key ||
-        site.keyfile ||
-        site.tunnel_private_key ||
-        site.sshboss_public_key_file ||
-        site.sshboss_tunnel_public_key_file ||
-        (site.tunnel && site.tunnel.keyfile)
-      ),
-    }));
-    return { success: true, sessions };
-  }
   if (path === '/api/backup/portable-export') {
     if (Object.hasOwn(responses, path)) return responses[path];
     const out: JsonBody = { success: true, filename: 'keys-26-11-15-00.sshboss', data_base64: 'U1NIQkJBSzE=' };
@@ -636,7 +607,7 @@ const dom = new JSDOM(html, {
         body = { success: true, changed: 1, results: [], error: '' };
       }
       if (path === '/api/remote/transfer') {
-        body = { success: true, tasks: [{ id: 9, type: 'Copy (remote)', status: 'Queued' }] };
+        body = { success: true, tasks: [{ id: 9, direction: 'copy', status: 'Queued' }] };
       }
       if (path === '/api/workspaces/save') {
         let request: JsonBody = {};

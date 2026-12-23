@@ -770,18 +770,10 @@ pub fn enrich_gui_session_export_summary(mut site: Value) -> Value {
             .and_then(Value::as_str)
             .is_some_and(|s| !s.is_empty())
     };
-    let tunnel_key = site
-        .get("tunnel")
-        .and_then(Value::as_object)
-        .and_then(|t| t.get("keyfile"))
-        .and_then(Value::as_str)
-        .is_some_and(|s| !s.is_empty());
-    let has_any_ssh_key = non_empty_str("private_key")
-        || non_empty_str("keyfile")
+    let has_any_ssh_key = non_empty_str("keyfile")
         || non_empty_str("tunnel_private_key")
         || non_empty_str("sshboss_public_key_file")
-        || non_empty_str("sshboss_tunnel_public_key_file")
-        || tunnel_key;
+        || non_empty_str("sshboss_tunnel_public_key_file");
 
     if let Some(obj) = site.as_object_mut() {
         obj.insert("subline".to_string(), Value::String(subline));

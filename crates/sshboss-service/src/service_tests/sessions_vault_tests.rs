@@ -428,7 +428,7 @@ fn container_service_dispatch_lifecycle_and_key_session_roundtrip() {
     assert_eq!(service.dispatch(request("POST", "/api/vault/unlock", json!({"password":"correct password"}))).status, 200);
     let list = service.dispatch(request("GET", "/api/sessions", json!({})));
     assert_eq!(list.status, 200, "{}", list.payload);
-    assert_eq!(list.payload["sessions"][0]["private_key"], reference);
+    assert_eq!(list.payload["sessions"][0]["keyfile"], reference);
     let store = SessionStore::load_from_dir(dir.path(), service.secret_vault.as_ref()).unwrap();
     assert_eq!(store.find("site").unwrap().password.as_deref(), Some("hidden password"));
 }
@@ -643,6 +643,26 @@ fn saved_proxy_password_is_kept_without_exposing_it() {
     assert!(store.find("site").unwrap().proxy_password.is_none());
 }
 
+/// Connecting from the site form sends the edited fields together with the name
+/// of the stored site, and the edited value has to win.
+#[test]
+fn edited_s3_encryption_replaces_the_stored_setting() {
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = container_service(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    unlock_for_test(&svc);
+    let mut session = json!({"protocol":"s3", "host":"s3.example.test", "username":"AKIAEXAMPLE", "password":"secret",
+        "s3_sse_algorithm":"aws:kms", "s3_sse_kms_key_id":"alias/old"});
+    let saved = svc.dispatch(ApiEnvelope { method: "POST".into(), path: "/api/sessions/save".into(), body: json!({"name":"bucket", "session":session}) });
+    assert_eq!(saved.status, 200, "{}", saved.payload);
+    let parse = |session: &Value| tabs::parse_gui_session_spec(session, Some("bucket"), tmp.path(), svc.secret_vault.as_ref()).unwrap().0;
+    session["s3_sse_kms_key_id"] = json!("alias/new");
+    assert_eq!(parse(&session).raw_fields.get("s3_sse_kms_key_id").map(String::as_str), Some("alias/new"));
+    session["s3_sse_algorithm"] = json!("");
+    session["s3_sse_kms_key_id"] = json!("");
+    assert!(!parse(&session).raw_fields.contains_key("s3_sse_algorithm"));
+    assert!(!parse(&session).raw_fields.contains_key("s3_sse_kms_key_id"));
+}
+
 #[test]
 fn full_restore_rejects_active_queue_and_locked_vault() {
     let source = tempfile::tempdir().unwrap();
@@ -727,7 +747,7 @@ fn full_backup_api_requires_unlocked_vault_and_explicit_restore_confirmation() {
     assert_eq!(src.dispatch(ApiEnvelope {
         method: "POST".into(),
         path: "/api/sessions/save".into(),
-        body: json!({"name": "prod", "protocol": "sftp", "host": "prod.example", "port": 22, "username": "deploy", "password": "secret-password", "private_key": key_ref}),
+        body: json!({"name": "prod", "session": {"protocol": "sftp", "host": "prod.example", "port": 22, "username": "deploy", "password": "secret-password", "keyfile": key_ref}}),
     }).status, 200);
     let prefs_to_save = UserPreferences {
         filemask: "*.tar.gz".into(),
@@ -745,7 +765,7 @@ fn full_backup_api_requires_unlocked_vault_and_explicit_restore_confirmation() {
     assert_eq!(dst.dispatch(ApiEnvelope {
         method: "POST".into(),
         path: "/api/sessions/save".into(),
-        body: json!({"name": "stale", "protocol": "sftp", "host": "stale.example", "port": 22, "username": "old"}),
+        body: json!({"name": "stale", "session": {"protocol": "sftp", "host": "stale.example", "port": 22, "username": "old"}}),
     }).status, 200);
 
     let reply = src.dispatch(export());
@@ -1577,11 +1597,11 @@ fn vault_key_deletion_requires_unlock_and_confirmation_and_keeps_saved_sites() {
     assert!(blocked.payload["error"].as_str().unwrap().contains("uses-key"));
     assert!(held());
     let sessions = service.dispatch(request("GET", "/api/sessions", json!({})));
-    assert_eq!(sessions.payload["sessions"][0]["private_key"], reference);
+    assert_eq!(sessions.payload["sessions"][0]["keyfile"], reference);
     assert_eq!(service.dispatch(request("POST", "/api/sessions/delete", json!({"name":"uses-key"}))).status, 200);
     let hops = json!([{"host":"first.example", "port":22, "username":"alice", "hostkey":"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "keyfile":reference}]).to_string();
     let saved = service.dispatch(request("POST", "/api/sessions/save", json!({"name":"uses-hop-key", "session": {
-        "protocol":"sftp", "host":"example.test", "username":"user", "tunnel_enabled":true,
+        "protocol":"sftp", "host":"example.test", "username":"user", "tunnel":true,
         "tunnel_host":"last.example", "tunnel_prior_hops":hops
     }})));
     assert_eq!(saved.status, 200, "{}", saved.payload);
@@ -1606,7 +1626,7 @@ fn service_dispatches_status_roots_sessions_and_importers() {
     let roots_reply = svc.dispatch(ApiEnvelope { method: "GET".to_string(), path: "/api/local/roots".to_string(), body: json!({}) });
     assert_eq!(roots_reply.status, 200);
     assert!(!roots_reply.payload["roots"].as_array().unwrap().is_empty());
-    let save_reply = svc.dispatch(ApiEnvelope { method: "POST".to_string(), path: "/api/sessions/save".to_string(), body: serde_json::to_value(SessionConfig { name: "prod/web".to_string(), protocol: ProtocolScheme::Sftp, host: "10.0.0.8".to_string(), port: 22, username: "deploy".to_string(), password: Some("vault-secret".to_string()), keyfile: None, hostkey: "SHA256:xyz".to_string(), initial_dir: "/srv/www".to_string(), local_dir: String::new(), tunnel: None }).unwrap() });
+    let save_reply = svc.dispatch(ApiEnvelope { method: "POST".to_string(), path: "/api/sessions/save".to_string(), body: json!({"name": "prod/web", "session": {"protocol": "sftp", "host": "10.0.0.8", "port": 22, "username": "deploy", "password": "vault-secret", "hostkey": "SHA256:xyz", "initial_dir": "/srv/www"}}) });
     assert_eq!(save_reply.status, 200);
     let stored_sessions = svc.secret_vault.read_session_ini(&tmp).unwrap();
     assert!(!stored_sessions.contains("vault-secret"), "saved passwords must be encrypted at rest");
@@ -1691,11 +1711,13 @@ fn key_session_backup_supports_standalone_vault_keys_fingerprint_and_deduplicate
             path: "/api/sessions/save".into(),
             body: json!({
                 "name": "prod",
-                "protocol": "sftp",
-                "host": "prod.example.test",
-                "port": 22,
-                "username": "deploy",
-                "private_key": session_key_ref,
+                "session": {
+                    "protocol": "sftp",
+                    "host": "prod.example.test",
+                    "port": 22,
+                    "username": "deploy",
+                    "keyfile": session_key_ref,
+                },
             }),
         })
         .status,

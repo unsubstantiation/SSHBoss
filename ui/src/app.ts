@@ -3138,7 +3138,7 @@ function refreshCompletedTransfers(tasks: any) {
   for (const task of tasks) {
     if (task.status !== 'Completed' || previous.get(task.id) === 'Completed' ||
         typeof task.destination !== 'string' || !task.destination) continue;
-    const direction = String(task.direction || task.type || '').toLowerCase();
+    const direction = String(task.direction || '').toLowerCase();
     let side;
     if (direction === 'download') side = 'local';
     else if (direction === 'upload' || direction === 'copy' || direction === 'move') side = 'remote';
@@ -3250,7 +3250,7 @@ async function refreshQueue() {
       case 'destination_verified': publicationDetail = t('Matching destination bytes observed; publication ownership is not established.'); break;
     }
     row.innerHTML =
-      '<td>' + escapeHtml(t(task.type)) + '</td>' +
+      '<td>' + escapeHtml(t(task.direction)) + '</td>' +
       '<td title="' + escapeHtml(task.source) + '">' + escapeHtml(task.source) + '</td>' +
       '<td title="' + escapeHtml(task.destination) + '">' + escapeHtml(task.destination) + '</td>' +
       '<td>' + bar + '</td>' +

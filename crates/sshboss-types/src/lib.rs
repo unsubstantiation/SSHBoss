@@ -116,6 +116,11 @@ impl ProtocolScheme {
     pub const fn is_webdav(self) -> bool {
         matches!(self, Self::Dav | Self::Davs | Self::Webdav | Self::Webdavs)
     }
+
+    /// True for every protocol that moves files to and from a server.
+    pub const fn transfers_files(self) -> bool {
+        self.is_ssh() || self.is_ftp() || self.is_webdav() || matches!(self, Self::S3)
+    }
 }
 
 /// Strict `0`/`1`-style boolean tokens (`0`, `off`, `no`, `false` / `1`, `on`,
@@ -414,13 +419,9 @@ pub struct TransferQueueItem {
     pub local_path: String,
     pub remote_path: String,
     pub status: String,
-    #[serde(rename = "type")]
-    pub kind: String,
     pub percent: f64,
     pub bytes_done: u64,
-    pub bytes_transferred: u64,
     pub bytes_total: u64,
-    pub progress: f64,
     pub speed_bps: u64,
     pub error: Option<String>,
     pub cleanup_error: Option<String>,

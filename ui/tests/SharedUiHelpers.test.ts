@@ -410,11 +410,9 @@ test('UTC timestamps use one compact display format and reject invalid epochs', 
 
 test('entry helpers classify links and order by modification time', () => {
   assert.equal(isSymlinkEntry({ is_symlink: true }), true);
-  assert.equal(isSymlinkEntry({ is_link: true }), true);
   assert.equal(isSymlinkEntry({ is_dir: true }), false);
   assert.equal(isSymlinkEntry(null), false);
   assert.equal(isBrokenEntry({ broken_link: true }), true);
-  assert.equal(isBrokenEntry({ is_broken: true }), true);
   assert.equal(isBrokenEntry({}), false);
 
   assert.equal(formatEntryDate({ date: '2026-01-02' }), '2026-01-02');

@@ -102,18 +102,18 @@ export default async function runSuite(ctx: ClientHarness) {
 
   const savedTransfers = responses['/api/transfers'];
   responses['/api/transfers'] = { transfers: [null, { id: 1 },
-    { id: 2, type: 'Copy', status: 'Running' }], paused: false };
+    { id: 2, direction: 'copy', status: 'Running' }], paused: false };
   await window.refreshQueue();
-  check('a task with no type or status does not empty the queue',
+  check('a task with no direction or status does not empty the queue',
     doc.getElementById('queueList').children.length === 2,
     String(doc.getElementById('queueList').children.length));
   // IDs and numeric fields are normally service-generated. A malformed IPC
   // response must not turn them into HTML or executable event handlers.
   responses['/api/transfers'] = { paused: false, transfers: [
-    { id: '1)\" autofocus onfocus=\"window.__queuePwned=1', status: 'Queued', type: 'Download' },
-    { id: 7, status: 'Running', type: '<img src=x onerror=alert(1)>', source: '<svg/onload=alert(1)>',
+    { id: '1)\" autofocus onfocus=\"window.__queuePwned=1', status: 'Queued', direction: 'download' },
+    { id: 7, status: 'Running', direction: '<img src=x onerror=alert(1)>', source: '<svg/onload=alert(1)>',
       destination: 'normal', bytes_total: 100, bytes_done: '<img src=x>', percent: '0\" onmouseover=\"window.__queuePwned=1' },
-    { id: 8, status: 'Running', type: 'Download', bytes_total: 100, bytes_done: 100, percent: 300 }
+    { id: 8, status: 'Running', direction: 'download', bytes_total: 100, bytes_done: 100, percent: 300 }
   ] };
   await window.refreshQueue();
   const safeQueue = doc.getElementById('queueList');
@@ -124,9 +124,9 @@ export default async function runSuite(ctx: ClientHarness) {
   check('queue progress is clamped to the range zero to one hundred',
     safeQueue.querySelectorAll('.progress-bar')[1].style.width === '100%');
   responses['/api/transfers'] = { paused: false, transfers: [
-    { id: 21, status: 'Completed', type: 'Upload', cleanup_error: 'cleanup <img src=x> failed', retryable: false },
-    { id: 22, status: 'Cancelled', type: 'Upload', error: 'cancelled', cleanup_error: 'partial cleanup', retryable: false },
-    { id: 23, status: 'Failed', type: 'Upload', error: 'network failure', retryable: true }
+    { id: 21, status: 'Completed', direction: 'upload', cleanup_error: 'cleanup <img src=x> failed', retryable: false },
+    { id: 22, status: 'Cancelled', direction: 'upload', error: 'cancelled', cleanup_error: 'partial cleanup', retryable: false },
+    { id: 23, status: 'Failed', direction: 'upload', error: 'network failure', retryable: true }
   ] };
   await window.refreshQueue();
   const cleanupRows = doc.querySelectorAll('#queueList tr');
@@ -137,13 +137,13 @@ export default async function runSuite(ctx: ClientHarness) {
     !cleanupRows[1].querySelector('button') && cleanupRows[1].textContent.includes('cancelled') &&
     cleanupRows[2].textContent.includes('network failure') && cleanupRows[2].textContent.includes('Retry'));
   responses['/api/transfers'] = { paused: false, transfers: [
-    { id: 31, status: 'Failed', type: 'Upload', retryable: false, retry_blocked_reason: 'cleanup_started', error: 'original failure', cleanup_error: 'original cleanup failure' },
-    { id: 32, status: 'Cancelled', type: 'Upload', retryable: false, retry_blocked_reason: 'staging_unavailable' },
-    { id: 33, status: 'Failed', type: 'Download', retryable: false, retry_blocked_reason: '<img src=x onerror=alert(1)>' },
-    { id: 34, status: 'Failed', type: 'Download', retryable: false },
-    { id: 35, status: 'Failed', type: 'Upload', retryable: true, retry_blocked_reason: 'cleanup_started' },
-    { id: 36, status: 'Failed', type: 'Download', retryable: true },
-    { id: 37, status: 'Running', type: 'Upload', retryable: false, retry_blocked_reason: 'task_not_failed_or_cancelled' }
+    { id: 31, status: 'Failed', direction: 'upload', retryable: false, retry_blocked_reason: 'cleanup_started', error: 'original failure', cleanup_error: 'original cleanup failure' },
+    { id: 32, status: 'Cancelled', direction: 'upload', retryable: false, retry_blocked_reason: 'staging_unavailable' },
+    { id: 33, status: 'Failed', direction: 'download', retryable: false, retry_blocked_reason: '<img src=x onerror=alert(1)>' },
+    { id: 34, status: 'Failed', direction: 'download', retryable: false },
+    { id: 35, status: 'Failed', direction: 'upload', retryable: true, retry_blocked_reason: 'cleanup_started' },
+    { id: 36, status: 'Failed', direction: 'download', retryable: true },
+    { id: 37, status: 'Running', direction: 'upload', retryable: false, retry_blocked_reason: 'task_not_failed_or_cancelled' }
   ] };
   await window.refreshQueue();
   const blockedRows = doc.querySelectorAll('#queueList tr');
@@ -161,9 +161,9 @@ export default async function runSuite(ctx: ClientHarness) {
     blockedRows[5].textContent.includes('Retry') && !blockedRows[5].querySelector('.queue-retry-blocked') &&
     !blockedRows[6].querySelector('.queue-retry-blocked'));
   responses['/api/transfers'] = { paused: false, transfers: [
-    { id: 41, status: 'Failed', type: 'Upload', retryable: false, retry_blocked_reason: 'captured_upload_requires_review', upload_publication_state: 'unknown' },
-    { id: 42, status: 'Completed', type: 'Upload', retryable: false, upload_publication_state: 'destination_verified' },
-    { id: 43, status: 'Failed', type: 'Upload', retryable: false, upload_publication_state: '<img src=x onerror=alert(1)>' }
+    { id: 41, status: 'Failed', direction: 'upload', retryable: false, retry_blocked_reason: 'captured_upload_requires_review', upload_publication_state: 'unknown' },
+    { id: 42, status: 'Completed', direction: 'upload', retryable: false, upload_publication_state: 'destination_verified' },
+    { id: 43, status: 'Failed', direction: 'upload', retryable: false, upload_publication_state: '<img src=x onerror=alert(1)>' }
   ] };
   await window.refreshQueue();
   const publicationRows = doc.querySelectorAll('#queueList tr');

@@ -232,12 +232,9 @@ export interface TransferQueueItem {
   local_path: string;
   remote_path: string;
   status: string;
-  type: string;
   percent: number;
   bytes_done: number;
-  bytes_transferred: number;
   bytes_total: number;
-  progress: number;
   speed_bps: number;
   error: string | null;
   cleanup_error: string | null;

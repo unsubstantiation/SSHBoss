@@ -192,7 +192,6 @@ impl CommanderService {
             ("GET", "/api/monitor/hosts") => self.monitor_hosts(),
             ("GET", "/api/monitor/settings") => self.monitor_settings_get(),
             ("POST", "/api/monitor/settings") => self.monitor_settings_post(req.body),
-            ("POST", "/api/vault/summarize-sessions") => self.handle_summarize_vault_sessions(req.body),
             ("POST", "/api/backup/portable-export") => self.handle_portable_backup_export(req.body),
             ("POST", "/api/backup/review") => self.handle_portable_backup_review(req.body),
             ("POST", "/api/backup/commit") => self.handle_portable_backup_commit(req.body),

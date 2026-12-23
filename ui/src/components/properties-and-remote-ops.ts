@@ -31,9 +31,7 @@ export interface PaneListingEntry {
   size?: number;
   is_dir?: boolean;
   is_symlink?: boolean;
-  is_link?: boolean;
   broken_link?: boolean;
-  is_broken?: boolean;
   link_target?: string | null;
   permissions?: string;
   mode?: number;

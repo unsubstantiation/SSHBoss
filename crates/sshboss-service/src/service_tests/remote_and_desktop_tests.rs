@@ -2217,7 +2217,7 @@ async fn editor_create_only_refuses_racing_destination_and_deleted_original() {
     let created = svc.dispatch_async(post(json!({"tab":id,"path":"/fresh.txt","content":"fresh","create_only":true}))).await;
     assert_eq!(created.status, 200, "{}", created.payload);
     assert_eq!(session.bytes_of("/fresh.txt").unwrap(), b"fresh");
-    let deleted = svc.dispatch_async(post(json!({"tab":id,"path":"/deleted.txt","content":"stale","base_mtime":1}))).await;
+    let deleted = svc.dispatch_async(post(json!({"tab":id,"path":"/deleted.txt","content":"stale","base_etag":"\"old\""}))).await;
     assert_eq!(deleted.status, 409, "{}", deleted.payload);
     assert!(session.bytes_of("/deleted.txt").is_none());
 }

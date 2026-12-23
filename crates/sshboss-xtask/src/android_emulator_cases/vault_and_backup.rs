@@ -927,7 +927,7 @@ pub fn verifyAndroidBackupAcrossVaults(
         .iter()
         .find(|s| s.get("name").and_then(Value::as_str) == Some("portable-key-site"));
     if key_site
-        .and_then(|s| s.get("private_key"))
+        .and_then(|s| s.get("keyfile"))
         .and_then(Value::as_str)
         != Some(expected_key_ref)
     {

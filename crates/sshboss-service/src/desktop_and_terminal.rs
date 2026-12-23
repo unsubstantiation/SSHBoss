@@ -577,13 +577,7 @@ impl CommanderService {
 
 
     pub(crate) async fn handle_mosh_check_async(&self, body: Value) -> ApiReply {
-        let Some(id) = tabs::parse_tab_id_value(body.get("tab")) else {
-            return api_error(400, "No active tab");
-        };
-        let tab = match self.state.lock().expect("state mutex").tabs.get(&id).cloned() {
-            Some(tab) if tab.connected && !tab.is_local => tab,
-            _ => return api_error(400, "Not connected"),
-        };
+        let tab = match self.connected_remote_tab(&body) { Ok(tab) => tab, Err(reply) => return reply };
         let Some(session) = tab.remote.as_ref() else {
             return api_error(400, "Not connected");
         };
@@ -642,10 +636,8 @@ impl CommanderService {
 
     /// Opens an embedded terminal on a tab's pooled SSH connection (either standard SSH PTY or Mosh UDP).
     pub(crate) async fn open_terminal_async(&self, body: Value) -> ApiReply {
-        let id = match tabs::parse_tab_id_value(body.get("tab")) { Some(id) => id, None => return api_error(400, "No active tab") };
-        let tab = match self.state.lock().expect("state mutex").tabs.get(&id).cloned() {
-            Some(tab) if tab.connected && !tab.is_local => tab, _ => return api_error(400, "Not connected"),
-        };
+        let tab = match self.connected_remote_tab(&body) { Ok(tab) => tab, Err(reply) => return reply };
+        let id = tab.id;
         let session = match tab.remote.as_ref() { Some(session) => session, None => return api_error(400, "Not connected") };
         let ssh = match session.ssh_connection() {
             Some(ssh) => ssh.clone(),
@@ -936,10 +928,7 @@ impl CommanderService {
             Some(id) => id.to_string(),
             None => return api_error(400, "A pending selection is required."),
         };
-        let tab_id = match tabs::parse_tab_id_value(body.get("tab")) { Some(id) => id, None => return api_error(400, "No active tab") };
-        let tab = match self.state.lock().expect("state mutex").tabs.get(&tab_id).cloned() {
-            Some(tab) if tab.connected && !tab.is_local => tab, _ => return api_error(400, "Not connected"),
-        };
+        let tab = match self.connected_remote_tab(&body) { Ok(tab) => tab, Err(reply) => return reply };
         let config_root = self.state.lock().expect("state mutex").config_root.clone();
         // `take` removes the manifest, so a selection is offered and queued at
         // most once even if two windows poll at the same time.
@@ -983,11 +972,8 @@ impl CommanderService {
 
     /// Reads a remote file into the page's editor.
     pub(crate) async fn remote_edit_read_async(&self, query: &BTreeMap<String,String>) -> ApiReply {
-        let id = match query.get("tab").and_then(|s| parse_tab_id_str(Some(s))) { Some(id) => id, None => return api_error(400, "No active tab") };
-        let tab = match self.state.lock().expect("state mutex").tabs.get(&id).cloned() {
-            Some(tab) if tab.connected => tab, _ => return api_error(400, "Not connected"),
-        };
-        if tab.is_local { return self.handle_remote_edit_get(query); }
+        let tab = match self.connected_tab_by_id(parse_tab_id_str(query.get("tab").map(String::as_str))) { Ok(tab) => tab, Err(reply) => return reply };
+        if tab.is_local { return self.read_other_pane_file(&tab, query); }
         let session = match tab.remote { Some(session) => session, None => return api_error(400, "Not connected") };
         let path = match validate_remote_absolute_path(query.get("path").map(String::as_str).unwrap_or("")) {
             Ok(path) => path, Err(error) => return api_error(400, error),
@@ -999,7 +985,7 @@ impl CommanderService {
         };
         if entry.is_dir { return api_error(400, DIRECTORY_IN_THE_TEXT_EDITOR_UNSUPPORTED) }
         if entry.is_symlink { return api_error(400, "Refusing to edit a symbolic link.") }
-        let etag = if editor_conditional_protocol(session.as_ref()) {
+        let etag = if keeps_etags(session.scheme()) {
             match editor_etag(session.as_ref(), &path).await { Ok(tag) => Some(tag), Err(error) => return api_error(409, error) }
         } else { None };
         if query.get("stat").is_some_and(|v| v == "1") {
@@ -1054,10 +1040,7 @@ impl CommanderService {
     /// Saves with exclusive creation or a server-enforced strong ETag. Protocols
     /// without conditional replacement are restricted to saving a new name.
     pub(crate) async fn remote_save_async(&self, body: Value) -> ApiReply {
-        let id = match tabs::parse_tab_id_value(body.get("tab")) { Some(id) => id, None => return api_error(400, "No active tab") };
-        let tab = match self.state.lock().expect("state mutex").tabs.get(&id).cloned() {
-            Some(tab) if tab.connected => tab, _ => return api_error(400, "Not connected"),
-        };
+        let tab = match self.connected_tab(&body) { Ok(tab) => tab, Err(reply) => return reply };
         if tab.is_local {
             // Saving on a local tab writes to the other pane's directory,
             // accepting either a single leaf name or the full path the editor
@@ -1084,7 +1067,6 @@ impl CommanderService {
             return api_error(400, "Edited content is too large for the built-in editor.");
         }
         let create_only = body.get("create_only").and_then(Value::as_bool).unwrap_or(false);
-        let expected = body.get("base_mtime").and_then(Value::as_i64);
         let existing = match session.stat(&path).await {
             Ok(entry) => entry,
             Err(error) => return api_error(400, error.to_string()),
@@ -1102,18 +1084,13 @@ impl CommanderService {
                     "error": "A file with that name already exists.",
                 }) };
             }
-            if let Some(expected) = expected.filter(|seconds| *seconds > 0) {
-                if entry.mtime != expected {
-                    return api_error(400, "The file changed while it was open in the editor; reload before saving.");
-                }
-            }
-        }
-        if existing.is_none() && expected.is_some() && !create_only {
-            return api_error(409, "The file was removed while it was open in the editor; reload before saving.");
         }
         let base_etag = body.get("base_etag").and_then(Value::as_str);
+        if existing.is_none() && base_etag.is_some() && !create_only {
+            return api_error(409, "The file was removed while it was open in the editor; reload before saving.");
+        }
         if !create_only {
-            if !editor_conditional_protocol(session.as_ref()) {
+            if !keeps_etags(session.scheme()) {
                 return api_error(409, UNSAFE_REMOTE_REPLACE_UNSUPPORTED);
             }
             if !base_etag.is_some_and(editor_strong_etag) {
@@ -1386,10 +1363,7 @@ impl CommanderService {
     /// own `copyid`, so the GUI and the console cannot install a key
     /// differently.
     pub(crate) async fn copy_id_async(&self, body: Value) -> ApiReply {
-        let tab_id = match tabs::parse_tab_id_value(body.get("tab")) { Some(id) => id, None => return api_error(400, "No active tab") };
-        let mut tab = match self.state.lock().expect("state mutex").tabs.get(&tab_id).cloned() {
-            Some(tab) if tab.connected && !tab.is_local => tab, _ => return api_error(400, "Not connected"),
-        };
+        let mut tab = match self.connected_remote_tab(&body) { Ok(tab) => tab, Err(reply) => return reply };
         let config_root = self.config_root();
         let _temporary_keys = if let Some(spec) = tab.spec.as_mut() {
             match materialize_vault_key_paths(spec, &config_root, self.secret_vault.as_ref()) {
@@ -1475,7 +1449,7 @@ impl CommanderService {
             let base = destination.to_str().ok_or("Invalid private share directory.")?;
             resolve_contained(base, name)?;
             if !seen.insert(name) { return Err("Duplicate file name.".to_string()); }
-            let remote = format!("{}/{}", dir.trim_end_matches('/'), name);
+            let remote = join_remote_path(&dir, name);
             let entry = session.stat(&remote).await.map_err(|e| e.to_string())?
                 .ok_or_else(|| format!("File not found: {name}"))?;
             if entry.is_dir || entry.is_symlink { return Err("Only regular files can be shared.".to_string()); }
@@ -1932,12 +1906,7 @@ impl CommanderService {
         target_host = spec.session.host.clone();
         let Some(sess) = tab.remote.as_ref().filter(|s| {
             s.ssh_connection().is_some()
-                || matches!(
-                    s.scheme(),
-                    sshboss_types::ProtocolScheme::Sftp
-                        | sshboss_types::ProtocolScheme::Scp
-                        | sshboss_types::ProtocolScheme::Ssh
-                )
+                || s.scheme().is_ssh()
         }) else {
             return api_error(400, "The selected session has no SSH connection.");
         };

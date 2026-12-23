@@ -272,14 +272,8 @@ impl CommanderService {
         &self,
         body: &Value,
     ) -> Result<(Arc<dyn sshboss_proto::RemoteSession>, u64, String, bool), ApiReply> {
-        let id = match tabs::parse_tab_id_value(body.get("tab")) {
-            Some(id) => id,
-            None => return Err(api_error(400, "No active tab")),
-        };
-        let tab = match self.state.lock().expect("state mutex").tabs.get(&id).cloned() {
-            Some(tab) if tab.connected => tab,
-            _ => return Err(api_error(400, "Not connected")),
-        };
+        let tab = self.connected_tab(body)?;
+        let id = tab.id;
         if tab.is_local {
             let right_raw = body
                 .get("remote_dir")
@@ -434,10 +428,8 @@ impl CommanderService {
 
 
     pub(crate) async fn queue_transfer_async(&self, body: Value, upload: bool, move_item: bool) -> ApiReply {
-        let id = match tabs::parse_tab_id_value(body.get("tab")) { Some(id) => id, None => return api_error(400, "No active tab") };
-        let tab = match self.state.lock().expect("state mutex").tabs.get(&id).cloned() {
-            Some(tab) if tab.connected => tab, _ => return api_error(400, "Not connected"),
-        };
+        let tab = match self.connected_tab(&body) { Ok(tab) => tab, Err(reply) => return reply };
+        let id = tab.id;
         let names = match body.get("names").and_then(Value::as_array) {
             Some(names) if !names.is_empty() && names.len() <= 1000 => names,
             _ => return api_error(400, "Select at least one file"),
@@ -614,7 +606,7 @@ impl CommanderService {
                     return api_error(400, "The SCP protocol cannot resume transfers.");
                 }
             }
-            let is_ftp_upload = upload && !tab.is_local && session.as_ref().is_some_and(|s| matches!(s.scheme(), sshboss_types::ProtocolScheme::Ftp | sshboss_types::ProtocolScheme::Ftps | sshboss_types::ProtocolScheme::Ftpes));
+            let is_ftp_upload = upload && !tab.is_local && session.as_ref().is_some_and(|s| s.scheme().is_ftp());
             let ftp_risk_accepted = body.get("accept_ftp_rename_risk").and_then(Value::as_bool).unwrap_or(false);
             if is_ftp_upload && !append && !ftp_risk_accepted {
                 return ApiReply { status: 409, payload: json!({"success": false, "error": "FTP upload requires confirmation of rename risks", "ftp_rename_risk": true}) };
@@ -640,7 +632,7 @@ impl CommanderService {
             if resume && upload && !tab.is_local {
                 return api_error(400, GUI_UPLOAD_RESUME_UNSUPPORTED);
             }
-            if resume && (upload || tab.is_local || session.as_ref().is_none_or(|s| !matches!(s.scheme(), sshboss_types::ProtocolScheme::Dav | sshboss_types::ProtocolScheme::Davs | sshboss_types::ProtocolScheme::Webdav | sshboss_types::ProtocolScheme::Webdavs | sshboss_types::ProtocolScheme::S3 | sshboss_types::ProtocolScheme::Sftp | sshboss_types::ProtocolScheme::Ftp | sshboss_types::ProtocolScheme::Ftps | sshboss_types::ProtocolScheme::Ftpes))) {
+            if resume && (upload || tab.is_local || session.as_ref().is_none_or(|s| !(keeps_etags(s.scheme()) || s.scheme().is_ftp() || s.scheme() == sshboss_types::ProtocolScheme::Sftp))) {
                 return api_error(400, "Verified resume is supported only for SFTP, FTP/FTPS, WebDAV, and S3 file downloads and remote-to-local moves.");
             }
             let best_effort_resume = body.get("accept_best_effort_resume_risk").and_then(Value::as_bool).unwrap_or(false);
@@ -664,7 +656,7 @@ impl CommanderService {
                 let directory = match check_local_pane_directory(other_dir, "other_local_dir") { Ok(path) => path, Err(error) => return api_error(400, error) };
                 match resolve_contained(&directory, name) { Ok(path) => path, Err(error) => return api_error(400, error) }
             } else {
-                format!("{}/{}", other_dir.trim_end_matches('/'), name)
+                join_remote_path(other_dir, name)
             };
             let (source, destination) = if upload { (local.to_string_lossy().into_owned(), other.clone()) } else { (other.clone(), local.to_string_lossy().into_owned()) };
             if tab.is_local && source == destination { return api_error(400, "Source and destination are the same file"); }
@@ -744,7 +736,7 @@ impl CommanderService {
             if move_item && !tab.is_local && is_dir { return api_error(400, "Remote directory moves are not supported."); }
             if is_dir && !move_item {
                 let scheme = session.as_ref().map(|s| s.scheme());
-                let dav = matches!(scheme, Some(sshboss_types::ProtocolScheme::Dav | sshboss_types::ProtocolScheme::Davs | sshboss_types::ProtocolScheme::Webdav | sshboss_types::ProtocolScheme::Webdavs));
+                let dav = scheme.is_some_and(sshboss_types::ProtocolScheme::is_webdav);
                 if !tab.is_local && dav && !body.get("accept_directory_copy_risk").and_then(Value::as_bool).unwrap_or(false) {
                     return ApiReply { status: 409, payload: json!({"success": false, "error": "WebDAV directory copy requires confirmation", "directory_copy_risk": true}) };
                 }
@@ -776,7 +768,7 @@ impl CommanderService {
                     }
                 }
             }
-            let is_dav_upload = !tab.is_local && upload && matches!(session.as_ref().unwrap().scheme(), sshboss_types::ProtocolScheme::Dav | sshboss_types::ProtocolScheme::Davs | sshboss_types::ProtocolScheme::Webdav | sshboss_types::ProtocolScheme::Webdavs);
+            let is_dav_upload = !tab.is_local && upload && session.as_ref().unwrap().scheme().is_webdav();
             let is_s3_upload = !tab.is_local && upload && session.as_ref().unwrap().scheme() == sshboss_types::ProtocolScheme::S3;
             let mut conflict_identity: Option<String> = None;
             if exists && !is_dir && !append && overwrite == "ask" {
@@ -867,10 +859,7 @@ impl CommanderService {
                         };
                         flags.source_etag = Some(tag);
                     }
-                    sshboss_types::ProtocolScheme::Dav
-                    | sshboss_types::ProtocolScheme::Davs
-                    | sshboss_types::ProtocolScheme::Webdav
-                    | sshboss_types::ProtocolScheme::Webdavs => {
+                    scheme if scheme.is_webdav() => {
                         let tag = match sess.dav_get_etag(&other).await.map(|(tag, missing)| if missing { None } else { tag }) {
                             Ok(Some(tag)) if sshboss_proto::valid_strong_etag(&tag) => tag,
                             Ok(_) => return api_error(400, "WebDAV moves and verified resume require a strong source ETag."),

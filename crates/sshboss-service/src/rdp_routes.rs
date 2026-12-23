@@ -281,7 +281,7 @@ mod tests {
                 let session = RemoteDesktopSession::connect(config, Some(&jump), 0).await.expect("open saved SSH jump");
                 let (spec, _) = tabs::parse_gui_session_spec(&json!({
                     "protocol":"rdp", "host":"127.0.0.1", "port":3389,
-                    "tunnel_enabled":true, "tunnel_host":"127.0.0.1", "tunnel_port":22223
+                    "tunnel":true, "tunnel_host":"127.0.0.1", "tunnel_port":22223
                 }), None, temp.path(), service.secret_vault.as_ref()).unwrap();
                 let mut tab = test_tab(7);
                 tab.spec = Some(spec);
@@ -477,7 +477,7 @@ mod tests {
         let session = RemoteDesktopSession::connect(config, Some(&jump), 0).await.unwrap();
         let (spec, _) = tabs::parse_gui_session_spec(&json!({
             "protocol":"rdp", "host":"rdp.example.invalid", "port":port,
-            "tunnel_enabled":true, "tunnel_host":"127.0.0.1", "tunnel_port":jump_port
+            "tunnel":true, "tunnel_host":"127.0.0.1", "tunnel_port":jump_port
         }), None, temp.path(), service.secret_vault.as_ref()).unwrap();
         let mut tab = test_tab(7);
         tab.spec = Some(spec);

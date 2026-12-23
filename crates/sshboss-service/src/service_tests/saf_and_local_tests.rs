@@ -1183,7 +1183,7 @@ async fn local_and_dual_local_checksum_multi_chmod_properties_and_copy() {
         assert_eq!(gui_os::stat_extended(&right_dir.join("r2.sh")).unwrap().mode & 0o777, 0o750);
     }
 
-    // 4. Dual-local `/api/remote/properties` exposes `path`, `mode`, `mtime`, and `is_link`.
+    // 4. Dual-local `/api/remote/properties` exposes `path`, `mode`, `mtime`, and `is_symlink`.
     let props = svc.dispatch_async(ApiEnvelope {
         method: "POST".into(),
         path: "/api/remote/properties".into(),
@@ -1193,7 +1193,7 @@ async fn local_and_dual_local_checksum_multi_chmod_properties_and_copy() {
     let row = &props.payload["properties"][0];
     assert!(row["path"].as_str().unwrap_or("").ends_with("r1.sh"), "{row}");
     assert!(row["mtime"].is_i64(), "{row}");
-    assert_eq!(row["is_link"], false, "{row}");
+    assert_eq!(row["is_symlink"], false, "{row}");
     if cfg!(unix) {
         assert_eq!(row["mode"].as_u64().unwrap_or(0) & 0o777, 0o750, "{row}");
     }

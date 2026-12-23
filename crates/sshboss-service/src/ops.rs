@@ -7,10 +7,11 @@ use std::path::{Path, PathBuf};
 
 use sshboss_crypto::digests::sha256_hex;
 use sshboss_engine::filemask::{join_remote_path, FileMask};
-use sshboss_platform::gui_os::{format_listing_date, stat_extended};
+use sshboss_platform::gui_os::{format_listing_date, stat_extended, ExtendedLocalStat};
 use sshboss_platform::terminal::apply_local_permissions;
 use sshboss_platform::{create_private_dir, write_private_file_atomic, LocalFs};
 use sshboss_proto::{RemoteSession, TransferRequest};
+use sshboss_types::FileEntry;
 use rand::Rng;
 use serde_json::{json, Value};
 
@@ -181,6 +182,26 @@ pub(crate) fn is_remote_listing_component(name: &str) -> bool {
         && !name.chars().any(char::is_control)
 }
 
+/// The `info` object the editor routes return for a file read directly.
+fn local_stat_json(info: &ExtendedLocalStat) -> Value {
+    json!({
+        "size": info.size,
+        "mtime": info.mtime_secs,
+        "mtime_ns": info.mtime_ns.to_string(),
+        "permissions": info.permissions,
+    })
+}
+
+/// The same object for a `LocalFs` entry, which has whole seconds only.
+fn entry_stat_json(entry: &FileEntry) -> Value {
+    json!({
+        "size": entry.size,
+        "mtime": entry.mtime,
+        "mtime_ns": ((entry.mtime as i128) * 1_000_000_000).to_string(),
+        "permissions": entry.permissions,
+    })
+}
+
 pub fn read_local_text_file_encoded(
     path: &Path,
     max_bytes: u64,
@@ -202,16 +223,10 @@ pub fn read_local_text_file_encoded(
         return Err("File is too large for the built-in editor.".to_string());
     }
     let (content, enc_label, eol_style, had_bom) = decode_editor_bytes(&bytes, encoding)?;
-    let meta_json = json!({
-        "size": info.size,
-        "mtime": info.mtime_secs,
-        "mtime_ns": info.mtime_ns.to_string(),
-        "mtime_ns_num": info.mtime_ns as i64,
-        "permissions": info.permissions,
-        "encoding": enc_label,
-        "eol": eol_style,
-        "bom": had_bom,
-    });
+    let mut meta_json = local_stat_json(&info);
+    meta_json["encoding"] = json!(enc_label);
+    meta_json["eol"] = json!(eol_style);
+    meta_json["bom"] = json!(had_bom);
     Ok((content, meta_json))
 }
 
@@ -321,13 +336,7 @@ pub fn write_local_text_file_encoded(
     }
 
     let saved = stat_extended(path).map_err(|e| e.to_string())?;
-    Ok(json!({
-        "size": saved.size,
-        "mtime": saved.mtime_secs,
-        "mtime_ns": saved.mtime_ns.to_string(),
-        "mtime_ns_num": saved.mtime_ns as i64,
-        "permissions": saved.permissions,
-    }))
+    Ok(local_stat_json(&saved))
 }
 
 pub fn read_local_text_file_via_fs_encoded(
@@ -355,17 +364,10 @@ pub fn read_local_text_file_via_fs_encoded(
         return Err("File is too large for the built-in editor.".to_string());
     }
     let (content, enc_label, eol_style, had_bom) = decode_editor_bytes(&bytes, encoding)?;
-    let mtime_ns = (info.mtime as i128) * 1_000_000_000;
-    let meta_json = json!({
-        "size": info.size,
-        "mtime": info.mtime,
-        "mtime_ns": mtime_ns.to_string(),
-        "mtime_ns_num": mtime_ns as i64,
-        "permissions": info.permissions,
-        "encoding": enc_label,
-        "eol": eol_style,
-        "bom": had_bom,
-    });
+    let mut meta_json = entry_stat_json(&info);
+    meta_json["encoding"] = json!(enc_label);
+    meta_json["eol"] = json!(eol_style);
+    meta_json["bom"] = json!(had_bom);
     Ok((content, meta_json))
 }
 
@@ -376,13 +378,7 @@ pub fn stat_local_text_file(path: &Path) -> Result<Value, String> {
     if info.is_dir {
         return Err(crate::DIRECTORY_IN_THE_TEXT_EDITOR_UNSUPPORTED.to_string());
     }
-    Ok(json!({
-        "size": info.size,
-        "mtime": info.mtime_secs,
-        "mtime_ns": info.mtime_ns.to_string(),
-        "mtime_ns_num": info.mtime_ns as i64,
-        "permissions": info.permissions,
-    }))
+    Ok(local_stat_json(&info))
 }
 
 /// Lightweight stat through `LocalFs` for SAF editor polling.
@@ -391,14 +387,7 @@ pub fn stat_local_text_file_via_fs(fs: &dyn LocalFs, path: &str) -> Result<Value
     if info.is_dir {
         return Err(crate::DIRECTORY_IN_THE_TEXT_EDITOR_UNSUPPORTED.to_string());
     }
-    let mtime_ns = (info.mtime as i128) * 1_000_000_000;
-    Ok(json!({
-        "size": info.size,
-        "mtime": info.mtime,
-        "mtime_ns": mtime_ns.to_string(),
-        "mtime_ns_num": mtime_ns as i64,
-        "permissions": info.permissions,
-    }))
+    Ok(entry_stat_json(&info))
 }
 
 pub fn write_local_text_file_via_fs_encoded(
@@ -436,14 +425,7 @@ pub fn write_local_text_file_via_fs_encoded(
     fs.write_bytes_atomic(path, &encoded_bytes)
         .map_err(|e| e.to_string())?;
     let saved = fs.stat(path).map_err(|e| e.to_string())?;
-    let mtime_ns = (saved.mtime as i128) * 1_000_000_000;
-    Ok(json!({
-        "size": saved.size,
-        "mtime": saved.mtime,
-        "mtime_ns": mtime_ns.to_string(),
-        "mtime_ns_num": mtime_ns as i64,
-        "permissions": saved.permissions,
-    }))
+    Ok(entry_stat_json(&saved))
 }
 
 #[derive(Default)]
@@ -508,6 +490,140 @@ fn directory_matches_search_mask(
     false
 }
 
+/// What a search looks for and where it stops, for every kind of folder.
+struct SearchRequest<'a> {
+    mask: &'a FileMask,
+    text_query: Option<&'a str>,
+    case_sensitive: bool,
+    encoding: Option<&'a str>,
+    limit: usize,
+}
+
+/// One listed item, whichever file system it came from.
+struct SearchItem<'a> {
+    path: &'a str,
+    name: &'a str,
+    rel_path: &'a str,
+    is_dir: bool,
+    size: u64,
+    mtime: i64,
+    permissions: &'a str,
+}
+
+impl SearchItem<'_> {
+    fn to_match(&self) -> Value {
+        json!({
+            "path": self.path,
+            "name": self.name,
+            "is_dir": self.is_dir,
+            "size": if self.is_dir { 0 } else { self.size },
+            "mtime": self.mtime,
+            "permissions": self.permissions,
+        })
+    }
+}
+
+/// What the walker has to do with an item after [`SearchRequest::visit`].
+enum SearchStep {
+    Next,
+    /// List this folder too.
+    Descend,
+    /// Read at most this many bytes and pass them to [`SearchRequest::scan`].
+    Read(u64),
+    /// A search limit is reached.
+    Stop,
+}
+
+fn child_rel_path(rel_prefix: &str, name: &str) -> String {
+    if rel_prefix.is_empty() { name.to_string() } else { format!("{rel_prefix}/{name}") }
+}
+
+impl<'a> SearchRequest<'a> {
+    fn new(
+        mask: &'a FileMask,
+        text_query: Option<&'a str>,
+        case_sensitive: bool,
+        encoding: Option<&'a str>,
+        max_results: usize,
+    ) -> Result<Self, String> {
+        if let Some(enc) = encoding.map(str::trim).filter(|s| !s.is_empty()) {
+            if !sshboss_engine::text_mode::is_supported_encoding(enc) {
+                return Err(format!("Unsupported character encoding '{enc}'."));
+            }
+        }
+        Ok(Self { mask, text_query, case_sensitive, encoding, limit: max_results.clamp(1, 2000) })
+    }
+
+    /// Records an item that matches by name, and says what to do with it next.
+    fn visit(&self, item: &SearchItem<'_>, depth: usize, stats: &mut SearchStats) -> SearchStep {
+        let mtime = item.mtime.max(0) as u64;
+        if item.is_dir {
+            if !self.mask.accepts(item.name, true, 0, mtime, item.rel_path) {
+                return SearchStep::Next;
+            }
+            if self.text_query.is_none()
+                && directory_matches_search_mask(self.mask, item.name, mtime, item.rel_path)
+            {
+                stats.matches.push(item.to_match());
+            }
+            if depth + 1 > MAX_SEARCH_DEPTH {
+                stats.truncated = true;
+                return SearchStep::Next;
+            }
+            return SearchStep::Descend;
+        }
+        if !self.mask.accepts(item.name, false, item.size, mtime, item.rel_path) {
+            return SearchStep::Next;
+        }
+        if self.text_query.is_none() {
+            stats.scanned += 1;
+            stats.matches.push(item.to_match());
+            return SearchStep::Next;
+        }
+        if stats.scanned >= MAX_SEARCH_CONTENT_FILES {
+            stats.truncated = true;
+            return SearchStep::Stop;
+        }
+        if item.size > MAX_SEARCH_FILE_BYTES {
+            stats.skipped += 1;
+            return SearchStep::Next;
+        }
+        if stats.bytes_scanned.saturating_add(item.size) > MAX_SEARCH_TOTAL_BYTES {
+            stats.truncated = true;
+            return SearchStep::Stop;
+        }
+        stats.scanned += 1;
+        SearchStep::Read(MAX_SEARCH_TOTAL_BYTES.saturating_sub(stats.bytes_scanned).min(MAX_SEARCH_FILE_BYTES))
+    }
+
+    /// Searches the content read for `item`. `bytes` is `None` when the file could
+    /// not be read within its budget; `consumed` is charged to the search either
+    /// way. Returns false once the search must stop.
+    fn scan(&self, item: &SearchItem<'_>, bytes: Option<&[u8]>, consumed: u64, stats: &mut SearchStats) -> bool {
+        stats.bytes_scanned = stats.bytes_scanned.saturating_add(consumed);
+        let Some(bytes) = bytes else {
+            stats.skipped += 1;
+            if stats.bytes_scanned >= MAX_SEARCH_TOTAL_BYTES {
+                stats.truncated = true;
+                return false;
+            }
+            return true;
+        };
+        let Ok((text, _, _, _)) = decode_editor_bytes(bytes, self.encoding) else {
+            stats.skipped += 1;
+            return true;
+        };
+        let needle = self.text_query.unwrap_or_default();
+        if let Some((line, snippet)) = find_text_line(&text, needle, self.case_sensitive) {
+            let mut found = item.to_match();
+            found["line"] = json!(line);
+            found["snippet"] = json!(snippet);
+            stats.matches.push(found);
+        }
+        true
+    }
+}
+
 pub async fn search_remote_bounded(
     session: &dyn RemoteSession,
     root_dir: &str,
@@ -517,40 +633,18 @@ pub async fn search_remote_bounded(
     encoding: Option<&str>,
     max_results: usize,
 ) -> Result<SearchStats, String> {
-    if let Some(enc) = encoding.map(str::trim).filter(|s| !s.is_empty()) {
-        if !sshboss_engine::text_mode::is_supported_encoding(enc) {
-            return Err(format!("Unsupported character encoding '{enc}'."));
-        }
-    }
+    let request = SearchRequest::new(mask, text_query, case_sensitive, encoding, max_results)?;
     let mut stats = SearchStats::default();
-    let limit = max_results.clamp(1, 2000);
-    search_remote_walk(
-        session,
-        root_dir,
-        "",
-        0,
-        mask,
-        text_query,
-        case_sensitive,
-        encoding,
-        limit,
-        &mut stats,
-    )
-    .await?;
+    search_remote_walk(session, root_dir, "", 0, &request, &mut stats).await?;
     Ok(stats)
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn search_remote_walk(
     session: &dyn RemoteSession,
     dir: &str,
     rel_prefix: &str,
     depth: usize,
-    mask: &FileMask,
-    text_query: Option<&str>,
-    case_sensitive: bool,
-    encoding: Option<&str>,
-    limit: usize,
+    request: &SearchRequest<'_>,
     stats: &mut SearchStats,
 ) -> Result<(), String> {
     if depth > MAX_SEARCH_DEPTH || stats.truncated {
@@ -559,15 +653,12 @@ async fn search_remote_walk(
     }
     let entries = match session.list_dir(dir).await {
         Ok(list) => list,
-        Err(e) => {
-            if depth == 0 {
-                return Err(e.to_string());
-            }
+        Err(e) if depth == 0 => return Err(e.to_string()),
+        Err(_) => {
             stats.skipped += 1;
             return Ok(());
         }
     };
-
     for entry in entries {
         if entry.name == "." || entry.name == ".." {
             continue;
@@ -576,112 +667,32 @@ async fn search_remote_walk(
             stats.skipped += 1;
             continue;
         }
-        if stats.matches.len() >= limit {
+        if stats.matches.len() >= request.limit {
             stats.truncated = true;
             return Ok(());
         }
-        let full_path = join_remote_path(dir, &entry.name);
         if entry.is_symlink {
             stats.skipped += 1;
             continue;
         }
-        let rel_path = if rel_prefix.is_empty() {
-            entry.name.clone()
-        } else {
-            format!("{rel_prefix}/{}", entry.name)
+        let path = join_remote_path(dir, &entry.name);
+        let rel_path = child_rel_path(rel_prefix, &entry.name);
+        let item = SearchItem {
+            path: &path, name: &entry.name, rel_path: &rel_path, is_dir: entry.is_dir,
+            size: entry.size, mtime: entry.mtime, permissions: &entry.permissions,
         };
-        let mtime_u64 = entry.mtime.max(0) as u64;
-        if entry.is_dir {
-            if !mask.accepts(&entry.name, true, 0, mtime_u64, &rel_path) {
-                continue;
+        match request.visit(&item, depth, stats) {
+            SearchStep::Next => {}
+            SearchStep::Stop => return Ok(()),
+            SearchStep::Descend => {
+                Box::pin(search_remote_walk(session, &path, &rel_path, depth + 1, request, stats)).await?;
             }
-            if text_query.is_none()
-                && directory_matches_search_mask(mask, &entry.name, mtime_u64, &rel_path)
-            {
-                stats.matches.push(json!({
-                    "path": full_path,
-                    "name": entry.name,
-                    "is_dir": true,
-                    "size": 0,
-                    "mtime": entry.mtime,
-                    "permissions": entry.permissions,
-                }));
+            SearchStep::Read(budget) => {
+                let (result, consumed) = download_bounded_counted(session, &path, budget as usize).await;
+                if !request.scan(&item, result.as_deref().ok(), consumed as u64, stats) {
+                    return Ok(());
+                }
             }
-            if depth + 1 <= MAX_SEARCH_DEPTH {
-                Box::pin(search_remote_walk(
-                    session,
-                    &full_path,
-                    &rel_path,
-                    depth + 1,
-                    mask,
-                    text_query,
-                    case_sensitive,
-                    encoding,
-                    limit,
-                    stats,
-                ))
-                .await?;
-            } else {
-                stats.truncated = true;
-            }
-            continue;
-        }
-
-        if !mask.accepts(&entry.name, false, entry.size, mtime_u64, &rel_path) {
-            continue;
-        }
-
-        if let Some(needle) = text_query {
-            if stats.scanned >= MAX_SEARCH_CONTENT_FILES {
-                stats.truncated = true;
-                return Ok(());
-            }
-            if entry.size > MAX_SEARCH_FILE_BYTES {
-                stats.skipped += 1;
-                continue;
-            }
-            if stats.bytes_scanned.saturating_add(entry.size) > MAX_SEARCH_TOTAL_BYTES {
-                stats.truncated = true;
-                return Ok(());
-            }
-            let remaining = MAX_SEARCH_TOTAL_BYTES.saturating_sub(stats.bytes_scanned).min(MAX_SEARCH_FILE_BYTES);
-            stats.scanned += 1;
-            let (result, consumed) = download_bounded_counted(session, &full_path, remaining as usize).await;
-            stats.bytes_scanned = stats.bytes_scanned.saturating_add(consumed as u64);
-            let Ok(bytes) = result else {
-                stats.skipped += 1;
-                if stats.bytes_scanned >= MAX_SEARCH_TOTAL_BYTES { stats.truncated = true; return Ok(()); }
-                continue;
-            };
-            let Ok((text, _, _, _)) = decode_editor_bytes(&bytes, encoding) else {
-                stats.skipped += 1;
-                continue;
-            };
-            if let Some((line_no, preview)) = find_text_line(&text, needle, case_sensitive) {
-                stats.matches.push(json!({
-                    "path": full_path,
-                    "name": entry.name,
-                    "is_dir": false,
-                    "size": entry.size,
-                    "mtime": entry.mtime,
-                    "permissions": entry.permissions,
-                    "line": line_no,
-                    "preview": preview,
-                    // The page draws the match as `snippet`; both keys carry the
-                    // same text so an older caller keeps working.
-                    "snippet": preview,
-                }));
-            }
-        } else {
-            stats.scanned += 1;
-            stats.matches.push(json!({
-                "path": full_path,
-                "name": entry.name,
-                "is_dir": false,
-                "size": entry.size,
-                "mtime": entry.mtime,
-                "permissions": entry.permissions,
-            }));
         }
     }
     Ok(())
@@ -695,171 +706,68 @@ pub fn search_local_bounded(
     encoding: Option<&str>,
     max_results: usize,
 ) -> Result<SearchStats, String> {
-    if let Some(enc) = encoding.map(str::trim).filter(|s| !s.is_empty()) {
-        if !sshboss_engine::text_mode::is_supported_encoding(enc) {
-            return Err(format!("Unsupported character encoding '{enc}'."));
-        }
-    }
+    let request = SearchRequest::new(mask, text_query, case_sensitive, encoding, max_results)?;
     let mut stats = SearchStats::default();
-    let limit = max_results.clamp(1, 2000);
-    search_local_walk(
-        root_dir,
-        "",
-        0,
-        mask,
-        text_query,
-        case_sensitive,
-        encoding,
-        limit,
-        &mut stats,
-    )?;
+    search_local_walk(root_dir, "", 0, &request, &mut stats)?;
     Ok(stats)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn search_local_walk(
     dir: &Path,
     rel_prefix: &str,
     depth: usize,
-    mask: &FileMask,
-    text_query: Option<&str>,
-    case_sensitive: bool,
-    encoding: Option<&str>,
-    limit: usize,
+    request: &SearchRequest<'_>,
     stats: &mut SearchStats,
 ) -> Result<(), String> {
     if depth > MAX_SEARCH_DEPTH || stats.truncated {
         stats.truncated = true;
         return Ok(());
     }
-    let rd = match std::fs::read_dir(dir) {
-        Ok(r) => r,
-        Err(e) => {
-            if depth == 0 {
-                return Err(e.to_string());
-            }
+    let listing = match std::fs::read_dir(dir) {
+        Ok(listing) => listing,
+        Err(e) if depth == 0 => return Err(e.to_string()),
+        Err(_) => {
             stats.skipped += 1;
             return Ok(());
         }
     };
-    let mut items: Vec<_> = rd.flatten().collect();
-    items.sort_by_key(|e| e.file_name());
+    let mut entries: Vec<_> = listing.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
 
-    for item in items {
-        if stats.matches.len() >= limit {
+    for entry in entries {
+        if stats.matches.len() >= request.limit {
             stats.truncated = true;
             return Ok(());
         }
-        let path = item.path();
-        let name = item.file_name().to_string_lossy().into_owned();
-        if name == "." || name == ".." {
-            continue;
-        }
-        let Ok(info) = stat_extended(&path) else {
-            stats.skipped += 1;
-            continue;
+        let file = entry.path();
+        let info = match stat_extended(&file) {
+            Ok(info) if !info.is_symlink => info,
+            _ => {
+                stats.skipped += 1;
+                continue;
+            }
         };
-        if info.is_symlink {
-            stats.skipped += 1;
-            continue;
-        }
-        let rel_path = if rel_prefix.is_empty() {
-            name.clone()
-        } else {
-            format!("{rel_prefix}/{name}")
+        let path = file.to_string_lossy();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let rel_path = child_rel_path(rel_prefix, &name);
+        let item = SearchItem {
+            path: &path, name: &name, rel_path: &rel_path, is_dir: info.is_dir,
+            size: info.size, mtime: info.mtime_secs, permissions: &info.permissions,
         };
-        let mtime_u64 = info.mtime_secs.max(0) as u64;
-        if info.is_dir {
-            if !mask.accepts(&name, true, 0, mtime_u64, &rel_path) {
-                continue;
+        match request.visit(&item, depth, stats) {
+            SearchStep::Next => {}
+            SearchStep::Stop => return Ok(()),
+            SearchStep::Descend => search_local_walk(&file, &rel_path, depth + 1, request, stats)?,
+            SearchStep::Read(budget) => {
+                let mut bytes = Vec::new();
+                let read = std::fs::File::open(&file)
+                    .and_then(|source| source.take(budget + 1).read_to_end(&mut bytes));
+                let length = bytes.len() as u64;
+                let content = (read.is_ok() && length <= budget).then_some(bytes.as_slice());
+                if !request.scan(&item, content, length.min(budget), stats) {
+                    return Ok(());
+                }
             }
-            if text_query.is_none()
-                && directory_matches_search_mask(mask, &name, mtime_u64, &rel_path)
-            {
-                stats.matches.push(json!({
-                    "path": path.to_string_lossy(),
-                    "name": name,
-                    "is_dir": true,
-                    "size": 0,
-                    "mtime": info.mtime_secs,
-                    "permissions": info.permissions,
-                }));
-            }
-            if depth + 1 <= MAX_SEARCH_DEPTH {
-                search_local_walk(
-                    &path,
-                    &rel_path,
-                    depth + 1,
-                    mask,
-                    text_query,
-                    case_sensitive,
-                    encoding,
-                    limit,
-                    stats,
-                )?;
-            } else {
-                stats.truncated = true;
-            }
-            continue;
-        }
-
-        if !mask.accepts(&name, false, info.size, mtime_u64, &rel_path) {
-            continue;
-        }
-        if let Some(needle) = text_query {
-            if stats.scanned >= MAX_SEARCH_CONTENT_FILES {
-                stats.truncated = true;
-                return Ok(());
-            }
-            if info.size > MAX_SEARCH_FILE_BYTES {
-                stats.skipped += 1;
-                continue;
-            }
-            if stats.bytes_scanned.saturating_add(info.size) > MAX_SEARCH_TOTAL_BYTES {
-                stats.truncated = true;
-                return Ok(());
-            }
-            let remaining = MAX_SEARCH_TOTAL_BYTES.saturating_sub(stats.bytes_scanned).min(MAX_SEARCH_FILE_BYTES);
-            stats.scanned += 1;
-            let Ok(file) = std::fs::File::open(&path) else {
-                stats.skipped += 1;
-                continue;
-            };
-            let mut bytes = Vec::new();
-            let read_result = file.take(remaining + 1).read_to_end(&mut bytes);
-            stats.bytes_scanned = stats.bytes_scanned.saturating_add((bytes.len() as u64).min(remaining));
-            if read_result.is_err() || bytes.len() as u64 > remaining {
-                stats.skipped += 1;
-                if stats.bytes_scanned >= MAX_SEARCH_TOTAL_BYTES { stats.truncated = true; return Ok(()); }
-                continue;
-            }
-            let Ok((text, _, _, _)) = decode_editor_bytes(&bytes, encoding) else {
-                stats.skipped += 1;
-                continue;
-            };
-            if let Some((line_no, preview)) = find_text_line(&text, needle, case_sensitive) {
-                stats.matches.push(json!({
-                    "path": path.to_string_lossy(),
-                    "name": name,
-                    "is_dir": false,
-                    "size": info.size,
-                    "mtime": info.mtime_secs,
-                    "permissions": info.permissions,
-                    "line": line_no,
-                    "preview": preview,
-                    "snippet": preview,
-                }));
-            }
-        } else {
-            stats.scanned += 1;
-            stats.matches.push(json!({
-                "path": path.to_string_lossy(),
-                "name": name,
-                "is_dir": false,
-                "size": info.size,
-                "mtime": info.mtime_secs,
-                "permissions": info.permissions,
-            }));
         }
     }
     Ok(())
@@ -875,39 +783,18 @@ pub fn search_saf_bounded(
     encoding: Option<&str>,
     max_results: usize,
 ) -> Result<SearchStats, String> {
-    if let Some(enc) = encoding.map(str::trim).filter(|s| !s.is_empty()) {
-        if !sshboss_engine::text_mode::is_supported_encoding(enc) {
-            return Err(format!("Unsupported character encoding '{enc}'."));
-        }
-    }
+    let request = SearchRequest::new(mask, text_query, case_sensitive, encoding, max_results)?;
     let mut stats = SearchStats::default();
-    let limit = max_results.clamp(1, 2000);
-    search_saf_walk(
-        fs,
-        root_uri,
-        "",
-        0,
-        mask,
-        text_query,
-        case_sensitive,
-        encoding,
-        limit,
-        &mut stats,
-    )?;
+    search_saf_walk(fs, root_uri, "", 0, &request, &mut stats)?;
     Ok(stats)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn search_saf_walk(
     fs: &dyn LocalFs,
     dir_uri: &str,
     rel_prefix: &str,
     depth: usize,
-    mask: &FileMask,
-    text_query: Option<&str>,
-    case_sensitive: bool,
-    encoding: Option<&str>,
-    limit: usize,
+    request: &SearchRequest<'_>,
     stats: &mut SearchStats,
 ) -> Result<(), String> {
     if depth > MAX_SEARCH_DEPTH || stats.truncated {
@@ -916,10 +803,8 @@ fn search_saf_walk(
     }
     let mut entries = match fs.list_dir(dir_uri) {
         Ok(list) => list,
-        Err(e) => {
-            if depth == 0 {
-                return Err(e.to_string());
-            }
+        Err(e) if depth == 0 => return Err(e.to_string()),
+        Err(_) => {
             stats.skipped += 1;
             return Ok(());
         }
@@ -934,7 +819,7 @@ fn search_saf_walk(
             stats.skipped += 1;
             continue;
         }
-        if stats.matches.len() >= limit {
+        if stats.matches.len() >= request.limit {
             stats.truncated = true;
             return Ok(());
         }
@@ -942,107 +827,26 @@ fn search_saf_walk(
             stats.skipped += 1;
             continue;
         }
-        let full_uri = sshboss_platform::append_saf_child_uri(dir_uri, &entry.name);
-        let rel_path = if rel_prefix.is_empty() {
-            entry.name.clone()
-        } else {
-            format!("{rel_prefix}/{}", entry.name)
+        let uri = sshboss_platform::append_saf_child_uri(dir_uri, &entry.name);
+        let rel_path = child_rel_path(rel_prefix, &entry.name);
+        let item = SearchItem {
+            path: &uri, name: &entry.name, rel_path: &rel_path, is_dir: entry.is_dir,
+            size: entry.size, mtime: entry.mtime, permissions: &entry.permissions,
         };
-        let mtime_u64 = entry.mtime.max(0) as u64;
-        if entry.is_dir {
-            if !mask.accepts(&entry.name, true, 0, mtime_u64, &rel_path) {
-                continue;
+        match request.visit(&item, depth, stats) {
+            SearchStep::Next => {}
+            SearchStep::Stop => return Ok(()),
+            SearchStep::Descend => search_saf_walk(fs, &uri, &rel_path, depth + 1, request, stats)?,
+            SearchStep::Read(budget) => {
+                // The bridge reads a whole document (and has its own larger cap).
+                // Charge oversized or underreported documents to the search budget.
+                let bytes = fs.read_bytes(&uri).ok();
+                let length = bytes.as_ref().map_or(0, |bytes| bytes.len() as u64);
+                let content = bytes.as_deref().filter(|_| length <= budget);
+                if !request.scan(&item, content, length.min(budget), stats) {
+                    return Ok(());
+                }
             }
-            if text_query.is_none()
-                && directory_matches_search_mask(mask, &entry.name, mtime_u64, &rel_path)
-            {
-                stats.matches.push(json!({
-                    "path": full_uri,
-                    "name": entry.name,
-                    "is_dir": true,
-                    "size": 0,
-                    "mtime": entry.mtime,
-                    "permissions": entry.permissions,
-                }));
-            }
-            if depth + 1 <= MAX_SEARCH_DEPTH {
-                search_saf_walk(
-                    fs,
-                    &full_uri,
-                    &rel_path,
-                    depth + 1,
-                    mask,
-                    text_query,
-                    case_sensitive,
-                    encoding,
-                    limit,
-                    stats,
-                )?;
-            } else {
-                stats.truncated = true;
-            }
-            continue;
-        }
-
-        if !mask.accepts(&entry.name, false, entry.size, mtime_u64, &rel_path) {
-            continue;
-        }
-        if let Some(needle) = text_query {
-            if stats.scanned >= MAX_SEARCH_CONTENT_FILES {
-                stats.truncated = true;
-                return Ok(());
-            }
-            if entry.size > MAX_SEARCH_FILE_BYTES
-                || entry.size > sshboss_platform::MAX_SAF_DOCUMENT_BYTES
-            {
-                stats.skipped += 1;
-                continue;
-            }
-            if stats.bytes_scanned.saturating_add(entry.size) > MAX_SEARCH_TOTAL_BYTES {
-                stats.truncated = true;
-                return Ok(());
-            }
-            let remaining = MAX_SEARCH_TOTAL_BYTES.saturating_sub(stats.bytes_scanned).min(MAX_SEARCH_FILE_BYTES);
-            stats.scanned += 1;
-            let Ok(bytes) = fs.read_bytes(&full_uri) else {
-                stats.skipped += 1;
-                continue;
-            };
-            // The bridge reads a whole document (and has its own larger cap).
-            // Charge oversized or underreported documents to the search budget.
-            stats.bytes_scanned = stats.bytes_scanned.saturating_add((bytes.len() as u64).min(remaining));
-            if bytes.len() as u64 > remaining {
-                stats.skipped += 1;
-                if stats.bytes_scanned >= MAX_SEARCH_TOTAL_BYTES { stats.truncated = true; return Ok(()); }
-                continue;
-            }
-            let Ok((text, _, _, _)) = decode_editor_bytes(&bytes, encoding) else {
-                stats.skipped += 1;
-                continue;
-            };
-            if let Some((line_no, preview)) = find_text_line(&text, needle, case_sensitive) {
-                stats.matches.push(json!({
-                    "path": full_uri,
-                    "name": entry.name,
-                    "is_dir": false,
-                    "size": entry.size,
-                    "mtime": entry.mtime,
-                    "permissions": entry.permissions,
-                    "line": line_no,
-                    "preview": preview,
-                    "snippet": preview,
-                }));
-            }
-        } else {
-            stats.scanned += 1;
-            stats.matches.push(json!({
-                "path": full_uri,
-                "name": entry.name,
-                "is_dir": false,
-                "size": entry.size,
-                "mtime": entry.mtime,
-                "permissions": entry.permissions,
-            }));
         }
     }
     Ok(())
@@ -1053,21 +857,20 @@ fn search_saf_walk(
 // ---------------------------------------------------------------------------
 
 pub fn normalize_custom_command(body: &Value) -> Option<Value> {
-    let src = body.get("command_obj").unwrap_or(body);
-    let name = src.get("name")?.as_str()?.trim();
-    let cmd = src.get("command")?.as_str()?.trim();
+    let name = body.get("name")?.as_str()?.trim();
+    let cmd = body.get("command")?.as_str()?.trim();
     if name.is_empty() || cmd.is_empty() || cmd.contains('\n') || cmd.contains('\r') {
         return None;
     }
-    let scope = match src.get("scope").and_then(Value::as_str).unwrap_or("remote") {
+    let scope = match body.get("scope").and_then(Value::as_str).unwrap_or("remote") {
         "local" => "local",
         _ => "remote",
     };
-    let apply_to_dirs = src
+    let apply_to_dirs = body
         .get("apply_to_directories")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let description = src
+    let description = body
         .get("description")
         .and_then(Value::as_str)
         .unwrap_or("")

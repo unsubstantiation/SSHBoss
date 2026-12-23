@@ -82,10 +82,7 @@ impl TabRuntime {
     pub fn describe(&self) -> TabSummary {
         let mut redacted = self.session_json.clone();
         if let Some(obj) = redacted.as_object_mut() {
-            for key in ["s3_secret_key", "s3_session_token", "proxy_password", "passphrase", "key_passphrase", "clear_password", "clear_key_passphrase", "clear_proxy_password", "keep_password", "keep_key_passphrase", "keep_proxy_password", "keep_tunnel_password", "keep_tunnel_passphrase"] { obj.remove(key); }
-            obj.remove("password");
-            obj.remove("tunnel_password");
-            obj.remove("tunnel_passphrase");
+            strip_secret_fields(obj);
         }
         let is_desktop = self.spec.as_ref().map(|s| s.session.protocol.is_remote_desktop()).unwrap_or(false);
         let protocol = self.spec.as_ref().map(|s| s.session.protocol.as_str().to_string()).unwrap_or_else(|| {
@@ -112,6 +109,31 @@ impl TabRuntime {
             observed_hostkey: self.observed_hostkey.clone(),
             error: self.error.clone(),
         }
+    }
+}
+
+/// Session fields that carry a secret, and the switches that say what to do
+/// with a stored one. Neither may reach the page.
+const SECRET_SESSION_FIELDS: &[&str] = &[
+    "password",
+    "key_passphrase",
+    "proxy_password",
+    "tunnel_password",
+    "tunnel_passphrase",
+    "s3_session_token",
+    "clear_password",
+    "clear_key_passphrase",
+    "clear_proxy_password",
+    "keep_password",
+    "keep_key_passphrase",
+    "keep_proxy_password",
+    "keep_tunnel_password",
+    "keep_tunnel_passphrase",
+];
+
+pub fn strip_secret_fields(session: &mut serde_json::Map<String, Value>) {
+    for key in SECRET_SESSION_FIELDS {
+        session.remove(*key);
     }
 }
 
@@ -165,7 +187,6 @@ pub fn stored_site_to_gui_json(site: &StoredSite) -> Value {
     obj.insert("host".into(), json!(site.host));
     obj.insert("port".into(), json!(site.port));
     obj.insert("username".into(), json!(site.username));
-    obj.insert("user".into(), json!(site.username));
     obj.insert("has_password".into(), json!(has_password));
     obj.insert("sudo_password_auto".into(), json!(site.extra_fields.get("sudo_password_auto").is_some_and(|v| v == "1")));
     obj.insert("mosh".into(), json!(site.extra_fields.get("mosh").is_some_and(|v| v == "1")));
@@ -182,14 +203,9 @@ pub fn stored_site_to_gui_json(site: &StoredSite) -> Value {
         json!(site.private_key.clone().unwrap_or_default()),
     );
     obj.insert(
-        "private_key".into(),
-        json!(site.private_key.clone().unwrap_or_default()),
-    );
-    obj.insert(
         "hostkey".into(),
         json!(site.hostkey.clone().unwrap_or_default()),
     );
-    obj.insert("remote_dir".into(), json!(site.remote_directory));
     obj.insert("initial_dir".into(), json!(site.remote_directory));
     obj.insert("local_dir".into(), json!(if site.protocol == ProtocolScheme::Local { site.local_directory.as_str() } else { "" }));
     obj.insert(
@@ -208,12 +224,9 @@ pub fn stored_site_to_gui_json(site: &StoredSite) -> Value {
     obj.insert("proxy_localhost".into(), json!(site.proxy_localhost));
     obj.insert("proxy_exclude".into(), json!(site.proxy_exclude));
     obj.insert("tunnel".into(), json!(site.tunnel.enabled));
-    obj.insert("tunnel_enabled".into(), json!(site.tunnel.enabled));
     obj.insert("tunnel_host".into(), json!(site.tunnel.host));
     obj.insert("tunnel_port".into(), json!(site.tunnel.port));
-    obj.insert("tunnel_user".into(), json!(site.tunnel.username));
     obj.insert("tunnel_username".into(), json!(site.tunnel.username));
-    obj.insert("tunnel_keyfile".into(), json!(site.tunnel.keyfile));
     obj.insert("tunnel_private_key".into(), json!(site.tunnel.keyfile));
     obj.insert("tunnel_local_port".into(), json!(site.tunnel.local_port));
     obj.insert("tunnel_error".into(), json!(site.tunnel_error.clone().unwrap_or_default()));
@@ -236,59 +249,33 @@ pub fn stored_site_to_gui_json(site: &StoredSite) -> Value {
         json!(site.extra_fields.get("s3_session_token").is_some_and(|t| !t.is_empty())),
     );
     for (k, v) in &site.extra_fields {
-        if matches!(k.as_str(), "s3_secret_key" | "s3_session_token" | "proxy_password" | "passphrase" | "key_passphrase" | "tunnel_passphrase") { continue; }
+        if SECRET_SESSION_FIELDS.contains(&k.as_str()) { continue; }
         obj.entry(k.clone()).or_insert_with(|| json!(v));
-    }
-    if let Some(alg) = site.extra_fields.get("s3_sse_algorithm") {
-        obj.entry("s3_sse").or_insert_with(|| json!(alg));
-    }
-    if let Some(kms) = site.extra_fields.get("s3_sse_kms_key_id") {
-        obj.entry("s3_kms_key").or_insert_with(|| json!(kms));
     }
     crate::commander_logic::enrich_gui_session_export_summary(Value::Object(obj))
 }
 
-fn str_field(obj: &Value, keys: &[&str]) -> String {
-    for k in keys {
-        if let Some(s) = obj.get(*k).and_then(Value::as_str) {
-            return s.to_string();
-        }
-    }
-    String::new()
+fn str_field(obj: &Value, key: &str) -> String {
+    obj.get(key).and_then(Value::as_str).unwrap_or_default().to_string()
 }
 
-fn u16_field(obj: &Value, keys: &[&str], default: u16) -> Result<u16, String> {
-    for k in keys {
-        if let Some(val) = obj.get(*k) {
-            match val {
-                Value::Null => continue,
-                Value::Number(n) => {
-                    let Some(u) = n.as_u64() else {
-                        return Err(format!("Invalid numeric port in '{k}'."));
-                    };
-                    if u > 65535 {
-                        return Err(format!("Port {u} is out of range (1..65535)."));
-                    }
-                    return Ok(u as u16);
-                }
-                Value::String(s) => {
-                    let t = s.trim();
-                    if t.is_empty() {
-                        continue;
-                    }
-                    let u: u64 = t
-                        .parse()
-                        .map_err(|_| format!("Port '{t}' must be an integer."))?;
-                    if u > 65535 {
-                        return Err(format!("Port {u} is out of range (1..65535)."));
-                    }
-                    return Ok(u as u16);
-                }
-                _ => return Err(format!("Field '{k}' must be a port number.")),
+fn u16_field(obj: &Value, key: &str, default: u16) -> Result<u16, String> {
+    let number = match obj.get(key) {
+        None | Some(Value::Null) => return Ok(default),
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .ok_or_else(|| format!("Invalid numeric port in '{key}'."))?,
+        Some(Value::String(s)) => {
+            let t = s.trim();
+            if t.is_empty() {
+                return Ok(default);
             }
+            t.parse::<u64>()
+                .map_err(|_| format!("Port '{t}' must be an integer."))?
         }
-    }
-    Ok(default)
+        Some(_) => return Err(format!("Field '{key}' must be a port number.")),
+    };
+    u16::try_from(number).map_err(|_| format!("Port {number} is out of range (1..65535)."))
 }
 
 fn parse_s3_byte_size_field(raw: &str, label: &str) -> Result<u64, String> {
@@ -349,7 +336,7 @@ pub fn parse_gui_session_spec(
     };
 
     let proto_str = {
-        let s = str_field(session, &["protocol", "scheme"]);
+        let s = str_field(session, "protocol");
         if !s.trim().is_empty() {
             s.trim().to_ascii_lowercase()
         } else if let Some(ref b) = stored_base {
@@ -363,7 +350,7 @@ pub fn parse_gui_session_spec(
         .ok_or_else(|| format!("Unsupported protocol '{proto_str}'."))?;
 
     let host = {
-        let h = str_field(session, &["host", "hostname"]);
+        let h = str_field(session, "host");
         if !h.trim().is_empty() {
             h.trim().to_string()
         } else if let Some(ref b) = stored_base {
@@ -385,7 +372,7 @@ pub fn parse_gui_session_spec(
         .filter(|p| *p > 0)
         .unwrap_or_else(|| protocol.default_port());
     let port = {
-        let p = u16_field(session, &["port"], default_port)?;
+        let p = u16_field(session, "port", default_port)?;
         if p == 0 {
             protocol.default_port()
         } else {
@@ -401,12 +388,12 @@ pub fn parse_gui_session_spec(
         return Err("Alt Port 0 is out of range (1..65535).".to_string());
     }
     let alt_port = {
-        let p = u16_field(session, &["alt_port"], default_alt_port)?;
+        let p = u16_field(session, "alt_port", default_alt_port)?;
         if p == 0 { port } else { p }
     };
 
     let username = {
-        let u = str_field(session, &["username", "user"]);
+        let u = str_field(session, "username");
         if !u.is_empty() {
             u
         } else if let Some(ref b) = stored_base {
@@ -438,10 +425,10 @@ pub fn parse_gui_session_spec(
     };
 
     let keyfile = {
-        let k = str_field(session, &["keyfile", "private_key", "privatekey"]);
+        let k = str_field(session, "keyfile");
         if !k.trim().is_empty() {
             Some(k.trim().to_string())
-        } else if session.get("keyfile").is_some() || session.get("private_key").is_some() {
+        } else if session.get("keyfile").is_some() {
             None
         } else {
             stored_base.as_ref().and_then(|b| b.private_key.clone())
@@ -449,7 +436,7 @@ pub fn parse_gui_session_spec(
     };
 
     let hostkey = {
-        let hk = str_field(session, &["hostkey"]);
+        let hk = str_field(session, "hostkey");
         if !hk.trim().is_empty() {
             Some(hk.trim().to_string())
         } else if session.get("hostkey").is_some() {
@@ -460,7 +447,7 @@ pub fn parse_gui_session_spec(
     };
 
     let initial_dir = {
-        let r = str_field(session, &["remote_dir", "initial_dir", "remote_directory"]);
+        let r = str_field(session, "initial_dir");
         if !r.is_empty() {
             r
         } else if let Some(ref b) = stored_base {
@@ -471,7 +458,7 @@ pub fn parse_gui_session_spec(
     };
 
     let local_dir = if protocol == ProtocolScheme::Local {
-        let l = str_field(session, &["local_dir", "local_directory"]);
+        let l = str_field(session, "local_dir");
         if !l.is_empty() { l } else { stored_base.as_ref().map(|b| b.local_directory.clone()).unwrap_or_default() }
     } else {
         // Remote connections always use the device's local default. Neither
@@ -479,123 +466,32 @@ pub fn parse_gui_session_spec(
         String::new()
     };
 
-    // Tunnel fields (nested `tunnel` object OR flat `tunnel_*` keys)
-    let nested_tun = session.get("tunnel");
-    let tunnel_enabled = session
-        .get("tunnel_enabled")
-        .and_then(Value::as_bool)
-        .or_else(|| nested_tun.and_then(Value::as_bool))
-        .or_else(|| {
-            nested_tun
-                .and_then(|t| t.get("enabled"))
-                .and_then(Value::as_bool)
-        })
-        .unwrap_or_else(|| {
-            let th = str_field(session, &["tunnel_host"]);
-            if !th.trim().is_empty() {
-                true
-            } else {
-                stored_base
-                    .as_ref()
-                    .map(|b| b.tunnel.enabled)
-                    .unwrap_or(false)
-            }
-        });
-
-    let tunnel_host = {
-        let th = str_field(session, &["tunnel_host"]);
-        if !th.is_empty() {
-            th
-        } else if let Some(nt) = nested_tun {
-            str_field(nt, &["host"])
-        } else if let Some(ref b) = stored_base {
-            b.tunnel.host.clone()
-        } else {
-            String::new()
-        }
+    // A session that says whether it uses a tunnel states the whole tunnel, so
+    // an empty field in it is a cleared one. Without that switch the stored
+    // tunnel fills in what is missing. A stored password is always kept: the
+    // page never receives one and so cannot send it back.
+    let tunnel_switch = session.get("tunnel").and_then(Value::as_bool);
+    let stored_tunnel = stored_base.as_ref().map(|b| &b.tunnel);
+    let inherited_tunnel = stored_tunnel.filter(|_| tunnel_switch.is_none());
+    let tunnel_text = |key: &str, stored: Option<&str>| {
+        let typed = str_field(session, key);
+        if typed.is_empty() { stored.unwrap_or_default().to_string() } else { typed }
     };
-    let tunnel_port = u16_field(
-        session,
-        &["tunnel_port"],
-        nested_tun
-            .and_then(|nt| u16_field(nt, &["port"], 22).ok())
-            .or_else(|| stored_base.as_ref().map(|b| b.tunnel.port))
-            .filter(|p| *p > 0)
-            .unwrap_or(22),
-    )?;
-    let tunnel_user = {
-        let tu = str_field(session, &["tunnel_user", "tunnel_username"]);
-        if !tu.is_empty() {
-            tu
-        } else if let Some(nt) = nested_tun {
-            str_field(nt, &["user", "username"])
-        } else if let Some(ref b) = stored_base {
-            b.tunnel.username.clone()
-        } else {
-            String::new()
-        }
-    };
-    let tunnel_password = session
-        .get("tunnel_password")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            nested_tun
-                .and_then(|nt| nt.get("password"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-        })
-        .or_else(|| {
-            stored_base
-                .as_ref()
-                .and_then(|b| b.tunnel.password.clone())
-        });
-    let tunnel_keyfile = {
-        let tk = str_field(session, &["tunnel_keyfile", "tunnel_private_key"]);
-        if !tk.is_empty() {
-            Some(tk)
-        } else if let Some(nt) = nested_tun {
-            let k = str_field(nt, &["keyfile"]);
-            (!k.is_empty()).then_some(k)
-        } else {
-            stored_base
-                .as_ref()
-                .and_then(|b| b.tunnel.keyfile.clone())
-        }
-    };
-    let tunnel_local_port = u16_field(
-        session,
-        &["tunnel_local_port"],
-        nested_tun
-            .and_then(|nt| u16_field(nt, &["local_port"], 0).ok())
-            .or_else(|| stored_base.as_ref().map(|b| b.tunnel.local_port))
-            .unwrap_or(0),
-    )?;
-    let tunnel_hostkey = {
-        let thk = str_field(session, &["tunnel_hostkey"]);
-        if !thk.is_empty() {
-            Some(thk)
-        } else if let Some(nt) = nested_tun {
-            let k = str_field(nt, &["hostkey"]);
-            (!k.is_empty()).then_some(k)
-        } else {
-            stored_base
-                .as_ref()
-                .map(|b| b.tunnel.hostkey.clone())
-        }
-    };
-
+    let tunnel_host = tunnel_text("tunnel_host", inherited_tunnel.map(|t| t.host.as_str()));
+    let tunnel_keyfile = tunnel_text("tunnel_private_key", inherited_tunnel.and_then(|t| t.keyfile.as_deref()));
+    let tunnel_password = tunnel_text("tunnel_password", stored_tunnel.and_then(|t| t.password.as_deref()));
+    let tunnel_enabled = tunnel_switch.unwrap_or_else(|| {
+        !str_field(session, "tunnel_host").trim().is_empty() || inherited_tunnel.is_some_and(|t| t.enabled)
+    });
     let tunnel = TunnelConfig {
         enabled: tunnel_enabled,
         host: tunnel_host,
-        port: tunnel_port,
-        username: tunnel_user,
-        password: tunnel_password,
-        keyfile: tunnel_keyfile,
-        hostkey: tunnel_hostkey.unwrap_or_default(),
-        local_port: tunnel_local_port,
+        port: u16_field(session, "tunnel_port", inherited_tunnel.map(|t| t.port).filter(|p| *p > 0).unwrap_or(22))?,
+        username: tunnel_text("tunnel_username", inherited_tunnel.map(|t| t.username.as_str())),
+        password: (!tunnel_password.is_empty()).then_some(tunnel_password),
+        keyfile: (!tunnel_keyfile.is_empty()).then_some(tunnel_keyfile),
+        hostkey: tunnel_text("tunnel_hostkey", inherited_tunnel.map(|t| t.hostkey.as_str())),
+        local_port: u16_field(session, "tunnel_local_port", inherited_tunnel.map(|t| t.local_port).unwrap_or(0))?,
     };
 
     let mut spec = if let Some(ref b) = stored_base {
@@ -618,7 +514,7 @@ pub fn parse_gui_session_spec(
     }
 
     spec.session = SessionConfig {
-        name: str_field(session, &["name"]),
+        name: str_field(session, "name"),
         protocol,
         host: host.clone(),
         port,
@@ -681,16 +577,11 @@ pub fn parse_gui_session_spec(
         "mosh_port",
         "alt_hostname",
         "alt_fallback",
-        "s3_access_key",
-        "s3_secret_key",
         "s3_session_token",
         "s3_region",
         "s3_protocol",
         "s3_url_style",
-        "s3_default_region",
-        "s3_sse",
         "s3_sse_algorithm",
-        "s3_kms_key",
         "s3_sse_kms_key_id",
         "s3_acl",
         "s3_storage_class",
@@ -703,12 +594,6 @@ pub fn parse_gui_session_spec(
         "ftp_use_mlsd",
         "ftp_force_pasv_ip",
         "ftps",
-        "tls_min_version",
-        "tls_max_version",
-        "tls_ca_file",
-        "tls_cert_file",
-        "tls_key_file",
-        "tls_verify",
         "min_tls_version",
         "max_tls_version",
         "tls_certificate_file",
@@ -716,7 +601,6 @@ pub fn parse_gui_session_spec(
         "ca_certificate_file",
         "ca_certificate_dir",
         "pinned_public_key",
-        "pinned_pubkey",
         "certificate",
         "proxy_method",
         "proxy_host",
@@ -812,32 +696,6 @@ pub fn parse_gui_session_spec(
             "explicit" | "3" => { spec.raw_fields.insert("ftps".into(), "3".into()); }
             "0" | "2" => { spec.raw_fields.insert("ftps".into(), mode.trim().into()); }
             _ => return Err(format!("Invalid FTPS mode '{mode}'.")),
-        }
-    }
-    if let Some(pin) = spec.raw_fields.remove("pinned_pubkey") {
-        spec.raw_fields.insert("pinned_public_key".into(), pin);
-    }
-    for key in ["min_tls_version", "max_tls_version"] {
-        if spec.raw_fields.get(key).is_some_and(|value| value.trim().is_empty()) {
-            spec.raw_fields.remove(key);
-        }
-    }
-    if protocol == ProtocolScheme::S3 {
-        if let Some(access) = spec.raw_fields.remove("s3_access_key") {
-            if spec.session.username.is_empty() { spec.session.username = access; }
-        }
-        if let Some(secret) = spec.raw_fields.remove("s3_secret_key") {
-            if spec.session.password.is_none() && !secret.is_empty() { spec.session.password = Some(secret); }
-        }
-    }
-    for (gui, engine) in [
-        ("s3_sse", "s3_sse_algorithm"),
-        ("s3_kms_key", "s3_sse_kms_key_id"),
-    ] {
-        if let Some(value) = spec.raw_fields.remove(gui) {
-            spec.raw_fields
-                .entry(engine.to_string())
-                .or_insert(value);
         }
     }
     for s3_opt in [
@@ -1058,20 +916,6 @@ pub fn parse_gui_session_spec(
             }
         }
     }
-    // Translate GUI TLS option names to the names consumed by the engine.
-    for (gui, engine) in [
-        ("tls_ca_file", "ca_certificate_file"),
-        ("tls_cert_file", "tls_certificate_file"),
-        ("tls_key_file", "tls_certificate_key_file"),
-        ("tls_min_version", "min_tls_version"),
-        ("tls_max_version", "max_tls_version"),
-    ] {
-        if let Some(value) = spec.raw_fields.remove(gui) {
-            if !value.trim().is_empty() || !spec.raw_fields.contains_key(engine) {
-                spec.raw_fields.insert(engine.to_string(), value);
-            }
-        }
-    }
     for tls_key in [
         "ca_certificate_file",
         "ca_certificate_dir",
@@ -1095,12 +939,6 @@ pub fn parse_gui_session_spec(
             }
         }
     }
-    if let Some(value) = spec.raw_fields.remove("tls_verify") {
-        if !matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "") {
-            return Err("Disabling TLS certificate verification is not supported.".to_string());
-        }
-    }
-    // proxy fields remain in raw_fields; no direct spec fields to set
 
     if let Some(mosh_port) = spec.raw_fields.get("mosh_port").cloned() {
         let trimmed = mosh_port.trim();
@@ -1141,9 +979,8 @@ pub fn parse_gui_session_spec(
         obj.insert("port".into(), json!(spec.session.port));
         obj.insert("alt_port".into(), json!(alt_port));
         obj.insert("username".into(), json!(spec.session.username));
-        obj.insert("user".into(), json!(spec.session.username));
         if protocol == ProtocolScheme::Rdp {
-            obj.insert("tunnel_enabled".into(), json!(spec.session.tunnel.as_ref().is_some_and(|t| t.enabled && !t.host.trim().is_empty())));
+            obj.insert("tunnel".into(), json!(spec.session.tunnel.as_ref().is_some_and(|t| t.enabled && !t.host.trim().is_empty())));
             // The GUI may open a stored site with an otherwise empty session
             // object. Surface only the non-secret RDP defaults it can apply.
             for key in ["rdp_domain", "rdp_width", "rdp_height"] {
@@ -1166,12 +1003,9 @@ pub fn parse_gui_session_spec(
             "mosh_port".into(),
             json!(spec.raw_fields.get("mosh_port").cloned().unwrap_or_default()),
         );
-        obj.insert("remote_dir".into(), json!(initial_dir));
+        obj.insert("initial_dir".into(), json!(initial_dir));
         obj.insert("local_dir".into(), json!(local_dir));
-        for key in ["s3_secret_key", "s3_session_token", "proxy_password", "passphrase", "key_passphrase", "clear_password", "clear_key_passphrase", "clear_proxy_password", "keep_password", "keep_key_passphrase", "keep_proxy_password", "keep_tunnel_password", "keep_tunnel_passphrase"] { obj.remove(key); }
-        obj.remove("password");
-        obj.remove("tunnel_password");
-        obj.remove("tunnel_passphrase");
+        strip_secret_fields(obj);
     }
 
     Ok((spec, clean_view))
@@ -1335,10 +1169,8 @@ pub fn parsed_spec_to_gui_json(spec: &ParsedSiteSpec) -> Value {
         "host": spec.session.host,
         "port": spec.session.port,
         "username": spec.session.username,
-        "user": spec.session.username,
         "password": spec.session.password.clone().unwrap_or_default(),
         "has_password": has_password,
-        "remote_dir": spec.session.initial_dir,
         "initial_dir": spec.session.initial_dir,
         "ftps": ftps,
         "s3_protocol": spec.raw_fields.get("s3_protocol").cloned().unwrap_or_default(),
@@ -1450,12 +1282,12 @@ mod tests {
     }
 
     #[test]
-    fn gui_ftps_and_tls_fields_are_translated_and_fail_closed() {
+    fn gui_ftps_and_tls_fields_are_kept_and_fail_closed() {
         let dir = test_config_dir("tls-options");
         let vault = sshboss_test_support::UnlockedVault;
         let session = json!({"protocol":"ftp", "host":"example.test", "ftps":"explicit",
             "min_tls_version":"1.2", "max_tls_version":"1.3", "tls_certificate_file":"client.pem",
-            "ca_certificate_file":"ca.pem", "pinned_pubkey":"sha256//pin"});
+            "ca_certificate_file":"ca.pem", "pinned_public_key":"sha256//pin"});
         let (spec, _) = parse_gui_session_spec(&session, None, &dir, &vault).unwrap();
         for (key, expected) in [("ftps", "3"), ("min_tls_version", "1.2"), ("max_tls_version", "1.3"),
             ("tls_certificate_file", "client.pem"), ("ca_certificate_file", "ca.pem"), ("pinned_public_key", "sha256//pin")] {
@@ -1631,7 +1463,7 @@ mod tests {
         for protocol in ["sftp", "s3"] {
             let mut session = json!({
                 "protocol": protocol, "host": "target.example",
-                "tunnel_enabled": true, "tunnel_host": "jump.example",
+                "tunnel": true, "tunnel_host": "jump.example",
                 "tunnel_auth_gssapi": false, "tunnel_gssapi_fwd_tgt": true,
                 "tunnel_logical_host": "",
             });
@@ -1651,7 +1483,7 @@ mod tests {
             } else {
                 assert!(parse_gui_session_spec(&session, None, &dir, &vault).unwrap_err().contains("GSSAPI"));
             }
-            session["tunnel_enabled"] = json!(false);
+            session["tunnel"] = json!(false);
             assert!(parse_gui_session_spec(&session, None, &dir, &vault).unwrap_err().contains("enabled SSH tunnel"));
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -1722,8 +1554,8 @@ mod tests {
             "password": "secret",
             "s3_storage_class": "STANDARD_IA",
             "s3_acl": "bucket-owner-full-control",
-            "s3_sse": "aws:kms",
-            "s3_kms_key": "alias/my-key",
+            "s3_sse_algorithm": "aws:kms",
+            "s3_sse_kms_key_id": "alias/my-key",
             "s3_metadata": "env=prod,team=storage",
             "preset": "TextLogs",
         });
@@ -1758,8 +1590,8 @@ mod tests {
         let mut site = build_stored_site_for_save("prod-s3", &spec);
         site.password = None;
         let gui_json = stored_site_to_gui_json(&site);
-        assert_eq!(gui_json["s3_sse"], "aws:kms");
-        assert_eq!(gui_json["s3_kms_key"], "alias/my-key");
+        assert_eq!(gui_json["s3_sse_algorithm"], "aws:kms");
+        assert_eq!(gui_json["s3_sse_kms_key_id"], "alias/my-key");
         assert_eq!(gui_json["s3_metadata"], "env=prod,team=storage");
         assert_eq!(gui_json["preset"], "TextLogs");
         let _ = std::fs::remove_dir_all(&dir);

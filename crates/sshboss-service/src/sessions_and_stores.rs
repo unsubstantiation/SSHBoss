@@ -113,12 +113,8 @@ impl CommanderService {
     pub(crate) fn handle_save_session(&self, body: Value) -> ApiReply {
         let _guard = self.session_key_lock.lock().expect("session key lock");
         let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-        let session_val = body.get("session").cloned().unwrap_or(body.clone());
-        if name.is_empty() && session_val.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().is_empty() {
-            return ApiReply{ status: 400, payload: json!({"success": false, "error": "A session name is required"})};
-        }
-        let final_name = if name.is_empty() { session_val.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string() } else { name };
-        if final_name.is_empty() { return ApiReply{ status: 400, payload: json!({"success": false, "error": "A session name is required"})}; }
+        if name.is_empty() { return api_error(400, "A session name is required"); }
+        let session_val = body.get("session").cloned().unwrap_or(Value::Null);
         // Read before protecting any new keys or changing the store. Never
         // interpret an unreadable sessions file as an empty one.
         let cfg_root = self.state.lock().expect("m").config_root.clone();
@@ -139,7 +135,7 @@ impl CommanderService {
         let keep_tunnel_password = session_val.get("keep_tunnel_password").and_then(Value::as_bool).unwrap_or(false);
         let keep_tunnel_passphrase = session_val.get("keep_tunnel_passphrase").and_then(Value::as_bool).unwrap_or(false);
         if keep_password || keep_key_passphrase || keep_proxy_password || keep_tunnel_password || keep_tunnel_passphrase {
-            if let Some(existing) = store.find(&final_name) {
+            if let Some(existing) = store.find(&name) {
                 if keep_password && spec.session.password.is_none() {
                     spec.session.password = existing.password.clone();
                 }
@@ -175,7 +171,7 @@ impl CommanderService {
         // record in for us. Without this carry-over a re-save that never touched
         // the field would drop a credential the user asked to remember.
         if session_val.get("s3_session_token").is_none() {
-            if let Some(token) = store.find(&final_name).and_then(|old| old.extra_fields.get("s3_session_token")) {
+            if let Some(token) = store.find(&name).and_then(|old| old.extra_fields.get("s3_session_token")) {
                 spec.raw_fields.insert("s3_session_token".to_string(), token.clone());
             }
         }
@@ -198,21 +194,20 @@ impl CommanderService {
                 spec.raw_fields.insert("s3_session_token".to_string(), token.to_string());
             }
         }
-        let mut stored = tabs::build_stored_site_for_save(&final_name, &spec);
+        let mut stored = tabs::build_stored_site_for_save(&name, &spec);
         // Remote session local folders are device-specific, not session settings.
         if stored.protocol != sshboss_types::ProtocolScheme::Local {
             stored.local_directory.clear();
             stored.extra_fields.remove("other_local_dir");
         }
-        if let Some(old) = store.find(&final_name) {
+        if let Some(old) = store.find(&name) {
             if session_val.get("preset").is_none() && stored.preset.is_empty() && !old.preset.is_empty() {
                 stored.preset = old.preset.clone();
             }
             if stored.last_used.is_none() && old.last_used.is_some() {
                 stored.last_used = old.last_used;
             }
-            if session_val.get("tls_key_file").is_none()
-                && session_val.get("tls_certificate_key_file").is_none()
+            if session_val.get("tls_certificate_key_file").is_none()
                 && !stored.extra_fields.contains_key("tls_certificate_key_file")
             {
                 if let Some(value) = old.extra_fields.get("tls_certificate_key_file") {
@@ -229,7 +224,7 @@ impl CommanderService {
         }
         for key in ["alt_hostname", "alt_port", "alt_fallback"] {
             if session_val.get(key).is_none() {
-                if let Some(value) = store.find(&final_name).and_then(|old| old.extra_fields.get(key)) {
+                if let Some(value) = store.find(&name).and_then(|old| old.extra_fields.get(key)) {
                     stored.extra_fields.insert(key.into(), value.clone());
                 }
             }
@@ -247,7 +242,7 @@ impl CommanderService {
                     _ => return api_error(400, "Auto reconnect time must be an integer from 1 to 3600 seconds and its switch must be a boolean."),
                 };
                 stored.extra_fields.insert(key.into(), encoded);
-            } else if let Some(value) = store.find(&final_name).and_then(|old| old.extra_fields.get(key)) {
+            } else if let Some(value) = store.find(&name).and_then(|old| old.extra_fields.get(key)) {
                 stored.extra_fields.insert(key.into(), value.clone());
             }
         }
@@ -264,13 +259,13 @@ impl CommanderService {
         }
         {
             let mut state = self.state.lock().expect("state mutex");
-            state.auto_suspended.remove(&final_name);
-            if state.auto_inflight.contains(&final_name) {
-                let ids: Vec<u64> = state.pending_sites.iter().filter_map(|(id, name)| (name == &final_name).then_some(*id)).collect();
+            state.auto_suspended.remove(&name);
+            if state.auto_inflight.contains(&name) {
+                let ids: Vec<u64> = state.pending_sites.iter().filter_map(|(id, site)| (*site == name).then_some(*id)).collect();
                 for id in ids { state.pending_connections.remove(&id); state.pending_sites.remove(&id); state.auto_pending.remove(&id); }
             }
         }
-        self.add_log(&format!("Saved session {final_name}"), "success");
+        self.add_log(&format!("Saved session {name}"), "success");
         ApiReply{ status: 200, payload: json!({"success": true})}
     }
 

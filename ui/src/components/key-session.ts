@@ -35,15 +35,10 @@ export interface KeySessionElementLike {
 
 export interface KeySessionRowEntry {
   name: string;
-  subline?: string;
-  protocol?: string;
-  has_password?: boolean;
+  subline: string;
   export_has_password?: boolean;
-  has_key_passphrase?: boolean;
   export_has_key_passphrase?: boolean;
-  has_ssh_key?: boolean;
   export_has_ssh_key?: boolean;
-  exists_in_store?: boolean;
 }
 
 export interface KeySessionStateLike {
@@ -71,10 +66,6 @@ export interface KeySessionDeps {
   bytesToBase64?(bytes: Uint8Array): string;
   doc?: Document;
   confirmDialog?: ConfirmDialog;
-}
-
-interface SummarizeSessionsResponse {
-  sessions?: KeySessionRowEntry[];
 }
 
 interface ExportKeySessionResponse {
@@ -117,7 +108,6 @@ export function createKeySessionController(deps: KeySessionDeps): KeySessionCont
     list: KeySessionElementLike,
     entries: KeySessionRowEntry[],
     emptyText: string,
-    chooseConflicts = false,
   ): void {
     list.innerHTML = '';
     const d = doc();
@@ -143,34 +133,18 @@ export function createKeySessionController(deps: KeySessionDeps): KeySessionCont
       const detail = d.createElement('span');
       detail.className = 'hint';
       detail.style.marginLeft = 'auto';
-      const bits = [entry.subline || entry.protocol || 'sftp'];
-      if (entry.has_password) {
+      const bits = [entry.subline];
+      if (entry.export_has_password) {
         bits.push(t('Password'));
       }
-      if (entry.has_key_passphrase) {
+      if (entry.export_has_key_passphrase) {
         bits.push(t('Key password'));
       }
-      if (entry.has_ssh_key) {
+      if (entry.export_has_ssh_key) {
         bits.push(t('SSH key'));
-      }
-      if (entry.exists_in_store) {
-        bits.push(t('Already saved'));
       }
       detail.textContent = bits.join(' · ');
       row.appendChild(detail);
-      if (chooseConflicts && entry.exists_in_store) {
-        const choice = d.createElement('select');
-        choice.className = 'input-field';
-        choice.dataset.conflictName = entry.name;
-        choice.setAttribute('aria-label', t('Choose what to do with {name}', { name: entry.name }));
-        for (const [value, text] of [['', t('Choose…')], ['keep', t('Keep existing')], ['import', t('Use imported')]] as [string, string][]) {
-          const option = d.createElement('option');
-          option.value = value;
-          option.textContent = text;
-          choice.appendChild(option);
-        }
-        row.appendChild(choice);
-      }
       list.appendChild(row);
     }
   }
@@ -206,20 +180,7 @@ export function createKeySessionController(deps: KeySessionDeps): KeySessionCont
     list.innerHTML = '';
     openModal('keySessionExportModal');
     await loadSessions();
-    const summary = await apiPost<SummarizeSessionsResponse>('/api/vault/summarize-sessions', {
-      sessions: state.sessions || [],
-    });
-    const sessions =
-      summary && Array.isArray(summary.sessions) ? summary.sessions : state.sessions || [];
-    const entries: KeySessionRowEntry[] = sessions.map((site) => ({
-      name: site.name,
-      subline: site.subline,
-      protocol: site.protocol,
-      has_password: Boolean(site.export_has_password ?? site.has_password),
-      has_key_passphrase: Boolean(site.export_has_key_passphrase ?? site.has_key_passphrase),
-      has_ssh_key: Boolean(site.export_has_ssh_key ?? site.has_ssh_key),
-    }));
-    renderKeySessionRows(list, entries, t('There are no saved sessions to export.'));
+    renderKeySessionRows(list, state.sessions || [], t('There are no saved sessions to export.'));
   }
 
   async function exportKeySession(): Promise<void> {
