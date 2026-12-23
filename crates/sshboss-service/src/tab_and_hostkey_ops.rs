@@ -564,8 +564,7 @@ impl CommanderService {
             Ok(_) => return api_error(423, "Unlock the local vault before managing SSH host keys."),
             Err(error) => return api_error(500, error.to_string()),
         }
-        let path = config_root.join("sshhostkeys");
-        match sshboss_engine::hostkeys::HostKeyCache::load_protected(&path, self.secret_vault.as_ref()) {
+        match sshboss_engine::hostkeys::HostKeyCache::load(&config_root, self.secret_vault.as_ref()) {
             Ok(cache) => ApiReply {
                 status: 200,
                 payload: json!({"success": true, "entries": Self::hostkey_entries_json(&cache)}),
@@ -582,8 +581,7 @@ impl CommanderService {
             Ok(_) => return api_error(423, "Unlock the local vault before managing SSH host keys."),
             Err(error) => return api_error(500, error.to_string()),
         }
-        let path = config_root.join("sshhostkeys");
-        let mut cache = match sshboss_engine::hostkeys::HostKeyCache::load_protected(&path, self.secret_vault.as_ref()) {
+        let mut cache = match sshboss_engine::hostkeys::HostKeyCache::load(&config_root, self.secret_vault.as_ref()) {
             Ok(cache) => cache,
             Err(error) => return api_error(500, error),
         };
@@ -643,7 +641,7 @@ impl CommanderService {
                 if let Err(error) = cache.upsert(host, port, &key_type, fingerprint) {
                     return api_error(400, error);
                 }
-                if let Err(error) = cache.save_protected(&path, self.secret_vault.as_ref()) {
+                if let Err(error) = cache.save(&config_root, self.secret_vault.as_ref()) {
                     return api_error(500, error);
                 }
                 ApiReply {
@@ -678,7 +676,7 @@ impl CommanderService {
                 if !cache.remove(&host_port, key_type) {
                     return api_error(404, "Cached SSH host key not found.");
                 }
-                if let Err(error) = cache.save_protected(&path, self.secret_vault.as_ref()) {
+                if let Err(error) = cache.save(&config_root, self.secret_vault.as_ref()) {
                     return api_error(500, error);
                 }
                 ApiReply {
@@ -688,7 +686,7 @@ impl CommanderService {
             }
             "clear" => {
                 cache.clear();
-                if let Err(error) = cache.save_protected(&path, self.secret_vault.as_ref()) {
+                if let Err(error) = cache.save(&config_root, self.secret_vault.as_ref()) {
                     return api_error(500, error);
                 }
                 ApiReply {
@@ -734,7 +732,7 @@ impl CommanderService {
                     Err(error) => return api_error(400, error),
                 };
                 if imported > 0 {
-                    if let Err(error) = cache.save_protected(&path, self.secret_vault.as_ref()) {
+                    if let Err(error) = cache.save(&config_root, self.secret_vault.as_ref()) {
                         return api_error(500, error);
                     }
                 }

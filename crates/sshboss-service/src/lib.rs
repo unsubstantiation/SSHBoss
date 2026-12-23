@@ -11,7 +11,6 @@ use std::sync::{Arc, Mutex};
 use rand::TryRng;
 use sshboss_engine::{
     decode_import_text_bytes, filemask::FileMask,
-    offlineotp_vault::{self, CredentialEntry, LoginRecord, SshKeyRecord},
     parse_filezilla_xml, parse_ini_sessions, parse_openssh_config, parse_putty_sessions,
     parse_rclone_config, read_putty_sessions_dir, PreferencesStore, SessionStore, StoredSite,
 };
@@ -20,7 +19,7 @@ use sshboss_engine::vault_staging::{derive_public_ssh_key_or_note, note_unrecord
 use sshboss_engine::vault_keys::{valid_id as valid_vault_key_id, list_ids as list_vault_key_ids, read_file as read_vault_key_file};
 use sshboss_platform::{
     config_dir, gui_os, write_exclusive_private_file, write_private_file_atomic, LocalFs,
-    NativeLocalFs, NativeSecretVault, SecretVault,
+    NativeLocalFs, SecretVault,
 };
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
@@ -47,13 +46,9 @@ pub mod tabs;
 pub mod terminal_bridge;
 pub mod x2go_bridge;
 mod vault;
-// Legacy codec helpers are retained for migration tests while live endpoints
-// use the shared portable handlers.
-#[allow(dead_code)]
 mod backup;
 mod desktop_and_terminal;
 mod rdp_routes;
-#[allow(dead_code)]
 mod interchange;
 mod recursive_touch;
 mod local_and_drop_ops;
@@ -238,12 +233,7 @@ impl Drop for RdpOpenReservation {
 struct X2GoRegistered { generation: String, bridge: x2go_bridge::X2GoBridge }
 
 fn x2go_clipboard_opt_in(body: &Value) -> bool {
-    // The current field is authoritative even if malformed; never turn on
-    // sharing via the legacy alias when an explicit current field is present.
-    match body.get("allow_clipboard") {
-        Some(value) => value.as_bool().unwrap_or(false),
-        None => body.get("clipboard").and_then(Value::as_bool).unwrap_or(false),
-    }
+    body.get("allow_clipboard").and_then(Value::as_bool).unwrap_or(false)
 }
 
 /// Clears a tab's in-progress reservation even if an open request is cancelled.
@@ -317,7 +307,6 @@ fn new_pending_operation_id() -> Result<String, sshboss_platform::PlatformError>
 pub struct CommanderService {
     local_fs: Arc<dyn LocalFs>,
     secret_vault: Arc<dyn sshboss_platform::ServiceSecretVault>,
-    legacy_secret_vault: Arc<dyn SecretVault>,
     state: Arc<Mutex<InnerState>>,
     event_tx: Arc<Mutex<Option<tokio::sync::broadcast::Sender<Value>>>>,
     session_key_lock: Arc<Mutex<()>>,
@@ -326,7 +315,7 @@ pub struct CommanderService {
     config_lock: Arc<Mutex<Result<sshboss_platform::ConfigDirectoryLock, String>>>,
     preserve_config_directory: bool,
     storage_startup_error: Option<String>,
-    // Remains set through unlock, journal recovery, reload and migration; the
+    // Remains set through unlock, journal recovery, and reload; the
     // journal alone disappears before the in-memory state is ready to use.
     recovery_gate: Arc<std::sync::atomic::AtomicBool>,
     // Ordinary IPC operations hold a shared permit. Full restore requires the
@@ -366,25 +355,17 @@ impl CommanderService {
     }
 
     pub fn new(config_root: PathBuf, local_fs: Arc<dyn LocalFs>) -> Self {
-        Self::with_secret_vault(config_root, local_fs, Arc::new(NativeSecretVault::new()))
-    }
-
-    pub fn with_secret_vault(
-        config_root: PathBuf,
-        local_fs: Arc<dyn LocalFs>,
-        secret_vault: Arc<dyn SecretVault>,
-    ) -> Self {
-        Self::construct(config_root, local_fs, secret_vault, false)
+        Self::construct(config_root, local_fs, false)
     }
 
     /// Construct the native desktop service without changing directory permissions.
     pub fn desktop_application(config_root: PathBuf, local_fs: Arc<dyn LocalFs>, application_dir: Result<PathBuf, String>) -> Self {
-        // The legacy settings and single-instance helpers harden their parent
+        // The settings and single-instance helpers harden their parent
         // directory. Refuse the overlapping layout until those stores are moved
         // rather than changing the application's directory permissions.
         let overlaps = application_dir.as_ref().ok().and_then(|dir| std::fs::canonicalize(dir).ok())
             .zip(std::fs::canonicalize(&config_root).ok()).is_some_and(|(app, config)| app == config);
-        let mut service = Self::construct(config_root, local_fs, Arc::new(NativeSecretVault::new()), true)
+        let mut service = Self::construct(config_root, local_fs, true)
             .with_application_container(application_dir);
         if overlaps {
             let error = "Configuration directory must not be the application directory until remaining settings are moved into the application container.".to_string();
@@ -394,12 +375,13 @@ impl CommanderService {
         service
     }
 
-    pub(crate) fn construct(config_root: PathBuf, local_fs: Arc<dyn LocalFs>, secret_vault: Arc<dyn SecretVault>, preserve_config_directory: bool) -> Self {
+    pub(crate) fn construct(config_root: PathBuf, local_fs: Arc<dyn LocalFs>, preserve_config_directory: bool) -> Self {
         let config_lock = if preserve_config_directory {
             sshboss_platform::ConfigDirectoryLock::try_acquire_preserving_directory(&config_root)
         } else {
             sshboss_platform::ConfigDirectoryLock::try_acquire(&config_root)
         }.map_err(|error| format!("Cannot open configuration: {error}"));
+        let secret_vault = Arc::new(sshboss_platform::password_vault::PasswordSecretVault::new());
         // A pending or unreadable journal means the files may be mixed. Do
         // not load preferences or modify temporary-key state before recovery.
         let recovery_needed = !matches!(sshboss_engine::backup::restore_recovery_required(&config_root), Ok(false));
@@ -407,7 +389,7 @@ impl CommanderService {
         let preferences = if safe_to_read {
             let _ = sshboss_platform::create_private_dir(&config_root.join("shell-manifests"));
             cleanup_stale_temporary_keys(&config_root);
-            if preserve_config_directory { UserPreferences::default() } else { PreferencesStore::load(&config_root).unwrap_or_default() }
+            if preserve_config_directory { UserPreferences::default() } else { PreferencesStore::load(&config_root, secret_vault.as_ref()).unwrap_or_default() }
         } else {
             UserPreferences::default()
         };
@@ -423,8 +405,7 @@ impl CommanderService {
         queue.set_xml_log_path(initial_xml);
         Self {
             local_fs,
-            secret_vault: Arc::new(sshboss_platform::password_vault::PasswordSecretVault::new()),
-            legacy_secret_vault: secret_vault,
+            secret_vault,
             state: Arc::new(Mutex::new(InnerState {
                 config_root,
                 current_local_dir: None,
@@ -475,7 +456,7 @@ impl CommanderService {
 
     /// Use the application container for secrets. The directory is not created
     /// or permission-modified here; failures are surfaced rather than falling
-    /// back to the legacy vault.
+    /// back to the file vault.
     pub fn with_application_container(mut self, application_dir: Result<PathBuf, String>) -> Self {
         let root = self.config_root();
         let result = application_dir.and_then(|directory| {
@@ -808,7 +789,7 @@ impl CommanderService {
         if !recovery_needed {
             let _ = sshboss_platform::create_private_dir(&config_root.join("shell-manifests"));
             cleanup_stale_temporary_keys(&config_root);
-            let preferences = if self.preserve_config_directory { UserPreferences::default() } else { PreferencesStore::load(&config_root).unwrap_or_default() };
+            let preferences = if self.preserve_config_directory { UserPreferences::default() } else { PreferencesStore::load(&config_root, self.secret_vault.as_ref()).unwrap_or_default() };
             let initial_xml = Self::resolve_xml_log_path(&config_root, &preferences)
                 .ok()
                 .flatten();
@@ -844,9 +825,9 @@ impl CommanderService {
         Ok(guard)
     }
 
-    // Unlock may recover a journal and migrate stores, so it must be just as
+    // Unlock may recover a journal, so it must be just as
     // exclusive as restore. In particular, no request may observe an unlocked
-    // vault between recovery, migration and reloading in-memory preferences.
+    // vault between recovery and reloading in-memory preferences.
     pub(crate) fn is_cli_backup_import_command(line: &str) -> bool {
         let Ok(tokens) = sshboss_engine::script_params::tokenize_script_line(line.trim()) else {
             return false;
@@ -871,7 +852,7 @@ impl CommanderService {
             return false;
         }
         match req.path.split('?').next() {
-            Some("/api/backup/import" | "/api/backup/export" | "/api/backup/portable-export" | "/api/backup/review" | "/api/backup/commit" | "/api/vault/export" | "/api/vault/scan" | "/api/vault/import" | "/api/vault/unlock" | "/api/vault/lock" | "/api/vault/change-password" | "/api/vault/stages/inspect" | "/api/vault/stages/remove" | "/api/vault/retry-lock" | "/api/tabs/close" | "/api/editor/external/close" | "/api/cleanup") => true,
+            Some("/api/backup/portable-export" | "/api/backup/review" | "/api/backup/commit" | "/api/vault/unlock" | "/api/vault/lock" | "/api/vault/change-password" | "/api/vault/stages/inspect" | "/api/vault/stages/remove" | "/api/vault/retry-lock" | "/api/tabs/close" | "/api/editor/external/close" | "/api/cleanup") => true,
             Some("/api/command/exec") => req
                 .body
                 .get("command")

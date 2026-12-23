@@ -379,12 +379,6 @@ fn atomic_private_write_and_local_fs_operations_round_trip() {
     let excl_err = write_exclusive_private_file(&target, b"clobber").unwrap_err();
     std::assert_matches!(excl_err, PlatformError::AlreadyExists(_));
 
-    // SecretVault round-trip
-    let vault = NativeSecretVault::new();
-    let k1 = vault.load_or_create_master_key(&dir).expect("create master key");
-    let k2 = vault.load_master_key(&dir).expect("load master key").unwrap();
-    assert_eq!(*k1, *k2);
-
     fs.remove_dir_all(&dir.to_string_lossy()).unwrap();
 }
 

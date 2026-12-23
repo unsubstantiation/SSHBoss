@@ -3,9 +3,10 @@
 
 use std::path::Path;
 
+use sshboss_platform::SecretVault;
+
 use base64::engine::general_purpose::{STANDARD as BASE64, STANDARD_NO_PAD as BASE64_NO_PAD};
 use base64::Engine as _;
-use sshboss_platform::write_private_file_atomic;
 
 const MAX_KNOWN_HOSTS_BYTES: usize = 2 * 1024 * 1024;
 const KNOWN_SSH_KEY_TYPES: &[&str] = &[
@@ -123,17 +124,8 @@ impl HostKeyCache {
         Self { entries }
     }
 
-    pub fn load_from_path(path: &Path) -> Result<Self, String> {
-        match std::fs::read_to_string(path) {
-            Ok(text) if text.starts_with("SSHBOSS-PROTECTED-FILE-1\n") => Err("Unlock the local vault to read host keys".into()),
-            Ok(text) => Ok(Self::parse(&text)),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::new()),
-            Err(err) => Err(format!("Cannot read {}: {err}", path.display())),
-        }
-    }
-
-    pub fn load_protected(path: &Path, vault: &dyn sshboss_platform::SecretVault) -> Result<Self, String> {
-        let Some(bytes) = crate::protected_file::read(path, "ssh-host-keys", vault)? else { return Ok(Self::new()); };
+    pub fn load(config_dir: &Path, vault: &dyn SecretVault) -> Result<Self, String> {
+        let Some(bytes) = crate::protected_file::read_store(config_dir, "ssh-host-keys", vault)? else { return Ok(Self::new()); };
         let text = std::str::from_utf8(&bytes).map_err(|e| format!("Invalid host-key cache: {e}"))?;
         Self::validate(text)?;
         Ok(Self::parse(text))
@@ -149,9 +141,9 @@ impl HostKeyCache {
         Ok(())
     }
 
-    pub fn save_protected(&self, path: &Path, vault: &dyn sshboss_platform::SecretVault) -> Result<(), String> {
+    pub fn save(&self, config_dir: &Path, vault: &dyn SecretVault) -> Result<(), String> {
         let text = zeroize::Zeroizing::new(self.serialize());
-        crate::protected_file::write(path, "ssh-host-keys", vault, text.as_bytes())
+        crate::protected_file::write_store(config_dir, "ssh-host-keys", vault, text.as_bytes())
     }
 
     pub fn lookup(&self, host: &str, port: u16, key_type: &str) -> Option<&str> {
@@ -269,10 +261,6 @@ impl HostKeyCache {
             out.push('\n');
         }
         out
-    }
-
-    pub fn save_to_path(&self, path: &Path) -> Result<(), String> {
-        write_private_file_atomic(path, self.serialize().as_bytes()).map_err(|e| e.to_string())
     }
 }
 

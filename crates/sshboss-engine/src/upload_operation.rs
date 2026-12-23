@@ -170,7 +170,6 @@ impl UploadOperation {
 
     pub fn open(root: &Path, identity: &str, vault: Arc<dyn SecretVault>) -> Result<Self, String> {
         let (path, lock) = lease(root, identity)?;
-        if !vault.protects_session_store() { return Err("Upload operation requires an authenticated vault.".into()); }
         let input = sshboss_platform::open_private_file_no_follow(&path).map_err(|e| e.to_string())?;
         let mut sealed = Vec::new();
         input.take(MAX_RECORD_BYTES + 1).read_to_end(&mut sealed).map_err(|e| e.to_string())?;
@@ -317,13 +316,13 @@ impl UploadOperation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sshboss_platform::{password_vault::PasswordSecretVault, NativeSecretVault};
+    use sshboss_platform::{password_vault::PasswordSecretVault};
 
     fn fixture() -> (tempfile::TempDir, Arc<dyn SecretVault>, String) {
         let root = tempfile::tempdir().unwrap();
         sshboss_platform::create_private_dir(root.path()).unwrap();
         let vault = PasswordSecretVault::new();
-        vault.unlock_or_setup(root.path(), "operation fixture password", &NativeSecretVault::new()).unwrap();
+        vault.unlock_or_setup(root.path(), "operation fixture password").unwrap();
         (root, Arc::new(vault), sha256_hex(b"canonical fixture operation"))
     }
     fn capture() -> UploadSnapshot {
@@ -489,7 +488,7 @@ mod tests {
             let root = PathBuf::from(root);
             let mode = std::env::var("SSHBOSS_UPLOAD_OPERATION_CHILD_MODE").unwrap();
             let vault = PasswordSecretVault::new();
-            vault.unlock_or_setup(&root, "operation fixture password", &NativeSecretVault::new()).unwrap();
+            vault.unlock_or_setup(&root, "operation fixture password").unwrap();
             let id = sha256_hex(b"canonical fixture operation");
             let mut operation = UploadOperation::open(&root, &id, Arc::new(vault)).unwrap();
             match mode.as_str() {

@@ -611,8 +611,8 @@ mod tests {
         let vault = Arc::new(ContainerSessionVault::new(dir.path(), file.unlock("test password").ok().unwrap()).unwrap());
         let mut cache = super::HostKeyCache::new();
         cache.upsert("example.test", 22, "ssh-ed25519", "SHA256:cached").unwrap();
-        cache.save_protected(&dir.path().join("sshhostkeys"), vault.as_ref()).unwrap();
-        let callback = super::make_ssh_host_key_callback(false, String::new(), dir.path().to_path_buf(), false, "en".into(), Some(vault.clone()));
+        cache.save(dir.path(), vault.as_ref()).unwrap();
+        let callback = super::make_ssh_host_key_callback(false, String::new(), dir.path().to_path_buf(), false, "en".into(), vault.clone());
         let mut observed = sshboss_proto::ssh::ObservedServerHostKey { role: "destination".into(), host: "example.test".into(), port: 22, key_type: "ssh-ed25519".into(), sha256_fingerprint: "SHA256:cached".into(), md5_fingerprint: String::new(), pubkey_base64: String::new() };
         assert!(callback(&observed).is_ok());
         observed.sha256_fingerprint = "SHA256:changed".into();
@@ -971,7 +971,7 @@ mod tests {
         std::fs::write(other_dir.join("ca.pem"), &other.ca_cert_pem).unwrap();
         let config_dir = root.path().join("config");
         std::fs::create_dir(&config_dir).unwrap();
-        let vault: Arc<dyn sshboss_platform::SecretVault> = Arc::new(DefaultOsVault);
+        let vault: Arc<dyn sshboss_platform::SecretVault> = Arc::new(sshboss_test_support::UnlockedVault);
 
         async fn open(
             raw: Option<&str>,

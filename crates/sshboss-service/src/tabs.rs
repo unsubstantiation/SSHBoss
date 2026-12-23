@@ -816,8 +816,8 @@ pub fn parse_gui_session_spec(
             spec.raw_fields.insert("proxy_password".into(), password.clone());
         }
     }
-    // The site form uses descriptive values, whereas the engine stores the
-    // legacy-compatible numeric mode. Never let an unknown value silently
+    // The site form uses descriptive values, whereas the engine stores a
+    // numeric mode. Never let an unknown value silently
     // downgrade an FTP connection to plaintext.
     if let Some(mode) = session.get("ftps").and_then(Value::as_str) {
         match mode.trim().to_ascii_lowercase().as_str() {
@@ -1473,7 +1473,7 @@ mod tests {
     #[test]
     fn alternate_host_settings_round_trip_and_never_reuse_primary_host_key() {
         let dir = tempfile::tempdir().unwrap();
-        let vault = sshboss_platform::NativeSecretVault::new();
+        let vault = sshboss_test_support::UnlockedVault;
         let (mut spec, _) = parse_gui_session_spec(&json!({
             "protocol": "sftp", "host": "primary.example", "port": 22, "username": "user",
             "hostkey": "ssh-ed25519 SHA256:primary", "alt_hostname": "backup.example", "alt_port": 2222, "alt_fallback": true,
@@ -1517,7 +1517,7 @@ mod tests {
     #[test]
     fn gui_ftps_and_tls_fields_are_translated_and_fail_closed() {
         let dir = test_config_dir("tls-options");
-        let vault = sshboss_platform::NativeSecretVault::new();
+        let vault = sshboss_test_support::UnlockedVault;
         let session = json!({"protocol":"ftp", "host":"example.test", "ftps":"explicit",
             "min_tls_version":"1.2", "max_tls_version":"1.3", "tls_certificate_file":"client.pem",
             "ca_certificate_file":"ca.pem", "pinned_pubkey":"sha256//pin"});
@@ -1536,7 +1536,7 @@ mod tests {
     #[test]
     fn gui_s3_ftp_and_tls_extended_fields_round_trip_and_validate() {
         let dir = test_config_dir("s3-ftp-tls-extended");
-        let vault = sshboss_platform::NativeSecretVault::new();
+        let vault = sshboss_test_support::UnlockedVault;
         let s3_session = json!({
             "protocol": "s3",
             "host": "s3.example.test",
@@ -1598,7 +1598,7 @@ mod tests {
     #[test]
     fn missing_saved_site_does_not_connect_with_stale_settings() {
         let dir = test_config_dir("missing-site");
-        let vault = sshboss_platform::NativeSecretVault::new();
+        let vault = sshboss_test_support::UnlockedVault;
         assert!(parse_gui_session_spec(&json!({"host":"old.example"}), Some("deleted"), &dir, &vault).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1606,7 +1606,7 @@ mod tests {
     #[test]
     fn unsupported_protocol_is_rejected() {
         let dir = test_config_dir("unsupported-protocol");
-        let vault = sshboss_platform::NativeSecretVault::new();
+        let vault = sshboss_test_support::UnlockedVault;
         let session = json!({"protocol": "unsupported", "host": "host.example"});
         assert!(parse_gui_session_spec(&session, None, &dir, &vault).is_err());
         let _ = std::fs::remove_dir_all(dir);
@@ -1615,7 +1615,7 @@ mod tests {
     #[test]
     fn gui_sudo_opt_in_round_trips_without_exposing_password() {
         let dir = test_config_dir("sudo-option");
-        let vault = sshboss_platform::NativeSecretVault::new();
+        let vault = sshboss_test_support::UnlockedVault;
         let session = json!({"protocol": "sftp", "host": "host.example", "username": "alice",
             "password": "secret", "sudo_password_auto": true});
         let (spec, clean) = parse_gui_session_spec(&session, None, &dir, &vault).unwrap();
@@ -1641,7 +1641,7 @@ mod tests {
         // Kerberos section is decorative. Try-only settings validate on every
         // build, so this asserts on all hosts.
         let dir = test_config_dir("keep");
-        let vault = sshboss_platform::NativeSecretVault::new();
+        let vault = sshboss_test_support::UnlockedVault;
         let session = json!({
             "protocol": "sftp",
             "host": "kerberos.example",
@@ -1674,7 +1674,7 @@ mod tests {
     #[test]
     fn gui_jump_chain_persists_and_requires_explicit_hostkey_pins() {
         let dir = test_config_dir("jump-chain");
-        let vault = sshboss_platform::NativeSecretVault::new();
+        let vault = sshboss_test_support::UnlockedVault;
         let hops = r#"[{"host":"first.example","port":22,"username":"alice","hostkey":"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}]"#;
         let mut session = json!({"protocol":"sftp", "host":"target.example", "tunnel":true,
             "tunnel_host":"last.example", "tunnel_prior_hops":hops});
@@ -1692,7 +1692,7 @@ mod tests {
     #[test]
     fn jump_host_kerberos_is_independent_and_validated_for_all_protocols() {
         let dir = test_config_dir("jump-gssapi");
-        let vault = sshboss_platform::NativeSecretVault::new();
+        let vault = sshboss_test_support::UnlockedVault;
         for protocol in ["sftp", "s3"] {
             let mut session = json!({
                 "protocol": protocol, "host": "target.example",
@@ -1734,7 +1734,7 @@ mod tests {
             ("logical_host", json!("kerberos.example")),
         ] {
             let dir = test_config_dir("refuse");
-            let vault = sshboss_platform::NativeSecretVault::new();
+            let vault = sshboss_test_support::UnlockedVault;
             let mut session = json!({
                 "protocol": "sftp",
                 "host": "kerberos.example",
@@ -1758,7 +1758,7 @@ mod tests {
         }
         // Key exchange is refused on every build, with or without Kerberos.
         let dir = test_config_dir("kex");
-        let vault = sshboss_platform::NativeSecretVault::new();
+        let vault = sshboss_test_support::UnlockedVault;
         let session = json!({
             "protocol": "sftp",
             "host": "kerberos.example",
@@ -1779,7 +1779,7 @@ mod tests {
     #[test]
     fn gui_s3_advanced_options_and_preset_round_trip() {
         let dir = test_config_dir("s3-options");
-        let vault = sshboss_platform::NativeSecretVault::new();
+        let vault = sshboss_test_support::UnlockedVault;
         let session = json!({
             "protocol": "s3",
             "host": "s3.amazonaws.com",
@@ -1833,7 +1833,7 @@ mod tests {
     #[test]
     fn gui_desktop_options_and_metadata_round_trip() {
         let dir = test_config_dir("desktop-options");
-        let vault = sshboss_platform::NativeSecretVault::new();
+        let vault = sshboss_test_support::UnlockedVault;
         let session = json!({
             "protocol": "rdp",
             "host": "winbox.example.test",

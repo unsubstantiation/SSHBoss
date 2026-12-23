@@ -173,13 +173,6 @@ impl CommanderService {
             // and signing out succeeds. The page offers the entry on every
             // host, and an unrouted answer there was a 404 the person saw as a
             // broken menu item.
-            ("GET", "/api/login") => ApiReply { status: 200, payload: json!({
-                "success": true, "logged_in": false, "accounts_enabled": false, "username": "", "csrf_token": "",
-            }) },
-            ("POST", "/api/login") => ApiReply { status: 400, payload: json!({
-                "success": false, "accounts_enabled": false, "error": "Accounts not enabled",
-            }) },
-            ("POST", "/api/logout") => ApiReply { status: 200, payload: json!({ "success": true, "accounts_enabled": false }) },
             ("GET", "/api/presets") => self.handle_presets_get(&query),
             ("POST", "/api/presets/save") => self.handle_presets_save(req.body),
             ("POST", "/api/presets/delete") => self.handle_presets_delete(req.body),
@@ -216,16 +209,10 @@ impl CommanderService {
             ("GET", "/api/monitor/hosts") => self.monitor_hosts(),
             ("GET", "/api/monitor/settings") => self.monitor_settings_get(),
             ("POST", "/api/monitor/settings") => self.monitor_settings_post(req.body),
-            ("POST", "/api/vault/scan") => self.handle_portable_backup_review(req.body),
-            ("POST", "/api/vault/inspect-backup") => self.handle_inspect_key_session_backup(req.body),
             ("POST", "/api/vault/summarize-sessions") => self.handle_summarize_vault_sessions(req.body),
-            ("POST", "/api/vault/export") => self.handle_portable_key_session_export(req.body),
-            ("POST", "/api/vault/import") => self.handle_portable_backup_commit(req.body),
             ("POST", "/api/backup/portable-export") => self.handle_portable_backup_export(req.body),
             ("POST", "/api/backup/review") => self.handle_portable_backup_review(req.body),
             ("POST", "/api/backup/commit") => self.handle_portable_backup_commit(req.body),
-            ("POST", "/api/backup/export") => self.handle_portable_backup_export(req.body),
-            ("POST", "/api/backup/import") => self.handle_portable_backup_commit(req.body),
             ("POST", "/api/sessions/save") => self.handle_save_session(req.body),
             ("POST", "/api/sessions/copy") => self.handle_copy_session(req.body),
             ("POST", "/api/sessions/rename") => self.handle_rename_session(req.body),

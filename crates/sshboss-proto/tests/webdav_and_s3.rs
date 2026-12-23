@@ -2057,22 +2057,6 @@ async fn s3_multipart_resumes_from_its_sidecar_and_refuses_a_hidden_completion_f
     .unwrap();
     assert_eq!(reassembled, payload);
 
-    // An older, hashless checkpoint must reupload its part after restart.
-    state.lock().await.fail_part_2_once.store(true, Ordering::SeqCst);
-    let target = "/alpha-bucket/releases/hashless.bin";
-    let before = state.lock().await.part_1_uploads.load(Ordering::SeqCst);
-    assert!(upload_bytes(&resumed, target, &payload, TransferRequest::default()).await.is_err());
-    let mut sidecar: serde_json::Value = serde_json::from_slice(&std::fs::read(&sidecar_path).unwrap()).unwrap();
-    for checkpoint in sidecar.as_object_mut().unwrap().values_mut() {
-        checkpoint.as_object_mut().unwrap().remove("completed_part_sha256");
-    }
-    std::fs::write(&sidecar_path, serde_json::to_vec(&sidecar).unwrap()).unwrap();
-    let legacy = connect_with(MultipartResumeStore::with_sidecar_file(sidecar_path.clone()), "AKIAIOSFODNN7EXAMPLE").await.unwrap();
-    upload_bytes(&legacy, target, &payload, TransferRequest::default()).await.unwrap();
-    assert_eq!(state.lock().await.part_1_uploads.load(Ordering::SeqCst), before + 2,
-        "hashless parts must not be silently reused");
-    assert_eq!(download_bytes(&legacy, target, TransferRequest::default()).await.unwrap(), payload);
-
     // A failure the server reports inside a successful status still fails.
     state.lock().await.complete_reports_error.store(true, Ordering::SeqCst);
     let hidden = upload_bytes(

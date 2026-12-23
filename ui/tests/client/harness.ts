@@ -480,12 +480,6 @@ function commanderLogicBody(path: string, options?: StubRequest) {
 function vaultBackupBody(path: string, options?: StubRequest) {
   let request: JsonBody = {};
   try { request = JSON.parse((options && options.body) || '{}'); } catch (error) {}
-  if (path === '/api/vault/inspect-backup') {
-    const raw = Buffer.from(String(request.data_base64 || ''), 'base64');
-    const magic = Buffer.from('sshboss-', 'ascii');
-    const encrypted = raw.length >= magic.length && raw.subarray(0, magic.length).equals(magic);
-    return { success: true, encrypted };
-  }
   if (path === '/api/vault/summarize-sessions') {
     const sessions = (request.sessions || []).map((site: JsonBody) => Object.assign({}, site, {
       subline: mockSiteSubline(site),
@@ -517,35 +511,6 @@ function vaultBackupBody(path: string, options?: StubRequest) {
     ] }] };
   }
   if (path === '/api/backup/commit') return { success: true };
-  if (path === '/api/backup/import') return { success: true };
-  if (path === '/api/vault/export') {
-    const filename = 'keys-26-11-15-00.sshboss';
-    const out: JsonBody = { success: true,
-      filename: filename,
-      data_base64: 'W10=',
-      entry_count: (request.sessions || []).length };
-    if (request.save_dir) out.saved_path = request.save_dir.replace(/\/+$/, '') + '/' + filename;
-    return out;
-  }
-  if (path === '/api/vault/scan') {
-    if (mockState.keyOnlyScan) return { success: true, encrypted: true, fingerprint: 'b'.repeat(64), destination_revision: 'c'.repeat(64), ignored_entries: 0, entry_count: 0, vault_key_count: 1, entries: [] };
-    return { success: true, encrypted: true, fingerprint: 'b'.repeat(64), destination_revision: 'c'.repeat(64), ignored_entries: 1,
-      entry_count: 2,
-      entries: [
-        { name: 'GUI/test', protocol: 'sftp', host: '127.0.0.1', port: 2222,
-          username: 'user', subline: 'sftp://user@127.0.0.1:2222',
-          has_password: true, has_key_passphrase: true,
-          has_ssh_key: false, exists_in_store: true },
-        { name: 'backup/restored', protocol: 'webdavs', host: 'dav.example.test', port: 443,
-          username: 'build', subline: 'webdavs://build@dav.example.test:443',
-          has_password: false, has_key_passphrase: false,
-          has_ssh_key: true, exists_in_store: false }
-      ] };
-  }
-  if (path === '/api/vault/import') {
-    return { success: true, imported: (request.sessions || []).length,
-      skipped_existing: 0, ignored_entries: 1 };
-  }
   return undefined;
 }
 

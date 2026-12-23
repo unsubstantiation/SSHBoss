@@ -1541,16 +1541,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "filetime"
-version = "0.2.30"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e1255e7a9f1902190d4c10a75f2f7f495d3d3ce13e9ba26e6c48683a0f4dbed7"
-dependencies = [
- "cfg-if",
- "libc",
-]
-
-[[package]]
 name = "find-msvc-tools"
 version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5436,14 +5426,10 @@ dependencies = [
 name = "sshboss-engine"
 version = "2026.11.15"
 dependencies = [
- "aes-gcm",
- "argon2",
  "async-trait",
  "axum",
  "base64 0.23.1",
- "data-encoding",
  "encoding_rs",
- "filetime",
  "futures-util",
  "rand 0.10.5",
  "regex",
@@ -5458,7 +5444,6 @@ dependencies = [
  "sshboss-test-support",
  "sshboss-types",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
  "zeroize",
@@ -5499,7 +5484,6 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "bytes",
- "ed25519-dalek",
  "flate2",
  "futures-core",
  "http",
@@ -5509,13 +5493,11 @@ dependencies = [
  "ironrdp-session",
  "ironrdp-tokio",
  "md-5 0.11.0",
- "p256",
  "rand 0.10.5",
  "reqwest",
  "roxmltree",
  "russh",
  "rustls",
- "rustls-pki-types",
  "serde",
  "serde_json",
  "sha2",
@@ -5544,7 +5526,6 @@ dependencies = [
  "serde_json",
  "sshboss-crypto",
  "sshboss-engine",
- "sshboss-i18n",
  "sshboss-platform",
  "sshboss-proto",
  "sshboss-terminal",
@@ -5593,8 +5574,6 @@ dependencies = [
  "roxmltree",
  "russh",
  "rustls",
- "rustls-pki-types",
- "serde",
  "serde_json",
  "sha1 0.11.0",
  "sha2",
@@ -5605,6 +5584,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "url",
+ "zeroize",
 ]
 
 [[package]]

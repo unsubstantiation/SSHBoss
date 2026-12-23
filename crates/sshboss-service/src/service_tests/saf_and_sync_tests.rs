@@ -1056,7 +1056,7 @@ async fn sync_does_not_delete_targets_changed_since_planning() {
 }
 
 #[tokio::test]
-async fn corrupt_legacy_monitor_settings_cannot_be_silently_replaced() {
+async fn corrupt_monitor_settings_cannot_be_silently_replaced() {
     let config = tempfile::tempdir().unwrap();
     let svc = CommanderService::new(config.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);

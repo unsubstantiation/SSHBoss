@@ -4,8 +4,6 @@ use std::path::Path;
 use sshboss_engine::session_store::StoredSite;
 use serde::{Deserialize, Serialize};
 use sshboss_platform::SecretVault;
-const HEADER: &[u8] = b"SSHBOSS-RECONNECT-VAULT-1\n";
-const CONTEXT: &[u8] = b"SSHBoss reconnect state v1\n";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Identity {
@@ -58,63 +56,17 @@ pub fn interval(site: &StoredSite) -> u64 {
 }
 
 pub type Intentions = BTreeMap<String, Identity>;
+
 pub fn load(root: &Path, vault: &dyn SecretVault) -> Result<Intentions, String> {
-    let path = root.join("auto-reconnect.json");
-    match vault.read_protected_file(&path, "auto-reconnect").map_err(|e| e.to_string())? {
-        sshboss_platform::ProtectedFileRead::Unhandled => {},
-        sshboss_platform::ProtectedFileRead::Missing => return Ok(BTreeMap::new()),
-        sshboss_platform::ProtectedFileRead::Plaintext(bytes) => {
-            return serde_json::from_slice(&bytes).map_err(|e| format!("Cannot read auto-reconnect state: {e}"));
-        }
-    }
-    match std::fs::read(path) {
-        Ok(bytes) => {
-            if let Some(encrypted) = bytes.strip_prefix(HEADER) {
-                let plain = vault.open_session_store(encrypted).map_err(|e| e.to_string())?;
-                let json = plain.strip_prefix(CONTEXT).ok_or_else(|| "Invalid reconnect state context".to_string())?;
-                serde_json::from_slice(json).map_err(|e| format!("Cannot read auto-reconnect state: {e}"))
-            } else {
-                if vault.protects_session_store() && vault.load_master_key(root).map_err(|e| e.to_string())?.is_none() {
-                    return Err("Unlock the local vault to read reconnect state".into());
-                }
-                serde_json::from_slice(&bytes).map_err(|e| format!("Cannot read auto-reconnect state: {e}"))
-            }
-        },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
-        Err(e) => Err(format!("Cannot read auto-reconnect state: {e}")),
+    match sshboss_engine::protected_file::read_store(root, "auto-reconnect", vault)? {
+        Some(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("Cannot read auto-reconnect state: {e}")),
+        None => Ok(Intentions::new()),
     }
 }
+
 pub fn save(root: &Path, vault: &dyn SecretVault, intentions: &Intentions) -> Result<(), String> {
     let bytes = zeroize::Zeroizing::new(serde_json::to_vec(intentions).map_err(|e| e.to_string())?);
-    let path = root.join("auto-reconnect.json");
-    if vault.write_protected_file(&path, "auto-reconnect", &bytes).map_err(|e| e.to_string())? { return Ok(()); }
-    let mut payload = zeroize::Zeroizing::new(CONTEXT.to_vec());
-    payload.extend_from_slice(&bytes);
-    let encrypted = vault.seal_session_store(&payload).map_err(|e| e.to_string())?;
-    let mut output = HEADER.to_vec();
-    output.extend_from_slice(&encrypted);
-    sshboss_platform::write_private_file_atomic(&root.join("auto-reconnect.json"), &output)
-        .map_err(|e| format!("Cannot save auto-reconnect state: {e}"))
-}
-pub fn protect_existing(root: &Path, vault: &dyn SecretVault) -> Result<(), String> {
-    let path = root.join("auto-reconnect.json");
-    match vault.read_protected_file(&path, "auto-reconnect").map_err(|e| e.to_string())? {
-        sshboss_platform::ProtectedFileRead::Unhandled => {},
-        sshboss_platform::ProtectedFileRead::Missing => return Ok(()),
-        sshboss_platform::ProtectedFileRead::Plaintext(bytes) => {
-            serde_json::from_slice::<Intentions>(&bytes).map_err(|e| format!("Cannot read auto-reconnect state: {e}"))?;
-            return Ok(());
-        }
-    }
-    match std::fs::read(&path) {
-        Ok(bytes) if !bytes.starts_with(HEADER) => {
-            let intentions = load(root, vault)?;
-            save(root, vault, &intentions)
-        },
-        Ok(_) => { load(root, vault)?; Ok(()) },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("Cannot read auto-reconnect state: {e}")),
-    }
+    sshboss_engine::protected_file::write_store(root, "auto-reconnect", vault, &bytes)
 }
 
 #[cfg(test)]
@@ -135,7 +87,6 @@ mod tests {
         let mut expected = Intentions::new();
         expected.insert("saved".into(), Identity::of(&site));
         save(dir.path(), &bridge, &expected).unwrap();
-        protect_existing(dir.path(), &bridge).unwrap();
         assert_eq!(load(dir.path(), &bridge).unwrap(), expected);
         assert!(!dir.path().join("auto-reconnect.json").exists());
         let disk = std::fs::read(&path).unwrap();
@@ -152,7 +103,6 @@ mod tests {
         // A corrupted record is not silently interpreted as an empty state.
         bridge.write_protected_file(&dir.path().join("auto-reconnect.json"), "auto-reconnect", b"not-json").unwrap();
         assert!(load(dir.path(), &bridge).is_err());
-        assert!(protect_existing(dir.path(), &bridge).is_err());
     }
 
     #[test]

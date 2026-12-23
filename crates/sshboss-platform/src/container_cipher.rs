@@ -139,17 +139,9 @@ mod tests {
     }
 
     #[test]
-    fn new_password_floor_does_not_block_legacy_unlock() {
+    fn a_password_below_the_floor_cannot_seal() {
         assert!(seal(b"secret", "1234567").is_err());
         assert!(seal(b"secret", "😀😀😀😀").is_err());
-        let mut header = [0u8; HEADER_LEN];
-        header[..MAGIC.len()].copy_from_slice(MAGIC);
-        let key = derive_key("123456", &header[MAGIC.len()..MAGIC.len() + SALT_LEN]).unwrap();
-        let cipher = Aes256Gcm::new_from_slice(&key[..]).unwrap();
-        let encrypted = cipher.encrypt((&header[HEADER_LEN - NONCE_LEN..]).try_into().unwrap(), Payload { msg: b"legacy", aad: &header }).unwrap();
-        let mut bytes = header.to_vec();
-        bytes.extend_from_slice(&encrypted);
-        assert_eq!(open(&bytes, "123456").unwrap().as_slice(), b"legacy");
     }
 
     #[test]

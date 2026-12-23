@@ -96,14 +96,14 @@ test('a cancelled in-flight review cannot resurrect stale choices', async () => 
   assert.equal(root.children.length, 0);
 });
 
-test('explorer command merges accept an explicit combined order', () => {
+test('custom command merges accept an explicit combined order', () => {
   const dom = new JSDOM('<div id="review"></div>');
   const root = pageDocument(dom).getElementById('review');
   const review = renderPortableBackupReview(root, [{
-    name: 'explorer_command_order', included: true, items: [{ name: 'order', kind: 'conflict' }],
+    name: 'custom_command_order', included: true, items: [{ name: 'order', kind: 'conflict' }],
     orders: [{ name: 'order', current: ['command:one'], incoming: ['command:two'] }],
   }], (s) => s);
-  root.querySelector('select[aria-label="Category action: explorer_command_order"]').value = 'order';
+  root.querySelector('select[aria-label="Category action: custom_command_order"]').value = 'order';
   root.querySelector('textarea').value = 'command:two\ncommand:one';
-  assert.deepEqual(review.choices().explorer_command_order, { action: 'set_order', items: ['command:two', 'command:one'] });
+  assert.deepEqual(review.choices().custom_command_order, { action: 'set_order', items: ['command:two', 'command:one'] });
 });

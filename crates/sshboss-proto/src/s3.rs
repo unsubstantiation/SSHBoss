@@ -66,13 +66,10 @@ pub struct MultipartCheckpoint {
     pub part_size: u64,
     /// `part_number (1..=10000) -> ETag`
     pub completed_parts: BTreeMap<u32, String>,
-    /// SHA-256 of the source bytes for each confirmed part. Older sidecars
-    /// have no hashes and their parts must be sent again, not trusted.
-    #[serde(default)]
+    /// SHA-256 of the source bytes for each confirmed part.
     pub completed_part_sha256: BTreeMap<u32, String>,
     /// Persisted before completion. A lost response requires reconciliation,
     /// never automatic upload-ID adoption, abort, or a fresh overwrite.
-    #[serde(default)]
     pub completion_started: bool,
 }
 
@@ -2458,8 +2455,7 @@ impl RemoteSession for S3Session {
             ));
         }
 
-        // The old bucket/key-only namespace could mix checkpoints from
-        // different endpoints or accounts. Never adopt those legacy records.
+        // Checkpoints are named by endpoint and account as well as by object.
         // All container-backed stores in this process serialize attempts, not
         // just attempts from one connection. The container file lock excludes
         // another application process from opening the same vault.
@@ -2718,10 +2714,6 @@ mod cleanup_sampling_tests {
         first.persist_completion_intent("pending", &mut pending).await.unwrap();
         let persisted = first.get("pending").await.unwrap().unwrap();
         assert!(persisted.ensure_resumable().is_err());
-        let mut legacy = serde_json::to_value(&checkpoint).unwrap();
-        legacy.as_object_mut().unwrap().remove("completion_started");
-        let legacy: super::MultipartCheckpoint = serde_json::from_value(legacy).unwrap();
-        assert!(!legacy.completion_started);
         let barrier_path = root.path().join("barrier.json");
         let intent_bytes = serde_json::to_vec(&persisted).unwrap();
         let result = super::MultipartResumeStore::persist_sidecar_intent(&barrier_path, &intent_bytes, |parent| {

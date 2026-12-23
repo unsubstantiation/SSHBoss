@@ -110,8 +110,9 @@ pub(super) fn run_fixture_interruption_export(cdp: &mut CdpSession) -> Result<Va
     let exported = invoke_ok(
         cdp,
         "POST",
-        "/api/vault/export",
+        "/api/backup/portable-export",
         json!({
+            "selective": true,
             "password": "interruption backup password",
             "include_vault_keys": true,
         }),
@@ -131,7 +132,7 @@ pub(super) fn run_fixture_interruption_export(cdp: &mut CdpSession) -> Result<Va
     let full = invoke_ok(
         cdp,
         "POST",
-        "/api/backup/export",
+        "/api/backup/portable-export",
         json!({ "password": "interruption backup password" }),
     )?;
     let Some(full_b64) = full
@@ -167,7 +168,7 @@ pub(super) fn run_fixture_interruption_import(
     )?;
     // The host watcher force-stops the app after the durable journal appears.
     let reviewed = reviewed_restore_body(cdp, "interruption backup password", &bundle.backup_base64, true)?;
-    invoke_ok(cdp, "POST", "/api/vault/import", reviewed)?;
+    invoke_ok(cdp, "POST", "/api/backup/commit", reviewed)?;
     Err("Interruption fixture finished before force-stop".to_string())
 }
 
@@ -190,7 +191,7 @@ pub(super) fn run_fixture_full_interruption_import(
         json!({ "password": "android smoke vault password" }),
     )?;
     let reviewed = reviewed_restore_body(cdp, "interruption backup password", full_b64, false)?;
-    invoke_ok(cdp, "POST", "/api/backup/import", reviewed)?;
+    invoke_ok(cdp, "POST", "/api/backup/commit", reviewed)?;
     Err(
         "The full import committed before the harness paused the app, so no interruption was observed"
             .to_string(),
@@ -574,7 +575,7 @@ pub fn verifyAndroidFullBackupRestore(cdp: &mut CdpSession) -> Result<Value, Str
     let backup = invoke_ok(
         cdp,
         "POST",
-        "/api/backup/export",
+        "/api/backup/portable-export",
         json!({ "password": backup_password }),
     )?;
     let Some(data_b64) = backup
@@ -623,7 +624,6 @@ pub fn verifyAndroidFullBackupRestore(cdp: &mut CdpSession) -> Result<Value, Str
             json!({
                 "password": backup_password,
                 "data_base64": data_b64,
-                "confirm_replace": false,
             }),
             400u16,
             "Unconfirmed restore",
@@ -632,7 +632,6 @@ pub fn verifyAndroidFullBackupRestore(cdp: &mut CdpSession) -> Result<Value, Str
             json!({
                 "password": "incorrect backup password",
                 "data_base64": data_b64,
-                "confirm_replace": true,
             }),
             400u16,
             "Wrong backup password",
@@ -641,13 +640,12 @@ pub fn verifyAndroidFullBackupRestore(cdp: &mut CdpSession) -> Result<Value, Str
             json!({
                 "password": backup_password,
                 "data_base64": tampered_b64,
-                "confirm_replace": true,
             }),
             400u16,
             "Corrupted backup",
         ),
     ] {
-        let err = invoke_err(cdp, "POST", "/api/backup/import", body)?;
+        let err = invoke_err(cdp, "POST", "/api/backup/commit", body)?;
         if err.status != Some(expected_status) {
             return Err(format!(
                 "{label} returned unexpected status: {:?}",
@@ -674,7 +672,7 @@ pub fn verifyAndroidFullBackupRestore(cdp: &mut CdpSession) -> Result<Value, Str
         return Err("Cannot connect for active-session restore guard".to_string());
     }
     let good = reviewed_restore_body(cdp, backup_password, data_b64, false)?;
-    let active_err = invoke_err(cdp, "POST", "/api/backup/import", good.clone())?;
+    let active_err = invoke_err(cdp, "POST", "/api/backup/commit", good.clone())?;
     if active_err.status != Some(409) {
         return Err(format!(
             "Restore with an active remote session returned unexpected status: {:?}",
@@ -692,7 +690,7 @@ pub fn verifyAndroidFullBackupRestore(cdp: &mut CdpSession) -> Result<Value, Str
     )?;
 
     let good = reviewed_restore_body(cdp, backup_password, data_b64, false)?;
-    let restored = invoke_ok(cdp, "POST", "/api/backup/import", good)?;
+    let restored = invoke_ok(cdp, "POST", "/api/backup/commit", good)?;
     if restored.get("success").and_then(Value::as_bool) != Some(true)
         || sorted_session_names(cdp)? != vec!["android-smoke-vault-site".to_string()]
     {
@@ -772,10 +770,10 @@ pub fn verifyAndroidKeySessionRoundTrip(cdp: &mut CdpSession) -> Result<Value, S
     let exported = invoke_ok(
         cdp,
         "POST",
-        "/api/vault/export",
+        "/api/backup/portable-export",
         json!({
+            "selective": true,
             "password": "android roundtrip export password",
-            "plain_text": false,
             "sessions": ["roundtrip-alpha", "roundtrip-beta"],
             "include_vault_keys": false,
             "save_dir": "",
@@ -807,7 +805,7 @@ pub fn verifyAndroidKeySessionRoundTrip(cdp: &mut CdpSession) -> Result<Value, S
     let wrong_pw = invoke_err(
         cdp,
         "POST",
-        "/api/vault/import",
+        "/api/backup/commit",
         json!({
             "password": "not the export password",
             "data_base64": data_b64,
@@ -837,7 +835,7 @@ pub fn verifyAndroidKeySessionRoundTrip(cdp: &mut CdpSession) -> Result<Value, S
         return Err("Cannot connect for the active-session import guard".to_string());
     }
     let reviewed = reviewed_restore_body(cdp, "android roundtrip export password", data_b64, true)?;
-    let active_refusal = invoke_err(cdp, "POST", "/api/vault/import", reviewed)?;
+    let active_refusal = invoke_err(cdp, "POST", "/api/backup/commit", reviewed)?;
     if active_refusal.status != Some(409) {
         return Err("Key/session import ran while a remote session was connected".to_string());
     }
@@ -862,7 +860,7 @@ pub fn verifyAndroidKeySessionRoundTrip(cdp: &mut CdpSession) -> Result<Value, S
     }
 
     let reviewed = reviewed_restore_body(cdp, "android roundtrip export password", data_b64, true)?;
-    let restored = invoke_ok(cdp, "POST", "/api/vault/import", reviewed)?;
+    let restored = invoke_ok(cdp, "POST", "/api/backup/commit", reviewed)?;
     if restored.get("success").and_then(Value::as_bool) != Some(true) {
         return Err(format!(
             "Key/session import did not restore both sites: {restored}"
@@ -1001,7 +999,7 @@ pub fn verifyAndroidBackupAcrossVaults(
         let exported = invoke_ok(
             cdp,
             "POST",
-            "/api/backup/export",
+            "/api/backup/portable-export",
             json!({ "password": "portable android backup password" }),
         )?;
         let exp_b64 = exported
@@ -1017,8 +1015,8 @@ pub fn verifyAndroidBackupAcrossVaults(
         let selective = invoke_ok(
             cdp,
             "POST",
-            "/api/vault/export",
-            json!({ "password": "portable interchange password" }),
+            "/api/backup/portable-export",
+            json!({ "selective": true, "password": "portable interchange password" }),
         )?;
         let sel_b64 = selective
             .get("data_base64")
@@ -1048,7 +1046,7 @@ pub fn verifyAndroidBackupAcrossVaults(
 
     if phase == "portable-import" {
         let reviewed = reviewed_restore_body(cdp, "portable android backup password", &portable.backup_base64, false)?;
-        let restored = invoke_ok(cdp, "POST", "/api/backup/import", reviewed)?;
+        let restored = invoke_ok(cdp, "POST", "/api/backup/commit", reviewed)?;
         if restored.get("success").and_then(Value::as_bool) != Some(true) {
             return Err("Portable backup restore failed".to_string());
         }
@@ -1073,7 +1071,7 @@ pub fn verifyAndroidBackupAcrossVaults(
                 "replace": true,
             }),
         ] {
-            let err = invoke_err(cdp, "POST", "/api/vault/import", bad_body)?;
+            let err = invoke_err(cdp, "POST", "/api/backup/commit", bad_body)?;
             if err.status.is_none_or(|s| s < 400) {
                 return Err("Invalid selective import was accepted".to_string());
             }
@@ -1083,7 +1081,7 @@ pub fn verifyAndroidBackupAcrossVaults(
             }
         }
         let reviewed = reviewed_restore_body(cdp, "portable interchange password", sel_b64, true)?;
-        let merged = invoke_ok(cdp, "POST", "/api/vault/import", reviewed)?;
+        let merged = invoke_ok(cdp, "POST", "/api/backup/commit", reviewed)?;
         if merged.get("success").and_then(Value::as_bool) != Some(true) {
             return Err("Selective import failed".to_string());
         }

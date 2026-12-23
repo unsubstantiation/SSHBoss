@@ -6,12 +6,12 @@ pub mod byte_size;
 pub mod backup_comparison;
 pub mod config_stores;
 pub mod container_credentials;
+pub mod custom_commands;
 pub mod editor;
 pub mod filemask;
 pub mod hostkeys;
 pub mod importers;
 pub mod jump_keys;
-pub mod offlineotp_vault;
 pub mod portable_backup_envelope;
 pub mod portable_backup_document;
 pub mod portable_session_validation;
@@ -41,7 +41,7 @@ use sshboss_types::SessionConfig;
 pub use config_stores::{
     canonical_install_script_target, default_install_script_for_target,
     normalize_install_script_text, resolve_install_script, sanitize_custom_install_scripts_map,
-    BookmarksStore, PreferencesStore, WorkspacesStore, INSTALL_SCRIPT_TARGETS,
+    PreferencesStore, INSTALL_SCRIPT_TARGETS,
     MAX_CUSTOM_INSTALL_SCRIPT_BYTES,
 };
 pub use hostkeys::{format_host_port_key, CachedHostKeyEntry, HostKeyCache};

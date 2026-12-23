@@ -7,8 +7,6 @@ use std::path::{Path, PathBuf};
 
 use sshboss_crypto::digests::{crc32_hex, md5_hex, sha1_hex, sha256_hex};
 use sshboss_engine::filemask::{join_remote_path, mode_from_permissions_str, FileMask};
-use sshboss_engine::transfer::{upload_single_file, TransferFlags};
-use sshboss_engine::xml_log::SessionLogger;
 use sshboss_platform::gui_os::{format_listing_date, stat_extended};
 use sshboss_platform::terminal::apply_local_permissions;
 use sshboss_platform::{create_private_dir, write_private_file_atomic, LocalFs};
@@ -25,8 +23,6 @@ pub const MAX_SEARCH_CONTENT_FILES: usize = 200;
 pub const MAX_SEARCH_FILE_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_SEARCH_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 
-const DEFAULT_EXPLORER_COMMANDS_JSON: &str =
-    include_str!("../../../ui/explorer-commands.json");
 
 /// Validates a single relative file/folder name (rejecting empty, `.`, `..`, `/`, `\`, NUL).
 pub fn validate_leaf_name(name: &str) -> Result<String, String> {
@@ -462,55 +458,6 @@ pub fn write_local_text_file_via_fs_encoded(
         "mtime_ns": mtime_ns.to_string(),
         "mtime_ns_num": mtime_ns as i64,
         "permissions": saved.permissions,
-    }))
-}
-
-/// Legacy helper: only exclusive creation is safe without an ETag-bound read.
-/// Existing remote files must use the conditional editor service instead.
-pub async fn write_remote_text_file(
-    session: &dyn RemoteSession,
-    remote_path: &str,
-    content: &str,
-    base_mtime: Option<i64>,
-    config_root: &Path,
-) -> Result<Value, String> {
-    if content.len() as u64 > MAX_GUI_EDIT_BYTES {
-        return Err("Edited content is too large for the built-in editor.".to_string());
-    }
-    let existing = session.stat(remote_path).await.map_err(|e| e.to_string())?;
-    if existing.is_some() || base_mtime.is_some() {
-        return Err("Existing remote files require an ETag-bound editor save; reload in the editor or save to a new name.".to_string());
-    }
-
-    let edit_tmp = config_root.join("edit-tmp");
-    create_private_dir(&edit_tmp).map_err(|e| e.to_string())?;
-    let mut rnd = [0u8; 8];
-    rand::rng().fill_bytes(&mut rnd);
-    let stage = edit_tmp.join(format!(
-        "save-{}.tmp",
-        rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()
-    ));
-    write_private_file_atomic(&stage, content.as_bytes()).map_err(|e| e.to_string())?;
-
-    let mut logger = SessionLogger::open(None, 0, false, None, None, false, "").unwrap();
-    let mut flags = TransferFlags::default();
-    flags.preserve_time = false;
-    flags.no_clobber = true;
-    let upload_res = upload_single_file(session, &stage, remote_path, &flags, &mut logger, None).await;
-    let _ = std::fs::remove_file(&stage);
-    upload_res?;
-
-    if let Some(ref prev) = existing {
-        let mode = mode_from_permissions_str(&prev.permissions);
-        if mode != 0 {
-            let _ = session.chmod(remote_path, mode).await;
-        }
-    }
-    let updated = session.stat(remote_path).await.ok().flatten();
-    Ok(json!({
-        "size": updated.as_ref().map(|e| e.size).unwrap_or(content.len() as u64),
-        "mtime": updated.as_ref().map(|e| e.mtime).unwrap_or(0),
-        "permissions": updated.as_ref().map(|e| e.permissions.clone()).unwrap_or_default(),
     }))
 }
 
@@ -1126,64 +1073,8 @@ pub fn compute_bytes_digest(canonical_alg: &str, bytes: &[u8]) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Custom commands (`custom-commands.json` + shipped `explorer-commands.json`)
+// Custom command templates
 // ---------------------------------------------------------------------------
-
-pub fn read_custom_commands(config_root: &Path) -> Vec<Value> {
-    let custom_path = config_root.join("custom-commands.json");
-    if let Ok(raw) = std::fs::read_to_string(&custom_path) {
-        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) {
-            if let Some(Value::Array(arr)) = map.get("commands") {
-                return arr.clone();
-            }
-        }
-        if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(&raw) {
-            return arr;
-        }
-    }
-    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(DEFAULT_EXPLORER_COMMANDS_JSON) {
-        if let Some(Value::Array(arr)) = map.get("commands") {
-            return arr.clone();
-        }
-    }
-    // The shipped defaults are a bare array, like a store file may be: an
-    // empty store lists them instead of listing nothing.
-    if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(DEFAULT_EXPLORER_COMMANDS_JSON) {
-        return arr;
-    }
-    Vec::new()
-}
-
-pub fn write_custom_commands(config_root: &Path, commands: &[Value]) -> Result<(), String> {
-    let doc = json!({
-        "version": 1,
-        "commands": commands,
-    });
-    let mut rendered = serde_json::to_vec_pretty(&doc).map_err(|e| e.to_string())?;
-    rendered.push(b'\n');
-    write_private_file_atomic(&config_root.join("custom-commands.json"), &rendered)
-        .map_err(|e| e.to_string())
-}
-
-pub fn read_custom_commands_with_vault(config_root: &Path, vault: &dyn sshboss_platform::SecretVault) -> Result<Vec<Value>, String> {
-    if !vault.supports_session_material_transactions() { return Ok(read_custom_commands(config_root)); }
-    match sshboss_engine::protected_file::read(&config_root.join("custom-commands.json"), "custom-commands", vault)? {
-        None => {
-            let value: Value = serde_json::from_str(DEFAULT_EXPLORER_COMMANDS_JSON).map_err(|e| e.to_string())?;
-            value.as_array().cloned().or_else(|| value.get("commands").and_then(Value::as_array).cloned()).ok_or_else(|| "Invalid built-in custom commands".into())
-        }
-        Some(bytes) => {
-            let value: Value = serde_json::from_slice(&bytes).map_err(|e| format!("Invalid custom commands: {e}"))?;
-            value.as_array().cloned().or_else(|| value.get("commands").and_then(Value::as_array).cloned()).ok_or_else(|| "Invalid custom commands structure".into())
-        }
-    }
-}
-
-pub fn write_custom_commands_with_vault(config_root: &Path, vault: &dyn sshboss_platform::SecretVault, commands: &[Value]) -> Result<(), String> {
-    if !vault.supports_session_material_transactions() { return write_custom_commands(config_root, commands); }
-    let bytes = zeroize::Zeroizing::new(serde_json::to_vec(&json!({"version": 1, "commands": commands})).map_err(|e| e.to_string())?);
-    sshboss_engine::protected_file::write(&config_root.join("custom-commands.json"), "custom-commands", vault, &bytes)
-}
 
 pub fn normalize_custom_command(body: &Value) -> Option<Value> {
     let src = body.get("command_obj").unwrap_or(body);
@@ -2137,7 +2028,7 @@ mod tests {
         // Nothing behind the window can answer a question, and the page already
         // asked before it posted the run.
         cfg.batch_mode = sshboss_engine::script::BatchMode::Abort;
-        let mut interpreter = ScriptInterpreter::new(cfg, logger);
+        let mut interpreter = ScriptInterpreter::new(cfg, logger, std::sync::Arc::new(sshboss_test_support::UnlockedVault));
         interpreter.set_local_dir(PathBuf::from(&tab.local_dir));
         Ok(interpreter)
     }
@@ -2356,9 +2247,8 @@ mod tests {
     fn every_shipped_template_is_a_command_the_interpreter_knows() {
         use sshboss_engine::script::COMMAND_NAMES;
         use sshboss_engine::script_params::{resolve_prefixed_name, PrefixMatch};
-        let shipped: Value =
-            serde_json::from_str(DEFAULT_EXPLORER_COMMANDS_JSON).expect("shipped defaults parse");
-        let commands = shipped.as_array().expect("an array of templates");
+        let empty = scratch("shipped");
+        let commands = sshboss_engine::custom_commands::load(&empty, &sshboss_test_support::UnlockedVault).expect("shipped defaults parse");
         assert!(!commands.is_empty(), "a fresh install offers something to run");
         for template in commands {
             let line = template["command"]
@@ -2407,7 +2297,7 @@ mod tests {
         assert_eq!(side, CommandSide::Local);
         assert_eq!(dir, "/home/u/Other");
 
-        // A page that sends no pane (an older client) keeps the saved scope.
+        // A page that sends no pane keeps the saved scope.
         let (side, _) = resolve_command_target("remote", "", &remote_tab).expect("no pane given");
         assert_eq!(side, CommandSide::Remote);
     }
@@ -2416,8 +2306,9 @@ mod tests {
     #[test]
     fn a_saved_template_is_the_one_that_runs() {
         let config = scratch("store");
+        let vault = sshboss_test_support::UnlockedVault;
         assert!(
-            read_custom_commands(&config)
+            sshboss_engine::custom_commands::load(&config, &vault).unwrap()
                 .iter()
                 .any(|c| c["name"] == "Checksum"),
             "the shipped defaults are what an empty store lists"
@@ -2441,8 +2332,8 @@ mod tests {
             normalize_custom_command(&json!({"name": "  ", "command": "ls"})).is_none(),
             "a nameless command cannot be selected or run"
         );
-        write_custom_commands(&config, &[saved.clone()]).expect("write the store");
-        let reloaded = read_custom_commands(&config);
+        sshboss_engine::custom_commands::save(&config, &vault, &[saved.clone()]).expect("write the store");
+        let reloaded = sshboss_engine::custom_commands::load(&config, &vault).unwrap();
         assert_eq!(reloaded.len(), 1, "{reloaded:?}");
         assert_eq!(reloaded[0]["command"], "call wc {file}");
         let _ = std::fs::remove_dir_all(config);

@@ -209,36 +209,24 @@ impl Drop for SecretSessionStore {
 }
 
 /// Convert the resolved sessions category to INI encrypted with the destination
-/// vault key. This prepares data only: the caller must still publish sessions,
-/// materials and all selected settings together in a single transaction.
-pub fn encode_resolved_sessions(
-    snapshot: &crate::backup_comparison::SecretSnapshot,
-    destination_key: &sshboss_crypto::SessionMasterKey,
-) -> Result<zeroize::Zeroizing<String>, String> {
-    encode_resolved_sessions_inner(snapshot, None, destination_key)
-}
-
-/// Preserve existing local material paths only when the complete session is
-/// unchanged from the current, revision-checked destination.
-pub(crate) fn encode_resolved_sessions_with_current(
+/// vault key. Existing local material paths are kept only when the complete
+/// session is unchanged from the revision-checked destination. This prepares
+/// data only: the caller must still publish sessions, materials and settings
+/// together in a single transaction.
+pub(crate) fn encode_resolved_sessions(
     snapshot: &crate::backup_comparison::SecretSnapshot,
     current: &crate::backup_comparison::SecretSnapshot,
     destination_key: &sshboss_crypto::SessionMasterKey,
 ) -> Result<zeroize::Zeroizing<String>, String> {
-    encode_resolved_sessions_inner(snapshot, Some(current), destination_key)
-}
-
-fn encode_resolved_sessions_inner(
-    snapshot: &crate::backup_comparison::SecretSnapshot,
-    current: Option<&crate::backup_comparison::SecretSnapshot>,
-    destination_key: &sshboss_crypto::SessionMasterKey,
-) -> Result<zeroize::Zeroizing<String>, String> {
-    crate::backup_comparison::validate_resolved_preset_order(snapshot.categories())?;
-    if let Some(current) = current {
-        crate::backup_comparison::validate_resolved_with_current(snapshot, current)?;
-    } else {
-        crate::backup_comparison::validate_resolved_material_references(snapshot.categories())?;
+    let categories = snapshot.categories();
+    if categories.keys().any(|name| !crate::portable_backup_document::CATEGORIES.contains(&name.as_str())) {
+        return Err("Unknown resolved backup category.".into());
     }
+    if ["sessions", "ssh_keys", "public_keys", "tls_material"].iter().any(|name| !categories.contains_key(*name)) {
+        return Err("Complete resolved sessions and material categories are required.".into());
+    }
+    crate::backup_comparison::validate_resolved_preset_order(categories)?;
+    crate::backup_comparison::validate_resolved_with_current(snapshot, current)?;
     let sessions = snapshot
         .categories()
         .get("sessions")
@@ -347,9 +335,11 @@ mod tests {
         site.password = Some("unique-session-secret".into());
         site.local_directory = "/source/device".into();
         store.upsert(site);
-        let snapshot = crate::backup_comparison::normalized_sessions(&store).unwrap();
+        let mut snapshot = crate::backup_comparison::normalized_sessions(&store).unwrap();
+        for category in ["ssh_keys", "public_keys", "tls_material"] { snapshot.include_category(category); }
+        let current = crate::backup_comparison::normalized_sessions(&crate::session_store::SessionStore::new()).unwrap();
         let key = sshboss_crypto::SessionMasterKey::from_array([4; 32]);
-        let ini = encode_resolved_sessions(&snapshot, &key).unwrap();
+        let ini = encode_resolved_sessions(&snapshot, &current, &key).unwrap();
         assert!(!ini.contains("unique-session-secret"));
         let restored = crate::session_store::SessionStore::parse_ini(&ini, Some(&key)).unwrap();
         assert_eq!(

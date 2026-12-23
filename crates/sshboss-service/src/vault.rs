@@ -4,7 +4,7 @@
 //! module until their separate extraction, so this move preserves behavior.
 use super::*;
 
-// Startup errors must never silently select the legacy backend.
+// Startup errors must never silently select the file backend.
 pub(super) struct UnavailableContainerVault(pub String);
 impl SecretVault for UnavailableContainerVault {
     fn load_master_key(&self, _: &Path) -> Result<Option<zeroize::Zeroizing<[u8; 32]>>, sshboss_platform::PlatformError> {
@@ -13,13 +13,12 @@ impl SecretVault for UnavailableContainerVault {
     fn load_or_create_master_key(&self, _: &Path) -> Result<zeroize::Zeroizing<[u8; 32]>, sshboss_platform::PlatformError> {
         Err(sshboss_platform::PlatformError::SecretVault(self.0.clone()))
     }
-    fn supports_legacy_full_backup(&self) -> bool { false }
 }
 impl sshboss_platform::ServiceSecretVault for UnavailableContainerVault {
     fn status(&self, _: &Path) -> Result<&'static str, sshboss_platform::PlatformError> {
         Err(sshboss_platform::PlatformError::SecretVault(self.0.clone()))
     }
-    fn unlock_or_setup(&self, _: &Path, _: &str, _: &dyn SecretVault) -> Result<(), sshboss_platform::PlatformError> {
+    fn unlock_or_setup(&self, _: &Path, _: &str) -> Result<(), sshboss_platform::PlatformError> {
         Err(sshboss_platform::PlatformError::SecretVault(self.0.clone()))
     }
     fn lock(&self) -> Result<(), sshboss_platform::PlatformError> { Ok(()) }
@@ -78,9 +77,9 @@ impl CommanderService {
             Ok(pending) => pending,
             Err(error) => return api_error(503, error),
         };
-        if pending && !self.secret_vault.supports_legacy_full_backup() {
+        if pending && self.secret_vault.supports_session_material_transactions() {
             if let Some(Value::String(password)) = body.get_mut("password") { zeroize::Zeroize::zeroize(password); }
-            return api_error(503, "An interrupted legacy restore cannot be recovered with the application container.");
+            return api_error(503, "An interrupted file-vault restore cannot be recovered with the application container.");
         }
         if pending && !matches!(self.secret_vault.status(&config_root), Ok("locked" | "unlocked")) {
             if let Some(Value::String(password)) = body.get_mut("password") { zeroize::Zeroize::zeroize(password); }
@@ -88,7 +87,7 @@ impl CommanderService {
         }
         let unlock_result = {
             let password = body.get("password").and_then(Value::as_str).unwrap_or("");
-            self.secret_vault.unlock_or_setup(&config_root, password, self.legacy_secret_vault.as_ref())
+            self.secret_vault.unlock_or_setup(&config_root, password)
         };
         if let Some(Value::String(password)) = body.get_mut("password") {
             zeroize::Zeroize::zeroize(password);
@@ -113,39 +112,8 @@ impl CommanderService {
                 Err(error) => { let _ = self.secret_vault.lock(); return api_error(503, format!("Restore recovery failed: {error}")); },
             }
         }
-        if let Err(error) = SessionStore::protect_existing(&config_root, self.secret_vault.as_ref())
-            .and_then(|_| auto_reconnect::protect_existing(&config_root, self.secret_vault.as_ref()))
-            .and_then(|_| sshboss_engine::protected_file::migrate(&config_root.join("sshhostkeys"), "ssh-host-keys", self.secret_vault.as_ref(), |bytes| {
-                let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
-                sshboss_engine::hostkeys::HostKeyCache::validate(text)
-            }))
-            .and_then(|_| sshboss_engine::protected_file::migrate(&config_root.join("workspaces.json"), "workspaces", self.secret_vault.as_ref(), |bytes| {
-                let value: Value = serde_json::from_slice(bytes).map_err(|e| format!("Invalid workspace file: {e}"))?;
-                // Older engine versions used an array; preserve it for compatibility.
-                if value.is_array() || value.get("workspaces").is_some_and(Value::is_object) { Ok(()) } else { Err("Invalid workspace structure".into()) }
-            })) {
-            let _ = self.secret_vault.lock();
-            return api_error(500, format!("Could not protect existing session data: {error}"));
-        }
-        // Drop device-specific folders from remote sessions once the vault is
-        // unlocked, including sessions created by older versions. Preserve
-        // local-only sessions and avoid rewriting an unchanged store.
-        let cleanup = (|| -> Result<(), String> {
-            let mut store = SessionStore::load_from_dir(&config_root, self.secret_vault.as_ref())?;
-            if store.strip_remote_local_folders() {
-                if store.sites().iter().any(|site| site.setting_error.is_some()) {
-                    return Err("Cannot normalize saved folders while a session has invalid settings.".into());
-                }
-                store.save_to_dir(&config_root, self.secret_vault.as_ref())?;
-            }
-            Ok(())
-        })();
-        if let Err(error) = cleanup {
-            let _ = self.secret_vault.lock();
-            return api_error(500, format!("Could not remove saved remote local folders: {error}"));
-        }
         if self.secret_vault.supports_session_material_transactions() || self.recovery_gate.load(std::sync::atomic::Ordering::Acquire) {
-            let preferences = match PreferencesStore::load_with_vault(&config_root, self.secret_vault.as_ref()) {
+            let preferences = match PreferencesStore::load(&config_root, self.secret_vault.as_ref()) {
                 Ok(value) => value,
                 Err(error) => { let _ = self.secret_vault.lock(); return api_error(500, format!("Could not load preferences: {error}")); }
             };
@@ -158,8 +126,7 @@ impl CommanderService {
             self.recovery_gate.store(false, std::sync::atomic::Ordering::Release);
         }
         let _ = sshboss_platform::create_private_dir(&config_root.join("shell-manifests"));
-        // Recover only stages protected by the cross-process owner protocol;
-        // PID-only legacy directories cannot safely be assumed abandoned.
+        // Recover only stages protected by the cross-process owner protocol.
         if let Err(error) = sshboss_engine::vault_material::recover_abandoned_vault_material(&config_root) {
             let _ = self.secret_vault.lock();
             return api_error(500, format!("Cannot recover temporary credential files: {error}"));

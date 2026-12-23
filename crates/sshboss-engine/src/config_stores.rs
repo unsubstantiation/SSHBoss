@@ -1,16 +1,13 @@
-//! Atomic JSON configuration stores (`preferences.json`, `bookmarks.json`,
-//! and `workspaces.json`) shared by HTTP and Tauri hosts.
+//! Saved preferences and the customizable installer scripts they hold.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use sshboss_platform::write_private_file_atomic;
+use sshboss_platform::SecretVault;
 use sshboss_proto::remote_desktop::{
     install_script_for_kind, x2go_xfce_install_script, RemoteDesktopKind,
 };
-use sshboss_types::{BookmarkEntry, UserPreferences, WorkspaceSnapshot};
-use serde::de::DeserializeOwned;
-use serde::Serialize;
+use sshboss_types::UserPreferences;
 
 /// Validate and resolve the XML action-log destination before publishing preferences.
 pub fn resolve_xml_log_path(config_root: &Path, prefs: &UserPreferences) -> Result<Option<PathBuf>, String> {
@@ -139,115 +136,35 @@ pub fn resolve_install_script(
     Some((default_script.clone(), default_script, false))
 }
 
-fn read_json_or_default<T: DeserializeOwned + Default>(path: &Path) -> Result<T, String> {
-    match std::fs::read_to_string(path) {
-        Ok(raw) => serde_json::from_str(&raw)
-            .map_err(|err| format!("Invalid JSON in {}: {err}", path.display())),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
-        Err(err) => Err(format!("Cannot read {}: {err}", path.display())),
-    }
-}
-
-fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
-    let mut rendered = serde_json::to_vec_pretty(value)
-        .map_err(|err| format!("Cannot serialize {}: {err}", path.display()))?;
-    rendered.push(b'\n');
-    write_private_file_atomic(path, &rendered).map_err(|err| err.to_string())
-}
-
 pub struct PreferencesStore;
 
 impl PreferencesStore {
-    pub fn load(config_dir: &Path) -> Result<UserPreferences, String> {
-        read_json_or_default(&config_dir.join("preferences.json"))
-    }
-
-    pub fn save(config_dir: &Path, prefs: &UserPreferences) -> Result<(), String> {
-        write_json_atomic(&config_dir.join("preferences.json"), prefs)
-    }
-
     /// Container-backed preferences are unavailable until the vault is unlocked.
-    /// Legacy backends retain their existing filesystem behavior.
-    pub fn load_with_vault(config_dir: &Path, vault: &dyn sshboss_platform::SecretVault) -> Result<UserPreferences, String> {
-        if !vault.supports_session_material_transactions() { return Self::load(config_dir); }
-        match crate::protected_file::read(&config_dir.join("preferences.json"), "preferences", vault)? {
+    pub fn load(config_dir: &Path, vault: &dyn SecretVault) -> Result<UserPreferences, String> {
+        match crate::protected_file::read_store(config_dir, "preferences", vault)? {
             Some(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("Invalid saved preferences: {e}")),
             None => Ok(UserPreferences::default()),
         }
     }
 
-    pub fn save_with_vault(config_dir: &Path, vault: &dyn sshboss_platform::SecretVault, prefs: &UserPreferences) -> Result<(), String> {
-        if !vault.supports_session_material_transactions() { return Self::save(config_dir, prefs); }
+    pub fn save(config_dir: &Path, vault: &dyn SecretVault, prefs: &UserPreferences) -> Result<(), String> {
         let rendered = zeroize::Zeroizing::new(serde_json::to_vec(prefs).map_err(|e| format!("Cannot serialize preferences: {e}"))?);
-        crate::protected_file::write(&config_dir.join("preferences.json"), "preferences", vault, &rendered)
-    }
-}
-
-pub struct BookmarksStore;
-
-impl BookmarksStore {
-    pub fn load(config_dir: &Path) -> Result<Vec<BookmarkEntry>, String> {
-        read_json_or_default(&config_dir.join("bookmarks.json"))
-    }
-
-    pub fn save(config_dir: &Path, bookmarks: &[BookmarkEntry]) -> Result<(), String> {
-        write_json_atomic(&config_dir.join("bookmarks.json"), &bookmarks)
-    }
-}
-
-pub struct WorkspacesStore;
-
-impl WorkspacesStore {
-    pub fn load(config_dir: &Path) -> Result<Vec<WorkspaceSnapshot>, String> {
-        read_json_or_default(&config_dir.join("workspaces.json"))
-    }
-
-    pub fn save(config_dir: &Path, workspaces: &[WorkspaceSnapshot]) -> Result<(), String> {
-        write_json_atomic(&config_dir.join("workspaces.json"), &workspaces)
+        crate::protected_file::write_store(config_dir, "preferences", vault, &rendered)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sshboss_types::WorkspaceTabSnapshot;
 
     #[test]
-    fn json_stores_round_trip_preferences_bookmarks_and_workspaces() {
-        let dir = std::env::temp_dir().join(format!(
-            "sshboss-json-stores-{}",
-            std::process::id()
-        ));
-        let prefs = UserPreferences {
-            filemask: "*.rs".to_string(),
-            newer_only: true,
-            ..UserPreferences::default()
-        };
-        PreferencesStore::save(&dir, &prefs).unwrap();
-        assert_eq!(PreferencesStore::load(&dir).unwrap(), prefs);
-
-        let bookmarks = vec![BookmarkEntry {
-            name: "Releases".to_string(),
-            session_name: "prod".to_string(),
-            remote_dir: "/var/www/releases".to_string(),
-            local_dir: "/tmp/build".to_string(),
-        }];
-        BookmarksStore::save(&dir, &bookmarks).unwrap();
-        assert_eq!(BookmarksStore::load(&dir).unwrap(), bookmarks);
-
-        let workspaces = vec![WorkspaceSnapshot {
-            name: "Deploy".to_string(),
-            tabs: vec![WorkspaceTabSnapshot {
-                session_name: "prod".to_string(),
-                remote_dir: "/srv/app".to_string(),
-                local_dir: "/tmp".to_string(),
-            }],
-            active_index: 0,
-        }];
-        WorkspacesStore::save(&dir, &workspaces).unwrap();
-        assert_eq!(WorkspacesStore::load(&dir).unwrap(), workspaces);
-
-        let _ = std::fs::remove_dir_all(&dir);
+    fn preferences_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = sshboss_test_support::UnlockedVault;
+        assert_eq!(PreferencesStore::load(dir.path(), &vault).unwrap(), UserPreferences::default());
+        let prefs = UserPreferences { filemask: "*.rs".into(), newer_only: true, ..Default::default() };
+        PreferencesStore::save(dir.path(), &vault, &prefs).unwrap();
+        assert_eq!(PreferencesStore::load(dir.path(), &vault).unwrap(), prefs);
     }
 
     #[test]

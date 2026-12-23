@@ -65,8 +65,8 @@ fn target_ids(root: &Path) -> Result<BTreeSet<String>, String> {
 }
 
 fn read_target(root: &Path, identity: &str, vault: &dyn SecretVault) -> Result<UploadTarget, String> {
-    if !valid_identity(identity) || !vault.protects_session_store() {
-        return Err("Upload recovery requires a valid identity and authenticated vault.".into());
+    if !valid_identity(identity) {
+        return Err("Upload recovery requires a valid identity.".into());
     }
     let file = sshboss_platform::open_private_file_no_follow(&root.join(format!("{identity}.target")))
         .map_err(|e| e.to_string())?;
@@ -89,7 +89,6 @@ pub fn create(root: &Path, target: &UploadTarget, snapshot: UploadSnapshot, vaul
     let identity = target.identity()?;
     {
         let _index = index_lease(root)?;
-        if !vault.protects_session_store() { return Err("Upload recovery requires an authenticated vault.".into()); }
         let ids = target_ids(root)?;
         if ids.len() >= MAX_TARGETS { return Err("Upload recovery target quota exceeded.".into()); }
         let path = root.join(format!("{identity}.target"));
@@ -119,7 +118,6 @@ pub fn create(root: &Path, target: &UploadTarget, snapshot: UploadSnapshot, vaul
 /// fresh upload. Errors are not an empty successful listing.
 pub fn list(root: &Path, vault: &dyn SecretVault) -> Result<Vec<(String, UploadTarget)>, String> {
     let _index = index_lease(root)?;
-    if !vault.protects_session_store() { return Err("Upload recovery requires an authenticated vault.".into()); }
     target_ids(root)?.into_iter().map(|id| {
         let target = read_target(root, &id, vault)?;
         Ok((id, target))
@@ -144,11 +142,11 @@ pub fn open_for_session(root: &Path, identity: &str, session: &dyn RemoteSession
 mod tests {
     use super::*;
     use sshboss_crypto::digests::sha256_hex;
-    use sshboss_platform::{password_vault::PasswordSecretVault, NativeSecretVault};
+    use sshboss_platform::{password_vault::PasswordSecretVault};
     fn fixture() -> (tempfile::TempDir, Arc<dyn SecretVault>, UploadTarget) {
         let root = tempfile::tempdir().unwrap();
         let vault = PasswordSecretVault::new();
-        vault.unlock_or_setup(root.path(), "recovery index fixture", &NativeSecretVault::new()).unwrap();
+        vault.unlock_or_setup(root.path(), "recovery index fixture").unwrap();
         let target = UploadTarget { session_scope: sha256_hex(b"fixture scope"), remote_path: "/bucket/file".into(), nonce: sha256_hex(b"fixture nonce") };
         (root, Arc::new(vault), target)
     }
@@ -216,7 +214,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_capture_without_target_and_unsafe_entries_require_inspection() {
+    fn capture_without_target_and_unsafe_entries_require_inspection() {
         let (root, vault, target) = fixture();
         let id = target.identity().unwrap();
         drop(UploadOperation::create(root.path(), &id, snapshot(), vault.clone()).unwrap());
@@ -236,7 +234,7 @@ pub fn remove_retired_target(root: &Path, identity: &str, vault: &dyn SecretVaul
     let marker = sshboss_platform::open_private_file_no_follow(&retired).map_err(|e| e.to_string())?;
     let mut sealed = Vec::new();
     marker.take(64 * 1024 + 1).read_to_end(&mut sealed).map_err(|e| e.to_string())?;
-    if sealed.is_empty() || sealed.len() > 64 * 1024 || !vault.protects_session_store() { return Err("Invalid retirement marker.".into()); }
+    if sealed.is_empty() || sealed.len() > 64 * 1024 { return Err("Invalid retirement marker.".into()); }
     let plain = vault.open_session_store(&sealed).map_err(|e| e.to_string())?;
     if plain.as_slice() != format!("SSHBoss retired upload v1\n{identity}").as_bytes() {
         return Err("Retirement marker identity mismatch.".into());

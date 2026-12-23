@@ -2,7 +2,6 @@
 
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
-use sshboss_platform::SecretVault;
 use sshboss_platform::terminal::{expand_tilde, stat_local_path};
 use sshboss_types::{FileEntry, ProtocolScheme, TransferMode};
 use crate::filemask::{FileMask, format_file_clock, format_file_date, has_wildcard, join_remote_path, matches_wildcard, remote_parent_and_name, resolve_remote_path};
@@ -10,7 +9,7 @@ use crate::presets::{ResumeSupportMode, TransferPreset, TransferPresetStore};
 use crate::script_params::{PrefixMatch, resolve_prefixed_name};
 use crate::session_store::SessionStore;
 use crate::text_mode::{parse_transfer_mode, transfer_mode_name};
-use crate::url_and_raw::{DefaultOsVault, ParsedSiteSpec, apply_env_credential_fallbacks, apply_raw_settings, parse_site_url, site_spec_from_stored, site_spec_from_stored_for_resave, stored_site_from_spec, validate_session_settings};
+use crate::url_and_raw::{ParsedSiteSpec, apply_env_credential_fallbacks, apply_raw_settings, parse_site_url, site_spec_from_stored, site_spec_from_stored_for_resave, stored_site_from_spec, validate_session_settings};
 use super::{SCRIPT_COMMAND_HELPS, BatchMode, ScriptInterpreter};
 use super::switches_and_format::{apply_open_switches, canonical_alias, parse_option_on_off, is_slash_switch, normalize_switch_prefix, resolve_local_against, slot_display_name_from_spec, xml_session_name};
 
@@ -339,7 +338,7 @@ impl ScriptInterpreter {
                     self.presets_disabled = false;
                     self.active_preset_name = None;
                 } else {
-                    let store = TransferPresetStore::load_with_vault(&self.cfg.config_dir, self.secret_vault.as_deref().unwrap_or(&DefaultOsVault))?;
+                    let store = TransferPresetStore::load(&self.cfg.config_dir, self.vault.as_ref())?;
                     let Some(found) = store.find(val) else {
                         let p = TransferPresetStore::presets_path(&self.cfg.config_dir);
                         let p_str = p.display().to_string();
@@ -745,7 +744,7 @@ impl ScriptInterpreter {
         if !args.is_empty() {
             return Err("Syntax: presets".to_string());
         }
-        let store = TransferPresetStore::load_with_vault(&self.cfg.config_dir, self.secret_vault.as_deref().unwrap_or(&DefaultOsVault))?;
+        let store = TransferPresetStore::load(&self.cfg.config_dir, self.vault.as_ref())?;
         if store.presets().is_empty() {
             let p = TransferPresetStore::presets_path(&self.cfg.config_dir);
             let p_str = p.display().to_string();
@@ -772,7 +771,7 @@ impl ScriptInterpreter {
         if args.len() < 2 {
             return Err("Syntax: savepreset <name> <setting>[=<value>]...".to_string());
         }
-        let mut store = TransferPresetStore::load_with_vault(&self.cfg.config_dir, self.secret_vault.as_deref().unwrap_or(&DefaultOsVault))?;
+        let mut store = TransferPresetStore::load(&self.cfg.config_dir, self.vault.as_ref())?;
         let mut preset = store.find(&args[0]).cloned().unwrap_or(TransferPreset {
             name: args[0].clone(),
             ..TransferPreset::default()
@@ -788,7 +787,7 @@ impl ScriptInterpreter {
             }
         }
         store.add_or_update(preset)?;
-        store.save_with_vault(&self.cfg.config_dir, self.secret_vault.as_deref().unwrap_or(&DefaultOsVault))?;
+        store.save(&self.cfg.config_dir, self.vault.as_ref())?;
         self.out(&format!("{}",
             self.trp("Preset '{name}' saved.", &[("name", &args[0])])));
         Ok(())
@@ -798,7 +797,7 @@ impl ScriptInterpreter {
         if args.len() != 1 {
             return Err("Syntax: rmspreset <name>".to_string());
         }
-        let mut store = TransferPresetStore::load_with_vault(&self.cfg.config_dir, self.secret_vault.as_deref().unwrap_or(&DefaultOsVault))?;
+        let mut store = TransferPresetStore::load(&self.cfg.config_dir, self.vault.as_ref())?;
         store.remove(&args[0]).map_err(|_| {
             let p = TransferPresetStore::presets_path(&self.cfg.config_dir);
             let p_str = p.display().to_string();
@@ -807,7 +806,7 @@ impl ScriptInterpreter {
                 &[("name", &args[0]), ("path", &p_str)],
             )
         })?;
-        store.save_with_vault(&self.cfg.config_dir, self.secret_vault.as_deref().unwrap_or(&DefaultOsVault))?;
+        store.save(&self.cfg.config_dir, self.vault.as_ref())?;
         if self
             .active_preset_name
             .as_deref()
@@ -820,9 +819,8 @@ impl ScriptInterpreter {
     }
 
     pub(super) async fn cmd_sessions(&mut self, args: &[String]) -> Result<(), String> {
-        let vault_override = self.secret_vault.clone();
-        let default_vault = DefaultOsVault;
-        let vault: &dyn SecretVault = vault_override.as_deref().unwrap_or(&default_vault);
+        let vault = self.vault.clone();
+        let vault = vault.as_ref();
         let mut store = SessionStore::load_from_dir(&self.cfg.config_dir, vault)?;
         if args.is_empty() || (args.len() == 1 && args[0].eq_ignore_ascii_case("list")) {
             if store.sites().is_empty() {
@@ -971,9 +969,8 @@ impl ScriptInterpreter {
                 Err(_) => return Err("Set SSHBOSS_BACKUP_PASSWORD to the backup password.".into()),
             },
         };
-        let vault_override = self.secret_vault.clone();
-        let default_vault = sshboss_platform::NativeSecretVault::new();
-        let vault: &dyn SecretVault = vault_override.as_deref().unwrap_or(&default_vault);
+        let vault = self.vault.clone();
+        let vault = vault.as_ref();
         if sub == "import" && !self.slots.is_empty() { return Err("Close open sessions before restoring a backup.".into()); }
         let lock = sshboss_platform::ConfigDirectoryLock::try_acquire(&self.cfg.config_dir)
             .map_err(|_| "Close any open SSHBoss window or other configuration process before using a backup.".to_string())?;
@@ -1026,9 +1023,8 @@ impl ScriptInterpreter {
             return Err(self.wrong_args("savesession", &h));
         }
 
-        let vault_override = self.secret_vault.clone();
-        let default_vault = DefaultOsVault;
-        let vault: &dyn SecretVault = vault_override.as_deref().unwrap_or(&default_vault);
+        let vault = self.vault.clone();
+        let vault = vault.as_ref();
         let mut store = SessionStore::load_from_dir(&self.cfg.config_dir, vault)?;
 
         let connected = !self.slots.is_empty();
@@ -1231,7 +1227,7 @@ impl ScriptInterpreter {
 
         validate_session_settings(&spec).map_err(|e| self.wrong_args("savesession", &e))?;
         if !spec.preset_name.is_empty() {
-            let preset_store = TransferPresetStore::load_with_vault(&self.cfg.config_dir, self.secret_vault.as_deref().unwrap_or(&DefaultOsVault))
+            let preset_store = TransferPresetStore::load(&self.cfg.config_dir, self.vault.as_ref())
                 .map_err(|e| self.wrong_args("savesession", &e))?;
             if preset_store.find(&spec.preset_name).is_none() {
                 let p = TransferPresetStore::presets_path(&self.cfg.config_dir);
@@ -1290,9 +1286,8 @@ impl ScriptInterpreter {
     }
 
     pub(super) fn cmd_rmsession(&mut self, args: &[String]) -> Result<(), String> {
-        let vault_override = self.secret_vault.clone();
-        let default_vault = DefaultOsVault;
-        let vault: &dyn SecretVault = vault_override.as_deref().unwrap_or(&default_vault);
+        let vault = self.vault.clone();
+        let vault = vault.as_ref();
         let mut store = SessionStore::load_from_dir(&self.cfg.config_dir, vault)?;
         if args.len() == 2 && args[0].eq_ignore_ascii_case("-folder") {
             let folder_clean = args[1].trim_end_matches('/');
@@ -1443,9 +1438,8 @@ impl ScriptInterpreter {
         } else {
             let mut probe = ParsedSiteSpec::default();
             apply_open_switches(&mut probe, &switch_tokens, false, &self.cfg.locale)?;
-            let vault_override = self.secret_vault.clone();
-            let default_vault = DefaultOsVault;
-            let vault: &dyn SecretVault = vault_override.as_deref().unwrap_or(&default_vault);
+            let vault = self.vault.clone();
+            let vault = vault.as_ref();
             let store = SessionStore::load_from_dir(&self.cfg.config_dir, vault)?;
             let Some(site) = store.find(target) else {
                 return Err(format!(

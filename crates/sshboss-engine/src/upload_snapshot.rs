@@ -79,9 +79,6 @@ impl UploadSnapshot {
         vault: &dyn sshboss_platform::SecretVault,
     ) -> Result<Vec<u8>, String> {
         validate_binding(operation_sha256)?;
-        if !vault.protects_session_store() {
-            return Err("Upload capture recovery requires an authenticated password vault.".into());
-        }
         let mut plaintext = Zeroizing::new(Vec::with_capacity(CAPTURE_DOMAIN.len() + 64 + 8 + 64 + self.bytes.len()));
         plaintext.extend_from_slice(CAPTURE_DOMAIN);
         plaintext.extend_from_slice(operation_sha256.as_bytes());
@@ -105,9 +102,6 @@ impl UploadSnapshot {
         vault: &dyn sshboss_platform::SecretVault,
     ) -> Result<Self, String> {
         validate_binding(operation_sha256)?;
-        if !vault.protects_session_store() {
-            return Err("Upload capture recovery requires an authenticated password vault.".into());
-        }
         if sealed.is_empty() || sealed.len() as u64 > MAX_SEALED_CAPTURE_BYTES {
             return Err("Invalid encrypted upload capture size.".into());
         }
@@ -184,71 +178,57 @@ mod tests {
         assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::Interrupted));
     }
 
-    struct TestVault;
-    impl sshboss_platform::SecretVault for TestVault {
-        fn load_master_key(&self, _: &std::path::Path) -> Result<Option<Zeroizing<[u8; 32]>>, sshboss_platform::PlatformError> { Ok(Some(Zeroizing::new([7; 32]))) }
-        fn load_or_create_master_key(&self, _: &std::path::Path) -> Result<Zeroizing<[u8; 32]>, sshboss_platform::PlatformError> { Ok(Zeroizing::new([7; 32])) }
-        fn protects_session_store(&self) -> bool { true }
-        fn seal_session_store(&self, bytes: &[u8]) -> Result<Vec<u8>, sshboss_platform::PlatformError> {
-            sshboss_platform::password_vault::seal_blob_with_master_key(bytes, &[7; 32])
-        }
-        fn open_session_store(&self, bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>, sshboss_platform::PlatformError> {
-            sshboss_platform::password_vault::open_blob_with_master_key(bytes, &[7; 32])
-        }
-    }
+    use sshboss_test_support::UnlockedVault;
 
     #[test]
     fn encrypted_capture_roundtrips_only_for_the_original_operation() {
         let snapshot = UploadSnapshot::capture(&mut &b"private captured bytes"[..], 100, || false).unwrap();
         let binding = sha256_hex(b"fixture operation identity");
-        let sealed = snapshot.seal(&binding, &TestVault).unwrap();
-        let restored = UploadSnapshot::restore(&sealed, &binding, &TestVault).unwrap();
+        let sealed = snapshot.seal(&binding, &UnlockedVault).unwrap();
+        let restored = UploadSnapshot::restore(&sealed, &binding, &UnlockedVault).unwrap();
         assert_eq!(restored.sha256(), snapshot.sha256());
         assert_eq!(restored.reader().into_inner(), snapshot.reader().into_inner());
-        assert!(UploadSnapshot::restore(&sealed, &sha256_hex(b"different operation"), &TestVault).is_err());
-        assert!(UploadSnapshot::restore(&sealed, "not a digest", &TestVault).is_err());
-        assert!(snapshot.seal("not a digest", &TestVault).is_err());
+        assert!(UploadSnapshot::restore(&sealed, &sha256_hex(b"different operation"), &UnlockedVault).is_err());
+        assert!(UploadSnapshot::restore(&sealed, "not a digest", &UnlockedVault).is_err());
+        assert!(snapshot.seal("not a digest", &UnlockedVault).is_err());
         let mut changed = sealed.clone();
         let last = changed.len() - 1;
         changed[last] ^= 1;
-        assert!(UploadSnapshot::restore(&changed, &binding, &TestVault).is_err());
-        assert!(UploadSnapshot::restore(&sealed[..sealed.len() - 1], &binding, &TestVault).is_err());
+        assert!(UploadSnapshot::restore(&changed, &binding, &UnlockedVault).is_err());
+        assert!(UploadSnapshot::restore(&sealed[..sealed.len() - 1], &binding, &UnlockedVault).is_err());
     }
 
     #[test]
     fn authenticated_but_malformed_capture_records_are_refused() {
         let binding = sha256_hex(b"fixture operation identity");
         let snapshot = UploadSnapshot::capture(&mut &b"abc"[..], 3, || false).unwrap();
-        let sealed = snapshot.seal(&binding, &TestVault).unwrap();
-        let original = TestVault.open_session_store(&sealed).unwrap();
+        let sealed = snapshot.seal(&binding, &UnlockedVault).unwrap();
+        let original = UnlockedVault.open_session_store(&sealed).unwrap();
         for offset in [0, CAPTURE_DOMAIN.len() + 64, original.len() - 1] {
             let mut malformed = original.clone();
             malformed[offset] ^= 1;
-            let sealed = TestVault.seal_session_store(&malformed).unwrap();
-            assert!(UploadSnapshot::restore(&sealed, &binding, &TestVault).is_err());
+            let sealed = UnlockedVault.seal_session_store(&malformed).unwrap();
+            assert!(UploadSnapshot::restore(&sealed, &binding, &UnlockedVault).is_err());
         }
-        let sealed = TestVault.seal_session_store(b"short authenticated record").unwrap();
-        assert!(UploadSnapshot::restore(&sealed, &binding, &TestVault).is_err());
-        assert!(UploadSnapshot::restore(&[], &binding, &TestVault).is_err());
-        assert!(UploadSnapshot::restore(&vec![0; MAX_SEALED_CAPTURE_BYTES as usize + 1], &binding, &TestVault).is_err());
+        let sealed = UnlockedVault.seal_session_store(b"short authenticated record").unwrap();
+        assert!(UploadSnapshot::restore(&sealed, &binding, &UnlockedVault).is_err());
+        assert!(UploadSnapshot::restore(&[], &binding, &UnlockedVault).is_err());
+        assert!(UploadSnapshot::restore(&vec![0; MAX_SEALED_CAPTURE_BYTES as usize + 1], &binding, &UnlockedVault).is_err());
     }
 
     #[test]
     fn plaintext_and_locked_vault_paths_have_no_fallback() {
-        struct RefusingVault(bool);
+        struct RefusingVault;
         impl sshboss_platform::SecretVault for RefusingVault {
             fn load_master_key(&self, _: &std::path::Path) -> Result<Option<Zeroizing<[u8; 32]>>, sshboss_platform::PlatformError> { Ok(None) }
             fn load_or_create_master_key(&self, _: &std::path::Path) -> Result<Zeroizing<[u8; 32]>, sshboss_platform::PlatformError> { Err(sshboss_platform::PlatformError::SecretVault("locked fixture".into())) }
-            fn protects_session_store(&self) -> bool { self.0 }
             // Default seal/open methods refuse: never substitute plaintext.
         }
         let snapshot = UploadSnapshot::capture(&mut &b"abc"[..], 3, || false).unwrap();
         let binding = sha256_hex(b"fixture operation identity");
-        let sealed = snapshot.seal(&binding, &TestVault).unwrap();
-        for protected in [false, true] {
-            assert!(snapshot.seal(&binding, &RefusingVault(protected)).is_err());
-            assert!(UploadSnapshot::restore(&sealed, &binding, &RefusingVault(protected)).is_err());
-        }
+        let sealed = snapshot.seal(&binding, &UnlockedVault).unwrap();
+        assert!(snapshot.seal(&binding, &RefusingVault).is_err());
+        assert!(UploadSnapshot::restore(&sealed, &binding, &RefusingVault).is_err());
     }
 
     #[test]

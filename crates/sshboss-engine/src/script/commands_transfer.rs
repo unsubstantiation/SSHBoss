@@ -3,7 +3,6 @@
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use sshboss_platform::SecretVault;
 use sshboss_platform::terminal::{expand_tilde, launch_desktop_ssh_terminal, stat_local_path};
 use sshboss_proto::ProgressCallback;
 use sshboss_proto::webdav::{DavEtagPrecondition, dav_entity_tag};
@@ -16,7 +15,7 @@ use crate::script_params::{PrefixMatch, resolve_prefixed_name};
 use crate::sync_planner::{SyncAction, SyncConflictPolicy, SyncCriteria, SyncMode, SyncOptions, SyncState, apply_sync_plan, plan_synchronization};
 use crate::text_mode::{EolStyle, parse_transfer_mode};
 use crate::transfer::{TransferFlags, download_directory_recursive, download_single_file, safe_tree_name, upload_directory_recursive, upload_single_file};
-use crate::url_and_raw::{DefaultOsVault, connect_ssh_for_shell_with_vault, is_ssh_scheme, is_webdav_scheme};
+use crate::url_and_raw::{connect_ssh_for_shell, is_ssh_scheme, is_webdav_scheme};
 use super::{BatchMode, ScriptInterpreter};
 use super::switches_and_format::{run_pty_shell_session, run_mosh_shell_session, apply_raw_transfer_pair, is_slash_switch, normalize_switch_prefix, resolve_local_against};
 
@@ -37,9 +36,9 @@ impl ScriptInterpreter {
         };
 
         if !self.presets_disabled {
-            let store = TransferPresetStore::load_with_vault(
+            let store = TransferPresetStore::load(
                 &self.cfg.config_dir,
-                self.secret_vault.as_deref().unwrap_or(&DefaultOsVault),
+                self.vault.as_ref(),
             )?;
             if let Some(ref explicit_name) = self.active_preset_name {
                 let Some(p) = store.find(explicit_name) else {
@@ -659,7 +658,7 @@ impl ScriptInterpreter {
                 }
                 _ if low.starts_with("-preset=") => {
                     let v = &norm["-preset=".len()..];
-                    let store = TransferPresetStore::load_with_vault(&self.cfg.config_dir, self.secret_vault.as_deref().unwrap_or(&DefaultOsVault))?;
+                    let store = TransferPresetStore::load(&self.cfg.config_dir, self.vault.as_ref())?;
                     let Some(p) = store.find(v) else {
                         return Err(format!("There is no transfer preset named '{v}'."));
                     };
@@ -886,7 +885,7 @@ impl ScriptInterpreter {
         let state_key =
             SyncState::make_key(&hostport, &local_root.display().to_string(), &remote_root);
         let state_file = SyncState::state_path(&self.cfg.config_dir, &state_key);
-        let mut state = SyncState::load_with_vault(&state_file, self.secret_vault.as_deref().unwrap_or(&DefaultOsVault))?;
+        let mut state = SyncState::load(&state_file, self.vault.as_ref())?;
 
         let plan = plan_synchronization(
             self.slots[self.active_slot].session.as_ref(),
@@ -962,7 +961,7 @@ impl ScriptInterpreter {
         // File operations may already have succeeded when a later operation
         // fails. Preserve that partial baseline before reporting the failure.
         let save_result = if !opts.preview_only && opts.mode == SyncMode::Both {
-            state.save_with_vault(&state_file, self.secret_vault.as_deref().unwrap_or(&DefaultOsVault))
+            state.save(&state_file, self.vault.as_ref())
         } else { Ok(()) };
         let (applied, conflicts) = match (applied_result, save_result) {
             (Ok(result), Ok(())) => result,
@@ -1578,10 +1577,9 @@ impl ScriptInterpreter {
         )?;
 
         let mut dial_spec = spec.clone();
-        let default_vault = DefaultOsVault;
-        let vault: &dyn SecretVault = self.secret_vault.as_deref().unwrap_or(&default_vault);
+        let vault = self.vault.as_ref();
         let _temporary_keys = crate::vault_material::materialize_vault_key_paths(&mut dial_spec, &self.cfg.config_dir, vault)?;
-        let (conn, jump) = connect_ssh_for_shell_with_vault(
+        let (conn, jump) = connect_ssh_for_shell(
             &dial_spec,
             &self.cfg.config_dir,
             self.is_interactive_confirm(),
@@ -1589,7 +1587,7 @@ impl ScriptInterpreter {
             &self.cfg.locale,
             self.cfg.log_level,
             None,
-            self.secret_vault.clone(),
+            self.vault.clone(),
         )
         .await?;
 
@@ -1599,7 +1597,7 @@ impl ScriptInterpreter {
                 .map_err(|e| e.to_string())?;
             if !installed {
                 let prefs =
-                    crate::PreferencesStore::load_with_vault(&self.cfg.config_dir, self.secret_vault.as_deref().unwrap_or(&DefaultOsVault))?;
+                    crate::PreferencesStore::load(&self.cfg.config_dir, self.vault.as_ref())?;
                 let script = crate::resolve_install_script(&prefs, "mosh")
                     .map(|(eff, _, _)| eff)
                     .unwrap_or_else(sshboss_proto::mosh::mosh_install_script);

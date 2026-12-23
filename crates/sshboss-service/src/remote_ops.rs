@@ -158,8 +158,7 @@ impl CommanderService {
     pub(crate) async fn open_workspace_async(&self, body: Value) -> ApiReply {
         let name = body.get("name").and_then(Value::as_str).unwrap_or("");
         let close_existing = body.get("close_existing").and_then(Value::as_bool).unwrap_or(false);
-        let path = self.config_root().join("workspaces.json");
-        let data = match self.read_workspace_store(&path) {
+        let data = match self.read_workspace_store() {
             Ok(data) => data, Err(error) => return api_error(500, error),
         };
         let workspace = match data.get("workspaces").and_then(|w| w.get(name)) { Some(entry) => entry, None => return api_error(400, format!("No workspace named \"{name}\" exists.")) };
@@ -243,10 +242,10 @@ impl CommanderService {
                     return api_error(400, "Invalid host-key fingerprint");
                 }
             };
-            let path = self.config_root().join("sshhostkeys");
-            let result = sshboss_engine::hostkeys::HostKeyCache::load_protected(&path, self.secret_vault.as_ref()).and_then(|mut cache| {
+            let config_root = self.config_root();
+            let result = sshboss_engine::hostkeys::HostKeyCache::load(&config_root, self.secret_vault.as_ref()).and_then(|mut cache| {
                 cache.upsert(challenge["host"].as_str().unwrap_or(""), challenge["port"].as_u64().unwrap_or(22) as u16, kind, key)?;
-                cache.save_protected(&path, self.secret_vault.as_ref())
+                cache.save(&config_root, self.secret_vault.as_ref())
             });
             if let Err(error) = result {
                 self.state.lock().expect("state mutex").challenges.insert(id, tab);

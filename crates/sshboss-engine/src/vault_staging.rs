@@ -6,8 +6,6 @@ use sshboss_platform::constant_time_bytes_eq;
 use crate::session_store::StoredSite;
 use crate::vault_keys::valid_id as valid_vault_key_id;
 const LOCAL_VAULT_KEY_PREFIX: &str = "vaultkey://";
-pub const OFFLINEOTP_SSH_SUFFIX: &str = " [SSHBoss SSH key]";
-pub const OFFLINEOTP_TUNNEL_SUFFIX: &str = " [SSHBoss jump-host key]";
 
 /// How many examples of unrecorded key metadata are kept for the report. Every
 /// refusal is counted, so "and N more" is honest, while the log line stays short
@@ -128,12 +126,7 @@ pub fn derive_public_ssh_key_or_note(subject: &str, raw_key_text: &str) -> Strin
 }
 
 pub fn sanitize_vault_key_label(raw: &str) -> String {
-    let without_suffix = raw
-        .strip_suffix(OFFLINEOTP_SSH_SUFFIX)
-        .or_else(|| raw.strip_suffix(OFFLINEOTP_TUNNEL_SUFFIX))
-        .unwrap_or(raw);
-    without_suffix
-        .chars()
+    raw.chars()
         .filter(|character| !character.is_control())
         .collect::<String>()
         .trim()
@@ -438,8 +431,7 @@ mod label_tests {
 
     #[test]
     fn labels_remove_suffix_and_controls_and_limit_characters() {
-        assert_eq!(sanitize_vault_key_label("  ca\u{0}fé [SSHBoss SSH key]"), "café");
-        assert_eq!(sanitize_vault_key_label(" jump [SSHBoss jump-host key]"), "jump");
+        assert_eq!(sanitize_vault_key_label("  ca\u{0}fé "), "café");
         assert_eq!(sanitize_vault_key_label(&"é".repeat(130)), "é".repeat(128));
     }
 

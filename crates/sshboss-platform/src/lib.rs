@@ -267,7 +267,6 @@ use fallback_unix as sys;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-const MASTER_KEY_LEN: usize = 32;
 
 /// User-facing reason reported when SSH agent authentication fails on a
 /// platform that has no agent at all. Linux and Windows builds probe for an
@@ -430,7 +429,7 @@ pub trait LocalFs: Send + Sync {
 }
 
 /// Optional storage override for the decoded session INI. `Unhandled` keeps
-/// the legacy filesystem implementation; handled backends must fail closed.
+/// the file-based implementation; handled backends must fail closed.
 pub enum SessionIniRead {
     Unhandled,
     Missing,
@@ -507,7 +506,6 @@ pub trait SecretVault: Send + Sync {
     fn supports_session_material_transactions(&self) -> bool { false }
     /// The old full-backup codec operates on separate files. Virtual storage
     /// backends must opt out until a compatible backup/restore exists.
-    fn supports_legacy_full_backup(&self) -> bool { true }
     /// Atomically publish sessions and new referenced material, or return false
     /// without side effects when unsupported. Errors must not trigger fallback.
     fn write_session_ini_with_materials(&self, _config_dir: &Path, _text: &str, _materials: &[VaultMaterialImport<'_>], _protected: &[VaultProtectedChange<'_>]) -> Result<bool, PlatformError> {
@@ -550,15 +548,14 @@ pub trait SecretVault: Send + Sync {
     fn read_vault_material(&self, _config_dir: &Path, _kind: VaultMaterialKind, _id: &str) -> Result<VaultMaterialRead, PlatformError> {
         Ok(VaultMaterialRead::Unhandled)
     }
-    /// None means the legacy filesystem implementation must handle the call.
+    /// None means the file-based implementation must handle the call.
     fn list_vault_ssh_keys(&self, _config_dir: &Path) -> Result<Option<Vec<VaultSshKeyInfo>>, PlatformError> { Ok(None) }
     /// IDs of public-only keys, excluding public halves of private keys.
     fn list_vault_public_keys(&self, _config_dir: &Path) -> Result<Option<Vec<String>>, PlatformError> { Ok(None) }
     fn import_vault_ssh_key(&self, _config_dir: &Path, _id: &str, _private: &[u8], _label: &str, _public: &str) -> Result<Option<VaultSshKeyImport>, PlatformError> { Ok(None) }
     /// Some(false) indicates a handled request whose key was not found.
     fn delete_vault_ssh_key(&self, _config_dir: &Path, _id: &str) -> Result<Option<bool>, PlatformError> { Ok(None) }
-    /// The local password vault protects the entire session store, not just secrets.
-    fn protects_session_store(&self) -> bool { false }
+    /// Every vault encrypts the entire session store, not just secrets.
     fn seal_session_store(&self, _plaintext: &[u8]) -> Result<Vec<u8>, PlatformError> {
         Err(PlatformError::SecretVault("This vault cannot encrypt session metadata".into()))
     }
@@ -571,7 +568,7 @@ pub trait SecretVault: Send + Sync {
 /// derived key while unlocked but must never retain the supplied password.
 pub trait ServiceSecretVault: SecretVault {
     fn status(&self, config_dir: &Path) -> Result<&'static str, PlatformError>;
-    fn unlock_or_setup(&self, config_dir: &Path, password: &str, legacy: &dyn SecretVault) -> Result<(), PlatformError>;
+    fn unlock_or_setup(&self, config_dir: &Path, password: &str) -> Result<(), PlatformError>;
     fn lock(&self) -> Result<(), PlatformError>;
     /// Inspect only under an authenticated, exclusively locked container session.
     fn inspect_container_stages(&self, _config_dir: &Path) -> Result<Vec<container_file::ContainerStageCandidate>, PlatformError> {
@@ -1946,85 +1943,6 @@ pub fn automation_request(config_dir: &Path, envelope: &str) -> Result<(u16, Str
 /// caller skips the assertion instead of pretending the case is covered.
 pub fn create_fifo_fixture(target: &Path) -> Result<(), PlatformError> {
     sys::create_fifo(target)
-}
-
-/// Legacy master-key loader: reads `sessions.key` in the formats old builds
-/// wrote (raw bytes or base64). The vault itself is password-only on every
-/// build — the hardware-backed wrappers were never wired and have been
-/// removed rather than left as dead surface.
-#[derive(Default)]
-pub struct NativeSecretVault {}
-
-impl NativeSecretVault {
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
-fn decode_stored_master_key(raw_bytes: &[u8]) -> Result<Zeroizing<[u8; 32]>, PlatformError> {
-    if raw_bytes.starts_with(b"SSHBVLT1") || raw_bytes.starts_with(b"SSHBKST1") {
-        return Err(PlatformError::SecretVault(
-            "sessions.key is protected by the local vault; unlock it in SSHBoss Commander first".to_string(),
-        ));
-    }
-    if raw_bytes.len() == MASTER_KEY_LEN {
-        let mut out = Zeroizing::new([0u8; 32]);
-        out.copy_from_slice(raw_bytes);
-        return Ok(out);
-    }
-    let text = std::str::from_utf8(raw_bytes)
-        .map_err(|_| PlatformError::SecretVault("Invalid master key encoding".to_string()))?
-        .trim();
-
-    let decoded = Zeroizing::new(
-        BASE64
-            .decode(text.as_bytes())
-            .map_err(|_| PlatformError::SecretVault("Invalid base64 master key".to_string()))?,
-    );
-    if decoded.len() != MASTER_KEY_LEN {
-        return Err(PlatformError::SecretVault(
-            "Invalid sessions.key length".to_string(),
-        ));
-    }
-    let mut out = Zeroizing::new([0u8; 32]);
-    out.copy_from_slice(&decoded);
-    Ok(out)
-}
-
-impl SecretVault for NativeSecretVault {
-    fn load_master_key(
-        &self,
-        config_dir: &Path,
-    ) -> Result<Option<Zeroizing<[u8; 32]>>, PlatformError> {
-        let key_path = config_dir.join("sessions.key");
-        let raw = match std::fs::read(&key_path) {
-            Ok(bytes) => bytes,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(err) => return Err(PlatformError::Io(err)),
-        };
-        let key = decode_stored_master_key(&raw)?;
-        Ok(Some(key))
-    }
-
-    fn load_or_create_master_key(
-        &self,
-        config_dir: &Path,
-    ) -> Result<Zeroizing<[u8; 32]>, PlatformError> {
-        if let Some(existing) = self.load_master_key(config_dir)? {
-            return Ok(existing);
-        }
-        let mut generated = Zeroizing::new([0u8; 32]);
-        rand::rngs::SysRng
-            .try_fill_bytes(&mut *generated)
-            .map_err(|error| PlatformError::SecretVault(format!("Secure randomness unavailable: {error}")))?;
-        let key_path = config_dir.join("sessions.key");
-
-        // New legacy keys are plain base64: the hardware-backed wrappers were
-        // never wired and have been removed, so there is nothing to wrap with.
-        let encoded = format!("{}\n", BASE64.encode(*generated));
-        write_private_file_atomic(&key_path, encoded.as_bytes())?;
-        Ok(generated)
-    }
 }
 
 #[cfg(test)]

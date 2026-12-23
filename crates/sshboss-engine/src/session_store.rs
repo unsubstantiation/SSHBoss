@@ -308,24 +308,6 @@ impl SessionStore {
         self.sites.clear();
     }
 
-    /// Local pane paths are meaningful only for local-to-local sessions.
-    /// Return whether a saved remote session needed normalization.
-    pub fn strip_remote_local_folders(&mut self) -> bool {
-        let mut changed = false;
-        for site in &mut self.sites {
-            if site.protocol != ProtocolScheme::Local {
-                if !site.local_directory.is_empty() {
-                    site.local_directory.clear();
-                    changed = true;
-                }
-                if site.extra_fields.remove("other_local_dir").is_some() {
-                    changed = true;
-                }
-            }
-        }
-        changed
-    }
-
     pub fn parse_ini(
         ini_text: &str,
         master_key: Option<&SessionMasterKey>,
@@ -525,16 +507,6 @@ impl SessionStore {
                 }
             }
 
-            // Older GUI releases wrote descriptive FTPS choices (and an
-            // empty default) rather than the engine's numeric representation.
-            if let Some(mode) = map.get("ftps").cloned() {
-                match mode.trim().to_ascii_lowercase().as_str() {
-                    "" => { map.remove("ftps"); }
-                    "implicit" => { map.insert("ftps".into(), "1".into()); }
-                    "explicit" => { map.insert("ftps".into(), "3".into()); }
-                    _ => {}
-                }
-            }
             site.extra_fields = map;
             if let Some(existing) = out.iter_mut().find(|s| s.name == site.name) {
                 *existing = site;
@@ -768,69 +740,22 @@ impl SessionStore {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(err) => return Err(format!("Cannot read {}: {err}", path.display())),
         };
-        if let Some(encoded) = text.strip_prefix(VAULT_STORE_PREFIX) {
-            let encrypted = BASE64.decode(encoded.trim()).map_err(|_| "Encrypted session store has invalid encoding.".to_string())?;
-            let plain = vault.open_session_store(&encrypted).map_err(|e| e.to_string())?;
-            let decoded = std::str::from_utf8(&plain).map_err(|_| "Encrypted session store is not UTF-8.".to_string())?;
-            let ini = decoded.strip_prefix(VAULT_STORE_CONTEXT).ok_or_else(|| "Invalid encrypted session store context.".to_string())?;
-            return Ok(Some(Zeroizing::new(ini.to_owned())));
-        }
-        if vault.protects_session_store() && vault.load_master_key(config_dir).map_err(|e| e.to_string())?.is_none() {
-            return Err("Unlock the local vault to read saved sessions.".to_string());
-        }
-        Ok(Some(text))
+        let encoded = text.strip_prefix(VAULT_STORE_PREFIX).ok_or("The session store is not encrypted by the local vault.")?;
+        let encrypted = BASE64.decode(encoded.trim()).map_err(|_| "Encrypted session store has invalid encoding.".to_string())?;
+        let plain = vault.open_session_store(&encrypted).map_err(|e| e.to_string())?;
+        let decoded = std::str::from_utf8(&plain).map_err(|_| "Encrypted session store is not UTF-8.".to_string())?;
+        let ini = decoded.strip_prefix(VAULT_STORE_CONTEXT).ok_or_else(|| "Invalid encrypted session store context.".to_string())?;
+        Ok(Some(Zeroizing::new(ini.to_owned())))
     }
 
-    /// Atomically write INI inside the password vault, or use the legacy codec
-    /// for hosts whose vault explicitly does not support encrypted metadata.
+    /// Atomically write INI, always encrypted by the vault.
     pub fn write_ini_text(config_dir: &Path, vault: &dyn SecretVault, text: &str) -> Result<(), String> {
         if vault.write_session_ini(config_dir, text).map_err(|e| e.to_string())? { return Ok(()); }
-        let path = config_dir.join("sessions.ini");
-        if vault.protects_session_store() {
-            let mut payload = Zeroizing::new(String::from(VAULT_STORE_CONTEXT));
-            payload.push_str(text);
-            let encrypted = vault.seal_session_store(payload.as_bytes()).map_err(|e| e.to_string())?;
-            let envelope = format!("{VAULT_STORE_PREFIX}{}\n", BASE64.encode(encrypted));
-            write_private_file_atomic(&path, envelope.as_bytes()).map_err(|e| e.to_string())
-        } else {
-            match std::fs::read_to_string(&path) {
-                Ok(existing) if existing.starts_with(VAULT_STORE_PREFIX) => return Err("Refusing to overwrite an encrypted session vault without unlocking it.".into()),
-                Ok(_) => {},
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
-                Err(error) => return Err(format!("Cannot read {}: {error}", path.display())),
-            }
-            write_private_file_atomic(&path, text.as_bytes()).map_err(|e| e.to_string())
-        }
-    }
-
-    /// Migrate an existing legacy store only after unlock, preserving its exact
-    /// content. Validate before atomic replacement; leave corrupt input intact.
-    pub fn protect_existing(config_dir: &Path, vault: &dyn SecretVault) -> Result<(), String> {
-        if !vault.protects_session_store() { return Ok(()); }
-        match vault.read_session_ini(config_dir).map_err(|e| e.to_string())? {
-            sshboss_platform::SessionIniRead::Unhandled => {},
-            sshboss_platform::SessionIniRead::Missing => return Ok(()),
-            sshboss_platform::SessionIniRead::Plaintext(ini) => {
-                let master = vault.load_master_key(config_dir).map_err(|e| e.to_string())?
-                    .ok_or_else(|| "Unlock the local vault before reading sessions.".to_string())?;
-                let key = SessionMasterKey::from_array(*master);
-                Self::parse_ini(&ini, Some(&key))?;
-                return Ok(());
-            }
-        }
-        let path = config_dir.join("sessions.ini");
-        let original = match std::fs::read_to_string(&path) {
-            Ok(text) => Zeroizing::new(text),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(format!("Cannot read {}: {error}", path.display())),
-        };
-        let ini = Self::read_ini_text(config_dir, vault)?.ok_or_else(|| "Session store disappeared during migration.".to_string())?;
-        let master = vault.load_master_key(config_dir).map_err(|e| e.to_string())?
-            .ok_or_else(|| "Unlock the local vault before migrating sessions.".to_string())?;
-        let key = SessionMasterKey::from_array(*master);
-        Self::parse_ini(&ini, Some(&key))?;
-        if !original.starts_with(VAULT_STORE_PREFIX) { Self::write_ini_text(config_dir, vault, &ini)?; }
-        Ok(())
+        let mut payload = Zeroizing::new(String::from(VAULT_STORE_CONTEXT));
+        payload.push_str(text);
+        let encrypted = vault.seal_session_store(payload.as_bytes()).map_err(|e| e.to_string())?;
+        let envelope = format!("{VAULT_STORE_PREFIX}{}\n", BASE64.encode(encrypted));
+        write_private_file_atomic(&config_dir.join("sessions.ini"), envelope.as_bytes()).map_err(|e| e.to_string())
     }
 
     pub fn load_from_dir(config_dir: &Path, vault: &dyn SecretVault) -> Result<Self, String> {
@@ -996,7 +921,7 @@ impl SessionStore {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn malformed_store_is_not_treated_as_empty_and_old_ftps_modes_migrate() {
+    fn malformed_store_is_not_treated_as_empty() {
         assert!(super::SessionStore::parse_ini("[broken\nhost=example\n", None).is_err());
         assert!(super::SessionStore::parse_ini("[site]\nport=abc\n", None).is_err());
         let malformed = super::SessionStore::parse_ini("[site]\nHost=example.test\nPassword hunter2\n", None)
@@ -1005,36 +930,9 @@ mod tests {
         assert_eq!(malformed, "Malformed session store line 3: a setting outside a section, or without '='");
         assert!(!malformed.contains("hunter2"), "{malformed}");
         assert!(super::SessionStore::parse_ini("[site]\nprotocol=unknown\n", None).is_err());
-        let store = super::SessionStore::parse_ini("[site]\nprotocol=ftp\nhost=example\nftps=explicit\n", None).unwrap();
-        assert_eq!(store.find("site").unwrap().extra_fields.get("ftps").map(String::as_str), Some("3"));
     }
 
     use super::*;
-
-    #[test]
-    fn remote_folder_cleanup_is_idempotent_and_keeps_local_session_panes() {
-        let mut store = SessionStore::new();
-        let mut remote = StoredSite::new("remote", ProtocolScheme::Sftp, "example.test");
-        remote.local_directory = "/previous-device".into();
-        remote.remote_directory = "/server".into();
-        remote.extra_fields.insert("other_local_dir".into(), "/previous-device-other".into());
-        remote.extra_fields.insert("unrelated".into(), "keep".into());
-        let mut local = StoredSite::new("local", ProtocolScheme::Local, "");
-        local.local_directory = "/left".into();
-        local.extra_fields.insert("other_local_dir".into(), "/right".into());
-        store.upsert(remote);
-        store.upsert(local);
-        assert!(store.strip_remote_local_folders());
-        assert!(!store.strip_remote_local_folders());
-        let remote = store.find("remote").unwrap();
-        assert!(remote.local_directory.is_empty());
-        assert!(!remote.extra_fields.contains_key("other_local_dir"));
-        assert_eq!(remote.remote_directory, "/server");
-        assert_eq!(remote.extra_fields["unrelated"], "keep");
-        let local = store.find("local").unwrap();
-        assert_eq!(local.local_directory, "/left");
-        assert_eq!(local.extra_fields["other_local_dir"], "/right");
-    }
 
     #[test]
     fn ini_escaping_and_unreadable_secret_preservation_match_cpp_store() {

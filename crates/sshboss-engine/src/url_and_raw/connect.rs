@@ -435,7 +435,7 @@ fn build_ssh_configs(
     log_level: i32,
     ssh_log_sink: Option<SshEventLogger>,
     proxy: Option<ProxyConfig>,
-    vault: Option<Arc<dyn sshboss_platform::SecretVault>>,
+    vault: Arc<dyn SecretVault>,
 ) -> (SshConnectConfig, Option<SshConnectConfig>, u16) {
     let verbose_stderr = log_level >= 1;
     let event_logger: Option<SshEventLogger> = if verbose_stderr || ssh_log_sink.is_some() {
@@ -655,22 +655,9 @@ fn build_ssh_configs(
 /// Connects a `ParsedSiteSpec` and verifies endpoint reachability (`probe_endpoint`).
 #[allow(clippy::too_many_arguments)]
 pub async fn connect_site_spec(
-    spec: &ParsedSiteSpec,
-    config_dir: &Path,
-    interactive_confirm: bool,
-    interactive_auth: bool,
-    locale: &str,
-    log_level: i32,
-    ssh_log_sink: Option<SshEventLogger>,
-) -> Result<Box<dyn RemoteSession>, String> {
-    connect_site_spec_with_vault(spec, config_dir, interactive_confirm, interactive_auth, locale, log_level, ssh_log_sink, None).await
-}
-
-#[allow(clippy::too_many_arguments)]
-pub async fn connect_site_spec_with_vault(
     spec: &ParsedSiteSpec, config_dir: &Path, interactive_confirm: bool, interactive_auth: bool,
     locale: &str, log_level: i32, ssh_log_sink: Option<SshEventLogger>,
-    vault: Option<Arc<dyn sshboss_platform::SecretVault>>,
+    vault: Arc<dyn SecretVault>,
 ) -> Result<Box<dyn RemoteSession>, String> {
     validate_ssh_gssapi_policy(spec)?;
     let proxy = build_proxy_config(spec)?;
@@ -707,7 +694,7 @@ async fn connect_site_spec_inner(
     dest_ssh_cfg: SshConnectConfig,
     tunnel_ssh_cfg: Option<SshConnectConfig>,
     tunnel_local_port: u16,
-    vault: Option<Arc<dyn sshboss_platform::SecretVault>>,
+    vault: Arc<dyn SecretVault>,
 ) -> Result<Box<dyn RemoteSession>, String> {
     let timeout = Duration::from_secs(spec.timeout_secs.max(1));
     let port = if spec.session.port == 0 {
@@ -848,9 +835,10 @@ async fn connect_site_spec_inner(
                     .insert("x-amz-request-payer".to_string(), "requester".to_string());
             }
             let object_write_headers = collect_s3_object_write_headers(&spec.raw_fields);
-            let resume_store = match vault.as_ref().filter(|v| v.supports_session_material_transactions()) {
-                Some(vault) => MultipartResumeStore::with_vault(config_dir.to_path_buf(), vault.clone()),
-                None => MultipartResumeStore::with_sidecar_file(config_dir.join("s3_multipart_resume.json")),
+            let resume_store = if vault.supports_session_material_transactions() {
+                MultipartResumeStore::with_vault(config_dir.to_path_buf(), vault.clone())
+            } else {
+                MultipartResumeStore::with_sidecar_file(config_dir.join("s3_multipart_resume.json"))
             };
 
             let mut s3_cfg = S3ConnectConfig {
@@ -875,7 +863,7 @@ async fn connect_site_spec_inner(
                 abort_multipart_on_error: false,
                 resume_store,
                 conditional_cleanup_dir: Some(config_dir.join("s3-conditional-cleanup")),
-                conditional_cleanup_vault: vault.as_ref().filter(|v| v.supports_session_material_transactions()).cloned(),
+                conditional_cleanup_vault: Some(vault.clone()).filter(|v| v.supports_session_material_transactions()),
                 extra_signed_headers,
                 object_write_headers,
                 tls,
@@ -975,13 +963,12 @@ fn make_gui_ssh_host_key_callback(
     config_dir: std::path::PathBuf,
     cache_pinned: bool,
     locale: String,
-    vault: Arc<dyn sshboss_platform::SecretVault>,
+    vault: Arc<dyn SecretVault>,
     capture: Arc<std::sync::Mutex<Option<GuiHostKeyChallenge>>>,
 ) -> HostKeyDecisionCallback {
     Arc::new(move |obs: &ObservedServerHostKey| -> Result<(), ProtoError> {
         let role = if is_tunnel { "tunnel" } else { "destination" };
-        let cache_path = config_dir.join("sshhostkeys");
-        let mut cache = HostKeyCache::load_protected(&cache_path, vault.as_ref()).map_err(ProtoError::Transport)?;
+        let mut cache = HostKeyCache::load(&config_dir, vault.as_ref()).map_err(ProtoError::Transport)?;
         let cached_fp = cache
             .lookup(&obs.host, obs.port, &obs.key_type)
             .map(str::to_string);
@@ -1001,7 +988,7 @@ fn make_gui_ssh_host_key_callback(
                         &obs.key_type,
                         &obs.sha256_fingerprint,
                     );
-                    cache.save_protected(&cache_path, vault.as_ref()).map_err(ProtoError::Transport)?;
+                    cache.save(&config_dir, vault.as_ref()).map_err(ProtoError::Transport)?;
                 }
                 return Ok(());
             }
@@ -1100,7 +1087,7 @@ pub async fn connect_gui_site_spec(
     cache_pinned_hostkeys: bool,
     locale: &str,
     ssh_log_sink: Option<SshEventLogger>,
-    vault: Arc<dyn sshboss_platform::SecretVault>,
+    vault: Arc<dyn SecretVault>,
 ) -> Result<Box<dyn RemoteSession>, GuiConnectError> {
     validate_ssh_gssapi_policy(spec).map_err(GuiConnectError::Failed)?;
     let proxy = build_proxy_config(spec).map_err(GuiConnectError::Failed)?;
@@ -1152,7 +1139,7 @@ pub async fn connect_gui_site_spec(
         dest_ssh_cfg,
         tunnel_ssh_cfg,
         tunnel_local_port,
-        Some(vault.clone()),
+        vault.clone(),
     )
     .await
     {
@@ -1177,7 +1164,7 @@ pub async fn connect_desktop_jump_tunnel(
     config_dir: &Path,
     cache_pinned_hostkeys: bool,
     locale: &str,
-    vault: Arc<dyn sshboss_platform::SecretVault>,
+    vault: Arc<dyn SecretVault>,
 ) -> Result<Arc<SshConnection>, GuiConnectError> {
     validate_ssh_gssapi_policy(spec).map_err(GuiConnectError::Failed)?;
     let proxy = build_proxy_config(spec).map_err(GuiConnectError::Failed)?;
@@ -1229,22 +1216,9 @@ pub async fn connect_desktop_jump_tunnel(
 /// Opens a direct (or jump-tunneled) SSH connection for `-shell` or `terminal`.
 #[allow(clippy::too_many_arguments)]
 pub async fn connect_ssh_for_shell(
-    spec: &ParsedSiteSpec,
-    config_dir: &Path,
-    interactive_confirm: bool,
-    interactive_auth: bool,
-    locale: &str,
-    log_level: i32,
-    ssh_log_sink: Option<SshEventLogger>,
-) -> Result<(SshConnection, Option<SshJumpTunnel>), String> {
-    connect_ssh_for_shell_with_vault(spec, config_dir, interactive_confirm, interactive_auth, locale, log_level, ssh_log_sink, None).await
-}
-
-#[allow(clippy::too_many_arguments)]
-pub async fn connect_ssh_for_shell_with_vault(
     spec: &ParsedSiteSpec, config_dir: &Path, interactive_confirm: bool, interactive_auth: bool,
     locale: &str, log_level: i32, ssh_log_sink: Option<SshEventLogger>,
-    vault: Option<Arc<dyn sshboss_platform::SecretVault>>,
+    vault: Arc<dyn SecretVault>,
 ) -> Result<(SshConnection, Option<SshJumpTunnel>), String> {
     if !is_ssh_scheme(spec.session.protocol) {
         return Err(format!(
@@ -1347,16 +1321,12 @@ pub(super) fn make_ssh_host_key_callback(
     config_dir: std::path::PathBuf,
     interactive_confirm: bool,
     locale: String,
-    vault: Option<Arc<dyn sshboss_platform::SecretVault>>,
+    vault: Arc<dyn SecretVault>,
 ) -> HostKeyDecisionCallback {
     Arc::new(move |obs: &ObservedServerHostKey| -> Result<(), ProtoError> {
         let prefix = if is_tunnel { "TUNNELHOSTKEY" } else { "HOSTKEY" };
         let role = if is_tunnel { "tunnel" } else { "destination" };
-        let cache_path = config_dir.join("sshhostkeys");
-        let mut cache = match vault.as_ref() {
-            Some(vault) => HostKeyCache::load_protected(&cache_path, vault.as_ref()),
-            None => HostKeyCache::load_from_path(&cache_path),
-        }.map_err(ProtoError::Transport)?;
+        let mut cache = HostKeyCache::load(&config_dir, vault.as_ref()).map_err(ProtoError::Transport)?;
         let cached_fp = cache
             .lookup(&obs.host, obs.port, &obs.key_type)
             .map(str::to_string);
@@ -1385,10 +1355,7 @@ pub(super) fn make_ssh_host_key_callback(
                         &obs.key_type,
                         &obs.sha256_fingerprint,
                     );
-                    match vault.as_ref() {
-                            Some(vault) => cache.save_protected(&cache_path, vault.as_ref()),
-                            None => cache.save_to_path(&cache_path),
-                        }.map_err(ProtoError::Transport)?;
+                    cache.save(&config_dir, vault.as_ref()).map_err(ProtoError::Transport)?;
                 }
                 return Ok(());
             }
@@ -1429,10 +1396,7 @@ pub(super) fn make_ssh_host_key_callback(
                             &obs.key_type,
                             &obs.sha256_fingerprint,
                         );
-                        match vault.as_ref() {
-                            Some(vault) => cache.save_protected(&cache_path, vault.as_ref()),
-                            None => cache.save_to_path(&cache_path),
-                        }.map_err(ProtoError::Transport)?;
+                        cache.save(&config_dir, vault.as_ref()).map_err(ProtoError::Transport)?;
                         return Ok(());
                     }
                 }
@@ -1465,10 +1429,7 @@ pub(super) fn make_ssh_host_key_callback(
                             &obs.key_type,
                             &obs.sha256_fingerprint,
                         );
-                        match vault.as_ref() {
-                            Some(vault) => cache.save_protected(&cache_path, vault.as_ref()),
-                            None => cache.save_to_path(&cache_path),
-                        }.map_err(ProtoError::Transport)?;
+                        cache.save(&config_dir, vault.as_ref()).map_err(ProtoError::Transport)?;
                         return Ok(());
                     }
                 }
@@ -1533,25 +1494,6 @@ pub fn apply_env_credential_fallbacks(spec: &mut ParsedSiteSpec) {
         }
     }
 }
-
-pub struct DefaultOsVault;
-
-impl SecretVault for DefaultOsVault {
-    fn load_master_key(
-        &self,
-        config_dir: &Path,
-    ) -> Result<Option<Zeroizing<[u8; 32]>>, sshboss_platform::PlatformError> {
-        sshboss_platform::NativeSecretVault::new().load_master_key(config_dir)
-    }
-
-    fn load_or_create_master_key(
-        &self,
-        config_dir: &Path,
-    ) -> Result<Zeroizing<[u8; 32]>, sshboss_platform::PlatformError> {
-        sshboss_platform::NativeSecretVault::new().load_or_create_master_key(config_dir)
-    }
-}
-
 
 #[cfg(test)]
 mod jump_chain_tests {

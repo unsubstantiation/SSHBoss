@@ -8,10 +8,7 @@ publish.workspace = true
 
 [dependencies]
 async-trait.workspace = true
-aes-gcm.workspace = true
-argon2.workspace = true
 base64.workspace = true
-data-encoding.workspace = true
 encoding_rs.workspace = true
 sshboss-crypto = { path = "../sshboss-crypto" }
 sshboss-i18n = { path = "../sshboss-i18n" }
@@ -23,7 +20,6 @@ rand.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
 tempfile = "3"
 tokio.workspace = true
 zeroize.workspace = true
@@ -31,7 +27,6 @@ zeroize.workspace = true
 [dev-dependencies]
 futures-util = "0.3"
 axum.workspace = true
-filetime.workspace = true
 rustls.workspace = true
 sshboss-test-support.workspace = true
 tokio-rustls.workspace = true

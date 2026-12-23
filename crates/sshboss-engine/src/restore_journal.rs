@@ -22,7 +22,7 @@ const MAX_RECORDS: usize = 10_000 + STORES.len();
 // after a crash. Only the password-vault restore path may use this primitive.
 const STORES: &[&str] = &[
     "sessions.ini", "workspaces.json", "bookmarks.json", "preferences.json",
-    "accounts.ini", "sshhostkeys", "explorer-commands.json",
+    "sshhostkeys",
     "custom-commands.json", "monitor.json", "transfer-presets.ini", "auto-reconnect.json",
 ];
 
@@ -153,7 +153,7 @@ fn sync_keys_if_present(config: &Path) -> Result<(), String> {
 /// `key_names` must include every key and metadata path that restore can create.
 /// Never replace an existing journal. A caller must recover it first.
 pub(crate) fn prepare(config: &Path, vault: &dyn SecretVault, key_names: &[String]) -> Result<(), String> {
-    if !vault.protects_session_store() || vault.load_master_key(config).map_err(|e| e.to_string())?.is_none() {
+    if vault.load_master_key(config).map_err(|e| e.to_string())?.is_none() {
         return Err("Unlock the password vault before preparing restore.".into());
     }
     sshboss_platform::create_private_dir(config).map_err(|e| e.to_string())?;
@@ -177,59 +177,6 @@ pub(crate) fn prepare(config: &Path, vault: &dyn SecretVault, key_names: &[Strin
     sshboss_platform::sync_directory(config).map_err(|e| format!("Cannot sync restore journal: {e}"))
 }
 
-/// Durably add ownership of absent material paths to an existing journal.
-/// The caller excludes all cooperating writers and must not create any target
-/// until this returns success. Existing records are never re-snapshotted: the
-/// original stores and earlier ownership intents must survive every extension.
-/// A failed publication/barrier means no new material may be written; recovery
-/// can safely use either whole journal version, since targets remain absent.
-pub(crate) fn reserve_new_material(
-    config: &Path,
-    vault: &dyn SecretVault,
-    key_names: &[String],
-) -> Result<(), String> {
-    reserve_new_material_with(config, vault, key_names,
-        |path, bytes| sshboss_platform::write_private_file_atomic(path, bytes).map_err(|e| e.to_string()),
-        |path| sshboss_platform::sync_directory(path).map_err(|e| e.to_string()))
-}
-
-// Injectable I/O boundaries keep failure tests on the actual reservation path.
-// Production always uses atomic replacement followed by directory sync.
-fn reserve_new_material_with(
-    config: &Path,
-    vault: &dyn SecretVault,
-    key_names: &[String],
-    publish: impl FnOnce(&Path, &[u8]) -> Result<(), String>,
-    sync: impl FnOnce(&Path) -> Result<(), String>,
-) -> Result<(), String> {
-    check_key_directory(config)?;
-    let journal = config.join(JOURNAL);
-    let sealed = read_file(&journal, MAX_BYTES + 1024 * 1024)?
-        .ok_or("Prepare the merge journal before reserving material paths.")?;
-    let plaintext = vault.open_session_store(&sealed)
-        .map_err(|e| format!("Cannot authenticate merge journal: {e}"))?;
-    let mut records = decode(&plaintext)?;
-    if key_names.len() > MAX_RECORDS - records.len() {
-        return Err("Too many restore journal records.".into());
-    }
-    let mut names: BTreeSet<String> = records.iter().map(|(name, _)| name.to_ascii_lowercase()).collect();
-    for name in key_names {
-        if !valid_key_name(name) || !names.insert(name.to_ascii_lowercase()) {
-            return Err("Invalid or already reserved merge material path.".into());
-        }
-        if read_file(&config.join(name), MAX_BYTES)?.is_some() {
-            return Err(format!("Merge material target already exists: {name}"));
-        }
-        records.push((name.clone(), None));
-    }
-    if key_names.is_empty() { return Ok(()); }
-    let encoded = encode(&records)?;
-    let ciphertext = vault.seal_session_store(&encoded).map_err(|e| e.to_string())?;
-    publish(&journal, &ciphertext)
-        .map_err(|e| format!("Cannot publish merge material reservations: {e}"))?;
-    sync(config).map_err(|e| format!("Cannot sync merge material reservations: {e}"))
-}
-
 // Persist restored store directory entries before removing any newly created
 // key. Otherwise power loss could resurrect the new sessions file after its
 // newly referenced key has already been durably deleted. The journal stays in
@@ -251,12 +198,6 @@ fn rollback_records(
     Ok(())
 }
 
-// Armed only by the subprocess fixture; production has no crash control.
-#[cfg(test)]
-std::thread_local! {
-    static RECOVERY_RECORD_CRASH_STOP: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
-}
-
 fn restore_record(config: &Path, name: &str, original: &Option<Zeroizing<Vec<u8>>>) -> Result<(), String> {
     let path = config.join(name);
     let current = read_file(&path, MAX_BYTES)?;
@@ -264,25 +205,13 @@ fn restore_record(config: &Path, name: &str, original: &Option<Zeroizing<Vec<u8>
     match original {
         Some(bytes) => sshboss_platform::write_private_file_atomic(&path, bytes).map_err(|e| format!("Cannot recover {name}: {e}")),
         None => std::fs::remove_file(&path).map_err(|e| format!("Cannot remove {name}: {e}")),
-    }?;
-    #[cfg(test)]
-    if RECOVERY_RECORD_CRASH_STOP.with(|stop| stop.get() == Some(name)) {
-        // Flush directory metadata before notifying the parent. This tests
-        // process death after a real record mutation, not power loss.
-        sshboss_platform::sync_directory(path.parent().unwrap()).map_err(|e| e.to_string())?;
-        use std::io::Write as _;
-        println!("SSHBOSS_SELECTIVE_READY");
-        std::io::stdout().flush().unwrap();
-        loop { std::thread::park(); }
     }
-    Ok(())
 }
 
 /// Recover the old configuration idempotently. Journal removal is last, and
 /// failure at any stage leaves it available for another recovery attempt.
 pub(crate) fn recover(config: &Path, vault: &dyn SecretVault) -> Result<bool, String> {
     let Some(sealed) = read_file(&config.join(JOURNAL), MAX_BYTES + 1024 * 1024)? else { return Ok(false); };
-    if !vault.protects_session_store() { return Err("A password vault is required to recover a restore.".into()); }
     let plaintext = vault.open_session_store(&sealed).map_err(|e| format!("Cannot decrypt restore journal: {e}"))?;
     let records = decode(&plaintext)?;
     check_key_directory(config)?;
@@ -320,11 +249,11 @@ pub(crate) fn pending(config: &Path) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sshboss_platform::{password_vault::PasswordSecretVault, NativeSecretVault};
+    use sshboss_platform::{password_vault::PasswordSecretVault};
 
     fn vault_at(path: &Path) -> PasswordSecretVault {
         let vault = PasswordSecretVault::new();
-        vault.unlock_or_setup(path, "vault password for journal", &NativeSecretVault::new()).unwrap();
+        vault.unlock_or_setup(path, "vault password for journal").unwrap();
         vault
     }
 
@@ -369,351 +298,6 @@ mod tests {
         assert!(!root.join(key).exists());
         assert!(!pending(root).unwrap());
         assert!(!recover(root, &reopened).unwrap());
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "android", windows))]
-    #[test]
-    fn incremental_material_reservations_preserve_original_stores_and_shared_keys() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        let vault = vault_at(root);
-        std::fs::create_dir(root.join("keys")).unwrap();
-        let shared = "keys/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.key.vault";
-        let added_metadata = "keys/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pub".to_string();
-        let new_tls = "keys/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.tls.vault".to_string();
-        std::fs::write(root.join(shared), b"existing shared encrypted key").unwrap();
-        std::fs::write(root.join("sessions.ini"), b"original sessions").unwrap();
-        prepare(root, &vault, &[]).unwrap();
-        reserve_new_material(root, &vault, &[added_metadata.clone()]).unwrap();
-        std::fs::write(root.join(&added_metadata), b"new public metadata").unwrap();
-        // A later extension must not take a new snapshot of changed stores or
-        // forget the earlier path merely because it has now been created.
-        std::fs::write(root.join("sessions.ini"), b"changed sessions").unwrap();
-        reserve_new_material(root, &vault, &[new_tls.clone()]).unwrap();
-        std::fs::write(root.join(&new_tls), b"new encrypted TLS material").unwrap();
-        drop(vault);
-        let reopened = vault_at(root);
-        assert!(recover(root, &reopened).unwrap());
-        assert_eq!(std::fs::read(root.join("sessions.ini")).unwrap(), b"original sessions");
-        assert_eq!(std::fs::read(root.join(shared)).unwrap(), b"existing shared encrypted key");
-        assert!(!root.join(added_metadata).exists());
-        assert!(!root.join(new_tls).exists());
-        assert!(!recover(root, &reopened).unwrap());
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "android", windows))]
-    #[test]
-    fn material_reservation_rejects_existing_invalid_and_duplicate_paths_without_publication() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        let vault = vault_at(root);
-        std::fs::create_dir(root.join("keys")).unwrap();
-        let existing = "keys/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.label".to_string();
-        let new = "keys/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.pub".to_string();
-        std::fs::write(root.join(&existing), b"existing label").unwrap();
-        assert!(reserve_new_material(root, &vault, &[new.clone()]).is_err());
-        prepare(root, &vault, &[]).unwrap();
-        let before = std::fs::read(root.join(JOURNAL)).unwrap();
-        for paths in [vec![new.clone(), existing.clone()],
-                      vec![new.clone(), new.to_uppercase()],
-                      vec!["keys/../../sessions.key".into()],
-                      vec!["sessions.ini".into()]] {
-            assert!(reserve_new_material(root, &vault, &paths).is_err());
-            assert_eq!(std::fs::read(root.join(JOURNAL)).unwrap(), before);
-            assert!(!root.join(&new).exists());
-        }
-        reserve_new_material(root, &vault, &[new.clone()]).unwrap();
-        let reserved = std::fs::read(root.join(JOURNAL)).unwrap();
-        assert!(reserve_new_material(root, &vault, &[new]).is_err());
-        assert_eq!(std::fs::read(root.join(JOURNAL)).unwrap(), reserved);
-        assert_eq!(std::fs::read(root.join(existing)).unwrap(), b"existing label");
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "android", windows))]
-    #[test]
-    fn material_reservation_commit_retains_material_and_corrupt_journal_fails_closed() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        let vault = vault_at(root);
-        let key = "keys/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.key.vault".to_string();
-        prepare(root, &vault, &[]).unwrap();
-        reserve_new_material(root, &vault, &[key.clone()]).unwrap();
-        std::fs::create_dir(root.join("keys")).unwrap();
-        std::fs::write(root.join(&key), b"encrypted key").unwrap();
-        commit(root, &vault).unwrap();
-        assert!(!recover(root, &vault).unwrap());
-        assert_eq!(std::fs::read(root.join(key)).unwrap(), b"encrypted key");
-        prepare(root, &vault, &[]).unwrap();
-        let corrupted = b"not an authenticated journal";
-        std::fs::write(root.join(JOURNAL), corrupted).unwrap();
-        let new = "keys/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.pub".to_string();
-        assert!(reserve_new_material(root, &vault, &[new.clone()]).is_err());
-        assert_eq!(std::fs::read(root.join(JOURNAL)).unwrap(), corrupted);
-        assert!(!root.join(new).exists());
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "android", windows))]
-    #[test]
-    fn public_material_reservation_requires_matching_configuration_lock() {
-        let temp = tempfile::tempdir().unwrap();
-        let other = tempfile::tempdir().unwrap();
-        let vault = vault_at(temp.path());
-        let wrong_lock = sshboss_platform::ConfigDirectoryLock::try_acquire(other.path()).unwrap();
-        prepare(temp.path(), &vault, &[]).unwrap();
-        let before = std::fs::read(temp.path().join(JOURNAL)).unwrap();
-        let key = "keys/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pub".to_string();
-        assert!(crate::backup::reserve_selective_merge_material(temp.path(), &vault, &wrong_lock, &[key.clone()]).is_err());
-        assert_eq!(std::fs::read(temp.path().join(JOURNAL)).unwrap(), before);
-        let lock = sshboss_platform::ConfigDirectoryLock::try_acquire(temp.path()).unwrap();
-        crate::backup::reserve_selective_merge_material(temp.path(), &vault, &lock, &[key]).unwrap();
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "android", windows))]
-    #[test]
-    fn material_reservation_publication_and_barrier_failures_remain_recoverable() {
-        for failure in ["before-replace", "after-replace", "directory-sync"] {
-            let temp = tempfile::tempdir().unwrap();
-            let root = temp.path();
-            let vault = vault_at(root);
-            std::fs::create_dir(root.join("keys")).unwrap();
-            std::fs::write(root.join("sessions.ini"), b"original sessions").unwrap();
-            prepare(root, &vault, &[]).unwrap();
-            let first = "keys/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pub".to_string();
-            reserve_new_material(root, &vault, &[first.clone()]).unwrap();
-            std::fs::write(root.join(&first), b"earlier reserved public key").unwrap();
-            std::fs::write(root.join("sessions.ini"), b"changed sessions").unwrap();
-            let before = std::fs::read(root.join(JOURNAL)).unwrap();
-            let next = "keys/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.tls.vault".to_string();
-            let mut sync_called = false;
-            let result = reserve_new_material_with(root, &vault, &[next.clone()],
-                |path, bytes| {
-                    if failure == "before-replace" { return Err("injected pre-publication failure".into()); }
-                    sshboss_platform::write_private_file_atomic(path, bytes).map_err(|e| e.to_string())?;
-                    if failure == "after-replace" { return Err("injected uncertain publication".into()); }
-                    Ok(())
-                },
-                |_| { sync_called = true; Err("injected directory sync failure".into()) });
-            let error = result.unwrap_err();
-            assert!(error.contains("injected"), "{failure}: {error}");
-            assert_eq!(sync_called, failure == "directory-sync");
-            // The caller must NOT create the newly requested file on error.
-            assert!(!root.join(&next).exists());
-            let current = std::fs::read(root.join(JOURNAL)).unwrap();
-            if failure == "before-replace" { assert_eq!(current, before); }
-            let plain = vault.open_session_store(&current).unwrap();
-            let records = decode(&plain).unwrap();
-            assert!(records.iter().any(|(name, _)| name == &first));
-            assert_eq!(records.iter().any(|(name, _)| name == &next), failure != "before-replace");
-            drop(vault);
-            let reopened = vault_at(root);
-            assert!(recover(root, &reopened).unwrap());
-            assert_eq!(std::fs::read(root.join("sessions.ini")).unwrap(), b"original sessions");
-            assert!(!root.join(&first).exists());
-            assert!(!root.join(next).exists());
-            assert!(!pending(root).unwrap());
-        }
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "android", windows))]
-    #[test]
-    fn selective_merge_recovery_matrix_covers_partial_material_and_store_publication() {
-        const SHARED: &str = "keys/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.key.vault";
-        let names: Vec<String> = [
-            "keys/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pub",
-            "keys/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.key.vault",
-            "keys/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.label",
-            "keys/cccccccccccccccccccccccccccccccc.tls.vault",
-        ].iter().map(|name| (*name).to_string()).collect();
-        // Each point models persisted state at a boundary, not process kill
-        // or power loss. The final two points publish one/all config stores.
-        for boundary in 0..=names.len() + 2 {
-            let temp = tempfile::tempdir().unwrap();
-            let root = temp.path();
-            let vault = vault_at(root);
-            std::fs::create_dir(root.join("keys")).unwrap();
-            std::fs::write(root.join(SHARED), b"shared encrypted key").unwrap();
-            for name in STORES {
-                std::fs::write(root.join(name), format!("original {name}")).unwrap();
-            }
-            let lock = sshboss_platform::ConfigDirectoryLock::try_acquire(root).unwrap();
-            crate::backup::prepare_selective_merge(root, &vault, &lock).unwrap();
-            crate::backup::reserve_selective_merge_material(root, &vault, &lock, &names).unwrap();
-            for (index, name) in names.iter().enumerate().take(boundary.min(names.len())) {
-                // Include empty and truncated files: the reservation owns the
-                // pathname even when write_all/sync never completed.
-                let bytes = if index == 0 { &b""[..] } else { &b"partial encrypted bytes"[..] };
-                std::fs::write(root.join(name), bytes).unwrap();
-            }
-            if boundary > names.len() {
-                std::fs::write(root.join(STORES[0]), b"changed store").unwrap();
-            }
-            if boundary > names.len() + 1 {
-                for name in STORES { std::fs::write(root.join(name), b"changed store").unwrap(); }
-            }
-            drop(vault);
-            let reopened = vault_at(root);
-            assert!(crate::backup::recover_interrupted_restore(root, &reopened, &lock).unwrap(), "boundary {boundary}");
-            for name in STORES {
-                assert_eq!(std::fs::read(root.join(name)).unwrap(), format!("original {name}").as_bytes(), "boundary {boundary}: {name}");
-            }
-            assert_eq!(std::fs::read(root.join(SHARED)).unwrap(), b"shared encrypted key");
-            assert!(names.iter().all(|name| !root.join(name).exists()), "boundary {boundary}");
-            assert!(!pending(root).unwrap());
-            assert!(!recover(root, &reopened).unwrap());
-        }
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "android", windows))]
-    #[test]
-    fn selective_material_recovery_refuses_unsafe_target_then_retries_idempotently() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        let vault = vault_at(root);
-        std::fs::create_dir(root.join("keys")).unwrap();
-        let first = "keys/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pub".to_string();
-        let blocked = "keys/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.tls.vault".to_string();
-        std::fs::write(root.join("sessions.ini"), b"original sessions").unwrap();
-        prepare(root, &vault, &[]).unwrap();
-        reserve_new_material(root, &vault, &[first.clone(), blocked.clone()]).unwrap();
-        std::fs::write(root.join(&first), b"new public key").unwrap();
-        std::fs::create_dir(root.join(&blocked)).unwrap();
-        std::fs::write(root.join(&blocked).join("unowned"), b"do not recurse").unwrap();
-        std::fs::write(root.join("sessions.ini"), b"new sessions").unwrap();
-        assert!(recover(root, &vault).is_err());
-        assert!(pending(root).unwrap());
-        assert_eq!(std::fs::read(root.join("sessions.ini")).unwrap(), b"original sessions");
-        assert!(!root.join(&first).exists(), "earlier cleanup can already have completed");
-        assert_eq!(std::fs::read(root.join(&blocked).join("unowned")).unwrap(), b"do not recurse");
-        // Only the fixture owner removes the substituted tree. Recovery must
-        // not recursively delete unknown contents to obtain a passing result.
-        std::fs::remove_file(root.join(&blocked).join("unowned")).unwrap();
-        std::fs::remove_dir(root.join(&blocked)).unwrap();
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        {
-            let outside = tempfile::tempdir().unwrap();
-            let sentinel = outside.path().join("unowned-tls");
-            std::fs::write(&sentinel, b"external original bytes").unwrap();
-            let journal = std::fs::read(root.join(JOURNAL)).unwrap();
-            for target in [sentinel.clone(), outside.path().join("absent-tls")] {
-                std::os::unix::fs::symlink(&target, root.join(&blocked)).unwrap();
-                assert!(recover(root, &vault).is_err(), "symlink substitution must fail closed");
-                assert!(pending(root).unwrap());
-                assert_eq!(std::fs::read(root.join(JOURNAL)).unwrap(), journal);
-                assert!(std::fs::symlink_metadata(root.join(&blocked)).unwrap().file_type().is_symlink());
-                assert_eq!(std::fs::read(&sentinel).unwrap(), b"external original bytes");
-                assert!(!outside.path().join("absent-tls").exists());
-                assert_eq!(std::fs::read(root.join("sessions.ini")).unwrap(), b"original sessions");
-                assert!(!root.join(&first).exists());
-                // Only the fixture owner removes the substitution, never
-                // recovery. Includes a dangling link where Path::exists lies.
-                std::fs::remove_file(root.join(&blocked)).unwrap();
-            }
-        }
-        drop(vault);
-        let reopened = vault_at(root);
-        assert!(recover(root, &reopened).unwrap());
-        assert!(!pending(root).unwrap());
-        assert!(!recover(root, &reopened).unwrap());
-    }
-
-    #[cfg(any(target_os = "linux", windows))]
-    #[test]
-    fn selective_material_process_death_after_partial_write_recovers_on_reopen() {
-        use std::io::{BufRead, Write};
-        const KEY: &str = "keys/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.key.vault";
-        const META: &str = "keys/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.pub";
-        const SHARED: &str = "keys/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.key.vault";
-        const ENV: &str = "SSHBOSS_SELECTIVE_MATERIAL_CRASH_ROOT";
-        if let Ok(root) = std::env::var(ENV) {
-            let root = Path::new(&root);
-            let vault = vault_at(root);
-            let lock = sshboss_platform::ConfigDirectoryLock::try_acquire(root).unwrap();
-            let stage = std::env::var("SSHBOSS_SELECTIVE_CRASH_STAGE").unwrap();
-            if stage == "recovery-key" || stage == "recovery-meta" {
-                let target = if stage == "recovery-key" { KEY } else { META };
-                RECOVERY_RECORD_CRASH_STOP.with(|stop| stop.set(Some(target)));
-                crate::backup::recover_interrupted_restore(root, &vault, &lock).unwrap();
-                panic!("recovery material-removal boundary was not reached: {stage}");
-            }
-            if stage == "recovery" {
-                let sealed = read_file(&root.join(JOURNAL), MAX_BYTES + 1024 * 1024).unwrap().unwrap();
-                let plaintext = vault.open_session_store(&sealed).unwrap();
-                rollback_records(root, decode(&plaintext).unwrap(), || {
-                    // Signal only after the real store durability barrier.
-                    sshboss_platform::sync_directory(root).unwrap();
-                    println!("SSHBOSS_SELECTIVE_READY");
-                    std::io::stdout().flush().unwrap();
-                    loop { std::thread::park(); }
-                }).unwrap();
-                unreachable!();
-            }
-            crate::backup::prepare_selective_merge(root, &vault, &lock).unwrap();
-            crate::backup::reserve_selective_merge_material(root, &vault, &lock,
-                &[KEY.to_string(), META.to_string()]).unwrap();
-            // Keep a partial file open across termination. Its target was
-            // durably reserved before creation. Publish its owned metadata
-            // separately so recovery death can leave cleanup partly complete.
-            let mut partial = sshboss_platform::create_private_file(&root.join(KEY)).unwrap();
-            partial.write_all(b"partial encrypted material").unwrap();
-            partial.sync_all().unwrap();
-            sshboss_platform::write_exclusive_private_file(&root.join(META), b"new owned public metadata").unwrap();
-            sshboss_platform::sync_directory(&root.join("keys")).unwrap();
-            sshboss_platform::write_private_file_atomic(&root.join("sessions.ini"), b"new sessions").unwrap();
-            println!("SSHBOSS_SELECTIVE_READY");
-            std::io::stdout().flush().unwrap();
-            loop { std::thread::park(); }
-        }
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        let vault = vault_at(root);
-        std::fs::create_dir(root.join("keys")).unwrap();
-        std::fs::write(root.join(SHARED), b"shared original").unwrap();
-        std::fs::write(root.join("sessions.ini"), b"original sessions").unwrap();
-        drop(vault);
-        for stage in ["staging", "recovery", "recovery-key", "recovery-meta"] {
-            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "restore_journal::tests::selective_material_process_death_after_partial_write_recovers_on_reopen", "--nocapture"])
-                .env(ENV, root).env("SSHBOSS_SELECTIVE_CRASH_STAGE", stage).stdout(std::process::Stdio::piped()).spawn().unwrap();
-            let stdout = child.stdout.take().unwrap();
-            let (send, receive) = std::sync::mpsc::channel();
-            let reader = std::thread::spawn(move || {
-                for line in std::io::BufReader::new(stdout).lines() {
-                    match line {
-                        Ok(line) if line.contains("SSHBOSS_SELECTIVE_READY") => { let _ = send.send(true); return; },
-                        Ok(_) => {},
-                        Err(_) => break,
-                    }
-                }
-                let _ = send.send(false);
-            });
-            let ready = receive.recv_timeout(std::time::Duration::from_secs(90)).unwrap_or(false);
-            // Always reap the child, including timeout or fixture assertion failure.
-            let _ = child.kill();
-            let status = child.wait().unwrap();
-            reader.join().unwrap();
-            assert!(ready, "child {stage} failed to reach selective crash boundary: {status}");
-            assert_eq!(root.join(KEY).is_file(), matches!(stage, "staging" | "recovery"), "{stage}");
-            assert_eq!(std::fs::read(root.join(SHARED)).unwrap(), b"shared original", "{stage}");
-            if stage == "recovery-meta" {
-                assert!(!root.join(META).exists());
-                assert_eq!(std::fs::read_dir(root.join("keys")).unwrap().count(), 1,
-                    "only the shared original should remain before journal removal");
-            } else {
-                assert_eq!(std::fs::read(root.join(META)).unwrap(), b"new owned public metadata", "{stage}");
-            }
-            assert!(pending(root).unwrap());
-            let expected: &[u8] = if stage == "staging" { b"new sessions" } else { b"original sessions" };
-            assert_eq!(std::fs::read(root.join("sessions.ini")).unwrap(), expected);
-        }
-        let reopened = vault_at(root);
-        let lock = sshboss_platform::ConfigDirectoryLock::try_acquire(root).unwrap();
-        assert!(crate::backup::recover_interrupted_restore(root, &reopened, &lock).unwrap());
-        assert!(!root.join(KEY).exists());
-        assert!(!root.join(META).exists());
-        assert_eq!(std::fs::read(root.join(SHARED)).unwrap(), b"shared original");
-        assert_eq!(std::fs::read(root.join("sessions.ini")).unwrap(), b"original sessions");
-        assert!(!pending(root).unwrap());
-        assert!(!crate::backup::recover_interrupted_restore(root, &reopened, &lock).unwrap());
     }
 
     // Real subprocess termination exercises persistence across process death;
@@ -789,8 +373,7 @@ mod tests {
         let vault = vault_at(root);
         let key = "keys/0123456789abcdef0123456789abcdef.key.vault".to_string();
         std::fs::write(root.join("sessions.ini"), b"old sessions").unwrap();
-        prepare(root, &vault, &[]).unwrap();
-        reserve_new_material(root, &vault, &[key.clone()]).unwrap();
+        prepare(root, &vault, &[key.clone()]).unwrap();
         std::fs::write(root.join("sessions.ini"), b"new sessions").unwrap();
         std::fs::create_dir(root.join("keys")).unwrap();
         std::fs::write(root.join(&key), b"new key").unwrap();

@@ -75,7 +75,7 @@ fn s3_secrets_are_not_returned_or_saved_as_plaintext() {
     let reply = svc.dispatch(ApiEnvelope { method: "POST".into(), path: "/api/sessions/save".into(), body });
     assert_eq!(reply.status, 200, "{}", reply.payload);
     let mut site = tabs::build_stored_site_for_save("old", &spec);
-    site.extra_fields.insert("s3_secret_key".into(), "legacy secret".into());
+    site.extra_fields.insert("s3_secret_key".into(), "stored secret".into());
     let view = tabs::stored_site_to_gui_json(&site);
     assert!(view.get("s3_secret_key").is_none());
     assert!(view.get("s3_session_token").is_none());
@@ -1229,7 +1229,7 @@ async fn live_sftp_connection_hostkey_upload_download() {
     assert!(downloaded.join("large.bin.filepart").exists());
     cancel.store(false, std::sync::atomic::Ordering::SeqCst);
     cancelling.no_clobber = false;
-    // The legacy unguarded upload route must fail before it can adopt or
+    // An unguarded upload must fail before it can adopt or
     // remove a stage that belongs to another client.
     std::fs::write(remote.join("cancelled.bin.filepart"), b"unrelated partial").unwrap();
     let cancelled_upload = sshboss_engine::transfer::upload_single_file(session.as_ref(), &local.join("large.bin"), "/cancelled.bin", &cancelling, &mut logger, Some(&cancel_on_progress)).await;

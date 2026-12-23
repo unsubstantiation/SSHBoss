@@ -1139,7 +1139,7 @@ impl CommanderService {
 
     pub(crate) fn handle_presets_get(&self, query: &BTreeMap<String, String>) -> ApiReply {
         let cfg = self.config_root();
-        let store = match sshboss_engine::presets::TransferPresetStore::load_with_vault(&cfg, self.secret_vault.as_ref()) {
+        let store = match sshboss_engine::presets::TransferPresetStore::load(&cfg, self.secret_vault.as_ref()) {
             Ok(store) => store,
             Err(error) => return api_error(500, error),
         };
@@ -1168,7 +1168,7 @@ impl CommanderService {
                 "success": true,
                 "presets": presets,
                 "matched": matched,
-                "file": sshboss_engine::presets::TransferPresetStore::default_path(&cfg).to_string_lossy(),
+                "file": sshboss_engine::presets::TransferPresetStore::presets_path(&cfg).to_string_lossy(),
             }),
         }
     }
@@ -1232,14 +1232,14 @@ impl CommanderService {
             }
         }
         let cfg = self.config_root();
-        let mut store = match sshboss_engine::presets::TransferPresetStore::load_with_vault(&cfg, self.secret_vault.as_ref()) {
+        let mut store = match sshboss_engine::presets::TransferPresetStore::load(&cfg, self.secret_vault.as_ref()) {
             Ok(store) => store,
             Err(error) => return api_error(500, error),
         };
         if let Err(error) = store.add_or_update(preset.clone()) {
             return api_error(400, error);
         }
-        if let Err(error) = store.save_with_vault(&cfg, self.secret_vault.as_ref()) {
+        if let Err(error) = store.save(&cfg, self.secret_vault.as_ref()) {
             return api_error(500, error);
         }
         ApiReply {
@@ -1255,14 +1255,14 @@ impl CommanderService {
             return api_error(400, "A preset name is required.");
         }
         let cfg = self.config_root();
-        let mut store = match sshboss_engine::presets::TransferPresetStore::load_with_vault(&cfg, self.secret_vault.as_ref()) {
+        let mut store = match sshboss_engine::presets::TransferPresetStore::load(&cfg, self.secret_vault.as_ref()) {
             Ok(store) => store,
             Err(error) => return api_error(500, error),
         };
         if let Err(error) = store.remove(name) {
             return api_error(404, error);
         }
-        if let Err(error) = store.save_with_vault(&cfg, self.secret_vault.as_ref()) {
+        if let Err(error) = store.save(&cfg, self.secret_vault.as_ref()) {
             return api_error(500, error);
         }
         ApiReply { status: 200, payload: json!({"success": true}) }
@@ -3365,7 +3365,7 @@ impl CommanderService {
         let cfg = self.state.lock().expect("m").config_root.clone();
         match action {
             "list" => {
-                let cmds = match ops::read_custom_commands_with_vault(&cfg, self.secret_vault.as_ref()) { Ok(value) => value, Err(error) => return api_error(500, error) };
+                let cmds = match sshboss_engine::custom_commands::load(&cfg, self.secret_vault.as_ref()) { Ok(value) => value, Err(error) => return api_error(500, error) };
                 let enriched = commander_logic::enrich_custom_commands_list(cmds);
                 ApiReply{ status:200, payload: json!({"success": true, "commands": enriched})}
             },
@@ -3373,10 +3373,10 @@ impl CommanderService {
                 let tmpl = ops::normalize_custom_command(&body);
                 if tmpl.is_none() { return ApiReply{ status:400, payload: json!({"success": false, "error": "A name and a one-line command are required."})}; }
                 let tmpl = tmpl.unwrap();
-                let mut cmds = match ops::read_custom_commands_with_vault(&cfg, self.secret_vault.as_ref()) { Ok(value) => value, Err(error) => return api_error(500, error) };
+                let mut cmds = match sshboss_engine::custom_commands::load(&cfg, self.secret_vault.as_ref()) { Ok(value) => value, Err(error) => return api_error(500, error) };
                 cmds.retain(|c| c.get("name").and_then(|v| v.as_str()) != tmpl.get("name").and_then(|v| v.as_str()));
                 cmds.push(tmpl);
-                if let Err(e) = ops::write_custom_commands_with_vault(&cfg, self.secret_vault.as_ref(), &cmds) {
+                if let Err(e) = sshboss_engine::custom_commands::save(&cfg, self.secret_vault.as_ref(), &cmds) {
                     return ApiReply{ status:500, payload: json!({"success": false, "error": e})};
                 }
                 let enriched = commander_logic::enrich_custom_commands_list(cmds);
@@ -3384,11 +3384,11 @@ impl CommanderService {
             },
             "delete" => {
                 let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                let mut cmds = match ops::read_custom_commands_with_vault(&cfg, self.secret_vault.as_ref()) { Ok(value) => value, Err(error) => return api_error(500, error) };
+                let mut cmds = match sshboss_engine::custom_commands::load(&cfg, self.secret_vault.as_ref()) { Ok(value) => value, Err(error) => return api_error(500, error) };
                 let before = cmds.len();
                 cmds.retain(|c| c.get("name").and_then(|v| v.as_str()) != Some(name));
                 if cmds.len()==before { return ApiReply{ status:404, payload: json!({"success": false, "error": format!("There is no command '{name}'")})}; }
-                if let Err(e) = ops::write_custom_commands_with_vault(&cfg, self.secret_vault.as_ref(), &cmds) {
+                if let Err(e) = sshboss_engine::custom_commands::save(&cfg, self.secret_vault.as_ref(), &cmds) {
                     return ApiReply{ status:500, payload: json!({"success": false, "error": e})};
                 }
                 let enriched = commander_logic::enrich_custom_commands_list(cmds);

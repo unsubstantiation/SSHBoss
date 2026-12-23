@@ -1896,7 +1896,7 @@ impl QueueManager {
                     remote_root,
                 );
                 let state_file = SyncState::state_path(config_dir, &state_key);
-                let mut state = SyncState::load_with_vault(&state_file, vault.as_ref())?;
+                let mut state = SyncState::load(&state_file, vault.as_ref())?;
                 // A granted root plans and applies through `LocalFs`; a
                 // plain root keeps the direct path, byte for byte as before.
                 let saf_fs = if crate::is_saf_path(&local_root.to_string_lossy()) {
@@ -1928,9 +1928,9 @@ impl QueueManager {
                 )
                 .await
                 {
-                    return Err(sync_apply_failure(&err, state.save_with_vault(&state_file, vault.as_ref())));
+                    return Err(sync_apply_failure(&err, state.save(&state_file, vault.as_ref())));
                 }
-                state.save_with_vault(&state_file, vault.as_ref()).map_err(|error| format!("Synchronization file operations completed, but the baseline could not be saved: {error}"))?;
+                state.save(&state_file, vault.as_ref()).map_err(|error| format!("Synchronization file operations completed, but the baseline could not be saved: {error}"))?;
                 Ok(())
             }
             QueueJob::KeepUpToDate {

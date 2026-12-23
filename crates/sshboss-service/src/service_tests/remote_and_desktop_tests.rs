@@ -52,42 +52,6 @@ fn desktop_application_selects_container_and_fails_closed() {
     assert!(overlap.retry_config_lock().is_err());
 }
 
-/// The native dispatcher is single-user, even if a legacy accounts file
-/// exists. These compatibility endpoints must not imply authentication
-/// or a per-account filesystem jail is active.
-#[tokio::test]
-async fn native_account_endpoints_do_not_enable_account_isolation() {
-    let tmp = tempfile::tempdir().unwrap();
-    let config = tmp.path().join("config");
-    std::fs::create_dir_all(&config).unwrap();
-    std::fs::write(config.join("accounts.ini"), "[alice]\nhash=legacy\n").unwrap();
-    let svc = CommanderService::new(config, Arc::new(NativeLocalFs::new()));
-    let request = |method: &str, path: &str, body: Value| ApiEnvelope { method: method.into(), path: path.into(), body };
-    for async_dispatch in [false, true] {
-        let login = request("POST", "/api/login", json!({"username": "alice", "password": "secret"}));
-        let reply = if async_dispatch { svc.dispatch_async(login).await } else { svc.dispatch(login) };
-        assert_eq!(reply.status, 400);
-        assert_eq!(reply.payload["accounts_enabled"], false);
-        assert_eq!(reply.payload["success"], false);
-        assert!(!reply.payload.to_string().contains("secret"));
-        let status = request("GET", "/api/login", json!({}));
-        let reply = if async_dispatch { svc.dispatch_async(status).await } else { svc.dispatch(status) };
-        assert_eq!(reply.status, 200);
-        assert_eq!(reply.payload["accounts_enabled"], false);
-        assert_eq!(reply.payload["logged_in"], false);
-        assert_eq!(reply.payload["csrf_token"], "");
-    }
-    let logout = svc.dispatch(request("POST", "/api/logout", json!({})));
-    assert_eq!(logout.status, 200);
-    assert_eq!(logout.payload["accounts_enabled"], false);
-    // A normal local endpoint works without login: consumers must not
-    // mistake the compatibility responses for an authorization boundary.
-    svc.state.lock().unwrap().current_local_dir = Some(tmp.path().to_string_lossy().into_owned());
-    let list = svc.dispatch(request("GET", "/api/local/list", json!({})));
-    assert_eq!(list.status, 200, "{}", list.payload);
-    assert_eq!(list.payload["success"], true);
-}
-
 #[test]
 fn sudo_credentials_require_saved_opt_in_and_matching_identity() {
     let mut site = StoredSite::new("example", ProtocolScheme::Sftp, "host.example");
@@ -133,9 +97,8 @@ fn sudo_credentials_require_saved_opt_in_and_matching_identity() {
 fn x2go_clipboard_opt_in_uses_the_gui_field_and_defaults_off() {
     assert!(!x2go_clipboard_opt_in(&json!({})));
     assert!(x2go_clipboard_opt_in(&json!({"allow_clipboard": true})));
-    assert!(!x2go_clipboard_opt_in(&json!({"allow_clipboard": false, "clipboard": true})));
-    assert!(!x2go_clipboard_opt_in(&json!({"allow_clipboard": "true", "clipboard": true})));
-    assert!(x2go_clipboard_opt_in(&json!({"clipboard": true})));
+    assert!(!x2go_clipboard_opt_in(&json!({"allow_clipboard": false})));
+    assert!(!x2go_clipboard_opt_in(&json!({"allow_clipboard": "true"})));
 }
 
 #[tokio::test]
@@ -291,17 +254,6 @@ async fn desktop_requested_tunnels_do_not_fall_back_to_direct_connections() {
             let reply = svc.dispatch_async(request(path, json!({"kind":kind, "host":"example.test"}))).await;
             assert_eq!(reply.status, 400, "{}", reply.payload);
         }
-    }
-}
-
-#[tokio::test]
-async fn legacy_external_rdp_launcher_is_not_an_api_route() {
-    let tmp = tempfile::tempdir().unwrap();
-    let svc = CommanderService::new(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
-    for path in ["/api/desktop/launch", "/api/desktop/ticket"] {
-        let request = || ApiEnvelope { method: "POST".into(), path: path.into(), body: json!({"kind":"rdp", "host":"example.test"}) };
-        assert_eq!(svc.dispatch(request()).status, 404);
-        assert_eq!(svc.dispatch_async(request()).await.status, 404);
     }
 }
 
@@ -506,63 +458,6 @@ fn routes_for_a_terminal_nobody_opened_say_so() {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "android", windows))]
-#[test]
-fn interrupted_legacy_merge_recovers_original_store_after_restart() {
-    let root = tempfile::tempdir().unwrap();
-    let vault = sshboss_platform::password_vault::PasswordSecretVault::new();
-    vault.unlock_or_setup(root.path(), "target vault password", &NativeSecretVault::new()).unwrap();
-    let mut original = SessionStore::new();
-    original.upsert(StoredSite::new("old", ProtocolScheme::Sftp, "old.test"));
-    original.save_to_dir(root.path(), &vault).unwrap();
-    let before = std::fs::read(root.path().join("sessions.ini")).unwrap();
-    let lock = sshboss_platform::ConfigDirectoryLock::try_acquire(root.path()).unwrap();
-    sshboss_engine::backup::prepare_selective_merge(root.path(), &vault, &lock).unwrap();
-    let mut changed = SessionStore::new();
-    changed.upsert(StoredSite::new("new", ProtocolScheme::Sftp, "new.test"));
-    changed.save_to_dir(root.path(), &vault).unwrap();
-    drop(lock);
-    drop(vault);
-    let vault = sshboss_platform::password_vault::PasswordSecretVault::new();
-    vault.unlock_or_setup(root.path(), "target vault password", &NativeSecretVault::new()).unwrap();
-    let lock = sshboss_platform::ConfigDirectoryLock::try_acquire(root.path()).unwrap();
-    assert!(sshboss_engine::backup::restore_recovery_required(root.path()).unwrap());
-    assert!(sshboss_engine::backup::recover_interrupted_restore(root.path(), &vault, &lock).unwrap());
-    assert_eq!(std::fs::read(root.path().join("sessions.ini")).unwrap(), before);
-    let store = SessionStore::load_from_dir(root.path(), &vault).unwrap();
-    assert!(store.find("old").is_some());
-    assert!(store.find("new").is_none());
-}
-
-#[cfg(any(target_os = "linux", target_os = "android", windows))]
-#[test]
-fn selective_merge_journal_blocks_service_until_recovery_unlock() {
-    let root = tempfile::tempdir().unwrap();
-    let request = |method: &str, path: &str, body: Value| ApiEnvelope { method: method.into(), path: path.into(), body };
-    let service = CommanderService::new(root.path().into(), Arc::new(NativeLocalFs::new()));
-    assert_eq!(service.dispatch(request("POST", "/api/vault/unlock", json!({"password":"vault password"}))).status, 200);
-    assert_eq!(service.dispatch(request("POST", "/api/sessions/save", json!({"name":"old", "session":{"protocol":"sftp", "host":"old.test"}}))).status, 200);
-    {
-        let guard = service.config_lock.lock().unwrap();
-        let lock = guard.as_ref().unwrap();
-        sshboss_engine::backup::prepare_selective_merge(root.path(), service.secret_vault.as_ref(), lock).unwrap();
-        let mut changed = SessionStore::new();
-        changed.upsert(StoredSite::new("new", ProtocolScheme::Sftp, "new.test"));
-        changed.save_to_dir(root.path(), service.secret_vault.as_ref()).unwrap();
-    }
-    drop(service);
-    let reopened = CommanderService::new(root.path().into(), Arc::new(NativeLocalFs::new()));
-    assert_eq!(reopened.dispatch(request("GET", "/api/sessions", json!({}))).status, 503);
-    assert_ne!(reopened.dispatch(request("POST", "/api/vault/unlock", json!({"password":"wrong password"}))).status, 200);
-    assert_eq!(reopened.dispatch(request("GET", "/api/sessions", json!({}))).status, 503);
-    let unlock = reopened.dispatch(request("POST", "/api/vault/unlock", json!({"password":"vault password"})));
-    assert_eq!(unlock.status, 200, "{}", unlock.payload);
-    let store = SessionStore::load_from_dir(root.path(), reopened.secret_vault.as_ref()).unwrap();
-    assert!(store.find("old").is_some());
-    assert!(store.find("new").is_none());
-    assert!(!sshboss_engine::backup::restore_recovery_required(root.path()).unwrap());
-}
-
 #[test]
 fn restore_quiescence_refuses_queued_work_even_when_paused() {
     let temp = tempfile::tempdir().unwrap();
@@ -583,11 +478,11 @@ async fn full_restore_waits_for_an_inflight_configuration_operation() {
     let temp = tempfile::tempdir().unwrap();
     let src = CommanderService::new(source.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     let service = CommanderService::new(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
-    src.secret_vault.unlock_or_setup(source.path(), "source vault password", &NativeSecretVault::new()).unwrap();
-    service.secret_vault.unlock_or_setup(temp.path(), "destination vault password", &NativeSecretVault::new()).unwrap();
+    src.secret_vault.unlock_or_setup(source.path(), "source vault password").unwrap();
+    service.secret_vault.unlock_or_setup(temp.path(), "destination vault password").unwrap();
     let exported = src.dispatch(ApiEnvelope {
         method: "POST".into(),
-        path: "/api/backup/export".into(),
+        path: "/api/backup/portable-export".into(),
         body: json!({"password": "independent backup password"}),
     });
     assert_eq!(exported.status, 200);
@@ -607,7 +502,7 @@ async fn full_restore_waits_for_an_inflight_configuration_operation() {
     let reader = service.begin_config_activity().unwrap();
     let request = ApiEnvelope {
         method: "POST".into(),
-        path: "/api/backup/import".into(),
+        path: "/api/backup/commit".into(),
         body: json!({
             "password": "independent backup password",
             "data_base64": encoded,
@@ -688,7 +583,7 @@ async fn corrupt_recovery_journal_blocks_sync_and_async_routes() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let vault = sshboss_platform::password_vault::PasswordSecretVault::new();
-    vault.unlock_or_setup(root, "destination vault password", &NativeSecretVault::new()).unwrap();
+    vault.unlock_or_setup(root, "destination vault password").unwrap();
     std::fs::write(root.join(".full-restore-journal"), b"damaged ciphertext").unwrap();
     drop(vault);
     let service = CommanderService::new(root.to_path_buf(), Arc::new(NativeLocalFs::new()));
@@ -1927,14 +1822,6 @@ async fn desktop_drops_are_saved_by_the_same_endpoint_in_every_app() {
     }
     assert!(!tmp.join("escape.txt").exists());
 
-    // Signing out answers in the native app too, where there is no account
-    // server; the page offers the menu entry on every host.
-    let logout = svc.dispatch(ApiEnvelope { method: "POST".to_string(), path: "/api/logout".to_string(), body: json!({}) });
-    assert_eq!(logout.status, 200);
-    let session = svc.dispatch(ApiEnvelope { method: "GET".to_string(), path: "/api/login".to_string(), body: json!({}) });
-    assert_eq!(session.status, 200);
-    assert_eq!(session.payload["logged_in"], false);
-
     // An upload drop needs a connected remote tab and says so instead of
     // reporting success or writing a file. A remote drop is dispatched
     // asynchronously, which is what both apps call for one.
@@ -2340,8 +2227,6 @@ async fn editor_conditional_versions_refuse_stale_recreated_weak_and_unsupported
     *session.editor_etag_override.lock().unwrap() = Some("\"s3\"".into());
     assert_eq!(svc.dispatch_async(read()).await.payload["info"]["etag"], "\"s3\"");
     assert_eq!(svc.dispatch_async(save("\"s3\"")).await.status, 200);
-    assert!(ops::write_remote_text_file(session.as_ref(), "/edit.txt", "legacy overwrite", None, tmp.path()).await.is_err());
-    assert_eq!(session.bytes_of("/edit.txt").as_deref(), Some(b"editor".as_slice()));
 }
 
 #[tokio::test]

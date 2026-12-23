@@ -97,8 +97,8 @@ fn is_stage_name(name: &str) -> bool {
     name.strip_prefix("stage-").is_some_and(|suffix| suffix.len() == 32 && suffix.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
 }
 
-/// Recover only the new, lock-protected stage format. Legacy PID directories
-/// lack ownership locks and cannot safely be identified as abandoned.
+/// Remove stages whose ownership lock is free. Directories with any other name
+/// have no owner to ask and are left alone.
 pub fn recover_abandoned_vault_material(config_root: &Path) -> Result<(), String> {
     let root = stage_root(config_root);
     match std::fs::symlink_metadata(&root) {
@@ -477,12 +477,12 @@ mod stage_tests {
         // has not removed the directory or lock file.
         let mut abandoned = std::mem::ManuallyDrop::new(abandoned);
         drop(abandoned.owner.take());
-        let legacy = stage_root(root.path()).join("12345");
-        std::fs::create_dir(&legacy).unwrap();
+        let unrelated = stage_root(root.path()).join("unrelated");
+        std::fs::create_dir(&unrelated).unwrap();
         recover_abandoned_vault_material(root.path()).unwrap();
         assert!(!dir.exists() && !lock.exists());
         assert!(live.dir.join("secret").exists());
-        assert!(legacy.exists());
+        assert!(unrelated.exists());
         drop(live);
         assert!(!stage_root(root.path()).read_dir().unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with("stage-")));
     }

@@ -30,7 +30,7 @@ impl CommanderService {
 
     pub(crate) fn monitor_settings_get(&self) -> ApiReply {
         let config_root = self.config_root();
-        match monitor::load_settings_with_vault(&config_root, self.secret_vault.as_ref()) {
+        match monitor::load_settings(&config_root, self.secret_vault.as_ref()) {
             Ok(document) => ApiReply { status: 200, payload: json!({"success": true, "document": document}) },
             Err(error) => api_error(500, error),
         }
@@ -43,10 +43,10 @@ impl CommanderService {
             Err(error) => return api_error(400, format!("Invalid monitor settings: {error}")),
         };
         let config_root = self.config_root();
-        if let Err(error) = monitor::load_settings_with_vault(&config_root, self.secret_vault.as_ref()) {
+        if let Err(error) = monitor::load_settings(&config_root, self.secret_vault.as_ref()) {
             return api_error(500, format!("Cannot replace unreadable monitor settings: {error}"));
         }
-        match monitor::save_settings_with_vault(&config_root, self.secret_vault.as_ref(), doc) {
+        match monitor::save_settings(&config_root, self.secret_vault.as_ref(), doc) {
             Ok(doc) => ApiReply { status: 200, payload: json!({"success": true, "document": doc}) },
             Err(error) => api_error(400, error),
         }
@@ -93,7 +93,7 @@ impl CommanderService {
             let Some(id) = tabs::parse_tab_id_value(Some(id)) else { return api_error(400, "Invalid monitor tab ID."); };
             if !ids.insert(id) { return api_error(400, "Duplicate monitor tab ID."); }
         }
-        let settings = match monitor::load_settings_with_vault(&self.config_root(), self.secret_vault.as_ref()) { Ok(value) => value, Err(error) => return api_error(500, error) };
+        let settings = match monitor::load_settings(&self.config_root(), self.secret_vault.as_ref()) { Ok(value) => value, Err(error) => return api_error(500, error) };
         let threshold = settings.settings.outage_threshold;
         let (monitors_registry, targets) = {
             let state = self.state.lock().expect("state mutex");
@@ -486,7 +486,7 @@ impl CommanderService {
             let g = self.state.lock().expect("state mutex");
             (g.config_root.clone(), g.preferences.clone())
         };
-        PreferencesStore::load_with_vault(&cfg, self.secret_vault.as_ref())
+        PreferencesStore::load(&cfg, self.secret_vault.as_ref())
             .map_err(|error| api_error(500, format!("Cannot read saved preferences; they were not replaced: {error}")))?;
         if reset {
             prefs.custom_install_scripts.remove(canon);
@@ -514,7 +514,7 @@ impl CommanderService {
                     .insert(canon.to_string(), normalized);
             }
         }
-        if let Err(err) = PreferencesStore::save_with_vault(&cfg, self.secret_vault.as_ref(), &prefs) {
+        if let Err(err) = PreferencesStore::save(&cfg, self.secret_vault.as_ref(), &prefs) {
             return Err(ApiReply {
                 status: 500,
                 payload: json!({ "success": false, "error": err }),
@@ -1298,8 +1298,7 @@ impl CommanderService {
         };
         let logger = sshboss_engine::xml_log::SessionLogger::open(None, 0, false, None, None, false, "")
             .map_err(|error| api_error(500, error.to_string()))?;
-        let mut interpreter = sshboss_engine::script::ScriptInterpreter::new(cfg, logger);
-        interpreter.set_secret_vault(self.secret_vault.clone());
+        let mut interpreter = sshboss_engine::script::ScriptInterpreter::new(cfg, logger, self.secret_vault.clone());
         if let Some(ref tab) = tab {
             // The local directory is the panel's, so `lcd`/`lpwd` start where
             // the user is looking rather than at the process's own directory,
@@ -1408,7 +1407,7 @@ impl CommanderService {
         if name.is_empty() {
             return api_error(400, "A command name is required.");
         }
-        let commands = match ops::read_custom_commands_with_vault(&config_root, self.secret_vault.as_ref()) { Ok(value) => value, Err(error) => return api_error(500, error) };
+        let commands = match sshboss_engine::custom_commands::load(&config_root, self.secret_vault.as_ref()) { Ok(value) => value, Err(error) => return api_error(500, error) };
         let template = match commands.into_iter()
             .find(|entry| entry.get("name").and_then(Value::as_str) == Some(name.as_str()))
         {

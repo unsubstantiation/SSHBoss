@@ -14,7 +14,7 @@ use sshboss_types::TransferMode;
 use crate::filemask::{FileMask, resolve_remote_path};
 use crate::presets::{ResumeSupportMode, TransferPresetStore};
 use crate::script_params::{PrefixMatch, expand_script_parameters, resolve_prefixed_name, tokenize_script_line};
-use crate::url_and_raw::{DefaultOsVault, ParsedSiteSpec, apply_env_credential_fallbacks, apply_raw_settings, connect_site_spec_with_vault, is_desktop_scheme, is_ssh_scheme};
+use crate::url_and_raw::{ParsedSiteSpec, apply_env_credential_fallbacks, apply_raw_settings, connect_site_spec, is_desktop_scheme, is_ssh_scheme};
 use crate::xml_log::SessionLogger;
 
 mod commands_remote;
@@ -393,7 +393,7 @@ pub type ScriptConsoleSink = Arc<dyn Fn(&str, bool) + Send + Sync>;
 pub struct ScriptInterpreter {
     cfg: ScriptRunConfig,
     logger: SessionLogger,
-    secret_vault: Option<Arc<dyn SecretVault>>,
+    vault: Arc<dyn SecretVault>,
     /// The backup password an embedder set with `set_backup_password`;
     /// `backup` falls back to `SSHBOSS_BACKUP_PASSWORD` when it is None.
     backup_password: Option<Zeroizing<String>>,
@@ -427,12 +427,14 @@ pub struct ScriptInterpreter {
 }
 
 impl ScriptInterpreter {
-    pub fn new(cfg: ScriptRunConfig, logger: SessionLogger) -> Self {
+    /// `vault` is the application's vault; stored-session commands fail while
+    /// it is locked.
+    pub fn new(cfg: ScriptRunConfig, logger: SessionLogger, vault: Arc<dyn SecretVault>) -> Self {
         let local_cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         Self {
             cfg,
             logger,
-            secret_vault: None,
+            vault,
             backup_password: None,
             console: None,
             adopted_slot: None,
@@ -455,13 +457,6 @@ impl ScriptInterpreter {
             errors: 0,
             should_exit: false,
         }
-    }
-
-    /// Uses the Commander process's already-unlocked vault for saved-session
-    /// commands instead of attempting to read the password-wrapped key with
-    /// the standalone OS vault implementation.
-    pub fn set_secret_vault(&mut self, vault: Arc<dyn SecretVault>) {
-        self.secret_vault = Some(vault);
     }
 
     /// Sets the independent backup password `backup export`/`import` uses
@@ -798,9 +793,9 @@ impl ScriptInterpreter {
                 self.active_preset_name = None;
                 self.presets_disabled = true;
             } else {
-                let preset_store = TransferPresetStore::load_with_vault(
+                let preset_store = TransferPresetStore::load(
                     &self.cfg.config_dir,
-                    self.secret_vault.as_deref().unwrap_or(&DefaultOsVault),
+                    self.vault.as_ref(),
                 )?;
                 let Some(found) = preset_store.find(&spec.preset_name) else {
                     let p = TransferPresetStore::presets_path(&self.cfg.config_dir);
@@ -834,10 +829,9 @@ impl ScriptInterpreter {
         // Keep the stored spec unchanged; temporary plaintext paths exist only
         // until the connection attempt completes, including on error.
         let mut dial_spec = spec.clone();
-        let default_vault = DefaultOsVault;
-        let vault: &dyn SecretVault = self.secret_vault.as_deref().unwrap_or(&default_vault);
+        let vault = self.vault.as_ref();
         let _temporary_keys = crate::vault_material::materialize_vault_key_paths(&mut dial_spec, &self.cfg.config_dir, vault)?;
-        let connect_res = connect_site_spec_with_vault(
+        let connect_res = connect_site_spec(
             &dial_spec,
             &self.cfg.config_dir,
             self.is_interactive_confirm(),
@@ -845,7 +839,7 @@ impl ScriptInterpreter {
             &self.cfg.locale,
             self.cfg.log_level,
             Some(ssh_sink),
-            self.secret_vault.clone(),
+            self.vault.clone(),
         )
         .await;
 
@@ -1239,8 +1233,7 @@ mod console_sink_tests {
         let vault = Arc::new(ContainerSessionVault::new(dir.path(), file.unlock("test password").ok().unwrap()).unwrap());
         let cfg = ScriptRunConfig { config_dir: dir.path().to_path_buf(), ..ScriptRunConfig::default() };
         let logger = SessionLogger::open(None, 0, false, None, None, false, "").unwrap();
-        let mut interpreter = ScriptInterpreter::new(cfg, logger);
-        interpreter.set_secret_vault(vault.clone());
+        let mut interpreter = ScriptInterpreter::new(cfg, logger, vault.clone());
         interpreter.cmd_savesession(&["site".into(), "sftp://alice@example.test".into(), format!("-privatekey={}", key.display())]).unwrap();
         let store = SessionStore::load_from_dir(dir.path(), vault.as_ref()).unwrap();
         let reference = store.find("site").unwrap().private_key.as_deref().unwrap();
@@ -1262,7 +1255,7 @@ mod console_sink_tests {
         };
         let logger = SessionLogger::open(None, 0, false, None, None, false, "")
             .expect("an in-memory logger opens");
-        ScriptInterpreter::new(cfg, logger)
+        ScriptInterpreter::new(cfg, logger, Arc::new(sshboss_test_support::UnlockedVault))
     }
 
     fn collector() -> (Arc<Mutex<Vec<(String, bool)>>>, ScriptInterpreter) {

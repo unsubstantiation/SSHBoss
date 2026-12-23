@@ -10,7 +10,6 @@ publish.workspace = true
 base64.workspace = true
 sshboss-crypto.workspace = true
 sshboss-engine.workspace = true
-sshboss-i18n.workspace = true
 sshboss-platform.workspace = true
 sshboss-proto.workspace = true
 sshboss-terminal.workspace = true

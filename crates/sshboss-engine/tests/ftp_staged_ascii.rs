@@ -9,6 +9,7 @@ use sshboss_engine::{
     xml_log::SessionLogger,
 };
 use sshboss_proto::{ftp::{FtpConnectConfig, FtpSession}, RemoteSession};
+use sshboss_test_support::UnlockedVault;
 use sshboss_types::{ProtocolScheme, TransferMode};
 use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, net::TcpListener, sync::Mutex};
 
@@ -234,7 +235,7 @@ async fn console_put_over_ftp_takes_its_acknowledgement_from_option_ftpriskypubl
         ..ScriptRunConfig::default()
     };
     let logger = SessionLogger::open(None, 0, false, None, None, false, "sshboss-test").expect("an in-memory logger opens");
-    let mut interp = ScriptInterpreter::new(cfg, logger);
+    let mut interp = ScriptInterpreter::new(cfg, logger, Arc::new(UnlockedVault));
     interp.adopt_session(ParsedSiteSpec::default(), Arc::new(ftp) as Arc<dyn RemoteSession>, "/".to_string(), tmp.path().to_path_buf());
     let old = b"old".to_vec();
 

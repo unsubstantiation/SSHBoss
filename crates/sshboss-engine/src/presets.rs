@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use sshboss_platform::write_private_file_atomic;
+use sshboss_platform::SecretVault;
 use sshboss_types::TransferMode;
 
 use crate::filemask::{FileMask, matches_wildcard_icase};
@@ -227,44 +227,27 @@ pub struct TransferPresetStore {
 }
 
 impl TransferPresetStore {
-    pub fn default_path(config_dir: &Path) -> PathBuf {
-        config_dir.join("transfer-presets.ini")
-    }
-
     pub fn presets_path(config_dir: &Path) -> PathBuf {
-        Self::default_path(config_dir)
+        config_dir.join("transfer-presets.ini")
     }
 
     pub fn presets(&self) -> &[TransferPreset] {
         &self.presets
     }
 
-    pub fn load_from_dir(config_dir: &Path) -> Result<Self, String> {
-        let path = Self::default_path(config_dir);
-        let text = match std::fs::read_to_string(&path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(e) => return Err(format!("Cannot read '{}': {e}", path.display())),
-        };
-        Self::parse_ini(&text, &path.display().to_string())
-    }
-
-    pub fn load_with_vault(config_dir: &Path, vault: &dyn sshboss_platform::SecretVault) -> Result<Self, String> {
-        if !vault.supports_session_material_transactions() { return Self::load_from_dir(config_dir); }
-        let path = Self::default_path(config_dir);
-        match crate::protected_file::read(&path, "transfer-presets", vault)? {
+    pub fn load(config_dir: &Path, vault: &dyn SecretVault) -> Result<Self, String> {
+        match crate::protected_file::read_store(config_dir, "transfer-presets", vault)? {
             Some(bytes) => {
                 let text = std::str::from_utf8(&bytes).map_err(|e| format!("Invalid transfer presets: {e}"))?;
-                Self::parse_ini(text, "application container")
+                Self::parse_ini(text, &Self::presets_path(config_dir).display().to_string())
             }
             None => Ok(Self::default()),
         }
     }
 
-    pub fn save_with_vault(&self, config_dir: &Path, vault: &dyn sshboss_platform::SecretVault) -> Result<(), String> {
-        if !vault.supports_session_material_transactions() { return self.save_to_dir(config_dir); }
+    pub fn save(&self, config_dir: &Path, vault: &dyn SecretVault) -> Result<(), String> {
         let text = zeroize::Zeroizing::new(self.serialize_ini());
-        crate::protected_file::write(&Self::default_path(config_dir), "transfer-presets", vault, text.as_bytes())
+        crate::protected_file::write_store(config_dir, "transfer-presets", vault, text.as_bytes())
     }
 
     pub fn parse_ini(text: &str, path_label: &str) -> Result<Self, String> {
@@ -391,11 +374,6 @@ impl TransferPresetStore {
             }
         }
         out
-    }
-
-    pub fn save_to_dir(&self, config_dir: &Path) -> Result<(), String> {
-        let path = Self::default_path(config_dir);
-        write_private_file_atomic(&path, self.serialize_ini().as_bytes()).map_err(|e| e.to_string())
     }
 
     pub fn find(&self, name: &str) -> Option<&TransferPreset> {

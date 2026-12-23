@@ -2,13 +2,12 @@
 
 use std::io::Write;
 use std::path::Path;
-use sshboss_platform::SecretVault;
 use sshboss_platform::terminal::expand_tilde;
 use sshboss_proto::TransferRequest;
 use sshboss_proto::ssh::extract_openssh_public_key_line;
 use sshboss_types::{FileEntry, ProtocolScheme};
 use crate::filemask::{format_ls_time, format_permissions_10, has_wildcard, join_remote_path, matches_wildcard, mode_from_permissions_str, parse_permissions_expr, remote_parent_and_name, resolve_remote_path};
-use crate::url_and_raw::{DefaultOsVault, ParsedSiteSpec, is_ssh_scheme, is_webdav_scheme, prompt_yes_no_tty};
+use crate::url_and_raw::{ParsedSiteSpec, is_ssh_scheme, is_webdav_scheme, prompt_yes_no_tty};
 use super::ScriptInterpreter;
 use super::switches_and_format::{is_slash_switch, normalize_switch_prefix, format_listing_line, ssh_key_identity};
 
@@ -1094,8 +1093,7 @@ impl ScriptInterpreter {
 
         let mut materialized = ParsedSiteSpec::default();
         materialized.session.keyfile = Some(key_path.clone());
-        let default_vault = DefaultOsVault;
-        let vault: &dyn SecretVault = self.secret_vault.as_deref().unwrap_or(&default_vault);
+        let vault = self.vault.as_ref();
         let _temporary_keys = crate::vault_material::materialize_vault_key_paths(&mut materialized, &self.cfg.config_dir, vault)?;
         let key_path = materialized.session.keyfile.as_deref().ok_or("No SSH key is configured")?;
         let raw_key = zeroize::Zeroizing::new(std::fs::read_to_string(key_path)
