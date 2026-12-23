@@ -262,6 +262,11 @@ jobs:
   probe-debian-deb:
     name: Debian package (.deb)
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [runtime, late]
+        rep: [1, 2]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -315,12 +320,6 @@ jobs:
           sudo dpkg -i ../sshboss_*_*.deb
           test -x /usr/bin/sshboss-gui
 
-      - name: Lifecycle alone
-        run: |
-          for n in 1 2; do
-            if dbus-run-session -- xvfb-run -n 150 ./target/debug/sshboss-xtask desktop-vault-lifecycle-smoke target/release/sshboss-gui; then echo "::notice::alone $n passed"; else echo "::notice::alone $n failed"; fi
-          done
-
       # This smoke mostly waits on the window and uses its own display, session
       # bus and directories, so it runs beside the ones below. The last of them
       # collects its result.
@@ -334,7 +333,12 @@ jobs:
             done
             return 1
           }
-          { smoke && echo 0 > "$RUNNER_TEMP/lifecycle.status" || echo 1 > "$RUNNER_TEMP/lifecycle.status"; } > "$RUNNER_TEMP/lifecycle.log" 2>&1 &
+          if [ "${{ matrix.variant }}" = runtime ]; then
+            XDG_RUNTIME_DIR="$(mktemp -d)"; chmod 700 "$XDG_RUNTIME_DIR"; export XDG_RUNTIME_DIR
+          else
+            sleep_first=15
+          fi
+          { sleep "${sleep_first:-0}"; smoke && echo 0 > "$RUNNER_TEMP/lifecycle.status" || echo 1 > "$RUNNER_TEMP/lifecycle.status"; } > "$RUNNER_TEMP/lifecycle.log" 2>&1 &
 
       - name: Smoke test the native window
         run: cargo xtask run-cargo-ci xvfb-run -a cargo xtask desktop-x11-window-smoke /usr/bin/sshboss-gui
