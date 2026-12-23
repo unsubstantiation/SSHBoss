@@ -258,3 +258,376 @@ jobs:
             done
             exit 1
           fi
+
+  probe-debian-test:
+    name: Linux checks & unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@1.100.1
+
+      # The pull request checks run the same suite and start from this cache.
+      # A failing test does not make the compiled dependencies less useful.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: workspace-tests
+          cache-on-failure: true
+
+      - name: Install test dependencies
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          sudo systemctl stop --no-block apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
+          sudo rm -f /var/lib/man-db/auto-update
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -type f ! -name "ubuntu.sources" -delete 2>/dev/null || true
+          sudo sed -i "s|azure.archive.ubuntu.com|archive.ubuntu.com|g" /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || true
+          APT_FLAGS=(-o Acquire::ForceIPv4=true -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120)
+          timeout 120 sudo apt-get "${APT_FLAGS[@]}" update -qq
+          timeout 360 sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get "${APT_FLAGS[@]}" install -y -qq --no-install-recommends \
+            pkg-config libglib2.0-dev libxml2-utils krb5-kdc krb5-admin-server krb5-user openssh-server
+
+      - name: Build workflow tools
+        run: cargo build -q --locked -p sshboss-xtask
+
+      # Every cargo command in this job selects the whole workspace. Cargo
+      # chooses the features of shared dependencies from the selected packages,
+      # so naming one package compiles many of them a second time.
+      #
+      # This one run holds every suite: the recovery and process-death cases,
+      # the live protocol cases against in-process fixtures, and the repository
+      # gates (hygiene, page routes, translations, workflow files), which are
+      # tests of the xtask crate. The UI suite runs in the Android workflow.
+      - name: Exercise the workspace tests
+        env:
+          SSHBOSS_LIVE_SFTP: "1"
+          SSHBOSS_LIVE_SFTP_BACKUP: "1"
+          SSHBOSS_LIVE_PROXY: "1"
+          SSHBOSS_LIVE_WEBDAV: "1"
+          SSHBOSS_LIVE_FTP: "1"
+          SSHBOSS_LIVE_FTPES: "1"
+          SSHBOSS_LIVE_FTPS_IMPLICIT: "1"
+          SSHBOSS_LIVE_S3: "1"
+          SSHBOSS_LIVE_SCP: "1"
+          RUST_MIN_STACK: "16777216"
+        run: |
+          set -euo pipefail
+          # Three tests also write the action log they produced, for the schema
+          # check below.
+          export SSHBOSS_XML_SCHEMA_TEST_OUTPUT="$RUNNER_TEMP/sshboss-schema-test.xml"
+          export SSHBOSS_XML_SERVICE_OUTPUT="$RUNNER_TEMP/sshboss-gui-schema-test.xml"
+          export SSHBOSS_XML_LIVE_OUTPUT="$RUNNER_TEMP/sshboss-live-schema-test.xml"
+          ./target/debug/sshboss-xtask run-cargo-ci cargo test --quiet --no-fail-fast --workspace -- --nocapture
+
+      - name: Validate the XML action logs against the pinned schema
+        run: |
+          set -euo pipefail
+          export SSHBOSS_XML_SCHEMA_TEST_OUTPUT="$RUNNER_TEMP/sshboss-schema-test.xml"
+          export SSHBOSS_XML_SERVICE_OUTPUT="$RUNNER_TEMP/sshboss-gui-schema-test.xml"
+          export SSHBOSS_XML_LIVE_OUTPUT="$RUNNER_TEMP/sshboss-live-schema-test.xml"
+          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask check-xml-schema --require-xmllint
+
+      # Only tests that exercise concurrent writers, lease churn, lock
+      # contention or parallel lock cycles gain anything from being repeated.
+      - name: Stress concurrency-sensitive engine tests repeatedly
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          cargo test --locked --workspace --lib --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
+          engine=$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "sshboss_engine" and .profile.test).executable // empty' "$RUNNER_TEMP/build.json")
+          test -x "$engine"
+          cd crates/sshboss-engine
+          for attempt in {1..10}; do
+            echo "Engine concurrency stress run $attempt of 10"
+            ../../target/debug/sshboss-xtask run-cargo-ci "$engine" concurrent contention many_parallel_cycles --nocapture
+          done
+
+      - name: Exercise isolated Kerberos and SSH delegation
+        run: ./target/debug/sshboss-xtask run-cargo-ci cargo xtask live-kerberos-ci
+
+  probe-debian-deb:
+    name: Debian package (.deb)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+          cache: "npm"
+          cache-dependency-path: "ui/package-lock.json"
+
+      - name: Install pinned npm
+        run: npm install --global npm@12.2.3 --no-audit --no-fund
+
+      - uses: dtolnay/rust-toolchain@1.100.1
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-deb-release-v2
+          cache-on-failure: true
+
+      - name: Install packaging and smoke-test dependencies
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          sudo systemctl stop --no-block apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
+          sudo rm -f /var/lib/man-db/auto-update
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -type f ! -name "ubuntu.sources" -delete 2>/dev/null || true
+          sudo sed -i "s|azure.archive.ubuntu.com|archive.ubuntu.com|g" /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || true
+          APT_FLAGS=(-o Acquire::ForceIPv4=true -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120)
+          timeout 120 sudo apt-get "${APT_FLAGS[@]}" update -qq
+          timeout 360 sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get "${APT_FLAGS[@]}" install -y -qq --no-install-recommends \
+            build-essential dpkg-dev debhelper pkg-config \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+            desktop-file-utils xdg-utils \
+            xvfb xdotool xauth openbox x11-utils weston dbus-x11 at-spi2-core libatk-adaptor
+
+      # `-nc` leaves out the `clean` target, which runs `cargo clean` and would
+      # throw away the build cache restored above. The checkout is fresh, so
+      # there is nothing else to clean. debian/rules builds the frontend.
+      - name: Build the binary package
+        env:
+          DEB_BUILD_OPTIONS: "nocheck"
+        run: cargo xtask run-cargo-ci dpkg-buildpackage -b -nc -us -uc -d -j$(nproc)
+
+      - name: Check the package contents
+        run: cargo xtask check-deb-contents
+
+      - name: Install and smoke test the package
+        run: |
+          set -euo pipefail
+          sudo dpkg -i ../sshboss_*_*.deb
+          test -x /usr/bin/sshboss-gui
+
+      # This smoke mostly waits on the window and uses its own display, session
+      # bus and directories, so it runs beside the ones below. The last of them
+      # collects its result.
+      - name: Start native session editing, backup, restore and rekey
+        run: |
+          smoke() {
+            for attempt in 1 2; do
+              echo "attempt $attempt: desktop-vault-lifecycle-smoke"
+              if dbus-run-session -- xvfb-run -n 150 ./target/debug/sshboss-xtask desktop-vault-lifecycle-smoke target/release/sshboss-gui; then return 0; fi
+              if [ "$attempt" = 1 ]; then echo "::notice::retried after native session editing, backup, restore and rekey refused on attempt $attempt"; fi
+            done
+            return 1
+          }
+          { smoke && echo 0 > "$RUNNER_TEMP/lifecycle.status" || echo 1 > "$RUNNER_TEMP/lifecycle.status"; } > "$RUNNER_TEMP/lifecycle.log" 2>&1 &
+
+      - name: Smoke test the native window
+        run: cargo xtask run-cargo-ci xvfb-run -a cargo xtask desktop-x11-window-smoke /usr/bin/sshboss-gui
+
+      - name: Exercise portable executable copied from the package
+        run: cargo xtask desktop-container-gui-smoke /usr/bin/sshboss-gui
+
+      - name: Smoke test the native window on headless Weston
+        run: |
+          set -euo pipefail
+          cargo xtask run-cargo-ci cargo xtask desktop-wayland-smoke /usr/bin/sshboss-gui
+
+      - name: Validate per-user Linux install vault setup
+        run: cargo xtask desktop-user-vault-smoke
+
+      - name: Install and smoke test a custom-prefix Linux install
+        if: ${{ always() }}
+        run: cargo xtask desktop-prefix-smoke
+
+      - name: Smoke test the file-manager actions
+        run: cargo xtask desktop-file-manager-smoke
+
+      - name: Exercise Debian upgrade and removal
+        run: cargo xtask debian-lifecycle-smoke
+
+      - name: Finish native session editing, backup, restore and rekey
+        timeout-minutes: 5
+        run: |
+          until [ -s "$RUNNER_TEMP/lifecycle.status" ]; do sleep 1; done
+          cat "$RUNNER_TEMP/lifecycle.log"
+          test "$(cat "$RUNNER_TEMP/lifecycle.status")" = 0
+
+  probe-windows-build:
+    name: Build and smoke-test Windows portable GUI
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@1.100.1
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-portable-v2
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+          cache: "npm"
+          cache-dependency-path: "ui/package-lock.json"
+
+      - name: Install pinned npm
+        run: npm install --global npm@12.2.3 --no-audit --no-fund
+
+      - name: Install the UI dependencies
+        working-directory: ui
+        shell: bash
+        run: npm ci --no-audit --no-fund
+
+      - name: Build and test the TypeScript UI
+        shell: bash
+        run: |
+          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct)"
+          # The stamp is only pinned if that substitution produced the commit's
+          # epoch; an empty value fails here, naming this step, rather than
+          # downstream in the bundle's own stamp check (audit C2). The message
+          # quotes the value with shell expansion and the group is a real brace
+          # group. Nothing in this step is a workflow expression, and none may
+          # be spelled out even in a comment: GitHub evaluates its expression
+          # delimiter wherever it appears in the file, shell comments included,
+          # and an empty or unknown one stops the workflow from loading at all
+          # (audit f4bf01d E1; master runs 47612910819, 47612910007 and
+          # 47612909178 failed to start for exactly that reason).
+          [[ "${SOURCE_DATE_EPOCH}" =~ ^[1-9][0-9]*$ ]] || {
+            echo "::error::git show did not name the commit epoch (got '${SOURCE_DATE_EPOCH}')"
+            exit 1
+          }
+          cargo build -q --locked -p sshboss-xtask
+          ./target/debug/sshboss-xtask run-cargo-ci npm --prefix ui test
+
+      - name: Build the portable Tauri application
+        shell: bash
+        run: cargo xtask run-cargo-ci cargo build --release -p sshboss-tauri --features native-shell
+
+      - name: Smoke test native vault placement, permissions and unlock
+        shell: bash
+        run: cargo xtask run-cargo-ci cargo xtask windows-container-gui-smoke --binary target/release/sshboss-gui.exe
+
+      - name: Run both automation clients against the running window
+        shell: bash
+        run: cargo xtask run-cargo-ci cargo xtask windows-automation-smoke --binary target/release/sshboss-gui.exe
+
+      - name: Smoke test the Explorer action
+        shell: bash
+        run: cargo xtask run-cargo-ci cargo xtask windows-explorer-smoke --binary target/release/sshboss-gui.exe
+
+      - name: Smoke test Windows URL registration
+        shell: bash
+        run: cargo xtask run-cargo-ci cargo xtask windows-url-smoke --binary target/release/sshboss-gui.exe
+
+      - name: Package the portable application
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct)"
+          [[ "${SOURCE_DATE_EPOCH}" =~ ^[1-9][0-9]*$ ]] || {
+            echo "::error::git show did not name the commit epoch (got '${SOURCE_DATE_EPOCH}')"
+            exit 1
+          }
+          version=$(cargo xtask artifact-version)
+          name="sshboss-windows-$version.zip"
+          rm -rf target/windows-portable
+          mkdir -p target/windows-portable/sshboss
+          cp target/release/sshboss-gui.exe target/windows-portable/sshboss/
+          rm -f "target/release/$name"
+          (cd target/windows-portable && 7z a -tzip "../release/$name" sshboss)
+          rm -rf target/windows-portable-check
+          7z x -y "target/release/$name" -otarget/windows-portable-check >/dev/null
+          test -f target/windows-portable-check/sshboss/sshboss-gui.exe
+          test "$(find target/windows-portable-check -type f | wc -l)" -eq 1
+          test ! -e target/windows-portable-check/sshboss/sshboss
+          rm -rf target/windows-portable-check
+          echo "path=target/release/$name" >> "$GITHUB_OUTPUT"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      # Stage the zip inside an artifact envelope; the public artifact is
+      # published only after the independent test job succeeds as well.
+
+  probe-windows-tests:
+    name: Test Windows workspace and recovery
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@1.100.1
+
+      # A failing test does not make the compiled dependencies less useful.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: workspace-tests
+          cache-on-failure: true
+
+      - name: Build workflow tools
+        shell: bash
+        run: cargo build -q --locked -p sshboss-xtask
+
+      # One run holds every suite: the recovery and process-death cases, the
+      # WebDAV and proxy cases against the loopback fixtures in
+      # `sshboss-test-support`, and the repository gates, which are tests of
+      # the xtask crate. Naming single packages instead makes Cargo compile
+      # shared dependencies again with other features.
+      - name: Run the Rust workspace tests
+        shell: bash
+        run: ./target/debug/sshboss-xtask run-cargo-ci cargo test --quiet --no-fail-fast --workspace
+        env:
+          SSHBOSS_LIVE_WEBDAV: "1"
+          SSHBOSS_LIVE_PROXY: "1"
+
+      - name: Record whether this runner can create a symbolic link
+        shell: bash
+        # gui.local-symlink asks for a Windows run proving link creation in a
+        # plain directory, and the Rust suite cannot answer it: the one Windows
+        # case that touches symlinks tolerates os error 1314, because the link
+        # is only a fixture for the directory sync it tests - so a runner
+        # without the privilege passes silently and nobody learns which way it
+        # went. This reports the answer as an annotation either way, and cannot
+        # fail the job. It probes the runner, not the product's own
+        # create_local_symlink, which stays unproven on Windows.
+        run: ./target/debug/sshboss-xtask windows-symlink-probe
+
+  probe-portability:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            name: linux
+          - os: windows-latest
+            name: windows
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: service-tests
+      - name: Build the portability tests
+        run: |
+          set -euo pipefail
+          cargo test --locked -p sshboss-service --lib --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
+          test_binary=$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "sshboss_service" and .profile.test).executable // empty' "$RUNNER_TEMP/build.json" | tr -d '\r')
+          mkdir -p portability-tests
+          cp "$test_binary" portability-tests/service-tests.exe
+      - name: Export disposable encrypted fixture
+        env:
+          SSHBOSS_CROSS_EXPORT_DIR: ${{ github.workspace }}/cross-fixture
+        run: |
+          set -euo pipefail
+          ./portability-tests/service-tests.exe cross_os_interchange_export_fixture --nocapture
+          test -s cross-fixture/interchange.bin
+          test -s cross-fixture/full-backup.bin
+      - name: Import with the built tests alone
+        run: |
+          set -euo pipefail
+          other=windows; [ "$RUNNER_OS" = Linux ] || other=linux
+          printf %s "$other" > cross-fixture/source-os.txt
+          mkdir -p "$RUNNER_TEMP/elsewhere"; cp portability-tests/service-tests.exe "$RUNNER_TEMP/elsewhere/"
+          cd "$RUNNER_TEMP/elsewhere"
+          SSHBOSS_CROSS_IMPORT_DIR="$GITHUB_WORKSPACE/cross-fixture" ./service-tests.exe cross_os_interchange_import_authenticates_after_restart --nocapture | tee import.log
+          grep -q '1 passed; 0 failed; 0 ignored' import.log
