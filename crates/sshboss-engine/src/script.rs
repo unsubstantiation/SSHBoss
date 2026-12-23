@@ -4,7 +4,6 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use zeroize::Zeroizing;
 use sshboss_i18n::{CatalogDomain, translate, translate_with};
 use sshboss_platform::SecretVault;
 use sshboss_platform::terminal::{expand_tilde, stdin_is_terminal};
@@ -13,7 +12,7 @@ use sshboss_types::TransferMode;
 use crate::filemask::{FileMask, resolve_remote_path};
 use crate::presets::{ResumeSupportMode, TransferPresetStore};
 use crate::script_params::{PrefixMatch, expand_script_parameters, resolve_prefixed_name, tokenize_script_line};
-use crate::url_and_raw::{ParsedSiteSpec, apply_env_credential_fallbacks, apply_raw_settings, connect_site_spec, is_desktop_scheme, is_ssh_scheme};
+use crate::url_and_raw::{ParsedSiteSpec, connect_site_spec, is_desktop_scheme, is_ssh_scheme};
 use crate::xml_log::SessionLogger;
 
 mod commands_remote;
@@ -23,7 +22,7 @@ mod switches_and_format;
 
 pub use switches_and_format::{
     apply_open_switches, normalize_switch_prefix, parse_open_switch_bool,
-    run_mosh_shell_session, run_pty_shell_session, split_semicolon_commands,
+    run_mosh_shell_session, run_pty_shell_session,
 };
 use switches_and_format::{canonical_alias, slot_display_name_from_spec, xml_session_name};
 
@@ -320,10 +319,6 @@ impl BatchMode {
         }
     }
 
-    pub fn aborts_script(self) -> bool {
-        matches!(self, Self::On | Self::Abort)
-    }
-
     pub fn is_non_interactive(self) -> bool {
         !matches!(self, Self::Off)
     }
@@ -338,25 +333,6 @@ struct ConnectedSlot {
     remote_cwd: String,
 }
 
-/// Session defaults passed on the top-level CLI (`-hostkey=`, `-privatekey=`,
-/// `-timeout=`, `-rawsettings`, etc.) that apply to every `open` in `-script` /
-/// `-command` / `-server` unless overridden by `open`'s own arguments.
-#[derive(Debug, Clone, Default)]
-pub struct CliSessionDefaults {
-    pub hostkey: Option<String>,
-    pub password: Option<String>,
-    pub privatekey: Option<String>,
-    pub passphrase: Option<String>,
-    pub username: Option<String>,
-    pub port: Option<u16>,
-    pub timeout_secs: Option<u64>,
-    pub clientcert: Option<String>,
-    pub sessionname: Option<String>,
-    pub ftps_mode: Option<u8>,
-    pub ftp_pasv_mode: Option<bool>,
-    pub raw_pairs: Vec<String>,
-}
-
 pub struct ScriptRunConfig {
     pub config_dir: PathBuf,
     pub locale: String,
@@ -364,9 +340,7 @@ pub struct ScriptRunConfig {
     pub confirm: bool,
     pub echo: bool,
     pub log_level: i32,
-    pub server_mode: bool,
     pub parameters: Vec<String>,
-    pub cli_defaults: CliSessionDefaults,
 }
 
 impl Default for ScriptRunConfig {
@@ -378,9 +352,7 @@ impl Default for ScriptRunConfig {
             confirm: true,
             echo: false,
             log_level: 0,
-            server_mode: false,
             parameters: Vec::new(),
-            cli_defaults: CliSessionDefaults::default(),
         }
     }
 }
@@ -393,9 +365,6 @@ pub struct ScriptInterpreter {
     cfg: ScriptRunConfig,
     logger: SessionLogger,
     vault: Arc<dyn SecretVault>,
-    /// The backup password an embedder set with `set_backup_password`;
-    /// `backup` falls back to `SSHBOSS_BACKUP_PASSWORD` when it is None.
-    backup_password: Option<Zeroizing<String>>,
     console: Option<ScriptConsoleSink>,
     /// The slot this interpreter adopted from a tab the user already opened,
     /// so `ls` on the active tab lists that tab's directory, not the
@@ -434,7 +403,6 @@ impl ScriptInterpreter {
             cfg,
             logger,
             vault,
-            backup_password: None,
             console: None,
             adopted_slot: None,
             local_cwd,
@@ -456,15 +424,6 @@ impl ScriptInterpreter {
             errors: 0,
             should_exit: false,
         }
-    }
-
-    /// Sets the independent backup password `backup export`/`import` uses
-    /// instead of `SSHBOSS_BACKUP_PASSWORD`. An embedder that already holds
-    /// the password in memory - a GUI that asked for it, or a case that would
-    /// otherwise race every other test in the binary through the process
-    /// environment - passes it here.
-    pub fn set_backup_password(&mut self, password: Zeroizing<String>) {
-        self.backup_password = Some(password);
     }
 
     pub fn set_console(&mut self, sink: ScriptConsoleSink) {
@@ -696,88 +655,14 @@ impl ScriptInterpreter {
     }
 
     fn is_interactive_confirm(&self) -> bool {
-        !self.cfg.server_mode
-            && !self.cfg.batch_mode.is_non_interactive()
+        !self.cfg.batch_mode.is_non_interactive()
             && self.cfg.confirm
             && stdin_is_terminal()
     }
 
     fn is_interactive_auth(&self) -> bool {
-        !self.cfg.server_mode
-            && !self.cfg.batch_mode.is_non_interactive()
+        !self.cfg.batch_mode.is_non_interactive()
             && stdin_is_terminal()
-    }
-
-    fn apply_cli_defaults(&self, spec: &mut ParsedSiteSpec) -> Result<(), String> {
-        let d = &self.cfg.cli_defaults;
-        if let Some(hk) = d.hostkey.as_deref().filter(|s| !s.is_empty()) {
-            if spec.session.hostkey.is_empty() {
-                spec.session.hostkey = hk.to_string();
-            }
-        }
-        if let Some(ref pw) = d.password {
-            if spec.session.password.is_none() {
-                spec.session.password = Some(pw.clone());
-            }
-        }
-        if let Some(ref pk) = d.privatekey {
-            if spec.session.keyfile.is_none() {
-                spec.session.keyfile = Some(expand_tilde(pk));
-            }
-        }
-        if let Some(ref pp) = d.passphrase {
-            if spec.passphrase.is_none() {
-                spec.passphrase = Some(pp.clone());
-            }
-        }
-        if let Some(ref u) = d.username {
-            if spec.session.username.is_empty() {
-                spec.session.username = u.clone();
-            }
-        }
-        if let Some(p) = d.port {
-            if !spec.explicit_port {
-                spec.session.port = p;
-                spec.explicit_port = true;
-            }
-        }
-        if let Some(t) = d.timeout_secs {
-            spec.timeout_secs = t;
-        }
-        if let Some(ref cc) = d.clientcert {
-            spec.raw_fields
-                .entry("tls_certificate_file".to_string())
-                .or_insert_with(|| expand_tilde(cc));
-        }
-        if let Some(ftps) = d.ftps_mode {
-            spec.raw_fields
-                .entry("ftps".to_string())
-                .or_insert_with(|| ftps.to_string());
-        }
-        if let Some(pasv) = d.ftp_pasv_mode {
-            spec.raw_fields
-                .entry("ftp_pasv_mode".to_string())
-                .or_insert_with(|| (if pasv { "1" } else { "0" }).to_string());
-        }
-        if let Some(ref sn) = d.sessionname {
-            if !sn.is_empty() && spec.explicit_session_name.is_none() {
-                spec.session_label = sn.clone();
-                spec.explicit_session_name = Some(sn.clone());
-            }
-        }
-        if !d.raw_pairs.is_empty() {
-            apply_raw_settings(spec, &d.raw_pairs)?;
-        }
-        Ok(())
-    }
-
-    pub async fn connect_initial_site(&mut self, mut spec: ParsedSiteSpec) -> Result<(), String> {
-        apply_env_credential_fallbacks(&mut spec);
-        let log_res = self.open_slot_from_spec(spec).await;
-        if let Err(ref e) = log_res {
-            self.emit_error(e);
-        }
-        log_res
     }
 
     async fn open_slot_from_spec(&mut self, mut spec: ParsedSiteSpec) -> Result<(), String> {
@@ -924,46 +809,18 @@ impl ScriptInterpreter {
         })
     }
 
-    /// Executes `-command=...` splitting unquoted `;` into individual commands.
-    pub async fn run_command_string(&mut self, command_text: &str, literal: bool) -> i32 {
-        let parts = split_semicolon_commands(command_text);
-        for part in parts {
-            let trimmed = part.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                continue;
-            }
-            let ok = self.execute_line_with_mode(trimmed, literal).await;
-            if self.should_exit {
-                break;
-            }
-            if !ok && self.cfg.batch_mode.aborts_script() {
-                break;
-            }
-        }
-        if self.errors == 0 { 0 } else { 1 }
-    }
-
     pub async fn execute_line(&mut self, raw_line: &str) -> bool {
-        let literal = self.cfg.server_mode;
-        self.execute_line_with_mode(raw_line, literal).await
-    }
-
-    async fn execute_line_with_mode(&mut self, raw_line: &str, literal: bool) -> bool {
-        let effective_line = if literal || self.cfg.server_mode {
-            raw_line.to_string()
-        } else {
-            match expand_script_parameters(raw_line, &self.cfg.parameters) {
-                Ok(s) => s,
-                Err(err) => {
-                    self.logger.begin_command_group(raw_line);
-                    self.emit_error(&err);
-                    self.logger.end_command_group();
-                    return false;
-                }
+        let effective_line = match expand_script_parameters(raw_line, &self.cfg.parameters) {
+            Ok(s) => s,
+            Err(err) => {
+                self.logger.begin_command_group(raw_line);
+                self.emit_error(&err);
+                self.logger.end_command_group();
+                return false;
             }
         };
 
-        if self.cfg.echo && !self.cfg.server_mode {
+        if self.cfg.echo {
             self.out(&crate::script_params::censored_for_log(&effective_line));
             let _ = std::io::stdout().flush();
         }
@@ -1048,7 +905,8 @@ impl ScriptInterpreter {
             "savepreset" => self.cmd_savepreset(args),
             "rmspreset" => self.cmd_rmspreset(args),
             "sessions" => self.cmd_sessions(args).await,
-            "backup" => self.cmd_backup(args).await,
+            // The application owns the configuration this command replaces.
+            "backup" => Err("The backup command runs only in the console panel.".into()),
             "savesession" => self.cmd_savesession(args),
             "rmsession" => self.cmd_rmsession(args),
             "session" => self.cmd_session(args),

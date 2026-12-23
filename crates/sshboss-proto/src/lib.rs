@@ -9,6 +9,7 @@
 //! - `listing`, `ftp`: hardened `MLSD`/`MLST` + Unix/DOS/VMS `LIST` parser and
 //!   async FTP / Explicit FTPS (`ftpes://`) / Implicit FTPS (`ftps://`) engine
 
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;

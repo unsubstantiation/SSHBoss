@@ -20,7 +20,7 @@ use tokio::sync::mpsc;
 use zeroize::Zeroizing;
 
 use crate::ssh::SshConnection;
-use crate::{ProtoError, RemoteSession};
+use crate::ProtoError;
 
 pub const MOSH_PROTOCOL_VERSION: u32 = 2;
 pub const MOSH_DEFAULT_PORT_RANGE: &str = "60000:61000";

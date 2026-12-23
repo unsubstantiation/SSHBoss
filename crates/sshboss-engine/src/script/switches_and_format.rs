@@ -1,4 +1,4 @@
-//! Command-line splitting, PTY/Mosh shell sessions, switch parsing, and listing formatters.
+//! PTY/Mosh shell sessions, switch parsing, and listing formatters.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -13,57 +13,6 @@ use crate::presets::{PresetPermissions, ResumeSupportMode};
 use crate::script_params::{PrefixMatch, resolve_prefixed_name};
 use crate::transfer::TransferFlags;
 use crate::url_and_raw::{ParsedSiteSpec, apply_raw_settings};
-
-/// Splits a `-command=...` string on unquoted `;` delimiters while preserving
-/// `;` inside single or double quotes (`\"` and `\\` escaped inside double quotes).
-pub fn split_semicolon_commands(input: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut chars = input.chars().peekable();
-    let mut in_single = false;
-    let mut in_double = false;
-
-    while let Some(c) = chars.next() {
-        if in_single {
-            cur.push(c);
-            if c == '\'' {
-                in_single = false;
-            }
-        } else if in_double {
-            cur.push(c);
-            if c == '\\' && matches!(chars.peek(), Some('"' | '\\')) {
-                cur.push(chars.next().unwrap());
-            } else if c == '"' {
-                in_double = false;
-            }
-        } else {
-            match c {
-                '\'' => {
-                    in_single = true;
-                    cur.push(c);
-                }
-                '"' => {
-                    in_double = true;
-                    cur.push(c);
-                }
-                '\\' => {
-                    cur.push('\\');
-                    if let Some(nc) = chars.next() {
-                        cur.push(nc);
-                    }
-                }
-                ';' => {
-                    out.push(std::mem::take(&mut cur));
-                }
-                _ => cur.push(c),
-            }
-        }
-    }
-    if !cur.is_empty() {
-        out.push(cur);
-    }
-    out
-}
 
 /// Runs an interactive SSH PTY shell (`sshboss -shell <site>` or `terminal`),
 /// enforcing `xterm-256color`, `SIGWINCH` window-change forwarding, full stdout/stderr

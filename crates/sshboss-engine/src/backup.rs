@@ -162,10 +162,30 @@ pub struct PortableBackupDecisions {
     pub choices: BTreeMap<String, crate::backup_comparison::CategoryChoice>,
 }
 
-/// Restore a reviewed document for standalone callers that hold the matching
-/// configuration lock and have stopped local activity. Container publication
-/// rechecks the revision under its own mutex; file publication uses its undo
-/// journal and rechecks the captured baseline while the lock is held.
+/// Why a reviewed restore did not complete.
+#[derive(Debug)]
+pub enum RestoreError {
+    /// Nothing changed: the document or the choices cannot be restored.
+    Rejected(String),
+    /// Nothing changed: the review does not describe this document and
+    /// destination, or a category has no decision.
+    Stale(String),
+    /// Publication started, so the destination needs inspection.
+    Unconfirmed(String),
+}
+
+impl From<String> for RestoreError {
+    fn from(error: String) -> Self { Self::Rejected(error) }
+}
+
+impl From<&str> for RestoreError {
+    fn from(error: &str) -> Self { Self::Rejected(error.into()) }
+}
+
+/// Restore a reviewed document and return the preferences now in effect. The
+/// caller holds the matching configuration lock and has stopped local activity.
+/// Container publication rechecks the revision under its own mutex; file
+/// publication uses its undo journal and rechecks the captured baseline.
 pub fn publish_reviewed_portable_document(
     config_dir: &Path,
     vault: &dyn SecretVault,
@@ -173,31 +193,32 @@ pub fn publish_reviewed_portable_document(
     password: &str,
     decisions: &PortableBackupDecisions,
     lock: &sshboss_platform::ConfigDirectoryLock,
-) -> Result<(), String> {
+) -> Result<sshboss_types::UserPreferences, RestoreError> {
     if !lock.covers_directory(config_dir) { return Err("The matching configuration lock is required.".into()); }
     let master = vault.load_master_key(config_dir).map_err(|e| e.to_string())?
         .ok_or("Unlock the local vault before restoring a backup.")?;
     let incoming = crate::portable_backup_document::open(bytes, password)?;
     let current = portable_review_baseline(config_dir, vault)?;
     let key = SessionMasterKey::from_array(*master);
-    let resolved = crate::backup_comparison::resolve_reviewed(&current, &incoming, &key, &decisions.revision, &decisions.choices)?;
+    let resolved = crate::backup_comparison::resolve_reviewed(&current, &incoming, &key, &decisions.revision, &decisions.choices)
+        .map_err(RestoreError::Stale)?;
+    // A category choice can create a new preference document, so its paths are
+    // checked before any publication.
     let preferences = crate::backup_comparison::encode_resolved_preferences(&resolved)?.ok_or("Resolved preferences are missing.")?;
-    let mut preferences: sshboss_types::UserPreferences = serde_json::from_slice(&preferences).map_err(|_| "Invalid resolved preferences")?;
-    let path_result = crate::config_stores::resolve_xml_log_path(config_dir, &preferences);
-    use zeroize::Zeroize;
-    for script in preferences.custom_install_scripts.values_mut() { script.zeroize(); }
-    path_result?;
+    let preferences: sshboss_types::UserPreferences = serde_json::from_slice(&preferences).map_err(|_| "Invalid resolved preferences.")?;
+    crate::config_stores::resolve_xml_log_path(config_dir, &preferences)?;
     if vault.supports_session_material_transactions() {
         let incoming = crate::portable_backup_document::encode(&incoming)?;
-        let choices = Zeroizing::new(serde_json::to_vec(&decisions.choices).map_err(|_| "Invalid backup choices")?);
-        match vault.publish_portable_restore(config_dir, &incoming, &decisions.revision, &choices) {
-            Ok(true) => Ok(()),
-            Ok(false) => Err("Portable restore is unavailable.".into()),
-            Err(error) => Err(format!("Restore failed or could not be confirmed: {error}. Unlock and inspect the vault before retrying."))
+        let choices = Zeroizing::new(serde_json::to_vec(&decisions.choices).map_err(|_| "Invalid backup choices.")?);
+        if !vault.publish_portable_restore(config_dir, &incoming, &decisions.revision, &choices)
+            .map_err(|error| RestoreError::Unconfirmed(error.to_string()))? {
+            return Err("Portable restore is unavailable.".into());
         }
-    } else {
-        publish_resolved_files(config_dir, &current, &resolved, vault, lock)
+    } else if let Err(error) = publish_resolved_files(config_dir, &current, &resolved, vault, lock) {
+        // A journal that remains means the rollback did not finish either.
+        return Err(if matches!(restore_recovery_required(config_dir), Ok(false)) { RestoreError::Rejected(error) } else { RestoreError::Unconfirmed(error) });
     }
+    Ok(preferences)
 }
 
 /// Every key file a resolved snapshot owns, sealed with the destination vault.
@@ -233,7 +254,7 @@ std::thread_local! {
 /// Publish a resolved snapshot to the file vault under its undo journal. The
 /// caller must hold the configuration activity exclusion from the review
 /// revision check until this returns.
-pub fn publish_resolved_files(
+fn publish_resolved_files(
     config_dir: &Path,
     expected_current: &SecretSnapshot,
     resolved: &SecretSnapshot,

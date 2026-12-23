@@ -518,15 +518,63 @@ async fn full_restore_waits_for_an_inflight_configuration_operation() {
 }
 
 #[test]
-fn cli_backup_review_is_classified_as_exclusive() {
-    let req = ApiEnvelope { method: "POST".into(), path: "/api/command/exec".into(), body: json!({"command":"backup review file.sshboss"}) };
-    assert!(CommanderService::is_cli_backup_review_command("backup review file.sshboss"));
-    assert!(CommanderService::needs_exclusive_config_activity(&req));
-    assert!(!CommanderService::is_cli_backup_review_command("echo backup review file"));
-    for command in ["backup export file.sshboss", "backup import file.sshboss decisions.json"] {
+fn console_backup_commands_are_classified_as_exclusive() {
+    for (command, exclusive) in [
+        ("backup review file.sshboss", true),
+        ("backup export file.sshboss", true),
+        (" Backup import file.sshboss decisions.json", true),
+        ("echo backup review file", false),
+        ("help backup", false),
+    ] {
         let request = ApiEnvelope { method: "POST".into(), path: "/api/command/exec".into(), body: json!({"command":command}) };
-        assert!(CommanderService::needs_exclusive_config_activity(&request), "{command}");
+        assert_eq!(CommanderService::needs_exclusive_config_activity(&request), exclusive, "{command}");
     }
+}
+
+/// The console exports, reviews and restores through the reviewed-restore API:
+/// a review never prints values and an old review cannot be applied again.
+#[test]
+fn console_backup_export_review_and_import_restore_the_stored_sites() {
+    use sshboss_engine::backup::{review_portable_document, PortableBackupDecisions};
+    use sshboss_engine::backup_comparison::CategoryChoice;
+    let temp = tempfile::tempdir().unwrap();
+    let config = temp.path().join("config");
+    let service = CommanderService::new(config.clone(), Arc::new(NativeLocalFs::new()));
+    assert_eq!(service.dispatch(ApiEnvelope { method: "POST".into(), path: "/api/vault/unlock".into(), body: json!({"password": "local vault password"}) }).status, 200);
+    let run = |command: &str, password: Option<&str>| {
+        let words = CommanderService::console_backup_command(command).expect("a backup command");
+        service.console_backup(&words, password)
+    };
+    let password = Some("independent backup password");
+    let bundle = temp.path().join("bundle.sshboss").display().to_string().replace('\\', "/");
+    let decisions = temp.path().join("decisions.json").display().to_string().replace('\\', "/");
+    for incomplete in ["backup", "backup export", &format!("backup import {bundle}")] {
+        assert!(run(incomplete, password).unwrap_err().contains("decisions.json"), "{incomplete}");
+    }
+    assert!(run(&format!("backup export {bundle}"), None).unwrap_err().contains("SSHBOSS_BACKUP_PASSWORD"));
+
+    let mut store = SessionStore::new();
+    let mut site = StoredSite::new("demo", ProtocolScheme::Sftp, "demo.example.com");
+    site.password = Some("hush-hush".into());
+    store.upsert(site);
+    store.save_to_dir(&config, service.secret_vault.as_ref()).unwrap();
+    run(&format!("backup export {bundle}"), password).unwrap();
+    let bytes = std::fs::read(&bundle).unwrap();
+    assert!(!bytes.windows(9).any(|window| window == b"hush-hush"));
+    SessionStore::new().save_to_dir(&config, service.secret_vault.as_ref()).unwrap();
+
+    let printed = run(&format!("backup review {bundle}"), password).unwrap();
+    assert!(printed.contains("demo") && printed.contains("revision") && !printed.contains("hush-hush"), "{printed}");
+    let review = review_portable_document(&config, service.secret_vault.as_ref(), &bytes, "independent backup password").unwrap();
+    let choices = review.categories.iter().filter(|category| category.included)
+        .map(|category| (category.name.clone(), CategoryChoice::Replace)).collect();
+    std::fs::write(&decisions, serde_json::to_vec(&PortableBackupDecisions { revision: review.revision, choices }).unwrap()).unwrap();
+    let import = format!("backup import {bundle} {decisions}");
+    assert!(run(&import, Some("a different password")).is_err());
+    run(&import, password).unwrap();
+    let restored = SessionStore::load_from_dir(&config, service.secret_vault.as_ref()).unwrap();
+    assert_eq!(restored.find("demo").unwrap().password.as_deref(), Some("hush-hush"));
+    assert!(run(&import, password).is_err(), "a used review is stale");
 }
 
 #[test]

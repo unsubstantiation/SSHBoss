@@ -3,6 +3,7 @@
 //! The engine owns the backup formats and transactional restore; the shared
 //! key helpers remain in the parent module until vault-key consolidation.
 use super::*;
+use sshboss_engine::backup::{publish_reviewed_portable_document, PortableBackupDecisions, RestoreError};
 
 impl CommanderService {
     // Full backup data crosses IPC only as an authenticated encrypted envelope.
@@ -30,11 +31,6 @@ impl CommanderService {
             return Err("Disconnect remote sessions, close terminals, and wait for connection attempts to finish before restoring.".into());
         }
         Ok(())
-    }
-
-    /// Caller holds exclusive configuration activity for a coherent snapshot.
-    fn portable_review_baseline(&self, root: &Path) -> Result<sshboss_engine::backup_comparison::SecretSnapshot, String> {
-        sshboss_engine::backup::portable_review_baseline(root, self.secret_vault.as_ref())
     }
 
     /// Shared full/selective export endpoint. Selection affects only category
@@ -113,51 +109,37 @@ impl CommanderService {
             if self.secret_vault.status(&root).map_err(|e| api_error(500, e.to_string()))? != "unlocked" {
                 return Err(api_error(423, "Unlock the local vault before restoring a backup."));
             }
-            let master = self.secret_vault.load_master_key(&root).map_err(|e| api_error(500, e.to_string()))?
-                .ok_or_else(|| api_error(423, "Unlock the local vault before restoring a backup."))?;
             let encoded = body.get("data_base64").and_then(Value::as_str).ok_or_else(|| api_error(400, "Choose an encrypted backup file."))?;
             let limit = sshboss_engine::portable_backup_document::MAX_DOCUMENT_BYTES + sshboss_engine::portable_backup_envelope::HEADER_LEN + sshboss_engine::portable_backup_envelope::TAG_LEN;
             if encoded.len() > ((limit + 2) / 3) * 4 { return Err(api_error(413, "Backup exceeds size limit.")); }
             let bytes = zeroize::Zeroizing::new(BASE64_STD.decode(encoded).map_err(|_| api_error(400, "Invalid backup file encoding."))?);
             let password = body.get("password").and_then(Value::as_str).unwrap_or("");
-            let incoming = sshboss_engine::portable_backup_document::open(&bytes, password).map_err(|e| api_error(400, e))?;
-            let revision = body.get("revision").and_then(Value::as_str).ok_or_else(|| api_error(400, "Review the backup before restoring."))?;
-            let choices: std::collections::BTreeMap<String, sshboss_engine::backup_comparison::CategoryChoice> = serde_json::from_value(body.get("choices").cloned().ok_or_else(|| api_error(400, "Choose an action for each category."))?)
-                .map_err(|_| api_error(400, "Invalid backup choices."))?;
-            let current = self.portable_review_baseline(&root).map_err(|e| api_error(400, e))?;
-            let key = sshboss_crypto::SessionMasterKey::from_array(*master);
-            let resolved = sshboss_engine::backup_comparison::resolve_reviewed(&current, &incoming, &key, revision, &choices).map_err(|e| api_error(409, e))?;
-            // A category choice can create a new preference document. Validate
-            // paths before any publication and use the same values afterwards.
-            let preferences_bytes = sshboss_engine::backup_comparison::encode_resolved_preferences(&resolved).map_err(|e| api_error(400, e))?
-                .ok_or_else(|| api_error(400, "Resolved preferences are missing."))?;
-            let preferences: UserPreferences = serde_json::from_slice(&preferences_bytes).map_err(|_| api_error(400, "Invalid resolved preferences."))?;
-            let xml_path = Self::resolve_xml_log_path(&root, &preferences).map_err(|e| api_error(400, e))?;
-            if self.secret_vault.supports_session_material_transactions() {
-                let incoming = sshboss_engine::portable_backup_document::encode(&incoming).map_err(|e| api_error(400, e))?;
-                let choices = zeroize::Zeroizing::new(serde_json::to_vec(&choices).map_err(|_| api_error(400, "Invalid backup choices."))?);
-                match self.secret_vault.publish_portable_restore(&root, &incoming, revision, &choices) {
-                    Ok(true) => {},
-                    Ok(false) => return Err(api_error(500, "Portable restore is unavailable.")),
-                    Err(error) => {
-                        let _ = self.secret_vault.lock();
-                        self.queue.set_xml_log_path(None);
-                        self.state.lock().expect("state mutex").preferences = UserPreferences::default();
-                        return Err(api_error(500, format!("Restore could not be confirmed: {error}. The vault was locked; unlock and inspect it before retrying.")));
-                    }
-                }
-            } else {
-                let lock_guard = self.config_lock.lock().expect("config lock mutex");
-                let lock = lock_guard.as_ref().map_err(|error| api_error(503, error))?;
-                if let Err(error) = sshboss_engine::backup::publish_resolved_files(&root, &current, &resolved, self.secret_vault.as_ref(), lock) {
+            let decisions = PortableBackupDecisions {
+                revision: body.get("revision").and_then(Value::as_str).ok_or_else(|| api_error(400, "Review the backup before restoring."))?.to_owned(),
+                choices: serde_json::from_value(body.get("choices").cloned().ok_or_else(|| api_error(400, "Choose an action for each category."))?)
+                    .map_err(|_| api_error(400, "Invalid backup choices."))?,
+            };
+            let published = {
+                let lock = self.config_lock.lock().expect("config lock mutex");
+                let lock = lock.as_ref().map_err(|error| api_error(503, error))?;
+                publish_reviewed_portable_document(&root, self.secret_vault.as_ref(), &bytes, password, &decisions, lock)
+            };
+            let preferences = match published {
+                Ok(preferences) => preferences,
+                Err(RestoreError::Rejected(error)) => return Err(api_error(400, error)),
+                Err(RestoreError::Stale(error)) => return Err(api_error(409, error)),
+                Err(RestoreError::Unconfirmed(error)) => {
+                    let _ = self.secret_vault.lock();
                     if !matches!(sshboss_engine::backup::restore_recovery_required(&root), Ok(false)) {
                         self.recovery_gate.store(true, std::sync::atomic::Ordering::Release);
-                        let _ = self.secret_vault.lock();
                         return Err(api_error(503, error));
                     }
-                    return Err(api_error(400, error));
+                    self.queue.set_xml_log_path(None);
+                    self.state.lock().expect("state mutex").preferences = UserPreferences::default();
+                    return Err(api_error(500, format!("Restore could not be confirmed: {error}. The vault was locked; unlock and inspect it before retrying.")));
                 }
-            }
+            };
+            let xml_path = Self::resolve_xml_log_path(&root, &preferences).map_err(|e| api_error(500, e))?;
             self.queue.set_xml_log_path(xml_path);
             self.queue.clear_finished();
             let mut state = self.state.lock().expect("state mutex");
@@ -181,94 +163,62 @@ impl CommanderService {
         }
     }
 
-    /// The router holds exclusive configuration activity. Route CLI review
-    /// through exactly the same authenticated, secret-free preview as the GUI.
-    pub(super) fn exec_cli_backup_review(&self, line: &str) -> ApiReply {
-        use std::io::Read;
-        let reply_err = |msg: String| ApiReply { status: 200, payload: json!({"success": false, "stdout": "", "stderr": format!("{msg}\n"), "exit_code": 1}) };
-        let tokens = match sshboss_engine::script_params::tokenize_script_line(line.trim()) {
-            Ok(tokens) if tokens.len() == 3 => tokens,
-            _ => return reply_err("Syntax: backup review <file>.".into()),
-        };
-        let password = match std::env::var("SSHBOSS_BACKUP_PASSWORD") {
-            Ok(password) => zeroize::Zeroizing::new(password),
-            Err(_) => return reply_err("Set SSHBOSS_BACKUP_PASSWORD to the backup password.".into()),
-        };
-        let path = PathBuf::from(sshboss_platform::terminal::expand_tilde(&tokens[2]));
-        let file = match std::fs::File::open(&path) {
-            Ok(file) => file,
-            Err(error) => return reply_err(format!("Cannot read backup: {error}")),
-        };
-        let limit = sshboss_engine::portable_backup_document::MAX_DOCUMENT_BYTES + sshboss_engine::portable_backup_envelope::HEADER_LEN + sshboss_engine::portable_backup_envelope::TAG_LEN;
-        let mut bytes = zeroize::Zeroizing::new(Vec::new());
-        if let Err(error) = file.take(limit as u64 + 1).read_to_end(&mut bytes) { return reply_err(format!("Cannot read backup: {error}")); }
-        if bytes.len() > limit { return reply_err("Backup exceeds size limit.".into()); }
-        let review = self.handle_portable_backup_review(json!({"password": password.as_str(), "data_base64": BASE64_STD.encode(&*bytes)}));
-        if review.status != 200 {
-            return reply_err(review.payload.get("error").and_then(Value::as_str).unwrap_or("Backup review failed.").to_owned());
-        }
-        match serde_json::to_string_pretty(&review.payload) {
-            Ok(text) => ApiReply { status: 200, payload: json!({"success": true, "stdout": format!("{text}\n"), "stderr": "", "exit_code": 0}) },
-            Err(_) => reply_err("Cannot render backup review.".into()),
-        }
+    /// The words of a console `backup` command. The service runs it rather than
+    /// the interpreter: it needs exclusive configuration activity.
+    pub(crate) fn console_backup_command(line: &str) -> Option<Vec<String>> {
+        sshboss_engine::script_params::tokenize_script_line(line.trim()).ok()
+            .filter(|words| words.first().is_some_and(|word| word.eq_ignore_ascii_case("backup")))
     }
 
-    /// GUI CLI export runs under the same exclusive activity permit as review.
-    pub(super) fn exec_cli_backup_export(&self, line: &str) -> ApiReply {
-        let fail = |message: String| ApiReply { status: 200, payload: json!({"success": false, "stdout": "", "stderr": format!("{message}\n"), "exit_code": 1}) };
-        let tokens = match sshboss_engine::script_params::tokenize_script_line(line.trim()) {
-            Ok(tokens) if tokens.len() == 3 => tokens,
-            _ => return fail("Syntax: backup export <file>.".into()),
+    /// Answer a console `backup` command through the same handlers as the GUI.
+    pub(super) fn exec_console_backup(&self, words: &[String]) -> ApiReply {
+        let password = std::env::var("SSHBOSS_BACKUP_PASSWORD").ok().map(zeroize::Zeroizing::new);
+        let payload = match self.console_backup(words, password.as_ref().map(|value| value.as_str())) {
+            Ok(text) => json!({"success": true, "stdout": format!("{text}\n"), "stderr": "", "exit_code": 0}),
+            Err(error) => json!({"success": false, "stdout": "", "stderr": format!("{error}\n"), "exit_code": 1}),
         };
-        let password = match std::env::var("SSHBOSS_BACKUP_PASSWORD") {
-            Ok(value) => zeroize::Zeroizing::new(value),
-            Err(_) => return fail("Set SSHBOSS_BACKUP_PASSWORD to the backup password.".into()),
-        };
-        let _guard = self.session_key_lock.lock().expect("session key lock");
-        if let Err(error) = self.config_lock.lock().expect("config lock mutex").as_ref() { return fail(error.to_string()); }
-        let path = PathBuf::from(sshboss_platform::terminal::expand_tilde(&tokens[2]));
-        if let Err(error) = self.secret_vault.validate_container_export_destination(&path) { return fail(error.to_string()); }
-        let bytes = match sshboss_engine::backup::export_portable_document(&self.config_root(), self.secret_vault.as_ref(), &password, None) {
-            Ok(bytes) => bytes,
-            Err(error) => return fail(error),
-        };
-        if let Err(error) = write_exclusive_private_file(&path, &bytes) { return fail(format!("Cannot export backup: {error}")); }
-        ApiReply { status: 200, payload: json!({"success": true, "stdout": format!("Backup exported to '{}'.\n", tokens[2]), "stderr": "", "exit_code": 0}) }
+        ApiReply { status: 200, payload }
     }
 
-    /// The caller has exclusive configuration activity. Reuse the normal
-    /// reviewed commit so quiescence, revision checks and state reload match GUI.
-    pub(super) fn exec_cli_backup_import(&self, line: &str) -> ApiReply {
-        use std::io::Read;
-        let fail = |message: String| ApiReply { status: 200, payload: json!({"success": false, "stdout": "", "stderr": format!("{message}\n"), "exit_code": 1}) };
-        let tokens = match sshboss_engine::script_params::tokenize_script_line(line.trim()) {
-            Ok(tokens) if tokens.len() == 4 => tokens,
-            _ => return fail("Syntax: backup import <file> <decisions.json>. Review the backup and provide explicit category choices.".into()),
-        };
-        let password = match std::env::var("SSHBOSS_BACKUP_PASSWORD") {
-            Ok(value) => zeroize::Zeroizing::new(value),
-            Err(_) => return fail("Set SSHBOSS_BACKUP_PASSWORD to the backup password.".into()),
-        };
+    pub(super) fn console_backup(&self, words: &[String], password: Option<&str>) -> Result<String, String> {
+        use sshboss_engine::{portable_backup_document::MAX_DOCUMENT_BYTES, portable_backup_envelope::{HEADER_LEN, TAG_LEN}};
+        const SYNTAX: &str = "Syntax: backup export <file> | review <file> | import <file> <decisions.json>.";
         let read = |name: &str, limit: usize| -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
-            let path = PathBuf::from(sshboss_platform::terminal::expand_tilde(name));
-            let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+            use std::io::Read;
+            let file = std::fs::File::open(sshboss_platform::terminal::expand_tilde(name)).map_err(|e| e.to_string())?;
             let mut bytes = zeroize::Zeroizing::new(Vec::new());
             file.take(limit as u64 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
             if bytes.len() > limit { return Err("File exceeds size limit.".into()); }
             Ok(bytes)
         };
-        let limit = sshboss_engine::portable_backup_document::MAX_DOCUMENT_BYTES + sshboss_engine::portable_backup_envelope::HEADER_LEN + sshboss_engine::portable_backup_envelope::TAG_LEN;
-        let bytes = match read(&tokens[2], limit) { Ok(bytes) => bytes, Err(e) => return fail(format!("Cannot read backup: {e}")) };
-        let decisions = match read(&tokens[3], 1024 * 1024) { Ok(bytes) => bytes, Err(e) => return fail(format!("Cannot read backup decisions: {e}")) };
-        let decisions: sshboss_engine::backup::PortableBackupDecisions = match serde_json::from_slice(&decisions) {
-            Ok(decisions) => decisions,
-            Err(_) => return fail("Invalid backup decisions file.".into()),
+        let completed = |reply: ApiReply| if reply.status == 200 { Ok(reply.payload) } else {
+            Err(reply.payload.get("error").and_then(Value::as_str).unwrap_or("The backup command failed.").to_owned())
         };
-        let result = self.handle_portable_backup_commit(json!({"password":password.as_str(), "data_base64":BASE64_STD.encode(&*bytes), "revision":decisions.revision, "choices":decisions.choices}));
-        if result.status != 200 {
-            return fail(result.payload.get("error").and_then(Value::as_str).unwrap_or("Restore failed.").to_owned());
+        let action = words.get(1).map(|word| word.to_ascii_lowercase()).unwrap_or_default();
+        let file = match (action.as_str(), words.len()) {
+            ("export" | "review", 3) | ("import", 4) => words[2].as_str(),
+            _ => return Err(SYNTAX.into()),
+        };
+        let password = password.ok_or("Set SSHBOSS_BACKUP_PASSWORD to the backup password.")?;
+        if action == "export" {
+            let _guard = self.session_key_lock.lock().expect("session key lock");
+            if let Err(error) = self.config_lock.lock().expect("config lock mutex").as_ref() { return Err(error.to_string()); }
+            let path = PathBuf::from(sshboss_platform::terminal::expand_tilde(file));
+            self.secret_vault.validate_container_export_destination(&path).map_err(|e| e.to_string())?;
+            let bytes = sshboss_engine::backup::export_portable_document(&self.config_root(), self.secret_vault.as_ref(), password, None)?;
+            write_exclusive_private_file(&path, &bytes).map_err(|e| format!("Cannot export backup: {e}"))?;
+            return Ok(format!("Backup exported to '{file}'."));
         }
-        ApiReply { status: 200, payload: json!({"success": true, "stdout": format!("Backup restored from '{}'.\n", tokens[2]), "stderr": "", "exit_code": 0}) }
+        let bytes = read(file, MAX_DOCUMENT_BYTES + HEADER_LEN + TAG_LEN).map_err(|e| format!("Cannot read backup: {e}"))?;
+        let data = BASE64_STD.encode(&*bytes);
+        if action == "review" {
+            let review = completed(self.handle_portable_backup_review(json!({"password": password, "data_base64": data})))?;
+            return serde_json::to_string_pretty(&review).map_err(|_| "Cannot render backup review.".into());
+        }
+        let decisions = read(&words[3], 1024 * 1024).map_err(|e| format!("Cannot read backup decisions: {e}"))?;
+        let decisions: PortableBackupDecisions = serde_json::from_slice(&decisions).map_err(|_| "Invalid backup decisions file.")?;
+        completed(self.handle_portable_backup_commit(json!({"password": password, "data_base64": data, "revision": decisions.revision, "choices": decisions.choices})))?;
+        Ok(format!("Backup restored from '{file}'."))
     }
 
     /// Name the encrypted document, write it to `save_dir` when one is given,

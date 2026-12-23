@@ -2,7 +2,7 @@
 //! loopback FTP connection: engine-level cases first, then the console `put`.
 use std::{collections::HashMap, sync::{Arc, atomic::{AtomicU64, Ordering}}};
 use sshboss_engine::{
-    script::{BatchMode, ScriptInterpreter, ScriptRunConfig},
+    script::ScriptInterpreter,
     text_mode::EolStyle,
     transfer::{upload_single_file, TransferFlags},
     url_and_raw::ParsedSiteSpec,
@@ -12,6 +12,9 @@ use sshboss_proto::{ftp::{FtpConnectConfig, FtpSession}, RemoteSession};
 use sshboss_test_support::UnlockedVault;
 use sshboss_types::{ProtocolScheme, TransferMode};
 use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, net::TcpListener, sync::Mutex};
+
+mod console;
+use console::{in_memory_logger, run_line, test_config};
 
 /// Minimal FTP fixture supporting unique staging and publication. Stored paths
 /// are inspected directly so the test does not depend on an FTP download path.
@@ -204,15 +207,6 @@ async fn ftp_resume_verification_rate_limits_the_full_retr() {
     server.await.unwrap();
 }
 
-/// Runs one console command on the interpreter and returns (success, the
-/// captured console text), as the GUI panel would read it.
-async fn console(interp: &mut ScriptInterpreter, line: &str) -> (bool, String) {
-    let seen = interp.capture_console();
-    let ok = interp.execute_line(line).await;
-    let (stdout, stderr) = ScriptInterpreter::collected_console(&seen);
-    (ok, format!("{stdout}{stderr}"))
-}
-
 /// The console twin of the staged publish (audit 376d5f5, O7): a `put` over
 /// FTP is refused by the upload guard until it is acknowledged, and before
 /// this the console had no acknowledgement to give one - `option
@@ -226,45 +220,36 @@ async fn console_put_over_ftp_takes_its_acknowledgement_from_option_ftpriskypubl
     let ftp = FtpSession::connect(FtpConnectConfig { scheme: ProtocolScheme::Ftp, host: "127.0.0.1".into(), port, ..Default::default() }, None, 0).await.unwrap();
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(tmp.path().join("console.bin"), b"console upload\n").unwrap();
-    let cfg = ScriptRunConfig {
-        config_dir: tmp.path().to_path_buf(),
-        batch_mode: BatchMode::Abort,
-        confirm: false,
-        echo: false,
-        log_level: 0,
-        ..ScriptRunConfig::default()
-    };
-    let logger = SessionLogger::open(None, 0, false, None, None, false, "sshboss-test").expect("an in-memory logger opens");
-    let mut interp = ScriptInterpreter::new(cfg, logger, Arc::new(UnlockedVault));
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
     interp.adopt_session(ParsedSiteSpec::default(), Arc::new(ftp) as Arc<dyn RemoteSession>, "/".to_string(), tmp.path().to_path_buf());
     let old = b"old".to_vec();
 
     // Without an acknowledgement the put is refused and the refusal names
     // the switch that gives it; the existing file is untouched.
-    let (ok, out) = console(&mut interp, "put console.bin /dest.txt").await;
+    let (ok, out) = run_line(&mut interp, "put console.bin /dest.txt").await;
     assert!(!ok, "the unacknowledged put is refused: {out}");
     assert!(out.contains("Unguarded SFTP/FTP uploads are disabled"), "the refusal names itself: {out}");
     assert!(out.contains("option ftpriskypublish on"), "the refusal names the FTP switch: {out}");
     assert_eq!(files.lock().await.get("/dest.txt"), Some(&old), "the refused upload left the file as it was");
 
     // The SFTP acknowledgement does not cover FTP: refused by name.
-    let (ok, out) = console(&mut interp, "option sftpriskypublish on").await;
+    let (ok, out) = run_line(&mut interp, "option sftpriskypublish on").await;
     assert!(ok, "{out}");
-    let (ok, out) = console(&mut interp, "put console.bin /dest.txt").await;
+    let (ok, out) = run_line(&mut interp, "put console.bin /dest.txt").await;
     assert!(!ok, "the SFTP acknowledgement does not cover FTP: {out}");
     assert!(out.contains("The acknowledged staged publish is for SFTP/SCP sessions"), "{out}");
     assert_eq!(files.lock().await.get("/dest.txt"), Some(&old));
 
     // The FTP switch reads back like the other options, and with it the put
     // publishes through the server's staged mode.
-    let (ok, out) = console(&mut interp, "option sftpriskypublish off").await;
+    let (ok, out) = run_line(&mut interp, "option sftpriskypublish off").await;
     assert!(ok, "{out}");
-    let (ok, out) = console(&mut interp, "option ftpriskypublish on").await;
+    let (ok, out) = run_line(&mut interp, "option ftpriskypublish on").await;
     assert!(ok, "{out}");
-    let (ok, out) = console(&mut interp, "option ftpriskypublish").await;
+    let (ok, out) = run_line(&mut interp, "option ftpriskypublish").await;
     assert!(ok, "{out}");
     assert!(out.contains("ftpriskypublish = on"), "the option reads back: {out:?}");
-    let (ok, out) = console(&mut interp, "put console.bin /dest.txt").await;
+    let (ok, out) = run_line(&mut interp, "put console.bin /dest.txt").await;
     assert!(ok, "the acknowledged put publishes: {out}");
     assert_eq!(files.lock().await.get("/dest.txt"), Some(&b"console upload\n".to_vec()), "the file was replaced");
     server.abort();

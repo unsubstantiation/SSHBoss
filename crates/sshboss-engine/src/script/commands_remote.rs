@@ -484,7 +484,7 @@ impl ScriptInterpreter {
     }
 
     pub(super) async fn confirm_overwrite_remote(&self, dest_path: &str) -> Result<bool, String> {
-        if !self.cfg.confirm || self.cfg.server_mode {
+        if !self.cfg.confirm {
             return Ok(true);
         }
         let exists = self.slots[self.active_slot]

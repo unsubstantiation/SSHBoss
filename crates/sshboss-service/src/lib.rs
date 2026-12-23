@@ -820,25 +820,6 @@ impl CommanderService {
     // Unlock may recover a journal, so it must be just as
     // exclusive as restore. In particular, no request may observe an unlocked
     // vault between recovery and reloading in-memory preferences.
-    pub(crate) fn is_cli_backup_import_command(line: &str) -> bool {
-        let Ok(tokens) = sshboss_engine::script_params::tokenize_script_line(line.trim()) else {
-            return false;
-        };
-        tokens.len() >= 2
-            && tokens[0].eq_ignore_ascii_case("backup")
-            && tokens[1].eq_ignore_ascii_case("import")
-    }
-
-    pub(crate) fn is_cli_backup_export_command(line: &str) -> bool {
-        let Ok(tokens) = sshboss_engine::script_params::tokenize_script_line(line.trim()) else { return false; };
-        tokens.len() >= 2 && tokens[0].eq_ignore_ascii_case("backup") && tokens[1].eq_ignore_ascii_case("export")
-    }
-
-    pub(crate) fn is_cli_backup_review_command(line: &str) -> bool {
-        let Ok(tokens) = sshboss_engine::script_params::tokenize_script_line(line.trim()) else { return false; };
-        tokens.len() >= 2 && tokens[0].eq_ignore_ascii_case("backup") && tokens[1].eq_ignore_ascii_case("review")
-    }
-
     pub(crate) fn needs_exclusive_config_activity(req: &ApiEnvelope) -> bool {
         if !req.method.eq_ignore_ascii_case("POST") {
             return false;
@@ -849,7 +830,7 @@ impl CommanderService {
                 .body
                 .get("command")
                 .and_then(Value::as_str)
-                .is_some_and(|line| Self::is_cli_backup_import_command(line) || Self::is_cli_backup_review_command(line) || Self::is_cli_backup_export_command(line)),
+                .is_some_and(|line| Self::console_backup_command(line).is_some()),
             _ => false,
         }
     }

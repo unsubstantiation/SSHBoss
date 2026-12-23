@@ -168,8 +168,7 @@ impl ScriptInterpreter {
                 }
             }
         }
-        let show_tty_progress = !self.cfg.server_mode
-            && self.cfg.batch_mode == BatchMode::Off
+        let show_tty_progress = self.cfg.batch_mode == BatchMode::Off
             && std::io::stdout().is_terminal();
 
         for (rpath, rentry) in matched_items {
@@ -287,7 +286,7 @@ impl ScriptInterpreter {
                     let _ = std::io::stdout().flush();
                 }
                 let downloaded = dl_res.map_err(|e| self.transfer_failed(&rpath, &e))?;
-                if downloaded && !self.cfg.server_mode && local_dest != Path::new("-") {
+                if downloaded && local_dest != Path::new("-") {
                     let dst_disp = local_dest.display().to_string();
                     let sz = stat_local_path(&local_dest).size;
                     let suffix = self.trp(" [{size} bytes]", &[("size", &sz.to_string())]);
@@ -386,8 +385,7 @@ impl ScriptInterpreter {
             true
         };
         let multi_source = local_items.len() > 1 || sources.len() > 1;
-        let show_tty_progress = !self.cfg.server_mode
-            && self.cfg.batch_mode == BatchMode::Off
+        let show_tty_progress = self.cfg.batch_mode == BatchMode::Off
             && std::io::stdout().is_terminal();
 
         for (lpath, lname, _, is_dir, sz) in local_items {
@@ -466,7 +464,7 @@ impl ScriptInterpreter {
                     let _ = std::io::stdout().flush();
                 }
                 let uploaded = up_res.map_err(|e| self.transfer_failed(&src_disp, &e))?;
-                if uploaded && !self.cfg.server_mode {
+                if uploaded {
                     let suffix = self.trp(" [{size} bytes]", &[("size", &sz.to_string())]);
                     self.emit_status(&format!("{rdest}{suffix}"));
                 }

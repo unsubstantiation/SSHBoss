@@ -942,7 +942,7 @@ async fn cross_os_interchange_import_authenticates_after_restart() {
         let encrypted = std::fs::read(input.join(if full { "full-backup.bin" } else { "interchange.bin" })).unwrap();
         let container = app.path().join("sshboss.dat");
         let original = std::fs::read(&container).unwrap();
-        let import = |password: &str, bytes: &[u8]| request("POST", if full { "/api/backup/commit" } else { "/api/backup/commit" },
+        let import = |password: &str, bytes: &[u8]| request("POST", "/api/backup/commit",
             json!({"password":password, "data_base64":BASE64_STD.encode(bytes)}));
         assert_ne!(service.dispatch(import("wrong password", &encrypted)).status, 200);
         let mut damaged = encrypted.clone();
@@ -951,7 +951,7 @@ async fn cross_os_interchange_import_authenticates_after_restart() {
         assert_ne!(service.dispatch(import("disposable backup password", &damaged)).status, 200);
         assert_eq!(std::fs::read(&container).unwrap(), original);
         let imported = service.dispatch(reviewed_replace_request(&service,
-            if full { "/api/backup/commit" } else { "/api/backup/commit" },
+            "/api/backup/commit",
             "disposable backup password", &BASE64_STD.encode(&encrypted)));
         assert_eq!(imported.status, 200, "full={full}: {}", imported.payload);
         // The disposable fixture server gets an ephemeral port on each runner.

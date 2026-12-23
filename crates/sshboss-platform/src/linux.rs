@@ -388,9 +388,9 @@ mod gtk_clipboard {
     // SAFETY: All fields are plain C function pointers resolved from the
     // process's already-loaded GTK3/GDK3/GLib libraries; callers enforce GTK
     // main-thread affinity via `is_main_thread()`.
-    unsafe 
+    unsafe impl Send for GtkClipboardSymbols {}
     // SAFETY: See above.
-    unsafe 
+    unsafe impl Sync for GtkClipboardSymbols {}
 
     static GTK_CLIPBOARD: OnceLock<Option<GtkClipboardSymbols>> = OnceLock::new();
 
