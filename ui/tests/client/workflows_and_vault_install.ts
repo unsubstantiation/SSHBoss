@@ -114,7 +114,7 @@ export default async function runSuite(ctx: ClientHarness) {
     check('Calculate size button fetches recursive directory totals and updates Properties table',
       doc.querySelector('#propertiesBody .prop-size-text').textContent.includes('5 files, 2 folders') &&
       doc.getElementById('propBytes_0').textContent === '20480');
-    responses['/api/remote/rights'] = { success: true };
+    responses['/api/remote/chmod'] = { success: true };
     doc.getElementById('propertiesRecursive').checked = true;
     const rightsApplyButton = Array.from(doc.querySelectorAll('#propertiesBody button'))
       .find(button => button.textContent === 'Change rights')!;
@@ -122,9 +122,9 @@ export default async function runSuite(ctx: ClientHarness) {
       !!rightsApplyButton && rightsApplyButton.onclick === null);
     rightsApplyButton.click();
     await wait(40);
-    const recRightsBody = JSON.parse(calls.filter(c => c.path === '/api/remote/rights').pop()!.options.body);
+    const recRightsBody = JSON.parse(calls.filter(c => c.path === '/api/remote/chmod').pop()!.options.body);
     check('applyPropertiesRights forwards recursive=true when #propertiesRecursive is checked',
-      recRightsBody.recursive === true && recRightsBody.mode === '0750');
+      recRightsBody.recursive === true && recRightsBody.permissions === '0750');
     window.closeModal('propertiesModal');
     window.__TAURI_INTERNALS__.invoke = origInvokeProps;
 

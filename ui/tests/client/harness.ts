@@ -603,7 +603,7 @@ const dom = new JSDOM(html, {
       if (path === '/api/remote/properties') {
         body = propertiesBody(options);
       }
-      if (path === '/api/remote/rights') {
+      if (path === '/api/remote/chmod') {
         body = { success: true, changed: 1, results: [], error: '' };
       }
       if (path === '/api/remote/transfer') {

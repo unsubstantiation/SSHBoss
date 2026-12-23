@@ -11,7 +11,7 @@ fn valid_safe_remote_name(name: &str) -> bool {
 }
 
 fn s3_version_id(body: &Value) -> Result<&str, &'static str> {
-    let version = body.get("version_id").and_then(Value::as_str).unwrap_or("").trim();
+    let version = text_field(body, "version_id").trim();
     if version.is_empty() || version.chars().any(char::is_control) {
         return Err("A valid S3 version ID is required.");
     }
@@ -42,7 +42,7 @@ impl CommanderService {
                 self.record_gui_xml_action(&tab.name, |logger| {
                     logger.record_mkdir(&path, Ok(()));
                 });
-                ApiReply { status: 200, payload: json!({"success": true}) }
+                api_success()
             }
             Err(error) => {
                 let msg = error.to_string();
@@ -58,15 +58,11 @@ impl CommanderService {
         let tab = match self.connected_tab(&body) { Ok(tab) => tab, Err(reply) => return reply };
         if tab.is_local { return self.local_properties_for_base(&tab.other_local_dir, &body); }
         let session = match tab.remote { Some(session) => session, None => return api_error(400, "Not connected") };
-        let calculate_size = body.get("calculate_size").and_then(Value::as_bool).unwrap_or(false);
-        let names = match body.get("names").and_then(Value::as_array) { Some(names) if !names.is_empty() && names.len() <= 1000 => names, _ => return api_error(400, "Select at least one item") };
+        let calculate_size = flag_field(&body, "calculate_size");
+        let names = match selected_names(&body) { Ok(names) => names, Err(refusal) => return refusal };
         let mut rows = Vec::new();
-        for item in names {
-            let name = item.as_str().or_else(|| item.get("name").and_then(Value::as_str));
-            let name = match name {
-                Some(name) if valid_safe_remote_name(name) => name,
-                _ => return api_error(400, "Invalid file name"),
-            };
+        for name in &names {
+            if !valid_safe_remote_name(name) { return api_error(400, "Invalid file name"); }
             let path = join_remote_path(&tab.remote_dir, name);
             match session.stat(&path).await {
                 Ok(Some(entry)) => {
@@ -79,12 +75,7 @@ impl CommanderService {
                     row["path"] = json!(&path);
                     row["link_target"] = json!(link_target);
                     if calculate_size && entry.is_dir && !entry.is_symlink {
-                        let (total_size, file_count, dir_count, truncated) =
-                            Self::scan_remote_dir_size(session.as_ref(), &path).await;
-                        row["total_size"] = json!(total_size);
-                        row["file_count"] = json!(file_count);
-                        row["dir_count"] = json!(dir_count);
-                        row["truncated"] = json!(truncated);
+                        add_tree_size(&mut row, Self::scan_remote_dir_size(session.as_ref(), &path).await);
                     }
                     rows.push(row);
                 }
@@ -92,7 +83,7 @@ impl CommanderService {
                 Err(error) => rows.push(json!({"name": name, "error": error.to_string()})),
             }
         }
-        ApiReply { status: 200, payload: json!({"success": true, "name": rows.first().and_then(|r| r.get("name")).cloned().unwrap_or(json!("")), "properties": rows}) }
+        ApiReply { status: 200, payload: json!({"success": true, "properties": rows}) }
     }
 
     pub(crate) async fn scan_remote_dir_size(
@@ -139,8 +130,8 @@ impl CommanderService {
     }
 
     pub(crate) async fn open_workspace_async(&self, body: Value) -> ApiReply {
-        let name = body.get("name").and_then(Value::as_str).unwrap_or("");
-        let close_existing = body.get("close_existing").and_then(Value::as_bool).unwrap_or(false);
+        let name = text_field(&body, "name");
+        let close_existing = flag_field(&body, "close_existing");
         let data = match self.read_workspace_store() {
             Ok(data) => data, Err(error) => return api_error(500, error),
         };
@@ -209,13 +200,13 @@ impl CommanderService {
         let mut tab = match self.state.lock().expect("state mutex").challenges.remove(&id) {
             Some(tab) => tab, None => return api_error(400, "Host-key challenge expired"),
         };
-        let fingerprint = body.get("fingerprint").and_then(Value::as_str).unwrap_or("");
+        let fingerprint = text_field(&body, "fingerprint");
         let role = body.get("role").and_then(Value::as_str).unwrap_or("destination");
         if fingerprint != tab.observed_hostkey || role != tab.hostkey_role {
             self.state.lock().expect("state mutex").challenges.insert(id, tab);
             return api_error(400, "Host-key challenge did not match");
         }
-        if body.get("remember").and_then(Value::as_bool).unwrap_or(false) {
+        if flag_field(&body, "remember") {
             let challenge = tab.hostkey_challenge_json();
             let mut parts = fingerprint.split_whitespace();
             let (kind, key) = match (parts.next(), parts.next(), parts.next()) {
@@ -283,7 +274,7 @@ impl CommanderService {
         if action != "list" && body.get("confirm").and_then(Value::as_bool) != Some(true) {
             return api_error(400, "Explicit confirmation is required for upload recovery actions.");
         }
-        let identity = body.get("identity").and_then(Value::as_str).unwrap_or("").to_string();
+        let identity = text_field(&body, "identity").to_string();
         let root = config.join("upload-recovery");
         let service_vault = self.secret_vault.clone();
         // Keep an owned activity permit even if the requesting future is
@@ -362,11 +353,11 @@ impl CommanderService {
         let target_session = match target_tab.remote { Some(session) => session, None => return api_error(400, "Destination session is not connected") };
         let same_tab = target_id == id;
         let target_is_ftp = target_session.scheme().is_ftp();
-        let ftp_risk_accepted = body.get("accept_ftp_rename_risk").and_then(Value::as_bool).unwrap_or(false);
+        let ftp_risk_accepted = flag_field(&body, "accept_ftp_rename_risk");
         if (!same_tab || !move_item) && !target_session.scheme().transfers_files() {
             return api_error(501, "Remote transfers are not supported for this destination protocol.");
         }
-        if !same_tab && move_item && !body.get("accept_cross_move_risk").and_then(Value::as_bool).unwrap_or(false) {
+        if !same_tab && move_item && !flag_field(&body, "accept_cross_move_risk") {
             return ApiReply { status: 409, payload: json!({"success": false, "error": "Cross-server move requires confirmation", "cross_move_risk": true}) };
         }
         if (!same_tab || !move_item) && target_is_ftp && !ftp_risk_accepted {
@@ -386,23 +377,21 @@ impl CommanderService {
         }
         // A mask narrows a copy; ignoring it on a move would move files the
         // user excluded, so the move keeps refusing it.
-        let mask = body.get("filemask").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let mask = text_field(&body, "filemask").trim().to_string();
         if !mask.is_empty() && move_item {
             return api_error(400, FILE_MASKS_UNSUPPORTED_FOR_MOVES);
         }
-        let directory = body.get("directory").and_then(Value::as_str).unwrap_or("");
+        let directory = text_field(&body, "directory");
         if !directory.starts_with('/') || directory.contains("//") || directory.chars().any(char::is_control) || directory.contains('\\') || directory.split('/').any(|part| part == "." || part == "..") {
             return api_error(400, "An absolute remote directory without dot segments is required.");
         }
-        let names = match body.get("names").and_then(Value::as_array) { Some(names) if !names.is_empty() && names.len() <= 1000 => names, _ => return api_error(400, "Select at least one file") };
-        if !mask.is_empty() && !names.iter().filter_map(Value::as_str).any(|name| sshboss_engine::filemask_matches(&mask, name, false)) {
+        let names = match selected_names(&body) { Ok(names) => names, Err(refusal) => return refusal };
+        if !mask.is_empty() && !names.iter().any(|name| sshboss_engine::filemask_matches(&mask, name, false)) {
             return api_error(400, "The mask does not select any of the selected files.");
         }
         let mut jobs = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for value in names {
-            let name = match value.as_str() { Some(name) if valid_safe_remote_name(name) => name, _ => return api_error(400, "Invalid file name") };
-            if !seen.insert(name) { return api_error(400, "Duplicate file name"); }
+        for name in &names {
+            if !valid_safe_remote_name(name) { return api_error(400, "Invalid file name"); }
             // Outside the mask nothing is copied; the dialog's own text says so.
             if !mask.is_empty() && !sshboss_engine::filemask_matches(&mask, name, false) {
                 continue;
@@ -466,18 +455,18 @@ impl CommanderService {
                     }
                 }
             }
-            if is_dir && !move_item && source_is_dav && !body.get("accept_directory_copy_risk").and_then(Value::as_bool).unwrap_or(false) {
+            if is_dir && !move_item && source_is_dav && !flag_field(&body, "accept_directory_copy_risk") {
                 return ApiReply { status: 409, payload: json!({"success": false, "error": "Directory copy requires confirmation", "directory_copy_risk": true}) };
             }
             if is_dir && same_tab && target.starts_with(&format!("{source}/")) { return api_error(400, "Cannot move or copy a directory into itself."); }
-            if is_dir && move_item && source_is_dav && !body.get("accept_directory_move_risk").and_then(Value::as_bool).unwrap_or(false) {
+            if is_dir && move_item && source_is_dav && !flag_field(&body, "accept_directory_move_risk") {
                 return ApiReply { status: 409, payload: json!({"success": false, "error": "Directory move requires confirmation", "directory_move_risk": true}) };
             }
             // Everything else SFTP does here is a copy through this process,
             // which cannot pin the source: that needs the confirmation the page
             // shows. The server-side rename above does not travel and does not
             // copy, so it is not asked to agree to a risk it does not have.
-            if source_is_sftp && !sftp_dir_move && !body.get("accept_sftp_copy_risk").and_then(Value::as_bool).unwrap_or(false) {
+            if source_is_sftp && !sftp_dir_move && !flag_field(&body, "accept_sftp_copy_risk") {
                 return ApiReply { status: 409, payload: json!({"success": false, "error": "SFTP copy requires confirmation", "sftp_copy_risk": true}) };
             }
             let entry = if (same_tab && move_item && source_is_dav) || sftp_dir_move { None } else { Some(source_entry) };
@@ -504,13 +493,13 @@ impl CommanderService {
             };
             self.queue.enqueue(Some(id), if move_item { "move" } else { "copy" }, name, source, target, size, false, job);
         }
-        ApiReply { status: 200, payload: json!({"success": true}) }
+        api_success()
     }
 
     /// Rename on a WebDAV server, bound to the ETag the item has now.
     async fn rename_dav_item(&self, tab_name: &str, remote_dir: &str, session: &Arc<dyn sshboss_proto::RemoteSession>, body: &Value) -> ApiReply {
-        let old = body.get("old_name").and_then(Value::as_str).unwrap_or("");
-        let new = body.get("new_name").and_then(Value::as_str).unwrap_or("");
+        let old = text_field(body, "old_name");
+        let new = text_field(body, "new_name");
         if !valid_safe_remote_name(old) || !valid_safe_remote_name(new) || old == new { return api_error(400, "Select two different single file names."); }
         let from = join_remote_path(remote_dir, old);
         let to = join_remote_path(remote_dir, new);
@@ -519,7 +508,7 @@ impl CommanderService {
             Ok(_) => return api_error(400, "WebDAV rename requires an existing resource and a strong source ETag."),
             Err(error) => return api_error(400, error.to_string()),
         };
-        if is_dir && !body.get("accept_directory_move_risk").and_then(Value::as_bool).unwrap_or(false) {
+        if is_dir && !flag_field(body, "accept_directory_move_risk") {
             return ApiReply { status: 409, payload: json!({"success": false, "error": "Directory move requires confirmation", "directory_move_risk": true}) };
         }
         match session.dav_move_if_match(&from, &to, &tag, is_dir).await {
@@ -527,7 +516,7 @@ impl CommanderService {
                 self.record_gui_xml_action(tab_name, |logger| {
                     logger.record_mv_or_cp(false, &from, &to, Ok(()));
                 });
-                ApiReply { status: 200, payload: json!({"success": true}) }
+                api_success()
             }
             Err(error) => {
                 let msg = error.to_string();
@@ -543,20 +532,13 @@ impl CommanderService {
     /// pair, so it keeps using the local filesystem; a remote tab asks the
     /// server, as the built-in console's `chmod` does.
     pub(crate) async fn chmod_remote_async(&self, body: Value) -> ApiReply {
-        const MAX_CHMOD_DEPTH: usize = 64;
-        const MAX_CHMOD_ITEMS: usize = 10_000;
         let tab = match self.connected_tab(&body) { Ok(tab) => tab, Err(reply) => return reply };
         if tab.is_local { return self.chmod_in_local_dir(&tab.other_local_dir, &body); }
         let session = match tab.remote { Some(session) => session, None => return api_error(400, "Not connected") };
-        let names = remote_names(&body);
-        if names.is_empty() { return api_error(400, "Select at least one file") }
-        if names.len() > 1000 { return api_error(400, "Too many files selected") }
-        let recursive = body.get("recursive").and_then(Value::as_bool).unwrap_or(false);
+        let names = match selected_names(&body) { Ok(names) => names, Err(refusal) => return refusal };
+        let recursive = flag_field(&body, "recursive");
         // Validate all leaf names and the mode specification before touching any entry.
-        let raw_mode = body
-            .get("permissions")
-            .and_then(Value::as_str)
-            .unwrap_or("")
+        let raw_mode = text_field(&body, "permissions")
             .trim();
         if let Err(error) = sshboss_engine::filemask::parse_permissions_expr(raw_mode, 0o644, false) {
             return api_error(400, error);
@@ -576,7 +558,7 @@ impl CommanderService {
                 Err(error) => { failures.push(format!("{name}: {error}")); continue; }
             };
             if entry.is_symlink {
-                failures.push(format!("{name}: a symbolic link is changed through its target"));
+                failures.push(format!("{name}: {SYMLINK_MODE_REFUSAL}"));
                 continue;
             }
             let mut stack: Vec<(String, sshboss_types::FileEntry, usize)> = vec![(path, entry, 0)];
@@ -645,17 +627,7 @@ impl CommanderService {
                 }
             }
         }
-        if failures.is_empty() {
-            ApiReply {
-                status: 200,
-                payload: json!({"success": true, "changed": changed}),
-            }
-        } else {
-            ApiReply {
-                status: 400,
-                payload: json!({"success": false, "changed": changed, "error": failures.join("; ")}),
-            }
-        }
+        permissions_reply(changed, &failures)
     }
 
     /// The connected session a protocol-specific action needs, with the name and
@@ -669,7 +641,7 @@ impl CommanderService {
         let mut tab = self.connected_remote_tab(body)?;
         let session = tab.remote.take().filter(|session| supports(session.scheme()))
             .ok_or_else(|| api_error(400, session_error))?;
-        let name = ops::validate_leaf_name(body.get("name").and_then(Value::as_str).unwrap_or(""))
+        let name = ops::validate_leaf_name(text_field(body, "name"))
             .map_err(|error| api_error(400, error))?;
         let path = join_remote_path(&tab.remote_dir, &name);
         Ok((tab, session, name, path))
@@ -732,14 +704,14 @@ impl CommanderService {
         } else {
             std::fs::symlink_metadata(&local_dest).is_ok()
         };
-        let resume = body.get("resume").and_then(Value::as_bool).unwrap_or(false);
+        let resume = flag_field(&body, "resume");
         if resume && is_saf_path(&local_dest.to_string_lossy()) {
             return api_error(400, VERIFIED_RESUME_UNSUPPORTED_FOR_GRANTED_FOLDERS);
         }
         if resume && exists {
             return api_error(400, "Verified resume requires a new local destination; choose another name or start a fresh download.");
         }
-        if is_saf_path(&local_dest.to_string_lossy()) && !body.get("accept_saf_publication_risk").and_then(Value::as_bool).unwrap_or(false) {
+        if is_saf_path(&local_dest.to_string_lossy()) && !flag_field(&body, "accept_saf_publication_risk") {
             return ApiReply { status: 409, payload: json!({"success": false, "error": "Granted-folder publication requires confirmation of overwrite and partial-file risks", "saf_publication_risk": true}) };
         }
         let overwrite = body.get("overwrite").and_then(Value::as_str).unwrap_or("ask");
@@ -775,7 +747,7 @@ impl CommanderService {
         let (_, session, _, path) = match self.s3_session_and_path(&body) { Ok(parts) => parts, Err(reply) => return reply };
         let version_id = match s3_version_id(&body) { Ok(id) => id, Err(error) => return api_error(400, error) };
         match session.s3_remove_version(&path, version_id).await {
-            Ok(()) => ApiReply { status: 200, payload: json!({"success": true}) },
+            Ok(()) => api_success(),
             Err(error) => api_error(400, error.to_string()),
         }
     }
@@ -835,7 +807,7 @@ impl CommanderService {
             Ok(pair) => pair,
             Err(reply) => return reply,
         };
-        let prop_name = body.get("property").and_then(Value::as_str).unwrap_or("").trim();
+        let prop_name = text_field(&body, "property").trim();
         if prop_name.is_empty() {
             return api_error(400, "A WebDAV property name is required.");
         }
@@ -845,7 +817,7 @@ impl CommanderService {
                 Err(error) => api_error(400, error.to_string()),
             },
             "set" => {
-                let value = body.get("value").and_then(Value::as_str).unwrap_or("");
+                let value = text_field(&body, "value");
                 match session.dav_set_property(&path, prop_name, value).await {
                     Ok(()) => ApiReply { status: 200, payload: json!({"success": true, "path": path, "property": prop_name, "value": value}) },
                     Err(error) => api_error(400, error.to_string()),
@@ -884,7 +856,7 @@ impl CommanderService {
                 Err(error) => api_error(400, error.to_string()),
             },
             "match" | "nomatch" => {
-                let raw_etag = body.get("etag").and_then(Value::as_str).unwrap_or("").trim();
+                let raw_etag = text_field(&body, "etag").trim();
                 if raw_etag.is_empty() || raw_etag.chars().any(char::is_control) {
                     return api_error(400, "A valid WebDAV entity tag is required.");
                 }
@@ -923,7 +895,7 @@ impl CommanderService {
         use sshboss_engine::keepuptodate::KeepUpToDateOptions;
         let tab = match self.connected_tab(&body) { Ok(tab) => tab, Err(reply) => return reply };
         let id = tab.id;
-        let local_root = match check_sync_local_dir(body.get("local_dir").and_then(Value::as_str).unwrap_or("")) {
+        let local_root = match check_sync_local_dir(text_field(&body, "local_dir")) {
             Ok(dir) => dir,
             Err(error) => return api_error(400, error),
         };
@@ -979,16 +951,16 @@ impl CommanderService {
                 Some(session) => session,
                 None => return api_error(400, "Not connected"),
             };
-            let remote_root = match validate_remote_absolute_path(body.get("remote_dir").and_then(Value::as_str).unwrap_or("")) {
+            let remote_root = match validate_remote_absolute_path(text_field(&body, "remote_dir")) {
                 Ok(path) => path,
                 Err(error) => return api_error(400, error),
             };
             (session, remote_root.clone(), remote_root)
         };
-        if tab.is_local && is_saf_path(&display_dest) && !body.get("accept_saf_publication_risk").and_then(Value::as_bool).unwrap_or(false) {
+        if tab.is_local && is_saf_path(&display_dest) && !flag_field(&body, "accept_saf_publication_risk") {
             return ApiReply { status: 409, payload: json!({"success": false, "error": "Granted-folder publication requires confirmation of overwrite and partial-file risks", "saf_publication_risk": true}) };
         }
-        let mask_text = body.get("filemask").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let mask_text = text_field(&body, "filemask").trim().to_string();
         let file_mask = if mask_text.is_empty() {
             sshboss_engine::filemask::FileMask::default()
         } else {
@@ -1009,14 +981,8 @@ impl CommanderService {
             Ok(perms) => perms,
             Err(error) => return api_error(400, error),
         };
-        let delete_obsolete = body
-            .get("delete")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let continue_on_error = body
-            .get("continue_on_error")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let delete_obsolete = flag_field(&body, "delete");
+        let continue_on_error = flag_field(&body, "continue_on_error");
         let opts = KeepUpToDateOptions {
             delete_obsolete,
             continue_on_error,
@@ -1037,17 +1003,8 @@ impl CommanderService {
         };
         let task_id = self.queue.enqueue(Some(id), "keepuptodate",
             format!("Watch {local_root}"), local_root.clone(), display_dest, 0,
-            body.get("priority").and_then(Value::as_bool).unwrap_or(false), job);
+            flag_field(&body, "priority"), job);
         ApiReply { status: 200, payload: json!({"success": true, "task_id": task_id}) }
-    }
-
-    /// The properties dialogue sends the mode as `mode`, the permissions
-    /// dialogue as `permissions`; both end at the same server call.
-    pub(crate) async fn rights_remote_async(&self, mut body: Value) -> ApiReply {
-        if let Some(mode) = body.get("mode").and_then(Value::as_str).map(|s| s.to_string()) {
-            body["permissions"] = json!(mode);
-        }
-        self.chmod_remote_async(body).await
     }
 
     pub(crate) async fn stream_remote_copy_via_temp(
@@ -1125,9 +1082,9 @@ impl CommanderService {
         let tab = match self.connected_tab(&body) { Ok(tab) => tab, Err(reply) => return reply };
         if tab.is_local { return self.copy_local_in_dir(&tab.other_local_dir, &body); }
         let session = match tab.remote { Some(session) => session, None => return api_error(400, "Not connected") };
-        let source = body.get("source").and_then(Value::as_str).unwrap_or("");
+        let source = text_field(&body, "source");
         let source = match ops::validate_leaf_name(source) { Ok(leaf) => leaf, Err(error) => return api_error(400, error) };
-        let raw_dest = body.get("destination").and_then(Value::as_str).unwrap_or("").trim();
+        let raw_dest = text_field(&body, "destination").trim();
         if raw_dest.is_empty() {
             return api_error(400, "A destination path or file name is required.");
         }
@@ -1215,10 +1172,10 @@ impl CommanderService {
         if tab.is_local {
             // A local tab's "remote" side is the other local directory: the
             // link is created there with the same rules as the main pane.
-            let target = body.get("target").and_then(Value::as_str).unwrap_or("");
-            let name = body.get("name").and_then(Value::as_str).unwrap_or("");
+            let target = text_field(&body, "target");
+            let name = text_field(&body, "name");
             return match create_local_link(&tab.other_local_dir, target, name) {
-                Ok(()) => ApiReply { status: 200, payload: json!({"success": true}) },
+                Ok(()) => api_success(),
                 Err(error) => api_error(400, error),
             };
         }
@@ -1226,9 +1183,9 @@ impl CommanderService {
         if !session.scheme().is_ssh() {
             return api_error(501, "Symbolic links can be created only over SFTP or SCP/SSH.");
         }
-        let target = body.get("target").and_then(Value::as_str).unwrap_or("");
+        let target = text_field(&body, "target");
         let target = match ops::validate_leaf_name(target) { Ok(leaf) => leaf, Err(error) => return api_error(400, error) };
-        let name = body.get("name").and_then(Value::as_str).unwrap_or("");
+        let name = text_field(&body, "name");
         let name = match ops::validate_leaf_name(name) { Ok(leaf) => leaf, Err(error) => return api_error(400, error) };
         if target == name { return api_error(400, "A link and its target need two different names.") }
         let dir = tab.remote_dir.trim_end_matches('/');
@@ -1249,7 +1206,7 @@ impl CommanderService {
         // The target is relative to the link's directory, which is what a
         // server-side link means.
         match session.symlink(&target, &link).await {
-            Ok(()) => ApiReply { status: 200, payload: json!({"success": true}) },
+            Ok(()) => api_success(),
             Err(error) => api_error(400, error.to_string()),
         }
     }
@@ -1324,14 +1281,8 @@ impl CommanderService {
             Ok(ts) => ts,
             Err(error) => return api_error(400, error),
         };
-        let recursive = body.get("recursive").and_then(Value::as_bool).unwrap_or(false);
-        let names = remote_names(&body);
-        if names.is_empty() {
-            return api_error(400, "Select an item first.");
-        }
-        if names.len() > 1000 {
-            return api_error(400, "Too many files selected");
-        }
+        let recursive = flag_field(&body, "recursive");
+        let names = match selected_names(&body) { Ok(names) => names, Err(refusal) => return refusal };
         let base_dir = tab.remote_dir.trim_end_matches('/');
         let mut postorder_targets: Vec<String> = Vec::new();
         for raw_name in names {
@@ -1446,9 +1397,7 @@ impl CommanderService {
             Some(algorithm) => algorithm,
             None => return api_error(400, UNSUPPORTED_CHECKSUM_ALGORITHM),
         };
-        let names = remote_names(&body);
-        if names.is_empty() { return api_error(400, "Select at least one file") }
-        if names.len() > 1000 { return api_error(400, "Too many files selected") }
+        let names = match selected_names(&body) { Ok(names) => names, Err(refusal) => return refusal };
         let mut results = Vec::new();
         for name in names {
             let leaf = match ops::validate_leaf_name(&name) { Ok(leaf) => leaf, Err(error) => return api_error(400, error) };
@@ -1587,10 +1536,10 @@ impl CommanderService {
             Ok(mask) => mask.with_extra_criteria(&extra_bounds),
             Err(error) => return api_error(400, error),
         };
-        let contents = body.get("search_contents").and_then(Value::as_bool).unwrap_or(false);
-        let query = body.get("content_query").and_then(Value::as_str).unwrap_or("").to_string();
+        let contents = flag_field(&body, "search_contents");
+        let query = text_field(&body, "content_query").to_string();
         if contents && query.is_empty() { return api_error(400, "Enter text to search for.") }
-        let case_sensitive = body.get("case_sensitive").and_then(Value::as_bool).unwrap_or(false);
+        let case_sensitive = flag_field(&body, "case_sensitive");
         let encoding = body.get("encoding").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
         // A name search also matches directories; a content search only files.
         match ops::search_remote_bounded(session.as_ref(), &root, &mask,
@@ -1623,16 +1572,9 @@ impl CommanderService {
     pub(crate) async fn delete_remote_any_async(&self, body: Value) -> ApiReply {
         let tab = match self.connected_tab(&body) { Ok(tab) => tab, Err(reply) => return reply };
         let id = tab.id;
-        if tab.is_local { return self.other_pane_delete(&tab, body); }
+                let names = match selected_names(&body) { Ok(names) => names, Err(refusal) => return refusal };
+        if tab.is_local { return self.delete_local_batch(&tab.other_local_dir, names); }
         let session = match tab.remote { Some(session) => session, None => return api_error(400, "Not connected") };
-        let names: Vec<String> = match body.get("names").and_then(Value::as_array) {
-            Some(items) if !items.is_empty() && items.len() <= 1000 => items.iter()
-                .filter_map(|item| item.as_str().or_else(|| item.get("name").and_then(Value::as_str)))
-                .map(str::to_string)
-                .collect(),
-            _ => return api_error(400, "Select at least one item"),
-        };
-        if names.is_empty() { return api_error(400, "Select at least one item"); }
         let directory = body.get("remote_dir").and_then(Value::as_str)
             .filter(|dir| !dir.is_empty())
             .unwrap_or(tab.remote_dir.as_str());
@@ -1643,7 +1585,7 @@ impl CommanderService {
         // queue: a dropped connection then leaves a row that can be retried and
         // continues from what is left, instead of a request that died midway.
         // Asking for it is explicit; a single name keeps the immediate answer.
-        if body.get("recursive").and_then(Value::as_bool).unwrap_or(false) {
+        if flag_field(&body, "recursive") {
             let mut queued = Vec::new();
             let mut task_ids = Vec::new();
             let mut rejected = Vec::new();
@@ -1720,10 +1662,10 @@ impl CommanderService {
         if session.scheme().is_webdav() {
             return self.rename_dav_item(&tab.name, &tab.remote_dir, &session, &body).await;
         }
-        let old = match ops::validate_leaf_name(body.get("old_name").and_then(Value::as_str).unwrap_or("")) {
+        let old = match ops::validate_leaf_name(text_field(&body, "old_name")) {
             Ok(name) => name, Err(error) => return api_error(400, error),
         };
-        let new = match ops::validate_leaf_name(body.get("new_name").and_then(Value::as_str).unwrap_or("")) {
+        let new = match ops::validate_leaf_name(text_field(&body, "new_name")) {
             Ok(name) => name, Err(error) => return api_error(400, error),
         };
         if old == new { return api_error(400, "Select two different single file names.") }
@@ -1736,7 +1678,7 @@ impl CommanderService {
             Err(error) => return api_error(400, error.to_string()),
         };
         if entry.is_symlink { return api_error(400, "A symbolic link is renamed through its target.") }
-        if entry.is_dir && !body.get("accept_directory_move_risk").and_then(Value::as_bool).unwrap_or(false) {
+        if entry.is_dir && !flag_field(&body, "accept_directory_move_risk") {
             return ApiReply { status: 409, payload: json!({
                 "success": false, "directory_move_risk": true,
                 "error": "The server may rename a directory without its children being listed first. Continue?"}) };
@@ -1774,7 +1716,7 @@ impl CommanderService {
                 self.record_gui_xml_action(&tab.name, |logger| {
                     logger.record_mv_or_cp(false, &from, &to, Ok(()));
                 });
-                ApiReply { status: 200, payload: json!({"success": true}) }
+                api_success()
             }
             Err(error) => {
                 let msg = error.to_string();

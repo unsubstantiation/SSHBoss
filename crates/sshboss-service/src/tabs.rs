@@ -18,6 +18,8 @@ use sshboss_proto::RemoteSession;
 use sshboss_types::{ProtocolScheme, SessionConfig, TabSummary, TunnelConfig};
 use serde_json::{json, Value};
 
+use crate::text_field;
+
 #[derive(Clone)]
 pub struct TabRuntime {
     pub id: u64,
@@ -256,10 +258,6 @@ pub fn stored_site_to_gui_json(site: &StoredSite) -> Value {
     crate::commander_logic::enrich_gui_session_export_summary(Value::Object(obj))
 }
 
-fn str_field(obj: &Value, key: &str) -> String {
-    obj.get(key).and_then(Value::as_str).unwrap_or_default().to_string()
-}
-
 fn u16_field(obj: &Value, key: &str, default: u16) -> Result<u16, String> {
     let number = match obj.get(key) {
         None | Some(Value::Null) => return Ok(default),
@@ -299,7 +297,7 @@ pub fn parse_gui_session_spec(
     };
 
     let proto_str = {
-        let s = str_field(session, "protocol");
+        let s = text_field(session, "protocol").to_string();
         if !s.trim().is_empty() {
             s.trim().to_ascii_lowercase()
         } else if let Some(ref b) = stored_base {
@@ -313,7 +311,7 @@ pub fn parse_gui_session_spec(
         .ok_or_else(|| format!("Unsupported protocol '{proto_str}'."))?;
 
     let host = {
-        let h = str_field(session, "host");
+        let h = text_field(session, "host").to_string();
         if !h.trim().is_empty() {
             h.trim().to_string()
         } else if let Some(ref b) = stored_base {
@@ -356,7 +354,7 @@ pub fn parse_gui_session_spec(
     };
 
     let username = {
-        let u = str_field(session, "username");
+        let u = text_field(session, "username").to_string();
         if !u.is_empty() {
             u
         } else if let Some(ref b) = stored_base {
@@ -388,7 +386,7 @@ pub fn parse_gui_session_spec(
     };
 
     let keyfile = {
-        let k = str_field(session, "keyfile");
+        let k = text_field(session, "keyfile").to_string();
         if !k.trim().is_empty() {
             Some(k.trim().to_string())
         } else if session.get("keyfile").is_some() {
@@ -399,7 +397,7 @@ pub fn parse_gui_session_spec(
     };
 
     let hostkey = {
-        let hk = str_field(session, "hostkey");
+        let hk = text_field(session, "hostkey").to_string();
         if !hk.trim().is_empty() {
             Some(hk.trim().to_string())
         } else if session.get("hostkey").is_some() {
@@ -410,7 +408,7 @@ pub fn parse_gui_session_spec(
     };
 
     let initial_dir = {
-        let r = str_field(session, "initial_dir");
+        let r = text_field(session, "initial_dir").to_string();
         if !r.is_empty() {
             r
         } else if let Some(ref b) = stored_base {
@@ -421,7 +419,7 @@ pub fn parse_gui_session_spec(
     };
 
     let local_dir = if protocol == ProtocolScheme::Local {
-        let l = str_field(session, "local_dir");
+        let l = text_field(session, "local_dir").to_string();
         if !l.is_empty() { l } else { stored_base.as_ref().map(|b| b.local_directory.clone()).unwrap_or_default() }
     } else {
         // Remote connections always use the device's local default. Neither
@@ -437,14 +435,14 @@ pub fn parse_gui_session_spec(
     let stored_tunnel = stored_base.as_ref().map(|b| &b.tunnel);
     let inherited_tunnel = stored_tunnel.filter(|_| tunnel_switch.is_none());
     let tunnel_text = |key: &str, stored: Option<&str>| {
-        let typed = str_field(session, key);
+        let typed = text_field(session, key).to_string();
         if typed.is_empty() { stored.unwrap_or_default().to_string() } else { typed }
     };
     let tunnel_host = tunnel_text("tunnel_host", inherited_tunnel.map(|t| t.host.as_str()));
     let tunnel_keyfile = tunnel_text("tunnel_private_key", inherited_tunnel.and_then(|t| t.keyfile.as_deref()));
     let tunnel_password = tunnel_text("tunnel_password", stored_tunnel.and_then(|t| t.password.as_deref()));
     let tunnel_enabled = tunnel_switch.unwrap_or_else(|| {
-        !str_field(session, "tunnel_host").trim().is_empty() || inherited_tunnel.is_some_and(|t| t.enabled)
+        !text_field(session, "tunnel_host").trim().is_empty() || inherited_tunnel.is_some_and(|t| t.enabled)
     });
     let tunnel = TunnelConfig {
         enabled: tunnel_enabled,
@@ -477,7 +475,7 @@ pub fn parse_gui_session_spec(
     }
 
     spec.session = SessionConfig {
-        name: str_field(session, "name"),
+        name: text_field(session, "name").to_string(),
         protocol,
         host: host.clone(),
         port,

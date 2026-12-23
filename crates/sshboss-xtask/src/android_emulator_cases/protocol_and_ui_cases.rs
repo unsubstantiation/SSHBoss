@@ -783,7 +783,7 @@ pub fn verifyAndroidLocalSymlinks(cdp: &mut CdpSession, root: &str) -> Result<()
             cdp,
             "POST",
             "/api/local/properties",
-            json!({ "local_dir": sym_dir, "name": name }),
+            json!({ "local_dir": sym_dir, "names": [name] }),
         )?;
         let target = props
             .get("properties")

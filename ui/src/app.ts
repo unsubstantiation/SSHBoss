@@ -2810,10 +2810,8 @@ async function permissionsPrompt(side: any) {
   const value = prompt(t("Permissions (octal), e.g. 644:"), '644');
   if (!value) return;
   const endpoint = target === 'remote' ? '/api/remote/chmod' : '/api/local/chmod';
-  for (const name of names) {
-    const result = await apiPost(endpoint, { tab: tabId(), name: name, permissions: value });
-    if (!result.success) toast(errorMessage(result.error, t("Cannot change the permissions.")), true);
-  }
+  const result = await apiPost(endpoint, { tab: tabId(), names: names, permissions: value });
+  if (!result.success) toast(errorMessage(result.error, t("Cannot change the permissions.")), true);
   await refreshPanes(target);
 }
 
@@ -2826,17 +2824,12 @@ async function deletePrompt(side: any) {
     return;
   }
   const endpoint = target === 'remote' ? '/api/remote/delete' : '/api/local/delete';
-  const items: any[] = target === 'remote'
-    ? names.map((name: any) => {
-        const entry = state.remote.entries.find((item: any) => item.name === name);
-        return { name: name, is_dir: Boolean(entry && entry.is_dir && !isSymlinkEntry(entry)) };
-      })
-    : names;
-  const payload: Record<string, any> = { tab: tabId(), names: items };
+  const payload: Record<string, any> = { tab: tabId(), names: names };
   // A directory is an unknown number of entries, so the walk belongs on the
   // queue where a dropped connection leaves a row that can be retried; a
   // plain file list still deletes inline and answers in one reply.
-  const hasDirectory = target === 'remote' && items.some((item: any) => item && item.is_dir);
+  const hasDirectory = target === 'remote' && state.remote.entries.some((entry: any) =>
+    names.includes(entry.name) && entry.is_dir && !isSymlinkEntry(entry));
   if (hasDirectory) payload.recursive = true;
   const result = await apiPost(endpoint, payload);
   if (result.success && Array.isArray(result.queued) && result.queued.length) {

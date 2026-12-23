@@ -3,6 +3,8 @@
 use super::*;
 
 const MAX_KNOWN_HOSTS_BYTES: usize = 2 * 1024 * 1024;
+const AUTOMATIC_RECONNECT_WITHDRAWN: &str =
+    "Automatic reconnection is no longer enabled for this saved session.";
 
 /// The text of a `known_hosts` file, or `None` when there is none.
 fn read_known_hosts(path: &Path) -> Result<Option<String>, String> {
@@ -97,22 +99,14 @@ impl CommanderService {
         };
         let mut tab = {
             let _guard = self.session_key_lock.lock().expect("session key lock");
-            if body.get("automatic").and_then(Value::as_bool) == Some(true) {
-                let eligible = site_name.and_then(|name| {
-                    let store = SessionStore::load_from_dir(&root, self.secret_vault.as_ref()).ok()?;
-                    let site = store.find(name)?;
-                    let intentions = auto_reconnect::load(&root, self.secret_vault.as_ref()).ok()?;
-                    let identity = auto_reconnect::Identity::of(site);
-                    Some(auto_reconnect::enabled(site) && intentions.get(name) == Some(&identity)
-                        && spec.session.protocol == site.protocol
-                        && tabs::site_matches_endpoint(site, &spec.session.host, spec.session.port)
-                        && (site.username.is_empty() || spec.session.username == site.username))
-                }).unwrap_or(false);
-                if !eligible { return api_error(409, "Automatic reconnection is no longer enabled for this saved session."); }
+            if flag_field(&body, "automatic") {
+                if !site_name.is_some_and(|name| self.may_reconnect_automatically(&root, name, &spec.session)) {
+                    return api_error(409, AUTOMATIC_RECONNECT_WITHDRAWN);
+                }
             }
             let mut state = self.state.lock().expect("state mutex");
             if let Some(name) = site_name {
-                let automatic = body.get("automatic").and_then(Value::as_bool) == Some(true);
+                let automatic = flag_field(&body, "automatic");
                 let pending_same = state.pending_sites.values().any(|site| site == name);
                 let open_same = state.tabs.values().any(|tab| tab.site_name.as_deref() == Some(name));
                 if (automatic && (pending_same || open_same)) || (!automatic && state.auto_inflight.contains(name)) {
@@ -124,7 +118,7 @@ impl CommanderService {
             state.pending_connections.insert(id);
             state.dial_cancels.insert(id, Arc::new(tokio::sync::Notify::new()));
             if let Some(name) = site_name { state.pending_sites.insert(id, name.to_string()); }
-            if body.get("automatic").and_then(Value::as_bool) == Some(true) { state.auto_pending.insert(id); }
+            if flag_field(&body, "automatic") { state.auto_pending.insert(id); }
             TabRuntime {
                 id, name: body.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(&spec.session.host).to_string(),
                 site_name: site_name.map(str::to_string), is_local: false, connected: false,
@@ -272,9 +266,7 @@ impl CommanderService {
             Err(GuiConnectError::HostKeyChallenge(_)) => "Host-key verification is required; waiting for the user's decision.",
             Err(GuiConnectError::Failed(_)) => "Connection failed; see the error in the log.",
         };
-        let timestamp_ms = sshboss_types::date::unix_now_ms();
-        state.logs.push(json!({"text": format!("[Connection {tab_id}] {message}"), "level": "info", "timestamp_ms": timestamp_ms}));
-        if state.logs.len() > 500 { let mut old = state.logs.remove(0); wipe_log_entry(&mut old); }
+        push_log(&mut state.logs, &format!("[Connection {tab_id}] {message}"), "info");
         match result {
             Ok((session, remote_dir, observed)) => {
                 tab.remote = Some(session);
@@ -301,8 +293,7 @@ impl CommanderService {
                     Ok(())
                 }).err();
                 if let Some(ref error) = warning {
-                    state.logs.push(json!({"text": format!("Auto reconnect: {error}"), "level": "error"}));
-                    if state.logs.len() > 500 { let mut old = state.logs.remove(0); wipe_log_entry(&mut old); }
+                    push_log(&mut state.logs, &format!("Auto reconnect: {error}"), "error");
                 }
                 ApiReply { status: 200, payload: json!({"success": true, "tab": tab.describe(), "warning": warning}) }
             }
@@ -345,6 +336,26 @@ impl CommanderService {
         }
     }
 
+    /// Whether a saved session still asks to be reconnected without being told,
+    /// and these settings are still the ones it was saved with.
+    fn may_reconnect_automatically(
+        &self,
+        root: &Path,
+        name: &str,
+        session: &sshboss_types::SessionConfig,
+    ) -> bool {
+        let vault = self.secret_vault.as_ref();
+        let Ok(store) = SessionStore::load_from_dir(root, vault) else { return false };
+        let Ok(intentions) = auto_reconnect::load(root, vault) else { return false };
+        store.find(name).is_some_and(|site| {
+            auto_reconnect::enabled(site)
+                && intentions.get(name) == Some(&auto_reconnect::Identity::of(site))
+                && session.protocol == site.protocol
+                && tabs::site_matches_endpoint(site, &session.host, session.port)
+                && (site.username.is_empty() || session.username == site.username)
+        })
+    }
+
     pub(crate) async fn reconnect_tab_async(&self, body: Value) -> ApiReply {
         let id = match tabs::parse_tab_id_value(body.get("tab")) { Some(id) => id, None => return api_error(400, "No such tab") };
         let (mut tab, ended_viewer) = {
@@ -353,28 +364,19 @@ impl CommanderService {
             let mut state = self.state.lock().expect("state mutex");
             state.monitors.forget(id);
             let tab = match state.tabs.get(&id).cloned() { Some(tab) => tab, None => return api_error(400, "No such tab") };
-            if tab.is_local || (body.get("automatic").and_then(Value::as_bool) == Some(true) && tab.connected) {
+            if tab.is_local || (flag_field(&body, "automatic") && tab.connected) {
                 return ApiReply { status: 200, payload: json!({"success": true, "tab": tab.describe()}) };
             }
             if tab.spec.is_none() { return api_error(400, "Missing session settings"); }
-            if body.get("automatic").and_then(Value::as_bool) == Some(true) {
-                let eligible = tab.site_name.as_deref().and_then(|name| {
-                    let store = SessionStore::load_from_dir(&root, self.secret_vault.as_ref()).ok()?;
-                    let site = store.find(name)?;
-                    let intentions = auto_reconnect::load(&root, self.secret_vault.as_ref()).ok()?;
-                    let identity = auto_reconnect::Identity::of(site);
-                    let spec = tab.spec.as_ref()?;
-                    Some(auto_reconnect::enabled(site) && intentions.get(name) == Some(&identity)
-                        && spec.session.protocol == site.protocol
-                        && tabs::site_matches_endpoint(site, &spec.session.host, spec.session.port)
-                        && (site.username.is_empty() || spec.session.username == site.username))
-                }).unwrap_or(false);
-                if !eligible { return api_error(409, "Automatic reconnection is no longer enabled for this saved session."); }
+            if flag_field(&body, "automatic") {
+                let allowed = tab.site_name.as_deref().zip(tab.spec.as_ref())
+                    .is_some_and(|(name, spec)| self.may_reconnect_automatically(&root, name, &spec.session));
+                if !allowed { return api_error(409, AUTOMATIC_RECONNECT_WITHDRAWN); }
             }
             if !state.pending_connections.insert(id) { return api_error(409, "Connection already in progress"); }
             state.dial_cancels.insert(id, Arc::new(tokio::sync::Notify::new()));
             if let Some(name) = tab.site_name.as_ref() { state.pending_sites.insert(id, name.clone()); }
-            if body.get("automatic").and_then(Value::as_bool) == Some(true) { state.auto_pending.insert(id); }
+            if flag_field(&body, "automatic") { state.auto_pending.insert(id); }
             if let Some(current) = state.tabs.get_mut(&id) { current.connected = false; current.remote = None; current.error.clear(); }
             let ended_viewer = state.x2go.remove(&id);
             state.close_rdp_for_tab(id);
@@ -431,7 +433,7 @@ impl CommanderService {
             let _guard = self.session_key_lock.lock().expect("session key lock");
             let root = self.config_root();
             if !matches!(self.secret_vault.status(&root), Ok("unlocked")) {
-                return ApiReply { status: 200, payload: json!({"success": true}) };
+                return api_success();
             }
             let store = match SessionStore::load_from_dir(&root, self.secret_vault.as_ref()) {
                 Ok(store) => store, Err(error) => return api_error(500, error),
@@ -484,7 +486,7 @@ impl CommanderService {
             selected
         };
         let Some((name, key, id, probe)) = job else {
-            return ApiReply { status: 200, payload: json!({"success": true}) };
+            return api_success();
         };
         let mut reservation = AutoReconnectReservation { state: Arc::clone(&self.state), name: name.clone(), completed: false };
         if let Some(session) = probe {
@@ -493,7 +495,7 @@ impl CommanderService {
             }
             self.state.lock().expect("state mutex").auto_retry_at.insert(key, std::time::Instant::now());
             reservation.completed = true;
-            return ApiReply { status: 200, payload: json!({"success": true}) };
+            return api_success();
         }
         self.add_log(&format!("[Auto reconnect] Attempting saved session {name}."), "info");
         let result = if let Some(id) = id {
@@ -622,10 +624,10 @@ impl CommanderService {
             Ok(cache) => cache,
             Err(error) => return api_error(500, error),
         };
-        let action = body.get("action").and_then(Value::as_str).unwrap_or("");
+        let action = text_field(&body, "action");
         match action {
             "add" => {
-                let host = body.get("host").and_then(Value::as_str).unwrap_or("").trim();
+                let host = text_field(&body, "host").trim();
                 if host.is_empty()
                     || host.contains('@')
                     || host.chars().any(|c| c.is_whitespace() || c.is_control())
@@ -645,16 +647,10 @@ impl CommanderService {
                     },
                     _ => return api_error(400, "Port must be between 1 and 65535."),
                 };
-                let mut key_type = body
-                    .get("key_type")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
+                let mut key_type = text_field(&body, "key_type")
                     .trim()
                     .to_string();
-                let raw_fp = body
-                    .get("fingerprint")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
+                let raw_fp = text_field(&body, "fingerprint")
                     .trim();
                 let fingerprint = if let Some((kt, fp)) = raw_fp.split_once(char::is_whitespace) {
                     if key_type.is_empty() {
@@ -695,7 +691,7 @@ impl CommanderService {
                 {
                     hp.to_ascii_lowercase()
                 } else {
-                    let host = body.get("host").and_then(Value::as_str).unwrap_or("").trim();
+                    let host = text_field(&body, "host").trim();
                     let port = body
                         .get("port")
                         .and_then(Value::as_u64)
@@ -706,7 +702,7 @@ impl CommanderService {
                     }
                     sshboss_engine::hostkeys::format_host_port_key(host, port)
                 };
-                let key_type = body.get("key_type").and_then(Value::as_str).unwrap_or("").trim();
+                let key_type = text_field(&body, "key_type").trim();
                 if key_type.is_empty() {
                     return api_error(400, "Specify host_port and key_type to delete.");
                 }
@@ -879,7 +875,7 @@ impl CommanderService {
     }
 
     pub(crate) fn handle_pane_filter(&self, body: Value) -> ApiReply {
-        let filter = body.get("filter").and_then(Value::as_str).unwrap_or("");
+        let filter = text_field(&body, "filter");
         if filter.len() > 4096 {
             return api_error(400, "Pane filter exceeds the 4096-byte limit.");
         }
@@ -910,7 +906,7 @@ impl CommanderService {
     pub(crate) fn handle_local_roots(&self) -> ApiReply {
         match self.local_fs.list_roots() {
             Ok(roots) => ApiReply::ok(LocalRootsResponse { roots }),
-            Err(e) => ApiReply{ status: 500, payload: json!({"error": e.to_string()})},
+            Err(e) => api_error(500, e.to_string()),
         }
     }
 
@@ -952,7 +948,7 @@ impl CommanderService {
         let base = self.active_local_dir(tab_id);
         let resolved = match resolve_editor_local_path(&base, &path) {
             Ok(p) => p,
-            Err(e) => return ApiReply{ status: 400, payload: json!({"success": false, "error": e})},
+            Err(e) => return api_error(400, e),
         };
         self.read_local_editor_file(&resolved, query)
     }
@@ -1029,10 +1025,10 @@ impl CommanderService {
 
     pub(crate) fn create_local_tab(&self, left_raw: String, right_raw: String) -> ApiReply {
         let left = match check_local_pane_directory(&left_raw, "local_dir") {
-            Ok(p) => p, Err(e) => return ApiReply{ status: 400, payload: json!({"success": false, "error": e})},
+            Ok(p) => p, Err(e) => return api_error(400, e),
         };
         let right = match check_local_pane_directory(&right_raw, "other_local_dir") {
-            Ok(p) => p, Err(e) => return ApiReply{ status: 400, payload: json!({"success": false, "error": e})},
+            Ok(p) => p, Err(e) => return api_error(400, e),
         };
         if left == right {
             // overlap etc. - python allows same? but we check
@@ -1137,7 +1133,7 @@ impl CommanderService {
                 let _ = std::fs::remove_dir_all(dir);
             }
         }
-        ApiReply{ status: 200, payload: json!({"success": true})}
+        api_success()
     }
     pub(crate) fn handle_tabs_select(&self, body: Value) -> ApiReply {
         let tab_id = parse_api_request::<TabIdRequest>(body).tab;
@@ -1145,7 +1141,7 @@ impl CommanderService {
         if let Some(id) = tab_id {
             if g.tabs.contains_key(&id) { g.active_tab_id = Some(id); return ApiReply{ status: 200, payload: json!({"success": true, "tab": g.tabs.get(&id).unwrap().describe()})}; }
         }
-        ApiReply{ status: 400, payload: json!({"success": false, "error": "No such tab"})}
+        api_error(400, "No such tab")
     }
 
 }

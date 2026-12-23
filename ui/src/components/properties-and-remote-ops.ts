@@ -421,21 +421,14 @@ export function createPropertiesAndRemoteOpsController(deps: PropertiesAndRemote
     const tab = activeTab();
     if (side === 'remote' && (!tab || !tab.connected)) { toast(t('Not connected.'), true); return; }
     const recursive = !!($('propertiesRecursive') && $('propertiesRecursive')!.checked);
-    let failures = 0;
-    for (const name of names) {
-      const payload: Record<string, unknown> = side === 'local'
-        ? { tab: tabId(), name, permissions: mode }
-        : { tab: tab!.id, names: [name], mode };
-      if (recursive) payload.recursive = true;
-      const result = side === 'local'
-        ? await apiPost<{ success?: boolean; error?: unknown }>('/api/local/chmod', payload)
-        : await apiPost<{ success?: boolean; error?: unknown }>('/api/remote/rights', payload);
-      if (!result.success) {
-        failures += 1;
-        toast(errorMessage(result.error, t('Cannot change the permissions.')), true);
-      }
-    }
-    if (!failures) toast(t('Changed the rights.'));
+    const payload: Record<string, unknown> = side === 'local'
+      ? { tab: tabId(), names, permissions: mode }
+      : { tab: tab!.id, names, permissions: mode };
+    if (recursive) payload.recursive = true;
+    const endpoint = side === 'local' ? '/api/local/chmod' : '/api/remote/chmod';
+    const result = await apiPost<{ success?: boolean; error?: unknown }>(endpoint, payload);
+    if (!result.success) toast(errorMessage(result.error, t('Cannot change the permissions.')), true);
+    else toast(t('Changed the rights.'));
     await refreshPanes(side);
   }
 

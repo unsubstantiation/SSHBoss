@@ -1218,8 +1218,7 @@ fn vault_protects_workspaces_and_hostkeys_and_wipes_logs_on_lock() {
     let tmp = tempfile::tempdir().unwrap();
     let svc = container_service(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
-    let direct = svc.dispatch(ApiEnvelope { method: "POST".into(), path: "/api/workspaces".into(), body: json!({"workspaces": {"private-workspace": {"tabs": [], "active": 0}}}) });
-    assert_eq!(direct.status, 200, "{}", direct.payload);
+    svc.write_workspace_store(&json!({"workspaces": {"private-workspace": {"tabs": [], "active": 0}}})).unwrap();
     let mut cache = HostKeyCache::new();
     cache.upsert("private-host", 22, "ssh-ed25519", "SHA256:fingerprint").unwrap();
     cache.save(tmp.path(), svc.secret_vault.as_ref()).unwrap();
@@ -2906,7 +2905,7 @@ fn review_baselines_of_equal_vaults_are_equal() {
     let mut hostkeys = sshboss_engine::hostkeys::HostKeyCache::new();
     hostkeys.upsert("example.test", 22, "ssh-ed25519", "SHA256:example").unwrap();
     let workspaces = json!({"workspaces":{"Dev":{"tabs":[{"name":"prod","kind":"remote","site":"prod","local_dir":"/local","remote_dir":"/remote"}],"active":0,"updated":0}}});
-    let bookmarks = json!({"local":[{"name":"Project","session_name":"prod","path":"/local"}],"remote":[{"name":"Project","session_name":"prod","path":"/remote"}]});
+    let bookmarks = json!({"local":[{"name":"Project","session_name":"prod","path":"/local"}],"remote":[{"name":"Project","session_name":"prod","path":"/remote"}],"both":[]});
     let commands = json!({"version":1,"commands":[{"name":"Inspect","command":"echo ok"}]});
     let monitor = serde_json::to_value(sshboss_types::MonitorSettingsDocument::default()).unwrap();
     for service in [&first, &second] {

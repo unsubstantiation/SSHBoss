@@ -15,8 +15,12 @@ use sshboss_proto::{RemoteSession, TransferRequest};
 use sshboss_types::FileEntry;
 use serde_json::{json, Value};
 
+use crate::commander_logic::{
+    custom_template_names_file, custom_template_names_single_entry, template_pieces, TemplatePiece,
+};
 use crate::queue::remove_path_any;
 use crate::tabs::TabRuntime;
+use crate::{flag_field, text_field};
 
 pub const MAX_GUI_EDIT_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_SEARCH_DEPTH: usize = 16;
@@ -142,26 +146,36 @@ impl tokio::io::AsyncWrite for BoundedDownload {
     fn poll_shutdown(self: std::pin::Pin<&mut Self>, _cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> { std::task::Poll::Ready(Ok(())) }
 }
 
+impl BoundedDownload {
+    fn new(limit: usize) -> Self {
+        Self { bytes: Vec::new(), limit, exceeded: false }
+    }
+
+    /// The downloaded bytes. The limit is reported in place of whatever error
+    /// the refused write caused in the transfer.
+    fn finish<T, E: std::fmt::Display>(self, result: Result<T, E>) -> Result<Vec<u8>, String> {
+        if self.exceeded {
+            return Err(format!("Remote file exceeds the {}-byte download limit.", self.limit));
+        }
+        result.map_err(|error| error.to_string())?;
+        Ok(self.bytes)
+    }
+}
+
 async fn download_bounded_counted(session: &dyn RemoteSession, path: &str, limit: usize) -> (Result<Vec<u8>, String>, usize) {
-    let mut sink = BoundedDownload { bytes: Vec::new(), limit, exceeded: false };
+    let mut sink = BoundedDownload::new(limit);
     let result = session.download(path, TransferRequest::default(), &mut sink, None).await;
     // An oversized write can be larger than the bytes retained in the sink.
     // Charge the full permitted amount to the search budget in that case.
     let consumed = if sink.exceeded { limit } else { sink.bytes.len() };
-    if sink.exceeded { return (Err(format!("Remote file exceeds the {limit}-byte download limit.")), consumed); }
-    match result {
-        Ok(_) => (Ok(sink.bytes), consumed),
-        Err(error) => (Err(error.to_string()), consumed),
-    }
+    (sink.finish(result), consumed)
 }
 
 /// Bounded conditional editor read; do not fall back to an unguarded GET.
 pub async fn download_bounded_if_match(session: &dyn RemoteSession, path: &str, etag: &str, limit: usize) -> Result<Vec<u8>, String> {
-    let mut sink = BoundedDownload { bytes: Vec::new(), limit, exceeded: false };
+    let mut sink = BoundedDownload::new(limit);
     let result = session.download_if_match(path, etag, TransferRequest::default(), &mut sink, None).await;
-    if sink.exceeded { return Err(format!("Remote file exceeds the {limit}-byte download limit.")); }
-    result.map_err(|error| error.to_string())?;
-    Ok(sink.bytes)
+    sink.finish(result)
 }
 
 pub async fn download_bounded(session: &dyn RemoteSession, path: &str, limit: usize) -> Result<Vec<u8>, String> {
@@ -182,24 +196,125 @@ pub(crate) fn is_remote_listing_component(name: &str) -> bool {
         && !name.chars().any(char::is_control)
 }
 
-/// The `info` object the editor routes return for a file read directly.
-fn local_stat_json(info: &ExtendedLocalStat) -> Value {
-    json!({
-        "size": info.size,
-        "mtime": info.mtime_secs,
-        "mtime_ns": info.mtime_ns.to_string(),
-        "permissions": info.permissions,
-    })
+/// What the built-in editor has to know about a local file, taken from a direct
+/// stat or from a `LocalFs` entry, which has whole seconds only.
+struct EditorStat {
+    size: u64,
+    mtime: i64,
+    mtime_ns: i128,
+    permissions: String,
+    is_dir: bool,
+    is_symlink: bool,
 }
 
-/// The same object for a `LocalFs` entry, which has whole seconds only.
-fn entry_stat_json(entry: &FileEntry) -> Value {
-    json!({
-        "size": entry.size,
-        "mtime": entry.mtime,
-        "mtime_ns": ((entry.mtime as i128) * 1_000_000_000).to_string(),
-        "permissions": entry.permissions,
-    })
+impl From<ExtendedLocalStat> for EditorStat {
+    fn from(info: ExtendedLocalStat) -> Self {
+        Self {
+            size: info.size,
+            mtime: info.mtime_secs,
+            mtime_ns: info.mtime_ns,
+            permissions: info.permissions,
+            is_dir: info.is_dir,
+            is_symlink: info.is_symlink,
+        }
+    }
+}
+
+impl From<FileEntry> for EditorStat {
+    fn from(entry: FileEntry) -> Self {
+        Self {
+            size: entry.size,
+            mtime: entry.mtime,
+            mtime_ns: i128::from(entry.mtime) * 1_000_000_000,
+            permissions: entry.permissions,
+            is_dir: entry.is_dir,
+            is_symlink: entry.is_symlink,
+        }
+    }
+}
+
+impl EditorStat {
+    /// The stat of a file the editor is about to show: a directory is refused.
+    fn of_source<E: std::fmt::Display>(
+        stat: Result<impl Into<Self>, E>,
+        path: impl std::fmt::Display,
+    ) -> Result<Self, String> {
+        let info: Self = stat.map_err(|e| format!("Cannot read '{path}': {e}"))?.into();
+        if info.is_dir {
+            return Err(crate::DIRECTORY_IN_THE_TEXT_EDITOR_UNSUPPORTED.to_string());
+        }
+        Ok(info)
+    }
+
+    /// The `info` object the editor routes return.
+    fn to_json(&self) -> Value {
+        json!({
+            "size": self.size,
+            "mtime": self.mtime,
+            "mtime_ns": self.mtime_ns.to_string(),
+            "permissions": self.permissions,
+        })
+    }
+
+    /// Refuses a save over anything but the regular file that was opened.
+    fn check_replaceable(&self, expected_mtime_ns: Option<i128>) -> Result<(), String> {
+        if self.is_symlink {
+            return Err(crate::EDITOR_SYMLINK_OVERWRITE_REFUSED.to_string());
+        }
+        if self.is_dir {
+            return Err(crate::OVERWRITE_A_DIRECTORY_UNSUPPORTED.to_string());
+        }
+        if expected_mtime_ns.is_some_and(|expected| expected > 0 && self.mtime_ns != expected) {
+            return Err(
+                "The file changed while it was open in the editor; reload before saving."
+                    .to_string(),
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Reads and decodes a file for the editor, within its size limit.
+fn read_editor_text(
+    info: &EditorStat,
+    read: impl FnOnce() -> Result<Vec<u8>, String>,
+    max_bytes: u64,
+    encoding: Option<&str>,
+) -> Result<(String, Value), String> {
+    if info.size > max_bytes {
+        return Err(format!(
+            "File is too large for the built-in editor ({} bytes; maximum {} bytes).",
+            info.size, max_bytes
+        ));
+    }
+    let bytes = read()?;
+    if bytes.len() as u64 > max_bytes {
+        return Err("File is too large for the built-in editor.".to_string());
+    }
+    let (content, enc_label, eol_style, had_bom) = decode_editor_bytes(&bytes, encoding)?;
+    let mut meta_json = info.to_json();
+    meta_json["encoding"] = json!(enc_label);
+    meta_json["eol"] = json!(eol_style);
+    meta_json["bom"] = json!(had_bom);
+    Ok((content, meta_json))
+}
+
+/// Edited text as the bytes to save, within the editor's size limit.
+fn encode_editor_save(
+    content: &str,
+    encoding: Option<&str>,
+    eol: Option<&str>,
+    include_bom: Option<bool>,
+) -> Result<Vec<u8>, String> {
+    let too_large = || "Edited content is too large for the built-in editor.".to_string();
+    if content.len() as u64 > MAX_GUI_EDIT_BYTES {
+        return Err(too_large());
+    }
+    let encoded = encode_editor_text(content, encoding, eol, include_bom)?;
+    if encoded.len() as u64 > MAX_GUI_EDIT_BYTES {
+        return Err(too_large());
+    }
+    Ok(encoded)
 }
 
 pub fn read_local_text_file_encoded(
@@ -207,27 +322,32 @@ pub fn read_local_text_file_encoded(
     max_bytes: u64,
     encoding: Option<&str>,
 ) -> Result<(String, Value), String> {
-    let info = stat_extended(path).map_err(|e| format!("Cannot read '{}': {e}", path.display()))?;
-    if info.is_dir {
-        return Err(crate::DIRECTORY_IN_THE_TEXT_EDITOR_UNSUPPORTED.to_string());
-    }
-    if info.size > max_bytes {
-        return Err(format!(
-            "File is too large for the built-in editor ({} bytes; maximum {} bytes).",
-            info.size, max_bytes
-        ));
-    }
-    let bytes =
-        std::fs::read(path).map_err(|e| format!("Cannot read '{}': {e}", path.display()))?;
-    if bytes.len() as u64 > max_bytes {
-        return Err("File is too large for the built-in editor.".to_string());
-    }
-    let (content, enc_label, eol_style, had_bom) = decode_editor_bytes(&bytes, encoding)?;
-    let mut meta_json = local_stat_json(&info);
-    meta_json["encoding"] = json!(enc_label);
-    meta_json["eol"] = json!(eol_style);
-    meta_json["bom"] = json!(had_bom);
-    Ok((content, meta_json))
+    let info = EditorStat::of_source(stat_extended(path), path.display())?;
+    let read =
+        || std::fs::read(path).map_err(|e| format!("Cannot read '{}': {e}", path.display()));
+    read_editor_text(&info, read, max_bytes, encoding)
+}
+
+pub fn read_local_text_file_via_fs_encoded(
+    fs: &dyn LocalFs,
+    path: &str,
+    max_bytes: u64,
+    encoding: Option<&str>,
+) -> Result<(String, Value), String> {
+    let info = EditorStat::of_source(fs.stat(path), path)?;
+    let read = || fs.read_bytes(path).map_err(|e| format!("Cannot read '{path}': {e}"));
+    read_editor_text(&info, read, max_bytes, encoding)
+}
+
+/// Lightweight stat for editor change polling (`?stat=1`): returns the same
+/// `info` shape as the edit readers without reading file bytes.
+pub fn stat_local_text_file(path: &Path) -> Result<Value, String> {
+    Ok(EditorStat::of_source(stat_extended(path), path.display())?.to_json())
+}
+
+/// Lightweight stat through `LocalFs` for SAF editor polling.
+pub fn stat_local_text_file_via_fs(fs: &dyn LocalFs, path: &str) -> Result<Value, String> {
+    Ok(EditorStat::of_source(fs.stat(path), path)?.to_json())
 }
 
 pub fn write_local_text_file_encoded(
@@ -238,13 +358,7 @@ pub fn write_local_text_file_encoded(
     eol: Option<&str>,
     include_bom: Option<bool>,
 ) -> Result<Value, String> {
-    if content.len() as u64 > MAX_GUI_EDIT_BYTES {
-        return Err("Edited content is too large for the built-in editor.".to_string());
-    }
-    let encoded_bytes = encode_editor_text(content, encoding, eol, include_bom)?;
-    if encoded_bytes.len() as u64 > MAX_GUI_EDIT_BYTES {
-        return Err("Edited content is too large for the built-in editor.".to_string());
-    }
+    let encoded_bytes = encode_editor_save(content, encoding, eol, include_bom)?;
     // A stat that fails because nothing is there is a new file, and the editor
     // saves those. A stat that fails on a file that *is* there is different:
     // everything below that protects this save depends on it - the symlink
@@ -272,21 +386,9 @@ pub fn write_local_text_file_encoded(
             ))
         }
     };
-    if let Some(ref info) = existing {
-        if info.is_symlink {
-            return Err(crate::EDITOR_SYMLINK_OVERWRITE_REFUSED.to_string());
-        }
-        if info.is_dir {
-            return Err(crate::OVERWRITE_A_DIRECTORY_UNSUPPORTED.to_string());
-        }
-        if let Some(exp) = expected_mtime_ns {
-            if exp > 0 && info.mtime_ns != exp {
-                return Err(
-                    "The file changed while it was open in the editor; reload before saving."
-                        .to_string(),
-                );
-            }
-        }
+    let existing_mode = existing.as_ref().map(|info| info.mode);
+    if let Some(info) = existing {
+        EditorStat::from(info).check_replaceable(expected_mtime_ns)?;
     }
 
     let parent = parent_dir(path);
@@ -302,22 +404,18 @@ pub fn write_local_text_file_encoded(
         f.flush().map_err(|e| e.to_string())?;
         f.sync_all().map_err(|e| e.to_string())?;
         drop(f);
-        if let Some(ref info) = existing {
-            if (info.mode & 0o200) != 0 {
-                // Recorded rather than returned: the replacement below is what the
-                // user asked for, and a mode that could not be carried over is a
-                // warning about the saved file, not a failed save.
-                apply_local_permissions(&tmp, info.mode);
-            }
+        if let Some(mode) = existing_mode.filter(|mode| mode & 0o200 != 0) {
+            // Recorded rather than returned: the replacement below is what the
+            // user asked for, and a mode that could not be carried over is a
+            // warning about the saved file, not a failed save.
+            apply_local_permissions(&tmp, mode);
         }
         sshboss_platform::atomic_replace_file(&tmp, path).map_err(|e| e.to_string())?;
-        if let Some(ref info) = existing {
-            if (info.mode & 0o200) == 0 {
-                // The writable bit is restored after the replacement, so a refusal
-                // here leaves the file read-only: an editor that saved a script
-                // would have taken the executable bit with it.
-                apply_local_permissions(path, info.mode);
-            }
+        if let Some(mode) = existing_mode.filter(|mode| mode & 0o200 == 0) {
+            // The writable bit is restored after the replacement, so a refusal
+            // here leaves the file read-only: an editor that saved a script
+            // would have taken the executable bit with it.
+            apply_local_permissions(path, mode);
         }
         Ok(())
     })();
@@ -328,58 +426,7 @@ pub fn write_local_text_file_encoded(
     }
 
     let saved = stat_extended(path).map_err(|e| e.to_string())?;
-    Ok(local_stat_json(&saved))
-}
-
-pub fn read_local_text_file_via_fs_encoded(
-    fs: &dyn LocalFs,
-    path: &str,
-    max_bytes: u64,
-    encoding: Option<&str>,
-) -> Result<(String, Value), String> {
-    let info = fs
-        .stat(path)
-        .map_err(|e| format!("Cannot read '{path}': {e}"))?;
-    if info.is_dir {
-        return Err(crate::DIRECTORY_IN_THE_TEXT_EDITOR_UNSUPPORTED.to_string());
-    }
-    if info.size > max_bytes {
-        return Err(format!(
-            "File is too large for the built-in editor ({} bytes; maximum {} bytes).",
-            info.size, max_bytes
-        ));
-    }
-    let bytes = fs
-        .read_bytes(path)
-        .map_err(|e| format!("Cannot read '{path}': {e}"))?;
-    if bytes.len() as u64 > max_bytes {
-        return Err("File is too large for the built-in editor.".to_string());
-    }
-    let (content, enc_label, eol_style, had_bom) = decode_editor_bytes(&bytes, encoding)?;
-    let mut meta_json = entry_stat_json(&info);
-    meta_json["encoding"] = json!(enc_label);
-    meta_json["eol"] = json!(eol_style);
-    meta_json["bom"] = json!(had_bom);
-    Ok((content, meta_json))
-}
-
-/// Lightweight stat for editor change polling (`?stat=1`): returns the same
-/// `info` shape as the edit readers without reading file bytes.
-pub fn stat_local_text_file(path: &Path) -> Result<Value, String> {
-    let info = stat_extended(path).map_err(|e| format!("Cannot read '{}': {e}", path.display()))?;
-    if info.is_dir {
-        return Err(crate::DIRECTORY_IN_THE_TEXT_EDITOR_UNSUPPORTED.to_string());
-    }
-    Ok(local_stat_json(&info))
-}
-
-/// Lightweight stat through `LocalFs` for SAF editor polling.
-pub fn stat_local_text_file_via_fs(fs: &dyn LocalFs, path: &str) -> Result<Value, String> {
-    let info = fs.stat(path).map_err(|e| format!("Cannot read '{path}': {e}"))?;
-    if info.is_dir {
-        return Err(crate::DIRECTORY_IN_THE_TEXT_EDITOR_UNSUPPORTED.to_string());
-    }
-    Ok(entry_stat_json(&info))
+    Ok(EditorStat::from(saved).to_json())
 }
 
 pub fn write_local_text_file_via_fs_encoded(
@@ -391,33 +438,14 @@ pub fn write_local_text_file_via_fs_encoded(
     eol: Option<&str>,
     include_bom: Option<bool>,
 ) -> Result<Value, String> {
-    if content.len() as u64 > MAX_GUI_EDIT_BYTES {
-        return Err("Edited content is too large for the built-in editor.".to_string());
-    }
-    let encoded_bytes = encode_editor_text(content, encoding, eol, include_bom)?;
-    if encoded_bytes.len() as u64 > MAX_GUI_EDIT_BYTES {
-        return Err("Edited content is too large for the built-in editor.".to_string());
-    }
+    let encoded_bytes = encode_editor_save(content, encoding, eol, include_bom)?;
     if let Ok(info) = fs.stat(path) {
-        if info.is_symlink {
-            return Err(crate::EDITOR_SYMLINK_OVERWRITE_REFUSED.to_string());
-        }
-        if info.is_dir {
-            return Err(crate::OVERWRITE_A_DIRECTORY_UNSUPPORTED.to_string());
-        }
-        if let Some(exp) = expected_mtime_ns {
-            if exp > 0 && (info.mtime as i128) * 1_000_000_000 != exp {
-                return Err(
-                    "The file changed while it was open in the editor; reload before saving."
-                        .to_string(),
-                );
-            }
-        }
+        EditorStat::from(info).check_replaceable(expected_mtime_ns)?;
     }
     fs.write_bytes_atomic(path, &encoded_bytes)
         .map_err(|e| e.to_string())?;
     let saved = fs.stat(path).map_err(|e| e.to_string())?;
-    Ok(entry_stat_json(&saved))
+    Ok(EditorStat::from(saved).to_json())
 }
 
 #[derive(Default)]
@@ -858,14 +886,8 @@ pub fn normalize_custom_command(body: &Value) -> Option<Value> {
         "local" => "local",
         _ => "remote",
     };
-    let apply_to_dirs = body
-        .get("apply_to_directories")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let description = body
-        .get("description")
-        .and_then(Value::as_str)
-        .unwrap_or("")
+    let apply_to_dirs = flag_field(body, "apply_to_directories");
+    let description = text_field(body, "description")
         .trim();
     Some(json!({
         "name": name,
@@ -987,15 +1009,6 @@ pub fn filename_stem_without_ext(filename: &str) -> &str {
     }
 }
 
-/// Extracts interactive `!?prompt?default!` (or `!?prompt!`) parameters from a
-/// custom command template in left-to-right appearance order.
-pub fn extract_custom_command_prompts(template_cmd: &str) -> Vec<(String, String)> {
-    crate::commander_logic::extract_custom_command_prompts(template_cmd)
-        .into_iter()
-        .map(|prompt| (prompt.label, prompt.default_value))
-        .collect()
-}
-
 pub fn expand_custom_command(
     template_cmd: &str,
     filename: &str,
@@ -1036,101 +1049,24 @@ pub fn expand_custom_command(
     let stem = filename_stem_without_ext(filename);
 
     let mut out = String::with_capacity(template_cmd.len() + 32);
-    let chars: Vec<char> = template_cmd.chars().collect();
-    let mut i = 0;
-    let mut prompt_idx = 0usize;
-    while i < chars.len() {
-        // `{file}` / `{files}` / `{stem}`: the brace forms documented by the GUI.
-        if chars[i] == '{' {
-            // Scan the character vector, not the string: `{` and `}` are ASCII,
-            // but the template between them need not be, and a byte offset into
-            // a multi-byte character would slice a name in half.
-            if let Some(rel) = chars[i..].iter().position(|c| *c == '}') {
-                let name: String = chars[i + 1..i + rel].iter().collect();
-                let replacement = match name.as_str() {
-                    "file" => Some(quote_operand(filename)),
-                    "files" => Some(all_quoted.clone()),
-                    "stem" => Some(quote_operand(stem)),
-                    _ => None,
-                };
-                if let Some(replacement) = replacement {
-                    out.push_str(&replacement);
-                    i += rel + 1;
-                    continue;
-                }
+    let mut answers = prompt_values.iter();
+    for piece in template_pieces(template_cmd) {
+        match piece {
+            TemplatePiece::Text(text) => out.push_str(text),
+            TemplatePiece::Prompt { default, .. } => {
+                out.push_str(&quote_operand(answers.next().map_or(default, String::as_str)));
             }
-            out.push('{');
-            i += 1;
-            continue;
-        }
-        if chars[i] == '!' {
-            if i + 1 < chars.len() {
-                match chars[i + 1] {
-                    '!' => {
-                        out.push('!');
-                        i += 2;
-                        continue;
-                    }
-                    '*' => {
-                        out.push_str(&all_quoted);
-                        i += 2;
-                        continue;
-                    }
-                    '.' => {
-                        out.push_str(&quote_operand(stem));
-                        i += 2;
-                        continue;
-                    }
-                    '?' => {
-                        if let Some(rel) = chars[i + 2..].iter().position(|c| *c == '!') {
-                            let inner: String = chars[i + 2..i + 2 + rel].iter().collect();
-                            let default_val = inner
-                                .split_once('?')
-                                .map(|(_, d)| d)
-                                .unwrap_or("");
-                            let chosen = prompt_values
-                                .get(prompt_idx)
-                                .map(String::as_str)
-                                .unwrap_or(default_val);
-                            prompt_idx += 1;
-                            out.push_str(&quote_operand(chosen));
-                            i += 2 + rel + 1;
-                            continue;
-                        }
-                    }
-                    '/' => {
-                        out.push_str(&quote_operand(&dir_slash));
-                        i += 2;
-                        continue;
-                    }
-                    '@' => {
-                        out.push_str(&quote_operand(host));
-                        i += 2;
-                        continue;
-                    }
-                    '#' => {
-                        out.push_str(&port);
-                        i += 2;
-                        continue;
-                    }
-                    'U' => {
-                        out.push_str(&quote_operand(user));
-                        i += 2;
-                        continue;
-                    }
-                    'S' => {
-                        out.push_str(&quote_operand(&tab.name));
-                        i += 2;
-                        continue;
-                    }
-                    _ => {}
-                }
-            }
-            out.push_str(&quote_operand(filename));
-            i += 1;
-        } else {
-            out.push(chars[i]);
-            i += 1;
+            TemplatePiece::Placeholder(placeholder) => match placeholder {
+                "!!" => out.push('!'),
+                "!#" => out.push_str(&port),
+                "!*" | "{files}" => out.push_str(&all_quoted),
+                "!." | "{stem}" => out.push_str(&quote_operand(stem)),
+                "!/" => out.push_str(&quote_operand(&dir_slash)),
+                "!@" => out.push_str(&quote_operand(host)),
+                "!U" => out.push_str(&quote_operand(user)),
+                "!S" => out.push_str(&quote_operand(&tab.name)),
+                _ => out.push_str(&quote_operand(filename)),
+            },
         }
     }
     out
@@ -1229,7 +1165,7 @@ pub async fn execute_custom_command_template(
         .filter_map(|name| validate_leaf_name(name).ok())
         .collect();
 
-    let per_file = names_single_operand(raw_cmd);
+    let per_file = custom_template_names_single_entry(raw_cmd);
     let targets: Vec<Option<String>> = if per_file {
         filenames.iter().map(|name| Some(name.clone())).collect()
     } else {
@@ -1281,14 +1217,8 @@ pub fn template_names_a_file(template: &Value) -> bool {
     template
         .get("command")
         .and_then(Value::as_str)
-        .map(crate::commander_logic::custom_template_names_file)
+        .map(custom_template_names_file)
         .unwrap_or(false)
-}
-
-/// Whether a template line mentions a single-entry placeholder (`{file}`, `{stem}`,
-/// `!.`, or bare `!`) and therefore runs once per selected item.
-fn names_single_operand(template_cmd: &str) -> bool {
-    crate::commander_logic::custom_template_names_single_entry(template_cmd)
 }
 
 // ---------------------------------------------------------------------------
@@ -1747,23 +1677,12 @@ mod tests {
     #[test]
     fn custom_placeholders_star_stem_and_interactive_prompts_expand_safely() {
         let t = tab(true);
-        let prompts = extract_custom_command_prompts(
-            "call cp !! !?Target folder?/tmp/backup! !?Archive label!",
-        );
-        assert_eq!(
-            prompts,
-            vec![
-                ("Target folder".to_string(), "/tmp/backup".to_string()),
-                ("Archive label".to_string(), String::new()),
-            ]
-        );
-
         assert!(template_names_a_file(&json!({"command": "call tar czf out.tgz !*"})));
         assert!(template_names_a_file(&json!({"command": "call gzip -c ! > !."})));
         assert!(template_names_a_file(&json!({"command": "checksum sha256 {stem}"})));
         assert!(!template_names_a_file(&json!({"command": "mkdir !?Folder name?work!"})));
-        assert!(!names_single_operand("call tar czf !?Archive?out.tgz! !*"));
-        assert!(names_single_operand("call cp ! !..bak"));
+        assert!(!custom_template_names_single_entry("call tar czf !?Archive?out.tgz! !*"));
+        assert!(custom_template_names_single_entry("call cp ! !..bak"));
 
         let star = expand_custom_command(
             "call tar czf !?Archive?out.tgz! !*",

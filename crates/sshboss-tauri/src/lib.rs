@@ -584,7 +584,7 @@ pub mod commands {
         names: Vec<String>,
     ) -> Result<serde_json::Value, String> {
         let _activity = state.service.begin_config_activity()?;
-        if names.is_empty() || names.len() > sshboss_service::share_export::MAX_EXPORT_FILES {
+        if names.is_empty() || names.len() > sshboss_platform::android::host::MAX_EXPORT_FILES {
             return Err("Select between 1 and 32 files to share.".to_string());
         }
         let mut seen = std::collections::HashSet::new();

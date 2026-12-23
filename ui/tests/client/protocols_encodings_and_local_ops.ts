@@ -533,11 +533,11 @@ export default async function runSuite(ctx: ClientHarness) {
     await window.deletePrompt('remote');
     const remoteDelCall = calls.filter(c => c.path === '/api/remote/delete').pop();
     const remoteDelBody = remoteDelCall ? JSON.parse(remoteDelCall.options.body) : {};
-    check('deleting a remote directory symlink sends is_dir=false so only the link is unlinked',
+    check('deleting a remote directory symlink does not ask for a tree delete',
       Array.isArray(remoteDelBody.names) &&
       remoteDelBody.names.length === 1 &&
-      remoteDelBody.names[0].name === 'remote_dir_link' &&
-      remoteDelBody.names[0].is_dir === false);
+      remoteDelBody.names[0] === 'remote_dir_link' &&
+      remoteDelBody.recursive === undefined);
     mockState.confirmResult = prevDelConfirm;
     pageState.remote.entries = savedRemoteEntries;
 

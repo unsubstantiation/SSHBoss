@@ -247,26 +247,22 @@ pub fn encode_resolved_workspaces(snapshot: &SecretSnapshot) -> Result<Option<ze
     Ok(Some(data))
 }
 
+/// The panes a bookmark belongs to; every stored list names all of them.
+pub const BOOKMARK_SIDES: [&str; 3] = ["local", "remote", "both"];
+
 /// Normalize bookmarks by side and name while retaining an explicit order for
 /// each side.
 pub(crate) fn add_bookmarks(snapshot: &mut SecretSnapshot, value: &Value) -> Result<(), String> {
     snapshot.include_category("bookmarks");
     snapshot.include_category("bookmark_order");
-    let mut groups: BTreeMap<&str, Vec<Value>> = BTreeMap::from([("local", Vec::new()), ("remote", Vec::new()), ("both", Vec::new())]);
     let object = value.as_object().ok_or("Invalid bookmarks")?;
-    if object.keys().any(|key| !matches!(key.as_str(), "local" | "remote" | "both")) { return Err("Unsupported bookmark metadata.".into()); }
-    for side in ["local", "remote", "both"] {
-        match object.get(side) {
-            Some(Value::Array(entries)) => *groups.get_mut(side).unwrap() = entries.clone(),
-            None if side == "both" => {},
-            _ => return Err("Invalid bookmark side.".into()),
-        }
-    }
-    for (side, entries) in groups {
+    if object.keys().any(|key| !BOOKMARK_SIDES.contains(&key.as_str())) { return Err("Unsupported bookmark metadata.".into()); }
+    for side in BOOKMARK_SIDES {
+        let entries = object.get(side).and_then(Value::as_array).ok_or("Invalid bookmark side.")?;
         let mut order = Vec::new();
         for entry in entries {
-            let name = bookmark_name(side, &entry)?.to_string();
-            snapshot.insert_item("bookmarks", &format!("{side}:{name}"), entry)?;
+            let name = bookmark_name(side, entry)?.to_string();
+            snapshot.insert_item("bookmarks", &format!("{side}:{name}"), entry.clone())?;
             order.push(Value::String(name));
         }
         snapshot.insert_item("bookmark_order", side, Value::Array(order))?;
@@ -294,10 +290,10 @@ pub fn encode_resolved_bookmarks(snapshot: &SecretSnapshot) -> Result<Option<zer
         (Some(items), Some(order)) => (items, order),
         _ => return Err("Bookmarks and their order must be resolved together.".into()),
     };
-    if order.len() != 3 { return Err("Invalid bookmark order.".into()); }
+    if order.len() != BOOKMARK_SIDES.len() { return Err("Invalid bookmark order.".into()); }
     let mut result: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
     let mut seen = BTreeSet::new();
-    for side in ["local", "remote", "both"] {
+    for side in BOOKMARK_SIDES {
         let names = order.get(side).and_then(Value::as_array).ok_or("Invalid bookmark order")?;
         let mut entries = Vec::new();
         for name in names {
@@ -452,7 +448,7 @@ pub(crate) fn add_settings(
         result
     };
     add_json("workspaces", Some(serde_json::json!({"workspaces": {}})), add_workspaces)?;
-    add_json("bookmarks", Some(serde_json::json!({"local": [], "remote": []})), add_bookmarks)?;
+    add_json("bookmarks", Some(serde_json::json!({"local": [], "remote": [], "both": []})), add_bookmarks)?;
     add_json("custom-commands", None, add_custom_commands)?;
     if let Some(bytes) = read("monitor")? { add_monitor(snapshot, parse("monitor", &bytes)?)?; }
     for (domain, add) in [
@@ -1041,7 +1037,7 @@ pub fn compare<'a>(current: &'a Snapshot, incoming: &'a Snapshot) -> Comparison<
         }).collect();
         let sides: &[&str] = match name.as_str() {
             "transfer_preset_order" | "custom_command_order" => &["order"],
-            "bookmark_order" => &["local", "remote", "both"],
+            "bookmark_order" => &BOOKMARK_SIDES,
             _ => &[],
         };
         let orders = sides.iter().map(|side| OrderPreview {
@@ -1767,10 +1763,10 @@ mod tests {
     #[test]
     fn bookmarks_merge_with_an_explicit_order() {
         let mut current = SecretSnapshot::from_categories(BTreeMap::new());
-        add_bookmarks(&mut current, &json!({"local":[{"name":"A","path":"/local","session_name":"site"}],"remote":[{"name":"A","path":"/remote","session_name":"site"}]})).unwrap();
+        add_bookmarks(&mut current, &json!({"local":[{"name":"A","path":"/local","session_name":"site"}],"remote":[{"name":"A","path":"/remote","session_name":"site"}],"both":[]})).unwrap();
         assert!(add_bookmarks(&mut SecretSnapshot::from_categories(BTreeMap::new()), &json!([])).is_err());
         let mut incoming = SecretSnapshot::from_categories(BTreeMap::new());
-        add_bookmarks(&mut incoming, &json!({"local":[{"name":"B","path":"/two"}],"remote":[]})).unwrap();
+        add_bookmarks(&mut incoming, &json!({"local":[{"name":"B","path":"/two"}],"remote":[],"both":[]})).unwrap();
         let preview = compare(current.categories(), incoming.categories());
         let choices = BTreeMap::from([
             ("bookmarks".into(), CategoryChoice::Merge { conflicts: BTreeMap::new() }),

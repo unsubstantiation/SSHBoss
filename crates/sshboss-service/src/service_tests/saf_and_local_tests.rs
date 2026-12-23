@@ -420,13 +420,13 @@ async fn saf_chmod_still_refuses_granted_folders() {
     let open = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/tabs/open".into(), body: json!({"session": {"protocol": "local", "local_dir": SAF_GRANTED_DIR, "other_local_dir": tmp.join("right")}}) }).await;
     assert_eq!(open.status, 200, "{}", open.payload);
     let id = open.payload["tab"]["id"].as_u64().unwrap();
-    let chmod = svc.dispatch(ApiEnvelope { method: "POST".into(), path: "/api/local/chmod".into(), body: json!({"tab": id, "name": "note.txt", "permissions": "644"}) });
+    let chmod = svc.dispatch(ApiEnvelope { method: "POST".into(), path: "/api/local/chmod".into(), body: json!({"tab": id, "names": ["note.txt"], "permissions": "644"}) });
     assert_eq!(chmod.status, 400, "{}", chmod.payload);
     assert!(chmod.payload["error"].as_str().unwrap_or("").contains("POSIX permissions do not exist"), "{}", chmod.payload);
     let open_other = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/tabs/open".into(), body: json!({"session": {"protocol": "local", "local_dir": tmp.join("left"), "other_local_dir": SAF_GRANTED_DIR}}) }).await;
     assert_eq!(open_other.status, 200, "{}", open_other.payload);
     let other_id = open_other.payload["tab"]["id"].as_u64().unwrap();
-    let chmod_other = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/remote/chmod".into(), body: json!({"tab": other_id, "name": "note.txt", "permissions": "644"}) }).await;
+    let chmod_other = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/remote/chmod".into(), body: json!({"tab": other_id, "names": ["note.txt"], "permissions": "644"}) }).await;
     assert_eq!(chmod_other.status, 400, "{}", chmod_other.payload);
     assert!(chmod_other.payload["error"].as_str().unwrap_or("").contains("POSIX permissions do not exist"), "{}", chmod_other.payload);
     let _ = std::fs::remove_dir_all(tmp);
@@ -1163,7 +1163,7 @@ async fn local_and_dual_local_checksum_multi_chmod_properties_and_copy() {
         sshboss_crypto::digests::sha256_hex(b"echo 1\n")
     );
 
-    // 3. Multi-item chmod (`names` array) works on both `/api/local/chmod` and dual-local `/api/remote/rights`.
+    // 3. Multi-item chmod (`names` array) works on both `/api/local/chmod` and dual-local `/api/remote/chmod`.
     let l_chmod = svc.dispatch(ApiEnvelope {
         method: "POST".into(),
         path: "/api/local/chmod".into(),
@@ -1172,7 +1172,7 @@ async fn local_and_dual_local_checksum_multi_chmod_properties_and_copy() {
     assert_eq!(l_chmod.status, 200, "{}", l_chmod.payload);
     let r_chmod = svc.dispatch_async(ApiEnvelope {
         method: "POST".into(),
-        path: "/api/remote/rights".into(),
+        path: "/api/remote/chmod".into(),
         body: json!({"tab": tab_id, "names": ["r1.sh", "r2.sh"], "permissions": "750"}),
     }).await;
     assert_eq!(r_chmod.status, 200, "{}", r_chmod.payload);

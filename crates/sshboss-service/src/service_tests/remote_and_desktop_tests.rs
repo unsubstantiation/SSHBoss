@@ -599,7 +599,7 @@ async fn unsupported_operations_never_report_success_or_write_files() {
     // connected tab each must still refuse instead of pretending.
     for path in [
         "/api/remote/chmod", "/api/remote/search", "/api/remote/checksum",
-        "/api/remote/copy", "/api/remote/link", "/api/remote/rename", "/api/remote/rights",
+        "/api/remote/copy", "/api/remote/link", "/api/remote/rename",
         "/api/remote/save", "/api/sync/preview", "/api/sync/run",
         "/api/session/terminal", "/api/shell/consume", "/api/command/exec",
     ] {
@@ -3360,7 +3360,7 @@ async fn recursive_chmod_dir_size_selective_sync_and_keepuptodate_options_work()
     let r_chmod = svc
         .dispatch_async(ApiEnvelope {
             method: "POST".into(),
-            path: "/api/remote/rights".into(),
+            path: "/api/remote/chmod".into(),
             body: json!({
                 "tab": tab_id,
                 "names": ["remote_tree"],

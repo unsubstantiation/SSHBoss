@@ -139,17 +139,22 @@ fn unique_local_target(target: &Path) -> PathBuf {
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "item".to_string());
+    first_free_name(&file_name, |name| parent.join(name), |candidate| {
+        matches!(local_destination_state(candidate), LocalDestinationState::Missing)
+    })
+}
+
+/// The first of `stem (1).ext`, `stem (2).ext`, ... that is proven free, or a
+/// random name when none of them is.
+fn first_free_name<T>(file_name: &str, join: impl Fn(&str) -> T, is_free: impl Fn(&T) -> bool) -> T {
     let (stem, ext) = match file_name.rfind('.') {
-        Some(idx) if idx > 0 => (&file_name[..idx], &file_name[idx..]),
-        _ => (file_name.as_str(), ""),
+        Some(idx) if idx > 0 => file_name.split_at(idx),
+        _ => (file_name, ""),
     };
-    for n in 1..10_000 {
-        let candidate = parent.join(format!("{stem} ({n}){ext}"));
-        if matches!(local_destination_state(&candidate), LocalDestinationState::Missing) {
-            return candidate;
-        }
-    }
-    parent.join(format!("{stem}-{}{ext}", unique_hex(4)))
+    (1..10_000)
+        .map(|n| join(&format!("{stem} ({n}){ext}")))
+        .find(is_free)
+        .unwrap_or_else(|| join(&format!("{stem}-{}{ext}", unique_hex(4))))
 }
 
 pub fn remove_path_any(path: &Path) -> Result<(), String> {
@@ -574,29 +579,20 @@ fn split_fs_parent(target: &str) -> (String, String) {
     (parent, leaf)
 }
 
-/// The `{stem} ({n}){ext}` search of `unique_local_target` over `LocalFs`,
-/// so a renamed copy lands on the same name whatever side it lands on.
+/// The search of `unique_local_target` over `LocalFs`, so a renamed copy lands
+/// on the same name whatever side it lands on.
 fn unique_fs_target(fs: &dyn LocalFs, target: &str) -> String {
     // Only a name whose absence was proven is offered here. A stat that could not
     // be made does not mean "free": on an OS path it keeps the search going, and
-    // the random name below stays the last resort it already was. A granted
-    // folder cannot prove absence at all - see `destination_state` - so it reads
-    // as free there, exactly as it did before this checked.
+    // the random name stays the last resort. A granted folder cannot prove
+    // absence at all - see `destination_state` - so it reads as free there.
     if matches!(destination_state(fs, target), DestinationState::Missing) {
         return target.to_string();
     }
     let (parent, file_name) = split_fs_parent(target);
-    let (stem, ext) = match file_name.rfind('.') {
-        Some(idx) if idx > 0 => (file_name[..idx].to_string(), file_name[idx..].to_string()),
-        _ => (file_name.clone(), String::new()),
-    };
-    for n in 1..10_000 {
-        let candidate = join_fs_child(&parent, &format!("{stem} ({n}){ext}"));
-        if matches!(destination_state(fs, &candidate), DestinationState::Missing) {
-            return candidate;
-        }
-    }
-    join_fs_child(&parent, &format!("{stem}-{}{ext}", unique_hex(4)))
+    first_free_name(&file_name, |name| join_fs_child(&parent, name), |candidate| {
+        matches!(destination_state(fs, candidate), DestinationState::Missing)
+    })
 }
 
 /// The `compute_local_size` walk over `LocalFs`: stats only, so the bridge

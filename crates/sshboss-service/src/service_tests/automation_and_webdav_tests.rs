@@ -437,7 +437,7 @@ async fn exercise_remote_delete(svc: &CommanderService, id: u64) {
     assert!(session.stat("/delete-file.txt").await.unwrap().is_none());
     // A directory is emptied before it is removed, and its children go too.
     let tree = svc.dispatch_async(request(json!({
-        "tab": id, "names": [{"name": "delete-tree", "is_dir": true}]
+        "tab": id, "names": ["delete-tree"]
     }))).await;
     assert_eq!(tree.status, 200, "{}", tree.payload);
     assert_eq!(tree.payload["deleted"], json!(["delete-tree"]));

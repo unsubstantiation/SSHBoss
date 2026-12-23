@@ -25,21 +25,21 @@ impl CommanderService {
         let req = parse_api_request::<LocalMkdirRequest>(body);
         let base = self.active_local_dir(req.tab);
         let target = match resolve_contained(&base, &req.name) {
-            Ok(p) => p, Err(e) => return ApiReply{ status: 400, payload: json!({"success": false, "error": e})},
+            Ok(p) => p, Err(e) => return api_error(400, e),
         };
         // `LocalFs`, not `std::fs`: a granted Android folder has no pathname,
         // and the pane must be able to create a directory there too.
         match self.local_fs.mkdir_all(&target) {
-            Ok(_) => ApiReply{ status: 200, payload: json!({"success": true})},
-            Err(e) => ApiReply{ status: 400, payload: json!({"success": false, "error": e.to_string()})},
+            Ok(_) => api_success(),
+            Err(e) => api_error(400, e.to_string()),
         }
     }
     pub(crate) fn handle_local_link(&self, body: Value) -> ApiReply {
         let req = parse_api_request::<LocalLinkRequest>(body);
         let base = self.active_local_dir(req.tab);
         match create_local_link(&base, &req.target, &req.name) {
-            Ok(_) => ApiReply{ status: 200, payload: json!({"success": true})},
-            Err(e) => ApiReply{ status: 400, payload: json!({"success": false, "error": e})},
+            Ok(_) => api_success(),
+            Err(e) => api_error(400, e),
         }
     }
     /// Deletes a batch of local entries under `base`, reporting by name.
@@ -88,11 +88,8 @@ impl CommanderService {
         ApiReply{ status: 200, payload: json!({"success": true, "deleted": deleted, "failed": failed}) }
     }
     pub(crate) fn handle_local_delete(&self, body: Value) -> ApiReply {
-        let req = parse_api_request::<LocalDeleteRequest>(body);
-        let base = self.active_local_dir(req.tab);
-        let names = req.selected_names();
-        if names.is_empty() { return ApiReply{ status: 400, payload: json!({"success": false, "error": "Select an item first."})}; }
-        self.delete_local_batch(&base, names)
+        let names = match selected_names(&body) { Ok(names) => names, Err(refusal) => return refusal };
+        self.delete_local_batch(&self.active_local_dir(tabs::parse_tab_id_value(body.get("tab"))), names)
     }
     pub(crate) fn handle_local_rename(&self, body: Value) -> ApiReply {
         let req = parse_api_request::<LocalRenameRequest>(body);
@@ -110,7 +107,7 @@ impl CommanderService {
             return self.rename_granted_document(base, old, new, &src, &dst, overwrite);
         }
         match Self::rename_local_path(Path::new(&src), Path::new(&dst), overwrite) {
-            Ok(()) => ApiReply{ status: 200, payload: json!({"success": true})},
+            Ok(()) => api_success(),
             // `conflict` is the answer the page asks about; the message is for
             // the person who cancelled the prompt instead.
             Err(e) => ApiReply{ status: 400, payload: json!({
@@ -125,7 +122,7 @@ impl CommanderService {
     // under a fresh name until the source rename succeeds, and report any
     // uncertain outcome with the recovery name rather than deleting it first.
     fn rename_granted_document(&self, base: &str, old: &str, new: &str, src: &str, dst: &str, overwrite: bool) -> ApiReply {
-        if src == dst { return ApiReply { status: 200, payload: json!({"success": true}) }; }
+        if src == dst { return api_success(); }
         let entries = match self.local_fs.list_dir(base) {
             Ok(entries) => entries,
             Err(error) => return api_error(400, format!("Cannot inspect the granted folder: {error}")),
@@ -137,7 +134,7 @@ impl CommanderService {
         }
         if destinations.is_empty() {
             return match self.local_fs.rename(src, new) {
-                Ok(()) => ApiReply { status: 200, payload: json!({"success": true}) },
+                Ok(()) => api_success(),
                 Err(error) => api_error(400, format!("Rename could not be confirmed; inspect the granted folder: {error}")),
             };
         }
@@ -188,7 +185,7 @@ impl CommanderService {
         if let Err(error) = removed {
             return api_error(400, format!("Rename completed, but the previous entry remains at '{parked_name}': {error}"));
         }
-        ApiReply { status: 200, payload: json!({"success": true}) }
+        api_success()
     }
 
     /// The message for a refused rename, with the conflict marker removed.
@@ -299,126 +296,73 @@ impl CommanderService {
     }
 
     pub(crate) fn chmod_in_local_dir(&self, base: &str, body: &Value) -> ApiReply {
-        let perm = body.get("permissions").and_then(Value::as_str).unwrap_or("");
-        let recursive = body.get("recursive").and_then(Value::as_bool).unwrap_or(false);
-        self.apply_local_chmod_in_dir(base, remote_names(body), perm, recursive)
-    }
-
-    pub(crate) fn apply_local_chmod_in_dir(
-        &self,
-        base: &str,
-        names: Vec<String>,
-        perm: &str,
-        recursive: bool,
-    ) -> ApiReply {
-        const MAX_CHMOD_DEPTH: usize = 64;
-        const MAX_CHMOD_ITEMS: usize = 10_000;
-        if names.is_empty() {
-            return ApiReply {
-                status: 400,
-                payload: json!({"success": false, "error": "Select an item first."}),
-            };
-        }
-        if names.len() > 1000 {
-            return api_error(400, "Too many files selected");
-        }
-        if let Err(error) = sshboss_engine::filemask::parse_permissions_expr(perm, 0o644, false) {
+        let names = match selected_names(body) { Ok(names) => names, Err(refusal) => return refusal };
+        let mode = text_field(body, "permissions").trim();
+        if let Err(error) = sshboss_engine::filemask::parse_permissions_expr(mode, 0o644, false) {
             return api_error(400, error);
         }
-        let mut changed = 0usize;
+        let mut targets = Vec::with_capacity(names.len());
         for name in names {
-            let target = match resolve_contained(base, &name) {
-                Ok(p) => p,
-                Err(e) => return api_error(400, e),
-            };
-            if is_saf_path(&target) {
-                // `set_permissions_mode` is the bridge's own refusal: permissions
-                // do not exist on a granted folder, so it answers before reading
-                // the mode and the 0 marks the argument unused. Routing chmod
-                // through it keeps the message in one place instead of restating
-                // it here, and a success would mean the bridge grew a permission
-                // model worth honouring.
-                match self.local_fs.set_permissions_mode(&target, 0) {
-                    Ok(()) => continue,
-                    Err(sshboss_platform::PlatformError::UnsupportedUri(message)) => {
-                        return api_error(400, message);
-                    }
-                    Err(error) => return api_error(400, error.to_string()),
-                }
+            match resolve_contained(base, &name) {
+                Ok(target) => targets.push((name, target)),
+                Err(error) => return api_error(400, error),
             }
-            let info = match gui_os::stat_extended(Path::new(&target)) {
-                Ok(s) => s,
-                Err(e) => return api_error(400, e.to_string()),
-            };
+        }
+        let recursive = flag_field(body, "recursive");
+        let mut changed = 0usize;
+        let mut failures = Vec::new();
+        for (name, target) in targets {
+            if let Err(error) = self.chmod_local_entry(&target, mode, recursive, &mut changed) {
+                failures.push(format!("{name}: {error}"));
+            }
+        }
+        permissions_reply(changed, &failures)
+    }
+
+    /// Applies `mode` to one entry, and to what it holds when `recursive`.
+    fn chmod_local_entry(
+        &self,
+        target: &str,
+        mode: &str,
+        recursive: bool,
+        changed: &mut usize,
+    ) -> Result<(), String> {
+        if is_saf_path(target) {
+            // `set_permissions_mode` is the bridge's own refusal: permissions
+            // do not exist on a granted folder, so it answers before reading
+            // the mode and the 0 marks the argument unused.
+            return self.local_fs.set_permissions_mode(target, 0).map_err(|error| match error {
+                sshboss_platform::PlatformError::UnsupportedUri(message) => message,
+                error => error.to_string(),
+            });
+        }
+        let mut stack: Vec<(PathBuf, usize)> = vec![(PathBuf::from(target), 0)];
+        while let Some((path, depth)) = stack.pop() {
+            if *changed >= MAX_CHMOD_ITEMS {
+                return Err(format!("recursive permission limit ({MAX_CHMOD_ITEMS} entries) reached"));
+            }
+            let info = gui_os::stat_extended(&path).map_err(|error| error.to_string())?;
             if info.is_symlink {
-                return api_error(
-                    400,
-                    format!("{name}: a symbolic link is changed through its target"),
-                );
+                if depth == 0 {
+                    return Err(SYMLINK_MODE_REFUSAL.to_string());
+                }
+                continue;
             }
-            let mut stack: Vec<(PathBuf, usize)> = vec![(PathBuf::from(&target), 0)];
-            while let Some((cur_path, depth)) = stack.pop() {
-                if changed >= MAX_CHMOD_ITEMS {
-                    return api_error(
-                        400,
-                        format!(
-                            "Recursive permission limit ({MAX_CHMOD_ITEMS} entries) reached."
-                        ),
-                    );
-                }
-                let cur_info = match gui_os::stat_extended(&cur_path) {
-                    Ok(s) => s,
-                    Err(e) => return api_error(400, e.to_string()),
-                };
-                if cur_info.is_symlink {
-                    continue;
-                }
-                let new_mode = match sshboss_engine::filemask::parse_permissions_expr(
-                    perm,
-                    cur_info.mode,
-                    cur_info.is_dir,
-                ) {
-                    Ok(m) => m,
-                    Err(e) => return api_error(400, e),
-                };
-                if let Err(e) =
-                    sshboss_platform::terminal::set_local_permissions(&cur_path, new_mode)
-                {
-                    return api_error(400, e.to_string());
-                }
-                changed += 1;
-                if recursive && cur_info.is_dir {
-                    if depth >= MAX_CHMOD_DEPTH {
-                        return api_error(
-                            400,
-                            format!("Directory nesting limit ({MAX_CHMOD_DEPTH}) exceeded."),
-                        );
-                    }
-                    let rd = match std::fs::read_dir(&cur_path) {
-                        Ok(rd) => rd,
-                        Err(e) => return api_error(400, e.to_string()),
-                    };
-                    for child_res in rd {
-                        let child = match child_res {
-                            Ok(c) => c,
-                            Err(e) => return api_error(400, e.to_string()),
-                        };
-                        let child_path = child.path();
-                        let Ok(meta) = std::fs::symlink_metadata(&child_path) else {
-                            continue;
-                        };
-                        if meta.file_type().is_symlink() {
-                            continue;
-                        }
-                        stack.push((child_path, depth + 1));
-                    }
-                }
+            let new_mode = sshboss_engine::filemask::parse_permissions_expr(mode, info.mode, info.is_dir)?;
+            sshboss_platform::terminal::set_local_permissions(&path, new_mode)
+                .map_err(|error| error.to_string())?;
+            *changed += 1;
+            if !recursive || !info.is_dir {
+                continue;
+            }
+            if depth >= MAX_CHMOD_DEPTH {
+                return Err(format!("directory nesting limit ({MAX_CHMOD_DEPTH}) exceeded"));
+            }
+            for child in std::fs::read_dir(&path).map_err(|error| error.to_string())? {
+                stack.push((child.map_err(|error| error.to_string())?.path(), depth + 1));
             }
         }
-        ApiReply {
-            status: 200,
-            payload: json!({"success": true, "changed": changed}),
-        }
+        Ok(())
     }
 
     pub(crate) fn handle_local_touch(&self, body: Value) -> ApiReply {
@@ -430,26 +374,8 @@ impl CommanderService {
             Ok(ts) => ts,
             Err(error) => return api_error(400, error),
         };
-        let recursive = body.get("recursive").and_then(Value::as_bool).unwrap_or(false);
-        self.apply_local_touch_in_dir(base, remote_names(body), mtime, recursive)
-    }
-
-    pub(crate) fn apply_local_touch_in_dir(
-        &self,
-        base: &str,
-        names: Vec<String>,
-        mtime: i64,
-        recursive: bool,
-    ) -> ApiReply {
-        if names.is_empty() {
-            return ApiReply {
-                status: 400,
-                payload: json!({"success": false, "error": "Select an item first."}),
-            };
-        }
-        if names.len() > 1000 {
-            return api_error(400, "Too many files selected");
-        }
+        let recursive = flag_field(body, "recursive");
+        let names = match selected_names(body) { Ok(names) => names, Err(refusal) => return refusal };
         let mut postorder_targets: Vec<PathBuf> = Vec::new();
         for name in names {
             let target = match resolve_contained(base, &name) {
@@ -564,105 +490,58 @@ impl CommanderService {
     }
 
     pub(crate) fn local_properties_for_base(&self, base: &str, body: &Value) -> ApiReply {
-        let names: Vec<String> = body
-            .get("names")
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(|e| {
-                        e.get("name")
-                            .and_then(Value::as_str)
-                            .or(e.as_str())
-                            .map(str::to_string)
-                    })
-                    .collect()
-            })
-            .unwrap_or_else(|| {
-                body.get("name")
-                    .and_then(Value::as_str)
-                    .map(|s| vec![s.to_string()])
-                    .unwrap_or_default()
-            });
-        if names.is_empty() || names.len() > 1000 {
-            return api_error(400, "Select at least one item.");
-        }
-        let calculate_size = body
-            .get("calculate_size")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let names = match selected_names(body) { Ok(names) => names, Err(refusal) => return refusal };
+        let calculate_size = flag_field(body, "calculate_size");
         let mut rows = Vec::new();
         for n in names {
             let p = match resolve_contained(base, &n) {
                 Ok(path) => path,
                 Err(error) => return api_error(400, error),
             };
-            if is_saf_path(&p) {
-                match self.local_fs.stat(&p) {
-                    Ok(entry) => {
-                        let mut row = json!({
-                            "name": n,
-                            "path": p,
-                            "size": entry.size,
-                            "is_dir": entry.is_dir,
-                            "is_symlink": entry.is_symlink,
-                            "broken_link": entry.broken_link,
-                            "link_target": "",
-                            "permissions": entry.permissions,
-                            "mode": sshboss_engine::filemask::mode_from_permissions_str(&entry.permissions),
-                            "mtime": entry.mtime,
-                            "owner": entry.owner.clone().unwrap_or_default(),
-                            "group": entry.group.clone().unwrap_or_default(),
-                        });
-                        if calculate_size && entry.is_dir && !entry.is_symlink {
-                            let (total_size, file_count, dir_count, truncated) =
-                                self.scan_local_dir_size(&p);
-                            row["total_size"] = json!(total_size);
-                            row["file_count"] = json!(file_count);
-                            row["dir_count"] = json!(dir_count);
-                            row["truncated"] = json!(truncated);
-                        }
-                        rows.push(row);
+            let row = if is_saf_path(&p) {
+                self.local_fs.stat(&p).map(|entry| json!({
+                    "name": n,
+                    "path": p,
+                    "size": entry.size,
+                    "is_dir": entry.is_dir,
+                    "is_symlink": entry.is_symlink,
+                    "broken_link": entry.broken_link,
+                    "link_target": "",
+                    "permissions": entry.permissions,
+                    "mode": sshboss_engine::filemask::mode_from_permissions_str(&entry.permissions),
+                    "mtime": entry.mtime,
+                    "owner": entry.owner.unwrap_or_default(),
+                    "group": entry.group.unwrap_or_default(),
+                }))
+            } else {
+                gui_os::stat_extended(Path::new(&p)).map(|info| json!({
+                    "name": n,
+                    "path": p,
+                    "size": info.size,
+                    "is_dir": info.is_dir,
+                    "is_symlink": info.is_symlink,
+                    "broken_link": info.broken_link,
+                    "link_target": info.link_target,
+                    "permissions": info.permissions,
+                    "mode": info.mode,
+                    "mtime": info.mtime_secs,
+                    "owner": info.owner,
+                    "group": info.group,
+                }))
+            };
+            rows.push(match row {
+                Ok(mut row) => {
+                    if calculate_size && flag_field(&row, "is_dir") && !flag_field(&row, "is_symlink") {
+                        add_tree_size(&mut row, self.scan_local_dir_size(&p));
                     }
-                    Err(error) => rows.push(json!({"name": n, "error": error.to_string()})),
+                    row
                 }
-                continue;
-            }
-            match gui_os::stat_extended(Path::new(&p)) {
-                Ok(s) => {
-                    let mut row = json!({
-                        "name": n,
-                        "path": p,
-                        "size": s.size,
-                        "is_dir": s.is_dir,
-                        "is_symlink": s.is_symlink,
-                        "broken_link": s.broken_link,
-                        "link_target": s.link_target,
-                        "permissions": s.permissions,
-                        "mode": s.mode,
-                        "mtime": s.mtime_secs,
-                        "owner": s.owner,
-                        "group": s.group,
-                    });
-                    if calculate_size && s.is_dir && !s.is_symlink {
-                        let (total_size, file_count, dir_count, truncated) =
-                            self.scan_local_dir_size(&p);
-                        row["total_size"] = json!(total_size);
-                        row["file_count"] = json!(file_count);
-                        row["dir_count"] = json!(dir_count);
-                        row["truncated"] = json!(truncated);
-                    }
-                    rows.push(row);
-                }
-                Err(e) => rows.push(json!({"name": n, "error": e.to_string()})),
-            }
+                Err(error) => json!({"name": n, "error": error.to_string()}),
+            });
         }
         ApiReply {
             status: 200,
-            payload: json!({
-                "success": true,
-                "properties": rows,
-                "name": rows.first().and_then(|v| v.get("name")).cloned().unwrap_or(json!("")),
-            }),
+            payload: json!({"success": true, "properties": rows}),
         }
     }
 
@@ -790,13 +669,7 @@ impl CommanderService {
                 UNSUPPORTED_CHECKSUM_ALGORITHM,
             );
         };
-        let names = remote_names(body);
-        if names.is_empty() {
-            return api_error(400, "Select at least one file");
-        }
-        if names.len() > 1000 {
-            return api_error(400, "Too many files selected");
-        }
+        let names = match selected_names(body) { Ok(names) => names, Err(refusal) => return refusal };
         let mut results = Vec::new();
         for name in names {
             let leaf = match ops::validate_leaf_name(&name) {
@@ -827,10 +700,7 @@ impl CommanderService {
     }
 
     pub(crate) fn handle_checksum_verify(&self, body: Value) -> ApiReply {
-        let raw_input = body
-            .get("expected")
-            .and_then(Value::as_str)
-            .unwrap_or("");
+        let raw_input = text_field(&body, "expected");
         let results = body
             .get("results")
             .and_then(Value::as_array)
@@ -847,10 +717,7 @@ impl CommanderService {
             .get("criteria")
             .and_then(Value::as_str)
             .unwrap_or("time_or_size");
-        let include_dirs = body
-            .get("include_dirs")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let include_dirs = flag_field(&body, "include_dirs");
         let local = body
             .get("local_entries")
             .and_then(Value::as_array)
@@ -868,10 +735,7 @@ impl CommanderService {
     }
 
     pub(crate) fn handle_prepare_key_install(&self, body: Value) -> ApiReply {
-        let reference = body
-            .get("reference")
-            .and_then(Value::as_str)
-            .unwrap_or("")
+        let reference = text_field(&body, "reference")
             .trim();
         if reference.is_empty() {
             return api_error(400, "A vault key reference is required.");
@@ -920,12 +784,12 @@ impl CommanderService {
             Ok(m) => m.with_extra_criteria(&extra_bounds),
             Err(e) => return api_error(400, e),
         };
-        let contents = body.get("search_contents").and_then(Value::as_bool).unwrap_or(false);
-        let query = body.get("content_query").and_then(Value::as_str).unwrap_or("").to_string();
+        let contents = flag_field(body, "search_contents");
+        let query = text_field(body, "content_query").to_string();
         if contents && query.is_empty() {
             return api_error(400, "Enter text to search for.");
         }
-        let case_sensitive = body.get("case_sensitive").and_then(Value::as_bool).unwrap_or(false);
+        let case_sensitive = flag_field(body, "case_sensitive");
         let encoding = body
             .get("encoding")
             .and_then(Value::as_str)
@@ -972,18 +836,18 @@ impl CommanderService {
         self.run_local_or_saf_search(&raw_root, &body)
     }
     pub(crate) fn handle_local_save(&self, body: Value) -> ApiReply {
-        let path = body.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let path = text_field(&body, "path").to_string();
         let tab_id = tabs::parse_tab_id_value(body.get("tab"));
         let base = tab_id.and_then(|id| self.state.lock().expect("m").tabs.get(&id).map(|t| t.local_dir.clone()));
         let resolved = if let Some(b) = base {
             match resolve_editor_local_path(&b, &path) {
                 Ok(p) => p,
-                Err(e) => return ApiReply{ status: 400, payload: json!({"success": false, "error": e})},
+                Err(e) => return api_error(400, e),
             }
         } else if is_saf_path(&path) {
             match sshboss_platform::parse_saf_document_uri(&path) {
                 Ok(parsed) if !parsed.documents.is_empty() => path.clone(),
-                _ => return ApiReply{ status: 400, payload: json!({"success": false, "error": "Invalid SAF document URI."})},
+                _ => return api_error(400, "Invalid SAF document URI."),
             }
         } else if Path::new(&path).is_absolute() {
             if path.chars().any(char::is_control)
@@ -991,16 +855,16 @@ impl CommanderService {
                     .components()
                     .any(|c| matches!(c, std::path::Component::ParentDir))
             {
-                return ApiReply{ status: 400, payload: json!({"success": false, "error": "Invalid file path."})};
+                return api_error(400, "Invalid file path.");
             }
             path.clone()
         } else {
             match resolve_contained(&self.active_local_dir(None), &path) {
                 Ok(p) => p,
-                Err(e) => return ApiReply{ status: 400, payload: json!({"success": false, "error": e})},
+                Err(e) => return api_error(400, e),
             }
         };
-        let content = body.get("content").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let content = text_field(&body, "content").to_string();
         let encoding_opt = body.get("encoding").and_then(Value::as_str);
         let eol_opt = body.get("eol").and_then(Value::as_str);
         let include_bom = body.get("bom").and_then(Value::as_bool);
@@ -1011,30 +875,27 @@ impl CommanderService {
                     .map(|n| n as i128)
                     .or_else(|| v.as_str().and_then(|s| s.parse::<i128>().ok()))
             });
-        let create_only = body.get("create_only").and_then(Value::as_bool).unwrap_or(false);
+        let create_only = flag_field(&body, "create_only");
         // A granted document writes through the bridge; a plain path keeps
         // the direct writer and its permission-bit recovery.
-        if is_saf_path(&resolved) {
-            if create_only && self.local_fs.stat(&resolved).is_ok() {
-                return ApiReply {
-                    status: 409,
-                    payload: json!({"success": false, "exists": true, "error": "A file with that name already exists."}),
-                };
-            }
-            return match ops::write_local_text_file_via_fs_encoded(self.local_fs.as_ref(), &resolved, &content, mtime_ns, encoding_opt, eol_opt, include_bom) {
-                Ok(info) => ApiReply{ status: 200, payload: json!({"success": true, "info": info})},
-                Err(error) => ApiReply{ status: 400, payload: json!({"success": false, "error": error})},
-            };
-        }
-        if create_only && std::fs::symlink_metadata(&resolved).is_ok() {
+        let saf = is_saf_path(&resolved);
+        let occupied = || {
+            if saf { self.local_fs.stat(&resolved).is_ok() } else { std::fs::symlink_metadata(&resolved).is_ok() }
+        };
+        if create_only && occupied() {
             return ApiReply {
                 status: 409,
                 payload: json!({"success": false, "exists": true, "error": "A file with that name already exists."}),
             };
         }
-        match ops::write_local_text_file_encoded(Path::new(&resolved), &content, mtime_ns, encoding_opt, eol_opt, include_bom) {
+        let written = if saf {
+            ops::write_local_text_file_via_fs_encoded(self.local_fs.as_ref(), &resolved, &content, mtime_ns, encoding_opt, eol_opt, include_bom)
+        } else {
+            ops::write_local_text_file_encoded(Path::new(&resolved), &content, mtime_ns, encoding_opt, eol_opt, include_bom)
+        };
+        match written {
             Ok(info) => ApiReply{ status: 200, payload: json!({"success": true, "info": info})},
-            Err(e) => ApiReply{ status: 400, payload: json!({"success": false, "error": e})},
+            Err(e) => api_error(400, e),
         }
     }
 
@@ -1124,7 +985,7 @@ impl CommanderService {
 
     pub(crate) fn handle_presets_save(&self, body: Value) -> ApiReply {
         let _guard = self.session_key_lock.lock().expect("session key lock");
-        let name = body.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let name = text_field(&body, "name").trim().to_string();
         if name.is_empty() {
             return api_error(400, "A preset name is required.");
         }
@@ -1195,7 +1056,7 @@ impl CommanderService {
 
     pub(crate) fn handle_presets_delete(&self, body: Value) -> ApiReply {
         let _guard = self.session_key_lock.lock().expect("session key lock");
-        let name = body.get("name").and_then(Value::as_str).unwrap_or("").trim();
+        let name = text_field(&body, "name").trim();
         if name.is_empty() {
             return api_error(400, "A preset name is required.");
         }
@@ -1210,7 +1071,7 @@ impl CommanderService {
         if let Err(error) = store.save(&cfg, self.secret_vault.as_ref()) {
             return api_error(500, error);
         }
-        ApiReply { status: 200, payload: json!({"success": true}) }
+        api_success()
     }
 
     pub(crate) fn handle_xml_logs_get(&self) -> ApiReply {
@@ -1283,9 +1144,9 @@ impl CommanderService {
         };
         let _guard = self.xml_log_lock.lock().expect("xml log lock");
         match std::fs::remove_file(&target) {
-            Ok(()) => ApiReply { status: 200, payload: json!({"success": true}) },
+            Ok(()) => api_success(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                ApiReply { status: 200, payload: json!({"success": true}) }
+                api_success()
             }
             Err(e) => api_error(500, format!("Cannot clear XML log '{}': {e}", target.display())),
         }
@@ -1315,7 +1176,7 @@ impl CommanderService {
         if let Ok(mut st) = self.share_export_status.lock() {
             st.cancelled = true;
         }
-        ApiReply { status: 200, payload: json!({"success": true}) }
+        api_success()
     }
 
     pub(crate) fn spawn_safe_gui_external_editor(file_path: &Path) -> Result<String, String> {
@@ -1330,7 +1191,7 @@ impl CommanderService {
             );
         }
         let side = body.get("side").and_then(Value::as_str).unwrap_or("remote");
-        let raw_path = body.get("path").and_then(Value::as_str).unwrap_or("");
+        let raw_path = text_field(&body, "path");
         if raw_path.is_empty() {
             return api_error(400, "No file path specified.");
         }
@@ -1630,7 +1491,7 @@ impl CommanderService {
     }
 
     pub(crate) async fn sync_external_editor_async(&self, body: Value) -> ApiReply {
-        let edit_id = body.get("id").and_then(Value::as_str).unwrap_or("");
+        let edit_id = text_field(&body, "id");
         if edit_id.is_empty() {
             return api_error(400, "Missing external edit id.");
         }
@@ -1667,8 +1528,8 @@ impl CommanderService {
     }
 
     pub(crate) async fn close_external_editor_async(&self, body: Value) -> ApiReply {
-        let edit_id = body.get("id").and_then(Value::as_str).unwrap_or("");
-        let force = body.get("force").and_then(Value::as_bool).unwrap_or(false);
+        let edit_id = text_field(&body, "id");
+        let force = flag_field(&body, "force");
         let entry = self.state.lock().expect("m").external_edits.get(edit_id).cloned();
         let Some(entry) = entry else {
             return self.remove_external_editor(body);
@@ -1696,7 +1557,7 @@ impl CommanderService {
 
     // Caller has serialized against any upload for this session.
     fn remove_external_editor(&self, body: Value) -> ApiReply {
-        let edit_id = body.get("id").and_then(Value::as_str).unwrap_or("");
+        let edit_id = text_field(&body, "id");
         let removed = self.state.lock().expect("m").external_edits.remove(edit_id);
         if let Some(entry) = removed {
             entry
@@ -1706,7 +1567,7 @@ impl CommanderService {
                 let _ = std::fs::remove_dir_all(dir);
             }
         }
-        ApiReply { status: 200, payload: json!({"success": true}) }
+        api_success()
     }
     pub(crate) fn cleanup_locations(&self, cfg: &Path) -> Result<Vec<Value>, String> {
         let mut locations = Vec::new();
@@ -1739,7 +1600,7 @@ impl CommanderService {
     }
     pub(crate) fn handle_cleanup_post(&self, body: Value) -> ApiReply {
         if body.get("confirm").and_then(|v| v.as_bool()) != Some(true) {
-            return ApiReply{ status: 400, payload: json!({"success": false, "error": "Removing stored data has to be confirmed."})};
+            return api_error(400, "Removing stored data has to be confirmed.");
         }
         let Some(raw_ids) = body.get("ids").and_then(Value::as_array) else { return api_error(400, "Select at least one item to remove."); };
         let Some(ids) = raw_ids.iter().map(|value| value.as_str().map(str::to_string)).collect::<Option<Vec<_>>>() else { return api_error(400, "Invalid cleanup selection."); };
@@ -1796,7 +1657,7 @@ impl CommanderService {
                 Ok(locs) => ApiReply{ status: 200, payload: json!({"success": true, "removed": removed, "locations": locs})},
                 Err(error) => api_error(500, format!("Cleanup completed but its updated catalog could not be read: {error}")),
             },
-            Err(e) => ApiReply{ status: 400, payload: json!({"success": false, "error": e})},
+            Err(e) => api_error(400, e),
         }
     }
     pub(crate) fn handle_shell_pending(&self) -> ApiReply {
@@ -1805,11 +1666,11 @@ impl CommanderService {
         ApiReply{ status: 200, payload: json!({"success": true, "pending": pending})}
     }
     pub(crate) fn handle_shell_dismiss(&self, body: Value) -> ApiReply {
-        let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let id = text_field(&body, "id").to_string();
         let cfg = self.state.lock().expect("m").config_root.clone();
         match ops::dismiss_shell_manifest(&cfg, &id) {
-            Ok(_) => ApiReply{ status: 200, payload: json!({"success": true})},
-            Err(e) => ApiReply{ status: 400, payload: json!({"success": false, "error": e})},
+            Ok(_) => api_success(),
+            Err(e) => api_error(400, e),
         }
     }
     /// Every path a drop carried, in the order the shell produced it.
@@ -1989,7 +1850,7 @@ impl CommanderService {
             Ok(path) => path.to_string_lossy().into_owned(),
             Err(error) => return api_error(400, error),
         };
-        if is_saf_path(&destination_dir) && !body.get("accept_saf_publication_risk").and_then(Value::as_bool).unwrap_or(false) {
+        if is_saf_path(&destination_dir) && !flag_field(&body, "accept_saf_publication_risk") {
             return ApiReply { status: 409, payload: json!({"success": false, "error": "Granted-folder publication requires confirmation of overwrite and partial-file risks", "saf_publication_risk": true}) };
         }
         if !paths.is_empty() && is_saf_path(&destination_dir) {
@@ -2168,7 +2029,7 @@ impl CommanderService {
             Ok(base) => base,
             Err(reply) => return reply,
         };
-        if is_saf_path(&base) && !body.get("accept_saf_publication_risk").and_then(Value::as_bool).unwrap_or(false) {
+        if is_saf_path(&base) && !flag_field(&body, "accept_saf_publication_risk") {
             return ApiReply { status: 409, payload: json!({"success": false, "error": "Granted-folder publication requires confirmation of overwrite and partial-file risks", "saf_publication_risk": true}) };
         }
         let relative = body.get("relative_path").and_then(Value::as_str).map(str::to_string)
@@ -2374,7 +2235,7 @@ impl CommanderService {
                 }
             }
         }
-        let remote_dir = body.get("remote_dir").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let remote_dir = text_field(&body, "remote_dir").trim().to_string();
         if remote_dir.is_empty() || !remote_dir.starts_with('/') {
             return api_error(400, "A destination directory is required.");
         }
@@ -2792,11 +2653,11 @@ impl CommanderService {
                 };
             }
         }
-        ApiReply{ status: 400, payload: json!({"success": false, "error": "No such tab"})}
+        api_error(400, "No such tab")
     }
 
     pub(crate) fn handle_session_url_post(&self, body: Value) -> ApiReply {
-        let raw_url = body.get("url").and_then(Value::as_str).unwrap_or("").trim();
+        let raw_url = text_field(&body, "url").trim();
         if raw_url.is_empty() {
             return api_error(400, "Enter a session URL.");
         }
@@ -2815,9 +2676,9 @@ impl CommanderService {
         let tab_id = query.get("tab").and_then(|s| parse_tab_id_str(Some(s)));
         let g = self.state.lock().expect("m");
         let tab = match tab_id.and_then(|id| g.tabs.get(&id).cloned()) {
-            Some(t) => t, None => return ApiReply{ status: 400, payload: json!({"success": false, "error": "Not connected"})},
+            Some(t) => t, None => return api_error(400, "Not connected"),
         };
-        if tab.is_local { return ApiReply{ status: 400, payload: json!({"success": false, "error": "A remote-to-remote copy starts in a connected remote tab."})}; }
+        if tab.is_local { return api_error(400, "A remote-to-remote copy starts in a connected remote tab."); }
         let tab_host_label = |t: &TabRuntime| -> String {
             if let Some(spec) = t.spec.as_ref() {
                 if !spec.session.host.is_empty() {
@@ -2844,17 +2705,13 @@ impl CommanderService {
     // The right pane of a local-to-local tab uses the remote routes. Those routes
     // look the tab up and hand it over here when it has no server.
     pub(crate) fn other_pane_mkdir(&self, tab: &TabRuntime, body: &Value) -> ApiReply {
-        let name = body.get("name").and_then(Value::as_str).unwrap_or("");
+        let name = text_field(body, "name");
         if name.is_empty() { return api_error(400, "A name is required"); }
         let target = match resolve_contained(&tab.other_local_dir, name) { Ok(path) => path, Err(error) => return api_error(400, error) };
         match self.local_fs.mkdir_all(&target) {
-            Ok(_) => ApiReply{ status: 200, payload: json!({"success": true})},
+            Ok(_) => api_success(),
             Err(error) => api_error(400, error.to_string()),
         }
-    }
-
-    pub(crate) fn other_pane_delete(&self, tab: &TabRuntime, body: Value) -> ApiReply {
-        self.delete_local_batch(&tab.other_local_dir, parse_api_request::<LocalDeleteRequest>(body).selected_names())
     }
 
     pub(crate) fn other_pane_rename(&self, tab: &TabRuntime, body: Value) -> ApiReply {
@@ -2868,7 +2725,7 @@ impl CommanderService {
     }
 
     pub(crate) fn copy_local_in_dir(&self, base_dir: &str, body: &Value) -> ApiReply {
-        let source_raw = body.get("source").and_then(Value::as_str).unwrap_or("");
+        let source_raw = text_field(body, "source");
         let source_leaf = match ops::validate_leaf_name(source_raw) {
             Ok(leaf) => leaf,
             Err(error) => return api_error(400, error),
@@ -2877,7 +2734,7 @@ impl CommanderService {
             Ok(path) => path,
             Err(error) => return api_error(400, error),
         };
-        let dest_raw = body.get("destination").and_then(Value::as_str).unwrap_or("").trim();
+        let dest_raw = text_field(body, "destination").trim();
         if dest_raw.is_empty() {
             return api_error(400, "A destination path or file name is required.");
         }
@@ -3004,15 +2861,15 @@ impl CommanderService {
             Err(error) => api_error(400, error.to_string()),
         }
     }
-    pub(crate) fn handle_queue_pause(&self) -> ApiReply { self.queue.pause(); ApiReply{ status:200, payload: json!({"success": true})}}
-    pub(crate) fn handle_queue_resume(&self) -> ApiReply { self.queue.resume(); ApiReply{ status:200, payload: json!({"success": true})}}
+    pub(crate) fn handle_queue_pause(&self) -> ApiReply { self.queue.pause(); api_success()}
+    pub(crate) fn handle_queue_resume(&self) -> ApiReply { self.queue.resume(); api_success()}
     pub(crate) fn handle_queue_cancel(&self, body: Value) -> ApiReply {
         let id = parse_api_request::<QueueTaskIdRequest>(body).task_id;
-        if self.queue.cancel(id) { ApiReply{ status:200, payload: json!({"success": true})} } else { api_error(400, "Task cannot be cancelled") }
+        if self.queue.cancel(id) { api_success() } else { api_error(400, "Task cannot be cancelled") }
     }
     pub(crate) fn handle_queue_clear(&self) -> ApiReply {
         let errors = self.queue.clear_finished();
-        if errors.is_empty() { ApiReply { status: 200, payload: json!({"success": true}) } }
+        if errors.is_empty() { api_success() }
         else { api_error(500, format!("Some finished transfers could not be cleared because staging cleanup failed. They remain in the queue: {}", errors.join("; "))) }
     }
     pub(crate) fn handle_queue_retry(&self, body: Value) -> ApiReply {
@@ -3030,16 +2887,16 @@ impl CommanderService {
                 payload: json!({"success": true, "retried": retried}),
             };
         }
-        if self.queue.retry(req.task_id) { ApiReply{ status:200, payload: json!({"success": true})} } else { api_error(400, "Task cannot be retried") }
+        if self.queue.retry(req.task_id) { api_success() } else { api_error(400, "Task cannot be retried") }
     }
     pub(crate) fn handle_queue_priority(&self, body: Value) -> ApiReply {
         let req = parse_api_request::<QueuePriorityRequest>(body);
-        if self.queue.prioritize(req.task_id, req.position.as_deref().unwrap_or("top")) { ApiReply{ status:200, payload: json!({"success": true})} } else { api_error(400, "Task cannot be prioritized") }
+        if self.queue.prioritize(req.task_id, req.position.as_deref().unwrap_or("top")) { api_success() } else { api_error(400, "Task cannot be prioritized") }
     }
     pub(crate) fn handle_custom_commands(&self, body: Value) -> ApiReply {
         let action = body.get("action").and_then(|v| v.as_str()).unwrap_or("list");
         if action == "inspect" {
-            let cmd = body.get("command").and_then(Value::as_str).unwrap_or("");
+            let cmd = text_field(&body, "command");
             return ApiReply {
                 status: 200,
                 payload: json!({
@@ -3065,30 +2922,30 @@ impl CommanderService {
             },
             "save" => {
                 let tmpl = ops::normalize_custom_command(&body);
-                if tmpl.is_none() { return ApiReply{ status:400, payload: json!({"success": false, "error": "A name and a one-line command are required."})}; }
+                if tmpl.is_none() { return api_error(400, "A name and a one-line command are required."); }
                 let tmpl = tmpl.unwrap();
                 let mut cmds = match sshboss_engine::custom_commands::load(&cfg, self.secret_vault.as_ref()) { Ok(value) => value, Err(error) => return api_error(500, error) };
                 cmds.retain(|c| c.get("name").and_then(|v| v.as_str()) != tmpl.get("name").and_then(|v| v.as_str()));
                 cmds.push(tmpl);
                 if let Err(e) = sshboss_engine::custom_commands::save(&cfg, self.secret_vault.as_ref(), &cmds) {
-                    return ApiReply{ status:500, payload: json!({"success": false, "error": e})};
+                    return api_error(500, e);
                 }
                 let enriched = commander_logic::enrich_custom_commands_list(cmds);
                 ApiReply{ status:200, payload: json!({"success": true, "commands": enriched})}
             },
             "delete" => {
-                let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let name = text_field(&body, "name");
                 let mut cmds = match sshboss_engine::custom_commands::load(&cfg, self.secret_vault.as_ref()) { Ok(value) => value, Err(error) => return api_error(500, error) };
                 let before = cmds.len();
                 cmds.retain(|c| c.get("name").and_then(|v| v.as_str()) != Some(name));
-                if cmds.len()==before { return ApiReply{ status:404, payload: json!({"success": false, "error": format!("There is no command '{name}'")})}; }
+                if cmds.len()==before { return api_error(404, format!("There is no command '{name}'")); }
                 if let Err(e) = sshboss_engine::custom_commands::save(&cfg, self.secret_vault.as_ref(), &cmds) {
-                    return ApiReply{ status:500, payload: json!({"success": false, "error": e})};
+                    return api_error(500, e);
                 }
                 let enriched = commander_logic::enrich_custom_commands_list(cmds);
                 ApiReply{ status:200, payload: json!({"success": true, "commands": enriched})}
             },
-            _ => ApiReply{ status:400, payload: json!({"success": false, "error": format!("Unknown action '{action}'")})},
+            _ => api_error(400, format!("Unknown action '{action}'")),
         }
     }
 

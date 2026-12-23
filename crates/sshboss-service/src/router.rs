@@ -142,9 +142,7 @@ impl CommanderService {
     fn before_dispatch(&self, req: &ApiEnvelope) -> Result<(), ApiReply> {
         if let Some(error) = self.config_dispatch_error(req) { return Err(error); }
         self.note_lost_connections();
-        self.report_unwiped_secret_material();
-        self.report_unapplied_attributes();
-        self.report_unrecorded_key_metadata();
+        self.report_refusals();
         Ok(())
     }
 
@@ -201,15 +199,11 @@ impl CommanderService {
             ("POST", "/api/sessions/delete") => self.handle_delete_session(req.body),
             ("GET", "/api/sessions/import") => self.handle_sessions_import_get(&query),
             ("POST", "/api/sessions/import") => self.handle_sessions_import_post(req.body),
-            ("POST", "/api/import/openssh") => self.handle_import_openssh(req.body),
-            ("POST", "/api/import/filezilla") => self.handle_import_filezilla(req.body),
             ("GET", "/api/bookmarks") => self.handle_get_bookmarks(&query),
-            ("POST", "/api/bookmarks") => self.handle_save_bookmarks(req.body),
             ("POST", "/api/bookmarks/save") => self.handle_bookmarks_save(req.body),
             ("POST", "/api/bookmarks/reorder") => self.handle_bookmarks_reorder(req.body),
             ("POST", "/api/bookmarks/delete") => self.handle_bookmarks_delete(req.body),
             ("GET", "/api/workspaces") => self.handle_get_workspaces(),
-            ("POST", "/api/workspaces") => self.handle_save_workspaces(req.body),
             ("POST", "/api/workspaces/save") => self.handle_workspaces_save(req.body),
             ("POST", "/api/workspaces/rename") => self.handle_workspaces_rename(req.body),
             ("POST", "/api/workspaces/delete") => self.handle_workspaces_delete(req.body),
@@ -265,7 +259,7 @@ impl CommanderService {
             ("POST", "/api/terminal/select") => self.terminal_select(req.body),
             ("GET", "/api/terminal/selection") => self.terminal_selected_text(&query),
             ("GET", "/api/terminal/text") => self.terminal_all_text(&query),
-            _ => ApiReply { status: 404, payload: json!({"error": format!("Unknown endpoint: {} {}", method, raw_path)})},
+            _ => api_error(404, format!("Unknown endpoint: {method} {raw_path}")),
         }
     }
 
@@ -328,7 +322,6 @@ impl CommanderService {
             // synchronous table, which only answers local and file-backed calls.
             ("POST", "/api/remote/chmod") => self.chmod_remote_async(req.body).await,
             ("POST", "/api/remote/copy") => self.copy_remote_async(req.body).await,
-            ("POST", "/api/remote/rights") => self.rights_remote_async(req.body).await,
             ("POST", "/api/remote/touch") => self.touch_remote_async(req.body).await,
             ("POST", "/api/transfer/keepuptodate") => self.keep_up_to_date_async(req.body).await,
             ("POST", "/api/session/copyid") => self.copy_id_async(req.body).await,

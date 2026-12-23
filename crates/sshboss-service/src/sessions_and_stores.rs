@@ -1,6 +1,44 @@
 //! User preferences, saved sessions, session importers, bookmarks, and workspaces.
 
 use super::*;
+use sshboss_engine::backup_comparison::BOOKMARK_SIDES;
+
+fn bookmark_side(side: &str) -> Result<&str, ApiReply> {
+    if BOOKMARK_SIDES.contains(&side) {
+        Ok(side)
+    } else {
+        Err(api_error(400, "side must be local, remote or both"))
+    }
+}
+
+fn bookmark_name(body: &Value) -> Result<String, ApiReply> {
+    let name = text_field(body, "name").trim();
+    if name.is_empty() || name.chars().any(char::is_control) {
+        return Err(api_error(400, "A valid bookmark name is required"));
+    }
+    Ok(name.to_string())
+}
+
+/// The refusal the page answers with a question about replacing the workspace.
+fn workspace_exists(name: &str) -> ApiReply {
+    ApiReply {
+        status: 409,
+        payload: json!({
+            "success": false,
+            "error": format!("A workspace named \"{name}\" already exists."),
+            "exists": true,
+        }),
+    }
+}
+
+/// Whether a request names a folder of saved sessions rather than one of them.
+fn folder_flag(body: &Value) -> Result<bool, ApiReply> {
+    match body.get("folder") {
+        None => Ok(false),
+        Some(Value::Bool(folder)) => Ok(*folder),
+        Some(_) => Err(api_error(400, "The folder flag must be a boolean.")),
+    }
+}
 
 impl CommanderService {
     pub(crate) fn handle_get_preferences(&self) -> ApiReply {
@@ -34,10 +72,7 @@ impl CommanderService {
             let mut parsed = match parsed {
                 Ok(p) => p,
                 Err(e) => {
-                    return ApiReply {
-                        status: 400,
-                        payload: json!({"success": false, "error": format!("Invalid preferences: {e}")}),
-                    }
+                    return api_error(400, format!("Invalid preferences: {e}"))
                 }
             };
             if has_custom_scripts_field {
@@ -46,10 +81,7 @@ impl CommanderService {
                 ) {
                     Ok(cleaned) => parsed.custom_install_scripts = cleaned,
                     Err(err) => {
-                        return ApiReply {
-                            status: 400,
-                            payload: json!({"success": false, "error": err}),
-                        }
+                        return api_error(400, err)
                     }
                 }
             } else {
@@ -72,24 +104,18 @@ impl CommanderService {
                 .map(|_| ()),
         ] {
             if let Err(error) = validation {
-                return ApiReply {
-                    status: 400,
-                    payload: json!({"success": false, "error": error}),
-                };
+                return api_error(400, error);
             }
         }
         let cfg = self.state.lock().expect("m").config_root.clone();
         let resolved_xml = match Self::resolve_xml_log_path(&cfg, &parsed) {
             Ok(path_opt) => path_opt,
             Err(err) => {
-                return ApiReply {
-                    status: 400,
-                    payload: json!({"success": false, "error": err}),
-                };
+                return api_error(400, err);
             }
         };
         if let Err(e) = PreferencesStore::save(&cfg, self.secret_vault.as_ref(), &parsed) {
-            return ApiReply{ status: 500, payload: json!({"success": false, "error": e})};
+            return api_error(500, e);
         }
         self.queue.set_xml_log_path(resolved_xml);
         { let mut g = self.state.lock().expect("m"); g.preferences = parsed.clone(); }
@@ -106,13 +132,13 @@ impl CommanderService {
                 let folders = collect_session_folders(&sites);
                 ApiReply{ status: 200, payload: json!({"success": true, "sessions": sites, "folders": folders})}
             },
-            Err(e) => ApiReply{ status: 500, payload: json!({"success": false, "error": e})},
+            Err(e) => api_error(500, e),
         }
     }
 
     pub(crate) fn handle_save_session(&self, body: Value) -> ApiReply {
         let _guard = self.session_key_lock.lock().expect("session key lock");
-        let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let name = text_field(&body, "name").trim().to_string();
         if name.is_empty() { return api_error(400, "A session name is required"); }
         let session_val = body.get("session").cloned().unwrap_or(Value::Null);
         // Read before protecting any new keys or changing the store. Never
@@ -124,7 +150,7 @@ impl CommanderService {
         };
         // Validate session data via tabs parser
         let spec_res = tabs::parse_gui_session_spec(&session_val, None, &cfg_root, self.secret_vault.as_ref());
-        if let Err(e) = spec_res { return ApiReply{ status: 400, payload: json!({"success": false, "error": e})}; }
+        if let Err(e) = spec_res { return api_error(400, e); }
         let (mut spec, _) = spec_res.unwrap();
         // The dialog sends explicit keep flags when the "Store ..." box is ticked
         // but the field was left empty on an existing session: keep the secret
@@ -266,13 +292,13 @@ impl CommanderService {
             }
         }
         self.add_log(&format!("Saved session {name}"), "success");
-        ApiReply{ status: 200, payload: json!({"success": true})}
+        api_success()
     }
 
     pub(crate) fn handle_copy_session(&self, body: Value) -> ApiReply {
         let _guard = self.session_key_lock.lock().expect("session key lock");
-        let source = body.get("source").and_then(Value::as_str).unwrap_or("").trim();
-        let name = body.get("name").and_then(Value::as_str).unwrap_or("").trim();
+        let source = text_field(&body, "source").trim();
+        let name = text_field(&body, "name").trim();
         if source.is_empty() || name.is_empty() { return api_error(400, "A source and a new session name are required."); }
         let cfg = self.config_root();
         let mut store = match SessionStore::load_from_dir(&cfg, self.secret_vault.as_ref()) {
@@ -284,7 +310,7 @@ impl CommanderService {
         copy.last_used = None;
         store.upsert(copy);
         if let Err(error) = store.save_to_dir(&cfg, self.secret_vault.as_ref()) { return api_error(500, error); }
-        ApiReply { status: 200, payload: json!({"success": true}) }
+        api_success()
     }
 
     pub(crate) fn validate_site_or_folder_path(raw: &str, label: &str) -> Result<String, String> {
@@ -311,19 +337,9 @@ impl CommanderService {
 
     pub(crate) fn handle_rename_session(&self, body: Value) -> ApiReply {
         let _guard = self.session_key_lock.lock().expect("session key lock");
-        let old_raw = body
-            .get("old_name")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let new_raw = body
-            .get("new_name")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let folder = match body.get("folder") {
-            None => false,
-            Some(Value::Bool(value)) => *value,
-            Some(_) => return api_error(400, "The folder flag must be a boolean."),
-        };
+        let old_raw = text_field(&body, "old_name");
+        let new_raw = text_field(&body, "new_name");
+        let folder = match folder_flag(&body) { Ok(folder) => folder, Err(refusal) => return refusal };
         let old_name = match Self::validate_site_or_folder_path(old_raw, "Current name") {
             Ok(v) => v,
             Err(error) => return api_error(400, error),
@@ -490,21 +506,17 @@ impl CommanderService {
 
     pub(crate) fn handle_delete_session(&self, body: Value) -> ApiReply {
         let _guard = self.session_key_lock.lock().expect("session key lock");
-        let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-        if name.is_empty() { return ApiReply{ status: 400, payload: json!({"success": false, "error": "A session name is required"})}; }
+        let name = text_field(&body, "name").trim().to_string();
+        if name.is_empty() { return api_error(400, "A session name is required"); }
         let cfg = self.state.lock().expect("m").config_root.clone();
         let mut store = match SessionStore::load_from_dir(&cfg, self.secret_vault.as_ref()) {
-            Ok(s) => s, Err(e) => return ApiReply{ status: 500, payload: json!({"success": false, "error": e})},
+            Ok(s) => s, Err(e) => return api_error(500, e),
         };
-        let folder = match body.get("folder") {
-            None => false,
-            Some(Value::Bool(value)) => *value,
-            Some(_) => return api_error(400, "The folder flag must be a boolean."),
-        };
+        let folder = match folder_flag(&body) { Ok(folder) => folder, Err(refusal) => return refusal };
         let removed = if folder { store.remove_folder(&name) } else { usize::from(store.remove(&name)) };
         if removed == 0 {
             let kind = if folder { "folder" } else { "session" };
-            return ApiReply{ status: 400, payload: json!({"success": false, "error": format!("No {kind} named '{name}'")})};
+            return api_error(400, format!("No {kind} named '{name}'"));
         }
         let intent_result = auto_reconnect::load(&cfg, self.secret_vault.as_ref()).and_then(|mut intentions| {
             intentions.retain(|site, _| !(site == &name || (folder && site.starts_with(&format!("{name}/")))));
@@ -512,7 +524,7 @@ impl CommanderService {
         });
         if let Err(error) = intent_result { return api_error(500, error); }
         if let Err(e) = store.save_to_dir(&cfg, self.secret_vault.as_ref()) {
-            return ApiReply{ status: 500, payload: json!({"success": false, "error": e})};
+            return api_error(500, e);
         }
         {
             let mut state = self.state.lock().expect("state mutex");
@@ -521,7 +533,7 @@ impl CommanderService {
             }).collect();
             for id in ids { state.pending_connections.remove(&id); state.pending_sites.remove(&id); state.auto_pending.remove(&id); }
         }
-        ApiReply{ status: 200, payload: json!({"success": true})}
+        api_success()
     }
 
     pub(crate) fn handle_sessions_import_get(&self, query: &BTreeMap<String,String>) -> ApiReply {
@@ -546,10 +558,10 @@ impl CommanderService {
 
     pub(crate) fn handle_sessions_import_post(&self, mut body: Value) -> ApiReply {
         let _guard = self.session_key_lock.lock().expect("session key lock");
-        let source = body.get("source").and_then(Value::as_str).unwrap_or("").to_string();
-        let raw_path = body.get("path").and_then(Value::as_str).unwrap_or("").to_string();
-        let file_name = body.get("file_name").and_then(Value::as_str).unwrap_or("").trim().to_string();
-        let scan_only = body.get("scan_only").and_then(Value::as_bool).unwrap_or(false);
+        let source = text_field(&body, "source").to_string();
+        let raw_path = text_field(&body, "path").to_string();
+        let file_name = text_field(&body, "file_name").trim().to_string();
+        let scan_only = flag_field(&body, "scan_only");
         let has_content = body.get("content").is_some();
         let (display_path, report, fingerprint) = if has_content {
             let parsed = match body.get("content").and_then(Value::as_str) {
@@ -596,7 +608,7 @@ impl CommanderService {
             Ok(Some(names)) if !names.is_empty() => names,
             _ => return api_error(400, "Select at least one session to import."),
         };
-        let overwrite = body.get("overwrite").and_then(Value::as_bool).unwrap_or(false);
+        let overwrite = flag_field(&body, "overwrite");
         let cfg = self.config_root();
         let mut store = match SessionStore::load_from_dir(&cfg, self.secret_vault.as_ref()) {
             Ok(store) => store, Err(error) => return api_error(500, error),
@@ -669,23 +681,9 @@ impl CommanderService {
         ApiReply { status: 200, payload: json!({"success":true, "path":display_path, "imported":imported, "skipped":skipped, "omitted_keys":omitted_keys}) }
     }
 
-    pub(crate) fn handle_import_openssh(&self, body: Value) -> ApiReply {
-        let text = body.get("content").and_then(|v| v.as_str()).unwrap_or("");
-        let report = parse_openssh_config(text, None);
-        ApiReply{ status: 200, payload: serde_json::to_value(report).unwrap_or(json!({}))}
-    }
-    pub(crate) fn handle_import_filezilla(&self, mut body: Value) -> ApiReply {
-        let parsed = parse_filezilla_xml(body.get("content").and_then(|v| v.as_str()).unwrap_or(""));
-        zeroize_json_secret_fields(&mut body, &["content"]);
-        match parsed {
-            Ok(r) => ApiReply{ status: 200, payload: serde_json::to_value(r).unwrap_or(json!({}))},
-            Err(e) => ApiReply{ status: 400, payload: json!({"error": e})},
-        }
-    }
-
     pub(crate) fn read_bookmark_store(&self) -> Result<Value, String> {
         let Some(bytes) = sshboss_engine::protected_file::read_store(&self.config_root(), "bookmarks", self.secret_vault.as_ref())? else {
-            return Ok(json!({"local": [], "remote": []}));
+            return Ok(json!({"local": [], "remote": [], "both": []}));
         };
         let value: Value = serde_json::from_slice(&bytes).map_err(|e| format!("Invalid bookmarks: {e}"))?;
         if !Self::valid_bookmarks(&value) { return Err("Invalid bookmarks structure".into()); }
@@ -693,8 +691,7 @@ impl CommanderService {
     }
 
     fn valid_bookmarks(value: &Value) -> bool {
-        ["local", "remote"].iter().all(|side| value.get(*side).is_some_and(Value::is_array))
-            && value.get("both").is_none_or(Value::is_array)
+        BOOKMARK_SIDES.iter().all(|side| value.get(*side).is_some_and(Value::is_array))
     }
 
     fn write_json_store(&self, name: &str, value: &Value) -> Result<(), String> {
@@ -709,124 +706,80 @@ impl CommanderService {
     pub(crate) fn handle_get_bookmarks(&self, query: &BTreeMap<String,String>) -> ApiReply {
         let data = match self.read_bookmark_store() { Ok(data) => data, Err(e) => return api_error(500, e) };
         if let Some(side) = query.get("side") {
-            if !matches!(side.as_str(), "local" | "remote" | "both") {
-                return ApiReply{ status: 400, payload: json!({"success": false, "error": "side must be local, remote or both"})};
-            }
+            let side = match bookmark_side(side) { Ok(side) => side, Err(refusal) => return refusal };
             let arr = data.get(side).cloned().unwrap_or(json!([]));
             ApiReply{ status: 200, payload: json!({"success": true, "bookmarks": arr})}
         } else {
             ApiReply{ status: 200, payload: json!({"success": true, "bookmarks": data})}
         }
     }
-    pub(crate) fn handle_save_bookmarks(&self, body: Value) -> ApiReply {
-        let _guard = self.session_key_lock.lock().expect("session key lock");
-        // POST /api/bookmarks with raw bookmarks object
-        let next = body.get("bookmarks").cloned().unwrap_or(body.clone());
-        if let Err(e) = self.read_bookmark_store() { return api_error(500, e); }
-        if !Self::valid_bookmarks(&next) {
-            return api_error(400, "Invalid bookmarks structure.");
-        }
-        if let Err(e) = self.write_bookmark_store(&next) {
-            return ApiReply{ status: 500, payload: json!({"success": false, "error": e.to_string()})};
-        }
-        ApiReply{ status: 200, payload: json!({"success": true})}
-    }
     pub(crate) fn handle_bookmarks_save(&self, body: Value) -> ApiReply {
         let _guard = self.session_key_lock.lock().expect("session key lock");
-        let side = body.get("side").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
         let old_name = body
             .get("old_name")
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(String::from);
-        if !matches!(side.as_str(), "local" | "remote" | "both") {
-            return ApiReply{ status: 400, payload: json!({"success": false, "error": "side must be local, remote or both"})};
-        }
-        if name.is_empty() || name.chars().any(char::is_control) {
-            return ApiReply{ status: 400, payload: json!({"success": false, "error": "A valid bookmark name is required"})};
-        }
+        let side = match bookmark_side(text_field(&body, "side")) { Ok(side) => side, Err(refusal) => return refusal };
+        let name = match bookmark_name(&body) { Ok(name) => name, Err(refusal) => return refusal };
         let entry_json = if side == "both" {
-            let local_path = body.get("local_path").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-            let remote_path = body.get("remote_path").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            let local_path = text_field(&body, "local_path").trim().to_string();
+            let remote_path = text_field(&body, "remote_path").trim().to_string();
             if local_path.is_empty()
                 || remote_path.is_empty()
                 || local_path.chars().any(char::is_control)
                 || remote_path.chars().any(char::is_control)
             {
-                return ApiReply{ status: 400, payload: json!({"success": false, "error": "Both local_path and remote_path are required"})};
+                return api_error(400, "Both local_path and remote_path are required");
             }
             json!({"name": name, "local_path": local_path, "remote_path": remote_path})
         } else {
-            let bm_path = body.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let bm_path = text_field(&body, "path").to_string();
             if bm_path.is_empty() || bm_path.chars().any(char::is_control) {
-                return ApiReply{ status: 400, payload: json!({"success": false, "error": "name and path required"})};
+                return api_error(400, "name and path required");
             }
             json!({"name": name, "path": bm_path})
         };
         let mut data = match self.read_bookmark_store() { Ok(data) => data, Err(e) => return api_error(500, e) };
-        if data.get(&side).is_none() {
-            if let Some(obj) = data.as_object_mut() {
-                obj.insert(side.clone(), json!([]));
-            }
-        }
-        if let Some(a) = data.get_mut(&side).and_then(|v| v.as_array_mut()) {
+        if let Some(a) = data.get_mut(side).and_then(|v| v.as_array_mut()) {
             if let Some(ref prev) = old_name {
                 if prev != &name {
-                    a.retain(|e| e.get("name").and_then(|v| v.as_str()).unwrap_or("") != name);
+                    a.retain(|e| text_field(e, "name") != name);
                 }
                 if let Some(existing) = a
                     .iter_mut()
-                    .find(|e| e.get("name").and_then(|v| v.as_str()).unwrap_or("") == prev)
+                    .find(|e| text_field(e, "name") == prev)
                 {
                     *existing = entry_json.clone();
                 } else {
                     a.push(entry_json.clone());
                 }
             } else {
-                a.retain(|e| e.get("name").and_then(|v| v.as_str()).unwrap_or("") != name);
+                a.retain(|e| text_field(e, "name") != name);
                 a.push(entry_json.clone());
             }
         }
         if let Err(e) = self.write_bookmark_store(&data) {
-            return ApiReply{ status: 500, payload: json!({"success": false, "error": e.to_string()})};
+            return api_error(500, e);
         }
         ApiReply{ status: 200, payload: json!({"success": true, "bookmark": entry_json})}
     }
     pub(crate) fn handle_bookmarks_reorder(&self, body: Value) -> ApiReply {
         let _guard = self.session_key_lock.lock().expect("session key lock");
-        let side = body.get("side").and_then(Value::as_str).unwrap_or("").trim().to_string();
-        if !matches!(side.as_str(), "local" | "remote" | "both") {
-            return ApiReply {
-                status: 400,
-                payload: json!({"success": false, "error": "side must be local, remote or both"}),
-            };
-        }
-        let name = body.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string();
-        if name.is_empty() || name.chars().any(char::is_control) {
-            return ApiReply {
-                status: 400,
-                payload: json!({"success": false, "error": "A valid bookmark name is required"}),
-            };
-        }
-        let direction = body
-            .get("direction")
-            .and_then(Value::as_str)
-            .unwrap_or("")
+        let side = match bookmark_side(text_field(&body, "side")) { Ok(side) => side, Err(refusal) => return refusal };
+        let name = match bookmark_name(&body) { Ok(name) => name, Err(refusal) => return refusal };
+        let direction = text_field(&body, "direction")
             .trim()
             .to_ascii_lowercase();
         if !matches!(direction.as_str(), "up" | "down") {
-            return ApiReply {
-                status: 400,
-                payload: json!({"success": false, "error": "direction must be up or down"}),
-            };
+            return api_error(400, "direction must be up or down");
         }
         let mut data = match self.read_bookmark_store() {
             Ok(data) => data,
             Err(e) => return api_error(500, e),
         };
-        let Some(arr) = data.get_mut(&side).and_then(Value::as_array_mut) else {
+        let Some(arr) = data.get_mut(side).and_then(Value::as_array_mut) else {
             return api_error(404, "Bookmark not found.");
         };
         let Some(idx) = arr
@@ -842,7 +795,7 @@ impl CommanderService {
         }
         let updated = arr.clone();
         if let Err(e) = self.write_bookmark_store(&data) {
-            return api_error(500, e.to_string());
+            return api_error(500, e);
         }
         ApiReply {
             status: 200,
@@ -852,17 +805,14 @@ impl CommanderService {
 
     pub(crate) fn handle_bookmarks_delete(&self, body: Value) -> ApiReply {
         let _guard = self.session_key_lock.lock().expect("session key lock");
-        let side = body.get("side").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        if !matches!(side.as_str(), "local" | "remote" | "both") {
-            return ApiReply{ status: 400, payload: json!({"success": false, "error": "side must be local, remote or both"})};
-        }
-        let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let side = match bookmark_side(text_field(&body, "side")) { Ok(side) => side, Err(refusal) => return refusal };
+        let name = text_field(&body, "name").to_string();
         let mut data = match self.read_bookmark_store() { Ok(data) => data, Err(e) => return api_error(500, e) };
-        if let Some(a) = data.get_mut(&side).and_then(|v| v.as_array_mut()) {
-            a.retain(|e| e.get("name").and_then(|v| v.as_str()).unwrap_or("") != name);
+        if let Some(a) = data.get_mut(side).and_then(|v| v.as_array_mut()) {
+            a.retain(|e| text_field(e, "name") != name);
         }
-        if let Err(e) = self.write_bookmark_store(&data) { return api_error(500, e.to_string()); }
-        ApiReply{ status: 200, payload: json!({"success": true})}
+        if let Err(e) = self.write_bookmark_store(&data) { return api_error(500, e); }
+        api_success()
     }
 
     pub(crate) fn read_workspace_store(&self) -> Result<Value, String> {
@@ -908,20 +858,9 @@ impl CommanderService {
         workspaces.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
         ApiReply{ status: 200, payload: json!({"success": true, "workspaces": workspaces})}
     }
-    pub(crate) fn handle_save_workspaces(&self, body: Value) -> ApiReply {
-        let next = if body.get("workspaces").is_some_and(|value| value.get("workspaces").is_some_and(Value::is_object)) {
-            body.get("workspaces").cloned().unwrap_or_default()
-        } else { body };
-        if let Err(e) = self.read_workspace_store() { return api_error(500, e); }
-        if !next.is_object() || !next.get("workspaces").is_some_and(Value::is_object) { return api_error(400, "Invalid workspace structure."); }
-        if let Err(e) = self.write_workspace_store(&next) {
-            return ApiReply{ status: 500, payload: json!({"success": false, "error": e.to_string()})};
-        }
-        ApiReply{ status: 200, payload: json!({"success": true})}
-    }
     pub(crate) fn handle_workspaces_save(&self, body: Value) -> ApiReply {
-        let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-        if name.is_empty() { return ApiReply{ status: 400, payload: json!({"success": false, "error": "workspace name required"})}; }
+        let name = text_field(&body, "name").trim().to_string();
+        if name.is_empty() { return api_error(400, "workspace name required"); }
         let (tabs, active) = {
             let g = self.state.lock().expect("m");
             let mut ordered: Vec<&TabRuntime> = g.tabs.values().collect();
@@ -933,31 +872,25 @@ impl CommanderService {
             let tabs: Vec<Value> = ordered.iter().map(|t| json!({"name": t.name, "kind": if t.is_local { "local"} else {"remote"}, "local_dir": t.local_dir, "remote_dir": t.remote_dir, "site": t.site_name})).collect();
             (tabs, active)
         };
-        if tabs.is_empty() { return ApiReply{ status: 400, payload: json!({"success": false, "error": "There are no open tabs to save."})}; }
+        if tabs.is_empty() { return api_error(400, "There are no open tabs to save."); }
         if tabs.len() > 100 { return api_error(400, "A workspace can contain at most 100 tabs."); }
         let mut data = match self.read_workspace_store() { Ok(data) => data, Err(e) => return api_error(500, e) };
-        let overw = body.get("overwrite").and_then(|v| v.as_bool()).unwrap_or(false);
+        let overw = flag_field(&body, "overwrite");
         if data["workspaces"].get(&name).is_some() && !overw {
-            return ApiReply{ status: 409, payload: json!({"success": false, "error": format!("A workspace named \"{name}\" already exists."), "exists": true})};
+            return workspace_exists(&name);
         }
         let updated = sshboss_types::date::unix_now();
         data["workspaces"][&name] = json!({"tabs": tabs, "active": active, "updated": updated});
         if let Err(e) = self.write_workspace_store(&data) {
-            return ApiReply{ status: 500, payload: json!({"success": false, "error": e.to_string()})};
+            return api_error(500, e);
         }
         ApiReply{ status: 200, payload: json!({"success": true, "workspace": json!({"name": name, "updated": updated})})}
     }
     pub(crate) fn handle_workspaces_rename(&self, body: Value) -> ApiReply {
-        let old_name = body
-            .get("old_name")
-            .and_then(Value::as_str)
-            .unwrap_or("")
+        let old_name = text_field(&body, "old_name")
             .trim()
             .to_string();
-        let new_name = body
-            .get("new_name")
-            .and_then(Value::as_str)
-            .unwrap_or("")
+        let new_name = text_field(&body, "new_name")
             .trim()
             .to_string();
         if old_name.is_empty() || new_name.is_empty() {
@@ -969,7 +902,7 @@ impl CommanderService {
         if old_name == new_name {
             return api_error(400, "The new workspace name must be different from the current name.");
         }
-        let overwrite = body.get("overwrite").and_then(Value::as_bool).unwrap_or(false);
+        let overwrite = flag_field(&body, "overwrite");
         let mut data = match self.read_workspace_store() {
             Ok(data) => data,
             Err(e) => return api_error(500, e),
@@ -977,22 +910,13 @@ impl CommanderService {
         let Some(workspaces) = data.get_mut("workspaces").and_then(Value::as_object_mut) else {
             return api_error(400, "Invalid workspace file.");
         };
-        if !workspaces.contains_key(&old_name) {
-            return api_error(404, format!("No workspace named \"{old_name}\" exists."));
-        }
-        if workspaces.contains_key(&new_name) && !overwrite {
-            return ApiReply {
-                status: 409,
-                payload: json!({
-                    "success": false,
-                    "error": format!("A workspace named \"{new_name}\" already exists."),
-                    "exists": true,
-                }),
-            };
-        }
-        let Some(mut entry) = workspaces.remove(&old_name) else {
+        let Some(mut entry) = workspaces.get(&old_name).cloned() else {
             return api_error(404, format!("No workspace named \"{old_name}\" exists."));
         };
+        if workspaces.contains_key(&new_name) && !overwrite {
+            return workspace_exists(&new_name);
+        }
+        workspaces.remove(&old_name);
         let updated = sshboss_types::date::unix_now();
         if entry.is_object() {
             entry["updated"] = json!(updated);
@@ -1007,15 +931,13 @@ impl CommanderService {
         }
     }
     pub(crate) fn handle_workspaces_delete(&self, body: Value) -> ApiReply {
-        let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let name = text_field(&body, "name").to_string();
         let mut data = match self.read_workspace_store() { Ok(data) => data, Err(e) => return api_error(500, e) };
         if data.get("workspaces").and_then(|w| w.get(&name)).is_none() {
-            return ApiReply{ status: 400, payload: json!({"success": false, "error": format!("No workspace named \"{name}\" exists.")})};
+            return api_error(400, format!("No workspace named \"{name}\" exists."));
         }
         if let Some(obj) = data.get_mut("workspaces").and_then(|v| v.as_object_mut()) { obj.remove(&name); }
-        if let Err(e) = self.write_workspace_store(&data) { return api_error(500, e.to_string()); }
-        ApiReply{ status: 200, payload: json!({"success": true})}
+        if let Err(e) = self.write_workspace_store(&data) { return api_error(500, e); }
+        api_success()
     }
-
-
 }

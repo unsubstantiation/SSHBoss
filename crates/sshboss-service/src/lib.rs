@@ -24,7 +24,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
 use sshboss_types::{
     parse_api_request, ApiEnvelope, ApiReply, AutomationRunResponse, AutomationStepResult,
-    ConflictDecisionRequest, LocalDeleteRequest, LocalLinkRequest,
+    ConflictDecisionRequest, LocalLinkRequest,
     LocalListResponse, LocalMkdirRequest, LocalRenameRequest, LocalRootsResponse,
     OpenLocalTabRequest, PendingConflictSummary, QueuePriorityRequest, QueueRetryRequest,
     QueueTaskIdRequest, ServiceStatusResponse, TabIdRequest, TransfersListResponse,
@@ -157,6 +157,17 @@ impl Drop for AutoReconnectReservation {
     }
 }
 
+/// The action log keeps this many of the newest lines.
+const MAX_LOG_ENTRIES: usize = 500;
+
+/// Adds one line to the action log and drops the oldest one past the limit.
+fn push_log(logs: &mut Vec<Value>, text: &str, level: &str) {
+    logs.push(json!({"text": text, "level": level, "timestamp_ms": sshboss_types::date::unix_now_ms()}));
+    if logs.len() > MAX_LOG_ENTRIES {
+        wipe_log_entry(&mut logs.remove(0));
+    }
+}
+
 // Logs are kept only in process memory. Wipe the owned text on eviction,
 // explicit lock, and normal service destruction; copies in a browser or OS
 // crash dump cannot be guaranteed to be erased.
@@ -225,7 +236,7 @@ impl Drop for RdpOpenReservation {
 struct X2GoRegistered { generation: String, bridge: x2go_bridge::X2GoBridge }
 
 fn x2go_clipboard_opt_in(body: &Value) -> bool {
-    body.get("allow_clipboard").and_then(Value::as_bool).unwrap_or(false)
+    flag_field(body, "allow_clipboard")
 }
 
 /// Clears a tab's in-progress reservation even if an open request is cancelled.
@@ -496,6 +507,18 @@ impl CommanderService {
         );
     }
 
+    /// Logs what earlier work could not do and nobody was there to hear.
+    pub(crate) fn report_refusals(&self) {
+        #[cfg(test)]
+        let _drain_guard = match try_enter_global_report_drain() {
+            Some(guard) => guard,
+            None => return,
+        };
+        self.report_unwiped_secret_material();
+        self.report_unapplied_attributes();
+        self.report_unrecorded_key_metadata();
+    }
+
     /// Says in the user log that decrypted key material outlived the connection
     /// that needed it.
     ///
@@ -517,55 +540,7 @@ impl CommanderService {
     /// caller-supplied credential for the censor to catch - and running a path
     /// through the script tokenizer would eat the backslashes of a UNC stage root,
     /// which is the one thing the user needs to find the file.
-    /// Says in the user log that files arrived without the attributes asked for.
-    ///
-    /// The operation succeeded - the bytes are on disk - so this is not an error
-    /// return, and it is aggregated because a tree download can fail the same way
-    /// on every file it contains: a few paths are named and the rest counted, so
-    /// the reason stays visible without filling the 500-entry ring. It is logged
-    /// at error level because this log has no warning level and the alternative is
-    /// a line the page renders as ordinary news, which is the wrong weight for a
-    /// private key that landed at 0644 or a save that took the executable bit off
-    /// a script. The refusal is reported on the call after the one that hit it,
-    /// because the drain is at the top of the dispatch: the page polls often
-    /// enough that this is immediate in practice.
-    pub(crate) fn report_unapplied_attributes(&self) {
-        #[cfg(test)]
-        let _drain_guard = match try_enter_global_report_drain() {
-            Some(guard) => guard,
-            None => return,
-        };
-        let (examples, total) = sshboss_platform::terminal::take_unapplied_attributes();
-        if total == 0 {
-            return;
-        }
-        let named = examples
-            .iter()
-            .map(|item| format!("'{}' ({}): {}", item.path.display(), item.attribute, item.reason))
-            .collect::<Vec<String>>()
-            .join("; ");
-        let detail = if total > examples.len() {
-            format!("{named}; and {} more", total - examples.len())
-        } else {
-            named
-        };
-        let files = if total == 1 { "file" } else { "files" };
-        self.add_log(
-            &format!(
-                "Could not apply the requested attributes to {total} {files}: {detail}. \
-                 The files themselves are complete; only the permissions or timestamps asked \
-                 for did not happen."
-            ),
-            "error",
-        );
-    }
-
-    pub(crate) fn report_unwiped_secret_material(&self) {
-        #[cfg(test)]
-        let _drain_guard = match try_enter_global_report_drain() {
-            Some(guard) => guard,
-            None => return,
-        };
+    fn report_unwiped_secret_material(&self) {
         for (path, reason) in sshboss_engine::vault_material::take_unwiped_secret_material() {
             self.add_log(
                 &format!(
@@ -578,6 +553,39 @@ impl CommanderService {
         }
     }
 
+    /// Says in the user log that files arrived without the attributes asked for.
+    ///
+    /// The operation succeeded - the bytes are on disk - so this is not an error
+    /// return, and it is aggregated because a tree download can fail the same way
+    /// on every file it contains: a few paths are named and the rest counted, so
+    /// the reason stays visible without filling the 500-entry ring. It is logged
+    /// at error level because this log has no warning level and the alternative is
+    /// a line the page renders as ordinary news, which is the wrong weight for a
+    /// private key that landed at 0644 or a save that took the executable bit off
+    /// a script. The refusal is reported on the call after the one that hit it,
+    /// because the drain is at the top of the dispatch: the page polls often
+    /// enough that this is immediate in practice.
+    fn report_unapplied_attributes(&self) {
+        let (examples, total) = sshboss_platform::terminal::take_unapplied_attributes();
+        if total == 0 {
+            return;
+        }
+        let named: Vec<String> = examples
+            .iter()
+            .map(|item| format!("'{}' ({}): {}", item.path.display(), item.attribute, item.reason))
+            .collect();
+        let detail = examples_and_more(&named, total);
+        let files = if total == 1 { "file" } else { "files" };
+        self.add_log(
+            &format!(
+                "Could not apply the requested attributes to {total} {files}: {detail}. \
+                 The files themselves are complete; only the permissions or timestamps asked \
+                 for did not happen."
+            ),
+            "error",
+        );
+    }
+
     /// Reports a key pair the vault could not store whole, once per drain.
     ///
     /// Nothing here fails an import. Storing a key in the vault is optional, the
@@ -586,26 +594,16 @@ impl CommanderService {
     /// the alternative is an entry that shows no fingerprint and is listed as
     /// `SSH key 4f2a9c1b`, with nothing anywhere to tell that apart from a key
     /// whose comment happens to be empty.
-    pub(crate) fn report_unrecorded_key_metadata(&self) {
-        #[cfg(test)]
-        let _drain_guard = match try_enter_global_report_drain() {
-            Some(guard) => guard,
-            None => return,
-        };
+    fn report_unrecorded_key_metadata(&self) {
         let (total, examples) = sshboss_engine::vault_staging::take_unrecorded_key_metadata();
         if total == 0 {
             return;
         }
-        let named = examples
+        let named: Vec<String> = examples
             .iter()
             .map(|(subject, reason)| format!("'{subject}': {reason}"))
-            .collect::<Vec<String>>()
-            .join("; ");
-        let detail = if total > examples.len() {
-            format!("{named}; and {} more", total - examples.len())
-        } else {
-            named
-        };
+            .collect();
+        let detail = examples_and_more(&named, total);
         // Counted refusals, not counted keys: one key that loses both its public
         // file and its label is two of these, and the detail names it twice.
         let times = if total == 1 { "time" } else { "times" };
@@ -640,9 +638,7 @@ impl CommanderService {
 
     pub fn add_log(&self, text: &str, level: &str) {
         let mut g = self.state.lock().expect("state mutex");
-        let timestamp_ms = sshboss_types::date::unix_now_ms();
-        g.logs.push(json!({"text": text, "level": level, "timestamp_ms": timestamp_ms}));
-        if g.logs.len() > 500 { let mut old = g.logs.remove(0); wipe_log_entry(&mut old); }
+        push_log(&mut g.logs, text, level);
     }
 
     /// Returns whether this service instance holds the configuration directory lock.
@@ -766,6 +762,35 @@ fn automation_error(status: u16, message: &str) -> (u16, String) {
     (status, serde_json::json!({"status": status, "payload": {"success": false, "error": message}}).to_string())
 }
 
+/// The named examples, and how many of `total` they leave out.
+fn examples_and_more(named: &[String], total: usize) -> String {
+    let mut detail = named.join("; ");
+    if total > named.len() {
+        detail.push_str(&format!("; and {} more", total - named.len()));
+    }
+    detail
+}
+
+/// A text field of a JSON object, empty when it is absent.
+fn text_field<'a>(object: &'a Value, key: &str) -> &'a str {
+    object.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+/// The texts in a list field of a JSON object, none when it is absent.
+fn text_list(object: &Value, key: &str) -> Vec<String> {
+    let items = object.get(key).and_then(Value::as_array).into_iter().flatten();
+    items.filter_map(Value::as_str).map(str::to_string).collect()
+}
+
+/// A flag of a JSON object, off when it is absent.
+fn flag_field(object: &Value, key: &str) -> bool {
+    object.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn api_success() -> ApiReply {
+    ApiReply { status: 200, payload: json!({"success": true}) }
+}
+
 fn api_error(status: u16, error: impl Into<String>) -> ApiReply {
     ApiReply { status, payload: json!({"success": false, "error": error.into()}) }
 }
@@ -866,37 +891,52 @@ fn resolve_editor_local_path(base: &str, raw_path: &str) -> Result<String, Strin
     }
     resolve_contained(base, raw_path)
 }
-/// The names a remote operation targets: an object list (`names: [{name}]`),
-/// a string list, or a single `name`. Order is kept and duplicates removed.
-fn remote_names(body: &Value) -> Vec<String> {
-    let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
-    {
-        let mut push = |name: &str| {
-            let name = name.trim();
-            if !name.is_empty() && seen.insert(name.to_string()) { out.push(name.to_string()); }
-        };
-        match body.get("names") {
-            Some(Value::Array(items)) => {
-                for item in items {
-                    if let Some(name) = item.as_str() {
-                        push(name);
-                    } else if let Some(name) = item.get("name").and_then(Value::as_str) {
-                        push(name);
-                    }
-                }
-            }
-            Some(Value::String(name)) => push(name),
-            _ => {}
-        }
+/// The entries an operation on a selection names, in the order they were chosen.
+fn selected_names(body: &Value) -> Result<Vec<String>, ApiReply> {
+    const MAX_SELECTED_NAMES: usize = 1000;
+    let items = body.get("names").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    if items.is_empty() {
+        return Err(api_error(400, "Select an item first."));
     }
-    if out.is_empty() {
-        if let Some(name) = body.get("name").and_then(Value::as_str) {
-            let name = name.trim();
-            if !name.is_empty() && seen.insert(name.to_string()) { out.push(name.to_string()); }
-        }
+    if items.len() > MAX_SELECTED_NAMES {
+        return Err(api_error(400, "Too many items selected."));
     }
-    out
+    let mut names: Vec<String> = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(name) = item.as_str() else { return Err(api_error(400, "Invalid file name")) };
+        if names.iter().any(|earlier| earlier == name) {
+            return Err(api_error(400, "Duplicate file name"));
+        }
+        names.push(name.to_string());
+    }
+    Ok(names)
+}
+
+/// Bounds of one recursive permission change.
+const MAX_CHMOD_DEPTH: usize = 64;
+const MAX_CHMOD_ITEMS: usize = 10_000;
+const SYMLINK_MODE_REFUSAL: &str = "a symbolic link is changed through its target";
+
+/// The answer to a permission change: how many entries it reached and what failed.
+fn permissions_reply(changed: usize, failures: &[String]) -> ApiReply {
+    if failures.is_empty() {
+        return ApiReply { status: 200, payload: json!({"success": true, "changed": changed}) };
+    }
+    ApiReply {
+        status: 400,
+        payload: json!({"success": false, "changed": changed, "error": failures.join("; ")}),
+    }
+}
+
+/// Adds the size and entry counts of a scanned directory to its properties row.
+fn add_tree_size(
+    row: &mut Value,
+    (total_size, file_count, dir_count, truncated): (u64, u64, u64, bool),
+) {
+    row["total_size"] = json!(total_size);
+    row["file_count"] = json!(file_count);
+    row["dir_count"] = json!(dir_count);
+    row["truncated"] = json!(truncated);
 }
 
 /// An absolute remote path without dot segments, control characters or

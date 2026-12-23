@@ -41,7 +41,7 @@ impl CommanderService {
             if let Err(error) = self.config_lock.lock().expect("config lock mutex").as_ref() { return Err(error.to_string()); }
             let root = self.config_root();
             if self.secret_vault.status(&root).map_err(|e| e.to_string())? != "unlocked" { return Err("Unlock the local vault before exporting a backup.".into()); }
-            let password = body.get("password").and_then(Value::as_str).unwrap_or("");
+            let password = text_field(&body, "password");
             if let Some(value) = body.get("categories") {
                 let categories: std::collections::BTreeSet<String> = value.as_array().ok_or("Backup categories must be a list.")?.iter()
                     .map(|value| value.as_str().map(str::to_owned).ok_or("Invalid backup category."))
@@ -58,11 +58,11 @@ impl CommanderService {
                 )?;
                 return self.portable_export_response(&body, &bytes);
             }
-            let mut names = if body.get("selective").and_then(Value::as_bool).unwrap_or(false) {
+            let mut names = if flag_field(&body, "selective") {
                 parse_name_selection(body.get("sessions"))?.map(|values| values.into_iter().collect::<Vec<_>>())
             } else { None };
             if let Some(names) = names.as_mut() { names.sort(); }
-            let selection = if body.get("selective").and_then(Value::as_bool).unwrap_or(false) {
+            let selection = if flag_field(&body, "selective") {
                 let include_keys = body.get("include_vault_keys").and_then(Value::as_bool).unwrap_or(names.is_none());
                 Some((names.as_deref(), include_keys))
             } else { None };
@@ -87,7 +87,7 @@ impl CommanderService {
             let limit = sshboss_engine::portable_backup_document::MAX_DOCUMENT_BYTES + sshboss_engine::portable_backup_envelope::HEADER_LEN + sshboss_engine::portable_backup_envelope::TAG_LEN;
             if encoded.len() > ((limit + 2) / 3) * 4 { return Err("Backup exceeds size limit.".into()); }
             let bytes = zeroize::Zeroizing::new(BASE64_STD.decode(encoded).map_err(|_| "Invalid backup file encoding")?);
-            let password = body.get("password").and_then(Value::as_str).unwrap_or("");
+            let password = text_field(&body, "password");
             let review = sshboss_engine::backup::review_portable_document(&root, self.secret_vault.as_ref(), &bytes, password)?;
             Ok(json!({"success": true, "revision": review.revision, "categories": review.categories}))
         })();
@@ -113,7 +113,7 @@ impl CommanderService {
             let limit = sshboss_engine::portable_backup_document::MAX_DOCUMENT_BYTES + sshboss_engine::portable_backup_envelope::HEADER_LEN + sshboss_engine::portable_backup_envelope::TAG_LEN;
             if encoded.len() > ((limit + 2) / 3) * 4 { return Err(api_error(413, "Backup exceeds size limit.")); }
             let bytes = zeroize::Zeroizing::new(BASE64_STD.decode(encoded).map_err(|_| api_error(400, "Invalid backup file encoding."))?);
-            let password = body.get("password").and_then(Value::as_str).unwrap_or("");
+            let password = text_field(&body, "password");
             let decisions = PortableBackupDecisions {
                 revision: body.get("revision").and_then(Value::as_str).ok_or_else(|| api_error(400, "Review the backup before restoring."))?.to_owned(),
                 choices: serde_json::from_value(body.get("choices").cloned().ok_or_else(|| api_error(400, "Choose an action for each category."))?)
@@ -154,7 +154,7 @@ impl CommanderService {
         })();
         zeroize_json_secret_fields(&mut body, &["password", "data_base64"]);
         match result {
-            Ok(()) => ApiReply { status: 200, payload: json!({"success": true}) },
+            Ok(()) => api_success(),
             Err(reply) => reply,
         }
     }
