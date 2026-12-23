@@ -61,3 +61,18 @@ export function checkedCheckboxData(
     (box) => box.dataset[datasetKey] || '',
   );
 }
+
+/**
+ * Shows the octal permissions row only while the sibling select asks for
+ * explicit mode entry. The Keep-Up-To-Date and synchronization dialogs
+ * each carried this pair before.
+ */
+export function syncModePermissionsRow(
+  select: { value: string } | null | undefined,
+  row: { style: { display: string } } | null | undefined,
+): void {
+  if (!select || !row) {
+    return;
+  }
+  row.style.display = select.value === 'mode' ? '' : 'none';
+}

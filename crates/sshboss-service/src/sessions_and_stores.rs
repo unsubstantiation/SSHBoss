@@ -702,9 +702,13 @@ impl CommanderService {
             && value.get("both").is_none_or(Value::is_array)
     }
 
-    pub(crate) fn write_bookmark_store(&self, value: &Value) -> Result<(), String> {
+    fn write_json_store(&self, name: &str, value: &Value) -> Result<(), String> {
         let bytes = zeroize::Zeroizing::new(serde_json::to_vec(value).map_err(|e| e.to_string())?);
-        sshboss_engine::protected_file::write_store(&self.config_root(), "bookmarks", self.secret_vault.as_ref(), &bytes)
+        sshboss_engine::protected_file::write_store(&self.config_root(), name, self.secret_vault.as_ref(), &bytes)
+    }
+
+    pub(crate) fn write_bookmark_store(&self, value: &Value) -> Result<(), String> {
+        self.write_json_store("bookmarks", value)
     }
 
     pub(crate) fn handle_get_bookmarks(&self, query: &BTreeMap<String,String>) -> ApiReply {
@@ -876,8 +880,7 @@ impl CommanderService {
     }
 
     pub(crate) fn write_workspace_store(&self, value: &Value) -> Result<(), String> {
-        let bytes = zeroize::Zeroizing::new(serde_json::to_vec(value).map_err(|e| e.to_string())?);
-        sshboss_engine::protected_file::write_store(&self.config_root(), "workspaces", self.secret_vault.as_ref(), &bytes)
+        self.write_json_store("workspaces", value)
     }
 
     pub(crate) fn handle_get_workspaces(&self) -> ApiReply {

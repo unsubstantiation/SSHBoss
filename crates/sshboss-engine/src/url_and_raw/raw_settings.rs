@@ -8,6 +8,89 @@ use crate::filemask::matches_wildcard_icase;
 
 use super::*;
 
+/// Protocol guard for a raw setting: `requirement` completes the sentence
+/// `Raw setting '<key>' <requirement>.` every scoped arm opened with.
+fn require_setting(cond: bool, key_trimmed: &str, requirement: &str) -> Result<(), String> {
+    if cond {
+        Ok(())
+    } else {
+        Err(format!("Raw setting '{key_trimmed}' {requirement}."))
+    }
+}
+
+fn store_field(spec: &mut ParsedSiteSpec, field: &str, value: String) {
+    spec.raw_fields.insert(field.to_string(), value);
+}
+
+/// A `0`/`1` setting stored as `"0"`/`"1"`; `expected` selects whether the
+/// rejection names the accepted tokens (`(expected 0 or 1)`).
+fn store_zero_one(
+    spec: &mut ParsedSiteSpec,
+    field: &str,
+    val: &str,
+    name: &str,
+    expected: bool,
+) -> Result<(), String> {
+    let b = parse_zero_one(val).ok_or_else(|| {
+        if expected {
+            format!("Invalid {name} '{val}' (expected 0 or 1).")
+        } else {
+            format!("Invalid {name} '{val}'.")
+        }
+    })?;
+    store_field(spec, field, if b { "1" } else { "0" }.to_string());
+    Ok(())
+}
+
+/// A setting accepted only when `val` is one of `allowed` tokens.
+fn store_choice(
+    spec: &mut ParsedSiteSpec,
+    field: &str,
+    val: &str,
+    allowed: &[&str],
+    name: &str,
+    expected: &str,
+) -> Result<(), String> {
+    if !allowed.contains(&val) {
+        return Err(format!("Invalid {name} '{val}' (expected {expected})."));
+    }
+    store_field(spec, field, val.to_string());
+    Ok(())
+}
+
+/// A numeric setting stored back in canonical form when `ok` accepts the
+/// parsed value; the rejection names `expected`.
+fn store_checked<T>(
+    spec: &mut ParsedSiteSpec,
+    field: &str,
+    val: &str,
+    name: &str,
+    expected: &str,
+    ok: impl Fn(&T) -> bool,
+) -> Result<(), String>
+where
+    T: std::str::FromStr + std::fmt::Display,
+{
+    let n: T = val
+        .parse()
+        .ok()
+        .filter(|n| ok(n))
+        .ok_or_else(|| format!("Invalid {name} '{val}' (expected {expected})."))?;
+    store_field(spec, field, n.to_string());
+    Ok(())
+}
+
+fn store_byte_size(
+    spec: &mut ParsedSiteSpec,
+    field: &str,
+    val: &str,
+    name: &str,
+) -> Result<(), String> {
+    let n = parse_byte_size_setting(val, name)?;
+    store_field(spec, field, n.to_string());
+    Ok(())
+}
+
 /// Applies `-rawsettings Key=Value ...` pairs onto `spec`, strictly rejecting
 /// unknown keys, invalid values, or settings belonging to another protocol.
 pub fn apply_raw_settings(spec: &mut ParsedSiteSpec, pairs: &[String]) -> Result<(), String> {
@@ -66,8 +149,7 @@ pub fn apply_raw_settings(spec: &mut ParsedSiteSpec, pairs: &[String]) -> Result
                 }
             }
             "proxyhost" => {
-                spec.raw_fields
-                    .insert("proxy_host".to_string(), val.to_string());
+                store_field(spec, "proxy_host", val.to_string());
             }
             "proxyport" => {
                 let p: u16 = val
@@ -81,16 +163,13 @@ pub fn apply_raw_settings(spec: &mut ParsedSiteSpec, pairs: &[String]) -> Result
                     .insert("proxy_port".to_string(), p.to_string());
             }
             "proxyusername" => {
-                spec.raw_fields
-                    .insert("proxy_username".to_string(), val.to_string());
+                store_field(spec, "proxy_username", val.to_string());
             }
             "proxypassword" => {
-                spec.raw_fields
-                    .insert("proxy_password".to_string(), raw_v.to_string());
+                store_field(spec, "proxy_password", raw_v.to_string());
             }
             "proxytelnetcommand" | "proxylocalcommand" | "proxycommand" => {
-                spec.raw_fields
-                    .insert("proxy_command".to_string(), raw_v.to_string());
+                store_field(spec, "proxy_command", raw_v.to_string());
             }
             "proxydns" => {
                 if !matches!(
@@ -103,16 +182,10 @@ pub fn apply_raw_settings(spec: &mut ParsedSiteSpec, pairs: &[String]) -> Result
                     .insert("proxy_dns".to_string(), val.to_string());
             }
             "proxylocalhost" => {
-                let b = parse_zero_one(val)
-                    .ok_or_else(|| format!("Invalid ProxyLocalhost '{val}' (expected 0 or 1)."))?;
-                spec.raw_fields.insert(
-                    "proxy_localhost".to_string(),
-                    if b { "1" } else { "0" }.to_string(),
-                );
+                store_zero_one(spec, "proxy_localhost", val, "ProxyLocalhost", true)?;
             }
             "proxyexcludelist" => {
-                spec.raw_fields
-                    .insert("proxy_exclude".to_string(), val.to_string());
+                store_field(spec, "proxy_exclude", val.to_string());
             }
 
             // SSH jump tunnel settings
@@ -165,22 +238,19 @@ pub fn apply_raw_settings(spec: &mut ParsedSiteSpec, pairs: &[String]) -> Result
 
             // Mosh (Mobile Shell) terminal transport over SSH + UDP
             "mosh" => {
-                if !is_ssh && !matches!(proto, ProtocolScheme::X2Go) {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for SSH-backed sessions."
-                    ));
-                }
-                let b = parse_zero_one(val)
-                    .ok_or_else(|| format!("Invalid Mosh '{val}' (expected 0 or 1)."))?;
-                spec.raw_fields
-                    .insert("mosh".to_string(), if b { "1" } else { "0" }.to_string());
+                require_setting(
+                    is_ssh || matches!(proto, ProtocolScheme::X2Go),
+                    key_trimmed,
+                    "is supported only for SSH-backed sessions",
+                )?;
+                store_zero_one(spec, "mosh", val, "Mosh", true)?;
             }
             "moshport" | "mosh_port" => {
-                if !is_ssh && !matches!(proto, ProtocolScheme::X2Go) {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for SSH-backed sessions."
-                    ));
-                }
+                require_setting(
+                    is_ssh || matches!(proto, ProtocolScheme::X2Go),
+                    key_trimmed,
+                    "is supported only for SSH-backed sessions",
+                )?;
                 match sshboss_proto::mosh::MoshPortSpec::parse_optional(val)? {
                     Some(parsed) => {
                         spec.raw_fields
@@ -206,123 +276,53 @@ pub fn apply_raw_settings(spec: &mut ParsedSiteSpec, pairs: &[String]) -> Result
             // Jump-host authentication is independent of the destination and
             // works for any protocol that can use an SSH tunnel.
             "tunnelpriorhops" => {
-                spec.raw_fields.insert("tunnel_prior_hops".to_string(), val.to_string());
+                store_field(spec, "tunnel_prior_hops", val.to_string());
             }
             "tunnelauthgssapi" | "tunnelgssapifwdtgt" => {
-                let b = parse_zero_one(val)
-                    .ok_or_else(|| format!("Invalid {key_trimmed} '{val}' (expected 0 or 1)."))?;
                 let field = if key_lc == "tunnelauthgssapi" { "tunnel_auth_gssapi" } else { "tunnel_gssapi_fwd_tgt" };
-                spec.raw_fields.insert(field.to_string(), if b { "1" } else { "0" }.to_string());
+                store_zero_one(spec, field, val, key_trimmed, true)?;
             }
             "tunnellogicalhostname" => {
-                spec.raw_fields.insert("tunnel_logical_host".to_string(), val.to_string());
+                store_field(spec, "tunnel_logical_host", val.to_string());
             }
 
             // SSH / GSSAPI settings
             "authgssapi" => {
-                if !is_ssh {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for SSH/SFTP/SCP sessions."
-                    ));
-                }
-                let b = parse_zero_one(val)
-                    .ok_or_else(|| format!("Invalid AuthGSSAPI '{val}' (expected 0 or 1)."))?;
-                spec.raw_fields.insert(
-                    "auth_gssapi".to_string(),
-                    if b { "1" } else { "0" }.to_string(),
-                );
+                require_setting(is_ssh, key_trimmed, "is supported only for SSH/SFTP/SCP sessions")?;
+                store_zero_one(spec, "auth_gssapi", val, "AuthGSSAPI", true)?;
             }
             "authgssapikex" => {
-                if !is_ssh {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for SSH/SFTP/SCP sessions."
-                    ));
-                }
-                let b = parse_zero_one(val)
-                    .ok_or_else(|| format!("Invalid AuthGSSAPIKEX '{val}' (expected 0 or 1)."))?;
-                spec.raw_fields.insert(
-                    "auth_gssapi_kex".to_string(),
-                    if b { "1" } else { "0" }.to_string(),
-                );
+                require_setting(is_ssh, key_trimmed, "is supported only for SSH/SFTP/SCP sessions")?;
+                store_zero_one(spec, "auth_gssapi_kex", val, "AuthGSSAPIKEX", true)?;
             }
             "gssapifwdtgt" => {
-                if !is_ssh {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for SSH/SFTP/SCP sessions."
-                    ));
-                }
-                let b = parse_zero_one(val)
-                    .ok_or_else(|| format!("Invalid GSSAPIFwdTGT '{val}' (expected 0 or 1)."))?;
-                spec.raw_fields.insert(
-                    "gssapi_fwd_tgt".to_string(),
-                    if b { "1" } else { "0" }.to_string(),
-                );
+                require_setting(is_ssh, key_trimmed, "is supported only for SSH/SFTP/SCP sessions")?;
+                store_zero_one(spec, "gssapi_fwd_tgt", val, "GSSAPIFwdTGT", true)?;
             }
             "logicalhostname" => {
-                if !is_ssh {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for SSH/SFTP/SCP sessions."
-                    ));
-                }
-                spec.raw_fields
-                    .insert("logical_host".to_string(), val.to_string());
+                require_setting(is_ssh, key_trimmed, "is supported only for SSH/SFTP/SCP sessions")?;
+                store_field(spec, "logical_host", val.to_string());
             }
 
             // FTP settings
             "ftppasvmode" => {
-                if !is_ftp {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for FTP/FTPS sessions."
-                    ));
-                }
-                let b = parse_zero_one(val)
-                    .ok_or_else(|| format!("Invalid FtpPasvMode '{val}' (expected 0 or 1)."))?;
-                spec.raw_fields.insert(
-                    "ftp_pasv_mode".to_string(),
-                    if b { "1" } else { "0" }.to_string(),
-                );
+                require_setting(is_ftp, key_trimmed, "is supported only for FTP/FTPS sessions")?;
+                store_zero_one(spec, "ftp_pasv_mode", val, "FtpPasvMode", true)?;
             }
             "ftpforcepasvip" => {
-                if !is_ftp {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for FTP/FTPS sessions."
-                    ));
-                }
-                if !matches!(val, "0" | "1" | "2") {
-                    return Err(format!(
-                        "Invalid FtpForcePasvIp '{val}' (expected 0, 1 or 2)."
-                    ));
-                }
-                spec.raw_fields
-                    .insert("ftp_force_pasv_ip".to_string(), val.to_string());
+                require_setting(is_ftp, key_trimmed, "is supported only for FTP/FTPS sessions")?;
+                store_choice(spec, "ftp_force_pasv_ip", val, &["0", "1", "2"], "FtpForcePasvIp", "0, 1 or 2")?;
             }
             "ftpusemlsd" => {
-                if !is_ftp {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for FTP/FTPS sessions."
-                    ));
-                }
-                if !matches!(val, "0" | "1" | "2") {
-                    return Err(format!("Invalid FtpUseMlsd '{val}' (expected 0, 1 or 2)."));
-                }
-                spec.raw_fields
-                    .insert("ftp_use_mlsd".to_string(), val.to_string());
+                require_setting(is_ftp, key_trimmed, "is supported only for FTP/FTPS sessions")?;
+                store_choice(spec, "ftp_use_mlsd", val, &["0", "1", "2"], "FtpUseMlsd", "0, 1 or 2")?;
             }
             "ftpaccount" => {
-                if !is_ftp {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for FTP/FTPS sessions."
-                    ));
-                }
-                spec.raw_fields
-                    .insert("ftp_account".to_string(), val.to_string());
+                require_setting(is_ftp, key_trimmed, "is supported only for FTP/FTPS sessions")?;
+                store_field(spec, "ftp_account", val.to_string());
             }
             "ftps" => {
-                if !is_ftp {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for FTP/FTPS sessions."
-                    ));
-                }
+                require_setting(is_ftp, key_trimmed, "is supported only for FTP/FTPS sessions")?;
                 if !matches!(val, "0" | "1" | "2" | "3") {
                     return Err(format!("Invalid Ftps '{val}' (expected 0, 1, 2 or 3)."));
                 }
@@ -351,11 +351,7 @@ pub fn apply_raw_settings(spec: &mut ParsedSiteSpec, pairs: &[String]) -> Result
 
             // TLS settings
             "mintlsversion" | "maxtlsversion" => {
-                if is_ssh {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is not applicable to SSH sessions."
-                    ));
-                }
+                require_setting(!is_ssh, key_trimmed, "is not applicable to SSH sessions")?;
                 parse_tls_version_bound(val)?;
                 let store_k = if key_lc == "mintlsversion" {
                     "min_tls_version"
@@ -378,55 +374,27 @@ pub fn apply_raw_settings(spec: &mut ParsedSiteSpec, pairs: &[String]) -> Result
                 }
             }
             "tlscertificatefile" => {
-                if is_ssh {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is not applicable to SSH sessions."
-                    ));
-                }
-                spec.raw_fields.insert(
-                    "tls_certificate_file".to_string(),
-                    sshboss_platform::terminal::expand_tilde(val),
-                );
+                require_setting(!is_ssh, key_trimmed, "is not applicable to SSH sessions")?;
+                store_field(spec, "tls_certificate_file", sshboss_platform::terminal::expand_tilde(val));
             }
             "tlscertificatekeyfile" => {
-                if is_ssh {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is not applicable to SSH sessions."
-                    ));
-                }
-                spec.raw_fields.insert(
-                    "tls_certificate_key_file".to_string(),
-                    sshboss_platform::terminal::expand_tilde(val),
-                );
+                require_setting(!is_ssh, key_trimmed, "is not applicable to SSH sessions")?;
+                store_field(spec, "tls_certificate_key_file", sshboss_platform::terminal::expand_tilde(val));
             }
             "cacertificatefile" => {
-                if is_ssh {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is not applicable to SSH sessions."
-                    ));
-                }
-                spec.raw_fields.insert(
-                    "ca_certificate_file".to_string(),
-                    sshboss_platform::terminal::expand_tilde(val),
-                );
+                require_setting(!is_ssh, key_trimmed, "is not applicable to SSH sessions")?;
+                store_field(spec, "ca_certificate_file", sshboss_platform::terminal::expand_tilde(val));
             }
             "cacertificatedir" => {
-                if is_ssh {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is not applicable to SSH sessions."
-                    ));
-                }
-                spec.raw_fields.insert(
-                    "ca_certificate_dir".to_string(),
-                    sshboss_platform::terminal::expand_tilde(val),
-                );
+                require_setting(!is_ssh, key_trimmed, "is not applicable to SSH sessions")?;
+                store_field(spec, "ca_certificate_dir", sshboss_platform::terminal::expand_tilde(val));
             }
             "pinnedpublickey" => {
-                if is_ssh {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is not applicable to SSH sessions (use -hostkey)."
-                    ));
-                }
+                require_setting(
+                    !is_ssh,
+                    key_trimmed,
+                    "is not applicable to SSH sessions (use -hostkey)",
+                )?;
                 if !val.is_empty() && !is_valid_spki_pin_list(val) {
                     return Err(format!(
                         "Invalid PinnedPublicKey '{val}' (expected 'sha256//<base64>' or a public-key/certificate file)."
@@ -450,11 +418,7 @@ pub fn apply_raw_settings(spec: &mut ParsedSiteSpec, pairs: &[String]) -> Result
 
             // S3 settings
             "s3protocol" => {
-                if !is_s3 {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for S3 sessions."
-                    ));
-                }
+                require_setting(is_s3, key_trimmed, "is supported only for S3 sessions")?;
                 let use_https = match val.to_ascii_lowercase().as_str() {
                     "0" | "http" => false,
                     "1" | "https" => true,
@@ -473,11 +437,7 @@ pub fn apply_raw_settings(spec: &mut ParsedSiteSpec, pairs: &[String]) -> Result
                 }
             }
             "s3urlstyle" => {
-                if !is_s3 {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for S3 sessions."
-                    ));
-                }
+                require_setting(is_s3, key_trimmed, "is supported only for S3 sessions")?;
                 let style = match val.to_ascii_lowercase().as_str() {
                     "0" | "vhost" | "virtual" => "0",
                     "1" | "path" => "1",
@@ -491,94 +451,43 @@ pub fn apply_raw_settings(spec: &mut ParsedSiteSpec, pairs: &[String]) -> Result
                     .insert("s3_url_style".to_string(), style.to_string());
             }
             "s3defaultregion" | "s3region" => {
-                if !is_s3 {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for S3 sessions."
-                    ));
-                }
-                spec.raw_fields
-                    .insert("s3_region".to_string(), val.to_string());
+                require_setting(is_s3, key_trimmed, "is supported only for S3 sessions")?;
+                store_field(spec, "s3_region", val.to_string());
             }
             "s3sessiontoken" => {
-                if !is_s3 {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for S3 sessions."
-                    ));
-                }
-                spec.raw_fields
-                    .insert("s3_session_token".to_string(), raw_v.to_string());
+                require_setting(is_s3, key_trimmed, "is supported only for S3 sessions")?;
+                store_field(spec, "s3_session_token", raw_v.to_string());
             }
             "s3storageclass" => {
-                if !is_s3 {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for S3 sessions."
-                    ));
-                }
-                spec.raw_fields
-                    .insert("s3_storage_class".to_string(), val.to_string());
+                require_setting(is_s3, key_trimmed, "is supported only for S3 sessions")?;
+                store_field(spec, "s3_storage_class", val.to_string());
             }
             "s3acl" => {
-                if !is_s3 {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for S3 sessions."
-                    ));
-                }
-                spec.raw_fields
-                    .insert("s3_acl".to_string(), val.to_string());
+                require_setting(is_s3, key_trimmed, "is supported only for S3 sessions")?;
+                store_field(spec, "s3_acl", val.to_string());
             }
             "s3ssealgorithm" | "s3serversideencryption" => {
-                if !is_s3 {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for S3 sessions."
-                    ));
-                }
-                spec.raw_fields
-                    .insert("s3_sse_algorithm".to_string(), val.to_string());
+                require_setting(is_s3, key_trimmed, "is supported only for S3 sessions")?;
+                store_field(spec, "s3_sse_algorithm", val.to_string());
             }
             "s3ssekmskeyid" | "s3kmskeyid" => {
-                if !is_s3 {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for S3 sessions."
-                    ));
-                }
-                spec.raw_fields
-                    .insert("s3_sse_kms_key_id".to_string(), val.to_string());
+                require_setting(is_s3, key_trimmed, "is supported only for S3 sessions")?;
+                store_field(spec, "s3_sse_kms_key_id", val.to_string());
             }
             "s3metadata" => {
-                if !is_s3 {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for S3 sessions."
-                    ));
-                }
-                spec.raw_fields
-                    .insert("s3_metadata".to_string(), val.to_string());
+                require_setting(is_s3, key_trimmed, "is supported only for S3 sessions")?;
+                store_field(spec, "s3_metadata", val.to_string());
             }
             "s3minpartsize" => {
-                if !is_s3 {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for S3 sessions."
-                    ));
-                }
-                let n = parse_byte_size_setting(val, "S3MinPartSize")?;
-                spec.raw_fields
-                    .insert("s3_min_part_size".to_string(), n.to_string());
+                require_setting(is_s3, key_trimmed, "is supported only for S3 sessions")?;
+                store_byte_size(spec, "s3_min_part_size", val, "S3MinPartSize")?;
             }
             "s3multipartthreshold" => {
-                if !is_s3 {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for S3 sessions."
-                    ));
-                }
-                let n = parse_byte_size_setting(val, "S3MultipartThreshold")?;
-                spec.raw_fields
-                    .insert("s3_multipart_threshold".to_string(), n.to_string());
+                require_setting(is_s3, key_trimmed, "is supported only for S3 sessions")?;
+                store_byte_size(spec, "s3_multipart_threshold", val, "S3MultipartThreshold")?;
             }
             "s3requestpayer" => {
-                if !is_s3 {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for S3 sessions."
-                    ));
-                }
+                require_setting(is_s3, key_trimmed, "is supported only for S3 sessions")?;
                 let b = if val.eq_ignore_ascii_case("requester") {
                     true
                 } else {
@@ -594,22 +503,18 @@ pub fn apply_raw_settings(spec: &mut ParsedSiteSpec, pairs: &[String]) -> Result
 
             // Remote desktop — RDP / X2Go (only for desktop schemes)
             "rdpdomain" | "domain" | "rdp_domain" => {
-                if !is_desktop_scheme(proto) {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for RDP/X2Go/desktop sessions."
-                    ));
-                }
+                require_setting(
+                    is_desktop_scheme(proto),
+                    key_trimmed,
+                    "is supported only for RDP/X2Go/desktop sessions",
+                )?;
                 if val.contains(';') {
                     return Err(format!("Invalid RdpDomain '{val}'."));
                 }
                 spec.raw_fields.insert("rdp_domain".to_string(), val.to_string());
             }
             "rdpsecurity" | "rdp_security" | "security" => {
-                if !is_desktop_scheme(proto) {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for RDP sessions."
-                    ));
-                }
+                require_setting(is_desktop_scheme(proto), key_trimmed, "is supported only for RDP sessions")?;
                 let sec = val.to_ascii_lowercase();
                 if !matches!(sec.as_str(), "nla" | "tls" | "rdp" | "ext" | "auto" | "negotiate") {
                     return Err(format!(
@@ -619,119 +524,48 @@ pub fn apply_raw_settings(spec: &mut ParsedSiteSpec, pairs: &[String]) -> Result
                 spec.raw_fields.insert("rdp_security".to_string(), sec);
             }
             "rdpcolortdepth" | "rdp_color_depth" | "colortdepth" | "color_depth" => {
-                if !is_desktop_scheme(proto) {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for RDP sessions."
-                    ));
-                }
-                let depth: u8 = val.parse().ok().filter(|&n| matches!(n, 8 | 15 | 16 | 24 | 32)).ok_or_else(|| {
-                    format!("Invalid RdpColorDepth '{val}' (expected 8, 15, 16, 24 or 32).")
-                })?;
-                spec.raw_fields.insert("rdp_color_depth".to_string(), depth.to_string());
+                require_setting(is_desktop_scheme(proto), key_trimmed, "is supported only for RDP sessions")?;
+                store_checked::<u8>(spec, "rdp_color_depth", val, "RdpColorDepth", "8, 15, 16, 24 or 32", |&n| matches!(n, 8 | 15 | 16 | 24 | 32))?;
             }
             "rdpwidth" | "rdp_width" => {
-                if !is_desktop_scheme(proto) {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for RDP sessions."
-                    ));
-                }
-                let w: u32 = val.parse().ok().filter(|&n| n >= 100 && n <= 8192).ok_or_else(|| {
-                    format!("Invalid RdpWidth '{val}' (expected 100..8192).")
-                })?;
-                spec.raw_fields.insert("rdp_width".to_string(), w.to_string());
+                require_setting(is_desktop_scheme(proto), key_trimmed, "is supported only for RDP sessions")?;
+                store_checked::<u32>(spec, "rdp_width", val, "RdpWidth", "100..8192", |&n| (100..=8192).contains(&n))?;
             }
             "rdpheight" | "rdp_height" => {
-                if !is_desktop_scheme(proto) {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for RDP sessions."
-                    ));
-                }
-                let h: u32 = val.parse().ok().filter(|&n| n >= 100 && n <= 8192).ok_or_else(|| {
-                    format!("Invalid RdpHeight '{val}' (expected 100..8192).")
-                })?;
-                spec.raw_fields.insert("rdp_height".to_string(), h.to_string());
+                require_setting(is_desktop_scheme(proto), key_trimmed, "is supported only for RDP sessions")?;
+                store_checked::<u32>(spec, "rdp_height", val, "RdpHeight", "100..8192", |&n| (100..=8192).contains(&n))?;
             }
             "rdpfullscreen" | "rdp_fullscreen" | "fullscreen" => {
-                if !is_desktop_scheme(proto) {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for RDP sessions."
-                    ));
-                }
-                let b = parse_zero_one(val)
-                    .ok_or_else(|| format!("Invalid RdpFullscreen '{val}' (expected 0 or 1)."))?;
-                spec.raw_fields.insert(
-                    "rdp_fullscreen".to_string(),
-                    if b { "1" } else { "0" }.to_string(),
-                );
+                require_setting(is_desktop_scheme(proto), key_trimmed, "is supported only for RDP sessions")?;
+                store_zero_one(spec, "rdp_fullscreen", val, "RdpFullscreen", true)?;
             }
             "rdpdriveredirection" | "rdp_drive_redirection" => {
-                if !is_desktop_scheme(proto) {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for RDP sessions."
-                    ));
-                }
-                let b = parse_zero_one(val)
-                    .ok_or_else(|| format!("Invalid RdpDriveRedirection '{val}'."))?;
-                spec.raw_fields.insert(
-                    "rdp_drive_redirection".to_string(),
-                    if b { "1" } else { "0" }.to_string(),
-                );
+                require_setting(is_desktop_scheme(proto), key_trimmed, "is supported only for RDP sessions")?;
+                store_zero_one(spec, "rdp_drive_redirection", val, "RdpDriveRedirection", false)?;
             }
             "rdpaudiomode" | "rdp_audio_mode" => {
-                if !is_desktop_scheme(proto) {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for RDP sessions."
-                    ));
-                }
-                let mode: u8 = val.parse().ok().filter(|&n| n <= 3).ok_or_else(|| {
-                    format!("Invalid RdpAudioMode '{val}' (expected 0..3).")
-                })?;
-                spec.raw_fields.insert("rdp_audio_mode".to_string(), mode.to_string());
+                require_setting(is_desktop_scheme(proto), key_trimmed, "is supported only for RDP sessions")?;
+                store_checked::<u8>(spec, "rdp_audio_mode", val, "RdpAudioMode", "0..3", |&n| n <= 3)?;
             }
             "rdpcompression" | "rdp_compression" => {
-                if !is_desktop_scheme(proto) {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for RDP sessions."
-                    ));
-                }
-                let b = parse_zero_one(val)
-                    .ok_or_else(|| format!("Invalid RdpCompression '{val}'."))?;
-                spec.raw_fields.insert(
-                    "rdp_compression".to_string(),
-                    if b { "1" } else { "0" }.to_string(),
-                );
+                require_setting(is_desktop_scheme(proto), key_trimmed, "is supported only for RDP sessions")?;
+                store_zero_one(spec, "rdp_compression", val, "RdpCompression", false)?;
             }
             "x2gosessiontype" | "x2go_session_type" => {
-                if !is_desktop_scheme(proto) {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for X2Go sessions."
-                    ));
-                }
-                spec.raw_fields.insert("x2go_session_type".to_string(), val.to_string());
+                require_setting(is_desktop_scheme(proto), key_trimmed, "is supported only for X2Go sessions")?;
+                store_field(spec, "x2go_session_type", val.to_string());
             }
             "x2gocommand" | "x2go_command" => {
-                if !is_desktop_scheme(proto) {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for X2Go sessions."
-                    ));
-                }
-                spec.raw_fields.insert("x2go_command".to_string(), val.to_string());
+                require_setting(is_desktop_scheme(proto), key_trimmed, "is supported only for X2Go sessions")?;
+                store_field(spec, "x2go_command", val.to_string());
             }
             "x2golink" | "x2go_link" => {
-                if !is_desktop_scheme(proto) {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for X2Go sessions."
-                    ));
-                }
-                spec.raw_fields.insert("x2go_link".to_string(), val.to_ascii_lowercase());
+                require_setting(is_desktop_scheme(proto), key_trimmed, "is supported only for X2Go sessions")?;
+                store_field(spec, "x2go_link", val.to_ascii_lowercase());
             }
             "x2gopack" | "x2go_pack" => {
-                if !is_desktop_scheme(proto) {
-                    return Err(format!(
-                        "Raw setting '{key_trimmed}' is supported only for X2Go sessions."
-                    ));
-                }
-                spec.raw_fields.insert("x2go_pack".to_string(), val.to_ascii_lowercase());
+                require_setting(is_desktop_scheme(proto), key_trimmed, "is supported only for X2Go sessions")?;
+                store_field(spec, "x2go_pack", val.to_ascii_lowercase());
             }
             _ => {
                 return Err(format!(

@@ -241,13 +241,7 @@ async fn local_moves_are_atomic_no_replace() {
     assert_eq!(queued.status, 200);
     std::fs::write(right.join("later"), b"concurrent destination").unwrap();
     svc.queue.resume();
-    let mut failed = false;
-    for _ in 0..200 {
-        let (tasks, _) = svc.queue.snapshot();
-        if tasks.get(1).and_then(|t| t["status"].as_str()) == Some("Failed") { failed = true; break; }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    assert!(failed);
+    assert!(wait_task_status(&svc, 1, "Failed", 200, 10).await);
     assert_eq!(std::fs::read(left.join("later")).unwrap(), b"move source");
     assert_eq!(std::fs::read(right.join("later")).unwrap(), b"concurrent destination");
     let _ = std::fs::remove_dir_all(tmp);

@@ -14,7 +14,6 @@ use russh::ChannelStream;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::Mutex;
 
-use crate::identity::parse_identity_etag;
 use crate::listing::{format_utc_timestamp, permissions_string, S_IFDIR, S_IFLNK, S_IFMT};
 use crate::ssh::{SshConnectConfig, SshConnection};
 use crate::tunnel::{connect_ssh_with_optional_jump, SshJumpTunnel};
@@ -497,6 +496,22 @@ pub struct SftpClientSession {
 }
 
 impl SftpClientSession {
+    /// One lock, one packet, one request, and the OK-status check every
+    /// one-shot path operation ends with; `build` fills the packet body
+    /// and `context` names the operation in the failure.
+    async fn simple_request(
+        &self,
+        request_type: u8,
+        context: String,
+        build: impl FnOnce(&mut SftpPacketWriter),
+    ) -> Result<(), ProtoError> {
+        let mut t = self.sftp.lock().await;
+        let mut w = SftpPacketWriter::new();
+        build(&mut w);
+        let (rtype, rbody) = t.request(request_type, w).await?;
+        SftpTransport::expect_ok_status(rtype, &rbody, &context)
+    }
+
     async fn upload_inner(
         &self,
         remote_path: &str,
@@ -883,36 +898,33 @@ impl RemoteSession for SftpClientSession {
     }
 
     async fn mkdir(&self, remote_path: &str) -> Result<(), ProtoError> {
-        let mut t = self.sftp.lock().await;
-        let mut w = SftpPacketWriter::new();
-        w.push_str(remote_path);
-        w.push_attrs(&SftpWireAttrs {
-            flags: SSH_FILEXFER_ATTR_PERMISSIONS,
-            permissions: 0o755,
-            ..Default::default()
-        });
-        let (rtype, rbody) = t.request(SSH_FXP_MKDIR, w).await?;
-        SftpTransport::expect_ok_status(rtype, &rbody, &format!("Creating '{remote_path}'"))
+        self.simple_request(SSH_FXP_MKDIR, format!("Creating '{remote_path}'"), |w| {
+            w.push_str(remote_path);
+            w.push_attrs(&SftpWireAttrs {
+                flags: SSH_FILEXFER_ATTR_PERMISSIONS,
+                permissions: 0o755,
+                ..Default::default()
+            });
+        })
+        .await
     }
 
     async fn remove_file(&self, remote_path: &str) -> Result<(), ProtoError> {
-        let mut t = self.sftp.lock().await;
-        let mut w = SftpPacketWriter::new();
-        w.push_str(remote_path);
-        let (rtype, rbody) = t.request(SSH_FXP_REMOVE, w).await?;
-        SftpTransport::expect_ok_status(rtype, &rbody, &format!("Removing '{remote_path}'"))
+        self.simple_request(SSH_FXP_REMOVE, format!("Removing '{remote_path}'"), |w| {
+            w.push_str(remote_path);
+        })
+        .await
     }
 
     async fn remove_dir(&self, remote_path: &str) -> Result<(), ProtoError> {
-        let mut t = self.sftp.lock().await;
-        let mut w = SftpPacketWriter::new();
-        w.push_str(remote_path);
-        let (rtype, rbody) = t.request(SSH_FXP_RMDIR, w).await?;
-        SftpTransport::expect_ok_status(
-            rtype,
-            &rbody,
-            &format!("Removing directory '{remote_path}'"),
+        self.simple_request(
+            SSH_FXP_RMDIR,
+            format!("Removing directory '{remote_path}'"),
+            |w| {
+                w.push_str(remote_path);
+            },
         )
+        .await
     }
 
     async fn rename(&self, from: &str, to: &str) -> Result<(), ProtoError> {
@@ -1062,49 +1074,46 @@ impl RemoteSession for SftpClientSession {
     }
 
     async fn symlink(&self, target: &str, link_path: &str) -> Result<(), ProtoError> {
-        let mut t = self.sftp.lock().await;
-        let mut w = SftpPacketWriter::new();
         // Matches OpenSSH / SftpClient.cpp order: target first, link_path second.
-        w.push_str(target);
-        w.push_str(link_path);
-        let (rtype, rbody) = t.request(SSH_FXP_SYMLINK, w).await?;
-        SftpTransport::expect_ok_status(
-            rtype,
-            &rbody,
-            &format!("Creating symbolic link '{link_path}'"),
+        self.simple_request(
+            SSH_FXP_SYMLINK,
+            format!("Creating symbolic link '{link_path}'"),
+            |w| {
+                w.push_str(target);
+                w.push_str(link_path);
+            },
         )
+        .await
     }
 
     async fn chmod(&self, remote_path: &str, mode: u32) -> Result<(), ProtoError> {
-        let mut t = self.sftp.lock().await;
-        let mut w = SftpPacketWriter::new();
-        w.push_str(remote_path);
-        w.push_attrs(&SftpWireAttrs {
-            flags: SSH_FILEXFER_ATTR_PERMISSIONS,
-            permissions: mode & 0o7777,
-            ..Default::default()
-        });
-        let (rtype, rbody) = t.request(SSH_FXP_SETSTAT, w).await?;
-        SftpTransport::expect_ok_status(
-            rtype,
-            &rbody,
-            &format!("Setting permissions on '{remote_path}'"),
+        self.simple_request(
+            SSH_FXP_SETSTAT,
+            format!("Setting permissions on '{remote_path}'"),
+            |w| {
+                w.push_str(remote_path);
+                w.push_attrs(&SftpWireAttrs {
+                    flags: SSH_FILEXFER_ATTR_PERMISSIONS,
+                    permissions: mode & 0o7777,
+                    ..Default::default()
+                });
+            },
         )
+        .await
     }
 
     async fn set_mtime(&self, remote_path: &str, mtime: i64) -> Result<(), ProtoError> {
         let ts = u32::try_from(mtime.max(0)).unwrap_or(u32::MAX);
-        let mut t = self.sftp.lock().await;
-        let mut w = SftpPacketWriter::new();
-        w.push_str(remote_path);
-        w.push_attrs(&SftpWireAttrs {
-            flags: SSH_FILEXFER_ATTR_ACMODTIME,
-            atime: ts,
-            mtime: ts,
-            ..Default::default()
-        });
-        let (rtype, rbody) = t.request(SSH_FXP_SETSTAT, w).await?;
-        SftpTransport::expect_ok_status(rtype, &rbody, &format!("Setting times on '{remote_path}'"))
+        self.simple_request(SSH_FXP_SETSTAT, format!("Setting times on '{remote_path}'"), |w| {
+            w.push_str(remote_path);
+            w.push_attrs(&SftpWireAttrs {
+                flags: SSH_FILEXFER_ATTR_ACMODTIME,
+                atime: ts,
+                mtime: ts,
+                ..Default::default()
+            });
+        })
+        .await
     }
 
     async fn checksum(&self, algorithm: &str, remote_path: &str) -> Result<String, ProtoError> {
@@ -1222,10 +1231,8 @@ impl RemoteSession for SftpClientSession {
         speed_kbytes_per_sec: u32,
     ) -> Result<(), ProtoError> {
         if version_id.is_some() { return Err(ProtoError::Transport("Version-specific prefix verification is unsupported for this protocol.".to_string())); }
-        let (expected_size, expected_mtime) = parse_identity_etag(etag, "sftp:", "SFTP")?;
-        if expected_size != total_len || prefix_len > total_len {
-            return Err(ProtoError::Transport("SFTP resume prefix metadata mismatch.".to_string()));
-        }
+        let (expected_size, expected_mtime) =
+            crate::identity::prefix_expectation(etag, "sftp:", "SFTP", prefix_len, total_len)?;
         let mut t = self.sftp.lock().await;
         let attrs = t
             .stat_internal(SSH_FXP_LSTAT, remote_path)

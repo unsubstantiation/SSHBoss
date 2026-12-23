@@ -1880,6 +1880,24 @@ fn scp_tree_options<'a>(
 /// Offers a directory download to the session's own recursive stream, when
 /// it has one (`ScpSession`'s `scp -r -f`); `None` means the caller keeps
 /// the listing walk. The stream refuses a destination that exists.
+fn scp_tree_options_from_flags<'a>(
+    existing: sshboss_proto::scp::ScpExisting,
+    flags: &'a TransferFlags,
+    progress: Option<&'a ProgressCallback>,
+) -> sshboss_proto::scp::ScpTreeOptions<'a> {
+    let bounds = ScpTreeBounds::queue_defaults();
+    scp_tree_options(
+        &bounds,
+        existing,
+        flags.preserve_time,
+        flags.preserve_time_dirs,
+        flags.speed_kbytes_per_sec,
+        flags.cancel_flag.as_deref(),
+        Some(&flags.file_mask),
+        progress,
+    )
+}
+
 pub async fn download_tree_stream(
     session: &dyn RemoteSession,
     remote_dir: &str,
@@ -1887,15 +1905,9 @@ pub async fn download_tree_stream(
     flags: &TransferFlags,
     progress: Option<&ProgressCallback>,
 ) -> Option<Result<sshboss_proto::scp::ScpTreeStats, String>> {
-    let bounds = ScpTreeBounds::queue_defaults();
-    let options = scp_tree_options(
-        &bounds,
+    let options = scp_tree_options_from_flags(
         sshboss_proto::scp::ScpExisting::Refuse,
-        flags.preserve_time,
-        flags.preserve_time_dirs,
-        flags.speed_kbytes_per_sec,
-        flags.cancel_flag.as_deref(),
-        Some(&flags.file_mask),
+        flags,
         progress,
     );
     Some(
@@ -1917,15 +1929,9 @@ pub async fn upload_tree_stream(
     flags: &TransferFlags,
     progress: Option<&ProgressCallback>,
 ) -> Option<Result<sshboss_proto::scp::ScpTreeStats, String>> {
-    let bounds = ScpTreeBounds::queue_defaults();
-    let options = scp_tree_options(
-        &bounds,
+    let options = scp_tree_options_from_flags(
         sshboss_proto::scp::ScpExisting::Replace,
-        flags.preserve_time,
-        flags.preserve_time_dirs,
-        flags.speed_kbytes_per_sec,
-        flags.cancel_flag.as_deref(),
-        Some(&flags.file_mask),
+        flags,
         progress,
     );
     Some(

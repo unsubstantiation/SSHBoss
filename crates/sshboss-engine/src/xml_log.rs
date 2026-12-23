@@ -659,6 +659,27 @@ impl SessionLogger {
         buf.push_str(&format!("{indent}</file>\n"));
     }
 
+    /// One `<tag>…</tag>` record: the enabled guard, the op indent, the
+    /// params `fill` pushes, the trailing result element, and the write.
+    /// `attr` carries a tag attribute such as ` recursive="true"`.
+    fn record_element(
+        &mut self,
+        tag: &str,
+        attr: &str,
+        result: Result<(), &str>,
+        fill: impl FnOnce(&mut String, &str),
+    ) {
+        if !self.xml_enabled() {
+            return;
+        }
+        let indent = self.op_indent();
+        let mut buf = format!("{indent}<{tag}{attr}>\n");
+        fill(&mut buf, indent);
+        Self::push_result(&mut buf, indent, result);
+        buf.push_str(&format!("{indent}</{tag}>\n"));
+        self.write_xml(&buf);
+    }
+
     pub fn record_transfer(
         &mut self,
         is_upload: bool,
@@ -672,44 +693,26 @@ impl SessionLogger {
             0,
             &format!("{tag} '{filename}' -> '{destination}' ({})", if result.is_ok() { "ok" } else { "failed" }),
         );
-        if !self.xml_enabled() {
-            return;
-        }
-        let indent = self.op_indent();
-        let mut buf = format!("{indent}<{tag}>\n");
-        Self::push_param(&mut buf, indent, "filename", filename);
-        Self::push_param(&mut buf, indent, "destination", destination);
-        if let Some(sz) = size {
-            Self::push_param(&mut buf, indent, "size", &sz.to_string());
-        }
-        Self::push_result(&mut buf, indent, result);
-        buf.push_str(&format!("{indent}</{tag}>\n"));
-        self.write_xml(&buf);
+        self.record_element(tag, "", result, |buf, indent| {
+            Self::push_param(buf, indent, "filename", filename);
+            Self::push_param(buf, indent, "destination", destination);
+            if let Some(sz) = size {
+                Self::push_param(buf, indent, "size", &sz.to_string());
+            }
+        });
     }
 
     pub fn record_rm(&mut self, filename: &str, recursive: bool, result: Result<(), &str>) {
-        if !self.xml_enabled() {
-            return;
-        }
-        let indent = self.op_indent();
         let attr = if recursive { " recursive=\"true\"" } else { "" };
-        let mut buf = format!("{indent}<rm{attr}>\n");
-        Self::push_param(&mut buf, indent, "filename", filename);
-        Self::push_result(&mut buf, indent, result);
-        buf.push_str(&format!("{indent}</rm>\n"));
-        self.write_xml(&buf);
+        self.record_element("rm", attr, result, |buf, indent| {
+            Self::push_param(buf, indent, "filename", filename);
+        });
     }
 
     pub fn record_mkdir(&mut self, filename: &str, result: Result<(), &str>) {
-        if !self.xml_enabled() {
-            return;
-        }
-        let indent = self.op_indent();
-        let mut buf = format!("{indent}<mkdir>\n");
-        Self::push_param(&mut buf, indent, "filename", filename);
-        Self::push_result(&mut buf, indent, result);
-        buf.push_str(&format!("{indent}</mkdir>\n"));
-        self.write_xml(&buf);
+        self.record_element("mkdir", "", result, |buf, indent| {
+            Self::push_param(buf, indent, "filename", filename);
+        });
     }
 
     pub fn record_mv_or_cp(
@@ -719,17 +722,11 @@ impl SessionLogger {
         destination: &str,
         result: Result<(), &str>,
     ) {
-        if !self.xml_enabled() {
-            return;
-        }
         let tag = if is_copy { "cp" } else { "mv" };
-        let indent = self.op_indent();
-        let mut buf = format!("{indent}<{tag}>\n");
-        Self::push_param(&mut buf, indent, "filename", filename);
-        Self::push_param(&mut buf, indent, "destination", destination);
-        Self::push_result(&mut buf, indent, result);
-        buf.push_str(&format!("{indent}</{tag}>\n"));
-        self.write_xml(&buf);
+        self.record_element(tag, "", result, |buf, indent| {
+            Self::push_param(buf, indent, "filename", filename);
+            Self::push_param(buf, indent, "destination", destination);
+        });
     }
 
     pub fn record_chmod(
@@ -739,30 +736,18 @@ impl SessionLogger {
         recursive: bool,
         result: Result<(), &str>,
     ) {
-        if !self.xml_enabled() {
-            return;
-        }
-        let indent = self.op_indent();
         let attr = if recursive { " recursive=\"true\"" } else { "" };
-        let mut buf = format!("{indent}<chmod{attr}>\n");
-        Self::push_param(&mut buf, indent, "filename", filename);
-        Self::push_param(&mut buf, indent, "permissions", &format_permissions_9(mode));
-        Self::push_result(&mut buf, indent, result);
-        buf.push_str(&format!("{indent}</chmod>\n"));
-        self.write_xml(&buf);
+        self.record_element("chmod", attr, result, |buf, indent| {
+            Self::push_param(buf, indent, "filename", filename);
+            Self::push_param(buf, indent, "permissions", &format_permissions_9(mode));
+        });
     }
 
     pub fn record_touch(&mut self, filename: &str, mtime: i64, result: Result<(), &str>) {
-        if !self.xml_enabled() {
-            return;
-        }
-        let indent = self.op_indent();
-        let mut buf = format!("{indent}<touch>\n");
-        Self::push_param(&mut buf, indent, "filename", filename);
-        Self::push_param(&mut buf, indent, "modification", &format_utc_iso_millis(mtime, 0));
-        Self::push_result(&mut buf, indent, result);
-        buf.push_str(&format!("{indent}</touch>\n"));
-        self.write_xml(&buf);
+        self.record_element("touch", "", result, |buf, indent| {
+            Self::push_param(buf, indent, "filename", filename);
+            Self::push_param(buf, indent, "modification", &format_utc_iso_millis(mtime, 0));
+        });
     }
 
     pub fn record_call(
@@ -774,25 +759,19 @@ impl SessionLogger {
         exit_code: i32,
         result: Result<(), &str>,
     ) {
-        if !self.xml_enabled() {
-            return;
-        }
-        let indent = self.op_indent();
-        let mut buf = format!("{indent}<call>\n");
-        Self::push_param(&mut buf, indent, "command", &censored_for_log(command));
-        Self::push_param(&mut buf, indent, "destination", destination);
-        // A called command's output is recorded as it came, with secret
-        // settings redacted the way every diagnostic is.
-        if !output.is_empty() {
-            Self::push_param(&mut buf, indent, "output", &redact_diagnostic_secrets(output));
-        }
-        if !error_output.is_empty() {
-            Self::push_param(&mut buf, indent, "erroroutput", &redact_diagnostic_secrets(error_output));
-        }
-        Self::push_param(&mut buf, indent, "exitcode", &exit_code.to_string());
-        Self::push_result(&mut buf, indent, result);
-        buf.push_str(&format!("{indent}</call>\n"));
-        self.write_xml(&buf);
+        self.record_element("call", "", result, |buf, indent| {
+            Self::push_param(buf, indent, "command", &censored_for_log(command));
+            Self::push_param(buf, indent, "destination", destination);
+            // A called command's output is recorded as it came, with secret
+            // settings redacted the way every diagnostic is.
+            if !output.is_empty() {
+                Self::push_param(buf, indent, "output", &redact_diagnostic_secrets(output));
+            }
+            if !error_output.is_empty() {
+                Self::push_param(buf, indent, "erroroutput", &redact_diagnostic_secrets(error_output));
+            }
+            Self::push_param(buf, indent, "exitcode", &exit_code.to_string());
+        });
     }
 
     pub fn record_ls(
@@ -801,23 +780,17 @@ impl SessionLogger {
         entries: Option<&[FileEntry]>,
         result: Result<(), &str>,
     ) {
-        if !self.xml_enabled() {
-            return;
-        }
-        let indent = self.op_indent();
-        let mut buf = format!("{indent}<ls>\n");
-        Self::push_param(&mut buf, indent, "destination", destination);
-        if let Some(list) = entries {
-            buf.push_str(&format!("{indent}  <files>\n"));
-            let file_indent = format!("{indent}    ");
-            for entry in list {
-                Self::push_file_element(&mut buf, &file_indent, entry, true);
+        self.record_element("ls", "", result, |buf, indent| {
+            Self::push_param(buf, indent, "destination", destination);
+            if let Some(list) = entries {
+                buf.push_str(&format!("{indent}  <files>\n"));
+                let file_indent = format!("{indent}    ");
+                for entry in list {
+                    Self::push_file_element(buf, &file_indent, entry, true);
+                }
+                buf.push_str(&format!("{indent}  </files>\n"));
             }
-            buf.push_str(&format!("{indent}  </files>\n"));
-        }
-        Self::push_result(&mut buf, indent, result);
-        buf.push_str(&format!("{indent}</ls>\n"));
-        self.write_xml(&buf);
+        });
     }
 
     pub fn record_stat(
@@ -826,19 +799,13 @@ impl SessionLogger {
         entry: Option<&FileEntry>,
         result: Result<(), &str>,
     ) {
-        if !self.xml_enabled() {
-            return;
-        }
-        let indent = self.op_indent();
-        let mut buf = format!("{indent}<stat>\n");
-        Self::push_param(&mut buf, indent, "filename", filename);
-        if let Some(e) = entry {
-            let file_indent = format!("{indent}  ");
-            Self::push_file_element(&mut buf, &file_indent, e, false);
-        }
-        Self::push_result(&mut buf, indent, result);
-        buf.push_str(&format!("{indent}</stat>\n"));
-        self.write_xml(&buf);
+        self.record_element("stat", "", result, |buf, indent| {
+            Self::push_param(buf, indent, "filename", filename);
+            if let Some(e) = entry {
+                let file_indent = format!("{indent}  ");
+                Self::push_file_element(buf, &file_indent, e, false);
+            }
+        });
     }
 
     pub fn record_checksum(
@@ -848,56 +815,38 @@ impl SessionLogger {
         hex_digest: Option<&str>,
         result: Result<(), &str>,
     ) {
-        if !self.xml_enabled() {
-            return;
-        }
-        let indent = self.op_indent();
-        let mut buf = format!("{indent}<checksum>\n");
-        Self::push_param(&mut buf, indent, "filename", filename);
-        Self::push_param(&mut buf, indent, "algorithm", algorithm);
-        if let Some(hex) = hex_digest {
-            Self::push_param(&mut buf, indent, "checksum", hex);
-        }
-        Self::push_result(&mut buf, indent, result);
-        buf.push_str(&format!("{indent}</checksum>\n"));
-        self.write_xml(&buf);
+        self.record_element("checksum", "", result, |buf, indent| {
+            Self::push_param(buf, indent, "filename", filename);
+            Self::push_param(buf, indent, "algorithm", algorithm);
+            if let Some(hex) = hex_digest {
+                Self::push_param(buf, indent, "checksum", hex);
+            }
+        });
     }
 
     pub fn record_cwd(&mut self, cwd: &str, result: Result<(), &str>) {
-        if !self.xml_enabled() {
-            return;
-        }
-        let indent = self.op_indent();
-        let mut buf = format!("{indent}<cwd>\n");
-        Self::push_param(&mut buf, indent, "cwd", cwd);
-        Self::push_result(&mut buf, indent, result);
-        buf.push_str(&format!("{indent}</cwd>\n"));
-        self.write_xml(&buf);
+        self.record_element("cwd", "", result, |buf, indent| {
+            Self::push_param(buf, indent, "cwd", cwd);
+        });
     }
 
     pub fn record_difference(&mut self, diff: &XmlDiffRecord, result: Result<(), &str>) {
-        if !self.xml_enabled() {
-            return;
-        }
-        let indent = self.op_indent();
-        let mut buf = format!("{indent}<difference>\n");
-        Self::push_param(&mut buf, indent, "action", &diff.action);
-        Self::push_param(
-            &mut buf,
-            indent,
-            "type",
-            if diff.is_directory { "D" } else { "-" },
-        );
-        Self::push_param(&mut buf, indent, "filename", &diff.filename);
-        if let Some(sz) = diff.size {
-            Self::push_param(&mut buf, indent, "size", &sz.to_string());
-        }
-        if let Some(mt) = diff.mtime.filter(|&m| m > 0) {
-            Self::push_param(&mut buf, indent, "modification", &format_utc_iso_millis(mt, 0));
-        }
-        Self::push_result(&mut buf, indent, result);
-        buf.push_str(&format!("{indent}</difference>\n"));
-        self.write_xml(&buf);
+        self.record_element("difference", "", result, |buf, indent| {
+            Self::push_param(buf, indent, "action", &diff.action);
+            Self::push_param(
+                buf,
+                indent,
+                "type",
+                if diff.is_directory { "D" } else { "-" },
+            );
+            Self::push_param(buf, indent, "filename", &diff.filename);
+            if let Some(sz) = diff.size {
+                Self::push_param(buf, indent, "size", &sz.to_string());
+            }
+            if let Some(mt) = diff.mtime.filter(|&m| m > 0) {
+                Self::push_param(buf, indent, "modification", &format_utc_iso_millis(mt, 0));
+            }
+        });
     }
 
     pub fn finish(&mut self) {

@@ -10,7 +10,7 @@ import {
   hostDocument,
   type ConfirmDialog,
 } from '../platform/host-deps.js';
-import { escapeHtml } from '../platform/html.js';
+import { escapeHtml, syncModePermissionsRow } from '../platform/html.js';
 import { sendAcceptingRisks } from '../platform/transfer-risks.js';
 
 export interface SyncOptionElementLike {
@@ -155,10 +155,7 @@ export function createSynchronizationController(deps: SynchronizationDeps) {
   }
 
   function syncPermissionsChanged(): void {
-    const sel = $('syncPermissions');
-    const oct = $('syncPermissionsOctal');
-    if (!sel || !oct) return;
-    oct.style.display = sel.value === 'mode' ? '' : 'none';
+    syncModePermissionsRow($('syncPermissions'), $('syncPermissionsOctal'));
   }
 
   function syncSettings(): Record<string, unknown> {

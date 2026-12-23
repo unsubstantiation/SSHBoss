@@ -89,6 +89,25 @@ fn result_to_code(res: Result<(), String>) -> i32 {
     }
 }
 
+/// The value after a `--flag` that takes one, or exit code 2 with the
+/// message the hand-rolled flag loops used to repeat at every site.
+macro_rules! flag_value {
+    ($rest:expr, $i:expr, $flag:literal, $what:literal) => {
+        match $rest.get($i) {
+            Some(v) => v.clone(),
+            None => {
+                eprintln!("{} requires {}", $flag, $what);
+                return 2;
+            }
+        }
+    };
+}
+
+fn unknown_flag(command: &str, flag: &str) -> i32 {
+    eprintln!("unknown {command} flag: {flag}");
+    2
+}
+
 fn run(args: &[String]) -> i32 {
     let Some((sub, rest)) = args.split_first() else {
         eprint!("{}", usage());
@@ -108,16 +127,9 @@ fn run(args: &[String]) -> i32 {
                     "--check" => check = true,
                     "--root" => {
                         i += 1;
-                        let Some(val) = rest.get(i) else {
-                            eprintln!("--root requires a path");
-                            return 2;
-                        };
-                        root = PathBuf::from(val);
+                        root = PathBuf::from(flag_value!(rest, i, "--root", "a path"));
                     }
-                    other => {
-                        eprintln!("unknown update-translations flag: {other}");
-                        return 2;
-                    }
+                    other => return unknown_flag("update-translations", other),
                 }
                 i += 1;
             }
@@ -132,32 +144,17 @@ fn run(args: &[String]) -> i32 {
                 match rest[i].as_str() {
                     "--prefix" => {
                         i += 1;
-                        let Some(v) = rest.get(i) else {
-                            eprintln!("--prefix requires a value");
-                            return 2;
-                        };
-                        prefix = Some(v.to_string());
+                        prefix = Some(flag_value!(rest, i, "--prefix", "a value"));
                     }
                     "--destdir" => {
                         i += 1;
-                        let Some(v) = rest.get(i) else {
-                            eprintln!("--destdir requires a value");
-                            return 2;
-                        };
-                        destdir = v.to_string();
+                        destdir = flag_value!(rest, i, "--destdir", "a value");
                     }
                     "--template" => {
                         i += 1;
-                        let Some(v) = rest.get(i) else {
-                            eprintln!("--template requires a path");
-                            return 2;
-                        };
-                        template = Some(PathBuf::from(v));
+                        template = Some(PathBuf::from(flag_value!(rest, i, "--template", "a path")));
                     }
-                    other => {
-                        eprintln!("unknown install-desktop-entry flag: {other}");
-                        return 2;
-                    }
+                    other => return unknown_flag("install-desktop-entry", other),
                 }
                 i += 1;
             }
@@ -182,32 +179,17 @@ fn run(args: &[String]) -> i32 {
                 match rest[i].as_str() {
                     "--prefix" => {
                         i += 1;
-                        let Some(v) = rest.get(i) else {
-                            eprintln!("--prefix requires a value");
-                            return 2;
-                        };
-                        prefix = Some(v.to_string());
+                        prefix = Some(flag_value!(rest, i, "--prefix", "a value"));
                     }
                     "--destdir" => {
                         i += 1;
-                        let Some(v) = rest.get(i) else {
-                            eprintln!("--destdir requires a value");
-                            return 2;
-                        };
-                        destdir = v.to_string();
+                        destdir = flag_value!(rest, i, "--destdir", "a value");
                     }
                     "--root" => {
                         i += 1;
-                        let Some(v) = rest.get(i) else {
-                            eprintln!("--root requires a path");
-                            return 2;
-                        };
-                        root = PathBuf::from(v);
+                        root = PathBuf::from(flag_value!(rest, i, "--root", "a path"));
                     }
-                    other => {
-                        eprintln!("unknown install-linux flag: {other}");
-                        return 2;
-                    }
+                    other => return unknown_flag("install-linux", other),
                 }
                 i += 1;
             }
@@ -224,16 +206,9 @@ fn run(args: &[String]) -> i32 {
                 match rest[i].as_str() {
                     "--config" => {
                         i += 1;
-                        let Some(v) = rest.get(i) else {
-                            eprintln!("--config requires a path");
-                            return 2;
-                        };
-                        config = PathBuf::from(v);
+                        config = PathBuf::from(flag_value!(rest, i, "--config", "a path"));
                     }
-                    other => {
-                        eprintln!("unknown android-application-id flag: {other}");
-                        return 2;
-                    }
+                    other => return unknown_flag("android-application-id", other),
                 }
                 i += 1;
             }
@@ -255,16 +230,9 @@ fn run(args: &[String]) -> i32 {
                 match rest[i].as_str() {
                     "--root" => {
                         i += 1;
-                        let Some(v) = rest.get(i) else {
-                            eprintln!("--root requires a path");
-                            return 2;
-                        };
-                        root = PathBuf::from(v);
+                        root = PathBuf::from(flag_value!(rest, i, "--root", "a path"));
                     }
-                    other => {
-                        eprintln!("unknown prepare-android-project flag: {other}");
-                        return 2;
-                    }
+                    other => return unknown_flag("prepare-android-project", other),
                 }
                 i += 1;
             }
@@ -289,16 +257,9 @@ fn run(args: &[String]) -> i32 {
                 match rest[i].as_str() {
                     "--generated" => {
                         i += 1;
-                        let Some(v) = rest.get(i) else {
-                            eprintln!("--generated requires a path");
-                            return 2;
-                        };
-                        generated = PathBuf::from(v);
+                        generated = PathBuf::from(flag_value!(rest, i, "--generated", "a path"));
                     }
-                    other => {
-                        eprintln!("unknown android-release-signing flag: {other}");
-                        return 2;
-                    }
+                    other => return unknown_flag("android-release-signing", other),
                 }
                 i += 1;
             }
@@ -331,15 +292,12 @@ fn run(args: &[String]) -> i32 {
                 match rest[i].as_str() {
                     "--build-type" => {
                         i += 1;
-                        let Some(val) = rest.get(i) else {
-                            eprintln!("--build-type requires debug|release");
-                            return 2;
-                        };
+                        let val = flag_value!(rest, i, "--build-type", "debug|release");
                         if val != "debug" && val != "release" {
                             eprintln!("invalid --build-type: {val}");
                             return 2;
                         }
-                        build_type = val.clone();
+                        build_type = val;
                     }
                     "--abi" => {
                         i += 1;
@@ -351,16 +309,9 @@ fn run(args: &[String]) -> i32 {
                     }
                     "--root" => {
                         i += 1;
-                        let Some(v) = rest.get(i) else {
-                            eprintln!("--root requires a path");
-                            return 2;
-                        };
-                        root = PathBuf::from(v);
+                        root = PathBuf::from(flag_value!(rest, i, "--root", "a path"));
                     }
-                    other => {
-                        eprintln!("unknown verify-android-apk flag: {other}");
-                        return 2;
-                    }
+                    other => return unknown_flag("verify-android-apk", other),
                 }
                 i += 1;
             }
@@ -393,16 +344,9 @@ fn run(args: &[String]) -> i32 {
                 match rest[i].as_str() {
                     "--root" => {
                         i += 1;
-                        let Some(v) = rest.get(i) else {
-                            eprintln!("--root requires a path");
-                            return 2;
-                        };
-                        root = PathBuf::from(v);
+                        root = PathBuf::from(flag_value!(rest, i, "--root", "a path"));
                     }
-                    other => {
-                        eprintln!("unknown check-build-version flag: {other}");
-                        return 2;
-                    }
+                    other => return unknown_flag("check-build-version", other),
                 }
                 i += 1;
             }
@@ -446,16 +390,9 @@ fn run(args: &[String]) -> i32 {
                 match rest[i].as_str() {
                     "--out" | "--output" => {
                         i += 1;
-                        let Some(v) = rest.get(i) else {
-                            eprintln!("--output requires a directory");
-                            return 2;
-                        };
-                        out = Some(PathBuf::from(v));
+                        out = Some(PathBuf::from(flag_value!(rest, i, "--output", "a directory")));
                     }
-                    other => {
-                        eprintln!("unknown record-cargo-resolution flag: {other}");
-                        return 2;
-                    }
+                    other => return unknown_flag("record-cargo-resolution", other),
                 }
                 i += 1;
             }
@@ -472,16 +409,9 @@ fn run(args: &[String]) -> i32 {
                 match rest[i].as_str() {
                     "--root" => {
                         i += 1;
-                        let Some(v) = rest.get(i) else {
-                            eprintln!("--root requires a path");
-                            return 2;
-                        };
-                        root = PathBuf::from(v);
+                        root = PathBuf::from(flag_value!(rest, i, "--root", "a path"));
                     }
-                    other => {
-                        eprintln!("unknown check-shared-frontend flag: {other}");
-                        return 2;
-                    }
+                    other => return unknown_flag("check-shared-frontend", other),
                 }
                 i += 1;
             }
@@ -579,16 +509,9 @@ fn run(args: &[String]) -> i32 {
                 match rest[i].as_str() {
                     "--root" => {
                         i += 1;
-                        let Some(val) = rest.get(i) else {
-                            eprintln!("--root requires a path");
-                            return 2;
-                        };
-                        root = PathBuf::from(val);
+                        root = PathBuf::from(flag_value!(rest, i, "--root", "a path"));
                     }
-                    other => {
-                        eprintln!("unknown ui-build flag: {other}");
-                        return 2;
-                    }
+                    other => return unknown_flag("ui-build", other),
                 }
                 i += 1;
             }
@@ -607,16 +530,9 @@ fn run(args: &[String]) -> i32 {
                     "--require-dist" => require_dist = true,
                     "--root" => {
                         i += 1;
-                        let Some(val) = rest.get(i) else {
-                            eprintln!("--root requires a path");
-                            return 2;
-                        };
-                        root = PathBuf::from(val);
+                        root = PathBuf::from(flag_value!(rest, i, "--root", "a path"));
                     }
-                    other => {
-                        eprintln!("unknown check-font-policy flag: {other}");
-                        return 2;
-                    }
+                    other => return unknown_flag("check-font-policy", other),
                 }
                 i += 1;
             }

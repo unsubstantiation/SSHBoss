@@ -630,16 +630,7 @@ async fn live_s3_gui_download() {
     let idx = svc.queue.snapshot().0.len();
     let queued = svc.dispatch_async(request("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/photos", "names": ["multipart-queued.bin"]}))).await;
     assert_eq!(queued.status, 200, "{}", queued.payload);
-    let mut task_id = None;
-    for _ in 0..1000 {
-        let (tasks, _) = svc.queue.snapshot();
-        if let Some(task) = tasks.get(idx) {
-            if task["status"] == "Running" && task["bytes_done"].as_u64().unwrap_or(0) > 0 { task_id = task["id"].as_u64(); break; }
-            assert_ne!(task["status"], "Completed", "multipart upload finished before cancellation");
-            assert_ne!(task["status"], "Failed", "{task:?}");
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    }
+    let task_id = poll_task_running(&svc, idx, 1000, 5, "multipart upload finished before cancellation").await;
     // A second app session sharing the journal must not abort an upload
     // while its originating instance still holds the OS file lock.
     let second = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "s3_access_key": "AKIDTEST", "s3_secret_key": "testsecret42", "s3_region": "us-east-1", "tls_ca_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
@@ -759,25 +750,10 @@ async fn live_s3_gui_download() {
     let slow_index = svc.queue.snapshot().0.len();
     let slow = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": local, "remote_dir": "/photos", "names": ["slow.bin"]}))).await;
     assert_eq!(slow.status, 200);
-    let mut task_id = None;
-    for _ in 0..500 {
-        let (tasks, _) = svc.queue.snapshot();
-        if let Some(task) = tasks.get(slow_index) {
-            if task["status"] == "Running" && task["bytes_done"].as_u64().unwrap_or(0) > 0 { task_id = task["id"].as_u64(); break; }
-            assert_ne!(task["status"], "Completed", "S3 download finished before cancellation");
-            assert_ne!(task["status"], "Failed", "{tasks:?}");
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    }
+    let task_id = poll_task_running(&svc, slow_index, 500, 5, "S3 download finished before cancellation").await;
     let cancel = svc.dispatch_async(request("/api/queue/cancel", json!({"task_id": task_id.expect("S3 download did not start")}))).await;
     assert_eq!(cancel.status, 200, "{}", cancel.payload);
-    let mut cancelled = false;
-    for _ in 0..500 {
-        let (tasks, _) = svc.queue.snapshot();
-        if tasks.get(slow_index).and_then(|t| t["status"].as_str()) == Some("Cancelled") { cancelled = true; break; }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    assert!(cancelled, "S3 cancellation was not observed");
+    assert!(wait_task_status(&svc, slow_index, "Cancelled", 500, 10).await, "S3 cancellation was not observed");
     assert!(!local.join("slow.bin").exists());
     assert_eq!(std::fs::read(local.join("seed.txt.filepart")).unwrap(), b"unrelated partial");
     assert!(!std::fs::read_dir(&local).unwrap().any(|entry| entry.unwrap().file_name().to_string_lossy().starts_with(".sshboss-download-")), "cancelled download left an owned temporary file");
@@ -988,16 +964,7 @@ async fn live_ftp_gui_download() {
     let slow_index = svc.queue.snapshot().0.len();
     let slow = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["slow.bin"]}))).await;
     assert_eq!(slow.status, 200, "{}", slow.payload);
-    let mut task_id = None;
-    for _ in 0..1000 {
-        let (tasks, _) = svc.queue.snapshot();
-        if let Some(task) = tasks.get(slow_index) {
-            if task["status"] == "Running" && task["bytes_done"].as_u64().unwrap_or(0) > 0 { task_id = task["id"].as_u64(); break; }
-            assert_ne!(task["status"], "Completed", "FTP download finished before cancellation");
-            assert_ne!(task["status"], "Failed", "{tasks:?}");
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    }
+    let task_id = poll_task_running(&svc, slow_index, 1000, 5, "FTP download finished before cancellation").await;
     let result = svc.dispatch_async(request("/api/queue/cancel", json!({"task_id": task_id.expect("FTP download did not start")}))).await;
     assert_eq!(result.status, 200, "{}", result.payload);
     let mut cancelled = false;
@@ -1028,16 +995,7 @@ async fn live_ftp_gui_download() {
     let idx = svc.queue.snapshot().0.len();
     let queued = svc.dispatch_async(request("/api/transfer/upload", json!({"tab": new_id, "local_dir": local, "remote_dir": "/", "names": ["queued-ftp-cancel.bin"], "accept_ftp_rename_risk": true}))).await;
     assert_eq!(queued.status, 200, "{}", queued.payload);
-    let mut task_id = None;
-    for _ in 0..1000 {
-        let (tasks, _) = svc.queue.snapshot();
-        if let Some(task) = tasks.get(idx) {
-            if task["status"] == "Running" && task["bytes_done"].as_u64().unwrap_or(0) > 0 { task_id = task["id"].as_u64(); break; }
-            assert_ne!(task["status"], "Failed", "{tasks:?}");
-            assert_ne!(task["status"], "Completed", "FTP upload finished before cancellation");
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    }
+    let task_id = poll_task_running(&svc, idx, 1000, 5, "FTP upload finished before cancellation").await;
     let cancelled = svc.dispatch_async(request("/api/queue/cancel", json!({"task_id": task_id.expect("queued FTP upload did not start")}))).await;
     assert_eq!(cancelled.status, 200, "{}", cancelled.payload);
     let mut stopped = false;
@@ -1243,13 +1201,7 @@ async fn live_sftp_connection_hostkey_upload_download() {
     std::fs::write(remote.join("another.txt.filepart"), b"unrelated partial").unwrap();
     let blocked = svc.dispatch_async(request("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["another.txt"]}))).await;
     assert_eq!(blocked.status, 200);
-    let mut failed = false;
-    for _ in 0..500 {
-        let (tasks, _) = svc.queue.snapshot();
-        if tasks.get(2).and_then(|t| t["status"].as_str()) == Some("Failed") { failed = true; break; }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
-    assert!(failed, "an unrelated partial file must block a transfer");
+    assert!(wait_task_status(&svc, 2, "Failed", 500, 20).await, "an unrelated partial file must block a transfer");
     assert_eq!(std::fs::read(remote.join("another.txt.filepart")).unwrap(), b"unrelated partial");
     assert!(!remote.join("another.txt").exists());
     // Copy a new nested directory in both directions, including an empty folder.
@@ -1284,13 +1236,7 @@ async fn live_sftp_connection_hostkey_upload_download() {
     let failed_index = svc.queue.snapshot().0.len();
     let bad_tree = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["bad-tree"]}))).await;
     assert_eq!(bad_tree.status, 200, "{}", bad_tree.payload);
-    let mut failed = false;
-    for _ in 0..500 {
-        let (tasks, _) = svc.queue.snapshot();
-        if tasks.get(failed_index).and_then(|t| t["status"].as_str()) == Some("Failed") { failed = true; break; }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
-    assert!(failed);
+    assert!(wait_task_status(&svc, failed_index, "Failed", 500, 20).await);
     assert!(!downloaded.join("bad-tree").exists());
     assert!(!std::fs::read_dir(&downloaded).unwrap().any(|entry| entry.unwrap().file_name().to_string_lossy().starts_with(".sshboss-tree-")));
     assert_eq!(std::fs::read(downloaded.join("tree/nested/data.txt")).unwrap(), b"directory roundtrip");
@@ -1312,13 +1258,7 @@ async fn live_sftp_connection_hostkey_upload_download() {
     }
     let cancelled = svc.dispatch_async(request("/api/queue/cancel", json!({"task_id": tree_task_id.expect("tree download did not start")}))).await;
     assert_eq!(cancelled.status, 200, "{}", cancelled.payload);
-    let mut stopped = false;
-    for _ in 0..500 {
-        let (tasks, _) = svc.queue.snapshot();
-        if tasks.get(slow_tree_index).and_then(|t| t["status"].as_str()) == Some("Cancelled") { stopped = true; break; }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    assert!(stopped, "tree cancellation was not observed");
+    assert!(wait_task_status(&svc, slow_tree_index, "Cancelled", 500, 10).await, "tree cancellation was not observed");
     assert!(!downloaded.join("slow-tree").exists());
     assert!(!std::fs::read_dir(&downloaded).unwrap().any(|entry| entry.unwrap().file_name().to_string_lossy().starts_with(".sshboss-tree-")));
     assert_eq!(std::fs::metadata(remote.join("slow-tree/large.bin")).unwrap().len(), 4 * 1024 * 1024);
@@ -1331,25 +1271,10 @@ async fn live_sftp_connection_hostkey_upload_download() {
     let idx = svc.queue.snapshot().0.len();
     let queued = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["merge-slow"], "merge_directories": ["merge-slow"]}))).await;
     assert_eq!(queued.status, 200, "{}", queued.payload);
-    let mut task_id = None;
-    for _ in 0..1000 {
-        let (tasks, _) = svc.queue.snapshot();
-        if let Some(task) = tasks.get(idx) {
-            if task["status"] == "Running" && task["bytes_done"].as_u64().unwrap_or(0) > 0 { task_id = task["id"].as_u64(); break; }
-            assert_ne!(task["status"], "Completed", "merge finished before cancellation");
-            assert_ne!(task["status"], "Failed", "{tasks:?}");
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    }
+    let task_id = poll_task_running(&svc, idx, 1000, 5, "merge finished before cancellation").await;
     let cancel = svc.dispatch_async(request("/api/queue/cancel", json!({"task_id": task_id.expect("merge did not start")}))).await;
     assert_eq!(cancel.status, 200);
-    let mut stopped = false;
-    for _ in 0..500 {
-        let (tasks, _) = svc.queue.snapshot();
-        if tasks.get(idx).and_then(|t| t["status"].as_str()) == Some("Cancelled") { stopped = true; break; }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    assert!(stopped);
+    assert!(wait_task_status(&svc, idx, "Cancelled", 500, 10).await);
     assert_eq!(std::fs::read(downloaded.join("merge-slow/keep")).unwrap(), b"keep merged tree");
     assert!(!downloaded.join("merge-slow/large.bin").exists());
     assert!(!std::fs::read_dir(&downloaded).unwrap().any(|entry| entry.unwrap().file_name().to_string_lossy().starts_with(".sshboss-tree-")));
@@ -1411,13 +1336,7 @@ async fn live_sftp_connection_hostkey_upload_download() {
     let idx = svc.queue.snapshot().0.len();
     let conflict = svc.dispatch_async(request("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["merge-up"], "merge_directories": ["merge-up"]}))).await;
     assert_eq!(conflict.status, 200);
-    let mut failed = false;
-    for _ in 0..500 {
-        let (tasks, _) = svc.queue.snapshot();
-        if tasks.get(idx).and_then(|t| t["status"].as_str()) == Some("Failed") { failed = true; break; }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
-    assert!(failed);
+    assert!(wait_task_status(&svc, idx, "Failed", 500, 20).await);
     assert_eq!(std::fs::read(remote.join("merge-up/nested/kept.txt")).unwrap(), b"keep remote");
     std::fs::create_dir_all(remote.join("merge-down/nested")).unwrap();
     std::fs::create_dir_all(downloaded.join("merge-down/nested")).unwrap();
@@ -1443,13 +1362,7 @@ async fn live_sftp_connection_hostkey_upload_download() {
     let idx = svc.queue.snapshot().0.len();
     let conflict = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["merge-down"], "merge_directories": ["merge-down"]}))).await;
     assert_eq!(conflict.status, 200);
-    let mut failed = false;
-    for _ in 0..500 {
-        let (tasks, _) = svc.queue.snapshot();
-        if tasks.get(idx).and_then(|t| t["status"].as_str()) == Some("Failed") { failed = true; break; }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
-    assert!(failed);
+    assert!(wait_task_status(&svc, idx, "Failed", 500, 20).await);
     assert_eq!(std::fs::read(downloaded.join("merge-down/nested/kept.txt")).unwrap(), b"keep local");
     // Approval for other roots must not authorize merging a directory
     // that appears after this transfer was queued.
@@ -1462,13 +1375,7 @@ async fn live_sftp_connection_hostkey_upload_download() {
     std::fs::create_dir_all(remote.join("new-root")).unwrap();
     std::fs::write(remote.join("new-root/keep"), b"concurrent data").unwrap();
     svc.queue.resume();
-    let mut failed = false;
-    for _ in 0..500 {
-        let (tasks, _) = svc.queue.snapshot();
-        if tasks.get(idx).and_then(|t| t["status"].as_str()) == Some("Failed") { failed = true; break; }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
-    assert!(failed, "a newly created destination must not inherit merge approval");
+    assert!(wait_task_status(&svc, idx, "Failed", 500, 20).await, "a newly created destination must not inherit merge approval");
     assert_eq!(std::fs::read(remote.join("new-root/keep")).unwrap(), b"concurrent data");
     assert!(!remote.join("new-root/data").exists());
     std::fs::create_dir_all(local.join("links")).unwrap();
@@ -1476,31 +1383,14 @@ async fn live_sftp_connection_hostkey_upload_download() {
     let link_index = svc.queue.snapshot().0.len();
     let link_up = svc.dispatch_async(request("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["links"]}))).await;
     assert_eq!(link_up.status, 200);
-    let mut rejected = false;
-    for _ in 0..500 {
-        let (tasks, _) = svc.queue.snapshot();
-        if tasks.get(link_index).and_then(|t| t["status"].as_str()) == Some("Failed") { rejected = true; break; }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
-    assert!(rejected, "a directory containing a symlink must be rejected");
+    assert!(wait_task_status(&svc, link_index, "Failed", 500, 20).await, "a directory containing a symlink must be rejected");
     assert!(!remote.join("links/link").exists());
     // Exercise cancellation through the public queue API while SFTP is running.
     std::fs::write(local.join("slow.bin"), vec![19u8; 4 * 1024 * 1024]).unwrap();
     let slow_index = svc.queue.snapshot().0.len();
     let slow = svc.dispatch_async(request("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["slow.bin"]}))).await;
     assert_eq!(slow.status, 200);
-    let mut task_id = None;
-    for _ in 0..500 {
-        let (tasks, _) = svc.queue.snapshot();
-        if let Some(task) = tasks.get(slow_index) {
-            if task["status"] == "Running" && task["bytes_done"].as_u64().unwrap_or(0) > 0 {
-                task_id = task["id"].as_u64(); break;
-            }
-            assert_ne!(task["status"], "Failed", "{tasks:?}");
-            assert_ne!(task["status"], "Completed", "upload finished before cancellation");
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    }
+    let task_id = poll_task_running(&svc, slow_index, 500, 5, "upload finished before cancellation").await;
     let task_id = task_id.expect("upload did not begin");
     let cancelled = svc.dispatch_async(request("/api/queue/cancel", json!({"task_id": task_id}))).await;
     assert_eq!(cancelled.status, 200, "{}", cancelled.payload);
@@ -1521,28 +1411,13 @@ async fn live_sftp_connection_hostkey_upload_download() {
     let idx = svc.queue.snapshot().0.len();
     let queued = svc.dispatch_async(request("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["replacement-race.bin"]}))).await;
     assert_eq!(queued.status, 200);
-    let mut task_id = None;
-    for _ in 0..1000 {
-        let (tasks, _) = svc.queue.snapshot();
-        if let Some(task) = tasks.get(idx) {
-            if task["status"] == "Running" && task["bytes_done"].as_u64().unwrap_or(0) > 0 { task_id = task["id"].as_u64(); break; }
-            assert_ne!(task["status"], "Failed", "{tasks:?}");
-            assert_ne!(task["status"], "Completed", "upload finished before replacement");
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    }
+    let task_id = poll_task_running(&svc, idx, 1000, 5, "upload finished before replacement").await;
     let task_id = task_id.expect("SFTP replacement test did not start");
     std::fs::rename(remote.join("replacement-race.bin"), remote.join("held-sftp-upload")).unwrap();
     std::fs::write(remote.join("replacement-race.bin"), b"replacement by another client").unwrap();
     let cancelled = svc.dispatch_async(request("/api/queue/cancel", json!({"task_id": task_id}))).await;
     assert_eq!(cancelled.status, 200);
-    let mut stopped = false;
-    for _ in 0..1000 {
-        let (tasks, _) = svc.queue.snapshot();
-        if tasks.get(idx).and_then(|t| t["status"].as_str()) == Some("Cancelled") { stopped = true; break; }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    assert!(stopped, "SFTP replacement test did not cancel");
+    assert!(wait_task_status(&svc, idx, "Cancelled", 1000, 10).await, "SFTP replacement test did not cancel");
     assert_eq!(std::fs::read(remote.join("replacement-race.bin")).unwrap(), b"replacement by another client", "cancellation must not delete or alter a replacement");
     assert!(remote.join("held-sftp-upload").exists(), "the original partial remains for inspection");
     assert!(session.stat("/upload.txt").await.unwrap().is_some());
@@ -1632,25 +1507,10 @@ async fn live_sftp_connection_hostkey_upload_download() {
     let idx = svc.queue.snapshot().0.len();
     let copy = svc.dispatch_async(request("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/copy-target", "names": ["copy-cancel-tree"], "accept_sftp_copy_risk": true}))).await;
     assert_eq!(copy.status, 200);
-    let mut task_id = None;
-    for _ in 0..1000 {
-        let (tasks, _) = svc.queue.snapshot();
-        if let Some(task) = tasks.get(idx) {
-            if task["status"] == "Running" && task["bytes_done"].as_u64().unwrap_or(0) > 0 { task_id = task["id"].as_u64(); break; }
-            assert_ne!(task["status"], "Failed", "{task:?}");
-            assert_ne!(task["status"], "Completed", "tree copied before cancellation");
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    }
+    let task_id = poll_task_running(&svc, idx, 1000, 5, "tree copied before cancellation").await;
     let cancelled = svc.dispatch_async(request("/api/queue/cancel", json!({"task_id": task_id.expect("tree download did not start")}))).await;
     assert_eq!(cancelled.status, 200);
-    let mut stopped = false;
-    for _ in 0..1000 {
-        let (tasks, _) = svc.queue.snapshot();
-        if tasks.get(idx).and_then(|t| t["status"].as_str()) == Some("Cancelled") { stopped = true; break; }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    assert!(stopped);
+    assert!(wait_task_status(&svc, idx, "Cancelled", 1000, 10).await);
     assert!(!remote.join("copy-target/copy-cancel-tree").exists());
     assert_eq!(std::fs::metadata(remote.join("copy-cancel-tree/slow.bin")).unwrap().len(), 4 * 1024 * 1024);
     // Cancellation after publication begins must not remove the remote

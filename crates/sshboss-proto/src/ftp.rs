@@ -21,7 +21,6 @@ use tokio_rustls::client::TlsStream;
 use tokio_rustls::TlsConnector;
 use zeroize::Zeroizing;
 
-use crate::identity::parse_identity_etag;
 use crate::listing::{
     civil_from_days, format_utc_timestamp, parse_ftp_compact_utc, parse_list_output,
     parse_mlsx_line,
@@ -488,6 +487,26 @@ pub struct FtpSession {
 }
 
 impl FtpSession {
+    /// One control command that must answer with an accepted reply code;
+    /// anything else is reported with the reply's own summary.
+    async fn simple_command(
+        &self,
+        verb: &str,
+        remote_path: &str,
+        accepted: &[u16],
+    ) -> Result<(), ProtoError> {
+        validate_ftp_arg(remote_path)?;
+        let mut inner = self.inner.lock().await;
+        let rep = inner.command(&format!("{verb} {remote_path}")).await?;
+        if !accepted.contains(&rep.code) {
+            return Err(ProtoError::Transport(format!(
+                "FTP {verb} '{remote_path}' failed: {}",
+                rep.summary()
+            )));
+        }
+        Ok(())
+    }
+
     pub async fn connect(
         mut cfg: FtpConnectConfig,
         tunnel_cfg: Option<&SshConnectConfig>,
@@ -1022,42 +1041,15 @@ impl RemoteSession for FtpSession {
     }
 
     async fn mkdir(&self, remote_path: &str) -> Result<(), ProtoError> {
-        validate_ftp_arg(remote_path)?;
-        let mut inner = self.inner.lock().await;
-        let rep = inner.command(&format!("MKD {remote_path}")).await?;
-        if rep.code != 257 && rep.code != 250 {
-            return Err(ProtoError::Transport(format!(
-                "FTP MKD '{remote_path}' failed: {}",
-                rep.summary()
-            )));
-        }
-        Ok(())
+        self.simple_command("MKD", remote_path, &[257, 250]).await
     }
 
     async fn remove_file(&self, remote_path: &str) -> Result<(), ProtoError> {
-        validate_ftp_arg(remote_path)?;
-        let mut inner = self.inner.lock().await;
-        let rep = inner.command(&format!("DELE {remote_path}")).await?;
-        if rep.code != 250 {
-            return Err(ProtoError::Transport(format!(
-                "FTP DELE '{remote_path}' failed: {}",
-                rep.summary()
-            )));
-        }
-        Ok(())
+        self.simple_command("DELE", remote_path, &[250]).await
     }
 
     async fn remove_dir(&self, remote_path: &str) -> Result<(), ProtoError> {
-        validate_ftp_arg(remote_path)?;
-        let mut inner = self.inner.lock().await;
-        let rep = inner.command(&format!("RMD {remote_path}")).await?;
-        if rep.code != 250 {
-            return Err(ProtoError::Transport(format!(
-                "FTP RMD '{remote_path}' failed: {}",
-                rep.summary()
-            )));
-        }
-        Ok(())
+        self.simple_command("RMD", remote_path, &[250]).await
     }
 
     async fn rename(&self, from: &str, to: &str) -> Result<(), ProtoError> {
@@ -1278,19 +1270,20 @@ impl RemoteSession for FtpSession {
         speed_kbytes_per_sec: u32,
     ) -> Result<(), ProtoError> {
         if version_id.is_some() { return Err(ProtoError::Transport("Version-specific prefix verification is unsupported for this protocol.".to_string())); }
-        let (expected_size, expected_mtime) = parse_identity_etag(etag, "ftp:", "FTP")?;
-        if expected_size != total_len || prefix_len > total_len {
-            return Err(ProtoError::Transport("FTP resume prefix metadata mismatch.".to_string()));
-        }
+        let (expected_size, expected_mtime) =
+            crate::identity::prefix_expectation(etag, "ftp:", "FTP", prefix_len, total_len)?;
         let before = self
             .stat(remote_path)
             .await?
             .ok_or_else(|| ProtoError::Transport(format!("Remote FTP file '{remote_path}' does not exist.")))?;
-        if before.is_dir || before.is_symlink || before.size != expected_size || before.mtime != expected_mtime {
-            return Err(ProtoError::Transport(format!(
-                "Remote FTP file '{remote_path}' changed before resume verification."
-            )));
-        }
+        crate::identity::ensure_stat_identity(
+            &before,
+            expected_size,
+            expected_mtime,
+            "Remote FTP file",
+            "before resume verification",
+            remote_path,
+        )?;
         // FTP has no bounded range read. Drain the complete RETR to keep the
         // control connection synchronized, comparing only the prefix as it
         // arrives. The bounded pipe prevents large files from being buffered
@@ -1336,9 +1329,14 @@ impl RemoteSession for FtpSession {
         }
         let after = self.stat(remote_path).await?
             .ok_or_else(|| ProtoError::Transport(format!("Remote FTP file '{remote_path}' disappeared during resume verification.")))?;
-        if after.is_dir || after.is_symlink || after.size != expected_size || after.mtime != expected_mtime {
-            return Err(ProtoError::Transport(format!("Remote FTP file '{remote_path}' changed during resume verification.")));
-        }
+        crate::identity::ensure_stat_identity(
+            &after,
+            expected_size,
+            expected_mtime,
+            "Remote FTP file",
+            "during resume verification",
+            remote_path,
+        )?;
         Ok(())
     }
 
