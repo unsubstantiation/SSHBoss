@@ -182,6 +182,10 @@ pub fn clear_interrupted() {
     INTERRUPTED.store(false, Ordering::SeqCst);
 }
 
+fn stdin_is_terminal() -> bool {
+    std::io::stdin().is_terminal()
+}
+
 /// Reads a password/passphrase from standard input with terminal echo disabled.
 ///
 /// Echo is only suppressed when standard input is a terminal, and a refusal to

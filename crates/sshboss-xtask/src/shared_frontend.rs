@@ -332,7 +332,7 @@ mod tests {
         assert!(lib_rs.contains("(\"GET\", \"/api/hostkeys\") => self.handle_hostkeys_get()"));
         assert!(lib_rs.contains("(\"POST\", \"/api/hostkeys\") => self.handle_hostkeys_post(req.body)"));
         assert!(lib_rs.contains("(\"POST\", \"/api/session/url\") => self.handle_session_url_post(req.body)"));
-        assert!(lib_rs.contains("(\"POST\", \"/api/remote/save\") => self.handle_remote_save(req.body)"));
+        assert!(lib_rs.contains("(\"POST\", \"/api/remote/save\") => self.remote_save_async(req.body).await"));
         assert!(lib_rs.contains("fn scan_remote_dir_size("));
         assert!(lib_rs.contains("fn scan_local_dir_size("));
         assert!(lib_rs.contains("fn apply_local_chmod_in_dir("));

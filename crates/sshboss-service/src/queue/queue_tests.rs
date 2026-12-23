@@ -14,7 +14,6 @@ mod xml_log_reporting {
         // so every record the task writes is dropped.
         std::fs::write(tmp.path().join("blocker"), b"not a directory").unwrap();
         let queue = QueueManager::new(
-            tokio::sync::broadcast::channel(4).0,
             Arc::new(sshboss_platform::NativeLocalFs::new()),
         );
         let broken = tmp.path().join("blocker").join("actions.xml");
@@ -203,7 +202,7 @@ mod transfer_safety_tests {
 
     #[test]
     fn unfinished_work_includes_queued_tasks_and_worker_cleanup() {
-        let queue = QueueManager::new(tokio::sync::broadcast::channel(4).0, Arc::new(sshboss_platform::NativeLocalFs::new()));
+        let queue = QueueManager::new(Arc::new(sshboss_platform::NativeLocalFs::new()));
         assert!(!queue.has_unfinished_work());
         // This synchronous test has no Tokio runtime, so the task stays queued.
         let id = queue.enqueue(None, "local", "fixture".into(), "source".into(), "target".into(), 0, false,
@@ -948,7 +947,7 @@ mod transfer_safety_tests {
     /// retry after a drop ran on the session the job was queued with.
     #[test]
     fn a_reconnect_rebinds_every_side_of_the_tabs_jobs() {
-        let queue = QueueManager::new(tokio::sync::broadcast::channel(4).0, Arc::new(sshboss_platform::NativeLocalFs::new()));
+        let queue = QueueManager::new(Arc::new(sshboss_platform::NativeLocalFs::new()));
         let double = || -> Arc<dyn RemoteSession> { Arc::new(StatOnlySession { stat: Mutex::new(Ok(None)) }) };
         let (dead_a, dead_b, live_a, live_b) = (double(), double(), double(), double());
         // This synchronous test has no Tokio runtime, so both tasks stay queued.
@@ -987,7 +986,6 @@ mod transfer_safety_tests {
 async fn enqueue_and_resume_retain_wakeups_before_worker_waits() {
     use super::*;
     let queue = QueueManager::new(
-        tokio::sync::broadcast::channel(4).0,
         Arc::new(sshboss_platform::NativeLocalFs::new()),
     );
     // Model the worker just after inspecting an empty queue, but before it

@@ -50,7 +50,6 @@
     "Not available in this build: the connection runs the SFTP subsystem, so remote shell commands cannot be shown.": "In dieser Version nicht verfügbar: Die Verbindung nutzt das SFTP-Subsystem, daher können entfernte Shell-Befehle nicht angezeigt werden.",
     "Not connected. Use 'open' to connect to a site first.": "Nicht verbunden. Verwenden Sie 'open', um zuerst eine Verbindung herzustellen.",
     "Object versions for '{path}':": "Objektversionen für '{path}':",
-    "Overwrite remote file '{path}'?": "Entfernte Datei '{path}' überschreiben?",
     "Owner:       {owner}": "Besitzer:    {owner}",
     "Path:        {path}": "Pfad:        {path}",
     "Permissions: {permissions}": "Rechte:      {permissions}",

@@ -929,31 +929,28 @@ impl CommanderService {
             Ok(p) => p,
             Err(e) => return ApiReply{ status: 400, payload: json!({"success": false, "error": e})},
         };
-        let encoding_opt = query.get("encoding").map(String::as_str);
-        let stat_only = query.get("stat").is_some_and(|v| v == "1");
-        // A granted document reads through the bridge; a plain path keeps the
-        // direct reader.
-        if is_saf_path(&resolved) {
-            if stat_only {
-                return match ops::stat_local_text_file_via_fs(self.local_fs.as_ref(), &resolved) {
-                    Ok(info) => ApiReply{ status: 200, payload: json!({"success": true, "path": resolved, "info": info})},
-                    Err(error) => ApiReply{ status: 400, payload: json!({"success": false, "error": error})},
-                };
+        self.read_local_editor_file(&resolved, query)
+    }
+
+    /// The editor's view of a local file, or only its metadata with `stat=1`. A
+    /// granted document reads through the bridge; a plain path is read directly.
+    fn read_local_editor_file(&self, resolved: &str, query: &BTreeMap<String, String>) -> ApiReply {
+        let encoding = query.get("encoding").map(String::as_str);
+        let saf = is_saf_path(resolved);
+        let answer = if query.get("stat").is_some_and(|v| v == "1") {
+            if saf { ops::stat_local_text_file_via_fs(self.local_fs.as_ref(), resolved) } else { ops::stat_local_text_file(Path::new(resolved)) }
+                .map(|info| json!({"success": true, "path": resolved, "info": info}))
+        } else {
+            if saf {
+                ops::read_local_text_file_via_fs_encoded(self.local_fs.as_ref(), resolved, ops::MAX_GUI_EDIT_BYTES, encoding)
+            } else {
+                ops::read_local_text_file_encoded(Path::new(resolved), ops::MAX_GUI_EDIT_BYTES, encoding)
             }
-            return match ops::read_local_text_file_via_fs_encoded(self.local_fs.as_ref(), &resolved, ops::MAX_GUI_EDIT_BYTES, encoding_opt) {
-                Ok((content, info)) => ApiReply{ status: 200, payload: json!({"success": true, "path": resolved, "content": content, "info": info})},
-                Err(error) => ApiReply{ status: 400, payload: json!({"success": false, "error": error})},
-            };
-        }
-        if stat_only {
-            return match ops::stat_local_text_file(Path::new(&resolved)) {
-                Ok(info) => ApiReply{ status: 200, payload: json!({"success": true, "path": resolved, "info": info})},
-                Err(e) => ApiReply{ status: 400, payload: json!({"success": false, "error": e})},
-            };
-        }
-        match ops::read_local_text_file_encoded(Path::new(&resolved), ops::MAX_GUI_EDIT_BYTES, encoding_opt) {
-            Ok((content, info)) => ApiReply{ status: 200, payload: json!({"success": true, "path": resolved, "content": content, "info": info})},
-            Err(e) => ApiReply{ status: 400, payload: json!({"success": false, "error": e})},
+            .map(|(content, info)| json!({"success": true, "path": resolved, "content": content, "info": info}))
+        };
+        match answer {
+            Ok(payload) => ApiReply { status: 200, payload },
+            Err(error) => api_error(400, error),
         }
     }
 
@@ -1004,30 +1001,7 @@ impl CommanderService {
             let resolved = match resolve_editor_local_path(&tab.other_local_dir, &path) {
                 Ok(p) => p, Err(e) => return ApiReply{ status: 400, payload: json!({"success": false, "error": e})},
             };
-            let encoding_opt = query.get("encoding").map(String::as_str);
-            let stat_only = query.get("stat").is_some_and(|v| v == "1");
-            if is_saf_path(&resolved) {
-                if stat_only {
-                    return match ops::stat_local_text_file_via_fs(self.local_fs.as_ref(), &resolved) {
-                        Ok(info) => ApiReply{ status: 200, payload: json!({"success": true, "path": resolved, "info": info})},
-                        Err(error) => ApiReply{ status: 400, payload: json!({"success": false, "error": error})},
-                    };
-                }
-                return match ops::read_local_text_file_via_fs_encoded(self.local_fs.as_ref(), &resolved, ops::MAX_GUI_EDIT_BYTES, encoding_opt) {
-                    Ok((content, info)) => ApiReply{ status: 200, payload: json!({"success": true, "path": resolved, "content": content, "info": info})},
-                    Err(error) => ApiReply{ status: 400, payload: json!({"success": false, "error": error})},
-                };
-            }
-            if stat_only {
-                return match ops::stat_local_text_file(Path::new(&resolved)) {
-                    Ok(info) => ApiReply{ status: 200, payload: json!({"success": true, "path": resolved, "info": info})},
-                    Err(e) => ApiReply{ status: 400, payload: json!({"success": false, "error": e})},
-                };
-            }
-            match ops::read_local_text_file_encoded(Path::new(&resolved), ops::MAX_GUI_EDIT_BYTES, encoding_opt) {
-                Ok((c,i)) => ApiReply{ status: 200, payload: json!({"success": true, "path": resolved, "content": c, "info": i})},
-                Err(e) => ApiReply{ status: 400, payload: json!({"success": false, "error": e})},
-            }
+            self.read_local_editor_file(&resolved, query)
         } else {
             ApiReply{ status: 400, payload: json!({"success": false, "error": "Remote edit not connected"})}
         }

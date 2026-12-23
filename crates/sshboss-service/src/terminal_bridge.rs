@@ -16,15 +16,12 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use base64::engine::general_purpose::STANDARD as BASE64_STD;
-use base64::Engine as _;
 use sshboss_proto::mosh::{
     start_mosh_session, HostOp, MoshPortSpec, MoshSessionEvent, MoshSessionHandle,
 };
 use sshboss_proto::ssh::{PtyShellEvent, PtyShellHandle, SshConnection};
 use sshboss_terminal::{Size, TerminalScreen};
 use serde_json::{json, Value};
-use tokio::sync::broadcast;
 use zeroize::Zeroizing;
 
 pub const DEFAULT_TERMINAL_BUFFER_LIMIT: usize = 256 * 1024;
@@ -173,6 +170,74 @@ pub struct EmbeddedTerminal {
 }
 
 impl EmbeddedTerminal {
+    /// The size asked for, or the default when no screen can have it.
+    fn initial_size(cols: u32, rows: u32) -> (u32, u32) {
+        (
+            if (1..=1000).contains(&cols) { cols } else { 100 },
+            if (1..=1000).contains(&rows) { rows } else { 30 },
+        )
+    }
+
+    /// The terminal around a shell that is already running on `handle`.
+    fn new(
+        id: String,
+        tab_id: u64,
+        handle: TerminalTransportHandle,
+        (cols, rows): (u32, u32),
+        initial_dir: Option<&str>,
+        sudo_credentials: Option<(String, String)>,
+    ) -> Self {
+        if let Some(dir) = initial_dir.map(str::trim).filter(|s| !s.is_empty() && *s != "~") {
+            let escaped = dir.replace('\'', "'\\''");
+            handle.write_bytes(format!("cd -- '{escaped}' 2>/dev/null\n").into_bytes());
+        }
+        Self {
+            id,
+            tab_id,
+            buffer_limit: DEFAULT_TERMINAL_BUFFER_LIMIT,
+            handle,
+            sudo: sudo_credentials
+                .and_then(|(user, password)| SudoPasswordResponder::new(&user, password))
+                .map(|responder| Arc::new(Mutex::new(responder))),
+            ring: Arc::new(Mutex::new(TerminalRingState {
+                buffer: Vec::new(),
+                dropped: 0,
+                alive: true,
+                exit_code: None,
+                failure: None,
+                cols,
+                rows,
+            })),
+            screen: Arc::new(Mutex::new(TerminalScreen::new(Size::new(cols as usize, rows as usize)).ok())),
+        }
+    }
+
+    /// Answer a sudo prompt in `bytes` when the user asked for that.
+    fn answer_sudo(&self, bytes: &[u8]) {
+        let Some(responder) = &self.sudo else { return };
+        let response = responder.lock().ok().and_then(|mut responder| responder.output(bytes));
+        if let Some(response) = response {
+            self.handle.write_bytes(response);
+        }
+    }
+
+    /// Keep output for the page's poll, counting the bytes that no longer fit.
+    fn keep_output(&self, bytes: &[u8]) {
+        let mut ring = self.ring.lock().expect("terminal ring mutex");
+        ring.buffer.extend_from_slice(bytes);
+        let excess = ring.buffer.len().saturating_sub(self.buffer_limit);
+        ring.buffer.drain(0..excess);
+        ring.dropped += excess as u64;
+    }
+
+    /// The shell ended: with `failure` when the server said why.
+    fn mark_closed(&self, failure: Option<String>) {
+        let mut ring = self.ring.lock().expect("terminal ring mutex");
+        ring.alive = false;
+        ring.exit_code.get_or_insert(if failure.is_some() { 1 } else { 0 });
+        ring.failure = failure;
+    }
+
     pub async fn open_over_ssh(
         id: String,
         tab_id: u64,
@@ -181,47 +246,17 @@ impl EmbeddedTerminal {
         rows: u32,
         initial_dir: Option<&str>,
         sudo_credentials: Option<(String, String)>,
-        event_tx: broadcast::Sender<Value>,
     ) -> Result<Self, String> {
-        let init_cols = if (1..=1000).contains(&cols) { cols } else { 100 };
-        let init_rows = if (1..=1000).contains(&rows) { rows } else { 30 };
+        let size = Self::initial_size(cols, rows);
         let (handle, mut rx) = ssh
-            .open_pty_shell_session("xterm-256color", init_cols, init_rows)
+            .open_pty_shell_session("xterm-256color", size.0, size.1)
             .await
             .map_err(|e| e.to_string())?;
+        let terminal = Self::new(id, tab_id, TerminalTransportHandle::Ssh(handle), size, initial_dir, sudo_credentials);
 
-        if let Some(dir) = initial_dir.map(str::trim).filter(|s| !s.is_empty() && *s != "~") {
-            let escaped = dir.replace('\'', "'\\''");
-            let cd_cmd = format!("cd -- '{escaped}' 2>/dev/null\n");
-            let _ = handle.write_bytes(cd_cmd.into_bytes());
-        }
-
-        let screen = Arc::new(Mutex::new(TerminalScreen::new(Size::new(
-            init_cols as usize,
-            init_rows as usize,
-        )).ok()));
-
-        let ring = Arc::new(Mutex::new(TerminalRingState {
-            buffer: Vec::new(),
-            dropped: 0,
-            alive: true,
-            exit_code: None,
-            failure: None,
-            cols: init_cols,
-            rows: init_rows,
-        }));
-
-        let sudo = sudo_credentials.and_then(|(user, password)| SudoPasswordResponder::new(&user, password))
-            .map(|responder| Arc::new(Mutex::new(responder)));
-        let sudo_bg = sudo.clone();
-        let ring_bg = Arc::clone(&ring);
-        let screen_bg = Arc::clone(&screen);
         // The replies a screen owes its program go back down the same channel
-        // the output came up, so the reader task needs the handle too - and
-        // the terminal keeps its own for input from a window.
-        let handle_bg = handle.clone();
-        let id_bg = id.clone();
-        let buffer_limit = DEFAULT_TERMINAL_BUFFER_LIMIT;
+        // the output came up, so the reader task needs the terminal too.
+        let reader = terminal.clone();
         tokio::spawn(async move {
             while let Some(evt) = rx.recv().await {
                 match evt {
@@ -229,101 +264,37 @@ impl EmbeddedTerminal {
                         if bytes.is_empty() {
                             continue;
                         }
-                        if let Some(responder) = &sudo_bg {
-                            if let Ok(mut responder) = responder.lock() {
-                                if let Some(response) = responder.output(&bytes) {
-                                    let _ = handle_bg.write_bytes(response);
-                                }
-                            }
-                        }
+                        reader.answer_sudo(&bytes);
                         // Parse before storing: the screen is the authority on
                         // what the terminal shows, and a program waiting for a
                         // reply to a cursor-position query is waiting on this
-                        // call. Its answer goes back down the same channel the
-                        // output came up.
-                        if let Ok(mut slot) = screen_bg.lock() {
+                        // call.
+                        if let Ok(mut slot) = reader.screen.lock() {
                             if let Some(screen) = slot.as_mut() {
                                 screen.advance(&bytes);
                                 let replies = screen.take_replies();
                                 if !replies.is_empty() {
-                                    let _ = handle_bg.write_bytes(replies);
+                                    reader.handle.write_bytes(replies);
                                 }
                             }
                         }
-                        let offset = {
-                            let mut g = ring_bg.lock().expect("terminal ring mutex");
-                            g.buffer.extend_from_slice(&bytes);
-                            if g.buffer.len() > buffer_limit {
-                                let excess = g.buffer.len() - buffer_limit;
-                                g.buffer.drain(0..excess);
-                                g.dropped += excess as u64;
-                            }
-                            g.dropped + g.buffer.len() as u64
-                        };
-                        // A push nobody receives: no Rust file subscribes to this
-                        // broadcast and the page has no event stream, so the shell's
-                        // output reaches the screen through the ring buffer above and
-                        // the page's poll of `/api/terminal/frame`. The discarded
-                        // result is "no receivers", not a dropped frame - and the ring
-                        // counts the bytes it does drop, which is the number that
-                        // matters. See `CommanderService::event_sender`.
-                        let _ = event_tx.send(json!({
-                            "type": "terminal_output",
-                            "terminal": id_bg,
-                            "data": BASE64_STD.encode(&bytes),
-                            "offset": offset,
-                        }));
+                        reader.keep_output(&bytes);
                     }
                     PtyShellEvent::ExitStatus(code) => {
-                        let mut g = ring_bg.lock().expect("terminal ring mutex");
-                        g.exit_code = Some(code as i32);
+                        reader.ring.lock().expect("terminal ring mutex").exit_code = Some(code as i32);
                     }
                     PtyShellEvent::Failed(reason) => {
-                        let exit_code = {
-                            let mut g = ring_bg.lock().expect("terminal ring mutex");
-                            g.alive = false;
-                            g.failure = Some(reason);
-                            if g.exit_code.is_none() {
-                                g.exit_code = Some(1);
-                            }
-                            g.exit_code
-                        };
-                        let _ = event_tx.send(json!({
-                            "type": "terminal_closed",
-                            "terminal": id_bg,
-                            "exit_code": exit_code,
-                        }));
+                        reader.mark_closed(Some(reason));
                         break;
                     }
                     PtyShellEvent::Closed => {
-                        let exit_code = {
-                            let mut g = ring_bg.lock().expect("terminal ring mutex");
-                            g.alive = false;
-                            if g.exit_code.is_none() {
-                                g.exit_code = Some(0);
-                            }
-                            g.exit_code
-                        };
-                        let _ = event_tx.send(json!({
-                            "type": "terminal_closed",
-                            "terminal": id_bg,
-                            "exit_code": exit_code,
-                        }));
+                        reader.mark_closed(None);
                         break;
                     }
                 }
             }
         });
-
-        Ok(Self {
-            id,
-            tab_id,
-            buffer_limit,
-            handle: TerminalTransportHandle::Ssh(handle),
-            sudo,
-            ring,
-            screen,
-        })
+        Ok(terminal)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -337,51 +308,21 @@ impl EmbeddedTerminal {
         rows: u32,
         initial_dir: Option<&str>,
         sudo_credentials: Option<(String, String)>,
-        event_tx: broadcast::Sender<Value>,
     ) -> Result<Self, String> {
-        let init_cols = if (1..=1000).contains(&cols) { cols } else { 100 };
-        let init_rows = if (1..=1000).contains(&rows) { rows } else { 30 };
-
+        let size = Self::initial_size(cols, rows);
         let (handle, mut rx) = start_mosh_session(
             ssh,
             host,
             port_spec,
-            init_cols as u16,
-            init_rows as u16,
+            size.0 as u16,
+            size.1 as u16,
             Duration::from_secs(4),
         )
         .await
         .map_err(|e| e.to_string())?;
+        let terminal = Self::new(id, tab_id, TerminalTransportHandle::Mosh(handle), size, initial_dir, sudo_credentials);
 
-        if let Some(dir) = initial_dir.map(str::trim).filter(|s| !s.is_empty() && *s != "~") {
-            let escaped = dir.replace('\'', "'\\''");
-            let cd_cmd = format!("cd -- '{escaped}' 2>/dev/null\n");
-            let _ = handle.write_bytes(cd_cmd.into_bytes());
-        }
-
-        let screen = Arc::new(Mutex::new(
-            TerminalScreen::new(Size::new(init_cols as usize, init_rows as usize)).ok(),
-        ));
-        let ring = Arc::new(Mutex::new(TerminalRingState {
-            buffer: Vec::new(),
-            dropped: 0,
-            alive: true,
-            exit_code: None,
-            failure: None,
-            cols: init_cols,
-            rows: init_rows,
-        }));
-
-        let sudo = sudo_credentials
-            .and_then(|(user, password)| SudoPasswordResponder::new(&user, password))
-            .map(|responder| Arc::new(Mutex::new(responder)));
-        let sudo_bg = sudo.clone();
-        let ring_bg = Arc::clone(&ring);
-        let screen_bg = Arc::clone(&screen);
-        let handle_bg = handle.clone();
-        let id_bg = id.clone();
-        let buffer_limit = DEFAULT_TERMINAL_BUFFER_LIMIT;
-
+        let reader = terminal.clone();
         tokio::spawn(async move {
             // mosh-server state 0 starts at 80x24 before applying our initial Resize.
             let mut anchor_screen =
@@ -398,41 +339,20 @@ impl EmbeddedTerminal {
                         }
                     }
                     MoshSessionEvent::Incremental(ops) => {
-                        if let Ok(mut slot) = screen_bg.lock() {
+                        if let Ok(mut slot) = reader.screen.lock() {
                             if let Some(live) = slot.as_mut() {
                                 apply_mosh_ops_to_screen(live, &ops, &mut scratch_bytes);
                             }
                         }
                         if !scratch_bytes.is_empty() {
-                            if let Some(responder) = &sudo_bg {
-                                if let Ok(mut responder) = responder.lock() {
-                                    if let Some(response) = responder.output(&scratch_bytes) {
-                                        let _ = handle_bg.write_bytes(response);
-                                    }
-                                }
-                            }
-                            let offset = {
-                                let mut g = ring_bg.lock().expect("terminal ring mutex");
-                                g.buffer.extend_from_slice(&scratch_bytes);
-                                if g.buffer.len() > buffer_limit {
-                                    let excess = g.buffer.len() - buffer_limit;
-                                    g.buffer.drain(0..excess);
-                                    g.dropped += excess as u64;
-                                }
-                                g.dropped + g.buffer.len() as u64
-                            };
-                            let _ = event_tx.send(json!({
-                                "type": "terminal_output",
-                                "terminal": id_bg,
-                                "data": BASE64_STD.encode(&scratch_bytes),
-                                "offset": offset,
-                            }));
+                            reader.answer_sudo(&scratch_bytes);
+                            reader.keep_output(&scratch_bytes);
                         }
                     }
                     MoshSessionEvent::RebranchFromAnchor(ops) => {
                         if let Some(anchor) = anchor_screen.as_ref() {
                             let base_vt = anchor.to_vt_snapshot();
-                            let target_size = ring_bg
+                            let target_size = reader.ring
                                 .lock()
                                 .map(|g| Size::new(g.cols as usize, g.rows as usize))
                                 .unwrap_or_else(|_| anchor.size());
@@ -442,57 +362,21 @@ impl EmbeddedTerminal {
                                 apply_mosh_ops_to_screen(&mut rebuilt, &ops, &mut scratch_bytes);
                                 rebuilt.resize(target_size);
                                 let full_vt = rebuilt.to_vt_snapshot();
-                                if let Ok(mut slot) = screen_bg.lock() {
+                                if let Ok(mut slot) = reader.screen.lock() {
                                     *slot = Some(rebuilt);
                                 }
-                                let offset = {
-                                    let mut g = ring_bg.lock().expect("terminal ring mutex");
-                                    g.buffer.extend_from_slice(&full_vt);
-                                    if g.buffer.len() > buffer_limit {
-                                        let excess = g.buffer.len() - buffer_limit;
-                                        g.buffer.drain(0..excess);
-                                        g.dropped += excess as u64;
-                                    }
-                                    g.dropped + g.buffer.len() as u64
-                                };
-                                let _ = event_tx.send(json!({
-                                    "type": "terminal_output",
-                                    "terminal": id_bg,
-                                    "data": BASE64_STD.encode(&full_vt),
-                                    "offset": offset,
-                                }));
+                                reader.keep_output(&full_vt);
                             }
                         }
                     }
                     MoshSessionEvent::Closed => {
-                        let exit_code = {
-                            let mut g = ring_bg.lock().expect("terminal ring mutex");
-                            g.alive = false;
-                            if g.exit_code.is_none() {
-                                g.exit_code = Some(0);
-                            }
-                            g.exit_code
-                        };
-                        let _ = event_tx.send(json!({
-                            "type": "terminal_closed",
-                            "terminal": id_bg,
-                            "exit_code": exit_code,
-                        }));
+                        reader.mark_closed(None);
                         break;
                     }
                 }
             }
         });
-
-        Ok(Self {
-            id,
-            tab_id,
-            buffer_limit,
-            handle: TerminalTransportHandle::Mosh(handle),
-            sudo,
-            ring,
-            screen,
-        })
+        Ok(terminal)
     }
 
     pub fn transport_kind(&self) -> &'static str {

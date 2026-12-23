@@ -2,6 +2,21 @@
 
 use super::*;
 
+/// The UDP port range and host a tab's Mosh session uses.
+fn mosh_target(tab: &tabs::TabRuntime, body: &Value) -> Result<(Option<sshboss_proto::mosh::MoshPortSpec>, String), String> {
+    let spec = tab.spec.as_ref();
+    if let Some(reason) = spec.and_then(sshboss_engine::url_and_raw::mosh_direct_udp_incompatibility) {
+        return Err(reason);
+    }
+    let port = body
+        .get("mosh_port")
+        .and_then(Value::as_str)
+        .or_else(|| spec.and_then(|spec| spec.raw_fields.get("mosh_port").map(String::as_str)))
+        .unwrap_or("");
+    let port = sshboss_proto::mosh::MoshPortSpec::parse_optional(port)?;
+    Ok((port, spec.map(|spec| spec.session.host.clone()).unwrap_or_default()))
+}
+
 impl CommanderService {
     /// Lists monitorable open sessions and saved SSH sites, without credentials.
     pub(crate) fn monitor_hosts(&self) -> ApiReply {
@@ -578,71 +593,51 @@ impl CommanderService {
                 "This connection has no SSH shell; open an SSH or SFTP session to check Mosh.",
             );
         };
-        if let Some(spec) = tab.spec.as_ref() {
-            if let Some(incompat) = sshboss_engine::url_and_raw::mosh_direct_udp_incompatibility(spec) {
-                return api_error(400, incompat);
-            }
-        }
-        let raw_port = body
-            .get("mosh_port")
-            .and_then(Value::as_str)
-            .or_else(|| {
-                tab.spec
-                    .as_ref()
-                    .and_then(|s| s.raw_fields.get("mosh_port").map(String::as_str))
-            })
-            .unwrap_or("");
-        let port_spec = match sshboss_proto::mosh::MoshPortSpec::parse_optional(raw_port) {
-            Ok(p) => p,
-            Err(err) => return api_error(400, err),
+        let (port_spec, host) = match mosh_target(&tab, &body) {
+            Ok(target) => target,
+            Err(error) => return api_error(400, error),
         };
-        let host = tab
-            .spec
-            .as_ref()
-            .map(|s| s.session.host.clone())
-            .unwrap_or_default();
-        let ssh_port = tab
-            .spec
-            .as_ref()
-            .map(|s| if s.session.port == 0 { 22 } else { s.session.port })
-            .unwrap_or(22);
-
-        let (mosh_script, mosh_default_script, mosh_is_custom) = self
-            .resolve_target_install_script("mosh")
-            .unwrap_or_else(|| {
-                let d = sshboss_proto::mosh::mosh_install_script();
-                (d.clone(), d, false)
-            });
-
         match sshboss_proto::mosh::check_mosh_on_ssh_connection(&ssh).await {
-            Ok(available) => ApiReply {
-                status: 200,
-                payload: json!({
-                    "success": true,
-                    "available": available,
-                    "checked": true,
-                    "via_ssh": true,
-                    "tab": id,
-                    "host": host,
-                    "port": ssh_port,
-                    "mosh_port": port_spec.map(|p| p.as_cli_arg()).unwrap_or_default(),
-                    "package": "mosh",
-                    "description": "Mosh (Mobile Shell) server (mosh-server) over SSH + UDP",
-                    "default_port_range": sshboss_proto::mosh::MOSH_DEFAULT_PORT_RANGE,
-                    "probe_command": sshboss_proto::mosh::MOSH_PROBE_COMMAND,
-                    "install_script": mosh_script,
-                    "default_install_script": mosh_default_script,
-                    "is_custom": mosh_is_custom,
-                    "can_install": true,
-                    "reason": if available {
-                        format!("Mosh server (mosh-server) detected on {host}.")
-                    } else {
-                        format!("Mosh server (mosh-server) was not found on {host}.")
-                    },
-                }),
-            },
+            Ok(available) => {
+                let mut payload = self.mosh_report(&tab, port_spec, available);
+                payload["success"] = json!(true);
+                ApiReply { status: 200, payload }
+            }
             Err(err) => api_error(502, format!("Could not check mosh-server on {host}: {err}")),
         }
+    }
+
+    /// What is known about mosh-server on a tab's host, and how to install it.
+    fn mosh_report(&self, tab: &tabs::TabRuntime, port_spec: Option<sshboss_proto::mosh::MoshPortSpec>, available: bool) -> Value {
+        let session = tab.spec.as_ref().map(|spec| &spec.session);
+        let host = session.map_or("", |session| session.host.as_str());
+        let port = session.map(|session| session.port).filter(|port| *port != 0).unwrap_or(22);
+        let (script, default_script, is_custom) = self.resolve_target_install_script("mosh").unwrap_or_else(|| {
+            let script = sshboss_proto::mosh::mosh_install_script();
+            (script.clone(), script, false)
+        });
+        json!({
+            "available": available,
+            "checked": true,
+            "via_ssh": true,
+            "tab": tab.id,
+            "host": host,
+            "port": port,
+            "mosh_port": port_spec.map(|p| p.as_cli_arg()).unwrap_or_default(),
+            "package": "mosh",
+            "description": "Mosh (Mobile Shell) server (mosh-server) over SSH + UDP",
+            "default_port_range": sshboss_proto::mosh::MOSH_DEFAULT_PORT_RANGE,
+            "probe_command": sshboss_proto::mosh::MOSH_PROBE_COMMAND,
+            "install_script": script,
+            "default_install_script": default_script,
+            "is_custom": is_custom,
+            "can_install": true,
+            "reason": if available {
+                format!("Mosh server (mosh-server) detected on {host}.")
+            } else {
+                format!("Mosh server (mosh-server) was not found on {host}.")
+            },
+        })
     }
 
     /// Opens an embedded terminal on a tab's pooled SSH connection (either standard SSH PTY or Mosh UDP).
@@ -676,67 +671,17 @@ impl CommanderService {
             .ok().and_then(|store| saved_sudo_credentials(&tab, &store));
 
         if use_mosh {
-            if let Some(spec) = tab.spec.as_ref() {
-                if let Some(incompat) = sshboss_engine::url_and_raw::mosh_direct_udp_incompatibility(spec) {
-                    return api_error(400, incompat);
-                }
-            }
-            let raw_port = body
-                .get("mosh_port")
-                .and_then(Value::as_str)
-                .or_else(|| {
-                    tab.spec
-                        .as_ref()
-                        .and_then(|s| s.raw_fields.get("mosh_port").map(String::as_str))
-                })
-                .unwrap_or("");
-            let port_spec = match sshboss_proto::mosh::MoshPortSpec::parse_optional(raw_port) {
-                Ok(p) => p,
-                Err(err) => return api_error(400, err),
+            let (port_spec, host) = match mosh_target(&tab, &body) {
+                Ok(target) => target,
+                Err(error) => return api_error(400, error),
             };
-            let host = tab
-                .spec
-                .as_ref()
-                .map(|s| s.session.host.clone())
-                .unwrap_or_default();
-            let ssh_port = tab
-                .spec
-                .as_ref()
-                .map(|s| if s.session.port == 0 { 22 } else { s.session.port })
-                .unwrap_or(22);
-
             match sshboss_proto::mosh::check_mosh_on_ssh_connection(&ssh).await {
                 Ok(false) => {
-                    let (mosh_script, mosh_default_script, mosh_is_custom) = self
-                        .resolve_target_install_script("mosh")
-                        .unwrap_or_else(|| {
-                            let d = sshboss_proto::mosh::mosh_install_script();
-                            (d.clone(), d, false)
-                        });
-                    return ApiReply {
-                        status: 409,
-                        payload: json!({
-                            "success": false,
-                            "mosh_missing": true,
-                            "available": false,
-                            "checked": true,
-                            "via_ssh": true,
-                            "tab": id,
-                            "host": host,
-                            "port": ssh_port,
-                            "mosh_port": port_spec.map(|p| p.as_cli_arg()).unwrap_or_default(),
-                            "package": "mosh",
-                            "description": "Mosh (Mobile Shell) server (mosh-server) over SSH + UDP",
-                            "default_port_range": sshboss_proto::mosh::MOSH_DEFAULT_PORT_RANGE,
-                            "probe_command": sshboss_proto::mosh::MOSH_PROBE_COMMAND,
-                            "install_script": mosh_script,
-                            "default_install_script": mosh_default_script,
-                            "is_custom": mosh_is_custom,
-                            "can_install": true,
-                            "reason": format!("Mosh server (mosh-server) was not found on {host}."),
-                            "error": format!("Mosh server (mosh-server) is not installed on {host}."),
-                        }),
-                    };
+                    let mut payload = self.mosh_report(&tab, port_spec, false);
+                    payload["success"] = json!(false);
+                    payload["mosh_missing"] = json!(true);
+                    payload["error"] = json!(format!("Mosh server (mosh-server) is not installed on {host}."));
+                    return ApiReply { status: 409, payload };
                 }
                 Ok(true) => {}
                 Err(err) => {
@@ -744,12 +689,7 @@ impl CommanderService {
                 }
             }
 
-            let (terminal_id, event_tx) = {
-                let mut g = self.state.lock().expect("state mutex");
-                let terminal_id = g.terminals.allocate_id();
-                let event_tx = self.event_sender();
-                (terminal_id, event_tx)
-            };
+            let terminal_id = self.state.lock().expect("state mutex").terminals.allocate_id();
             return match terminal_bridge::EmbeddedTerminal::open_over_mosh(
                 terminal_id.clone(),
                 id,
@@ -760,7 +700,6 @@ impl CommanderService {
                 rows,
                 Some(tab.remote_dir.as_str()),
                 sudo_credentials,
-                event_tx,
             )
             .await
             {
@@ -784,14 +723,9 @@ impl CommanderService {
             };
         }
 
-        let (terminal_id, event_tx) = {
-            let mut g = self.state.lock().expect("state mutex");
-            let terminal_id = g.terminals.allocate_id();
-            let event_tx = self.event_sender();
-            (terminal_id, event_tx)
-        };
+        let terminal_id = self.state.lock().expect("state mutex").terminals.allocate_id();
         match terminal_bridge::EmbeddedTerminal::open_over_ssh(
-            terminal_id.clone(), id, &ssh, cols, rows, Some(tab.remote_dir.as_str()), sudo_credentials, event_tx,
+            terminal_id.clone(), id, &ssh, cols, rows, Some(tab.remote_dir.as_str()), sudo_credentials,
         ).await {
             Ok(terminal) => {
                 let (cols, rows) = terminal.dimensions();
@@ -1045,38 +979,6 @@ impl CommanderService {
         ApiReply { status: 200, payload: json!({
             "success": true, "queued": queued, "missing": missing, "refused": refused,
         }) }
-    }
-
-    /// The broadcast sender a push listener would subscribe to. Created once and
-    /// shared, so a terminal opened on any request would reach the same listener
-    /// as the queue's progress.
-    ///
-    /// Nothing subscribes to it in this distribution, and that is worth stating
-    /// where the sends are rather than leaving a reader to work it out: no Rust
-    /// file in the workspace calls `subscribe`, there is no event-stream endpoint
-    /// in the route table, and the page's only pushed event is the window's own
-    /// `native:file-drop`. The page is poll-driven - `/api/transfers`,
-    /// `/api/terminal/frame`, `/api/logs` - and the terminal's bytes are kept in a
-    /// ring buffer with its own dropped-byte count precisely so that polling can
-    /// answer without having seen every event.
-    ///
-    /// So every `send` on this sender answers `Err(SendError)` for having no
-    /// receivers, and discarding that result is the correct handling rather than a
-    /// lost message: there is nobody to lose it to. Two things follow for whoever
-    /// wires a listener up. A broadcast send does not fail when the channel is
-    /// full - it overwrites the oldest value - so loss shows up at the receiver as
-    /// `RecvError::Lagged(n)` and that is where it has to be handled and said. And
-    /// the queue does not share this sender at all: see its construction.
-    pub(crate) fn event_sender(&self) -> tokio::sync::broadcast::Sender<Value> {
-        let mut slot = self.event_tx.lock().expect("event sender mutex");
-        match slot.as_ref() {
-            Some(sender) => sender.clone(),
-            None => {
-                let (sender, _) = tokio::sync::broadcast::channel(128);
-                *slot = Some(sender.clone());
-                sender
-            }
-        }
     }
 
     /// Reads a remote file into the page's editor.
@@ -1888,92 +1790,55 @@ impl CommanderService {
             let desktop = if kind == RemoteDesktopKind::X2Go {
                 Some(sshboss_proto::remote_desktop::detect_x2go_desktop(sess.as_ref()).await)
             } else { None };
-            match sshboss_proto::remote_desktop::check_via_ssh(sess.as_ref(), kind).await {
-                Ok(true) => {
-                    return ApiReply{ status:200, payload: json!({
-                        "success": true,
-                        "available": true,
-                        "checked": true,
-                        "via_ssh": true,
-                        "via_tab": via_tab_id,
-                        "desktop_checked": desktop.as_ref().is_some_and(Result::is_ok),
-                        "desktop": desktop.as_ref().and_then(|result| result.as_ref().ok()).and_then(|name| *name),
-                        "xfce_install_script": xfce_resolved.as_ref().map(|(s, _, _)| s.clone()),
-                        "default_xfce_install_script": xfce_resolved.as_ref().map(|(_, d, _)| d.clone()),
-                        "xfce_is_custom": xfce_resolved.as_ref().map(|(_, _, c)| *c),
-                        "kind": kind.as_str(),
-                        "host": target_host,
-                        "port": target_port,
-                        "package": pkg,
-                        "description": descr,
-                        "probe_command": probe,
-                        "install_script": script,
-                        "default_install_script": default_script,
-                        "is_custom": is_custom,
-                        "reason": format!("{descr} ({pkg}) is installed on {target_host}"),
-                        "can_install": true,
-                        "message": format!("Remote desktop ({}) is available on server '{}'.", kind.as_str(), target_host)
-                    })};
-                },
+            let found = sshboss_proto::remote_desktop::check_via_ssh(sess.as_ref(), kind).await;
+            let xfce = xfce_resolved.as_ref();
+            let mut report = json!({
+                "success": true,
+                "available": matches!(found, Ok(true)),
+                "checked": true,
+                "via_ssh": true,
+                "via_tab": via_tab_id,
+                "desktop_checked": desktop.as_ref().is_some_and(Result::is_ok),
+                "desktop": desktop.as_ref().and_then(|result| result.as_ref().ok()).and_then(|name| *name),
+                "xfce_install_script": xfce.map(|(script, _, _)| script),
+                "default_xfce_install_script": xfce.map(|(_, default, _)| default),
+                "xfce_is_custom": xfce.map(|(_, _, custom)| custom),
+                "kind": kind.as_str(),
+                "host": target_host,
+                "port": target_port,
+                "package": pkg,
+                "description": descr,
+                "probe_command": probe,
+                "install_script": script,
+                "default_install_script": default_script,
+                "is_custom": is_custom,
+                "can_install": found.is_ok(),
+            });
+            let (reason, message) = match found {
+                Ok(true) => (
+                    format!("{descr} ({pkg}) is installed on {target_host}"),
+                    format!("Remote desktop ({}) is available on server '{target_host}'.", kind.as_str()),
+                ),
                 Ok(false) => {
-                    return ApiReply{ status:200, payload: json!({
-                        "success": true,
-                        "available": false,
-                        "checked": true,
-                        "via_ssh": true,
-                        "via_tab": via_tab_id,
-                        "desktop_checked": desktop.as_ref().is_some_and(Result::is_ok),
-                        "desktop": desktop.as_ref().and_then(|result| result.as_ref().ok()).and_then(|name| *name),
-                        "xfce_install_script": xfce_resolved.as_ref().map(|(s, _, _)| s.clone()),
-                        "default_xfce_install_script": xfce_resolved.as_ref().map(|(_, d, _)| d.clone()),
-                        "xfce_is_custom": xfce_resolved.as_ref().map(|(_, _, c)| *c),
-                        "kind": kind.as_str(),
-                        "host": target_host,
-                        "port": target_port,
-                        "package": pkg,
-                        "description": descr,
-                        "probe_command": probe,
+                    report["prompt"] = json!({
+                        "title": format!("Remote desktop not available on {target_host}"),
+                        "body": format!("{descr} ({pkg}) is not installed on server '{target_host}'. The installer below works on Debian/Ubuntu, Fedora/RHEL, Arch, openSUSE (auto-detects via /etc/os-release and uses apt/dnf/yum/pacman/zypper). Install now or cancel?"),
                         "install_script": script,
-                        "default_install_script": default_script,
-                        "is_custom": is_custom,
-                        "reason": format!("{descr} ({pkg}) not found on {target_host} — command `{probe}` failed"),
-                        "can_install": true,
-                        "message": format!("Remote desktop ({}) is not available on server '{}': {} ({}) not found. Install it now?", kind.as_str(), target_host, descr, pkg),
-                        "prompt": {
-                            "title": format!("Remote desktop not available on {}", target_host),
-                            "body": format!("{} ({}) is not installed on server '{}'. The installer below works on Debian/Ubuntu, Fedora/RHEL, Arch, openSUSE (auto-detects via /etc/os-release and uses apt/dnf/yum/pacman/zypper). Install now or cancel?", descr, pkg, target_host),
-                            "install_script": script,
-                            "actions": ["cancel", "install"]
-                        }
-                    })};
-                },
-                Err(e) => {
-                    return ApiReply{ status:200, payload: json!({
-                        "success": true,
-                        "available": false,
-                        "checked": true,
-                        "via_ssh": true,
-                        "via_tab": via_tab_id,
-                        "desktop_checked": desktop.as_ref().is_some_and(Result::is_ok),
-                        "desktop": desktop.as_ref().and_then(|result| result.as_ref().ok()).and_then(|name| *name),
-                        "xfce_install_script": xfce_resolved.as_ref().map(|(s, _, _)| s.clone()),
-                        "default_xfce_install_script": xfce_resolved.as_ref().map(|(_, d, _)| d.clone()),
-                        "xfce_is_custom": xfce_resolved.as_ref().map(|(_, _, c)| *c),
-                        "kind": kind.as_str(),
-                        "host": target_host,
-                        "port": target_port,
-                        "package": pkg,
-                        "description": descr,
-                        "probe_command": probe,
-                        "install_script": script,
-                        "default_install_script": default_script,
-                        "is_custom": is_custom,
-                        "reason": format!("Probe failed: {e}"),
-                        "can_install": false,
-                        "message": format!("Could not verify {} on {}: {e}. Installer available.", descr, target_host)
-                    })};
+                        "actions": ["cancel", "install"]
+                    });
+                    (
+                        format!("{descr} ({pkg}) not found on {target_host} — command `{probe}` failed"),
+                        format!("Remote desktop ({}) is not available on server '{target_host}': {descr} ({pkg}) not found. Install it now?", kind.as_str()),
+                    )
                 }
-            }
+                Err(error) => (
+                    format!("Probe failed: {error}"),
+                    format!("Could not verify {descr} on {target_host}: {error}. Installer available."),
+                ),
+            };
+            report["reason"] = json!(reason);
+            report["message"] = json!(message);
+            return ApiReply { status: 200, payload: report };
         }
 
         // An open SSH port does not establish that X2Go is installed.

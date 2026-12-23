@@ -1759,8 +1759,7 @@ async fn captured_upload_queue_reports_publication_and_refuses_unknown_retry() {
         // carry the fixture's scope even though no route is involved here.
         session.set_captured_upload_scope(&sha256_hex(b"fixture session scope"));
         *session.create_competitor_on_exclusive.lock().unwrap() = competitor;
-        let queue = queue::QueueManager::new(tokio::sync::broadcast::channel(4).0,
-            Arc::new(NativeLocalFs::new()));
+        let queue = queue::QueueManager::new(Arc::new(NativeLocalFs::new()));
         let id = queue.enqueue(None, "upload", "captured fixture".into(), "capture".into(),
             target.remote_path.clone(), 20, false, queue::QueueJob::CapturedUpload {
                 session: session.clone(), target: target.clone(), operation: operation.clone() });

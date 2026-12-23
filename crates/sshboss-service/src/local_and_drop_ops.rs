@@ -1675,14 +1675,6 @@ impl CommanderService {
             &format!("Uploaded external editor changes to '{}'.", edit.target_path),
             "success",
         );
-        // Inert like every other send on this channel: nothing subscribes, and the
-        // upload is already reported in the application log above, which the page
-        // reads. See `event_sender`.
-        let _ = self.event_sender().send(json!({
-            "event": "external_edit_uploaded",
-            "id": edit_id,
-            "path": edit.target_path,
-        }));
         Ok(true)
     }
 

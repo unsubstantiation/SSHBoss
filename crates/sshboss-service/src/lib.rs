@@ -301,7 +301,6 @@ pub struct CommanderService {
     local_fs: Arc<dyn LocalFs>,
     secret_vault: Arc<dyn sshboss_platform::ServiceSecretVault>,
     state: Arc<Mutex<InnerState>>,
-    event_tx: Arc<Mutex<Option<tokio::sync::broadcast::Sender<Value>>>>,
     session_key_lock: Arc<Mutex<()>>,
     // Held for the service lifetime: a second cooperating instance must not
     // read or write a directory while restore or recovery is in progress.
@@ -386,13 +385,7 @@ impl CommanderService {
         } else {
             UserPreferences::default()
         };
-        // The queue is handed a broadcast sender whose receiver is dropped on this
-        // very line, and nothing later gives it another, so its `receiver_count()`
-        // is permanently zero: the two places that would build a transfer-progress
-        // event skip building it. That is the shape the product actually has - the
-        // page polls `/api/transfers` - but it means wiring a listener onto
-        // `event_sender()` alone would not make the queue's progress live.
-        let queue = queue::QueueManager::new(tokio::sync::broadcast::channel(64).0, local_fs.clone());
+        let queue = queue::QueueManager::new(local_fs.clone());
         let xml_log_lock = queue.xml_log_lock();
         let initial_xml = Self::resolve_xml_log_path(&config_root, &preferences).ok().flatten();
         queue.set_xml_log_path(initial_xml);
@@ -426,7 +419,6 @@ impl CommanderService {
                 monitors: monitor::Monitors::default(),
                 external_edits: HashMap::new(),
             })),
-            event_tx: Arc::new(Mutex::new(None)),
             session_key_lock: Arc::new(Mutex::new(())),
             config_lock: Arc::new(Mutex::new(config_lock)),
             preserve_config_directory,

@@ -29,7 +29,7 @@ use sshboss_platform::terminal::{
 use sshboss_platform::LocalFs;
 use sshboss_proto::{ProgressCallback, RemoteSession};
 use sshboss_types::{ProtocolScheme, TransferMode};
-use tokio::sync::{broadcast, Notify};
+use tokio::sync::Notify;
 
 mod local_copy;
 #[cfg(test)]
@@ -800,7 +800,6 @@ pub fn local_destination_identity(local_fs: &dyn LocalFs, path: &str) -> Option<
 pub struct QueueManager {
     inner: Arc<Mutex<QueueState>>,
     notify: Arc<Notify>,
-    event_tx: broadcast::Sender<Value>,
     local_fs: Arc<dyn LocalFs>,
     xml_log_path: Arc<Mutex<Option<PathBuf>>>,
     xml_log_lock: Arc<Mutex<()>>,
@@ -811,7 +810,7 @@ pub struct QueueManager {
 }
 
 impl QueueManager {
-    pub fn new(event_tx: broadcast::Sender<Value>, local_fs: Arc<dyn LocalFs>) -> Self {
+    pub fn new(local_fs: Arc<dyn LocalFs>) -> Self {
         Self {
             inner: Arc::new(Mutex::new(QueueState {
                 next_id: 1,
@@ -822,7 +821,6 @@ impl QueueManager {
                 expected_destinations: std::collections::HashMap::new(),
             })),
             notify: Arc::new(Notify::new()),
-            event_tx,
             local_fs,
             xml_log_path: Arc::new(Mutex::new(None)),
             xml_log_lock: Arc::new(Mutex::new(())),
@@ -975,7 +973,6 @@ impl QueueManager {
             }
             id
         };
-        self.broadcast_snapshot();
         self.ensure_worker_running();
         self.notify.notify_one();
         id
@@ -985,14 +982,12 @@ impl QueueManager {
         if let Ok(mut g) = self.inner.lock() {
             g.paused = true;
         }
-        self.broadcast_snapshot();
     }
 
     pub fn resume(&self) {
         if let Ok(mut g) = self.inner.lock() {
             g.paused = false;
         }
-        self.broadcast_snapshot();
         self.ensure_worker_running();
         self.notify.notify_one();
     }
@@ -1015,7 +1010,7 @@ impl QueueManager {
                 }
             }
         }
-        if changed { self.broadcast_snapshot(); self.notify.notify_one(); }
+        if changed { self.notify.notify_one(); }
         changed
     }
 
@@ -1033,7 +1028,6 @@ impl QueueManager {
                 }
             }
         }
-        self.broadcast_snapshot();
         self.notify.notify_one();
     }
 
@@ -1056,7 +1050,6 @@ impl QueueManager {
             }
         }
         if ok {
-            self.broadcast_snapshot();
             self.ensure_worker_running();
             self.notify.notify_one();
         }
@@ -1130,7 +1123,6 @@ impl QueueManager {
             }
         }
         if count > 0 {
-            self.broadcast_snapshot();
             self.ensure_worker_running();
             self.notify.notify_one();
         }
@@ -1185,7 +1177,6 @@ impl QueueManager {
             _ => return false,
         }
         drop(g);
-        self.broadcast_snapshot();
         true
     }
 
@@ -1208,26 +1199,7 @@ impl QueueManager {
             });
             for id in finished { g.expected_destinations.remove(&id); }
         }
-        self.broadcast_snapshot();
         failures
-    }
-
-    /// Builds and sends a transfer-progress event, if anybody is listening.
-    ///
-    /// In this distribution nobody is: the sender this queue was constructed with
-    /// had its receiver dropped in the same expression, so the guard is always
-    /// false and the snapshot is never built. The page polls `/api/transfers`
-    /// instead. The guard stays because it is what keeps a real listener cheap
-    /// rather than making every task tick serialize the whole queue for nobody.
-    fn broadcast_snapshot(&self) {
-        if self.event_tx.receiver_count() > 0 {
-            let (transfers, paused) = self.snapshot();
-            let _ = self.event_tx.send(json!({
-                "type": "transfers",
-                "transfers": transfers,
-                "paused": paused,
-            }));
-        }
     }
 
     // Exactly one worker consumes the queue. notify_one retains a permit when
@@ -1254,7 +1226,6 @@ impl QueueManager {
                 self.notify.notified().await;
                 continue;
             };
-            self.broadcast_snapshot();
 
             let result = self.execute_task(&task).await;
             let cancelled = task.cancel_flag.load(Ordering::SeqCst);
@@ -1290,15 +1261,12 @@ impl QueueManager {
                 }
                 g.worker_active = false;
             }
-            self.broadcast_snapshot();
         }
     }
 
     fn make_progress_cb(&self, task_id: u64, cancel_flag: Arc<AtomicBool>) -> Arc<dyn Fn(u64, u64) + Send + Sync> {
         let inner = Arc::clone(&self.inner);
-        let event_tx = self.event_tx.clone();
         let started = Instant::now();
-        let last_emit = Mutex::new(Instant::now() - Duration::from_secs(1));
         Arc::new(move |done: u64, total: u64| {
             if cancel_flag.load(Ordering::SeqCst) {
                 return;
@@ -1332,22 +1300,6 @@ impl QueueManager {
                         t.bytes_total = total;
                     }
                     t.speed_bps = speed;
-                }
-            }
-            if let Ok(mut le) = last_emit.lock() {
-                if le.elapsed() >= Duration::from_millis(120) {
-                    *le = Instant::now();
-                    if event_tx.receiver_count() > 0 {
-                        if let Ok(g) = inner.lock() {
-                            let list: Vec<Value> =
-                                g.tasks.iter().map(QueuedTransferTask::as_json).collect();
-                            let _ = event_tx.send(json!({
-                                "type": "transfers",
-                                "transfers": list,
-                                "paused": g.paused,
-                            }));
-                        }
-                    }
                 }
             }
         })
