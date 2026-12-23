@@ -511,7 +511,6 @@ enum ValidatedPpkKey {
     },
     Ecdsa {
         algorithm: String,
-        curve: String,
         curve_bytes: Vec<u8>,
         point: Vec<u8>,
         scalar: Zeroizing<Vec<u8>>,
@@ -699,7 +698,6 @@ fn validate_ppk_key(ppk: &ParsedPpk, plain: &[u8]) -> Result<ValidatedPpkKey, Pp
 
             ValidatedPpkKey::Ecdsa {
                 algorithm: alg.to_string(),
-                curve: curve.to_string(),
                 curve_bytes: curve_bytes.to_vec(),
                 point: point_bytes.to_vec(),
                 scalar: Zeroizing::new(scalar_be.to_vec()),

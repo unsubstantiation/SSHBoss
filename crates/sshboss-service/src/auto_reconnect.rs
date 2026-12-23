@@ -74,13 +74,12 @@ mod tests {
     use super::*;
     #[test]
     fn container_backend_persists_reconnect_state_without_a_sidecar() {
-        use sshboss_engine::container_credentials::{ContainerSessionVault, CredentialContainer};
+        use sshboss_engine::container_credentials::ContainerSessionVault;
+        use sshboss_platform::ServiceSecretVault;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("vault.dat");
-        let vault = CredentialContainer::acquire(&path).unwrap();
-        vault.create("test password").unwrap();
-        let unlocked = vault.unlock("test password").ok().unwrap();
-        let bridge = ContainerSessionVault::new(dir.path(), unlocked).unwrap();
+        let bridge = ContainerSessionVault::new_locked(dir.path(), &path).unwrap();
+        bridge.unlock_or_setup(dir.path(), "test password").unwrap();
         assert!(load(dir.path(), &bridge).unwrap().is_empty());
         let mut site = StoredSite::new("saved", sshboss_types::ProtocolScheme::Sftp, "private.example");
         site.username = "alice".into();
@@ -97,8 +96,7 @@ mod tests {
         assert!(load(dir.path(), &bridge).is_err());
         assert!(save(dir.path(), &bridge, &expected).is_err());
         assert!(!dir.path().join("auto-reconnect.json").exists());
-        let unlocked = CredentialContainer::acquire(&path).unwrap().unlock("test password").ok().unwrap();
-        let bridge = ContainerSessionVault::new(dir.path(), unlocked).unwrap();
+        bridge.unlock_or_setup(dir.path(), "test password").unwrap();
         assert_eq!(load(dir.path(), &bridge).unwrap(), expected);
         // A corrupted record is not silently interpreted as an empty state.
         bridge.write_protected_file(&dir.path().join("auto-reconnect.json"), "auto-reconnect", b"not-json").unwrap();

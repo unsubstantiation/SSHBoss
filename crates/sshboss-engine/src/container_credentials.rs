@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use sshboss_crypto::SessionMasterKey;
+use sshboss_platform::VaultMaterialImport;
 use sshboss_platform::container_file::{ContainerFile, UnlockedContainer};
 use rand::TryRng;
 use serde::{Deserialize, Serialize};
@@ -224,139 +225,9 @@ impl Document {
     }
 }
 
-/// Input for an atomic session/key import; key material is borrowed, not logged.
-pub struct NewSshKey<'a> {
-    pub id: &'a str,
-    pub private: &'a [u8],
-    pub label: &'a str,
-    pub public_key: &'a str,
-}
-
-/// TLS material is held encrypted in the container and borrowed during import.
-pub struct NewTlsMaterial<'a> {
-    pub id: &'a str,
-    pub data: &'a [u8],
-}
-
-/// Public-only key material (not accompanied by an SSH private key).
-pub struct NewPublicKey<'a> {
-    pub id: &'a str,
-    pub public_key: &'a str,
-}
-
-/// Public metadata returned by a key listing; private bytes are excluded.
-#[derive(Debug, PartialEq, Eq)]
-pub struct SshKeyInfo {
-    pub id: String,
-    pub label: String,
-    pub public_key: String,
-}
-
-/// Storage operations hold the platform lock for their whole transaction.
-/// This API does not retain the password or key after a call.
-pub struct CredentialContainer {
-    file: ContainerFile,
-}
-
-impl CredentialContainer {
-    pub fn acquire(path: &std::path::Path) -> Result<Self, String> {
-        Ok(Self { file: ContainerFile::try_acquire(path).map_err(|e| e.to_string())? })
-    }
-
-    pub fn create(&self, password: &str) -> Result<(), String> {
-        let document = Document::fresh()?;
-        let bytes = Zeroizing::new(serde_json::to_vec(&document).map_err(|e| e.to_string())?);
-        self.file.create(password, &bytes).map_err(|e| e.to_string())
-    }
-
-    fn read(&self, password: &str) -> Result<Document, String> {
-        let bytes = self.file.open(password).map_err(|e| e.to_string())?;
-        Document::decode(&bytes)
-    }
-
-    fn write(&self, password: &str, document: &Document) -> Result<(), String> {
-        let bytes = document.encoded()?;
-        self.file.save(password, &bytes).map_err(|e| e.to_string())
-    }
-
-    /// Validate both encryption and document before retaining an unlocked session.
-    pub fn unlock(self, password: &str) -> Result<UnlockedCredentialContainer, String> {
-        let (file, plaintext) = self.file.unlock(password).map_err(|e| e.to_string())?;
-        Document::decode(&plaintext)?;
-        Ok(UnlockedCredentialContainer { file })
-    }
-
-    pub fn load_sessions(&self, password: &str) -> Result<SessionStore, String> {
-        let document = self.read(password)?;
-        SessionStore::parse_ini(&document.sessions_ini, Some(&document.session_key()?))
-    }
-
-    pub fn save_sessions(&self, password: &str, sessions: &SessionStore) -> Result<(), String> {
-        let mut document = self.read(password)?;
-        let updated = sessions.serialize_ini(Some(&document.session_key()?))?;
-        document.sessions_ini.zeroize();
-        document.sessions_ini = updated;
-        self.write(password, &document)
-    }
-
-    /// Commit session changes and imported keys as one encrypted replacement.
-    /// Conflicts or dangling references abort before any new bytes are published.
-    pub fn save_sessions_with_keys(&self, password: &str, sessions: &SessionStore, keys: &[NewSshKey<'_>]) -> Result<(), String> {
-        let mut document = self.read(password)?;
-        for key in keys {
-            if !vault_keys::valid_id(key.id) || document.keys.iter().any(|existing| existing.id.eq_ignore_ascii_case(key.id)) {
-                return Err("Invalid or duplicate container key ID".into());
-            }
-            if key.private.is_empty() || key.private.len() > MAX_KEY_BYTES {
-                return Err("Invalid container key size".into());
-            }
-            document.keys.push(KeyRecord { id: key.id.to_ascii_lowercase(), private_b64: BASE64.encode(key.private), label: key.label.to_owned(), public_key: key.public_key.to_owned() });
-        }
-        let updated = sessions.serialize_ini(Some(&document.session_key()?))?;
-        document.sessions_ini.zeroize();
-        document.sessions_ini = updated;
-        self.write(password, &document)
-    }
-
-    /// Store a new SSH private key under an explicitly supplied, unique ID.
-    /// Existing records are never silently overwritten.
-    pub fn add_ssh_key(&self, password: &str, id: &str, private: &[u8], label: &str, public_key: &str) -> Result<(), String> {
-        let mut document = self.read(password)?;
-        if !vault_keys::valid_id(id) || document.keys.iter().any(|key| key.id.eq_ignore_ascii_case(id)) {
-            return Err("Invalid or duplicate container key ID".into());
-        }
-        if private.is_empty() || private.len() > MAX_KEY_BYTES { return Err("Invalid container key size".into()); }
-        document.keys.push(KeyRecord { id: id.to_ascii_lowercase(), private_b64: BASE64.encode(private), label: label.to_owned(), public_key: public_key.to_owned() });
-        self.write(password, &document)
-    }
-
-    /// List key metadata without returning private bytes.
-    pub fn list_ssh_keys(&self, password: &str) -> Result<Vec<SshKeyInfo>, String> {
-        let document = self.read(password)?;
-        Ok(document.keys.iter().map(|key| SshKeyInfo {
-            id: key.id.clone(), label: key.label.clone(), public_key: key.public_key.clone(),
-        }).collect())
-    }
-
-    /// Refuse deletion while any saved session or tunnel references the key.
-    pub fn remove_ssh_key(&self, password: &str, id: &str) -> Result<(), String> {
-        let mut document = self.read(password)?;
-        let index = document.keys.iter().position(|key| key.id.eq_ignore_ascii_case(id)).ok_or("Container key not found")?;
-        document.keys.remove(index);
-        // Validation before publication rejects now-dangling session references.
-        self.write(password, &document)
-    }
-
-    pub fn read_ssh_key(&self, password: &str, id: &str) -> Result<Zeroizing<Vec<u8>>, String> {
-        let document = self.read(password)?;
-        let record = document.keys.iter().find(|key| key.id.eq_ignore_ascii_case(id)).ok_or("Container key not found")?;
-        Ok(Zeroizing::new(BASE64.decode(&record.private_b64).map_err(|_| "Invalid container key encoding")?))
-    }
-}
-
 /// Unlocked credential session; dropping it zeroizes the container encryption
 /// key and releases its process lock. No password is retained in this object.
-pub struct UnlockedCredentialContainer {
+struct UnlockedCredentialContainer {
     file: UnlockedContainer,
 }
 
@@ -371,23 +242,9 @@ impl UnlockedCredentialContainer {
         self.file.save(&bytes).map_err(|e| e.to_string())
     }
 
-    pub fn load_sessions(&self) -> Result<SessionStore, String> {
-        let document = self.read()?;
-        SessionStore::parse_ini(&document.sessions_ini, Some(&document.session_key()?))
-    }
-
-    /// All session and key modifications are committed in a single replacement.
-    pub fn save_sessions_with_keys(&mut self, sessions: &SessionStore, keys: &[NewSshKey<'_>]) -> Result<(), String> {
-        self.save_sessions_with_materials(sessions, keys, &[], &[])
-    }
-
-    /// Atomically commit sessions, private SSH keys, public-only keys and TLS
-    /// material. Any conflict or dangling reference aborts the whole update.
-    pub fn save_sessions_with_materials(&mut self, sessions: &SessionStore, keys: &[NewSshKey<'_>], tls: &[NewTlsMaterial<'_>], public_keys: &[NewPublicKey<'_>]) -> Result<(), String> {
-        self.save_transaction(sessions, keys, tls, public_keys, &[])
-    }
-
-    fn save_transaction(&mut self, sessions: &SessionStore, keys: &[NewSshKey<'_>], tls: &[NewTlsMaterial<'_>], public_keys: &[NewPublicKey<'_>], protected: &[sshboss_platform::VaultProtectedChange<'_>]) -> Result<(), String> {
+    /// Atomically commit sessions, imported materials and protected settings.
+    /// Any conflict or dangling reference aborts the whole update.
+    fn save_transaction(&mut self, sessions: &SessionStore, materials: &[VaultMaterialImport<'_>], protected: &[sshboss_platform::VaultProtectedChange<'_>]) -> Result<(), String> {
         let mut document = self.read()?;
         let mut seen = BTreeSet::new();
         for change in protected {
@@ -410,91 +267,11 @@ impl UnlockedCredentialContainer {
             }
             if let Some(mut old) = document.protected.insert(change.domain.into(), BASE64.encode(change.value)) { old.zeroize(); }
         }
-        if keys.len() > MAX_KEYS.saturating_sub(document.keys.len()) || tls.len() > MAX_KEYS.saturating_sub(document.tls.len()) || public_keys.len() > MAX_KEYS.saturating_sub(document.public_keys.len()) {
-            return Err("Too many container materials".into());
-        }
-        for key in keys {
-            if !vault_keys::valid_id(key.id) || document.public_keys.iter().any(|existing| existing.id.eq_ignore_ascii_case(key.id)) || document.keys.iter().any(|existing| existing.id.eq_ignore_ascii_case(key.id)) {
-                return Err("Invalid or duplicate container key ID".into());
-            }
-            if key.private.is_empty() || key.private.len() > MAX_KEY_BYTES {
-                return Err("Invalid container key size".into());
-            }
-            document.keys.push(KeyRecord { id: key.id.to_ascii_lowercase(), private_b64: BASE64.encode(key.private), label: key.label.to_owned(), public_key: key.public_key.to_owned() });
-        }
-        for blob in tls {
-            if !vault_keys::valid_id(blob.id) || document.tls.iter().any(|existing| existing.id.eq_ignore_ascii_case(blob.id)) {
-                return Err("Invalid or duplicate container TLS ID".into());
-            }
-            if blob.data.is_empty() || blob.data.len() > MAX_TLS_BYTES { return Err("Invalid TLS material size".into()); }
-            document.tls.push(TlsRecord { id: blob.id.to_ascii_lowercase(), data_b64: BASE64.encode(blob.data) });
-        }
-        for public in public_keys {
-            if !vault_keys::valid_id(public.id) || document.keys.iter().any(|existing| existing.id.eq_ignore_ascii_case(public.id)) || document.public_keys.iter().any(|existing| existing.id.eq_ignore_ascii_case(public.id)) {
-                return Err("Invalid or duplicate container public key ID".into());
-            }
-            if public.public_key.is_empty() || public.public_key.len() > MAX_METADATA_BYTES { return Err("Invalid public key size".into()); }
-            document.public_keys.push(PublicKeyRecord { id: public.id.to_ascii_lowercase(), public_key: public.public_key.to_owned() });
-        }
+        for material in materials { document.add_material(material)?; }
         let updated = sessions.serialize_ini(Some(&document.session_key()?))?;
         document.sessions_ini.zeroize();
         document.sessions_ini = updated;
         self.write(&document)
-    }
-
-    pub fn list_ssh_keys(&self) -> Result<Vec<SshKeyInfo>, String> {
-        let document = self.read()?;
-        Ok(document.keys.iter().map(|key| SshKeyInfo {
-            id: key.id.clone(), label: key.label.clone(), public_key: key.public_key.clone(),
-        }).collect())
-    }
-
-    pub fn read_ssh_key(&self, id: &str) -> Result<Zeroizing<Vec<u8>>, String> {
-        let document = self.read()?;
-        let record = document.keys.iter().find(|key| key.id.eq_ignore_ascii_case(id)).ok_or("Container key not found")?;
-        Ok(Zeroizing::new(BASE64.decode(&record.private_b64).map_err(|_| "Invalid container key encoding")?))
-    }
-
-    pub fn read_tls_material(&self, id: &str) -> Result<Zeroizing<Vec<u8>>, String> {
-        let document = self.read()?;
-        let record = document.tls.iter().find(|record| record.id.eq_ignore_ascii_case(id)).ok_or("Container TLS material not found")?;
-        Ok(Zeroizing::new(BASE64.decode(&record.data_b64).map_err(|_| "Invalid TLS encoding")?))
-    }
-
-    pub fn read_public_key(&self, id: &str) -> Result<String, String> {
-        let document = self.read()?;
-        if let Some(key) = document.keys.iter().find(|key| key.id.eq_ignore_ascii_case(id) && !key.public_key.is_empty()) {
-            return Ok(key.public_key.clone());
-        }
-        document.public_keys.iter().find(|key| key.id.eq_ignore_ascii_case(id))
-            .map(|key| key.public_key.clone()).ok_or_else(|| "Container public key not found".into())
-    }
-
-    /// Delete only when validation confirms no saved session references it.
-    pub fn remove_tls_material(&mut self, id: &str) -> Result<(), String> {
-        let mut document = self.read()?;
-        let index = document.tls.iter().position(|record| record.id.eq_ignore_ascii_case(id)).ok_or("Container TLS material not found")?;
-        document.tls.remove(index);
-        self.write(&document)
-    }
-
-    pub fn remove_public_key(&mut self, id: &str) -> Result<(), String> {
-        let mut document = self.read()?;
-        let index = document.public_keys.iter().position(|record| record.id.eq_ignore_ascii_case(id)).ok_or("Container public-only key not found")?;
-        document.public_keys.remove(index);
-        self.write(&document)
-    }
-
-    pub fn remove_ssh_key(&mut self, id: &str) -> Result<(), String> {
-        let mut document = self.read()?;
-        let index = document.keys.iter().position(|key| key.id.eq_ignore_ascii_case(id)).ok_or("Container key not found")?;
-        document.keys.remove(index);
-        self.write(&document)
-    }
-
-    /// Erase the unlocked key while retaining the process lock.
-    pub fn lock(self) -> CredentialContainer {
-        CredentialContainer { file: self.file.lock() }
     }
 }
 
@@ -525,6 +302,31 @@ impl Document {
                 .map_err(|_| "Invalid protected container data".into())
         })?;
         Ok(snapshot)
+    }
+
+    /// Add one imported record; an ID already in use is never overwritten.
+    fn add_material(&mut self, material: &VaultMaterialImport<'_>) -> Result<(), String> {
+        let (id, count, size, limit) = match material {
+            VaultMaterialImport::Ssh { id, private, .. } => (*id, self.keys.len(), private.len(), MAX_KEY_BYTES),
+            VaultMaterialImport::Tls { id, data } => (*id, self.tls.len(), data.len(), MAX_TLS_BYTES),
+            VaultMaterialImport::PublicKey { id, public_key } => (*id, self.public_keys.len(), public_key.len(), MAX_METADATA_BYTES),
+        };
+        let taken = |existing: &str| existing.eq_ignore_ascii_case(id);
+        let duplicate = if matches!(material, VaultMaterialImport::Tls { .. }) {
+            self.tls.iter().any(|record| taken(&record.id))
+        } else {
+            self.keys.iter().any(|record| taken(&record.id)) || self.public_keys.iter().any(|record| taken(&record.id))
+        };
+        if !vault_keys::valid_id(id) || duplicate { return Err("Invalid or duplicate container material ID".into()); }
+        if count >= MAX_KEYS { return Err("Too many container materials".into()); }
+        if size == 0 || size > limit { return Err("Invalid container material size".into()); }
+        let id = id.to_ascii_lowercase();
+        match material {
+            VaultMaterialImport::Ssh { private, label, public_key, .. } => self.keys.push(KeyRecord { id, private_b64: BASE64.encode(private), label: (*label).to_owned(), public_key: (*public_key).to_owned() }),
+            VaultMaterialImport::Tls { data, .. } => self.tls.push(TlsRecord { id, data_b64: BASE64.encode(data) }),
+            VaultMaterialImport::PublicKey { public_key, .. } => self.public_keys.push(PublicKeyRecord { id, public_key: (*public_key).to_owned() }),
+        }
+        Ok(())
     }
 
     /// Replace the portable contents with a fully resolved snapshot. The
@@ -571,12 +373,6 @@ pub struct ContainerSessionVault {
 }
 
 impl ContainerSessionVault {
-    pub fn new(root: &std::path::Path, unlocked: UnlockedCredentialContainer) -> Result<Self, String> {
-        let root = std::fs::canonicalize(root).map_err(|e| e.to_string())?;
-        let path = unlocked.file.path().to_path_buf();
-        Ok(Self { root, path, unlocked: std::sync::Mutex::new(Some(unlocked)) })
-    }
-
     /// Prepare a locked backend at a specified location; it does not create or
     /// overwrite a container until explicitly unlocked or set up.
     pub fn new_locked(root: &std::path::Path, path: &std::path::Path) -> Result<Self, String> {
@@ -587,29 +383,6 @@ impl ContainerSessionVault {
         let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
         let path = std::fs::canonicalize(parent).map_err(|e| e.to_string())?.join(name);
         Ok(Self { root, path, unlocked: std::sync::Mutex::new(None) })
-    }
-
-    /// Atomically update sessions and newly imported key materials under the
-    /// same mutex used by the SessionStore adapter.
-    pub fn save_sessions_with_materials(&self, sessions: &SessionStore, keys: &[NewSshKey<'_>], tls: &[NewTlsMaterial<'_>], public_keys: &[NewPublicKey<'_>]) -> Result<(), String> {
-        let mut guard = self.unlocked.lock().map_err(|_| "Container session is unavailable")?;
-        let session = guard.as_mut().ok_or("Vault is locked")?;
-        session.save_sessions_with_materials(sessions, keys, tls, public_keys)
-    }
-
-    pub fn read_ssh_key(&self, id: &str) -> Result<Zeroizing<Vec<u8>>, String> {
-        let guard = self.unlocked.lock().map_err(|_| "Container session is unavailable")?;
-        guard.as_ref().ok_or("Vault is locked")?.read_ssh_key(id)
-    }
-
-    pub fn read_tls_material(&self, id: &str) -> Result<Zeroizing<Vec<u8>>, String> {
-        let guard = self.unlocked.lock().map_err(|_| "Container session is unavailable")?;
-        guard.as_ref().ok_or("Vault is locked")?.read_tls_material(id)
-    }
-
-    pub fn read_public_key(&self, id: &str) -> Result<String, String> {
-        let guard = self.unlocked.lock().map_err(|_| "Container session is unavailable")?;
-        guard.as_ref().ok_or("Vault is locked")?.read_public_key(id)
     }
 
     /// Drop the derived encryption key and release the file lock.
@@ -673,23 +446,13 @@ impl ContainerSessionVault {
 impl sshboss_platform::SecretVault for ContainerSessionVault {
     fn supports_session_material_transactions(&self) -> bool { true }
 
-    fn write_session_ini_with_materials(&self, config_dir: &std::path::Path, text: &str, materials: &[sshboss_platform::VaultMaterialImport<'_>], protected: &[sshboss_platform::VaultProtectedChange<'_>]) -> Result<bool, sshboss_platform::PlatformError> {
+    fn write_session_ini_with_materials(&self, config_dir: &std::path::Path, text: &str, materials: &[VaultMaterialImport<'_>], protected: &[sshboss_platform::VaultProtectedChange<'_>]) -> Result<bool, sshboss_platform::PlatformError> {
         self.check_root(config_dir)?;
         let mut guard = self.unlocked.lock().map_err(|_| Self::error("Container session is unavailable"))?;
         let session = guard.as_mut().ok_or_else(|| Self::error("Vault is locked"))?;
         let document = session.read().map_err(Self::error)?;
         let sessions = SessionStore::parse_ini(text, Some(&document.session_key().map_err(Self::error)?)).map_err(Self::error)?;
-        let mut keys = Vec::new();
-        let mut tls = Vec::new();
-        let mut public = Vec::new();
-        for material in materials {
-            match material {
-                sshboss_platform::VaultMaterialImport::Ssh { id, private, label, public_key } => keys.push(NewSshKey { id, private, label, public_key }),
-                sshboss_platform::VaultMaterialImport::Tls { id, data } => tls.push(NewTlsMaterial { id, data }),
-                sshboss_platform::VaultMaterialImport::PublicKey { id, public_key } => public.push(NewPublicKey { id, public_key }),
-            }
-        }
-        session.save_transaction(&sessions, &keys, &tls, &public, protected).map_err(Self::error)?;
+        session.save_transaction(&sessions, materials, protected).map_err(Self::error)?;
         Ok(true)
     }
 
@@ -978,14 +741,19 @@ impl sshboss_platform::ServiceSecretVault for ContainerSessionVault {
             return Ok(());
         }
         // Acquire the stable lock before deciding whether setup is required.
-        let file = CredentialContainer::acquire(&self.path).map_err(Self::error)?;
+        let file = ContainerFile::try_acquire(&self.path)?;
         match std::fs::symlink_metadata(&self.path) {
             Ok(meta) if meta.file_type().is_file() => {},
             Ok(_) => return Err(Self::error("Container path is not an ordinary file")),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => file.create(password).map_err(Self::error)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let document = Document::fresh().and_then(|document| document.encoded()).map_err(Self::error)?;
+                file.create(password, &document)?;
+            }
             Err(e) => return Err(e.into()),
         }
-        *guard = Some(file.unlock(password).map_err(Self::error)?);
+        let (file, plaintext) = file.unlock(password)?;
+        Document::decode(&plaintext).map_err(Self::error)?;
+        *guard = Some(UnlockedCredentialContainer { file });
         Ok(())
     }
 
@@ -1015,17 +783,30 @@ impl sshboss_platform::ServiceSecretVault for ContainerSessionVault {
 mod tests {
     use super::*;
     use crate::session_store::StoredSite;
+    use sshboss_platform::{SecretVault, ServiceSecretVault, VaultMaterialKind, VaultMaterialRead};
     use sshboss_types::ProtocolScheme;
+
+    /// Unlock `vault.dat` in `dir`, setting it up when absent.
+    fn open(dir: &std::path::Path, password: &str) -> Result<ContainerSessionVault, String> {
+        let vault = ContainerSessionVault::new_locked(dir, &dir.join("vault.dat"))?;
+        vault.unlock_or_setup(dir, password).map_err(|error| error.to_string())?;
+        Ok(vault)
+    }
+
+    fn material(vault: &ContainerSessionVault, kind: VaultMaterialKind, id: &str) -> Option<Vec<u8>> {
+        match vault.read_vault_material(&vault.root, kind, id).unwrap() {
+            VaultMaterialRead::Plaintext(bytes) => Some(bytes.to_vec()),
+            VaultMaterialRead::Missing => None,
+            VaultMaterialRead::Unhandled => panic!("the container handles every material"),
+        }
+    }
 
     #[test]
     fn portable_publication_rechecks_revision_and_clears_replaced_reconnects() {
-        use sshboss_platform::SecretVault;
         use crate::backup_comparison::{CategoryChoice, review_revision};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("vault.dat");
-        let file = CredentialContainer::acquire(&path).unwrap();
-        file.create("test password").unwrap();
-        let bridge = ContainerSessionVault::new(dir.path(), file.unlock("test password").ok().unwrap()).unwrap();
+        let bridge = open(dir.path(), "test password").unwrap();
         let mut existing = SessionStore::new();
         existing.upsert(StoredSite::new("saved", ProtocolScheme::Sftp, "old.test"));
         existing.save_to_dir(dir.path(), &bridge).unwrap();
@@ -1080,12 +861,10 @@ mod tests {
 
     #[test]
     fn protected_transaction_checks_snapshot_before_publishing() {
-        use sshboss_platform::{SecretVault, VaultProtectedChange};
+        use sshboss_platform::VaultProtectedChange;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("vault.dat");
-        let file = CredentialContainer::acquire(&path).unwrap();
-        file.create("test password").unwrap();
-        let bridge = ContainerSessionVault::new(dir.path(), file.unlock("test password").ok().unwrap()).unwrap();
+        let bridge = open(dir.path(), "test password").unwrap();
         let host_path = dir.path().join("sshhostkeys");
         let old = b"host@22 ssh-ed25519 SHA256:old\n";
         let newer = b"host@22 ssh-ed25519 SHA256:new\n";
@@ -1109,12 +888,9 @@ mod tests {
 
     #[test]
     fn service_transaction_publishes_materials_and_sessions_together() {
-        use sshboss_platform::{SecretVault, VaultMaterialImport};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("vault.dat");
-        let file = CredentialContainer::acquire(&path).unwrap();
-        file.create("test password").unwrap();
-        let bridge = ContainerSessionVault::new(dir.path(), file.unlock("test password").ok().unwrap()).unwrap();
+        let bridge = open(dir.path(), "test password").unwrap();
         let vault: &dyn SecretVault = &bridge;
         let key_id = "11111111111111111111111111111111";
         let tls_id = "22222222222222222222222222222222";
@@ -1132,8 +908,8 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), before);
         sessions.save_with_materials(dir.path(), vault, &materials).unwrap();
         assert_eq!(SessionStore::load_from_dir(dir.path(), vault).unwrap().find("saved").unwrap().private_key.as_deref(), Some(format!("vaultkey://{key_id}").as_str()));
-        assert_eq!(bridge.read_ssh_key(key_id).unwrap().as_slice(), b"private");
-        assert_eq!(bridge.read_tls_material(tls_id).unwrap().as_slice(), b"tls private");
+        assert_eq!(material(&bridge, VaultMaterialKind::SshPrivate, key_id).unwrap(), b"private");
+        assert_eq!(material(&bridge, VaultMaterialKind::Tls, tls_id).unwrap(), b"tls private");
         let committed = std::fs::read(&path).unwrap();
         assert!(sessions.save_with_materials(dir.path(), vault, &materials).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), committed);
@@ -1146,7 +922,6 @@ mod tests {
 
     #[test]
     fn lifecycle_setup_lock_unlock_and_wrong_password_preserve_data() {
-        use sshboss_platform::ServiceSecretVault;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("vault.dat");
         let bridge = ContainerSessionVault::new_locked(dir.path(), &path).unwrap();
@@ -1168,13 +943,9 @@ mod tests {
 
     #[test]
     fn vault_ssh_key_hooks_deduplicate_and_guard_references() {
-        use sshboss_platform::SecretVault;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("vault.dat");
-        let vault = CredentialContainer::acquire(&path).unwrap();
-        vault.create("test password").unwrap();
-        let unlocked = vault.unlock("test password").ok().unwrap();
-        let bridge = ContainerSessionVault::new(dir.path(), unlocked).unwrap();
+        let bridge = open(dir.path(), "test password").unwrap();
         let backend: &dyn SecretVault = &bridge;
         let id = "11111111111111111111111111111111";
         let alternate = "22222222222222222222222222222222";
@@ -1208,9 +979,7 @@ mod tests {
     fn atomic_import_covers_tls_and_public_only_keys() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("vault.dat");
-        let vault = CredentialContainer::acquire(&path).unwrap();
-        vault.create("test password").unwrap();
-        let mut unlocked = vault.unlock("test password").ok().unwrap();
+        let bridge = open(dir.path(), "test password").unwrap();
         let tls_id = "11111111111111111111111111111111";
         let pub_id = "22222222222222222222222222222222";
         let mut sessions = SessionStore::new();
@@ -1219,32 +988,24 @@ mod tests {
         site.extra_fields.insert("sshboss_public_key_file".into(), format!("vaultpub://{pub_id}"));
         sessions.upsert(site);
         let before = std::fs::read(&path).unwrap();
-        assert!(unlocked.save_sessions_with_materials(&sessions, &[], &[], &[]).is_err());
+        assert!(sessions.save_to_dir(dir.path(), &bridge).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
-        let tls = NewTlsMaterial { id: tls_id, data: b"private TLS material" };
-        let public = NewPublicKey { id: pub_id, public_key: "ssh-ed25519 public" };
-        unlocked.save_sessions_with_materials(&sessions, &[], &[tls], &[public]).unwrap();
-        assert_eq!(unlocked.read_tls_material(tls_id).unwrap().as_slice(), b"private TLS material");
-        assert_eq!(unlocked.read_public_key(pub_id).unwrap(), "ssh-ed25519 public");
+        sessions.save_with_materials(dir.path(), &bridge, &[
+            VaultMaterialImport::Tls { id: tls_id, data: b"private TLS material" },
+            VaultMaterialImport::PublicKey { id: pub_id, public_key: "ssh-ed25519 public" },
+        ]).unwrap();
+        assert_eq!(material(&bridge, VaultMaterialKind::Tls, tls_id).unwrap(), b"private TLS material");
+        assert_eq!(material(&bridge, VaultMaterialKind::SshPublic, pub_id).unwrap(), b"ssh-ed25519 public");
+        assert_eq!(bridge.list_vault_public_keys(dir.path()).unwrap().unwrap(), [pub_id]);
         let committed = std::fs::read(&path).unwrap();
-        assert!(unlocked.remove_tls_material(tls_id).is_err());
-        assert!(unlocked.remove_public_key(pub_id).is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), committed);
         assert!(!committed.windows(b"private TLS material".len()).any(|part| part == b"private TLS material"));
-        unlocked.save_sessions_with_materials(&SessionStore::new(), &[], &[], &[]).unwrap();
-        unlocked.remove_tls_material(tls_id).unwrap();
-        unlocked.remove_public_key(pub_id).unwrap();
     }
 
     #[test]
     fn protected_workspace_and_hostkeys_live_inside_container() {
-        use sshboss_platform::SecretVault;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("vault.dat");
-        let vault = CredentialContainer::acquire(&path).unwrap();
-        vault.create("test password").unwrap();
-        let unlocked = vault.unlock("test password").ok().unwrap();
-        let bridge = ContainerSessionVault::new(dir.path(), unlocked).unwrap();
+        let bridge = open(dir.path(), "test password").unwrap();
         let workspace = dir.path().join("workspaces.json");
         let hostkeys = dir.path().join("sshhostkeys");
         assert!(crate::protected_file::read(&workspace, "workspaces", &bridge).unwrap().is_none());
@@ -1263,8 +1024,7 @@ mod tests {
         bridge.lock().unwrap();
         assert!(crate::protected_file::read(&workspace, "workspaces", &bridge).is_err());
         assert!(bridge.open_session_store(&blob).is_err());
-        let reopened = CredentialContainer::acquire(&path).unwrap().unlock("test password").ok().unwrap();
-        let bridge = ContainerSessionVault::new(dir.path(), reopened).unwrap();
+        let bridge = open(dir.path(), "test password").unwrap();
         assert_eq!(crate::protected_file::read(&workspace, "workspaces", &bridge).unwrap().unwrap().as_slice(), b"private workspace");
         assert_eq!(bridge.open_session_store(&blob).unwrap().as_slice(), b"protected blob");
     }
@@ -1272,89 +1032,63 @@ mod tests {
     #[test]
     fn existing_session_store_api_uses_the_container() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("vault.dat");
-        let vault = CredentialContainer::acquire(&path).unwrap();
-        vault.create("test password").unwrap();
-        let unlocked = vault.unlock("test password").ok().unwrap();
-        let bridge = ContainerSessionVault::new(dir.path(), unlocked).unwrap();
+        let bridge = open(dir.path(), "test password").unwrap();
         let mut sessions = SessionStore::load_from_dir(dir.path(), &bridge).unwrap();
         let mut site = StoredSite::new("sample", ProtocolScheme::Sftp, "example.test");
         site.password = Some("secret".into());
         sessions.upsert(site);
         sessions.save_to_dir(dir.path(), &bridge).unwrap();
         let id = "33333333333333333333333333333333";
-        let key = NewSshKey { id, private: b"private", label: "key", public_key: "public" };
-        bridge.save_sessions_with_materials(&sessions, &[key], &[], &[]).unwrap();
-        assert_eq!(bridge.read_ssh_key(id).unwrap().as_slice(), b"private");
-        assert_eq!(bridge.read_public_key(id).unwrap(), "public");
+        let key = VaultMaterialImport::Ssh { id, private: b"private", label: "key", public_key: "public" };
+        sessions.save_with_materials(dir.path(), &bridge, &[key]).unwrap();
+        assert_eq!(material(&bridge, VaultMaterialKind::SshPrivate, id).unwrap(), b"private");
+        assert_eq!(material(&bridge, VaultMaterialKind::SshPublic, id).unwrap(), b"public");
         assert_eq!(SessionStore::load_from_dir(dir.path(), &bridge).unwrap().find("sample").unwrap().password.as_deref(), Some("secret"));
         assert!(!dir.path().join("sessions.ini").exists());
         assert!(!dir.path().join("sessions.key").exists());
         let other = tempfile::tempdir().unwrap();
         assert!(SessionStore::load_from_dir(other.path(), &bridge).is_err());
         bridge.lock().unwrap();
-        assert!(bridge.read_ssh_key(id).is_err());
+        assert!(bridge.read_vault_material(dir.path(), VaultMaterialKind::SshPrivate, id).is_err());
         assert!(SessionStore::load_from_dir(dir.path(), &bridge).is_err());
         assert!(sessions.save_to_dir(dir.path(), &bridge).is_err());
         assert!(!dir.path().join("sessions.ini").exists());
-        let reopened = CredentialContainer::acquire(&path).unwrap().unlock("test password").ok().unwrap();
-        assert_eq!(reopened.load_sessions().unwrap().find("sample").unwrap().password.as_deref(), Some("secret"));
+        let reopened = open(dir.path(), "test password").unwrap();
+        assert_eq!(SessionStore::load_from_dir(dir.path(), &reopened).unwrap().find("sample").unwrap().password.as_deref(), Some("secret"));
     }
 
     #[test]
-    fn unlocked_session_keeps_lock_and_commits_without_password() {
+    fn unlocked_session_holds_the_lock_until_locked() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("vault.dat");
-        let vault = CredentialContainer::acquire(&path).unwrap();
-        vault.create("test password").unwrap();
-        let mut unlocked = vault.unlock("test password").ok().unwrap();
-        assert!(CredentialContainer::acquire(&path).is_err());
+        let bridge = open(dir.path(), "test password").unwrap();
+        assert!(open(dir.path(), "test password").is_err());
         let id = "0123456789abcdef0123456789abcdef";
-        let mut sessions = SessionStore::new();
-        let mut site = StoredSite::new("sample", ProtocolScheme::Sftp, "example.test");
-        site.private_key = Some(format!("vaultkey://{id}"));
-        site.password = Some("secret".into());
-        sessions.upsert(site);
-        let key = NewSshKey { id, private: b"private", label: "key", public_key: "public" };
-        unlocked.save_sessions_with_keys(&sessions, &[key]).unwrap();
-        assert_eq!(unlocked.load_sessions().unwrap().find("sample").unwrap().password.as_deref(), Some("secret"));
-        assert_eq!(unlocked.read_ssh_key(id).unwrap().as_slice(), b"private");
-        assert!(unlocked.remove_ssh_key(id).is_err());
-        let locked = unlocked.lock();
-        assert!(CredentialContainer::acquire(&path).is_err());
-        drop(locked);
-        assert!(CredentialContainer::acquire(&path).unwrap().unlock("wrong password").is_err());
-        let reopened = CredentialContainer::acquire(&path).unwrap().unlock("test password").ok().unwrap();
-        assert_eq!(reopened.list_ssh_keys().unwrap().len(), 1);
+        assert!(bridge.import_vault_ssh_key(dir.path(), id, b"private", "key", "public").unwrap().is_some());
+        bridge.lock().unwrap();
+        assert!(open(dir.path(), "wrong password").is_err());
+        let reopened = open(dir.path(), "test password").unwrap();
+        assert_eq!(reopened.list_vault_ssh_keys(dir.path()).unwrap().unwrap().len(), 1);
     }
 
     #[test]
-    fn transaction_import_and_key_deletion_are_fail_closed() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("vault.dat");
-        let vault = CredentialContainer::acquire(&path).unwrap();
-        let password = "test password";
-        vault.create(password).unwrap();
+    fn material_imports_are_fail_closed() {
+        let mut document = Document::fresh().unwrap();
         let id = "0123456789abcdef0123456789abcdef";
-        let mut sessions = SessionStore::new();
-        let mut site = StoredSite::new("sample", ProtocolScheme::Sftp, "example.test");
-        site.private_key = Some(format!("vaultkey://{id}"));
-        sessions.upsert(site);
-        let original = std::fs::read(&path).unwrap();
-        assert!(vault.save_sessions(password, &sessions).is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), original);
-        let key = NewSshKey { id, private: b"private-key", label: "key", public_key: "public" };
-        vault.save_sessions_with_keys(password, &sessions, &[key]).unwrap();
-        let before = std::fs::read(&path).unwrap();
-        assert_eq!(vault.list_ssh_keys(password).unwrap()[0].id, id);
-        assert!(vault.remove_ssh_key(password, id).is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), before);
-        let dupe = NewSshKey { id, private: b"different", label: "", public_key: "" };
-        assert!(vault.save_sessions_with_keys(password, &SessionStore::new(), &[dupe]).is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), before);
-        vault.save_sessions(password, &SessionStore::new()).unwrap();
-        vault.remove_ssh_key(password, id).unwrap();
-        assert!(vault.read_ssh_key(password, id).is_err());
+        let upper = id.to_ascii_uppercase();
+        document.add_material(&VaultMaterialImport::Ssh { id, private: b"private", label: "", public_key: "" }).unwrap();
+        for refused in [
+            VaultMaterialImport::Ssh { id: &upper, private: b"different", label: "", public_key: "" },
+            VaultMaterialImport::PublicKey { id: &upper, public_key: "public" },
+            VaultMaterialImport::Tls { id: "not-an-id", data: b"tls" },
+            VaultMaterialImport::Tls { id, data: b"" },
+            VaultMaterialImport::Tls { id, data: &[0; MAX_TLS_BYTES + 1] },
+        ] {
+            assert!(document.add_material(&refused).is_err());
+        }
+        assert_eq!((document.keys.len(), document.public_keys.len(), document.tls.len()), (1, 0, 0));
+        // TLS material has its own ID namespace.
+        document.add_material(&VaultMaterialImport::Tls { id, data: b"tls" }).unwrap();
+        assert_eq!(document.tls.len(), 1);
     }
 
     #[test]
@@ -1373,33 +1107,28 @@ mod tests {
     #[test]
     fn sessions_and_ssh_keys_round_trip_in_one_encrypted_file() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("vault.dat");
-        let vault = CredentialContainer::acquire(&path).unwrap();
-        vault.create("test password").unwrap();
+        let bridge = open(dir.path(), "test password").unwrap();
         let mut sessions = SessionStore::new();
         let mut site = StoredSite::new("sample", ProtocolScheme::Sftp, "example.test");
         site.password = Some("secret-password".into());
         sessions.upsert(site);
-        vault.save_sessions("test password", &sessions).unwrap();
         let id = "0123456789abcdef0123456789abcdef";
-        vault.add_ssh_key("test password", id, b"private-key-material", "test", "public").unwrap();
-        assert!(vault.add_ssh_key("test password", id, b"other", "", "").is_err());
-        assert!(vault.load_sessions("wrong password").is_err());
-        let disk = std::fs::read(&path).unwrap();
+        let key = VaultMaterialImport::Ssh { id, private: b"private-key-material", label: "test", public_key: "public" };
+        sessions.save_with_materials(dir.path(), &bridge, &[key]).unwrap();
+        let disk = std::fs::read(dir.path().join("vault.dat")).unwrap();
         assert!(!disk.windows(b"secret-password".len()).any(|part| part == b"secret-password"));
         assert!(!disk.windows(b"private-key-material".len()).any(|part| part == b"private-key-material"));
-        drop(vault);
-        let reopened = CredentialContainer::acquire(&path).unwrap();
-        assert_eq!(reopened.load_sessions("test password").unwrap().find("sample").unwrap().password.as_deref(), Some("secret-password"));
-        assert_eq!(reopened.read_ssh_key("test password", id).unwrap().as_slice(), b"private-key-material");
+        drop(bridge);
+        let reopened = open(dir.path(), "test password").unwrap();
+        assert_eq!(SessionStore::load_from_dir(dir.path(), &reopened).unwrap().find("sample").unwrap().password.as_deref(), Some("secret-password"));
+        assert_eq!(material(&reopened, VaultMaterialKind::SshPrivate, id).unwrap(), b"private-key-material");
     }
 
     /// The sidecar lock is released the moment its guard drops, so the next
-    /// acquire never waits. One Debian run of this module's
-    /// `unlocked_session_keeps_lock_and_commits_without_password` found its
+    /// acquire never waits. One Debian run found an unlock/lock sequence's
     /// last re-acquire blocked with no holder anywhere in the tree (audit
     /// 49700ea, L6); this measures instead of guessing. Every thread runs
-    /// that test's sequence once and then cycles the guard two thousand
+    /// that sequence once and then cycles the guard two thousand
     /// times, each vault in its own directory, and a release that needed a
     /// second attempt is reported with the attempts and the delay it took.
     #[test]
@@ -1413,23 +1142,19 @@ mod tests {
                 scope.spawn(move || {
                     let dir = tempfile::tempdir().unwrap();
                     let path = dir.path().join(format!("vault-{thread}.dat"));
-                    let vault = CredentialContainer::acquire(&path).unwrap();
-                    vault.create("test password").unwrap();
-                    let unlocked = vault.unlock("test password").ok().unwrap();
-                    let locked = unlocked.lock();
-                    assert!(CredentialContainer::acquire(&path).is_err(), "a held lock excludes a second acquire");
-                    drop(locked);
-                    assert!(CredentialContainer::acquire(&path).unwrap().unlock("wrong password").is_err());
+                    let held = ContainerFile::try_acquire(&path).unwrap();
+                    held.create("test password", b"contents").unwrap();
+                    assert!(ContainerFile::try_acquire(&path).is_err(), "a held lock excludes a second acquire");
+                    drop(held);
+                    assert!(ContainerFile::try_acquire(&path).unwrap().unlock("wrong password").is_err());
                     // The sequence the Debian run failed on: acquire, right
                     // after a wrong-password unlock dropped its own guard.
-                    let reopened = CredentialContainer::acquire(&path).unwrap().unlock("test password").ok().unwrap();
-                    let locked = reopened.lock();
-                    drop(locked);
+                    drop(ContainerFile::try_acquire(&path).unwrap().unlock("test password").ok().unwrap());
                     let acquire = || {
                         let started = std::time::Instant::now();
                         let mut attempts = 1usize;
                         let held = loop {
-                            match CredentialContainer::acquire(&path) {
+                            match ContainerFile::try_acquire(&path) {
                                 Ok(held) => break held,
                                 Err(_error) if attempts < 500 => {
                                     attempts += 1;

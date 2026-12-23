@@ -603,12 +603,12 @@ pub fn is_desktop_scheme(p: ProtocolScheme) -> bool {
 mod tests {
     #[test]
     fn cli_host_key_callback_uses_virtual_vault_and_fails_closed() {
-        use crate::container_credentials::{ContainerSessionVault, CredentialContainer};
+        use crate::container_credentials::ContainerSessionVault;
+        use sshboss_platform::ServiceSecretVault;
         use std::sync::Arc;
         let dir = tempfile::tempdir().unwrap();
-        let file = CredentialContainer::acquire(&dir.path().join("vault.dat")).unwrap();
-        file.create("test password").unwrap();
-        let vault = Arc::new(ContainerSessionVault::new(dir.path(), file.unlock("test password").ok().unwrap()).unwrap());
+        let vault = Arc::new(ContainerSessionVault::new_locked(dir.path(), &dir.path().join("vault.dat")).unwrap());
+        vault.unlock_or_setup(dir.path(), "test password").unwrap();
         let mut cache = super::HostKeyCache::new();
         cache.upsert("example.test", 22, "ssh-ed25519", "SHA256:cached").unwrap();
         cache.save(dir.path(), vault.as_ref()).unwrap();

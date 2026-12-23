@@ -552,14 +552,14 @@ fn desktop_container_key_session_interchange_roundtrip() {
 
 #[test]
 fn container_session_staging_commits_atomically() {
-    use sshboss_engine::container_credentials::{ContainerSessionVault, CredentialContainer};
+    use sshboss_engine::container_credentials::ContainerSessionVault;
+    use sshboss_platform::{ServiceSecretVault, VaultMaterialKind, VaultMaterialRead};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("vault.dat");
     let key_path = dir.path().join("id_key");
     std::fs::write(&key_path, b"private ssh material").unwrap();
-    let file = CredentialContainer::acquire(&path).unwrap();
-    file.create("test password").unwrap();
-    let bridge = ContainerSessionVault::new(dir.path(), file.unlock("test password").ok().unwrap()).unwrap();
+    let bridge = ContainerSessionVault::new_locked(dir.path(), &path).unwrap();
+    bridge.unlock_or_setup(dir.path(), "test password").unwrap();
     let mut site = StoredSite::new("site", ProtocolScheme::Sftp, "example.test");
     site.private_key = Some(key_path.to_string_lossy().into_owned());
     site.tunnel.keyfile = site.private_key.clone();
@@ -581,7 +581,8 @@ fn container_session_staging_commits_atomically() {
     site.extra_fields.remove("tls_certificate_key_file");
     store.upsert(site);
     store.save_with_materials(dir.path(), &bridge, &materials).unwrap();
-    assert_eq!(bridge.read_ssh_key(&id).unwrap().as_slice(), b"private ssh material");
+    let VaultMaterialRead::Plaintext(stored) = bridge.read_vault_material(dir.path(), VaultMaterialKind::SshPrivate, &id).unwrap() else { panic!("missing key") };
+    assert_eq!(stored.as_slice(), b"private ssh material");
     assert!(SessionStore::load_from_dir(dir.path(), &bridge).unwrap().find("site").is_some());
     assert!(!dir.path().join("keys").exists());
     assert!(!dir.path().join("sessions.ini").exists());
@@ -589,18 +590,17 @@ fn container_session_staging_commits_atomically() {
 
 #[test]
 fn container_key_materialization_uses_container_and_cleans_stages() {
-    use sshboss_engine::container_credentials::{ContainerSessionVault, CredentialContainer, NewSshKey, NewTlsMaterial};
+    use sshboss_engine::container_credentials::ContainerSessionVault;
+    use sshboss_platform::{ServiceSecretVault, VaultMaterialImport};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("vault.dat");
-    let vault = CredentialContainer::acquire(&path).unwrap();
-    vault.create("test password").unwrap();
-    let unlocked = vault.unlock("test password").ok().unwrap();
-    let bridge = ContainerSessionVault::new(dir.path(), unlocked).unwrap();
+    let bridge = ContainerSessionVault::new_locked(dir.path(), &path).unwrap();
+    bridge.unlock_or_setup(dir.path(), "test password").unwrap();
     let ssh_id = "11111111111111111111111111111111";
     let tls_id = "22222222222222222222222222222222";
-    let key = NewSshKey { id: ssh_id, private: b"private SSH material", label: "key", public_key: "ssh-ed25519 public" };
-    let tls = NewTlsMaterial { id: tls_id, data: b"private TLS material" };
-    bridge.save_sessions_with_materials(&SessionStore::new(), &[key], &[tls], &[]).unwrap();
+    let key = VaultMaterialImport::Ssh { id: ssh_id, private: b"private SSH material", label: "key", public_key: "ssh-ed25519 public" };
+    let tls = VaultMaterialImport::Tls { id: tls_id, data: b"private TLS material" };
+    SessionStore::new().save_with_materials(dir.path(), &bridge, &[key, tls]).unwrap();
     let mut spec = sshboss_engine::url_and_raw::ParsedSiteSpec::default();
     spec.session.keyfile = Some(format!("vaultkey://{ssh_id}"));
     spec.raw_fields.insert("tunnel_prior_hops".into(), json!([{"host":"jump", "keyfile":format!("vaultkey://{ssh_id}")}]).to_string());

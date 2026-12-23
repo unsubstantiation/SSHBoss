@@ -304,8 +304,9 @@ pub fn stage_session_tls_material(site: &mut StoredSite, staged: &mut Vec<Staged
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::container_credentials::{ContainerSessionVault, CredentialContainer};
+    use crate::container_credentials::ContainerSessionVault;
     use crate::session_store::SessionStore;
+    use sshboss_platform::{SecretVault, ServiceSecretVault, VaultMaterialKind, VaultMaterialRead};
     use sshboss_types::ProtocolScheme;
 
     #[test]
@@ -400,9 +401,8 @@ mod tests {
         let pem = source.path().join("client.pem");
         std::fs::write(&pem, b"private certificate material").unwrap();
         let path = root.path().join("app.dat");
-        let file = CredentialContainer::acquire(&path).unwrap();
-        file.create("test password").unwrap();
-        let vault = ContainerSessionVault::new(root.path(), file.unlock("test password").ok().unwrap()).unwrap();
+        let vault = ContainerSessionVault::new_locked(root.path(), &path).unwrap();
+        vault.unlock_or_setup(root.path(), "test password").unwrap();
         let mut site = StoredSite::new("tls", ProtocolScheme::Ftps, "example.test");
         site.extra_fields.insert("tls_certificate_file".into(), pem.to_string_lossy().into_owned());
         site.extra_fields.insert("tls_certificate_key_file".into(), pem.to_string_lossy().into_owned());
@@ -414,7 +414,8 @@ mod tests {
         let mut store = SessionStore::new();
         store.upsert(site);
         store.save_with_materials(root.path(), &vault, &[staged[0].as_import()]).unwrap();
-        assert_eq!(vault.read_tls_material(id).unwrap().as_slice(), b"private certificate material");
+        let VaultMaterialRead::Plaintext(stored) = vault.read_vault_material(root.path(), VaultMaterialKind::Tls, id).unwrap() else { panic!("missing TLS material") };
+        assert_eq!(stored.as_slice(), b"private certificate material");
         assert_eq!(SessionStore::load_from_dir(root.path(), &vault).unwrap().find("tls").unwrap().extra_fields["tls_certificate_file"], reference);
         assert!(!root.path().join("keys").exists());
         let before = std::fs::read(&path).unwrap();

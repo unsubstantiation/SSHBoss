@@ -1105,15 +1105,15 @@ mod console_sink_tests {
 
     #[test]
     fn container_script_savesession_imports_key_atomically() {
-        use crate::container_credentials::{ContainerSessionVault, CredentialContainer};
+        use crate::container_credentials::ContainerSessionVault;
+        use sshboss_platform::{ServiceSecretVault, VaultMaterialKind, VaultMaterialRead};
         let dir = tempfile::tempdir().unwrap();
         let source = tempfile::tempdir().unwrap();
         let key = source.path().join("id_test");
         std::fs::write(&key, b"script private key").unwrap();
         let path = dir.path().join("vault.dat");
-        let file = CredentialContainer::acquire(&path).unwrap();
-        file.create("test password").unwrap();
-        let vault = Arc::new(ContainerSessionVault::new(dir.path(), file.unlock("test password").ok().unwrap()).unwrap());
+        let vault = Arc::new(ContainerSessionVault::new_locked(dir.path(), &path).unwrap());
+        vault.unlock_or_setup(dir.path(), "test password").unwrap();
         let cfg = ScriptRunConfig { config_dir: dir.path().to_path_buf(), ..ScriptRunConfig::default() };
         let logger = SessionLogger::open(None, 0, false, None, None, false, "").unwrap();
         let mut interpreter = ScriptInterpreter::new(cfg, logger, vault.clone());
@@ -1121,7 +1121,8 @@ mod console_sink_tests {
         let store = SessionStore::load_from_dir(dir.path(), vault.as_ref()).unwrap();
         let reference = store.find("site").unwrap().private_key.as_deref().unwrap();
         let id = reference.strip_prefix("vaultkey://").unwrap();
-        assert_eq!(vault.read_ssh_key(id).unwrap().as_slice(), b"script private key");
+        let VaultMaterialRead::Plaintext(stored) = vault.read_vault_material(dir.path(), VaultMaterialKind::SshPrivate, id).unwrap() else { panic!("missing key") };
+        assert_eq!(stored.as_slice(), b"script private key");
         assert!(!dir.path().join("sessions.ini").exists());
         assert!(!dir.path().join("keys").exists());
         let before = std::fs::read(&path).unwrap();
