@@ -501,7 +501,7 @@ impl SftpClientSession {
     /// and `context` names the operation in the failure.
     async fn simple_request(
         &self,
-        request_type: u32,
+        request_type: u8,
         context: String,
         build: impl FnOnce(&mut SftpPacketWriter),
     ) -> Result<(), ProtoError> {

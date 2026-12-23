@@ -17,7 +17,7 @@ use sshboss_platform::percent_decode;
 use sshboss_types::{FileEntry, ProtocolScheme};
 use rand::{seq::SliceRandom, Rng};
 use reqwest::{Body, Client, Method, Proxy};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::sync::{mpsc, Mutex};
 use zeroize::Zeroizing;
 
