@@ -1,7 +1,7 @@
 //! Pure-Rust cryptography shared across CLI, HTTP server, and Tauri apps:
 //! - Byte-compatible `sshboss1$` encrypted passwords for `sessions.ini` / `sessions.key`
 //! - 300,000-iteration PBKDF2-HMAC-SHA256 account password hashing
-//! - `SHA-256`, `SHA-1`, `MD5`, and `CRC32` digests (`digests`)
+//! - `SHA-256`, `SHA-384`, `SHA-512`, `SHA-1`, `MD5`, and `CRC32` digests (`digests`)
 //! - AWS Signature Version 4 signing (`sigv4`)
 //! - PuTTY `.ppk` v2 & v3 + Argon2 parser and OpenSSH converter (`ppk`)
 
@@ -90,8 +90,8 @@ impl SessionMasterKey {
         Ok(Self(*raw))
     }
 
-    /// Parses raw 32-byte content or base64-encoded 32-byte content, matching
-    /// `SessionStore.cpp` and `sshboss_crypto.py`.
+    /// Parses raw 32-byte content or base64-encoded 32-byte content (the
+    /// on-disk `sessions.key` format).
     pub fn parse_file_bytes(content: &[u8], display_path: &str) -> Result<Self, CryptoError> {
         if content.len() == KEY_BYTES {
             return Self::from_bytes(content);

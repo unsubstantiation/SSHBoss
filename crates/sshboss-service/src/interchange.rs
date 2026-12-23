@@ -3,8 +3,6 @@
 use super::*;
 use sshboss_platform::constant_time_bytes_eq;
 
-/// operation. An explicitly empty selection is allowed here and rejected by
-/// the handlers with a clear message.
 /// Read and parse a local import file with a strict cap. Fingerprint the bytes
 /// so a changed source cannot silently replace a different selection after scan.
 pub(crate) fn read_session_import(source: &str, raw_path: &str) -> Result<(PathBuf, sshboss_types::ImportReport, String), String> {

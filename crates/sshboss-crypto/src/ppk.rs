@@ -1,6 +1,6 @@
 //! Pure-Rust PuTTY `.ppk` v2 & v3 parser, Argon2 / SHA-1 decryptor, integrity
 //! verifier, `authorized_keys` public-line exporter, and OpenSSH private-key
-//! converter (`openssh-key-v1`), matching `source/linux/PpkKey.cpp`.
+//! converter (`openssh-key-v1`).
 
 use std::path::Path;
 

@@ -1,5 +1,4 @@
-//! Pure-Rust AWS Signature Version 4 request signer and S3 region resolver,
-//! matching `source/linux/S3SigV4.cpp` and `S3Client.cpp`.
+//! Pure-Rust AWS Signature Version 4 request signer and S3 region resolver.
 
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
@@ -221,7 +220,7 @@ pub fn date_stamp(epoch_seconds: u64) -> String {
 }
 
 /// Extracts an AWS S3 region from standard `s3.<region>.amazonaws.com(.cn)`
-/// hostnames, matching `RegionFromHost` in `S3Client.cpp`.
+/// hostnames.
 pub fn region_from_s3_host(host: &str) -> Option<String> {
     let lower = host.trim().to_ascii_lowercase();
     if lower != "amazonaws.com"
@@ -286,7 +285,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn aws_and_botocore_sigv4_vectors_match_cpp_unit_tests() {
+    fn aws_and_botocore_sigv4_vectors_match_published_examples() {
         let secret = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY";
         assert_eq!(
             hex_encode(&signing_key(secret, "20150830", "us-east-1", "iam")),
@@ -324,7 +323,7 @@ mod tests {
     }
 
     #[test]
-    fn s3_host_region_extraction_matches_cpp_rules() {
+    fn s3_host_region_extraction_uses_standard_hostnames() {
         assert_eq!(
             region_from_s3_host("s3.eu-west-1.amazonaws.com").as_deref(),
             Some("eu-west-1")

@@ -1,8 +1,15 @@
-# Resume capability contract
+# Transfer capability contracts
 
-Implementation-facing design. This document does not enable a capability. Existing safety refusals remain. See [current safety guarantees](transfer-resume-safety.md) for shipped behavior.
+Implementation-facing design. Neither contract enables a capability; existing
+safety refusals remain. Shipped behavior is described in
+[transfer safety](transfers-synchronization-and-editing.md) and its
+[resume section](transfers-synchronization-and-editing.md#resume).
 
-## Current matrix
+## Resume capability contract
+
+Implementation-facing design. This document does not enable a capability. Existing safety refusals remain. See [current safety guarantees](transfers-synchronization-and-editing.md#resume) for shipped behavior.
+
+### Current matrix
 
 “Conditional” relies on the server honoring conditions; “best effort” is not a
 snapshot. Scheme aliases inherit their protocol family, not new guarantees.
@@ -34,7 +41,7 @@ append are different operations and cannot be used to bypass a resume
 refusal. Internal multipart retry is not GUI upload resume or a multi-process
 checkpoint ownership guarantee.
 
-## Invariants for every proposed extension
+### Invariants for every proposed extension
 
 1. Bind approval to operation identity, source, destination, mode and validator.
    A changed endpoint/account/path/mode invalidates the approval/checkpoint.
@@ -50,7 +57,7 @@ checkpoint ownership guarantee.
 6. Persist only owned checkpoints and non-secret provenance. Do not record
    credentials, signed URLs or bearer tokens in checkpoint diagnostics.
 
-## First candidate: conditional GUI upload resume — not approved yet
+### First candidate: conditional GUI upload resume — not approved yet
 
 Start with one protocol, native regular-file source, binary mode, absent final
 destination and an explicitly owned remote stage. Do not start with FTP/SFTP,
@@ -66,7 +73,7 @@ without final publication when identity cannot be established. Define exclusive
 checkpoint ownership across processes before adopting persisted upload IDs.
 Require a bounded cleanup policy that cannot delete another writer's object.
 
-## Required acceptance matrix
+### Required acceptance matrix
 
 Run each implemented extension against a conforming fixture and a real supported
 server, on Linux and Windows; SAF additions additionally require physical-device
@@ -91,7 +98,7 @@ unknown publication. Existing API/queue fields are not asserted to implement
 all these proposed distinctions. Add schema/UI work in the extension PR, with
 compatibility tests, before promising them to users.
 
-## Post-5e574c1 prerequisite: initiation authority
+### Post-5e574c1 prerequisite: initiation authority
 
 Multipart initiation now requires the expected result root, exact bucket/key,
 and unique direct scalar Bucket/Key/UploadId fields. Empty or padded IDs,
@@ -101,7 +108,7 @@ without a trusted ID the client must not guess an abort target. Server lifecycle
 cleanup remains necessary. This is not conditional publication, immutable
 source capture, restart reconciliation or GUI capability enablement.
 
-## Immutable capture building block (not GUI integration)
+### Immutable capture building block (not GUI integration)
 
 `sshboss_engine::upload_snapshot::UploadSnapshot` captures a reader through EOF
 under a caller-selected limit capped at 16 MiB. It retains zeroizing bytes,
@@ -121,7 +128,7 @@ and implementation. The helper is not wired to production upload routes and
 must not be used as evidence that GUI upload resume is implemented. Files over
 16 MiB need a separately reviewed disk-backed or filesystem-snapshot strategy.
 
-### Encrypted capture codec
+#### Encrypted capture codec
 
 UploadSnapshot now offers `seal`/`restore` through an authenticated SecretVault,
 with no plaintext fallback. Its versioned domain-separated binary payload binds
@@ -139,7 +146,7 @@ durable operation state/generation and publication reconciliation must do that.
 Capture reserves its bounded allocation once, avoiding Vec growth leaving old
 plaintext allocations behind; this is not an OS swap/core-dump protection claim.
 
-### Durable operation-state record
+#### Durable operation-state record
 
 `upload_operation::UploadOperation` now integrates the encrypted capture with an
 authenticated on-disk publication state record and stable cooperative OS lease.
@@ -167,7 +174,7 @@ ancestor trust, old/noncooperating clients, disk quota, retention and explicit
 unknown-outcome reconciliation remain outside this increment. Do not delete
 stable lock files or enable GUI resume on the strength of these APIs alone.
 
-### Network publication, reconciliation and explicit retention
+#### Network publication, reconciliation and explicit retention
 
 UploadTarget canonicalizes the create-only binary S3 operation scope, object path
 and unique nonce into its digest. The caller must independently bind the supplied
@@ -204,7 +211,7 @@ marker and capture for inspection, never permission to republish. Queue/UI route
 list/recover indexing, independent identity persistence and supported-server
 acceptance are not implemented by these engine APIs.
 
-### Internal queue adapter and UI state
+#### Internal queue adapter and UI state
 
 QueueJob::CapturedUpload now executes the bound engine operation. It holds an
 async operation guard, observes cancellation while the network future runs,
@@ -230,7 +237,7 @@ indexing, cancellation/server/native acceptance and explicit reconciliation UI
 are still required before capability enablement. Queue clear does not retire
 capture records automatically.
 
-### Post-PR #192: enforced live session scope
+#### Post-PR #192: enforced live session scope
 
 The acfb38c audit found the caller-only session-scope obligation still unenforced.
 RemoteSession::captured_upload_scope now defaults to None; S3 returns the existing
@@ -247,7 +254,7 @@ trust, server authorization, independent durable target/nonce indexing or review
 of how account/temporary-credential changes affect recovery policy. Production
 reconnection and public resume/recovery routes remain unimplemented.
 
-### Indexed recovery workflow after acfb38c
+#### Indexed recovery workflow after acfb38c
 
 upload_recovery::create persists canonical target/nonce metadata before its
 capture, under a separate stable index lease; it never recreates an existing
@@ -271,3 +278,138 @@ index exist. They do not enable public capture creation/GUI upload resume. The
 existing verified tab reconnect supplies a live session; no credentials are
 stored or automatic session dial performed. Orphan/missing-index/partial-retirement
 cases stay visible for inspection; no automatic repair or identity invention.
+
+## Safe move capability contract
+
+Implementation-facing design. No additional move combinations are enabled by this document. See [transfer safety](transfers-synchronization-and-editing.md) for current limitations.
+
+### Current route matrix
+
+A “conditional” operation is only as strong as the server's enforcement.
+Single-session server moves and staged cross-endpoint moves are distinct routes.
+The service's `remote_transfer_async` and transfer enqueue guards, plus queue
+execution, are authoritative; protocol support alone does not enable every UI
+route. New destinations are required; mask/overwrite approvals do not bypass
+move refusals.
+
+| Route | Current boundary |
+| --- | --- |
+| Native local to native local | New destination, same filesystem; not a cross-filesystem copy/delete promise |
+| Native local file to remote | Upload then best-effort local source identity check before deletion; metadata and pathname races remain; FTP destination rename risks require approval |
+| Remote file to native local | Guarded protocol-specific download/delete; WebDAV uses conditional GET/DELETE; cancellation checked before delete, not reversible during it |
+| Same-session WebDAV move | Strong ETag, no-replace MOVE; directory needs risk approval because collection validators need not cover descendants |
+| Same-session SFTP directory move (added, audit f4bf01d E2) | One v3 `SSH_FXP_RENAME` after an `LSTAT` of the destination answered absent; never `posix-rename`, no copy, no delete, no risk approval (nothing is half-done and nothing is deleted); a taken or unlookable destination is refused at the route before enqueueing and again in the request; residual risk is an empty directory created at the destination between `LSTAT` and `RENAME` on a server that replaces regardless (OpenSSH refuses) |
+| Same-session other remote file move | Protocol-specific staged route; do not infer native atomic rename from same-session UI selection |
+| Cross-session remote file move | Explicit cross-move approval and protocol-specific source deletion guarantees; not an atomic distributed move |
+| Cross-server directory move, or a same-session directory move on SCP, FTP or S3 | Refused by remote-transfer route (SCP's shell `mv -f` and FTP's RNTO replace or may; S3 has no rename) |
+| Remote directory via local/remote transfer route | Refused |
+| S3-source staged move | Unsupported; copy support does not authorize deletion |
+| Granted-folder source to remote | Refused: bridge has no conditional source deletion |
+| Native-path drop into a grant / other SAF move combinations | All transfer moves with a granted source or destination refuse at API and worker boundaries; copies retain existing risk consent |
+| Move with overwrite or file mask | Refused; no implicit merge or filter-then-recursive-delete |
+
+### Required state and outcome model for extensions
+
+This is a proposed model, not a claim that the current queue durably records it.
+
+`planned -> copying -> destination verified -> delete authorized -> deleting -> moved`
+
+At every point, failure/cancellation can leave a partial or complete destination.
+Verification is necessary but does not authorize deletion of a subsequently
+changed source. Deletion requires current identity/version evidence for exactly
+the copied source. If the backend cannot provide that evidence, retain the
+source and finish as a copy/incomplete move. Never substitute a fresh read of a
+replacement pathname as permission to delete it.
+
+| Outcome | What the UI must say | Retry policy |
+| --- | --- | --- |
+| Refused before writes | Unsupported/unsafe operation; no transfer started | Change operation, not automatic approval |
+| Copy failed or cancelled | Source retained; destination/stage may be partial | Inspect/conditionally clean only owned artifacts |
+| Destination verified, source retained | Copy completed, move incomplete; name both endpoints | Revalidate source identity before a separate deletion; do not recopy blindly |
+| Delete failed definitively | Destination verified; source deletion failed | Retry only against original identity/version |
+| Delete/publication response lost | Outcome unknown; source/destination need inspection | No blind retry or “rolled back” claim |
+| Source deletion confirmed | Move completed under stated guarantees | Do not reissue delete |
+
+Cancellation before delete authorization retains the source. Once deletion has
+started it may complete despite cancellation; never promise restoration. A
+restart must not infer permission to delete from the presence of a destination.
+If durable restartable moves are introduced, persist authenticated intent and
+ownership without credentials, then revalidate all identities on recovery.
+
+### First candidate: SAF source to remote — blocked on provider capability
+
+The current bridge does not supply conditional deletion. Therefore this chunk
+retains the refusal and recommends copy, inspect, then manual deletion. No
+combination of size/mtime/re-read hashing alone closes the replacement race
+between validation and provider deletion.
+
+Implementation requires a reviewed provider capability to delete exactly the
+copied document version (or another equivalent stable-identity guarantee).
+Providers lacking it must continue refusing automatic moves. Add an explicit
+capability/result interface rather than deriving safety from URI shape or
+Android version. Require no-replace/conditional destination publication and
+verified destination content before authorizing source deletion. Never use
+recursive cleanup to remove a partially selected provider tree.
+
+Directory and masked moves are independent later projects: create a manifest
+of selected leaf identities, exclude traversal/symlink surprises, verify each
+published leaf and delete only its matching source. Parent removal is allowed
+only if empty and still the intended directory. A successful subset must not
+cause deletion of unselected or unverified siblings.
+
+### Required failure tests before enabling any extension
+
+- Reject absent capabilities before writes; route-level tests assert no upload
+  or delete calls, not just an error string.
+- Source replacement, same-size/same-mtime edits and provider document-ID reuse
+  between copy and delete must retain the changed source.
+- Destination conflict, corrupt/truncated publication, expired validators and
+  ignored conditions must never authorize deletion.
+- Cancel at each state, including immediately before and during delete; assert
+  honest outcome and retained-source behavior where deletion has not started.
+- Inject definitive delete failures and lost responses separately. Do not
+  conflate “source still exists” with “nothing happened.”
+- Crash/reopen after publication and around source deletion; do not replay a
+  destructive action without durable identity and outcome reconciliation.
+- For directories, modify children during traversal and leave unselected files;
+  no recursive source deletion on a partial success.
+- Repeat with real SAF providers/physical devices and production servers after
+  mock route tests; record versions and limitations. Test native Linux/Windows
+  route regressions independently from provider behavior.
+
+Do not implement a generic copy-then-delete fallback to satisfy the UI's move
+request. Unsupported safe deletion is a capability boundary, not a retryable
+network error.
+
+### Chunk 5 implementation status
+
+All transfer moves involving granted folders now refuse, including local-pane
+native/grant and grant/grant moves and remote downloads into grants. API refusal
+precedes publication consent and source lookup; workers independently refuse
+bypassed jobs before transfer or deletion. The GUI explains the copy/verify/manual
+delete alternative, and emulator scenarios now assert refusal and retention.
+Copies and explicit manual operations are unchanged. The versioned provider trait
+still defaults to Unsupported: Android DocumentsContract.deleteDocument cannot
+atomically compare an immutable version and delete. No provider capability is
+enabled, and no stat/hash-then-delete substitute is accepted.
+
+Historical successful copy-then-delete scenarios are not evidence for the restricted routes.
+
+### Audit f4bf01d, E2: the first extension this contract gained
+
+The SFTP directory move above is the first route added under "Required state
+and outcome model for extensions". Its state model is the shortest one there
+is - `planned -> renamed` - because the server does the whole thing in one
+request: there is no copying state to fail in, no destination to verify
+against a copy, and no source deletion to authorize, since a rename does not
+delete. The failure tests the contract asks for reduce accordingly: an absent
+capability (every protocol but SFTP and WebDAV) is refused before any write and
+the route-level cases assert no request was sent; a destination conflict is
+refused at the route and again by the request, and the mock server - which
+replaces a taken destination for either request - proves the refusal came
+before the request; cancellation before the request leaves the tree untouched
+and is pinned. What cannot be tested here is the lost-response case ("Move not
+confirmed") against a real server, and the one residual race named in the
+matrix. The SFTP rename dialog sends the same request, so the destination
+check it always had is no longer the only thing between a rename and a
+replaced entry.

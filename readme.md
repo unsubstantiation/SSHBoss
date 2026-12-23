@@ -37,7 +37,7 @@ and cannot be decrypted, so those are asked for again.
 - WebDAV/S3 verified download resume relies on server-enforced conditions.
   FTP/SFTP resume is refused unless explicitly approved as best-effort: neither
   protocol pins an atomic source snapshot. Upload resume and verified resume to
-  Android granted folders are unsupported. See [resume safety](docs/transfer-resume-safety.md).
+  Android granted folders are unsupported. See [resume safety](docs/transfers-synchronization-and-editing.md#resume).
 - FTP/FTPS uploads require an explicit rename-race warning: a competing target
   may be overwritten, and a temporary file can remain. Never use this mode when
   no-clobber guarantees are required. SFTP/FTP interrupted uploads are not
@@ -48,7 +48,7 @@ and cannot be decrypted, so those are asked for again.
   refused. Interrupted multipart uploads may leave remote parts; configure a
   lifecycle rule for abandoned uploads.
 
-See [transfer details](docs/transfer-safety.md) for protocol and cleanup
+See [transfer details](docs/transfers-synchronization-and-editing.md) for protocol and cleanup
 boundaries, and [capabilities and verification](docs/capabilities.md) for
 supported protocols and CI test coverage.
 
@@ -68,7 +68,7 @@ cargo build --locked --release -p sshboss-tauri --features native-shell
 The workspace `Cargo.lock` is committed and CI uses locked Cargo build and test
 commands, so dependency resolution cannot silently drift; update
 dependencies by regenerating the lockfile with cargo and committing the
-result ([resolution policy](docs/reproducible-build-policy.md)).
+result ([resolution policy](docs/build-and-release.md#dependency-locking-and-reproducible-builds)).
 
 Run `target/release/sshboss-gui` (Linux) or `sshboss-gui.exe` (Windows) from a
 **writable, trusted directory** — no installation; `chmod +x` on Linux if
@@ -115,9 +115,9 @@ entry and icons, defaulting to `~/.local`; that `bin` directory must be writable
 trusted because it is the executable's application directory. Explicit `--prefix`
 and `--destdir` flags still stage; system-owned locations such as `/usr/bin` are not
 supported for normal vault use — use the portable executable in a writable
-folder ([Debian notes](docs/debian.md)). The app's version is a build stamp,
+folder ([Debian notes](docs/build-and-release.md#debian-and-portable-linux)). The app's version is a build stamp,
 `YY-MM-DD-HH` in AKST, not a release counter
-([docs/versioning.md](docs/versioning.md)).
+([build and release notes](docs/build-and-release.md#versioning)).
 
 ## Android
 
