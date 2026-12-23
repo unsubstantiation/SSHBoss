@@ -239,8 +239,8 @@ pub fn apply_owner_only_dacl(dir: &Path) -> Result<(), PlatformError> {
 pub fn ensure_private_dir(dir: &Path) -> Result<(), PlatformError> {
     let ext = to_extended_length_path(dir);
     std::fs::create_dir_all(&ext)?;
-    // Every call, not just creation: a configuration directory written before
-    // this fix carries an inherited DACL until it is replaced.
+    // Every call, not just creation: a directory that something else created
+    // carries an inherited DACL until it is replaced.
     apply_owner_only_dacl(&ext)?;
     Ok(())
 }
@@ -1329,9 +1329,8 @@ mod tests {
     fn a_private_dir_carries_only_the_owner_ace() {
         let dir = std::env::temp_dir().join(format!("sshboss-acl-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        // Pre-create it bare so the test covers the upgrade path too: a
-        // configuration directory written before this fix carries an inherited
-        // DACL until `ensure_private_dir` replaces it.
+        // Pre-create it bare: a directory that something else created carries
+        // an inherited DACL until `ensure_private_dir` replaces it.
         std::fs::create_dir_all(&dir).expect("scratch dir");
         ensure_private_dir(&dir).expect("owner-only DACL applies");
         let (count, ace_type, ace_flags, mask) =

@@ -73,7 +73,7 @@ export type TransferMode = 'binary' | 'ascii' | 'automatic';
 
 export interface UserPreferences {
   preset: string;
-  preset_overrides?: string[];
+  preset_overrides: string[];
   transfer: TransferMode;
   filemask: string;
   speed: number;

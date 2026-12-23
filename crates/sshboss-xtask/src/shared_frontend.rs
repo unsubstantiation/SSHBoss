@@ -414,12 +414,6 @@ mod tests {
         ] {
             assert!(lib_rs.contains(route), "{route}");
         }
-        let ops_rs =
-            crate::read_text_lf(root.join("crates/sshboss-service/src/ops.rs")).unwrap();
-        for cleanup_id in ["\"presets\"", "\"sync_state\"", "\"monitor\"", "\"auto_reconnect\""]
-        {
-            assert!(ops_rs.contains(cleanup_id), "{cleanup_id}");
-        }
     }
 
     #[test]

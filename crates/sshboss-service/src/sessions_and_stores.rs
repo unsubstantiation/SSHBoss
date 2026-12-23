@@ -24,12 +24,12 @@ impl CommanderService {
         let parsed = if reset {
             UserPreferences::default()
         } else {
-            let prefs_val = body.get("preferences").cloned().unwrap_or(body.clone());
+            let Some(prefs_val) = body.get("preferences").cloned() else {
+                return api_error(400, "Preferences are required.");
+            };
             let has_custom_scripts_field = prefs_val
                 .as_object()
                 .is_some_and(|m| m.contains_key("custom_install_scripts"));
-            let has_preset_overrides_field = prefs_val
-                .as_object().is_some_and(|m| m.contains_key("preset_overrides"));
             let parsed: Result<UserPreferences, _> = serde_json::from_value(prefs_val);
             let mut parsed = match parsed {
                 Ok(p) => p,
@@ -40,9 +40,6 @@ impl CommanderService {
                     }
                 }
             };
-            if !has_preset_overrides_field {
-                parsed.preset_overrides = self.state.lock().expect("m").preferences.preset_overrides.clone();
-            }
             if has_custom_scripts_field {
                 match sshboss_engine::sanitize_custom_install_scripts_map(
                     &parsed.custom_install_scripts,

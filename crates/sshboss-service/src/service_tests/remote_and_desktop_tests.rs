@@ -268,7 +268,7 @@ async fn x2go_does_not_assume_ssh_port_means_server_installed() {
             let result = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: path.into(),
                 body: json!({"kind": kind, "host": "server.example"}) }).await;
             assert_eq!(result.status, 400, "{}", result.payload);
-            assert!(result.payload["error"].as_str().unwrap_or("").contains("NX"));
+            assert!(result.payload["error"].as_str().unwrap_or("").contains("Unsupported remote desktop protocol"));
         }
     }
     let install = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/desktop/install".into(),
@@ -1982,11 +1982,8 @@ fn preferences_keep_the_permission_mode_and_the_directory_timestamps() {
     assert_eq!(read.payload["preferences"]["preserve_time_dirs"], true);
     drop(svc);
     let reopened = unlocked_service(temp.path().join("cfg"), Arc::new(NativeLocalFs::new()));
+    unlock_for_test(&reopened);
     assert_eq!(reopened.handle_get_preferences().payload["preferences"]["preset"], "off");
-    assert_eq!(reopened.handle_get_preferences().payload["preferences"]["preset_overrides"], json!(["transfer", "preserve_time"]));
-    let mut old_client = reopened.handle_get_preferences().payload["preferences"].clone();
-    old_client.as_object_mut().unwrap().remove("preset_overrides");
-    assert_eq!(reopened.handle_save_preferences(json!({"preferences": old_client})).status, 200);
     assert_eq!(reopened.handle_get_preferences().payload["preferences"]["preset_overrides"], json!(["transfer", "preserve_time"]));
 }
 

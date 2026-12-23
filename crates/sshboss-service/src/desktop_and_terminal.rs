@@ -1591,7 +1591,6 @@ impl CommanderService {
         use sshboss_proto::remote_desktop::RemoteDesktopKind;
         Ok(match raw.unwrap_or("").trim().to_ascii_lowercase().as_str() {
             "x2go" => RemoteDesktopKind::X2Go,
-            "nx" | "nx3" => return Err("NX is no longer supported; use the experimental X2Go KDrive viewer."),
             "" | "rdp" | "rdps" | "msrdp" | "ms-rdp" => RemoteDesktopKind::Rdp,
             _ => return Err("Unsupported remote desktop protocol."),
         })

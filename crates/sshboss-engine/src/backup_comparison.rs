@@ -160,7 +160,6 @@ pub(crate) fn add_preferences(snapshot: &mut SecretSnapshot, preferences: &sshbo
     let Value::Object(mut fields) = serde_json::to_value(preferences).map_err(|_| "Cannot normalize preferences")? else {
         return Err("Invalid preferences structure".into());
     };
-    fields.entry("preset_overrides".to_string()).or_insert(Value::Null);
     fields.entry("xml_log_path".to_string()).or_insert(Value::String(String::new()));
     fields.entry("custom_install_scripts".to_string()).or_insert(Value::Object(Default::default()));
     snapshot.include_category("preferences");
