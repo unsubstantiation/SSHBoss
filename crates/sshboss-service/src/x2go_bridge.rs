@@ -953,7 +953,7 @@ mod tests {
 
         tokio::time::sleep(Duration::from_millis(15)).await;
         {
-            let seen: Vec<u32> = writes.lock().unwrap().iter().map(packet_type).collect();
+            let seen: Vec<u32> = writes.lock().unwrap().iter().map(|pkt| u32le(pkt, 0)).collect();
             assert_eq!(seen, vec![2, 8]);
         }
         assert!(queue.acknowledge_barrier());
@@ -961,7 +961,7 @@ mod tests {
         assert!(first.await.unwrap().is_ok());
         assert!(second.await.unwrap().is_ok());
         let recorded = writes.lock().unwrap().clone();
-        let seen: Vec<u32> = recorded.iter().map(packet_type).collect();
+        let seen: Vec<u32> = recorded.iter().map(|pkt| u32le(pkt, 0)).collect();
         assert_eq!(seen, vec![2, 8, 3, 4]);
         assert_eq!(
             &recorded[1][..20],

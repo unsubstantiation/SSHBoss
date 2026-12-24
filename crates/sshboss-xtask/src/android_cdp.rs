@@ -235,7 +235,6 @@ pub struct CdpSession {
     read_buf: Vec<u8>,
     read_pos: usize,
     next_id: u64,
-    mask_seed: u64,
     default_timeout: Duration,
 }
 
@@ -370,7 +369,6 @@ impl CdpSession {
             read_buf: leftover,
             read_pos: 0,
             next_id: 0,
-            mask_seed: state ^ 0xA5A5_5A5A_C3C3_3C3C,
             default_timeout: DEFAULT_EVAL_TIMEOUT,
         })
     }
@@ -572,20 +570,9 @@ impl CdpSession {
         let _ = self.stream.shutdown(std::net::Shutdown::Both);
     }
 
-    fn next_mask_key(&mut self) -> [u8; 4] {
-        self.mask_seed ^= self.mask_seed << 13;
-        self.mask_seed ^= self.mask_seed >> 7;
-        self.mask_seed ^= self.mask_seed << 17;
-        let bytes = (self.mask_seed as u32).to_le_bytes();
-        if bytes == [0, 0, 0, 0] {
-            [0x37, 0xFA, 0x21, 0x3D]
-        } else {
-            bytes
-        }
-    }
-
     fn write_frame(&mut self, opcode: u8, payload: &[u8]) -> Result<(), String> {
-        let mask = self.next_mask_key();
+        let mut mask = [0u8; 4];
+        fill_secure(&mut mask).map_err(|e| format!("WebSocket mask: {e}"))?;
         let len = payload.len();
         let mut frame = Vec::with_capacity(14 + len);
         frame.push(0x80 | (opcode & 0x0F));
