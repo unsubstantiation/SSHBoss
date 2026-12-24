@@ -90,12 +90,12 @@ pub fn create(root: &Path, target: &UploadTarget, snapshot: UploadSnapshot, vaul
             }
         }
         let json = Zeroizing::new(serde_json::to_vec(target).map_err(|e| e.to_string())?);
-        if json.len() as u64 + DOMAIN.len() as u64 > MAX_TARGET_BYTES / 2 { return Err("Upload recovery target is too large.".into()); }
+        if json.len() + DOMAIN.len() > MAX_TARGET_BYTES / 2 { return Err("Upload recovery target is too large.".into()); }
         let mut plain = Zeroizing::new(Vec::with_capacity(DOMAIN.len() + json.len()));
         plain.extend_from_slice(DOMAIN);
         plain.extend_from_slice(&json);
         let sealed = vault.seal_local_blob(&plain).map_err(|e| e.to_string())?;
-        if sealed.is_empty() || sealed.len() as u64 > MAX_TARGET_BYTES { return Err("Invalid encrypted target size.".into()); }
+        if sealed.is_empty() || sealed.len() > MAX_TARGET_BYTES { return Err("Invalid encrypted target size.".into()); }
         sshboss_platform::write_private_file_atomic(&path, &sealed).map_err(|e| e.to_string())?;
         sshboss_platform::sync_directory(root).map_err(|e| e.to_string())?;
     }
